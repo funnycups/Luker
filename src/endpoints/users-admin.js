@@ -52,6 +52,7 @@ import {
 } from '../announcements.js';
 import { ensureDirectory, getConfigFilePath, getConfigValue, hasGitMetadataSegment, normalizeZipEntryPath, reloadConfigCache } from '../util.js';
 import { persistBackupConfig, readBackupConfigState, validateBackupConfigPayload } from '../backup-config.js';
+import { pruneAllUsersBackups } from '../backup-prune.js';
 import {
     installServerPlugin,
     listInstalledServerPlugins,
@@ -591,6 +592,47 @@ router.post('/backups/config/save', requireAdminMiddleware, async (request, resp
         });
     } catch (error) {
         console.error('Backup config save failed:', error);
+        return response.status(500).json({ error: String(error?.message || error) });
+    }
+});
+
+router.post('/backups/prune', requireAdminMiddleware, async (request, response) => {
+    try {
+        const rawDryRun = request.body?.dryRun;
+        if (rawDryRun !== undefined && typeof rawDryRun !== 'boolean') {
+            return response.status(400).json({ error: 'Field "dryRun" must be a boolean.' });
+        }
+        const dryRun = Boolean(rawDryRun);
+
+        const rawNumberOfBackups = Number(getConfigValue('backups.common.numberOfBackups', 50, 'number'));
+        const numberOfBackups = Number.isFinite(rawNumberOfBackups) && rawNumberOfBackups >= 0
+            ? Math.floor(rawNumberOfBackups)
+            : 50;
+        const chatEnabled = !!getConfigValue('backups.chat.enabled', true, 'boolean');
+        const rawMaxTotal = Number(getConfigValue('backups.chat.maxTotalBackups', -1, 'number'));
+        const maxTotalChatBackups = chatEnabled && Number.isFinite(rawMaxTotal) && rawMaxTotal >= 0
+            ? Math.floor(rawMaxTotal)
+            : -1;
+
+        const handles = await getAllUserHandles();
+        const result = await pruneAllUsersBackups({
+            handles,
+            getBackupsDir: handle => getUserDirectories(handle).backups,
+            keepPerGroup: numberOfBackups,
+            maxTotalChatBackups,
+            dryRun,
+        });
+
+        return response.json({
+            ok: true,
+            ...result,
+            limits: {
+                numberOfBackups,
+                maxTotalChatBackups,
+            },
+        });
+    } catch (error) {
+        console.error('Admin backup prune failed:', error);
         return response.status(500).json({ error: String(error?.message || error) });
     }
 });

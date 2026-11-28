@@ -8529,5 +8529,15 @@
     "Keep only the latest backup": "仅保留最新备份",
     "This will keep the latest settings backup and permanently delete ${0} older backup(s) (${1}). THIS CANNOT BE UNDONE!": "此操作将保留最新一份设置备份，并永久删除 ${0} 份旧备份（${1}）。此操作无法撤销！",
     "Failed to delete old backups. Check the console for details.": "删除旧备份失败，请查看控制台以了解详情。",
-    "Removed ${0} older backup(s) (${1} freed).": "已删除 ${0} 份旧备份（释放 ${1}）。"
+    "Removed ${0} older backup(s) (${1} freed).": "已删除 ${0} 份旧备份（释放 ${1}）。",
+    "Lowering retention limits applies to subsequent backups. Use Clean up old backups to prune existing files on disk immediately.": "调低保留上限仅作用于后续新生成的备份。如需立即清理磁盘上已有的旧备份，请点击「清理旧备份」。",
+    "Existing backups on disk": "磁盘上已有的备份",
+    "Clean up old backups": "清理旧备份",
+    "Save your backup settings first before cleaning up old backups.": "请先保存当前备份设置，再执行旧备份清理。",
+    "No old backups exceed the current retention limits.": "当前没有超出保留上限的旧备份。",
+    "Clean up old backups?": "清理旧备份？",
+    "Clean up": "开始清理",
+    "This will permanently delete ${0} old backup(s) (${1}) across all users, keeping up to ${2} backup(s) per chat and settings file and up to ${3} total chat backup(s) per user.": "此操作将永久删除所有用户共 ${0} 份旧备份（${1}），每个聊天与设置文件最多保留 ${2} 份备份，每名用户最多保留 ${3} 份聊天备份。",
+    "This will permanently delete ${0} old backup(s) (${1}) across all users, keeping up to ${2} backup(s) per chat and settings file.": "此操作将永久删除所有用户共 ${0} 份旧备份（${1}），每个聊天与设置文件最多保留 ${2} 份备份。",
+    "Cleaned up ${0} old backup(s) (${1} freed).": "已清理 ${0} 份旧备份（释放 ${1}）。"
 }

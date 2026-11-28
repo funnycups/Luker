@@ -1096,6 +1096,25 @@ export async function requestSaveBackupConfig(config) {
 }
 
 /**
+ * Prunes existing native backup files across all users using the active retention limits.
+ * @param {{ dryRun?: boolean }} [options] Prune options
+ * @returns {Promise<{
+ *   ok: boolean,
+ *   dryRun: boolean,
+ *   deletedCount: number,
+ *   freedBytes: number,
+ *   chatDeletedCount: number,
+ *   settingsDeletedCount: number,
+ *   usersProcessed: number,
+ *   limits: { numberOfBackups: number, maxTotalChatBackups: number },
+ * }>}
+ */
+export async function requestPruneBackups({ dryRun = false } = {}) {
+    const response = await postUserApi('/api/users/backups/prune', { dryRun: Boolean(dryRun) });
+    return response.json();
+}
+
+/**
  * Lists the installed server plugins.
  * @returns {Promise<{ok: boolean, enabled: boolean, pluginsPath: string, plugins: Array<any>}>} Plugins
  */

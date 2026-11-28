@@ -27,6 +27,7 @@ import {
     requestDeleteUser,
     requestInstallPluginDependencies,
     requestInstallServerPlugin,
+    requestPruneBackups,
     requestRemoveServerPlugin,
     requestSaveAdminSettings,
     requestSaveBackupConfig,
@@ -80,7 +81,7 @@ const adminHelp = () => ({
     adminPlugins: [t`Installing a server plugin grants backend code execution. Install only repositories you trust.`, t`New installs are picked up after backend restart.`],
     adminBackups: [
         t`Changes are saved to config.yaml and take effect immediately for subsequent backups.`,
-        t`Lowering retention limits does not delete existing backup files on disk right away.`,
+        t`Lowering retention limits applies to subsequent backups. Use Clean up old backups to prune existing files on disk immediately.`,
     ],
     adminConfig: [t`Changes are validated as YAML before save. Some settings may require backend restart.`],
     adminBackend: [
@@ -191,6 +192,25 @@ function backupConfigToForm(data) {
         checkIntegrity: chat.checkIntegrity !== false,
         allowFullDataBackup: fc.allowFullDataBackup !== false,
     };
+}
+
+/**
+ * Returns true when the admin backup settings form has unsaved edits compared to disk `fileConfig`.
+ * @param {object} form Form state
+ * @param {any} data Last loaded/saved response from backup config API
+ * @returns {boolean} True when edits are unsaved
+ */
+function isBackupFormDirty(form, data) {
+    if (!form) return false;
+    const saved = backupConfigToForm(data);
+    if (String(form.numberOfBackups ?? '').trim() !== saved.numberOfBackups) return true;
+    if (Boolean(form.chatEnabled) !== saved.chatEnabled) return true;
+    if (Boolean(form.checkIntegrity) !== saved.checkIntegrity) return true;
+    if (Boolean(form.allowFullDataBackup) !== saved.allowFullDataBackup) return true;
+    if (Boolean(form.unlimitedTotal) !== saved.unlimitedTotal) return true;
+    if (!form.unlimitedTotal && String(form.maxTotalBackups ?? '').trim() !== saved.maxTotalBackups) return true;
+    if (String(form.throttleInterval ?? '').trim() !== saved.throttleInterval) return true;
+    return false;
 }
 
 /**
@@ -1179,6 +1199,8 @@ export class AdminPages {
                 <div class="dw-setrow dw-adm-inline"><span>${t`Backups to keep per chat and settings file`}</span>
                     <span class="dw-num"><input class="dw-inp num" type="number" min="0" step="1" data-model="top.form.numberOfBackups" value="${esc(f.numberOfBackups)}"></span></div>
                 ${envNote('backups.common.numberOfBackups')}
+                <div class="dw-setrow dw-adm-inline"><span>${t`Existing backups on disk`}</span>
+                    <button class="dw-btn${tp.pruning ? ' busy' : ''}" data-act="adm-backups-prune">${ic('trash')}${t`Clean up old backups`}</button></div>
             </div>
             <div class="dw-group">
                 <div class="dw-sec-title">${ic('chat')}${t`Automatic Chat Backups`}</div>
@@ -1252,6 +1274,46 @@ export class AdminPages {
             this.syncBackupCaps(saved);
             this.w.toast(t`Backup settings saved.`);
         });
+    }
+
+    async backupsPrune() {
+        const tp = this.top;
+        if (tp.pruning || tp.busy) return;
+        tp.error = null;
+        if (isBackupFormDirty(tp.form, this.res.backups?.data)) {
+            return this.w.formError(t`Save your backup settings first before cleaning up old backups.`);
+        }
+
+        tp.pruning = true;
+        this.w.rerender();
+        try {
+            const preview = await requestPruneBackups({ dryRun: true });
+            if (preview.deletedCount === 0) {
+                this.w.toast(t`No old backups exceed the current retention limits.`);
+                return;
+            }
+
+            const limits = preview.limits || {};
+            const text = Number.isInteger(limits.maxTotalChatBackups) && limits.maxTotalChatBackups >= 0
+                ? t`This will permanently delete ${preview.deletedCount} old backup(s) (${humanFileSize(preview.freedBytes)}) across all users, keeping up to ${limits.numberOfBackups} backup(s) per chat and settings file and up to ${limits.maxTotalChatBackups} total chat backup(s) per user.`
+                : t`This will permanently delete ${preview.deletedCount} old backup(s) (${humanFileSize(preview.freedBytes)}) across all users, keeping up to ${limits.numberOfBackups} backup(s) per chat and settings file.`;
+
+            const ok = await this.w.confirm({
+                title: t`Clean up old backups?`,
+                text,
+                ok: t`Clean up`,
+                danger: true,
+            });
+            if (!ok) return;
+
+            const result = await requestPruneBackups({ dryRun: false });
+            this.w.toast(t`Cleaned up ${result.deletedCount} old backup(s) (${humanFileSize(result.freedBytes)} freed).`);
+        } catch (err) {
+            this.w.toast(errText(err), true);
+        } finally {
+            tp.pruning = false;
+            this.w.rerender();
+        }
     }
 
     // ---------- config.yaml ----------
@@ -1600,6 +1662,7 @@ export class AdminPages {
             case 'adm-plugin-remove': return this.pluginRemove(el.dataset.dir);
             case 'adm-plugin-deps': return this.pluginDeps(el.dataset.dir);
             case 'adm-backups-save': return this.backupsSave();
+            case 'adm-backups-prune': return this.backupsPrune();
             case 'adm-config-reload': return this.configReload();
             case 'adm-config-save': return this.configSave();
             case 'adm-backend-target':
