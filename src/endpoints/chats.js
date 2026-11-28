@@ -1081,6 +1081,9 @@ router.post('/search', validateAvatarUrlMiddleware, async function (request, res
         });
         return response.send(results);
     } catch (error) {
+        if (error instanceof ChatValidationError) {
+            return response.status(error.status).json({ error: error.code });
+        }
         console.error('Chat search error:', error);
         return response.status(500).json({ error: 'Search failed' });
     }

@@ -284,9 +284,7 @@ function getTopLevelMessageIndex(pointerPath) {
  */
 export function buildIdempotentMessagePatchOperations(currentMessages, operations) {
     const sourceMessages = Array.isArray(currentMessages) ? _.cloneDeep(currentMessages) : [];
-    const normalizedOperations = Array.isArray(operations)
-        ? operations.filter(op => _.isObjectLike(op))
-        : [];
+    const normalizedOperations = Array.isArray(operations) ? operations : [];
 
     /** @type {object[]} */
     const rewritten = [];
@@ -294,21 +292,23 @@ export function buildIdempotentMessagePatchOperations(currentMessages, operation
 
     for (const operation of normalizedOperations) {
         let nextOperation = operation;
-        const opName = String(operation?.op || '').trim().toLowerCase();
-        const index = getTopLevelMessageIndex(operation?.path);
+        if (_.isObjectLike(operation)) {
+            const opName = String(operation.op || '').trim().toLowerCase();
+            const index = getTopLevelMessageIndex(operation.path);
 
-        if (opName === 'add'
-            && Number.isInteger(index)
-            && index >= 0
-            && index < workingMessages.length
-            && isChatMessageLike(operation?.value)
-            && isChatMessageLike(workingMessages[index])
-            && _.isEqual(workingMessages[index], operation.value)) {
-            nextOperation = {
-                op: 'test',
-                path: `/${index}`,
-                value: _.cloneDeep(workingMessages[index]),
-            };
+            if (opName === 'add'
+                && Number.isInteger(index)
+                && index >= 0
+                && index < workingMessages.length
+                && isChatMessageLike(operation.value)
+                && isChatMessageLike(workingMessages[index])
+                && _.isEqual(workingMessages[index], operation.value)) {
+                nextOperation = {
+                    op: 'test',
+                    path: `/${index}`,
+                    value: _.cloneDeep(workingMessages[index]),
+                };
+            }
         }
 
         rewritten.push(nextOperation);

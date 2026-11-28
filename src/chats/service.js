@@ -373,8 +373,12 @@ export async function searchChats(owner, { query, charDir, groupId } = {}) {
             const allGroupChats = await repo.listAllGroupChats(handle, { orderBy: 'updatedAt' });
             candidates = allGroupChats.filter(entry => groupChatIds.has(String(entry.key.name)));
         }
-    } else if (charDir) {
-        candidates = await repo.listForCharacter(handle, String(charDir), { orderBy: 'updatedAt' });
+    } else if (charDir !== undefined && charDir !== null && String(charDir).trim() !== '') {
+        const safeCharDir = resolveCharDirectory(charDir, null);
+        if (owner?.directories?.chats && !isPathUnderParent(owner.directories.chats, path.join(owner.directories.chats, safeCharDir))) {
+            throw new ChatValidationError('invalid_target', 400);
+        }
+        candidates = await repo.listForCharacter(handle, safeCharDir, { orderBy: 'updatedAt' });
     } else {
         return [];
     }
@@ -1313,13 +1317,13 @@ export async function renameChat(
         throw new ChatValidationError('invalid_name', 400);
     }
 
-    const safeOriginal = sanitize(`${originalBase}.jsonl`);
-    const safeRenamed = sanitize(`${renamedBase}.jsonl`);
-    const oldName = path.parse(safeOriginal).name;
-    const newName = path.parse(safeRenamed).name;
-    if (!oldName || !newName) {
+    const oldName = sanitize(originalBase);
+    const newName = sanitize(renamedBase);
+    if (!oldName || !newName || hasUnsafePathToken(oldName) || hasUnsafePathToken(newName)) {
         throw new ChatValidationError('invalid_name', 400);
     }
+    const safeOriginal = `${oldName}.jsonl`;
+    const safeRenamed = `${newName}.jsonl`;
 
     const folderPath = groupMode
         ? String(directories.groupChats || '')

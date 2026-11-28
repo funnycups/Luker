@@ -268,6 +268,23 @@ describe('src/chats/transforms.js', () => {
             expect(rewritten[0]).toEqual({ op: 'test', path: '/0', value: existingMsg });
             expect(rewritten[1].op).toBe('add');
         });
+
+        test('buildIdempotentMessagePatchOperations preserves non-object patch elements for downstream validation', () => {
+            const existingMsg = { mes: 'hello', is_user: false, is_system: false, name: 'Bot' };
+            expect(buildIdempotentMessagePatchOperations([existingMsg], [null])).toEqual([null]);
+            expect(
+                buildIdempotentMessagePatchOperations(
+                    [existingMsg],
+                    ['bad', { op: 'replace', path: '/0/mes', value: 'x' }],
+                ),
+            ).toEqual(['bad', { op: 'replace', path: '/0/mes', value: 'x' }]);
+            expect(
+                buildIdempotentMessagePatchOperations(
+                    [existingMsg],
+                    [{ op: 'add', path: '/0', value: { ...existingMsg } }, 'bad'],
+                ),
+            ).toEqual([{ op: 'test', path: '/0', value: existingMsg }, 'bad']);
+        });
     });
 
     describe('header, integrity, sort time, state, merge and split transforms', () => {

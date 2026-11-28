@@ -902,6 +902,103 @@ describe.each([
         expect(afterMetaRace.header.chat_metadata).toMatchObject({ note: 'v1-concurrent' });
         expect(afterMetaRace.header.chat_metadata.staleKey).toBeUndefined();
     });
+
+    test('searchChats rejects traversal and unsafe charDir values without reading outside chats/', async () => {
+        await saveChat(owner, { isGroup: true, groupId: 'grp-outside' }, {
+            chatData: [
+                { user_name: 'User', character_name: '', chat_metadata: {} },
+                makeMessage('Bot', 'outside secret phrase'),
+            ],
+        });
+        await saveChat(owner, { charDir: 'Alice', name: 'safe-chat' }, {
+            chatData: [
+                { user_name: 'User', character_name: 'Alice', chat_metadata: {} },
+                makeMessage('Alice', 'inside alice phrase'),
+            ],
+        });
+
+        const repo = getChatRepo();
+        const origListForCharacter = repo.listForCharacter.bind(repo);
+        let listCalls = 0;
+        repo.listForCharacter = async (...args) => {
+            listCalls += 1;
+            return origListForCharacter(...args);
+        };
+
+        try {
+            for (const badCharDir of ['..', '../backups', '../group chats', '.', 'Alice/sub', 'Alice\\sub', 'Alice\0']) {
+                const err = await captureError(() => searchChats(owner, { query: '', charDir: badCharDir }));
+                expect(err).toBeInstanceOf(ChatValidationError);
+                expect(err.status).toBe(400);
+                expect(err.code).toBe('invalid_target');
+            }
+            expect(listCalls).toBe(0);
+        } finally {
+            repo.listForCharacter = origListForCharacter;
+        }
+    });
+
+    test('renameChat rejects names that sanitize to empty or unsafe path tokens with ChatValidationError invalid_name', async () => {
+        const target = { charDir: 'Alice', name: 'rename-guard-src' };
+        await saveChat(owner, target, {
+            chatData: [
+                { user_name: 'User', character_name: 'Alice', chat_metadata: {} },
+                makeMessage('Alice', 'keep intact'),
+            ],
+        });
+
+        for (const badName of ['???', '???.jsonl', '..', '...jsonl', '.', '..jsonl']) {
+            const renameToErr = await captureError(() => renameChat(owner, {
+                isGroup: false,
+                charDir: 'Alice',
+                originalName: 'rename-guard-src',
+                renamedName: badName,
+            }));
+            expect(renameToErr).toBeInstanceOf(ChatValidationError);
+            expect(renameToErr.status).toBe(400);
+            expect(renameToErr.code).toBe('invalid_name');
+
+            const renameFromErr = await captureError(() => renameChat(owner, {
+                isGroup: false,
+                charDir: 'Alice',
+                originalName: badName,
+                renamedName: 'rename-guard-dest',
+            }));
+            expect(renameFromErr).toBeInstanceOf(ChatValidationError);
+            expect(renameFromErr.status).toBe(400);
+            expect(renameFromErr.code).toBe('invalid_name');
+        }
+
+        const stillThere = await getChat(owner, target);
+        expect(stillThere).not.toBeNull();
+        expect(stillThere.body.map(m => m.mes)).toEqual(['keep intact']);
+    });
+
+    test('patchMessages rejects non-object operations with ChatPatchValidationError without mutating or rotating integrity', async () => {
+        const target = { charDir: 'Alice', name: 'patch-non-obj' };
+        const initial = await saveChat(owner, target, {
+            chatData: [
+                { user_name: 'User', character_name: 'Alice', chat_metadata: { tag: 'stable' } },
+                makeMessage('Alice', 'original line'),
+            ],
+        });
+
+        for (const badOps of [
+            [null],
+            ['bad', { op: 'replace', path: '/0/mes', value: 'x' }],
+        ]) {
+            const err = await captureError(() => patchMessages(owner, target, {
+                integrity: initial.integrity,
+                operations: badOps,
+            }));
+            expect(err).toBeInstanceOf(ChatPatchValidationError);
+            expect(err.status).toBe(400);
+        }
+
+        const after = await getChat(owner, target);
+        expect(after.integrity).toBe(initial.integrity);
+        expect(after.body.map(m => m.mes)).toEqual(['original line']);
+    });
 });
 
 describe('src/chats/service.js fs-specific unreadable propagation', () => {
