@@ -2302,10 +2302,116 @@ function appendUniqueWorldInfoEntries(payload, field, incomingEntries = []) {
     return changed;
 }
 
+function isManagedMemoryLorebookEntry(entry) {
+    if (!entry || typeof entry !== 'object') {
+        return false;
+    }
+    if (String(entry.world || '').trim() === SHARED_LOREBOOK_NAME) {
+        return true;
+    }
+    const comment = String(entry.comment || '').trim();
+    return comment.startsWith(`${PERSISTENT_LOREBOOK_COMMENT_PREFIX}::`)
+        || comment.startsWith(`${RUNTIME_LOREBOOK_COMMENT_PREFIX}::`);
+}
+
+function collectManagedWorldInfoContentsFromPayload(payload = null) {
+    const activated = payload?.worldInfoResolution?.activatedEntries;
+    if (!Array.isArray(activated) || activated.length === 0) {
+        return [];
+    }
+    const out = [];
+    for (const entry of activated) {
+        if (!isManagedMemoryLorebookEntry(entry)) {
+            continue;
+        }
+        const content = normalizeMultilineText(entry.content || '');
+        if (content) {
+            out.push(content);
+        }
+    }
+    return out;
+}
+
+async function loadManagedLorebookContents(context) {
+    if (typeof context?.loadWorldInfo !== 'function') {
+        return [];
+    }
+    const data = await context.loadWorldInfo(SHARED_LOREBOOK_NAME);
+    if (!data || typeof data !== 'object' || !data.entries || typeof data.entries !== 'object') {
+        return [];
+    }
+    return [
+        ...getManagedLorebookEntries(data, PERSISTENT_LOREBOOK_COMMENT_PREFIX),
+        ...getManagedLorebookEntries(data, RUNTIME_LOREBOOK_COMMENT_PREFIX),
+    ]
+        .map(entry => entry.content)
+        .filter(Boolean);
+}
+
+function collectManagedLorebookContentVariants(rawContents = [], context = null) {
+    const excluded = new Set();
+    const substitute = typeof context?.substituteParams === 'function' ? context.substituteParams : null;
+    for (const raw of rawContents) {
+        const normalized = normalizeMultilineText(raw || '');
+        if (!normalized) {
+            continue;
+        }
+        excluded.add(normalized);
+        if (substitute) {
+            const substituted = normalizeMultilineText(substitute(normalized, { skipSideEffects: true }) || '');
+            if (substituted) {
+                excluded.add(substituted);
+            }
+        }
+    }
+    return excluded;
+}
+
+function stripWorldInfoEntriesByContent(runtimeWorldInfo, excludedContents) {
+    if (!runtimeWorldInfo || typeof runtimeWorldInfo !== 'object' || !(excludedContents instanceof Set) || excludedContents.size === 0) {
+        return runtimeWorldInfo;
+    }
+    const shouldDrop = (text) => {
+        const normalized = normalizeMultilineText(text || '');
+        return Boolean(normalized) && excludedContents.has(normalized);
+    };
+    const nextOutletEntries = {};
+    for (const [key, list] of Object.entries(runtimeWorldInfo.outletEntries || {})) {
+        if (!Array.isArray(list)) {
+            continue;
+        }
+        const kept = list.filter(item => !shouldDrop(item));
+        if (kept.length > 0) {
+            nextOutletEntries[key] = kept;
+        }
+    }
+    return {
+        worldInfoBeforeEntries: (runtimeWorldInfo.worldInfoBeforeEntries || []).filter(item => !shouldDrop(item)),
+        worldInfoAfterEntries: (runtimeWorldInfo.worldInfoAfterEntries || []).filter(item => !shouldDrop(item)),
+        worldInfoDepth: (runtimeWorldInfo.worldInfoDepth || [])
+            .map(bucket => {
+                if (!bucket || typeof bucket !== 'object' || !Array.isArray(bucket.entries)) {
+                    return null;
+                }
+                const kept = bucket.entries.filter(item => !shouldDrop(item));
+                return kept.length > 0 ? { ...bucket, entries: kept } : null;
+            })
+            .filter(Boolean),
+        outletEntries: nextOutletEntries,
+        worldInfoExamples: (runtimeWorldInfo.worldInfoExamples || []).filter(example => {
+            const content = example && typeof example === 'object' ? example.content : example;
+            return !shouldDrop(content);
+        }),
+        anBefore: (runtimeWorldInfo.anBefore || []).filter(item => !shouldDrop(item)),
+        anAfter: (runtimeWorldInfo.anAfter || []).filter(item => !shouldDrop(item)),
+    };
+}
+
 async function resolveMemoryGraphWorldInfo(context, {
     includeWorldInfo = true,
     worldInfoMessages = null,
     runtimeWorldInfo = null,
+    excludedWorldInfoContents = null,
     forceWorldInfoResimulate = false,
     worldInfoType = 'quiet',
     abortSignal = null,
@@ -2314,20 +2420,29 @@ async function resolveMemoryGraphWorldInfo(context, {
     if (includeWorldInfo === false) {
         return {};
     }
+    let resolved;
     if (!forceWorldInfoResimulate && hasEffectiveRuntimeWorldInfo(runtimeWorldInfo)) {
-        return normalizeRuntimeWorldInfo(runtimeWorldInfo);
+        resolved = normalizeRuntimeWorldInfo(runtimeWorldInfo);
+    } else {
+        if (!Array.isArray(worldInfoMessages) || worldInfoMessages.length === 0 || typeof context?.resolveWorldInfoForMessages !== 'function') {
+            return {};
+        }
+        throwIfRecallRunInvalid(recallRunToken, abortSignal, 'Memory recall aborted.');
+        const simulated = await context.resolveWorldInfoForMessages(worldInfoMessages, {
+            type: String(worldInfoType || 'quiet'),
+            fallbackToCurrentChat: false,
+            postActivationHook: rewriteDepthWorldInfoToAfter,
+        });
+        throwIfRecallRunInvalid(recallRunToken, abortSignal, 'Memory recall aborted.');
+        resolved = normalizeRuntimeWorldInfo(simulated);
     }
-    if (!Array.isArray(worldInfoMessages) || worldInfoMessages.length === 0 || typeof context?.resolveWorldInfoForMessages !== 'function') {
-        return {};
-    }
+    const persistedManagedContents = await loadManagedLorebookContents(context);
     throwIfRecallRunInvalid(recallRunToken, abortSignal, 'Memory recall aborted.');
-    const resolved = await context.resolveWorldInfoForMessages(worldInfoMessages, {
-        type: String(worldInfoType || 'quiet'),
-        fallbackToCurrentChat: false,
-        postActivationHook: rewriteDepthWorldInfoToAfter,
-    });
-    throwIfRecallRunInvalid(recallRunToken, abortSignal, 'Memory recall aborted.');
-    return normalizeRuntimeWorldInfo(resolved);
+    const excludedSet = collectManagedLorebookContentVariants([
+        ...(Array.isArray(excludedWorldInfoContents) ? excludedWorldInfoContents : []),
+        ...persistedManagedContents,
+    ], context);
+    return stripWorldInfoEntriesByContent(resolved, excludedSet);
 }
 
 function normalizeRuntimeWorldInfo(runtimeWorldInfo = null) {
@@ -2596,6 +2711,7 @@ async function runFunctionCallTask(context, settings, {
     includeWorldInfo = false,
     worldInfoMessages = null,
     runtimeWorldInfo = null,
+    excludedWorldInfoContents = null,
     forceWorldInfoResimulate = false,
     worldInfoType = 'quiet',
     functionName = '',
@@ -2616,6 +2732,7 @@ async function runFunctionCallTask(context, settings, {
         includeWorldInfo,
         worldInfoMessages,
         runtimeWorldInfo,
+        excludedWorldInfoContents,
         forceWorldInfoResimulate,
         worldInfoType,
         abortSignal,
@@ -3236,32 +3353,12 @@ export function getSchemaProjectionColumns(spec = null) {
         : [];
 }
 
-function buildProjectedRowValues(node, spec = null) {
-    const rowValues = {};
-    const columns = getSchemaProjectionColumns(spec);
-    for (const column of columns) {
-        const value = toDisplayScalar(getTableCellValueFromNode(node, column));
-        if (!value) {
-            continue;
-        }
-        rowValues[column] = value;
-    }
-    return rowValues;
-}
-
 function buildProjectedKeyValues(node, spec = null) {
-    const keyColumns = Array.from(new Set([
-        ...(
-            Array.isArray(spec?.primaryKeyColumns)
-                ? spec.primaryKeyColumns.map(column => String(column || '').trim()).filter(Boolean)
-                : []
-        ),
-        ...(
-            Array.isArray(spec?.requiredColumns)
-                ? spec.requiredColumns.map(column => String(column || '').trim()).filter(Boolean)
-                : []
-        ),
-    ]));
+    const keyColumns = Array.from(new Set(
+        Array.isArray(spec?.primaryKeyColumns)
+            ? spec.primaryKeyColumns.map(column => String(column || '').trim()).filter(Boolean)
+            : [],
+    ));
     const keyValues = {};
     for (const column of keyColumns) {
         const value = toDisplayScalar(getTableCellValueFromNode(node, column));
@@ -3273,17 +3370,48 @@ function buildProjectedKeyValues(node, spec = null) {
     return keyValues;
 }
 
+function buildProjectedRowValues(node, spec = null, { keyValues = null, summary = '', title = '' } = {}) {
+    const rowValues = {};
+    const emittedKeys = new Set(
+        keyValues && typeof keyValues === 'object'
+            ? Object.keys(keyValues).map(column => column.trim().toLowerCase())
+            : [],
+    );
+    const normalizedTitle = toDisplayScalar(title);
+    const columns = getSchemaProjectionColumns(spec);
+    for (const column of columns) {
+        const normalizedColumn = column.toLowerCase();
+        if (emittedKeys.has(normalizedColumn)) {
+            continue;
+        }
+        const value = toDisplayScalar(getTableCellValueFromNode(node, column));
+        if (!value) {
+            continue;
+        }
+        if (normalizedColumn === 'summary' && value === summary) {
+            continue;
+        }
+        if (normalizedColumn === 'title' && value === normalizedTitle) {
+            continue;
+        }
+        rowValues[column] = value;
+    }
+    return rowValues;
+}
+
 function buildLlmFriendlyNodeProjection(node, spec = null) {
-    const rowValues = buildProjectedRowValues(node, spec);
+    const title = String(node?.title || '');
+    const summary = getNodeSummary(node);
     const keyValues = buildProjectedKeyValues(node, spec);
+    const rowValues = buildProjectedRowValues(node, spec, { keyValues, summary, title });
     const seqTo = Number.isFinite(Number(node?.seqTo)) ? Number(node.seqTo) : null;
     return {
         id: String(node?.id || ''),
         level: String(node?.level || ''),
         type: String(node?.type || ''),
         table_name: String(spec?.tableName || node?.type || '').trim(),
-        title: String(node?.title || ''),
-        summary: getNodeSummary(node),
+        title,
+        summary,
         key_values: keyValues,
         row_values: rowValues,
         to_seq: seqTo,
@@ -6429,6 +6557,9 @@ async function chooseRecallRoute(context, settings, recallState) {
             runtimeWorldInfo: recallState?.runtimeWorldInfo && typeof recallState.runtimeWorldInfo === 'object'
                 ? recallState.runtimeWorldInfo
                 : null,
+            excludedWorldInfoContents: Array.isArray(recallState?.excludedWorldInfoContents)
+                ? recallState.excludedWorldInfoContents
+                : null,
             forceWorldInfoResimulate: Boolean(recallState?.forceWorldInfoResimulate),
             worldInfoType: 'quiet',
             functionName: 'luker_rpg_recall_plan',
@@ -6632,6 +6763,9 @@ async function chooseFocusNodes(context, settings, recallState) {
             worldInfoMessages: Array.isArray(recallState?.worldInfoMessages) ? recallState.worldInfoMessages : null,
             runtimeWorldInfo: recallState?.runtimeWorldInfo && typeof recallState.runtimeWorldInfo === 'object'
                 ? recallState.runtimeWorldInfo
+                : null,
+            excludedWorldInfoContents: Array.isArray(recallState?.excludedWorldInfoContents)
+                ? recallState.excludedWorldInfoContents
                 : null,
             forceWorldInfoResimulate: Boolean(recallState?.forceWorldInfoResimulate),
             worldInfoType: 'quiet',
@@ -7407,6 +7541,7 @@ async function runLLMDrivenRecall(context, store, payload) {
     const queryBundle = getRecallQueryBundle(payload, context, settings);
     const query = normalizeText(queryBundle.fullText || '');
     const runtimeWorldInfo = buildRuntimeWorldInfoFromPayload(payload);
+    const excludedWorldInfoContents = collectManagedWorldInfoContentsFromPayload(payload);
     const forceWorldInfoResimulate = Boolean(payload?.forceWorldInfoResimulate);
     const worldInfoMessages = Array.isArray(payload?.coreChat) ? payload.coreChat : [];
     // Recall-side always-inject set is horizon-adjusted (seqCutoffFrom)
@@ -7461,6 +7596,7 @@ async function runLLMDrivenRecall(context, store, payload) {
             alwaysInjectIds,
             worldInfoMessages,
             runtimeWorldInfo,
+            excludedWorldInfoContents,
             forceWorldInfoResimulate,
             abortSignal,
             recallRunToken,
@@ -7527,6 +7663,7 @@ async function runLLMDrivenRecall(context, store, payload) {
             alwaysInjectIds,
             worldInfoMessages,
             runtimeWorldInfo,
+            excludedWorldInfoContents,
             forceWorldInfoResimulate,
             abortSignal,
             recallRunToken,

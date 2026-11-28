@@ -20,6 +20,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Added keep-latest pruning for native chat and settings backups in Clean-Up and the chat backups list, alongside an immediate cleanup action in Backup Settings to apply retention limits to existing backup files.
 
+### Memory Graph
+
+- Fixed duplicate node fields and Memory Graph's own world book entries being included in recall and extraction requests.
+
 ## v2.9.0 (2026-11-28)
 
 ### Documentation
