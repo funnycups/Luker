@@ -61,6 +61,7 @@ import {
     charUpdatePrimaryWorld,
     charSetAuxWorlds,
     deleteWorldInfoWithUndo,
+    flushPendingWorldEntries,
 } from './scripts/world-info.js';
 
 import {
@@ -209,7 +210,7 @@ import {
     PAGINATION_TEMPLATE,
     waitUntilCondition,
     escapeRegex,
-    resetScrollHeight,
+    resetScrollHeights,
     onlyUnique,
     getBase64Async,
     humanFileSize,
@@ -20589,9 +20590,7 @@ export async function doNavbarIconClick() {
         // Set the height of "autoSetHeight" textareas within the drawer to their scroll height
         if (!CSS.supports('field-sizing', 'content')) {
             const textareas = $(this).closest('.drawer').find('.drawer-content textarea.autoSetHeight');
-            for (const textarea of textareas) {
-                await resetScrollHeight($(textarea));
-            }
+            resetScrollHeights(textareas);
         }
     } else if (drawerWasOpenAlready) {
         icon.toggleClass('closedIcon openIcon');
@@ -22833,9 +22832,7 @@ jQuery(async function () {
         // Set the height of "autoSetHeight" textareas within the inline-drawer to their scroll height
         if (!CSS.supports('field-sizing', 'content')) {
             const textareas = drawerContent.find('textarea.autoSetHeight');
-            for (const textarea of textareas) {
-                await resetScrollHeight($(textarea));
-            }
+            resetScrollHeights(textareas);
         }
     });
 
@@ -22927,6 +22924,7 @@ jQuery(async function () {
     document.addEventListener('click', function (e) {
         if (!(e.target instanceof HTMLElement)) return;
         if (e.target.matches('#OpenAllWIEntries')) {
+            flushPendingWorldEntries();
             document.querySelectorAll('#world_popup_entries_list .inline-drawer').forEach((/** @type {HTMLElement} */ drawer) => {
                 delay(0).then(() => toggleDrawer(drawer, true));
             });

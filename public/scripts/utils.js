@@ -917,6 +917,28 @@ export async function resetScrollHeight(element) {
 }
 
 /**
+ * Batches auto-height resize across multiple textareas in a single layout pass
+ * (all height resets, then all scrollHeight reads, then all height writes).
+ * @param {Iterable<HTMLElement> | ArrayLike<HTMLElement>} elements
+ */
+export function resetScrollHeights(elements) {
+    const list = Array.from(elements || []).filter((el) => el instanceof HTMLElement);
+    if (list.length === 0) {
+        return;
+    }
+
+    for (const el of list) {
+        el.style.height = '0px';
+    }
+
+    const heights = list.map((el) => el.scrollHeight);
+
+    for (let i = 0; i < list.length; i++) {
+        list[i].style.height = `${heights[i] + 3}px`;
+    }
+}
+
+/**
  * Sets the height of an element to its scroll height.
  * @param {JQuery<HTMLElement>} element The element to initialize the scroll height of.
  * @returns {Promise<void>} A promise that resolves when the scroll height has been initialized.
@@ -2649,7 +2671,7 @@ export function toggleDrawer(drawer, expand = true) {
 
     // Set the height of "autoSetHeight" textareas within the inline-drawer to their scroll height
     if (!CSS.supports('field-sizing', 'content')) {
-        content.querySelectorAll('textarea.autoSetHeight').forEach(resetScrollHeight);
+        resetScrollHeights(content.querySelectorAll('textarea.autoSetHeight'));
     }
 }
 

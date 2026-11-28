@@ -24,6 +24,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed duplicate node fields and Memory Graph's own world book entries being included in recall and extraction requests.
 
+### World Info
+
+- Optimized World Info editor opening and scrolling performance for large page sizes on desktop and mobile.
+
 ## v2.9.0 (2026-11-28)
 
 ### Documentation

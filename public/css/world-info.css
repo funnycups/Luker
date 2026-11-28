@@ -542,6 +542,12 @@
     overflow-y: auto;
 }
 
+#world_popup_entries_list > .world_entry {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 44px;
+    overflow-clip-margin: 8px;
+}
+
 #world_entry_bulk_toolbar {
     flex-wrap: wrap;
     gap: 6px;
