@@ -222,5 +222,89 @@ describe('dispatchXai', () => {
             await dispatchXai(ctx);
             expect(wireBody(ctx).reasoning_effort).toBe('xhigh');
         });
+
+        test('grok-4.6 and grok-4.7 forward reasoning_effort including xhigh', async () => {
+            for (const model of ['grok-4.6', 'grok-4.7']) {
+                const ctx = fakeCtx({ body: { model, reasoning_effort: 'xhigh' } });
+                await dispatchXai(ctx);
+                expect(wireBody(ctx).reasoning_effort).toBe('xhigh');
+            }
+        });
+
+        test('grok-3-mini clamps medium/xhigh/max to high so xAI does not reject unsupported effort tiers', async () => {
+            for (const effort of ['medium', 'high', 'xhigh', 'max']) {
+                const ctx = fakeCtx({ body: { model: 'grok-3-mini', reasoning_effort: effort } });
+                await dispatchXai(ctx);
+                expect(wireBody(ctx).reasoning_effort).toBe('high');
+            }
+        });
+    });
+
+    describe('per-model unsupported parameter stripping', () => {
+        function wireBody(ctx) {
+            return JSON.parse(ctx.fetch.mock.calls[0][1].body);
+        }
+
+        test('strips presence_penalty, frequency_penalty, and stop on grok-3, grok-4, grok-code, and grok-4.7', async () => {
+            for (const model of ['grok-3', 'grok-4', 'grok-4-1-fast-reasoning', 'grok-4.6', 'grok-4.7', 'grok-code-fast-1', 'x-ai/Grok-4']) {
+                const ctx = fakeCtx({
+                    body: {
+                        model,
+                        presence_penalty: 0,
+                        frequency_penalty: 0,
+                        stop: ['END'],
+                        logprobs: 5,
+                    },
+                });
+                await dispatchXai(ctx);
+                const sent = wireBody(ctx);
+                expect('presence_penalty' in sent).toBe(false);
+                expect('frequency_penalty' in sent).toBe(false);
+                expect('stop' in sent).toBe(false);
+            }
+        });
+
+        test('preserves stop on grok-4 non-reasoning variants while still dropping penalties', async () => {
+            for (const model of ['grok-4-fast-non-reasoning', 'grok-4-1-fast-non-reasoning', 'grok-4.20-non-reasoning']) {
+                const ctx = fakeCtx({
+                    body: {
+                        model,
+                        presence_penalty: 0,
+                        frequency_penalty: 0.2,
+                        stop: ['END'],
+                    },
+                });
+                await dispatchXai(ctx);
+                const sent = wireBody(ctx);
+                expect('presence_penalty' in sent).toBe(false);
+                expect('frequency_penalty' in sent).toBe(false);
+                expect(sent.stop).toEqual(['END']);
+            }
+        });
+
+        test('drops logprobs on grok-4.20+ while preserving penalties and stop on legacy grok-2', async () => {
+            const g47 = fakeCtx({ body: { model: 'grok-4.7', logprobs: 5 } });
+            await dispatchXai(g47);
+            const g47Sent = wireBody(g47);
+            expect('logprobs' in g47Sent).toBe(false);
+            expect('top_logprobs' in g47Sent).toBe(false);
+
+            const g2 = fakeCtx({
+                body: {
+                    model: 'grok-2-latest',
+                    presence_penalty: 0.3,
+                    frequency_penalty: 0.4,
+                    stop: ['STOP'],
+                    logprobs: 3,
+                },
+            });
+            await dispatchXai(g2);
+            const g2Sent = wireBody(g2);
+            expect(g2Sent.presence_penalty).toBe(0.3);
+            expect(g2Sent.frequency_penalty).toBe(0.4);
+            expect(g2Sent.stop).toEqual(['STOP']);
+            expect(g2Sent.logprobs).toBe(true);
+            expect(g2Sent.top_logprobs).toBe(3);
+        });
     });
 });

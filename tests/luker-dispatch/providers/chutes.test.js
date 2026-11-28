@@ -194,5 +194,25 @@ describe('dispatchChutes', () => {
             expect(wireBody(ctx).enable_thinking).toBeUndefined();
             expect(wireBody(ctx).reasoning_effort).toBeUndefined();
         });
+
+        test('strips unsupported model-intrinsic params for Grok and deepseek-reasoner', async () => {
+            const grokCtx = fakeCtx({
+                body: { model: 'x-ai/grok-4-0709', presence_penalty: 0, frequency_penalty: 0, stop: ['END'] },
+            });
+            await dispatchChutes(grokCtx);
+            const grokSent = wireBody(grokCtx);
+            expect('presence_penalty' in grokSent).toBe(false);
+            expect('frequency_penalty' in grokSent).toBe(false);
+            expect('stop' in grokSent).toBe(false);
+
+            const dsrCtx = fakeCtx({
+                body: { model: 'deepseek-reasoner', logprobs: 5, tools: [{ type: 'function', function: { name: 't', parameters: {} } }], tool_choice: 'required' },
+            });
+            await dispatchChutes(dsrCtx);
+            const dsrSent = wireBody(dsrCtx);
+            expect('logprobs' in dsrSent).toBe(false);
+            expect('top_logprobs' in dsrSent).toBe(false);
+            expect('tool_choice' in dsrSent).toBe(false);
+        });
     });
 });

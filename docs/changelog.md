@@ -4,6 +4,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ## Unreleased
 
+### Connections & Models
+
+- Fixed unsupported request parameters, reasoning effort mappings, and context limits across chat completion providers and OpenAI-compatible proxies, and added the Extra high reasoning effort option for Google AI Studio and Vertex AI.
+
 ### Image Generation
 
 - Changed ComfyUI sampler, model, scheduler, VAE, and LoRA listing requests to query only the required node definitions and abort upstream requests when the client disconnects.

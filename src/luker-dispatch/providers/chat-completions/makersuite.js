@@ -30,8 +30,9 @@ import {
     getConfigValue,
 } from '../../../util.js';
 import {
-    resolveGeminiModelCapabilities,
-    validateGeminiRequestCapabilities,
+    resolveModelCapabilities,
+    resolveReasoningEffort,
+    validateChatRequest,
 } from '../../../../public/scripts/lib/provider-capabilities.js';
 import {
     isStringSchemaNode,
@@ -136,7 +137,7 @@ export async function dispatchMakerSuite(ctx) {
     const includeReasoning = Boolean(body.include_reasoning);
     const aspectRatio = typeof body.request_image_aspect_ratio === 'string' ? body.request_image_aspect_ratio.trim() : '';
     const imageSize = typeof body.request_image_resolution === 'string' ? body.request_image_resolution.trim() : '';
-    const caps = resolveGeminiModelCapabilities(model);
+    const caps = resolveModelCapabilities(model, { source: useVertexAi ? 'vertexai' : 'makersuite' });
 
     const responseMimeType = body.responseMimeType ?? (body.json_schema ? 'application/json' : undefined);
     const responseSchema = body.responseSchema ?? (body.json_schema ? body.json_schema.value : undefined);
@@ -185,7 +186,8 @@ export async function dispatchMakerSuite(ctx) {
     }
 
     const hasBuiltinSearch = customTools.some(t => Object.hasOwn(t, 'googleSearch'));
-    const capabilityConflict = validateGeminiRequestCapabilities({
+    const capabilityConflict = validateChatRequest({
+        source: useVertexAi ? 'vertexai' : 'makersuite',
         model,
         requestImages,
         hasFunctionTools: functionDeclarations.length > 0,
@@ -203,21 +205,21 @@ export async function dispatchMakerSuite(ctx) {
             delete generationConfig.stopSequences;
         }
 
-        if (!caps.supportsSampling) {
+        if (caps.params.temperature === 'unsupported') {
             delete generationConfig.temperature;
             delete generationConfig.topP;
             delete generationConfig.topK;
             delete generationConfig.candidateCount;
         }
-        if (caps.supportsSeed === false) {
+        if (caps.params.seed === 'unsupported') {
             delete generationConfig.seed;
         }
 
-        const enableImageModality = requestImages && caps.imageOutput !== 'unsupported';
+        const enableImageModality = requestImages && caps.media.imageOutput !== 'unsupported';
         if (enableImageModality) {
             generationConfig.responseModalities = ['text', 'image'];
             const imageConfig = {};
-            if (imageSize && caps.imageSize) {
+            if (imageSize && caps.media.imageSize) {
                 imageConfig.imageSize = imageSize;
             }
             if (aspectRatio) {
@@ -228,7 +230,7 @@ export async function dispatchMakerSuite(ctx) {
             }
         }
 
-        const useSystemPrompt = caps.systemInstruction && Boolean(body.use_sysprompt);
+        const useSystemPrompt = caps.systemMessage !== 'unsupported' && Boolean(body.use_sysprompt);
 
         const tools = [];
         const prompt = convertGooglePrompt(body.messages, model, useSystemPrompt, getPromptNames({ body }));
@@ -244,15 +246,15 @@ export async function dispatchMakerSuite(ctx) {
             tools.push({ googleSearch: {} });
         }
 
-        if (caps.thinkingMode !== 'none') {
+        if (caps.reasoning.mode === 'thinking_level' || caps.reasoning.mode === 'thinking_budget') {
             const reasoningToken = normalizeReasoningToken(reasoningEffort);
             const thinkingConfig = { includeThoughts: includeReasoning };
 
             if (reasoningToken === 'off') {
-                if (caps.thinkingSupportsOff) {
-                    if (caps.thinkingMode === 'level') {
-                        thinkingConfig.thinkingLevel = caps.thinkingSupportsMinimal ? 'minimal' : 'low';
-                    } else {
+                if (caps.reasoning.canDisable) {
+                    if (caps.reasoning.mode === 'thinking_level') {
+                        thinkingConfig.thinkingLevel = resolveReasoningEffort('off', caps);
+                    } else if (caps.reasoning.offBehavior === 'budget_zero') {
                         thinkingConfig.thinkingBudget = 0;
                     }
                 }
@@ -298,7 +300,7 @@ export async function dispatchMakerSuite(ctx) {
                 const toolChoicePermitsPreview = functionCallingConfig?.mode !== 'NONE'
                     && (!Array.isArray(functionCallingConfig?.allowedFunctionNames)
                         || functionCallingConfig.allowedFunctionNames.includes(preview?.name));
-                if (stream && caps.streamFunctionCallArguments === 'supported' && preview && toolChoicePermitsPreview) {
+                if (stream && caps.tools.streamArguments === 'supported' && preview && toolChoicePermitsPreview) {
                     const declaration = functionDeclarations.find(fn => fn.name === preview.name);
                     const leafSchema = resolveSchemaPropertyAtPath(declaration?.parameters, preview.path);
                     if (isStringSchemaNode(leafSchema)) {

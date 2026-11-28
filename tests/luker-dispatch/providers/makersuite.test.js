@@ -536,6 +536,34 @@ describe('dispatchMakerSuite', () => {
             expect(thinkingConfigFromCtx(ctx).thinkingLevel).toBe('low');
         });
 
+        test('gemini-3.8-flash + off or minimal → thinkingLevel === low (minimal deprecated)', async () => {
+            for (const effort of ['off', 'minimal']) {
+                const ctx = fakeCtx({ body: { model: 'gemini-3.8-flash', reasoning_effort: effort } });
+                await dispatchMakerSuite(ctx);
+                expect(thinkingConfigFromCtx(ctx).thinkingLevel).toBe('low');
+            }
+        });
+
+        test('gemini-4-neon and gemini-4-hydrogen forward xhigh while gemini-4-argon clamps xhigh to high', async () => {
+            for (const model of ['gemini-4-neon', 'gemini-4-hydrogen']) {
+                const ctx = fakeCtx({ body: { model, reasoning_effort: 'xhigh' } });
+                await dispatchMakerSuite(ctx);
+                expect(thinkingConfigFromCtx(ctx).thinkingLevel).toBe('xhigh');
+            }
+
+            const argon = fakeCtx({ body: { model: 'gemini-4-argon', reasoning_effort: 'xhigh' } });
+            await dispatchMakerSuite(argon);
+            expect(thinkingConfigFromCtx(argon).thinkingLevel).toBe('high');
+        });
+
+        test('gemini-5-pro uses thinkingLevel instead of legacy integer thinkingBudget', async () => {
+            const ctx = fakeCtx({ body: { model: 'gemini-5-pro', reasoning_effort: 'high' } });
+            await dispatchMakerSuite(ctx);
+            const cfg = thinkingConfigFromCtx(ctx);
+            expect(cfg.thinkingLevel).toBe('high');
+            expect(cfg.thinkingBudget).toBeUndefined();
+        });
+
         test('gemini-2.5-flash-lite + off → thinkingBudget === 0', async () => {
             const ctx = fakeCtx({ body: { model: 'gemini-2.5-flash-lite', reasoning_effort: 'off' } });
             await dispatchMakerSuite(ctx);

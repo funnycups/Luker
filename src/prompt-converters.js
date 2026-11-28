@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import { getConfigValue, tryParse } from './util.js';
-import { resolveGeminiModelCapabilities } from '../public/scripts/lib/provider-capabilities.js';
+import {
+    resolveModelCapabilities,
+    resolveReasoningEffort,
+} from '../public/scripts/lib/provider-capabilities.js';
 
 const PROMPT_PLACEHOLDER = getConfigValue('promptPlaceholder', 'Let\'s get started.');
 
@@ -634,8 +637,8 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
     const toolNameMap = {};
     const genuineToolCallIds = new Set();
 
-    const geminiCaps = resolveGeminiModelCapabilities(model);
-    const noPrefillModel = geminiCaps.noPrefill;
+    const geminiCaps = resolveModelCapabilities(model, { source: 'gemini' });
+    const noPrefillModel = geminiCaps.prefill === 'unsupported';
 
     const contents = [];
     messages.forEach((message, index) => {
@@ -866,7 +869,7 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
                     };
 
                     // https://ai.google.dev/gemini-api/docs/gemini-3#media_resolution
-                    if (geminiCaps.supportsMediaResolution && mediaResolution) {
+                    if (geminiCaps.media.mediaResolution && mediaResolution) {
                         part.mediaResolution = {
                             level: mediaResolution,
                         };
@@ -927,7 +930,7 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
 
         // https://ai.google.dev/gemini-api/docs/gemini-3#migrating_from_other_models
         // Inject stored thought signatures, or fall back to bypass magic for Gemini 3/4
-        if (geminiCaps.supportsThoughtSignature) {
+        if (geminiCaps.media.thoughtSignature) {
             const skipSignatureMagic = 'skip_thought_signature_validator';
             const textSignature = message.signature;
 
@@ -937,12 +940,12 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
                 }
                 if (enableThoughtSignatures && textSignature && typeof part.text === 'string') {
                     part.thoughtSignature = textSignature;
-                } else if (geminiCaps.requiresToolThoughtSignature) {
+                } else if (geminiCaps.media.requiresToolThoughtSignature) {
                     // Gemini 3/4: Fall back to bypass magic for function calls (mandatory) and images
                     if (part.functionCall && !part.thoughtSignature) {
                         part.thoughtSignature = skipSignatureMagic;
                     }
-                    if (geminiCaps.requiresImageThoughtSignature && message.role === 'model') {
+                    if (geminiCaps.media.requiresImageThoughtSignature && message.role === 'model') {
                         if (typeof part.text === 'string' || part.inlineData) {
                             part.thoughtSignature = skipSignatureMagic;
                         }
@@ -1671,83 +1674,12 @@ export function calculateGoogleBudgetTokens(maxTokens, reasoningEffort, model) {
         return budgetTokens;
     }
 
-    function getGemini3FlashBudget() {
-        // https://ai.google.dev/gemini-api/docs/models/gemini-3.7-flash
-        // Gemini 4 (Argon) drops `minimal` like Gemini 3.7 Flash and the Pro tier.
-        const noMinimalThinking = /gemini-3\.7-flash/.test(model) || /gemini-4/.test(model);
-        switch (reasoningEffort) {
-            case REASONING_EFFORT.auto:
-                return null;
-            case REASONING_EFFORT.min:
-            case 'minimal':
-                return noMinimalThinking ? 'low' : 'minimal';
-            case REASONING_EFFORT.low:
-                return 'low';
-            case REASONING_EFFORT.medium:
-                return 'medium';
-            case REASONING_EFFORT.high:
-                return 'high';
-            case REASONING_EFFORT.max:
-            case 'xhigh':
-                return 'high';
+    const geminiCaps = resolveModelCapabilities(model, { source: 'gemini' });
+    if (geminiCaps.reasoning.mode === 'thinking_level') {
+        if (reasoningEffort === 'off') {
+            return null;
         }
-
-        return null;
-    }
-
-    function getGemini3ProBudget() {
-        // Gemini 3.0 Pro only has low/high; 3.1+ adds medium.
-        const supportsMedium = /gemini-3\.[1-9]\d*-pro/.test(model);
-        switch (reasoningEffort) {
-            case REASONING_EFFORT.auto:
-                return null;
-            case REASONING_EFFORT.min:
-            case 'minimal':
-                return 'low';
-            case REASONING_EFFORT.low:
-                return 'low';
-            case REASONING_EFFORT.medium:
-                return supportsMedium ? 'medium' : 'low';
-            case REASONING_EFFORT.high:
-                return 'high';
-            case REASONING_EFFORT.max:
-            case 'xhigh':
-                return 'high';
-        }
-
-        return null;
-    }
-
-    function getNanoBananaBudget() {
-        // https://ai.google.dev/gemini-api/docs/image-generation (verified 2026-11-25)
-        // Nano Banana 2.1 accepts thinkingLevel: minimal | medium | high.
-        switch (reasoningEffort) {
-            case REASONING_EFFORT.auto:
-                return null;
-            case REASONING_EFFORT.min:
-            case 'minimal':
-            case REASONING_EFFORT.low:
-                return 'minimal';
-            case REASONING_EFFORT.medium:
-                return 'medium';
-            case REASONING_EFFORT.high:
-            case REASONING_EFFORT.max:
-            case 'xhigh':
-                return 'high';
-        }
-        return null;
-    }
-
-    if (/nano-banana/i.test(model)) {
-        return getNanoBananaBudget();
-    }
-
-    if (/gemini-3[.\d]*-pro/.test(model)) {
-        return getGemini3ProBudget();
-    }
-
-    if (/gemini-3[.\d]*-flash/.test(model) || /gemini-4/.test(model)) {
-        return getGemini3FlashBudget();
+        return resolveReasoningEffort(reasoningEffort, geminiCaps) ?? null;
     }
 
     if (/flash-lite/.test(model)) {

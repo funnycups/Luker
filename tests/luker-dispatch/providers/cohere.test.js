@@ -291,4 +291,26 @@ describe('dispatchCohere', () => {
         const body = JSON.parse(init.body);
         expect(body.thinking).toBeUndefined();
     });
+
+    test('omits zero penalties, forwards single positive penalty clamped to [0, 1], and rejects simultaneous positive penalties', async () => {
+        const bothZero = fakeCtx({ body: { model: 'command-a-03-2025', frequency_penalty: 0, presence_penalty: 0 } });
+        await dispatchCohere(bothZero);
+        const bothZeroBody = JSON.parse(bothZero.fetch.mock.calls[0][1].body);
+        expect('frequency_penalty' in bothZeroBody).toBe(false);
+        expect('presence_penalty' in bothZeroBody).toBe(false);
+
+        const freqOnly = fakeCtx({ body: { model: 'command-a-03-2025', frequency_penalty: 1.5, presence_penalty: 0 } });
+        await dispatchCohere(freqOnly);
+        const freqBody = JSON.parse(freqOnly.fetch.mock.calls[0][1].body);
+        expect(freqBody.frequency_penalty).toBe(1);
+        expect('presence_penalty' in freqBody).toBe(false);
+
+        const bothPositive = fakeCtx({ body: { model: 'command-a-03-2025', frequency_penalty: 0.4, presence_penalty: 0.2 } });
+        await dispatchCohere(bothPositive);
+        expect(bothPositive.fetch).not.toHaveBeenCalled();
+        expect(bothPositive._emitted.find(e => e.kind === 'head')?.data.status).toBe(400);
+        const payload = JSON.parse(new TextDecoder().decode(bothPositive._emitted.find(e => e.kind === 'chunk').data));
+        expect(payload.error.code).toBe('cohere_penalties_mutually_exclusive');
+        expect(payload.error.non_retryable).toBe(true);
+    });
 });

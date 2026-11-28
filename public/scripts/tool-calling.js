@@ -11,7 +11,7 @@ import { enumTypes, SlashCommandEnumValue } from './slash-commands/SlashCommandE
 import { SlashCommandParser } from './slash-commands/SlashCommandParser.js';
 import { slashCommandReturnHelper } from './slash-commands/SlashCommandReturnHelper.js';
 import { isTrueBoolean } from './utils.js';
-import { resolveGeminiModelCapabilities, resolveOpenAIModelCapabilities } from './lib/provider-capabilities.js';
+import { resolveModelCapabilities } from './lib/provider-capabilities.js';
 
 /**
  * @typedef {object} ToolInvocation
@@ -748,14 +748,14 @@ export class ToolManager {
         // Plain-text function calling does not send native `tools` upstream and remains usable.
         if (!plainTextEnabled
             && [chat_completion_sources.OPENAI, chat_completion_sources.AZURE_OPENAI].includes(settings.chat_completion_source)
-            && !resolveOpenAIModelCapabilities(model).chatCompletionsSupportsTools) {
+            && resolveModelCapabilities(model, { source: settings.chat_completion_source }).tools.chatCompletions === 'unsupported') {
             return false;
         }
 
         // Gemini image-generation models and Gemma 3 do not support native function declarations.
         if (!plainTextEnabled
             && [chat_completion_sources.MAKERSUITE, chat_completion_sources.VERTEXAI].includes(settings.chat_completion_source)
-            && resolveGeminiModelCapabilities(model).functionCalling === 'unsupported') {
+            && resolveModelCapabilities(model, { source: settings.chat_completion_source }).tools.functionCalling === 'unsupported') {
             return false;
         }
 

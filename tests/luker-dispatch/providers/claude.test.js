@@ -512,6 +512,35 @@ describe('dispatchClaude', () => {
             const { sent } = await send({ model: 'claude-opus-4-5', max_tokens: 8192, reasoning_effort: 'min' });
             expect(sent.thinking).toEqual({ type: 'enabled', budget_tokens: 1024 });
         });
+
+        test('opus-4-6 and sonnet-4-6 clamp xhigh to high so Anthropic does not reject xhigh', async () => {
+            const prevEnv = process.env.SILLYTAVERN_CLAUDE_ENABLEADAPTIVETHINKING;
+            process.env.SILLYTAVERN_CLAUDE_ENABLEADAPTIVETHINKING = 'true';
+            try {
+                for (const model of ['claude-opus-4-6', 'claude-sonnet-4-6']) {
+                    const { sent } = await send({ model, reasoning_effort: 'xhigh' });
+                    expect(sent.thinking).toEqual({ type: 'adaptive' });
+                    expect(sent.output_config?.effort).toBe('high');
+                }
+            } finally {
+                if (prevEnv === undefined) delete process.env.SILLYTAVERN_CLAUDE_ENABLEADAPTIVETHINKING;
+                else process.env.SILLYTAVERN_CLAUDE_ENABLEADAPTIVETHINKING = prevEnv;
+            }
+        });
+
+        test('verbosity emits effort-2025-11-24 beta header only for opus-4-5 and omits it on GA opus-4-6+ / Claude 5', async () => {
+            const opus45 = fakeCtx({ body: { model: 'claude-opus-4-5', verbosity: 'medium' } });
+            await dispatchClaude(opus45);
+            expect(opus45.fetch.mock.calls[0][1].headers['anthropic-beta']).toContain('effort-2025-11-24');
+
+            for (const model of ['claude-opus-4-6', 'claude-opus-5-5']) {
+                const ctx = fakeCtx({ body: { model, verbosity: 'medium' } });
+                await dispatchClaude(ctx);
+                const [, init] = ctx.fetch.mock.calls[0];
+                expect(init.headers['anthropic-beta']).toBeUndefined();
+                expect(JSON.parse(init.body).output_config?.effort).toBe('medium');
+            }
+        });
     });
 
     describe('structured output and forced tool capability rules', () => {

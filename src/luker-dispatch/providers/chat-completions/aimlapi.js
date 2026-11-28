@@ -13,6 +13,7 @@ import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { passthroughReasoningEffort } from './reasoning-params.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
+import { normalizeChatRequest } from '../../../../public/scripts/lib/provider-capabilities.js';
 
 const API_AIMLAPI = 'https://api.aimlapi.com/v1';
 
@@ -91,6 +92,7 @@ export async function dispatchAimlapi(ctx) {
             'Authorization': 'Bearer ' + apiKey,
             ...AIMLAPI_HEADERS,
         };
+        normalizeChatRequest(requestBody, { source: 'aimlapi', model: body.model, resolvedEffort: bodyParams.reasoning_effort });
         applyAdditionalParameters(requestBody, headers, body);
         ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(headers, apiKey, ['authorization']), requestBody);
 

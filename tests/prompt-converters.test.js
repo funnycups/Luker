@@ -266,7 +266,22 @@ describe('calculateGoogleBudgetTokens', () => {
 
         test('high returns high', () => expect(mod.calculateGoogleBudgetTokens(8192, 'high', 'gemini-4-argon')).toBe('high'));
 
-        test('max returns high', () => expect(mod.calculateGoogleBudgetTokens(8192, 'max', 'gemini-4-argon')).toBe('high'));
+        test('max returns high on argon and xhigh on neon/hydrogen', () => {
+            expect(mod.calculateGoogleBudgetTokens(8192, 'max', 'gemini-4-argon')).toBe('high');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'xhigh', 'gemini-4-argon')).toBe('high');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'xhigh', 'gemini-4-neon')).toBe('xhigh');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'xhigh', 'gemini-4-hydrogen')).toBe('xhigh');
+        });
+
+        test('gemini-3.8-flash degrades minimal to low while gemini-3.6-flash keeps minimal', () => {
+            expect(mod.calculateGoogleBudgetTokens(8192, 'minimal', 'gemini-3.8-flash')).toBe('low');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'minimal', 'gemini-3.6-flash')).toBe('minimal');
+        });
+
+        test('gemini-5+ uses thinkingLevel strings', () => {
+            expect(mod.calculateGoogleBudgetTokens(8192, 'high', 'gemini-5-pro')).toBe('high');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'minimal', 'gemini-5-pro')).toBe('low');
+        });
     });
 
     describe('flash (non-gemini-3)', () => {

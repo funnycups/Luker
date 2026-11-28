@@ -20,6 +20,7 @@ import {
     relayUpstreamResponse,
     resolveClaudeCacheConfig,
 } from './upstream-relay.js';
+import { normalizeChatRequest } from '../../../../public/scripts/lib/provider-capabilities.js';
 
 const API_ELECTRONHUB = 'https://api.electronhub.ai/v1';
 
@@ -107,6 +108,7 @@ export async function dispatchElectronHub(ctx) {
             'Content-Type': 'application/json',
             'Authorization': 'Bearer ' + apiKey,
         };
+        normalizeChatRequest(requestBody, { source: 'electronhub', model: body.model, resolvedEffort: bodyParams.reasoning?.effort });
         applyAdditionalParameters(requestBody, headers, body);
         ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(headers, apiKey, ['authorization']), requestBody);
 

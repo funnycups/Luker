@@ -6,24 +6,21 @@ import { dispatchLog as console } from '../../logging.js';
 // Consumes a DispatchContext (see src/luker-dispatch/context.js) and emits
 // head/chunk/end/error events; never touches Express request/response.
 
-import {
-    AZURE_OPENAI_KEYS,
-    OPENAI_FIXED_REASONING_EFFORT,
-    OPENAI_REASONING_EFFORT_MODELS,
-} from '../../../constants.js';
+import { AZURE_OPENAI_KEYS } from '../../../constants.js';
 import { SECRET_KEYS } from '../../../endpoints/secrets.js';
 import { stripNonChatReplayFields } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';
-import { resolveOpenAIEffort } from './reasoning-params.js';
 import {
     emitCapabilityConflict,
     handleProviderDispatchError,
     relayUpstreamResponse,
 } from './upstream-relay.js';
 import {
-    resolveOpenAIModelCapabilities,
-    validateOpenAIChatCapabilities,
+    normalizeChatRequest,
+    resolveModelCapabilities,
+    resolveReasoningEffort,
+    validateChatRequest,
 } from '../../../../public/scripts/lib/provider-capabilities.js';
 
 /**
@@ -48,8 +45,9 @@ export async function dispatchAzureOpenAI(ctx) {
     }
 
     try {
-        if (Array.isArray(body.tools) && body.tools.length > 0) {
-            const capabilityConflict = validateOpenAIChatCapabilities({ model: body.model, hasTools: true });
+        const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+        if (hasTools) {
+            const capabilityConflict = validateChatRequest({ source: 'azure_openai', model: body.model, hasTools: true });
             if (capabilityConflict) {
                 emitCapabilityConflict(ctx, capabilityConflict, 'Azure OpenAI');
                 return;
@@ -85,13 +83,22 @@ export async function dispatchAzureOpenAI(ctx) {
             apiRequestBody.logprobs = true;
         }
 
-        // Reasoning effort gating.
-        const azureFixed = OPENAI_FIXED_REASONING_EFFORT[body.model];
-        const supportsAzureReasoningEffort = OPENAI_REASONING_EFFORT_MODELS.includes(body.model)
-            || resolveOpenAIModelCapabilities(body.model).supportsReasoningEffort;
-        apiRequestBody.reasoning_effort = supportsAzureReasoningEffort
-            ? (azureFixed ?? resolveOpenAIEffort(body.reasoning_effort, body.model))
+        // Reasoning effort gating driven by the canonical capability table.
+        const caps = resolveModelCapabilities(body.model, { source: 'azure_openai' });
+        const rawEffort = (hasTools && caps.reasoning.azureToolsDisableReasoning)
+            ? 'off'
+            : body.reasoning_effort;
+        const resolvedEffort = caps.reasoning.mode === 'effort'
+            ? resolveReasoningEffort(rawEffort, caps)
             : undefined;
+        apiRequestBody.reasoning_effort = resolvedEffort;
+
+        // Unified capability normalization before applying user custom_include_body overrides.
+        normalizeChatRequest(apiRequestBody, {
+            source: 'azure_openai',
+            model: body.model,
+            resolvedEffort,
+        });
 
         const url = new URL(`/openai/deployments/${azure_deployment_name}/chat/completions`, azure_base_url);
         url.searchParams.set('api-version', azure_api_version);

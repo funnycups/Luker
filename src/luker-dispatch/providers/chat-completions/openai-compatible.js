@@ -16,8 +16,6 @@ import { dispatchLog as console } from '../../logging.js';
 import {
     CHAT_COMPLETION_SOURCES,
     GEMINI_SAFETY,
-    OPENAI_FIXED_REASONING_EFFORT,
-    OPENAI_REASONING_EFFORT_MODELS,
     OPENROUTER_HEADERS,
     POLLINATIONS_ENDPOINT,
     SILICONFLOW_ENDPOINT,
@@ -29,7 +27,6 @@ import { getCookieSecret } from '../../../users.js';
 import { TEXT_COMPLETION_MODELS } from '../../../endpoints/tokenizers.js';
 import {
     getConfigValue,
-    modelIdMatchesFamily,
     uuidv4,
 } from '../../../util.js';
 import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
@@ -48,7 +45,7 @@ import {
 } from '../../../prompt-converters.js';
 import { GeminiHistoryCache } from '../../gemini-history-cache.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
-import { resolveOpenAIEffort, passthroughReasoningEffort, applyReasoningExclude, normalizeReasoningToken } from './reasoning-params.js';
+import { passthroughReasoningEffort, applyReasoningExclude, normalizeReasoningToken } from './reasoning-params.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import {
     emitCapabilityConflict,
@@ -57,8 +54,10 @@ import {
     resolveClaudeCacheConfig,
 } from './upstream-relay.js';
 import {
-    resolveOpenAIModelCapabilities,
-    validateOpenAIChatCapabilities,
+    normalizeChatRequest,
+    resolveModelCapabilities,
+    resolveReasoningEffort,
+    validateChatRequest,
 } from '../../../../public/scripts/lib/provider-capabilities.js';
 
 const geminiHistoryCache = new GeminiHistoryCache();
@@ -350,7 +349,10 @@ async function resolvePerplexity(ctx) {
     /** @type {any} */
     const bodyParams = {};
     const effort = passthroughReasoningEffort(body.reasoning_effort);
-    if (effort) bodyParams.reasoning_effort = effort;
+    const perplexityCaps = resolveModelCapabilities(body.model, { source: CHAT_COMPLETION_SOURCES.PERPLEXITY });
+    if (effort && perplexityCaps.reasoning.mode !== 'none') {
+        bodyParams.reasoning_effort = effort;
+    }
     body.messages = postProcessPrompt(stripNonChatReplayFields(body.messages), PROMPT_PROCESSING_TYPE.STRICT, getPromptNames(shim(ctx)));
     if (body.json_schema) {
         bodyParams.response_format = {
@@ -369,16 +371,17 @@ async function resolveGroq(ctx) {
     const headers = {};
     /** @type {any} */
     const bodyParams = {};
-    // Groq only accepts reasoning_effort on Qwen3 and GPT-OSS models; other
-    // models reject a non-default value with a 400. GPT-OSS does not support
-    // reasoning_format, so it is only used to hide reasoning elsewhere.
-    const isGroqGptOss = /gpt-oss/i.test(body.model);
-    const groqSupportsEffort = /qwen3|gpt-oss/i.test(body.model);
+    const groqCaps = resolveModelCapabilities(body.model, { source: CHAT_COMPLETION_SOURCES.GROQ });
     const groqToken = normalizeReasoningToken(body.reasoning_effort);
     if (groqToken === 'off') {
-        if (!isGroqGptOss) bodyParams.reasoning_format = 'hidden';
-    } else if (groqToken !== 'auto' && groqSupportsEffort) {
-        bodyParams.reasoning_effort = groqToken;
+        if (groqCaps.reasoning.offBehavior === 'none') {
+            bodyParams.reasoning_effort = 'none';
+        } else if (groqCaps.reasoning.offBehavior === 'hidden_format' && groqCaps.reasoning.supportsReasoningFormat) {
+            bodyParams.reasoning_format = 'hidden';
+        }
+    } else if (groqToken !== 'auto' && groqCaps.reasoning.mode === 'effort') {
+        const effort = resolveReasoningEffort(groqToken, groqCaps);
+        if (effort) bodyParams.reasoning_effort = effort;
     }
     if (body.json_schema) {
         bodyParams.response_format = {
@@ -504,53 +507,32 @@ function applyKimiPartial(messages, content, name) {
     messages.push(injected);
 }
 
-/**
- * Kimi reasoning params differ per model family (platform.moonshot.ai docs):
- *   kimi-k3        — top-level `reasoning_effort` (low/high/max), thinking always on
- *   kimi-k2.6      — `thinking.type` enabled/disabled
- *   kimi-k2.7-code — thinking always on, only `enabled` accepted
- * Other models accept neither field.
- *
- * Family detection matches on the LAST path segment so vendor-prefixed ids
- * (moonshotai/kimi-k3, moonshot/kimi-k2.6, ...) resolve to the same family.
- */
-function getKimiModelFamily(model) {
-    if (modelIdMatchesFamily(model, /^kimi-k3/)) {
-        return 'k3';
-    }
-    if (modelIdMatchesFamily(model, /^kimi-k2\.7-code/)) {
-        return 'k2.7-code';
-    }
-    if (modelIdMatchesFamily(model, /^kimi-k2\.6/)) {
-        return 'k2.6';
-    }
-    return null;
-}
-
 function applyMoonshotReasoningParams(bodyParams, model, effort) {
     const token = normalizeReasoningToken(effort);
-    const family = getKimiModelFamily(model);
-    if (family === 'k3') {
-        if (token === 'auto' || token === 'off') {
-            return;
-        }
-        // K3 accepts low/high/max only; the canonical buckets collapse onto them.
-        const K3_EFFORT_MAP = { minimal: 'low', low: 'low', medium: 'high', high: 'high', xhigh: 'high', max: 'max' };
-        bodyParams.reasoning_effort = K3_EFFORT_MAP[token];
+    const caps = resolveModelCapabilities(model, { source: CHAT_COMPLETION_SOURCES.MOONSHOT });
+    if (caps.reasoning.mode === 'effort') {
+        const mapped = resolveReasoningEffort(token, caps);
+        if (mapped) bodyParams.reasoning_effort = mapped;
         return;
     }
-    if (family === 'k2.7-code') {
-        if (token === 'off') {
-            return;
-        }
-        bodyParams.thinking = { type: 'enabled' };
+    if (caps.reasoning.mode !== 'thinking_toggle') {
         return;
     }
-    if (family === 'k2.6') {
+    if (caps.reasoning.alwaysOn) {
+        if (token !== 'off') {
+            bodyParams.thinking = { type: 'enabled' };
+        }
+        return;
+    }
+    if (caps.reasoning.preservesHistoryKey === 'keep_all') {
         // keep:'all' = Preserved Thinking. K2.6's server default is keep:null,
         // which silently drops echoed historical reasoning_content — without
         // this, the reasoning we replay from chat history is ignored upstream.
         bodyParams.thinking = { type: token === 'off' ? 'disabled' : 'enabled', keep: 'all' };
+        return;
+    }
+    if (token !== 'auto') {
+        bodyParams.thinking = { type: token === 'off' ? 'disabled' : 'enabled' };
     }
 }
 
@@ -591,10 +573,16 @@ async function resolveZai(ctx) {
     const headers = { 'Accept-Language': 'en-US,en' };
     /** @type {any} */
     const bodyParams = {};
+    const zaiCaps = resolveModelCapabilities(body.model, { source: CHAT_COMPLETION_SOURCES.ZAI });
     const zaiToken = normalizeReasoningToken(body.reasoning_effort);
-    if (zaiToken !== 'auto') {
-        bodyParams.thinking = { type: zaiToken === 'off' ? 'disabled' : 'enabled' };
-        if (zaiToken !== 'off') {
+    if (zaiToken === 'off') {
+        // Always-thinking models (e.g. glm-5.3) reject `thinking: { type: "disabled" }`.
+        if (!zaiCaps.reasoning.alwaysOn && zaiCaps.reasoning.canDisable) {
+            bodyParams.thinking = { type: 'disabled' };
+        }
+    } else if (zaiToken !== 'auto') {
+        bodyParams.thinking = { type: 'enabled' };
+        if (zaiCaps.reasoning.mode !== 'thinking_toggle') {
             bodyParams.reasoning_effort = zaiToken;
         }
     }
@@ -699,23 +687,20 @@ export async function dispatchOpenAICompatible(ctx) {
         const isTextCompletion = detectTextCompletion(body);
         const { apiUrl, apiKey, headers, bodyParams, geminiCacheOptions } = await resolver(ctx);
 
-        // Reasoning effort. Official OpenAI stays on the model allowlist.
-        // Custom forwards any resolved effort: the endpoint may be a proxy
-        // whose model names are not in OPENAI_REASONING_EFFORT_MODELS.
+        // Reasoning effort. Official OpenAI is gated by the declarative capability table.
+        // Custom forwards any resolved effort: the endpoint may be a proxy for any model.
+        const modelCaps = resolveModelCapabilities(body.model, { source });
         if (source === CHAT_COMPLETION_SOURCES.CUSTOM) {
             const effort = passthroughReasoningEffort(body.reasoning_effort);
             if (effort) bodyParams.reasoning_effort = effort;
-        } else if (source === CHAT_COMPLETION_SOURCES.OPENAI
-            && (OPENAI_REASONING_EFFORT_MODELS.includes(body.model)
-                || resolveOpenAIModelCapabilities(body.model).supportsReasoningEffort)) {
-            const fixed = OPENAI_FIXED_REASONING_EFFORT[body.model];
-            const effort = fixed ?? resolveOpenAIEffort(body.reasoning_effort, body.model);
+        } else if (source === CHAT_COMPLETION_SOURCES.OPENAI && modelCaps.reasoning.mode === 'effort') {
+            const effort = resolveReasoningEffort(body.reasoning_effort, modelCaps);
             if (effort) bodyParams.reasoning_effort = effort;
         }
 
         // Verbosity — OPENAI/CUSTOM only, gated by model capability.
         if (body.verbosity && [CHAT_COMPLETION_SOURCES.CUSTOM, CHAT_COMPLETION_SOURCES.OPENAI].includes(source)) {
-            if (resolveOpenAIModelCapabilities(body.model).supportsVerbosity) {
+            if (modelCaps.params.verbosity === 'supported') {
                 bodyParams.verbosity = body.verbosity;
             }
         }
@@ -742,7 +727,7 @@ export async function dispatchOpenAICompatible(ctx) {
         // Tools/tool_choice (chat-completion only).
         if (!isTextCompletion && Array.isArray(body.tools) && body.tools.length > 0) {
             if (source === CHAT_COMPLETION_SOURCES.OPENAI) {
-                const capabilityConflict = validateOpenAIChatCapabilities({ model: body.model, hasTools: true });
+                const capabilityConflict = validateChatRequest({ source, model: body.model, hasTools: true });
                 if (capabilityConflict) {
                     emitCapabilityConflict(ctx, capabilityConflict, 'OpenAI');
                     return;
@@ -793,6 +778,17 @@ export async function dispatchOpenAICompatible(ctx) {
             }
             console.debug('OpenRouter Gemini history cache:', plan);
         }
+
+        // Unified capability normalization before applying user custom_include_body overrides.
+        const thinkingActive = bodyParams.thinking?.type === 'enabled'
+            ? true
+            : (typeof bodyParams.enable_thinking === 'boolean' ? bodyParams.enable_thinking : undefined);
+        normalizeChatRequest(requestBody, {
+            source,
+            model: body.model,
+            resolvedEffort: bodyParams.reasoning_effort ?? bodyParams.reasoning?.effort,
+            reasoningActive: thinkingActive,
+        });
 
         applyAdditionalParameters(requestBody, headers, body);
 

@@ -214,6 +214,20 @@ describe('dispatchMinimax', () => {
         expect(JSON.parse(m3Ctx.fetch.mock.calls[0][1].body).max_tokens).toBe(8192);
     });
 
+    test('MiniMax-M3.1-Flash omits disabled thinking on off and backend clamps temperature to (0, 1]', async () => {
+        const m31Off = fakeCtx({ body: { model: 'MiniMax-M3.1-Flash', reasoning_effort: 'off', temperature: 0 } });
+        await dispatchMinimax(m31Off);
+        const m31Body = JSON.parse(m31Off.fetch.mock.calls[0][1].body);
+        expect(m31Body.thinking).toBeUndefined();
+        expect(m31Body.reasoning_effort).toBeUndefined();
+        expect(m31Body.temperature).toBeGreaterThan(0);
+        expect(m31Body.temperature).toBeLessThanOrEqual(1);
+
+        const highTemp = fakeCtx({ body: { model: 'MiniMax-M3', temperature: 1.8 } });
+        await dispatchMinimax(highTemp);
+        expect(JSON.parse(highTemp.fetch.mock.calls[0][1].body).temperature).toBe(1);
+    });
+
     test('strips foreign replay fields before merging consecutive same-role assistant messages', async () => {
         const ctx = fakeCtx({
             body: {
