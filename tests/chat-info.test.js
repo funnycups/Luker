@@ -10,11 +10,11 @@ process.env.SILLYTAVERN_BACKUPS_CHAT_MAXTOTALBACKUPS = '-1';
 process.env.SILLYTAVERN_BACKUPS_CHAT_THROTTLEINTERVAL = '0';
 process.env.SILLYTAVERN_BACKUPS_CHAT_CHECKINTEGRITY = 'true';
 
-/** @type {import('../src/endpoints/chats.js')} */
+/** @type {import('../src/chats/transforms.js')} */
 let chats;
 
 beforeAll(async () => {
-    chats = await import('../src/endpoints/chats.js');
+    chats = await import('../src/chats/transforms.js');
 });
 
 function makeChatJsonl() {
