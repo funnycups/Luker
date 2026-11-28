@@ -91,4 +91,81 @@ describe('backups endpoint /api/backups/chat/*', () => {
         expect((await request(app).post('/api/backups/chat/download').send({})).status).toBe(400);
         expect((await request(app).post('/api/backups/chat/download').send({ name: null })).status).toBe(400);
     });
+
+    test('POST /api/backups/chat/prune rejects non-boolean dryRun with 400', async () => {
+        const backupsDir = path.join(caseDir, 'backups');
+        fs.mkdirSync(backupsDir, { recursive: true });
+        const app = makeApp(backupsDir);
+
+        expect((await request(app).post('/api/backups/chat/prune').send({ dryRun: 'yes' })).status).toBe(400);
+        expect((await request(app).post('/api/backups/chat/prune').send({ dryRun: 1 })).status).toBe(400);
+    });
+
+    test('POST /api/backups/chat/prune previews with dryRun and prunes to latest 1 per character while preserving non-native files', async () => {
+        const backupsDir = path.join(caseDir, 'backups');
+        fs.mkdirSync(backupsDir, { recursive: true });
+
+        const writeWithMtime = (name, content, mtimeMs) => {
+            const p = path.join(backupsDir, name);
+            fs.writeFileSync(p, content, 'utf8');
+            fs.utimesSync(p, mtimeMs / 1000, mtimeMs / 1000);
+        };
+
+        writeWithMtime('chat_alice_20260101-100000.jsonl', 'alice-old', 1000);
+        writeWithMtime('chat_alice_20260101-110000.jsonl', 'alice-new', 2000);
+        writeWithMtime('chat_bob_20260101-100000.jsonl', 'bob-old', 1000);
+        writeWithMtime('chat_bob_20260101-110000.jsonl', 'bob-new', 2000);
+        writeWithMtime('chat_manual.jsonl', 'manual-keep', 500);
+        writeWithMtime('settings_tester_20260101-100000.json', '{"s":1}', 1000);
+
+        const app = makeApp(backupsDir);
+        const expectedBytes = Buffer.byteLength('alice-old') + Buffer.byteLength('bob-old');
+
+        const dryRes = await request(app).post('/api/backups/chat/prune').send({ dryRun: true });
+        expect(dryRes.status).toBe(200);
+        expect(dryRes.body).toEqual({
+            ok: true,
+            dryRun: true,
+            deletedCount: 2,
+            freedBytes: expectedBytes,
+            keptCount: 2,
+        });
+        expect(fs.readdirSync(backupsDir)).toHaveLength(6);
+
+        const liveRes = await request(app).post('/api/backups/chat/prune').send({});
+        expect(liveRes.status).toBe(200);
+        expect(liveRes.body).toEqual({
+            ok: true,
+            dryRun: false,
+            deletedCount: 2,
+            freedBytes: expectedBytes,
+            keptCount: 2,
+        });
+        expect(fs.readdirSync(backupsDir).sort()).toEqual([
+            'chat_alice_20260101-110000.jsonl',
+            'chat_bob_20260101-110000.jsonl',
+            'chat_manual.jsonl',
+            'settings_tester_20260101-100000.json',
+        ]);
+    });
+
+    test('POST /api/backups/chat/prune returns zero counts on missing directory and 500 on non-directory', async () => {
+        const missingDir = path.join(caseDir, 'no-such-dir');
+        const missingRes = await request(makeApp(missingDir)).post('/api/backups/chat/prune').send({});
+        expect(missingRes.status).toBe(200);
+        expect(missingRes.body).toEqual({
+            ok: true,
+            dryRun: false,
+            deletedCount: 0,
+            freedBytes: 0,
+            keptCount: 0,
+        });
+
+        const fileNotDir = path.join(caseDir, 'backups-file');
+        fs.writeFileSync(fileNotDir, 'not a dir', 'utf8');
+        const errRes = await request(makeApp(fileNotDir)).post('/api/backups/chat/prune').send({});
+        expect(errRes.status).toBe(500);
+        expect(typeof errRes.body?.error).toBe('string');
+        expect(errRes.body.error.length).toBeGreaterThan(0);
+    });
 });

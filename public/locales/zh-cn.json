@@ -8518,5 +8518,16 @@
     "Enter a theme preset name:": "请输入主题预设名称：",
     "Theme imported": "主题已导入",
     "Failed to load preset.": "加载预设失败。",
-    "Failed to load template.": "加载模板失败。"
+    "Failed to load template.": "加载模板失败。",
+    "Keep only latest": "仅保留最新",
+    "Keep only the latest backup for each character or group chat": "每个角色或群聊仅保留最新一份备份",
+    "Every chat already has at most one backup.": "每个聊天目前均最多只有一份备份。",
+    "Keep only latest backups?": "仅保留最新备份？",
+    "This will keep the latest backup for each character or group chat and permanently delete ${0} older backup(s) (${1}). THIS CANNOT BE UNDONE!": "此操作将为每个角色或群聊保留最新一份备份，并永久删除 ${0} 份旧备份（${1}）。此操作无法撤销！",
+    "Removed ${0} older chat backup(s) (${1} freed).": "已删除 ${0} 份旧聊天备份（释放 ${1}）。",
+    "Failed to clean up chat backups, try again later.": "清理聊天备份失败，请稍后重试。",
+    "Keep only the latest backup": "仅保留最新备份",
+    "This will keep the latest settings backup and permanently delete ${0} older backup(s) (${1}). THIS CANNOT BE UNDONE!": "此操作将保留最新一份设置备份，并永久删除 ${0} 份旧备份（${1}）。此操作无法撤销！",
+    "Failed to delete old backups. Check the console for details.": "删除旧备份失败，请查看控制台以了解详情。",
+    "Removed ${0} older backup(s) (${1} freed).": "已删除 ${0} 份旧备份（释放 ${1}）。"
 }

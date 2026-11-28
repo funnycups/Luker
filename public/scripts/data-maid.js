@@ -1,5 +1,6 @@
 import { getRequestHeaders } from '../script.js';
 import { VIDEO_EXTENSIONS } from './constants.js';
+import { compareDataMaidBackupsNewestFirst, selectOlderBackupItems } from './data-maid-backup-prune.js';
 import { t } from './i18n.js';
 import { callGenericPopup, Popup, POPUP_TYPE } from './popup.js';
 import { renderTemplateAsync } from './templates.js';
@@ -206,18 +207,37 @@ class DataMaidDialog {
             return null;
         }
 
-        const sortedItems = items.sort((a, b) => b.mtime - a.mtime);
+        const isBackupCategory = prop === 'chatBackups' || prop === 'settingsBackups';
+        const sortedItems = items.slice().sort(isBackupCategory ? compareDataMaidBackupsNewestFirst : ((a, b) => b.mtime - a.mtime));
         const viewModel = {
             name: name,
             description: description,
             totalSize: humanFileSize(sortedItems.reduce((sum, item) => sum + item.size, 0)),
             totalItems: sortedItems.length,
+            canKeepLatest: isBackupCategory && selectOlderBackupItems(sortedItems).olderItems.length > 0,
             items: [],
         };
 
         const template = await renderTemplateAsync('dataMaidCategory', viewModel);
         const categoryElement = document.createElement('div');
         categoryElement.innerHTML = template;
+        categoryElement.dataset.category = prop;
+
+        const syncCategoryHeader = () => {
+            const countEl = categoryElement.querySelector('.dataMaidCategoryCount');
+            if (countEl) {
+                countEl.textContent = String(sortedItems.length);
+            }
+            const sizeEl = categoryElement.querySelector('.dataMaidCategorySize');
+            if (sizeEl) {
+                sizeEl.textContent = humanFileSize(sortedItems.reduce((sum, item) => sum + (Number(item.size) || 0), 0));
+            }
+            const keepLatestEl = categoryElement.querySelector('.dataMaidKeepLatest');
+            if (keepLatestEl) {
+                const hasOlder = isBackupCategory && selectOlderBackupItems(sortedItems).olderItems.length > 0;
+                keepLatestEl.classList.toggle('displayNone', !hasOlder);
+            }
+        };
 
         const contentElement = categoryElement.querySelector('.dataMaidCategoryContent');
         let itemsBuilt = false;
@@ -270,7 +290,7 @@ class DataMaidDialog {
                 bypassToggleIntercept = false;
                 return;
             }
-            if (itemsBuilt || event.target.closest('.dataMaidDeleteAll')) {
+            if (itemsBuilt || event.target.closest('.dataMaidDeleteAll, .dataMaidKeepLatest')) {
                 return;
             }
             event.preventDefault();
@@ -309,13 +329,65 @@ class DataMaidDialog {
                 }
                 if (await this.delete([hash])) {
                     item.remove();
-                    sortedItems.splice(sortedItems.findIndex(i => i.hash === hash), 1);
+                    const idx = sortedItems.findIndex(i => i.hash === hash);
+                    if (idx !== -1) {
+                        sortedItems.splice(idx, 1);
+                    }
                     if (sortedItems.length === 0) {
                         categoryElement.remove();
                         this.displayEmptyPlaceholder();
+                    } else {
+                        syncCategoryHeader();
                     }
                 }
             }
+        });
+
+        let isPruning = false;
+        categoryElement.querySelectorAll('.dataMaidKeepLatest').forEach(button => {
+            button.addEventListener('click', async (event) => {
+                event.stopPropagation();
+                if (isPruning) {
+                    return;
+                }
+                const { olderItems, freedBytes } = selectOlderBackupItems(sortedItems);
+                if (olderItems.length === 0) {
+                    syncCategoryHeader();
+                    return;
+                }
+                const confirmText = prop === 'chatBackups'
+                    ? t`This will keep the latest backup for each character or group chat and permanently delete ${olderItems.length} older backup(s) (${humanFileSize(freedBytes)}). THIS CANNOT BE UNDONE!`
+                    : t`This will keep the latest settings backup and permanently delete ${olderItems.length} older backup(s) (${humanFileSize(freedBytes)}). THIS CANNOT BE UNDONE!`;
+                const confirm = await Popup.show.confirm(t`Keep only latest backups?`, confirmText);
+                if (!confirm) {
+                    return;
+                }
+
+                isPruning = true;
+                try {
+                    const hashes = olderItems.map(item => item.hash).filter(Boolean);
+                    const deleted = await this.delete(hashes);
+                    if (!deleted) {
+                        toastr.error(t`Failed to delete old backups. Check the console for details.`);
+                        return;
+                    }
+                    const deletedSet = new Set(hashes);
+                    for (let i = sortedItems.length - 1; i >= 0; i--) {
+                        if (deletedSet.has(sortedItems[i].hash)) {
+                            sortedItems.splice(i, 1);
+                        }
+                    }
+                    categoryElement.querySelectorAll('.dataMaidItem').forEach(el => {
+                        if (deletedSet.has(el.getAttribute('data-hash'))) {
+                            el.remove();
+                        }
+                    });
+                    syncCategoryHeader();
+                    toastr.success(t`Removed ${olderItems.length} older backup(s) (${humanFileSize(freedBytes)} freed).`);
+                } finally {
+                    isPruning = false;
+                }
+            });
         });
 
         categoryElement.querySelectorAll('.dataMaidDeleteAll').forEach(button => {
