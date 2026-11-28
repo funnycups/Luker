@@ -5,7 +5,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import sanitize from 'sanitize-filename';
 
-import { appendMessagesToChatFile } from '../chats.js';
+import { appendMessages } from '../../chats/service.js';
 import { getConfigValue } from '../../util.js';
 import { redactText } from '../../util/redact.js';
 import { stripJsonlExt } from '../../storage/name-validation.js';
@@ -586,6 +586,7 @@ export function createGenerationJob(request, options) {
         persistenceTimer: null,
         persistenceInFlight: false,
         requestMeta: null,
+        userRoot: '',
         modelName: '',
         _parsedRawNonStreamPayload: null,
         _streamingToolReply: null,
@@ -637,6 +638,7 @@ export function createGenerationJob(request, options) {
     job.finishedAt = null;
     job.persistenceInFlight = false;
     job.requestMeta = buildGenerationJobRequestMeta(request, persistTarget);
+    job.userRoot = String(request.user?.directories?.root || '');
     const hasExplicitStream = request.body?.stream !== undefined || request.body?.streaming !== undefined;
     job._isStream = hasExplicitStream
         ? Boolean(request.body?.stream || request.body?.streaming)
@@ -846,7 +848,13 @@ async function persistGeneratedReply(job, text, generationId = '', modelName = '
     const directories = job?.requestMeta?.directories;
     const chatsDirectory = String(directories?.chats || '');
     const groupChatsDirectory = String(directories?.groupChats || '');
-    const backupsDirectory = String(directories?.backups || '');
+    const owner = {
+        handle: job?.handle || job?.requestMeta?.handle,
+        directories: {
+            ...(directories && typeof directories === 'object' ? directories : {}),
+            ...(job?.userRoot ? { root: job.userRoot } : {}),
+        },
+    };
 
     if (persistTarget.kind === 'group') {
         const groupId = String(persistTarget.id || '');
@@ -854,23 +862,16 @@ async function persistGeneratedReply(job, text, generationId = '', modelName = '
             return false;
         }
 
-        const chatFilePath = path.join(groupChatsDirectory, sanitize(`${groupId}.jsonl`));
-        await appendMessagesToChatFile({
-            filePath: chatFilePath,
-            messages: [message],
-            chatMetadata: persistTarget.chat_metadata || {},
-            integritySlug: persistTarget.integrity || '',
-            force: Boolean(persistTarget.force),
-            // Route through ChatRepo so writes land in the active engine,
-            // not just the FS scratch directory. (filePath is still passed
-            // so the sidecar gen-id helpers see a stable key.)
-            handle: job?.handle || job?.requestMeta?.handle,
-            charDir: '',
-            name: groupId,
-            isGroup: true,
-            groupId,
-            backupDirectory: backupsDirectory,
-        });
+        await appendMessages(
+            owner,
+            { isGroup: true, groupId },
+            {
+                messages: [message],
+                chatMetadata: persistTarget.chat_metadata || {},
+                integrity: persistTarget.integrity || '',
+                force: Boolean(persistTarget.force),
+            },
+        );
         return true;
     }
 
@@ -881,24 +882,17 @@ async function persistGeneratedReply(job, text, generationId = '', modelName = '
             return false;
         }
 
-        const chatFilePath = path.join(
-            chatsDirectory,
-            avatar,
-            fileName,
-        );
         const baseName = fileName.replace(/\.jsonl$/i, '');
-        await appendMessagesToChatFile({
-            filePath: chatFilePath,
-            messages: [message],
-            chatMetadata: persistTarget.chat_metadata || {},
-            integritySlug: persistTarget.integrity || '',
-            force: Boolean(persistTarget.force),
-            handle: job?.handle || job?.requestMeta?.handle,
-            charDir: avatar,
-            name: baseName,
-            isGroup: false,
-            backupDirectory: backupsDirectory,
-        });
+        await appendMessages(
+            owner,
+            { isGroup: false, charDir: avatar, name: baseName },
+            {
+                messages: [message],
+                chatMetadata: persistTarget.chat_metadata || {},
+                integrity: persistTarget.integrity || '',
+                force: Boolean(persistTarget.force),
+            },
+        );
         return true;
     }
 

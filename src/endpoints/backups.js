@@ -3,7 +3,8 @@ import fs, { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
 import sanitize from 'sanitize-filename';
 import { pruneChatBackupsDirectory } from '../backup-prune.js';
-import { CHAT_BACKUPS_PREFIX, getChatInfo } from './chats.js';
+import { CHAT_BACKUPS_PREFIX } from '../chats/backups.js';
+import { getChatInfo } from '../chats/transforms.js';
 
 export const router = express.Router();
 

@@ -8,7 +8,7 @@ import writeFileAtomic from 'write-file-atomic';
 
 import { color, tryParse } from '../util.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
-import { invalidateRecentChatIndex } from './chats.js';
+import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { getGroupRepo } from '../storage/index.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
 
@@ -196,7 +196,7 @@ router.post('/delete', getFileNameValidationFunction('id'), async (request, resp
         // Recent-chat cache caches absolute group-chat paths that just got unlinked;
         // invalidate so the next /api/chats/recent rebuilds clean.
         if (result.chatsDeleted > 0) {
-            await invalidateRecentChatIndex(request);
+            await invalidateRecentChatIndex({ handle, directories: request.user.directories });
         }
         return response.send({ ok: true });
     } catch (error) {

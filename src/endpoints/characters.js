@@ -29,7 +29,7 @@ import { applyJsonPatch } from '../storage/repositories/json-patch.js';
 import { ByafParser } from '../byaf.js';
 import { CharXParser, persistCharXAssets } from '../charx.js';
 import { extractCardAppFiles, packCardAppFiles, deleteCardAppFiles } from './card-app.js';
-import { deleteRecentChatIndexEntriesUnderDirectory, invalidateRecentChatIndex, refreshRecentChatIndexEntry } from './chats.js';
+import { deleteRecentChatIndexEntriesUnderDirectory, invalidateRecentChatIndex, refreshRecentChatIndexEntry } from '../chats/recent-index.js';
 import { ConflictError, InvalidArgumentError, PatchTestFailedError, PatchMissingParentError, UnsupportedPatchOpError } from '../storage/errors.js';
 import { getChatRepo, getSettingsRepo, getStorageEngine, getWorldInfoRepo } from '../storage/index.js';
 import { withWorldReferenceOperation, withWorldReferenceWrite } from '../storage/world-reference-coordination.js';
@@ -1421,7 +1421,11 @@ async function importFromByaf(uploadPath, { request }, preservedFileName) {
             // Keep recent-chat-index in sync with every chat write — mirrors the
             // pattern used by every /api/chats/* endpoint that mutates chats.
             const chatFilePath = path.join(request.user.directories.chats, charDir, chatName);
-            await refreshRecentChatIndexEntry(request, chatFilePath, { avatar: `${charDir}.png` });
+            await refreshRecentChatIndexEntry(
+                { handle: request.user.profile.handle, directories: request.user.directories },
+                chatFilePath,
+                { avatar: `${charDir}.png` },
+            );
             console.log(`Created ${chatName} chat from BYAF import`);
             return chatName;
         };
@@ -1760,7 +1764,10 @@ router.post('/rename', validateAvatarUrlMiddleware, characterWrite(async functio
             // Recent-chat cache holds entries keyed by the now-removed paths and
             // tagged with the old avatar; force a rebuild so the renamed chats
             // resurface under the new avatar.
-            await invalidateRecentChatIndex(request);
+            await invalidateRecentChatIndex({
+                handle: request.user.profile.handle,
+                directories: request.user.directories,
+            });
 
             // Return new avatar name to ST
             return response.send({ avatar: newAvatarName });
@@ -2468,7 +2475,10 @@ router.post('/delete', validateAvatarUrlMiddleware, async function (request, res
                 console.error(err);
                 return response.sendStatus(500);
             }
-            await deleteRecentChatIndexEntriesUnderDirectory(request, removedChatsDir);
+            await deleteRecentChatIndexEntriesUnderDirectory(
+                { handle: request.user.profile.handle, directories: request.user.directories },
+                removedChatsDir,
+            );
         }
 
         // Clean up CardApp files

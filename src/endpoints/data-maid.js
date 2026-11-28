@@ -4,7 +4,7 @@ import path from 'node:path';
 import express from 'express';
 import mime from 'mime-types';
 import { getSettingsBackupFilePrefix } from './settings.js';
-import { CHAT_BACKUPS_PREFIX } from './chats.js';
+import { CHAT_BACKUPS_PREFIX } from '../chats/backups.js';
 import { parseChatBackupFileName, parseSettingsBackupFileName } from '../backup-prune.js';
 import { isPathUnderParent, tryParse } from '../util.js';
 import { extractLocalMediaPaths, resolveUserImagePath } from '../media-references.js';

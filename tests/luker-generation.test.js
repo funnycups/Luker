@@ -895,7 +895,7 @@ describe('disconnect fallback persistence metadata', () => {
     });
 
     test('persistGenerationJobIfUnacked creates chat backup files for solo and group chats', async () => {
-        const { flushChatBackups } = await import('../src/endpoints/chats.js');
+        const { flushChatBackups } = await import('../src/chats/backups.js');
         const tempRoot = (await currentScopeForResources().directory('luker-gen-fallback-backup')).path;
         const chatsDir = path.join(tempRoot, 'chats');
         const groupChatsDir = path.join(tempRoot, 'group_chats');

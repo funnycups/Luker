@@ -16,7 +16,7 @@ import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 import { getUserAvatar, toKey, getPasswordHash, getPasswordSalt, createBackupArchive, ensurePublicDirectoriesExist, toAvatarKey, getAccountVersion, getUserDirectories, getUserBackupTargets, normalizeUserBackupSelection } from '../users.js';
 import { SETTINGS_FILE, PUBLIC_DIRECTORIES, UPLOADS_DIRECTORY } from '../constants.js';
 import { checkForNewContent, CONTENT_TYPES } from './content-manager.js';
-import { invalidateRecentChatIndex } from './chats.js';
+import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
 import { color, Cache, getConfigValue, ensureDirectory, hasGitMetadataSegment, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
 import { getIpAddress, retryAfter } from '../express-common.js';
@@ -1646,7 +1646,7 @@ router.post('/restore-backup', async (request, response) => {
                 scratchCreds,
             },
         );
-        await invalidateRecentChatIndex(request);
+        await invalidateRecentChatIndex({ handle, directories });
         invalidateLegacyThemeMigration(handle);
 
         const payload = { mode, ...restoreResult };
@@ -1754,7 +1754,7 @@ router.post('/lan-migration/import', async (request, response) => {
             mode,
             { includeGlobalExtensions: isAdminUser, onProgress: stream?.onProgress, scratchCreds },
         );
-        await invalidateRecentChatIndex(request);
+        await invalidateRecentChatIndex({ handle, directories });
         invalidateLegacyThemeMigration(handle);
 
         const payload = {
@@ -1830,7 +1830,10 @@ router.post('/import/data-zip', async (request, response) => {
             uploadPath, request.user.directories, FULL_IMPORT_SELECTION, mode,
             { includeGlobalExtensions: false, scratchCreds },
         );
-        await invalidateRecentChatIndex(request);
+        await invalidateRecentChatIndex({
+            handle: request.user.profile.handle,
+            directories: request.user.directories,
+        });
         invalidateLegacyThemeMigration(request.user.profile.handle);
 
         return response.json({
