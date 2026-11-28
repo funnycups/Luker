@@ -11,6 +11,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Image Generation
 
 - Changed ComfyUI sampler, model, scheduler, VAE, and LoRA listing requests to query only the required node definitions and abort upstream requests when the client disconnects.
+- Removed the Default prompt style option from AI Illustration presets and moved Tag style and Natural language style selection to a dialog when resetting prompts or creating a preset from an empty list.
 
 ### Workbench
 

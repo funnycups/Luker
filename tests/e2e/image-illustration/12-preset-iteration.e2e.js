@@ -62,7 +62,7 @@ test.describe('Workbench SD AI iteration prompt preset management', () => {
             if (round === 2) {
                 const lastToolMsg = [...messages].reverse().find(m => m.role === 'tool');
                 const listed = JSON.parse(String(lastToolMsg?.content || '[]'));
-                const naturalPreset = listed.find(p => p.promptStyle === 'natural') || listed[1];
+                const naturalPreset = listed.find(p => p.id === 'preset_default_natural') || listed[1];
                 deletedPresetId = String(naturalPreset?.id || '');
                 return {
                     toolCalls: [
@@ -71,7 +71,6 @@ test.describe('Workbench SD AI iteration prompt preset management', () => {
                             arguments: {
                                 preset_id: 'preset_watercolor_iter',
                                 name: 'Watercolor Natural',
-                                prompt_style: 'natural',
                                 illustration_prompt: 'Describe each moment as a soft watercolor vignette in two sentences.',
                                 studio_prompt: 'Write calm watercolor prompts when the user asks for an image.',
                                 visual_inspection: true,
@@ -112,7 +111,6 @@ test.describe('Workbench SD AI iteration prompt preset management', () => {
         const created = persisted.presets.find(p => p.id === 'preset_watercolor_iter');
         expect(created).toMatchObject({
             name: 'Watercolor Natural',
-            promptStyle: 'natural',
             illustrationPrompt: 'Describe each moment as a soft watercolor vignette in two sentences.',
             studioPrompt: 'Write calm watercolor prompts when the user asks for an image.',
             visualInspection: true,

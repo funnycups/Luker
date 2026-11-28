@@ -1,6 +1,6 @@
 import { renderExtensionTemplateAsync } from '../../../extensions.js';
 import { t, translate } from '../../../i18n.js';
-import { callGenericPopup, POPUP_TYPE } from '../../../popup.js';
+import { callGenericPopup, POPUP_RESULT, POPUP_TYPE } from '../../../popup.js';
 import { clamp } from '../../../utils.js';
 import { createExternalFieldFocuser, mountBehaviorSummary } from '../../../lens-shared/behavior-summary.js';
 import { computeImageCapabilities } from '../capabilities.js';
@@ -65,7 +65,6 @@ export async function initSettingsUi({
 
     const containerEl = document.getElementById(CONTAINER_ID);
     const presetSelect = $('#sd_illustration_preset');
-    const styleSelect = $('#sd_illustration_prompt_style');
     const legacyDesignNotice = $('#sd_illustration_legacy_design_notice');
     const reviewLegacyDesignBtn = $('#sd_illustration_review_legacy_design');
     const promptField = $('#sd_illustration_prompt');
@@ -83,7 +82,6 @@ export async function initSettingsUi({
         ['explorationPrompt', $('#sd_illustration_exploration_prompt_reset')],
     ];
     let presetSavePending = false;
-    let emptyPresetStyle = '';
     let mainSummary = null;
     let profileAgentSummary = null;
     const externalFieldFocuser = createExternalFieldFocuser();
@@ -174,10 +172,9 @@ export async function initSettingsUi({
         legacyDesignNotice.toggle(hasPendingLegacy);
         reviewLegacyDesignBtn.prop('disabled', presetSavePending);
         presetSelect.prop('disabled', presetSavePending);
-        styleSelect.prop('disabled', presetSavePending).val(preset ? (preset.promptStyle || '') : emptyPresetStyle);
         presetButtons.prop('disabled', presetSavePending).attr('aria-disabled', String(presetSavePending));
-        for (const [field, reset] of resetButtons) {
-            reset.prop('disabled', disabled || (field !== 'explorationPrompt' && !preset?.promptStyle));
+        for (const [, reset] of resetButtons) {
+            reset.prop('disabled', disabled);
         }
         promptField.prop('disabled', disabled);
         studioField.prop('disabled', disabled);
@@ -294,24 +291,47 @@ export async function initSettingsUi({
         refreshLlmPresetOptions();
     });
 
-    styleSelect.on('change', async function () {
-        const style = String($(this).val() || '');
-        const preset = currentPreset(settings);
-        if (!preset) {
-            emptyPresetStyle = style;
-            return;
-        }
-        await savePresetUpdate(preset, { promptStyle: style });
-    });
+    const choosePromptStyle = async () => {
+        const result = await callGenericPopup(
+            t`Choose a default prompt style`,
+            POPUP_TYPE.TEXT,
+            '',
+            {
+                okButton: false,
+                cancelButton: true,
+                defaultResult: POPUP_RESULT.CUSTOM1,
+                customButtons: [
+                    { text: t`Tag style`, result: POPUP_RESULT.CUSTOM1 },
+                    { text: t`Natural language style`, result: POPUP_RESULT.CUSTOM2 },
+                ],
+            },
+        );
+        if (result === POPUP_RESULT.CUSTOM1) return 'tag';
+        if (result === POPUP_RESULT.CUSTOM2) return 'natural';
+        return null;
+    };
+
     for (const [field, reset] of resetButtons) {
         reset.on('click', async () => {
+            if (presetSavePending) return;
             const preset = currentPreset(settings);
             if (!preset) {
                 return;
             }
-            const value = field === 'explorationPrompt'
-                ? DEFAULT_EXPLORATION_PROMPT
-                : getDefaultPromptValues(preset.promptStyle)[field];
+            let value;
+            if (field === 'explorationPrompt') {
+                value = DEFAULT_EXPLORATION_PROMPT;
+            } else {
+                const style = await choosePromptStyle();
+                if (!style) {
+                    return;
+                }
+                const activePreset = currentPreset(settings);
+                if (!activePreset || activePreset.id !== preset.id) {
+                    return;
+                }
+                value = getDefaultPromptValues(style)[field];
+            }
             await savePresetUpdate(preset, { [field]: value });
         });
     }
@@ -415,19 +435,27 @@ export async function initSettingsUi({
     $('#sd_illustration_preset_new').on('click', async () => {
         if (presetSavePending) return;
         const template = currentPreset(settings);
-        const promptStyle = template ? template.promptStyle : emptyPresetStyle;
-        if (!promptStyle) {
-            toastr.info(t`Choose a default prompt style`, t`Image Generation`);
-            styleSelect.trigger('focus');
+        const needsStyle = !template
+            || !String(template.illustrationPrompt || '').trim()
+            || !String(template.studioPrompt || '').trim();
+        const promptStyle = needsStyle ? await choosePromptStyle() : undefined;
+        if (needsStyle && !promptStyle) {
             return;
         }
-        const name = t`Copy of ${template?.name || t`Preset`}`;
+        if (presetSavePending) return;
+        const currentTemplate = currentPreset(settings);
+        if ((template?.id || '') !== (currentTemplate?.id || '')) {
+            return;
+        }
+        const name = currentTemplate
+            ? t`Copy of ${currentTemplate.name || t`Preset`}`
+            : (promptStyle === 'natural' ? t`Natural language style` : t`Tag style`);
         const previousId = settings.currentPresetId;
         let preset;
         presetSavePending = true;
         try {
             preset = addPresetFromCurrent(settings, {
-                name, promptStyle, llm: template?.llm || {}, now: Date.now(),
+                name, promptStyle, llm: currentTemplate?.llm || {}, now: Date.now(),
             });
             selectPreset(settings, preset.id);
             refreshPresetOptions();

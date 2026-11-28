@@ -74,7 +74,6 @@ describe('illustration settings', () => {
             presets: [{
                 id: 'p1',
                 name: 'P1',
-                promptStyle: 'tag',
                 promptDefaultsInitialized: true,
                 illustrationPrompt: 'ill',
                 studioPrompt: 'stu',
@@ -86,7 +85,7 @@ describe('illustration settings', () => {
         expect(Object.hasOwn(withLegacy, 'studioSessions')).toBe(true);
         expect(Object.hasOwn(getPresetById(withLegacy, 'p1'), 'characterDesignPrompt')).toBe(false);
 
-        const copied = addPresetFromCurrent(withLegacy, { name: 'P2', promptStyle: 'tag', llm: {}, now: 100 });
+        const copied = addPresetFromCurrent(withLegacy, { name: 'P2', llm: {}, now: 100 });
         expect(Object.hasOwn(copied, 'characterDesignPrompt')).toBe(false);
 
         updatePreset(withLegacy, copied.id, { characterDesignPrompt: 'Updated OC prompt' }, 200);
@@ -100,15 +99,14 @@ function migratePrompts(raw, options) {
 }
 
 describe('stored illustration prompt defaults', () => {
-    test('new presets store an explicit style and full prompt defaults', () => {
+    test('new presets store full prompt defaults', () => {
         const settings = normalizeIllustrationSettings(undefined, { now: 10 });
         const expected = [
-            ['tag', promptDefaults.DEFAULT_ILLUSTRATION_PROMPT, promptDefaults.DEFAULT_STUDIO_PROMPT],
-            ['natural', promptDefaults.DEFAULT_NATURAL_ILLUSTRATION_PROMPT, promptDefaults.DEFAULT_NATURAL_STUDIO_PROMPT],
+            [promptDefaults.DEFAULT_ILLUSTRATION_PROMPT, promptDefaults.DEFAULT_STUDIO_PROMPT],
+            [promptDefaults.DEFAULT_NATURAL_ILLUSTRATION_PROMPT, promptDefaults.DEFAULT_NATURAL_STUDIO_PROMPT],
         ];
-        for (const [index, [style, illustrationPrompt, studioPrompt]] of expected.entries()) {
+        for (const [index, [illustrationPrompt, studioPrompt]] of expected.entries()) {
             const preset = settings.presets[index];
-            expect(preset.promptStyle).toBe(style);
             expect(preset.promptDefaultsInitialized).toBe(true);
             expect(preset.illustrationPrompt).toBe(illustrationPrompt);
             expect(preset.studioPrompt).toBe(studioPrompt);
@@ -146,7 +144,6 @@ describe('stored illustration prompt defaults', () => {
         };
         const { settings } = migratePrompts(raw, { now: 20 });
         const preset = settings.presets[0];
-        expect(preset.promptStyle).toBe('tag');
         expect(preset.illustrationPrompt).toBe(promptDefaults.DEFAULT_ILLUSTRATION_PROMPT);
         expect(preset.studioPrompt).toBe(promptDefaults.DEFAULT_STUDIO_PROMPT);
         expect(preset.explorationPrompt).toBe(DEFAULT_EXPLORATION_PROMPT);
@@ -167,7 +164,6 @@ describe('stored illustration prompt defaults', () => {
             presets: [{
                 id: 'current',
                 name: 'Saved preset',
-                promptStyle: 'natural',
                 promptDefaultsInitialized: true,
                 illustrationPrompt: '',
                 studioPrompt: '',
@@ -180,11 +176,10 @@ describe('stored illustration prompt defaults', () => {
             expect(settings.presets[0].illustrationPrompt).toBe('');
             expect(settings.presets[0].studioPrompt).toBe('');
             expect(settings.presets[0].explorationPrompt).toBe('');
-            expect(settings.presets[0].promptStyle).toBe('natural');
         }
     });
 
-    test('requiresStyleChoiceForCustomPresets', () => {
+    test('leaves custom preset blank style prompts empty during migration while filling explorationPrompt', () => {
         const customText = '  Use the supplied visual details.\n\n';
         const { settings } = migratePrompts({
             initialized: true,
@@ -201,29 +196,12 @@ describe('stored illustration prompt defaults', () => {
                 studioPrompt: '',
             }],
         });
+        expect(settings.presets[0].illustrationPrompt).toBe(customText);
         for (const preset of settings.presets) {
-            expect(preset).not.toHaveProperty('promptStyle');
             expect(preset.studioPrompt).toBe('');
             expect(preset.explorationPrompt).toBe(DEFAULT_EXPLORATION_PROMPT);
-            expect(preset.pendingStyleDefaults).toEqual(['studioPrompt']);
+            expect(preset.promptDefaultsInitialized).toBe(true);
         }
-        updatePreset(settings, 'custom', { promptStyle: 'natural' });
-        expect(settings.presets[0].promptStyle).toBe('natural');
-        expect(settings.presets[0].illustrationPrompt).toBe(customText);
-        expect(settings.presets[0].studioPrompt).toBe(promptDefaults.DEFAULT_NATURAL_STUDIO_PROMPT);
-        expect(settings.presets[0]).not.toHaveProperty('pendingStyleDefaults');
-    });
-
-    test('an explicit edit cancels pending initialization before style selection', () => {
-        const { settings } = migratePrompts({
-            initialized: true,
-            presets: [{ id: 'custom', name: 'Saved preset', illustrationPrompt: 'Keep the supplied details.' }],
-        });
-        updatePreset(settings, 'custom', { studioPrompt: '' });
-        updatePreset(settings, 'custom', { promptStyle: 'tag' });
-        expect(settings.presets[0].studioPrompt).toBe('');
-        expect(settings.presets[0].illustrationPrompt).toBe('Keep the supplied details.');
-        expect(settings.presets[0]).not.toHaveProperty('pendingStyleDefaults');
     });
 
     test('requiresVisiblePromptMigration', () => {
@@ -233,7 +211,6 @@ describe('stored illustration prompt defaults', () => {
             presets: [{
                 id: 'legacy-design',
                 name: 'Saved preset',
-                promptStyle: 'tag',
                 promptDefaultsInitialized: true,
                 illustrationPrompt: 'ill',
                 studioPrompt: 'stu',
@@ -242,7 +219,6 @@ describe('stored illustration prompt defaults', () => {
             }, {
                 id: 'blank-design',
                 name: 'Blank legacy',
-                promptStyle: 'tag',
                 promptDefaultsInitialized: true,
                 illustrationPrompt: 'ill',
                 studioPrompt: 'stu',
@@ -276,10 +252,10 @@ describe('stored illustration prompt defaults', () => {
         expect(migratePrompts(settings).pendingCharacterDesignPrompts).toEqual([]);
     });
 
-    test('a new preset without a template uses its explicitly selected defaults', () => {
+    test('a new preset without a template uses its explicitly selected defaults and rejects missing style', () => {
         const settings = normalizeIllustrationSettings({ initialized: true, presets: [] });
+        expect(() => addPresetFromCurrent(settings, { name: 'Missing style', now: 25 })).toThrow();
         const preset = addPresetFromCurrent(settings, { name: 'Saved preset', promptStyle: 'natural', now: 30 });
-        expect(preset.promptStyle).toBe('natural');
         expect(preset.promptDefaultsInitialized).toBe(true);
         expect(preset.illustrationPrompt).toBe(promptDefaults.DEFAULT_NATURAL_ILLUSTRATION_PROMPT);
         expect(preset.studioPrompt).toBe(promptDefaults.DEFAULT_NATURAL_STUDIO_PROMPT);
@@ -290,6 +266,7 @@ describe('stored illustration prompt defaults', () => {
         const settings = normalizeIllustrationSettings(undefined);
         const source = settings.presets[0];
         updatePreset(settings, source.id, { illustrationPrompt: '', studioPrompt: '', explorationPrompt: '' });
+        expect(() => addPresetFromCurrent(settings, { name: 'Missing style copy' })).toThrow();
         const copy = addPresetFromCurrent(settings, { name: 'Saved copy', promptStyle: 'natural' });
         expect(copy.illustrationPrompt).toBe(promptDefaults.DEFAULT_NATURAL_ILLUSTRATION_PROMPT);
         expect(copy.studioPrompt).toBe(promptDefaults.DEFAULT_NATURAL_STUDIO_PROMPT);
@@ -299,38 +276,11 @@ describe('stored illustration prompt defaults', () => {
         expect(source.explorationPrompt).toBe('');
     });
 
-    test('invalid style updates do not partially change the preset', () => {
-        const settings = normalizeIllustrationSettings(undefined);
-        const preset = settings.presets[0];
-        const previousName = preset.name;
-        expect(() => updatePreset(settings, preset.id, {
-            name: 'Do not apply this change',
-            promptStyle: 'automatic',
-        })).toThrow();
-        expect(preset.name).toBe(previousName);
-    });
-
-    test('migration reports changed false on steady state and normalizes invalid legacy promptStyle safely', () => {
+    test('migration reports changed false on steady state', () => {
         const initial = migratePrompts(undefined, { now: 50 });
         expect(initial.changed).toBe(true);
         const steady = migratePrompts(initial.settings, { now: 60 });
         expect(steady.changed).toBe(false);
-
-        const legacyInvalid = migratePrompts({
-            initialized: true,
-            currentPresetId: 'bad-style',
-            presets: [{
-                id: 'bad-style',
-                name: 'Legacy Preset',
-                promptStyle: '',
-                illustrationPrompt: 'Custom prompt',
-                studioPrompt: '',
-                explorationPrompt: '',
-            }],
-        }, { now: 70 });
-        expect(legacyInvalid.changed).toBe(true);
-        expect(legacyInvalid.settings.presets[0]).not.toHaveProperty('promptStyle');
-        expect(legacyInvalid.settings.presets[0].pendingStyleDefaults).toEqual(['studioPrompt']);
     });
 
     test('upgrades exact V1 default illustration and exploration prompts even on already-initialized presets while preserving custom and cleared prompts', () => {
@@ -342,7 +292,6 @@ describe('stored illustration prompt defaults', () => {
                 {
                     id: 'v1_tag',
                     name: 'Tag style',
-                    promptStyle: 'tag',
                     promptDefaultsInitialized: true,
                     illustrationPrompt: promptDefaults.V1_DEFAULT_ILLUSTRATION_PROMPT,
                     studioPrompt: promptDefaults.DEFAULT_STUDIO_PROMPT,
@@ -351,7 +300,6 @@ describe('stored illustration prompt defaults', () => {
                 {
                     id: 'v1_natural',
                     name: 'Natural',
-                    promptStyle: 'natural',
                     promptDefaultsInitialized: true,
                     illustrationPrompt: promptDefaults.V1_DEFAULT_NATURAL_ILLUSTRATION_PROMPT,
                     studioPrompt: promptDefaults.DEFAULT_NATURAL_STUDIO_PROMPT,
@@ -360,7 +308,6 @@ describe('stored illustration prompt defaults', () => {
                 {
                     id: 'cleared',
                     name: 'Cleared',
-                    promptStyle: 'tag',
                     promptDefaultsInitialized: true,
                     illustrationPrompt: '',
                     studioPrompt: '',

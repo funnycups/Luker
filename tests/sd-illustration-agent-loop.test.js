@@ -83,7 +83,6 @@ describe('one-time illustration prompt migration', () => {
                 {
                     id: 'preset_v1_tag',
                     name: 'V1 tag',
-                    promptStyle: 'tag',
                     promptDefaultsInitialized: true,
                     illustrationPrompt: V1_DEFAULT_ILLUSTRATION_PROMPT,
                     studioPrompt: 'studio v1',

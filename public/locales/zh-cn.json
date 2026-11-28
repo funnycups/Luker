@@ -7923,7 +7923,6 @@
     "Orchestrator optimization mode prompt": "多智能体编排优化模式提示词",
     "Jailbreak-only mode prompt": "仅越狱模式提示词",
     "Fill in the prompt or reset it to the default.": "请填写提示词或重置为默认值。",
-    "Default prompt style": "默认提示词风格",
     "Choose a default prompt style": "选择默认提示词风格",
     "Iterate prompts with AI": "使用 AI 迭代提示词",
     "Studio prompt": "画室提示词",

@@ -109,7 +109,6 @@ function createSimContext({ chat = [], characterId = null, characters = [], gene
                     presets: [{
                         id: 'preset_1',
                         name: 'Disk Preset',
-                        promptStyle: 'tag',
                         promptDefaultsInitialized: true,
                         illustrationPrompt: 'DISK_ILLUSTRATION_PROMPT_DO_NOT_USE',
                         studioPrompt: 'DISK_STUDIO_PROMPT',
@@ -196,7 +195,6 @@ function makeDraftLive() {
         presets: [{
             id: 'preset_1',
             name: 'Draft Preset',
-            promptStyle: 'tag',
             promptDefaultsInitialized: true,
             illustrationPrompt: 'UNSAVED_DRAFT_ILLUSTRATION_PROMPT_TOKEN_8841',
             studioPrompt: 'UNSAVED_STUDIO_PROMPT',
