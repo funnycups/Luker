@@ -16,7 +16,7 @@ import { encodePresetRecordRelativePath, presetRecordIdentity } from '../preset-
 import { readPresetInventory, selectPresetEntry, readPresetEntry } from '../preset-inventory.js';
 import { assertConfinedPath } from '../path-confinement.js';
 import { assertDistinctFsDestinations } from '../path-identity.js';
-import { ConflictError } from '../errors.js';
+import { ConflictError, UnreadableResourceError } from '../errors.js';
 import { chatHeaderWithIntegrity, parseChatJson } from './chat-record.js';
 import { STAGING_PREFIX } from '../../sync/staging.js';
 import { failpoint, FAILPOINTS } from '../../sync/pipeline/failpoints.js';
@@ -240,9 +240,9 @@ function registerChatHandler(tx) {
         if (owned === null) return null;
         const { raw, stat } = owned;
         const lines = raw.split('\n').filter((l) => l.length > 0);
-        if (lines.length === 0) throw new Error(`Unreadable chat document at ${filePath}: empty file`);
+        if (lines.length === 0) throw new UnreadableResourceError('chat', `Unreadable chat document at ${filePath}: empty file`);
         const header = parseChatJson(lines[0], `${filePath} line 1`);
-        if (!header || typeof header !== 'object' || Array.isArray(header)) throw new Error(`Unreadable chat header at ${filePath} line 1: expected an object`);
+        if (!header || typeof header !== 'object' || Array.isArray(header)) throw new UnreadableResourceError('chat', `Unreadable chat header at ${filePath} line 1: expected an object`);
         const body = [];
         for (const [index, line] of lines.slice(1).entries()) body.push(parseChatJson(line, `${filePath} line ${index + 2}`));
         return {

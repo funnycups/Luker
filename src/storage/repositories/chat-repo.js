@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import _ from 'lodash';
-import { ConflictError, NotFoundError } from '../errors.js';
+import { ConflictError, NotFoundError, UnreadableResourceError } from '../errors.js';
 import { assertWritable } from '../read-only-mode.js';
 import { applyJsonPatch } from './json-patch.js';
 
@@ -28,8 +28,16 @@ export class ChatRepo {
         const newIntegrity = randomUUID();
         const now = this._now();
         return this._engine.withTransaction(handle, async (tx) => {
-            const existing = await tx.getResource(key);
-            if (expectedIntegrity !== null && expectedIntegrity !== undefined) {
+            let existing;
+            if (expectedIntegrity == null) {
+                try {
+                    existing = await tx.getResource(key);
+                } catch (err) {
+                    if (!(err instanceof UnreadableResourceError)) throw err;
+                    existing = null;
+                }
+            } else {
+                existing = await tx.getResource(key);
                 if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
                 if (existing.integrity !== expectedIntegrity) {
                     throw new ConflictError('integrity_mismatch', {
@@ -154,6 +162,19 @@ export class ChatRepo {
             const existing = await tx.getResource(key);
             if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
             await tx.putChatState(key, namespace, doc);
+        });
+    }
+
+    async patchState(handle, charDir, name, namespace, patchFn, { isGroup = false, groupId } = {}) {
+        assertWritable();
+        const key = this._key(handle, charDir, name, { isGroup, groupId });
+        return this._engine.withTransaction(handle, async (tx) => {
+            const existing = await tx.getChatState(key, namespace);
+            const existed = existing !== null && existing !== undefined;
+            const seed = (_.isObjectLike(existing) && !Array.isArray(existing)) ? existing : {};
+            const { state, ...meta } = await patchFn(seed);
+            await tx.putChatState(key, namespace, state);
+            return { state, created: !existed, meta };
         });
     }
 
