@@ -1,0 +1,354 @@
+import path from 'node:path';
+
+import { getChatRepo, getGroupRepo } from '../storage/index.js';
+import { formatBytes } from '../util.js';
+import { normalizeRecentChatSortTime } from './transforms.js';
+
+/**
+ * @typedef {{ chats: string, groupChats: string }} ChatOwnerDirectories
+ */
+
+/**
+ * @typedef {{ handle: string, directories: ChatOwnerDirectories }} ChatOwner
+ */
+
+/**
+ * @typedef {{ filePath: string, avatar?: string, group?: string }} RecentChatDescriptor
+ */
+
+/**
+ * @typedef {{ entries: Map<string, object>|null, buildPromise: Promise<Map<string, object>>|null }} RecentChatIndexState
+ */
+
+/** @type {Map<string, RecentChatIndexState>} */
+const recentChatIndexCache = new Map();
+
+function getRecentChatIndexKey(owner) {
+    const handle = String(owner?.handle || '').trim();
+    const chatsDirectory = String(owner?.directories?.chats || '');
+    const groupChatsDirectory = String(owner?.directories?.groupChats || '');
+    return `${handle}::${chatsDirectory}::${groupChatsDirectory}`;
+}
+
+function getOrCreateRecentChatIndexState(owner) {
+    const key = getRecentChatIndexKey(owner);
+    let state = recentChatIndexCache.get(key);
+    if (!state) {
+        state = { entries: null, buildPromise: null };
+        recentChatIndexCache.set(key, state);
+    }
+    return state;
+}
+
+async function getReadyRecentChatIndexState(owner) {
+    const key = getRecentChatIndexKey(owner);
+    const state = recentChatIndexCache.get(key);
+    if (!state) {
+        return null;
+    }
+
+    if (state.buildPromise) {
+        await state.buildPromise;
+    }
+
+    return state.entries ? state : null;
+}
+
+function buildRecentChatIndexRecord(name, info, descriptor, groupTag) {
+    const lastMessage = info.lastMessage;
+    const last_mes = lastMessage?.send_date || new Date(info.updatedAt).toISOString();
+    return {
+        file_id: name,
+        file_name: `${name}.jsonl`,
+        file_size: formatBytes(info.byteSize),
+        chat_items: info.messageCount,
+        mes: lastMessage?.mes || '[The chat is empty]',
+        last_mes,
+        sort_time: normalizeRecentChatSortTime(last_mes, info.updatedAt),
+        ...(descriptor.avatar ? { avatar: descriptor.avatar } : {}),
+        ...(groupTag ? { group: groupTag } : {}),
+    };
+}
+
+/**
+ * Builds the list of chat descriptors eligible for the recent-chat index.
+ * @param {ChatOwnerDirectories} directories
+ * @param {string} handle
+ * @returns {Promise<RecentChatDescriptor[]>}
+ */
+async function listRecentChatDescriptors(directories, handle) {
+    /** @type {RecentChatDescriptor[]} */
+    const allChatFiles = [];
+
+    try {
+        const repo = getChatRepo();
+        const entries = await repo.listAll(handle, { orderBy: 'updatedAt' });
+        for (const entry of entries) {
+            if (entry.key.isGroup) {
+                allChatFiles.push({
+                    group: String(entry.key.groupId || entry.key.name),
+                    filePath: path.join(String(directories?.groupChats || ''), `${entry.key.name}.jsonl`),
+                });
+            } else if (entry.key.charDir) {
+                allChatFiles.push({
+                    avatar: `${entry.key.charDir}.png`,
+                    filePath: path.join(String(directories?.chats || ''), entry.key.charDir, `${entry.key.name}.jsonl`),
+                });
+            }
+        }
+    } catch (err) {
+        console.error('listRecentChatDescriptors: ChatRepo.listAll failed', err);
+    }
+
+    return allChatFiles;
+}
+
+async function resolveGroupIdForChatId(handle, chatId) {
+    const normalizedChatId = String(chatId || '').trim();
+    if (!normalizedChatId) {
+        return '';
+    }
+
+    const groupRepo = getGroupRepo();
+    const groupRefs = await groupRepo.list(handle);
+    for (const ref of groupRefs) {
+        const id = ref?.key?.id;
+        if (!id) continue;
+        const groupData = await groupRepo.get(handle, id);
+        if (!groupData) continue;
+        const chats = Array.isArray(groupData?.chats) ? groupData.chats.map(chat => String(chat || '')) : [];
+        if (chats.includes(normalizedChatId) || String(groupData?.chat_id || '') === normalizedChatId) {
+            return String(groupData?.id || id);
+        }
+    }
+    return '';
+}
+
+async function buildRecentChatIndexEntries(owner) {
+    const handle = String(owner?.handle || '').trim();
+    const directories = owner?.directories || {};
+    const descriptors = await listRecentChatDescriptors(directories, handle);
+    const entries = new Map();
+
+    const repo = getChatRepo();
+    for (const descriptor of descriptors) {
+        const parsed = path.parse(descriptor.filePath);
+        const isGroup = !!descriptor.group;
+        const charDir = isGroup ? '' : path.basename(parsed.dir);
+        const name = parsed.name;
+        const info = await repo.getInfo(handle, charDir, name, {
+            isGroup,
+            groupId: isGroup ? (descriptor.group || name) : undefined,
+        });
+        if (!info) continue;
+        const groupTag = isGroup
+            ? (await resolveGroupIdForChatId(handle, name)) || descriptor.group
+            : '';
+        entries.set(
+            path.resolve(descriptor.filePath),
+            buildRecentChatIndexRecord(name, info, descriptor, groupTag),
+        );
+    }
+
+    return entries;
+}
+
+/**
+ * Returns the cached recent-chat index for `owner`, building it on first access
+ * and deduplicating concurrent builds.
+ * @param {ChatOwner} owner
+ * @returns {Promise<Map<string, object>>}
+ */
+export async function ensureRecentChatIndex(owner) {
+    const state = getOrCreateRecentChatIndexState(owner);
+    if (state.entries) {
+        return state.entries;
+    }
+
+    if (!state.buildPromise) {
+        state.buildPromise = buildRecentChatIndexEntries(owner)
+            .then((entries) => {
+                state.entries = entries;
+                return entries;
+            })
+            .finally(() => {
+                state.buildPromise = null;
+            });
+    }
+
+    return await state.buildPromise;
+}
+
+/**
+ * Looks up a single entry in an already-ready recent-chat index without
+ * triggering a cold build.
+ * @param {ChatOwner} owner
+ * @param {string} filePath
+ * @returns {Promise<object | null>}
+ */
+export async function getReadyRecentChatIndexEntry(owner, filePath) {
+    const state = await getReadyRecentChatIndexState(owner);
+    return state?.entries?.get(path.resolve(String(filePath || ''))) || null;
+}
+
+function inferRecentChatDescriptor(directories, filePath, overrides = {}) {
+    const resolvedFilePath = path.resolve(String(filePath || ''));
+    if (!resolvedFilePath) {
+        return null;
+    }
+
+    if (overrides.avatar) {
+        return { filePath: resolvedFilePath, avatar: String(overrides.avatar) };
+    }
+
+    if (overrides.group) {
+        return { filePath: resolvedFilePath, group: String(overrides.group) };
+    }
+
+    const chatsDirectory = path.resolve(String(directories?.chats || ''));
+    const relativeChatPath = path.relative(chatsDirectory, resolvedFilePath);
+    if (relativeChatPath && !relativeChatPath.startsWith('..') && !path.isAbsolute(relativeChatPath)) {
+        const segments = relativeChatPath.split(path.sep).filter(Boolean);
+        if (segments.length >= 2) {
+            return { filePath: resolvedFilePath, avatar: `${segments[0]}.png` };
+        }
+        return { filePath: resolvedFilePath };
+    }
+
+    return { filePath: resolvedFilePath };
+}
+
+async function buildRecentChatDescriptor(owner, filePath, overrides = {}) {
+    const resolvedFilePath = path.resolve(String(filePath || ''));
+    const directories = owner?.directories || {};
+    const descriptor = inferRecentChatDescriptor(directories, resolvedFilePath, overrides);
+    if (!descriptor) {
+        return null;
+    }
+
+    const groupChatsDirectory = path.resolve(String(directories.groupChats || ''));
+    const relativeGroupPath = path.relative(groupChatsDirectory, resolvedFilePath);
+    const isGroupChatFile = relativeGroupPath && !relativeGroupPath.startsWith('..') && !path.isAbsolute(relativeGroupPath);
+
+    if (!isGroupChatFile || descriptor.group) {
+        return descriptor;
+    }
+
+    const state = await getReadyRecentChatIndexState(owner);
+    const cachedEntry = state?.entries?.get(resolvedFilePath);
+    if (cachedEntry?.group) {
+        return { ...descriptor, group: String(cachedEntry.group) };
+    }
+
+    const chatId = path.parse(path.basename(resolvedFilePath)).name;
+    const groupId = await resolveGroupIdForChatId(String(owner?.handle || '').trim(), chatId);
+    return groupId ? { ...descriptor, group: groupId } : descriptor;
+}
+
+/**
+ * Incrementally updates or removes a single entry in a warm recent-chat index.
+ * @param {ChatOwner} owner
+ * @param {string} filePath
+ * @param {{ avatar?: string, group?: string }} [overrides]
+ * @returns {Promise<void>}
+ */
+export async function refreshRecentChatIndexEntry(owner, filePath, overrides = {}) {
+    const state = await getReadyRecentChatIndexState(owner);
+    if (!state?.entries) {
+        return;
+    }
+
+    const descriptor = await buildRecentChatDescriptor(owner, filePath, overrides);
+    if (!descriptor?.filePath) {
+        state.entries.delete(path.resolve(String(filePath || '')));
+        return;
+    }
+
+    const handle = String(owner?.handle || '').trim();
+    const parsed = path.parse(descriptor.filePath);
+    const isGroup = !!descriptor.group;
+    const charDir = isGroup ? '' : path.basename(parsed.dir);
+    const name = parsed.name;
+    const info = await getChatRepo().getInfo(handle, charDir, name, {
+        isGroup,
+        groupId: isGroup ? name : undefined,
+    });
+
+    if (!info) {
+        state.entries.delete(path.resolve(descriptor.filePath));
+        return;
+    }
+
+    const entry = buildRecentChatIndexRecord(name, info, descriptor, descriptor.group || '');
+    state.entries.set(path.resolve(descriptor.filePath), entry);
+}
+
+/**
+ * Removes a single entry from a warm recent-chat index.
+ * @param {ChatOwner} owner
+ * @param {string} filePath
+ * @returns {Promise<void>}
+ */
+export async function deleteRecentChatIndexEntry(owner, filePath) {
+    const state = await getReadyRecentChatIndexState(owner);
+    if (!state?.entries) {
+        return;
+    }
+
+    state.entries.delete(path.resolve(String(filePath || '')));
+}
+
+/**
+ * Forces the next `ensureRecentChatIndex(owner)` call to rebuild from storage.
+ * @param {ChatOwner} owner
+ * @returns {Promise<void>}
+ */
+export async function invalidateRecentChatIndex(owner) {
+    const state = await getReadyRecentChatIndexState(owner);
+    if (state) {
+        state.entries = null;
+    }
+}
+
+/**
+ * Drops every recent-chat index entry whose file lives under `directoryPath`.
+ * @param {ChatOwner} owner
+ * @param {string} directoryPath Absolute path of the removed chats directory.
+ * @returns {Promise<void>}
+ */
+export async function deleteRecentChatIndexEntriesUnderDirectory(owner, directoryPath) {
+    const state = await getReadyRecentChatIndexState(owner);
+    if (!state?.entries) {
+        return;
+    }
+
+    const normalized = path.resolve(String(directoryPath || ''));
+    if (!normalized) {
+        return;
+    }
+
+    for (const key of state.entries.keys()) {
+        if (isPathUnderDirectory(key, normalized)) {
+            state.entries.delete(key);
+        }
+    }
+}
+
+/**
+ * Returns true if `candidatePath` is the directory itself or any descendant of it.
+ * Uses `path.sep` boundary so `/chats/Alice` does not match `/chats/Alice1/...`.
+ * Both inputs are expected to be already normalized via `path.resolve`.
+ * @param {string} candidatePath
+ * @param {string} directoryPath
+ * @returns {boolean}
+ */
+export function isPathUnderDirectory(candidatePath, directoryPath) {
+    if (!candidatePath || !directoryPath) {
+        return false;
+    }
+    if (candidatePath === directoryPath) {
+        return true;
+    }
+    const prefix = directoryPath.endsWith(path.sep) ? directoryPath : directoryPath + path.sep;
+    return candidatePath.startsWith(prefix);
+}
