@@ -2,6 +2,12 @@
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
+## Unreleased
+
+### Workbench
+
+- Fixed Workbench Q&A requests failing on Gemini models due to an empty string option in an optional tool parameter enum.
+
 ## v2.9.0 (2026-11-28)
 
 ### Documentation
