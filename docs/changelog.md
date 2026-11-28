@@ -4,6 +4,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ## Unreleased
 
+### Image Generation
+
+- Changed ComfyUI sampler, model, scheduler, VAE, and LoRA listing requests to query only the required node definitions and abort upstream requests when the client disconnects.
+
 ### Workbench
 
 - Fixed Workbench Q&A requests failing on Gemini models due to an empty string option in an optional tool parameter enum.
