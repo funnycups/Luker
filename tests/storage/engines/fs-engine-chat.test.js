@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { FsEngine } from '../../../src/storage/engines/fs-engine.js';
 import { ChatRepo } from '../../../src/storage/repositories/chat-repo.js';
 import { parseChatDocument } from '../../../src/storage/engines/chat-record.js';
-import { UnreadableResourceError } from '../../../src/storage/errors.js';
+import { ConflictError, UnreadableResourceError } from '../../../src/storage/errors.js';
 import { currentScopeForResources } from '../../harness/storage-scope.js';
 
 describe('FsEngine chat handler — selected document validation', () => {
@@ -506,7 +506,17 @@ describe('ChatRepo unreadable recovery, BOM, and patchState', () => {
         plant('empty-file', '');
         plant('corrupt-header', '{not json\n');
         const fixedNow = 1700000000000;
-        const clockedRepo = new ChatRepo({ engine, now: () => fixedNow });
+        const putRecords = [];
+        const recordingEngine = {
+            withTransaction: (h, fn) => engine.withTransaction(h, (tx) => fn({
+                getResource: (k) => tx.getResource(k),
+                putResource: (k, record) => {
+                    putRecords.push(record);
+                    return tx.putResource(k, record);
+                },
+            })),
+        };
+        const clockedRepo = new ChatRepo({ engine: recordingEngine, now: () => fixedNow });
 
         for (const name of ['empty-file', 'corrupt-header']) {
             const filePath = chatFile(name);
@@ -520,6 +530,7 @@ describe('ChatRepo unreadable recovery, BOM, and patchState', () => {
             expect(err).toBeInstanceOf(UnreadableResourceError);
             expect(fs.readFileSync(filePath)).toEqual(original);
 
+            putRecords.length = 0;
             const { integrity } = await clockedRepo.save(
                 handle, 'TestChar', name,
                 { user_name: 'U', chat_metadata: {} },
@@ -528,6 +539,9 @@ describe('ChatRepo unreadable recovery, BOM, and patchState', () => {
             );
             expect(typeof integrity).toBe('string');
             expect(integrity.length).toBeGreaterThan(0);
+            expect(putRecords).toHaveLength(1);
+            expect(putRecords[0].createdAt).toBe(fixedNow);
+            expect(putRecords[0].updatedAt).toBe(fixedNow);
 
             const recovered = await clockedRepo.get(handle, 'TestChar', name);
             expect(recovered.header.user_name).toBe('U');
@@ -535,6 +549,40 @@ describe('ChatRepo unreadable recovery, BOM, and patchState', () => {
             expect(recovered.integrity).toBe(integrity);
             expect(recovered.updatedAt).toBe(fixedNow);
         }
+    });
+
+    test('repo.save rejects non-null expectedIntegrity (including empty string) when existing chat has empty integrity, and succeeds with null', async () => {
+        plant('legacy-no-integrity', `${JSON.stringify({ user_name: 'U', chat_metadata: {} })}\n${JSON.stringify({ name: 'U', mes: 'legacy' })}\n`);
+        const loaded = await repo.get(handle, 'TestChar', 'legacy-no-integrity');
+        expect(loaded.integrity).toBe('');
+
+        const filePath = chatFile('legacy-no-integrity');
+        const original = fs.readFileSync(filePath);
+        for (const expected of ['some-slug', '']) {
+            const err = await repo.save(
+                handle, 'TestChar', 'legacy-no-integrity',
+                { user_name: 'U', chat_metadata: {} },
+                [{ name: 'U', mes: 'blocked' }],
+                expected,
+            ).catch(e => e);
+            expect(err).toBeInstanceOf(ConflictError);
+            expect(err.code).toBe('integrity_mismatch');
+            expect(err.details).toEqual({ expected, actual: '' });
+            expect(fs.readFileSync(filePath)).toEqual(original);
+        }
+
+        const { integrity } = await repo.save(
+            handle, 'TestChar', 'legacy-no-integrity',
+            { user_name: 'U', chat_metadata: {} },
+            [{ name: 'U', mes: 'upgraded' }],
+            null,
+        );
+        expect(typeof integrity).toBe('string');
+        expect(integrity.length).toBeGreaterThan(0);
+
+        const after = await repo.get(handle, 'TestChar', 'legacy-no-integrity');
+        expect(after.body).toEqual([{ name: 'U', mes: 'upgraded' }]);
+        expect(after.integrity).toBe(integrity);
     });
 
     test('repo.save with null expectedIntegrity rethrows non-UnreadableResourceError (e.g. unsafe symlink)', async () => {

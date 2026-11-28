@@ -39,12 +39,7 @@ export class ChatRepo {
             } else {
                 existing = await tx.getResource(key);
                 if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
-                if (existing.integrity !== expectedIntegrity) {
-                    throw new ConflictError('integrity_mismatch', {
-                        expected: expectedIntegrity,
-                        actual: existing.integrity,
-                    });
-                }
+                assertIntegrityMatches(existing.integrity, expectedIntegrity);
             }
             await tx.putResource(key, {
                 header,
@@ -78,12 +73,7 @@ export class ChatRepo {
             const existing = await tx.getResource(key);
             if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
             if (expectedIntegrity !== null && expectedIntegrity !== undefined) {
-                if (existing.integrity !== expectedIntegrity) {
-                    throw new ConflictError('integrity_mismatch', {
-                        expected: expectedIntegrity,
-                        actual: existing.integrity,
-                    });
-                }
+                assertIntegrityMatches(existing.integrity, expectedIntegrity);
             }
             const seenGenIds = new Set(
                 existing.body
@@ -121,12 +111,7 @@ export class ChatRepo {
             const existing = await tx.getResource(key);
             if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
             if (expectedIntegrity !== null && expectedIntegrity !== undefined) {
-                if (existing.integrity !== expectedIntegrity) {
-                    throw new ConflictError('integrity_mismatch', {
-                        expected: expectedIntegrity,
-                        actual: existing.integrity,
-                    });
-                }
+                assertIntegrityMatches(existing.integrity, expectedIntegrity);
             }
             const docBefore = { header: existing.header, body: existing.body };
             const rewrittenOps = makeIdempotent(ops, docBefore);
@@ -366,12 +351,7 @@ export class ChatRepo {
             const existing = await tx.getResource(key);
             if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
             if (expectedIntegrity !== null && expectedIntegrity !== undefined) {
-                if (existing.integrity !== expectedIntegrity) {
-                    throw new ConflictError('integrity_mismatch', {
-                        expected: expectedIntegrity,
-                        actual: existing.integrity,
-                    });
-                }
+                assertIntegrityMatches(existing.integrity, expectedIntegrity);
             }
             const header = existing.header ?? {};
             const merged = {
@@ -444,6 +424,15 @@ export class ChatRepo {
 
     _key(handle, charDir, name, { isGroup, groupId }) {
         return { kind: 'chat', handle, charDir, name, isGroup, groupId };
+    }
+}
+
+function assertIntegrityMatches(actualIntegrity, expectedIntegrity) {
+    if (!actualIntegrity || actualIntegrity !== expectedIntegrity) {
+        throw new ConflictError('integrity_mismatch', {
+            expected: expectedIntegrity,
+            actual: actualIntegrity,
+        });
     }
 }
 
