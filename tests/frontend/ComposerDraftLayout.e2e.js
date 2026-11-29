@@ -47,12 +47,16 @@ test('expands long composer drafts via user preference across built-in and custo
     await input.fill('Short');
     await input.blur();
     await expect(expanded).toHaveCount(0);
+    await expect(input).toHaveCSS('resize', 'none');
+    await expect(form).toHaveCSS('border-top-left-radius', '27px');
     const compactWidthDesktop = await input.evaluate(element => element.clientWidth);
 
     await input.fill('first\nsecond');
     await input.blur();
     await expect(expanded).toHaveCount(1);
     await expect(form).toHaveAttribute('data-composer-draft-layout', 'flex');
+    await expect(form).not.toHaveAttribute('data-composer-draft-animating', /.*/);
+    await expect(form).toHaveCSS('border-top-left-radius', '24px');
     await expect.poll(() => input.evaluate(element => element.clientWidth)).toBeGreaterThan(compactWidthDesktop);
     await expect.poll(async () => {
         const taBox = await input.boundingBox();
@@ -64,18 +68,28 @@ test('expands long composer drafts via user preference across built-in and custo
     // Responsive switch to mobile viewport keeps Lens pill padding and stable collapse/expand.
     await page.setViewportSize({ width: 390, height: 700 });
     await expect(expanded).toHaveCount(1);
+    await expect(form).toHaveCSS('border-top-left-radius', '24px');
     await expect(input).toHaveCSS('padding-left', '12px');
     await expect(input).toHaveCSS('padding-right', '12px');
 
     await input.fill('Hi');
     await input.blur();
     await expect(expanded).toHaveCount(0);
+    await expect(form).toHaveCSS('border-top-left-radius', '28px');
     const compactWidthMobile = await input.evaluate(element => element.clientWidth);
 
     await input.fill('0123456789'.repeat(4));
     await input.blur();
     await expect(expanded).toHaveCount(1);
+    await expect(form).not.toHaveAttribute('data-composer-draft-animating', /.*/);
     await expect.poll(() => input.evaluate(element => element.clientWidth)).toBeGreaterThan(compactWidthMobile);
+
+    // Reduced motion skips the FLIP animation cleanly.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await input.fill('Hi');
+    await expect(expanded).toHaveCount(0);
+    await expect(form).not.toHaveAttribute('data-composer-draft-animating', /.*/);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
 
     await page.setViewportSize({ width: 1280, height: 720 });
     await input.fill('first\nsecond');

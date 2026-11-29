@@ -618,13 +618,36 @@ label[for="trim_spaces"]:not(:has(input:checked)) small {
     order: 0;
     flex: 1 0 100%;
     min-width: 0;
+    min-height: calc(1.4em + 14px);
+    padding: 10px 10px 4px;
+    resize: none;
 }
 
 :where(#send_form[data-composer-draft-layout="flex"])[data-composer-draft-wrap] :is(#leftSendForm, #rightSendForm) {
     width: unset;
     flex-wrap: nowrap;
+    align-items: center;
 }
 
 :where(#send_form[data-composer-draft-layout="flex"])[data-composer-draft-wrap] #rightSendForm {
     margin-left: auto;
+}
+
+#send_form[data-composer-draft-animating] {
+    overflow: hidden;
+}
+
+#send_form[data-composer-draft-animating] > #nonQRFormItems {
+    align-items: flex-end;
+    align-content: flex-end;
+}
+
+#send_form[data-composer-draft-animating] #send_textarea {
+    overflow-y: hidden;
+    resize: none;
+}
+
+#send_form[data-composer-draft-animating] :is(#leftSendForm, #rightSendForm) {
+    position: relative;
+    z-index: 1;
 }

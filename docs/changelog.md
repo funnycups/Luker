@@ -34,6 +34,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Themes
 
 - Added dark-mode adaptive Luker logos across web pages, browser tabs, Windows system tray, and desktop, iOS, Android, and HarmonyOS app icons.
+- Refined long-draft input bar expansion with smooth transitions, floating rounded styling in the Lens theme on desktop, and improved spacing across built-in themes.
 
 ## v2.9.0 (2026-11-28)
 
