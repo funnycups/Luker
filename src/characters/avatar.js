@@ -1,0 +1,111 @@
+import fs from 'node:fs';
+import { Buffer } from 'node:buffer';
+
+import '../fetch-patch.js';
+import { AVATAR_WIDTH, AVATAR_HEIGHT, DEFAULT_AVATAR_PATH } from '../constants.js';
+import { Jimp, JimpMime } from '../jimp.js';
+
+/**
+ * @typedef {Object} Crop
+ * @property {number} x X-coordinate
+ * @property {number} y Y-coordinate
+ * @property {number} width Width
+ * @property {number} height Height
+ * @property {boolean} want_resize Resize the image to the standard avatar size
+ */
+
+/**
+ * Applies avatar crop and resize operations to a Jimp image instance.
+ * @param {object} jimp Jimp image instance
+ * @param {Crop|undefined} [crop] Crop parameters
+ * @returns {Promise<Buffer>} Processed PNG image buffer
+ */
+export async function applyAvatarCropResize(jimp, crop) {
+    if (!(jimp instanceof Jimp)) {
+        throw new TypeError('Expected a Jimp instance');
+    }
+
+    const image = /** @type {InstanceType<typeof Jimp>} */ (jimp);
+    let finalWidth = image.bitmap.width, finalHeight = image.bitmap.height;
+
+    if (crop && typeof crop === 'object' && [crop.x, crop.y, crop.width, crop.height].every(x => typeof x === 'number')) {
+        image.crop({ x: crop.x, y: crop.y, w: crop.width, h: crop.height });
+        if (crop.want_resize) {
+            finalWidth = AVATAR_WIDTH;
+            finalHeight = AVATAR_HEIGHT;
+        } else {
+            finalWidth = crop.width;
+            finalHeight = crop.height;
+        }
+    }
+
+    image.cover({ w: finalWidth, h: finalHeight });
+    return await image.getBuffer(JimpMime.png);
+}
+
+/**
+ * Parses an image buffer and applies crop/resize if defined.
+ * @param {Buffer} buffer Buffer of the image
+ * @param {Crop|undefined} [crop] Crop parameters
+ * @returns {Promise<Buffer>} PNG image buffer
+ */
+export async function parseImageBuffer(buffer, crop) {
+    const image = await Jimp.fromBuffer(buffer);
+    return await applyAvatarCropResize(image, crop);
+}
+
+function isMissingInputPath(inputFile) {
+    return !Buffer.isBuffer(inputFile) && (typeof inputFile !== 'string' || !fs.existsSync(inputFile));
+}
+
+/**
+ * Reads an image file and applies crop/resize if defined, falling back to raw
+ * file bytes when an existing file uses a format Jimp cannot decode (such as APNG).
+ * @param {string} imgPath Path to the image file
+ * @param {Crop|undefined} [crop] Crop parameters
+ * @returns {Promise<Buffer>} Image buffer
+ */
+export async function tryReadImage(imgPath, crop) {
+    try {
+        const rawImg = await Jimp.read(imgPath);
+        return await applyAvatarCropResize(rawImg, crop);
+    } catch (error) {
+        if (error?.code === 'ENOENT' || typeof imgPath !== 'string' || !fs.existsSync(imgPath)) {
+            throw error;
+        }
+        // Unsupported formats (e.g. APNG) cannot be decoded by Jimp; preserve raw file bytes.
+        console.error(`Failed to read image: ${imgPath}`, error);
+        return fs.readFileSync(imgPath);
+    }
+}
+
+/**
+ * Loads an avatar image from a buffer or file path, falling back to `DEFAULT_AVATAR_PATH`
+ * on read failure unless `allowMissingInputFallback` is false and the source file does not exist.
+ * @param {string|Buffer} inputFile Path to the image file or image buffer
+ * @param {Crop|undefined} [crop] Crop parameters
+ * @param {object} [options]
+ * @param {boolean} [options.allowMissingInputFallback=true]
+ * @returns {Promise<Buffer>} Image buffer
+ */
+export async function loadAvatarImageBuffer(inputFile, crop, options = {}) {
+    const { allowMissingInputFallback = true } = options && typeof options === 'object' ? options : {};
+    if (!allowMissingInputFallback && isMissingInputPath(inputFile)) {
+        throw new Error(`Source character image is missing: ${inputFile}`);
+    }
+
+    try {
+        if (Buffer.isBuffer(inputFile)) {
+            return await parseImageBuffer(inputFile, crop);
+        }
+
+        return await tryReadImage(inputFile, crop);
+    } catch (error) {
+        if (!allowMissingInputFallback && isMissingInputPath(inputFile)) {
+            throw new Error(`Source character image is missing: ${inputFile}`);
+        }
+        const message = Buffer.isBuffer(inputFile) ? 'Failed to read image buffer.' : `Failed to read image: ${inputFile}.`;
+        console.warn(message, 'Using a fallback image.', error);
+        return await fs.promises.readFile(DEFAULT_AVATAR_PATH);
+    }
+}
