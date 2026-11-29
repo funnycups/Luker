@@ -1162,11 +1162,12 @@ export function createRegexEngine(deps) {
                     if (!isolated && deps.isRegexScriptPaused(script.id)) {
                         return;
                     }
+                    const __regexInput = trackPerformance ? finalString : '';
                     const __regexStart = trackPerformance ? performance.now() : 0;
                     finalString = runRegexScript(script, finalString, { characterOverride, substitute, isolated });
                     if (trackPerformance) {
                         const __regexElapsed = performance.now() - __regexStart;
-                        deps.recordRegexExecution(script, __regexElapsed);
+                        deps.recordRegexExecution(script, __regexElapsed, __regexInput);
                     }
                 }
             }

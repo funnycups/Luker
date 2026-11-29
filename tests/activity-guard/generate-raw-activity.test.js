@@ -127,7 +127,13 @@ describe('generateRaw / generateRawData activity lease and argument normalizatio
                 prompt: 'Hello positional',
                 api: 'openai',
                 activity: true,
+                signal: null,
             });
+
+            const controller = new AbortController();
+            const withSignal = normalizeGenerateRawArgs([{ prompt: 'Cancelable', signal: controller.signal }]);
+            expect(withSignal.positional).toBe(false);
+            expect(withSignal.params.signal).toBe(controller.signal);
 
             let observedPositional = null;
             const out3 = await coordinator.runWithGenerateRawLease(positional.params.activity, async () => {

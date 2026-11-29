@@ -658,7 +658,16 @@ export class Popup {
 
                     evt.preventDefault();
                     evt.stopPropagation();
-                    const result = Number(document.activeElement.getAttribute('data-result') ?? this.defaultResult);
+                    const rawResult = resultControl.getAttribute('data-result');
+                    if (rawResult === String(undefined)) {
+                        // Action-only custom button without a popup result: invoke its click action
+                        // instead of closing the dialog with NaN.
+                        if (resultControl instanceof HTMLElement) {
+                            resultControl.click();
+                        }
+                        break;
+                    }
+                    const result = Number(rawResult ?? this.defaultResult);
 
                     // Call complete on the popup. Make sure that we handle `onClosing` cancels correctly and don't remove the listener then.
                     await this.complete(result);

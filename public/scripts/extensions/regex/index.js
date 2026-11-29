@@ -9,7 +9,8 @@ import { SlashCommandEnumValue, enumTypes } from '../../slash-commands/SlashComm
 import { SlashCommandParser } from '../../slash-commands/SlashCommandParser.js';
 import { download, equalsIgnoreCaseAndAccents, escapeHtml, getFileText, getSortableDelay, isFalseBoolean, isTrueBoolean, regexFromString, setInfoBlock, uuidv4 } from '../../utils.js';
 import { allowPresetScripts, allowScopedScripts, captureRegexTarget, disallowPresetScripts, disallowScopedScripts, getCurrentPresetAPI, getCurrentPresetName, getPluginLanes, getRegexScripts, getRuntimeRegexScripts, getScriptsByType, isPresetScriptsAllowed, isScopedScriptsAllowed, regex_placement, RegexProvider, REGEX_RUNTIME_SCRIPTS_CHANGED_EVENT, runRegexScript, saveScriptsByType, SCRIPT_TYPE_UNKNOWN, SCRIPT_TYPES, substitute_find_regex, updateScopedRegexScripts } from './engine.js';
-import { REGEX_ALLOW_SLOW_SCRIPT_EVENT, REGEX_HARD_THRESHOLD_MS, REGEX_OPEN_SCRIPT_EVENT, resetAllRegexScriptState, resetRegexScriptState } from './redos-reporter.js';
+import { getRegexScriptStats, REGEX_AI_FIX_SCRIPT_EVENT, REGEX_ALLOW_SLOW_SCRIPT_EVENT, REGEX_HARD_THRESHOLD_MS, REGEX_OPEN_SCRIPT_EVENT, resetAllRegexScriptState, resetRegexScriptState } from './redos-reporter.js';
+import { applyRegexScriptPatch, extractErrorMessage, locateRegexScriptById, mountRegexAiFixPanel, renderRegexAiFixErrorState } from './redos-ai-fixer.js';
 import { getCurrentLocale, t, translate } from '../../i18n.js';
 import { accountStorage } from '../../util/AccountStorage.js';
 import { getPresetManager } from '../../preset-manager.js';
@@ -1669,6 +1670,67 @@ export async function onReadonlyRegexViewOpenClick(script, displayName = '') {
     editorHtml.find('#regex_test_mode_toggle').remove();
     editorHtml.find('#regex_test_mode').remove();
     editorHtml.find('input, textarea, select').prop('disabled', true);
+
+    /** @type {import('../../popup.js').Popup | null} */
+    let activePopup = null;
+    let aiFixHandle = null;
+    let aiExpanded = false;
+    const runtimeOwner = String(script?.__runtime_owner || '');
+    const scriptId = String(script?.id || '');
+
+    const closeReadonlyAiFixDrawer = () => {
+        aiExpanded = false;
+        const drawer = editorHtml.find('#regex_ai_fix_drawer');
+        drawer.addClass('displayNone');
+        editorHtml.find('#regex_ai_fix_toggle').removeClass('is-active');
+        activePopup?.dlg?.classList.remove('regex-ai-fix-dialog--expanded');
+        aiFixHandle?.destroy?.();
+        aiFixHandle = null;
+        drawer.empty();
+    };
+
+    const openReadonlyAiFixDrawer = () => {
+        const drawer = editorHtml.find('#regex_ai_fix_drawer');
+        const drawerEl = drawer.get(0);
+        if (!drawerEl) {
+            return;
+        }
+        aiExpanded = true;
+        drawer.removeClass('displayNone');
+        editorHtml.find('#regex_ai_fix_toggle').addClass('is-active');
+        activePopup?.dlg?.classList.add('regex-ai-fix-dialog--expanded');
+        aiFixHandle?.destroy?.();
+        const existingStats = scriptId ? getRegexScriptStats(scriptId) : null;
+        aiFixHandle = mountRegexAiFixPanel({
+            container: drawerEl,
+            mode: 'editor',
+            getScript: () => script,
+            scriptType: SCRIPT_TYPE_UNKNOWN,
+            readOnly: true,
+            runtimeOwner,
+            triggerSample: existingStats?.lastSample || '',
+            stats: existingStats || null,
+            autoStart: false,
+            onClosePanel: closeReadonlyAiFixDrawer,
+        });
+    };
+
+    const toggleReadonlyAiFixDrawer = () => {
+        if (editorHtml.find('#regex_ai_fix_drawer').hasClass('displayNone')) {
+            openReadonlyAiFixDrawer();
+        } else {
+            closeReadonlyAiFixDrawer();
+        }
+    };
+
+    editorHtml.find('#regex_ai_fix_toggle').on('click', toggleReadonlyAiFixDrawer);
+    editorHtml.find('#regex_ai_fix_toggle').on('keydown', function (event) {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            toggleReadonlyAiFixDrawer();
+        }
+    });
+
     let summaryHandle = mountRegexEditorBehaviorSummary(editorHtml);
     try {
         await callGenericPopup(
@@ -1680,16 +1742,26 @@ export async function onReadonlyRegexViewOpenClick(script, displayName = '') {
                 wide: true,
                 large: true,
                 allowVerticalScrolling: true,
-                onOpen: () => {
+                onOpen: (popup) => {
+                    activePopup = popup;
                     summaryHandle?.refresh?.();
+                    if (aiExpanded) {
+                        activePopup?.dlg?.classList.add('regex-ai-fix-dialog--expanded');
+                    }
                 },
                 onClose: () => {
+                    aiFixHandle?.destroy?.();
+                    aiFixHandle = null;
+                    activePopup = null;
                     summaryHandle?.destroy?.();
                     summaryHandle = null;
                 },
             },
         );
     } finally {
+        aiFixHandle?.destroy?.();
+        aiFixHandle = null;
+        activePopup = null;
         summaryHandle?.destroy?.();
         summaryHandle = null;
     }
@@ -1701,7 +1773,7 @@ export async function onReadonlyRegexViewOpenClick(script, displayName = '') {
  * @param {SCRIPT_TYPES} scriptType Type of the script
  * @returns {Promise<void>}
  */
-export async function onRegexEditorOpenClick(existingId, scriptType, { existingIndex = -1 } = {}) {
+export async function onRegexEditorOpenClick(existingId, scriptType, { existingIndex = -1, draftOverride = null, openAiFix = false } = {}) {
     const capturedTarget = captureRegexTarget(scriptType);
     const editorHtml = $(await renderExtensionTemplateAsync('regex', 'editor'));
     const array = getScriptsByType(scriptType, { target: capturedTarget });
@@ -1760,6 +1832,18 @@ export async function onRegexEditorOpenClick(existingId, scriptType, { existingI
             .prop('checked', true);
     }
 
+    if (draftOverride && typeof draftOverride === 'object') {
+        if (typeof draftOverride.findRegex === 'string') {
+            editorHtml.find('.find_regex').val(draftOverride.findRegex);
+        }
+        if (typeof draftOverride.replaceString === 'string') {
+            editorHtml.find('.regex_replace_string').val(draftOverride.replaceString);
+        }
+        if (typeof toastr !== 'undefined') {
+            toastr.info(t`AI suggestion filled into editor. Review and save to apply.`);
+        }
+    }
+
     editorHtml.find('input[name="plugin_request"], input[name="plugin_reply"]').on('click input change', function (event) {
         logEditorState('plugin_lane_toggled', {
             eventType: event.type,
@@ -1773,8 +1857,126 @@ export async function onRegexEditorOpenClick(existingId, scriptType, { existingI
         updateTestResult();
     });
 
+    /** @type {import('../../popup.js').Popup | null} */
+    let activeEditorPopup = null;
+    let aiFixHandle = null;
+
+    const readEditorDraftScript = () => ({
+        id: existingScriptId || '',
+        scriptName: String(editorHtml.find('.regex_script_name').val() || ''),
+        findRegex: String(editorHtml.find('.find_regex').val() || ''),
+        replaceString: String(editorHtml.find('.regex_replace_string').val() || ''),
+        trimStrings: String(editorHtml.find('.regex_trim_strings').val() || '').split('\n').filter((e) => e.length !== 0),
+        placement: editorHtml
+            .find('input[name="replace_position"]')
+            .filter(':checked')
+            .map(function () { return parseInt($(this).val().toString()); })
+            .get()
+            .filter((e) => !isNaN(e)),
+        disabled: Boolean(editorHtml.find('input[name="disabled"]').prop('checked')),
+        markdownOnly: Boolean(editorHtml.find('input[name="only_format_display"]').prop('checked')),
+        promptOnly: Boolean(editorHtml.find('input[name="only_format_prompt"]').prop('checked')),
+        substituteRegex: Number(editorHtml.find('select[name="substitute_regex"]').val() || 0),
+        minDepth: parseInt(String(editorHtml.find('input[name="min_depth"]').val())),
+        maxDepth: parseInt(String(editorHtml.find('input[name="max_depth"]').val())),
+    });
+
+    const closeEditorAiFixDrawer = () => {
+        const drawer = editorHtml.find('#regex_ai_fix_drawer');
+        drawer.addClass('displayNone');
+        editorHtml.find('#regex_ai_fix_toggle').removeClass('is-active');
+        activeEditorPopup?.dlg?.classList.remove('regex-ai-fix-dialog--expanded');
+        aiFixHandle?.destroy?.();
+        aiFixHandle = null;
+        drawer.empty();
+    };
+
+    const openEditorAiFixDrawer = () => {
+        const drawer = editorHtml.find('#regex_ai_fix_drawer');
+        const drawerEl = drawer.get(0);
+        if (!drawerEl) {
+            return;
+        }
+        drawer.removeClass('displayNone');
+        editorHtml.find('#regex_ai_fix_toggle').addClass('is-active');
+        activeEditorPopup?.dlg?.classList.add('regex-ai-fix-dialog--expanded');
+        aiFixHandle?.destroy?.();
+        const existingStats = existingScriptId ? getRegexScriptStats(existingScriptId) : null;
+        aiFixHandle = mountRegexAiFixPanel({
+            container: drawerEl,
+            mode: 'editor',
+            getScript: readEditorDraftScript,
+            scriptType,
+            target: capturedTarget,
+            readOnly: false,
+            triggerSample: existingStats?.lastSample || '',
+            stats: existingStats || null,
+            autoStart: false,
+            applyPatchFn: (params) => applyRegexScriptPatch({
+                ...params,
+                deps: {
+                    persistGlobal: () => saveSettingsNow(),
+                    onAfterWrite: async ({ updatedScript }) => {
+                        if (params.scriptType !== SCRIPT_TYPES.GLOBAL) {
+                            saveSettingsDebounced();
+                        }
+                        if (updatedScript) {
+                            showRegexScriptContentWarnings(updatedScript);
+                        }
+                        await loadRegexScripts();
+                        const debuggerPopup = $('#regex_debugger_popup');
+                        if (debuggerPopup.length) {
+                            populateDebuggerRuleList(debuggerPopup.parent());
+                        }
+                        await requestRegexChatReload();
+                    },
+                },
+            }),
+            onFillEditor: ({ findRegex, replaceString }) => {
+                editorHtml.find('.find_regex').val(findRegex);
+                editorHtml.find('.regex_replace_string').val(replaceString);
+                updateTestResult();
+                summaryHandle?.refresh?.();
+                if (typeof toastr !== 'undefined') {
+                    toastr.success(t`AI suggestion filled into editor. Review and save to apply.`);
+                }
+            },
+            onApplySaved: ({ findRegex, replaceString, backupScript }) => {
+                preservedAllowSlow = false;
+                editorHtml.find('.find_regex').val(findRegex);
+                editorHtml.find('.regex_replace_string').val(replaceString);
+                updateTestResult();
+                summaryHandle?.refresh?.();
+                if (typeof toastr !== 'undefined') {
+                    const message = backupScript?.scriptName
+                        ? t`Regex fixed, saved, and chat reloaded. Disabled backup "${backupScript.scriptName}" created.`
+                        : t`Regex fixed, saved, and chat reloaded.`;
+                    toastr.success(message);
+                }
+            },
+            onClosePanel: closeEditorAiFixDrawer,
+        });
+    };
+
+    const toggleEditorAiFixDrawer = () => {
+        if (editorHtml.find('#regex_ai_fix_drawer').hasClass('displayNone')) {
+            openEditorAiFixDrawer();
+        } else {
+            closeEditorAiFixDrawer();
+        }
+    };
+
+    editorHtml.find('#regex_ai_fix_toggle').on('click', toggleEditorAiFixDrawer);
+    editorHtml.find('#regex_ai_fix_toggle').on('keydown', function (event) {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            toggleEditorAiFixDrawer();
+        }
+    });
+
     function updateTestResult() {
         updateInfoBlock(editorHtml);
+        aiFixHandle?.refreshActionState?.();
 
         if (!editorHtml.find('#regex_test_mode').is(':visible')) {
             return;
@@ -1891,6 +2093,7 @@ export async function onRegexEditorOpenClick(existingId, scriptType, { existingI
             cancelButton: t`Cancel`,
             allowVerticalScrolling: true,
             onOpen: (popup) => {
+                activeEditorPopup = popup;
                 summaryHandle?.refresh?.();
                 logEditorState('popup_opened');
                 popup.okButton?.addEventListener('click', () => {
@@ -1899,6 +2102,11 @@ export async function onRegexEditorOpenClick(existingId, scriptType, { existingI
                 popup.cancelButton?.addEventListener('click', () => {
                     logEditorState('cancel_button_clicked');
                 }, { passive: true });
+                if (openAiFix) {
+                    openEditorAiFixDrawer();
+                } else if (!editorHtml.find('#regex_ai_fix_drawer').hasClass('displayNone')) {
+                    activeEditorPopup?.dlg?.classList.add('regex-ai-fix-dialog--expanded');
+                }
             },
             onClosing: async (popup) => {
                 logEditorState('popup_closing_requested', {
@@ -1911,6 +2119,9 @@ export async function onRegexEditorOpenClick(existingId, scriptType, { existingI
                 return !saveInFlight;
             },
             onClose: (popup) => {
+                aiFixHandle?.destroy?.();
+                aiFixHandle = null;
+                activeEditorPopup = null;
                 summaryHandle?.destroy?.();
                 summaryHandle = null;
                 logEditorState('popup_closed', {
@@ -1930,6 +2141,9 @@ export async function onRegexEditorOpenClick(existingId, scriptType, { existingI
         }, error);
         throw error;
     } finally {
+        aiFixHandle?.destroy?.();
+        aiFixHandle = null;
+        activeEditorPopup = null;
         summaryHandle?.destroy?.();
         summaryHandle = null;
     }
@@ -3552,6 +3766,140 @@ export async function init() {
         // Re-render the chat so the script that was auto-paused applies to the
         // current message right away instead of only on the next generation.
         void requestRegexChatReload();
+    });
+    window.addEventListener(REGEX_AI_FIX_SCRIPT_EVENT, async (event) => {
+        const detail = event?.detail || {};
+        const id = String(detail.id || '').trim();
+        if (!id) return;
+        const mountContainer = detail.mountContainer instanceof HTMLElement ? detail.mountContainer : null;
+        const footerContainer = detail.footerContainer instanceof HTMLElement ? detail.footerContainer : null;
+        const onMountError = typeof detail.onMountError === 'function' ? detail.onMountError : null;
+        const reportMountFailure = (message) => {
+            if (onMountError) {
+                onMountError(message);
+            } else if (mountContainer) {
+                renderRegexAiFixErrorState(mountContainer, message);
+            }
+            if (typeof toastr !== 'undefined') {
+                toastr.error(message);
+            }
+        };
+        detail.markHandled?.();
+        try {
+            const located = locateRegexScriptById(id);
+            if (!located) {
+                reportMountFailure(t`Regex script not found.`);
+                return;
+            }
+            const sample = typeof detail.sample === 'string' ? detail.sample : (getRegexScriptStats(id)?.lastSample || '');
+            const eventStats = detail.stats || getRegexScriptStats(id) || null;
+            const getHostPopup = () => (typeof detail.getPopup === 'function' ? detail.getPopup() : null) || detail.popup || null;
+            const registerCleanup = typeof detail.registerCleanup === 'function' ? detail.registerCleanup : null;
+
+            const buildPersistAfterWrite = (patchScriptType) => async ({ updatedScript }) => {
+                if (patchScriptType !== SCRIPT_TYPES.GLOBAL) {
+                    saveSettingsDebounced();
+                }
+                if (updatedScript) {
+                    showRegexScriptContentWarnings(updatedScript);
+                }
+                await loadRegexScripts();
+                const debuggerPopup = $('#regex_debugger_popup');
+                if (debuggerPopup.length) {
+                    populateDebuggerRuleList(debuggerPopup.parent());
+                }
+                await requestRegexChatReload();
+            };
+
+            if (mountContainer) {
+                const handle = mountRegexAiFixPanel({
+                    container: mountContainer,
+                    footerContainer,
+                    mode: 'popup',
+                    getScript: () => locateRegexScriptById(id)?.script || located.script,
+                    scriptType: located.scriptType,
+                    target: located.target,
+                    readOnly: located.readOnly,
+                    runtimeOwner: located.runtimeOwner,
+                    triggerSample: sample,
+                    stats: eventStats,
+                    autoStart: true,
+                    applyPatchFn: (params) => applyRegexScriptPatch({
+                        ...params,
+                        deps: {
+                            persistGlobal: () => saveSettingsNow(),
+                            onAfterWrite: buildPersistAfterWrite(params.scriptType),
+                        },
+                    }),
+                    onApplySaved: async ({ backupScript }) => {
+                        if (typeof toastr !== 'undefined') {
+                            const message = backupScript?.scriptName
+                                ? t`Regex fixed, saved, and chat reloaded. Disabled backup "${backupScript.scriptName}" created.`
+                                : t`Regex fixed, saved, and chat reloaded.`;
+                            toastr.success(message);
+                        }
+                        await getHostPopup()?.complete?.(POPUP_RESULT.AFFIRMATIVE);
+                    },
+                    onFillEditor: located.readOnly
+                        ? null
+                        : async (candidate) => {
+                            const hostPopup = getHostPopup();
+                            if (hostPopup?.complete) {
+                                await hostPopup.complete(POPUP_RESULT.CANCELLED);
+                            }
+                            await onRegexEditorOpenClick(id, located.scriptType, { draftOverride: candidate });
+                        },
+                });
+                registerCleanup?.(() => handle.destroy());
+                return;
+            }
+
+            if (!located.readOnly) {
+                await onRegexEditorOpenClick(id, located.scriptType, { openAiFix: true });
+                return;
+            }
+            const fallbackHost = document.createElement('div');
+            const fallbackFooterHost = document.createElement('div');
+            fallbackFooterHost.className = 'regex-ai-fix__popup-footer-host';
+            let fallbackHandle = null;
+            await callGenericPopup(fallbackHost, POPUP_TYPE.TEXT, '', {
+                okButton: t`Close`,
+                cancelButton: false,
+                wider: true,
+                allowVerticalScrolling: true,
+                onOpen: (popup) => {
+                    popup?.dlg?.classList.add('regex-ai-fix-dialog--expanded', 'regex-ai-fix-dialog--unified-footer');
+                    const okBtn = popup?.okButton || popup?.buttonControls?.querySelector('.popup-button-ok');
+                    if (okBtn instanceof HTMLElement) {
+                        okBtn.classList.remove('menu_button_default');
+                        okBtn.classList.add('regex-ai-fix__popup-close-btn');
+                    }
+                    if (popup?.buttonControls && fallbackFooterHost.parentElement !== popup.buttonControls) {
+                        popup.buttonControls.prepend(fallbackFooterHost);
+                    }
+                    fallbackHandle = mountRegexAiFixPanel({
+                        container: fallbackHost,
+                        footerContainer: fallbackFooterHost,
+                        mode: 'popup',
+                        getScript: () => located.script,
+                        scriptType: located.scriptType,
+                        readOnly: true,
+                        runtimeOwner: located.runtimeOwner,
+                        triggerSample: sample,
+                        stats: eventStats,
+                        autoStart: true,
+                    });
+                },
+                onClose: () => {
+                    fallbackHandle?.destroy?.();
+                    fallbackHandle = null;
+                    fallbackFooterHost.remove();
+                },
+            });
+        } catch (error) {
+            console.error('[Regex] Failed to mount AI fixer for slow script', { id, error });
+            reportMountFailure(t`AI diagnosis failed: ${extractErrorMessage(error)}`);
+        }
     });
 
     await refreshRegexEditorUi();
