@@ -7576,6 +7576,7 @@ export function createRawPrompt(prompt, api, instructOverride, quietToLoud, syst
  * @prop {string} [apiPresetName] Optional connection profile name; resolved internally to the corresponding connection settings override for this request only.
  * @prop {object} [apiSettingsOverride] Optional OpenAI connection settings override object for this request only.
  * @prop {boolean|object} [activity] Optional activity guard lease overrides or `false` to opt out.
+ * @prop {AbortSignal|null} [signal] Optional external abort signal for cancelling this raw generation request.
  * @param {GenerateRawParams} params Parameters for generating a message
  * @returns {Promise<string>} Generated message
  */
@@ -7616,7 +7617,11 @@ export async function generateRaw(...args) {
  * @param {GenerateRawParams} params Parameters for generating a message
  * @returns {Promise<object | string>} Raw API response data, or a JSON string extracted from the response when `jsonSchema` is provided.
  */
-export async function generateRawData({ prompt = '', api = null, instructOverride = false, quietToLoud = false, systemPrompt = '', responseLength = null, prefill = '', jsonSchema = null, llmPresetName = '', apiPresetName = '', apiSettingsOverride = null, activity = true } = {}) {
+export async function generateRawData({ prompt = '', api = null, instructOverride = false, quietToLoud = false, systemPrompt = '', responseLength = null, prefill = '', jsonSchema = null, llmPresetName = '', apiPresetName = '', apiSettingsOverride = null, activity = true, signal = null } = {}) {
+    if (signal?.aborted) {
+        throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
+
     const run = async () => {
         if (!api) {
             api = main_api;
@@ -7624,23 +7629,32 @@ export async function generateRawData({ prompt = '', api = null, instructOverrid
 
         const abortController = new AbortController();
         const responseLengthCustomized = typeof responseLength === 'number' && responseLength > 0;
-        let eventHook = () => { };
+        const effectiveAmountGen = responseLengthCustomized ? responseLength : amount_gen;
 
         // construct final prompt from the input. Can either be a string or an array of chat-style messages.
         prompt = createRawPrompt(prompt, api, instructOverride, quietToLoud, systemPrompt, prefill);
 
-        // Allow extensions to stop generation before it happens
+        // Allow extensions and external AbortSignal to stop generation before or during the request
         const eventAbortController = new AbortController();
         const abortHook = () => {
             abortController.abort(new Error('Cancelled by stop event'));
             eventAbortController.abort(new Error('Cancelled by extension'));
         };
+        const externalAbortHook = () => {
+            const reason = signal?.reason ?? new DOMException('Aborted', 'AbortError');
+            abortController.abort(reason);
+            eventAbortController.abort(reason);
+        };
         eventSource.on(event_types.GENERATION_STOPPED, abortHook);
+        if (signal) {
+            if (signal.aborted) {
+                externalAbortHook();
+            } else {
+                signal.addEventListener('abort', externalAbortHook, { once: true });
+            }
+        }
 
         try {
-            if (responseLengthCustomized) {
-                TempResponseLength.save(api, responseLength);
-            }
             /** @type {object|any[]} */
             let generateData = {};
 
@@ -7665,29 +7679,25 @@ export async function generateRawData({ prompt = '', api = null, instructOverrid
                 case 'kobold':
                 case 'koboldhorde':
                     if (kai_settings.preset_settings === 'gui') {
-                        generateData = { prompt: prompt, gui_settings: true, max_length: amount_gen, max_context_length: max_context, api_server: kai_settings.api_server };
+                        generateData = { prompt: prompt, gui_settings: true, max_length: effectiveAmountGen, max_context_length: max_context, api_server: kai_settings.api_server };
                     } else {
                         const isHorde = api === 'koboldhorde';
                         const koboldSettings = koboldai_settings[koboldai_setting_names[kai_settings.preset_settings]]
                             || await ensureKoboldPresetHydrated(kai_settings.preset_settings, { signal: eventAbortController.signal });
-                        generateData = getKoboldGenerationData(prompt.toString(), koboldSettings, amount_gen, max_context, isHorde, 'quiet');
+                        generateData = getKoboldGenerationData(prompt.toString(), koboldSettings, effectiveAmountGen, max_context, isHorde, 'quiet');
                     }
-                    TempResponseLength.restore(api);
                     break;
                 case 'novel': {
                     const novelSettings = novelai_settings[novelai_setting_names[nai_settings.preset_settings_novel]]
                         || await ensureNovelPresetHydrated(nai_settings.preset_settings_novel, { signal: eventAbortController.signal });
-                    generateData = getNovelGenerationData(prompt, novelSettings, amount_gen, false, false, null, 'quiet');
-                    TempResponseLength.restore(api);
+                    generateData = getNovelGenerationData(prompt, novelSettings, effectiveAmountGen, false, false, null, 'quiet');
                     break;
                 }
                 case 'textgenerationwebui':
-                    generateData = await getTextGenGenerationData(prompt, amount_gen, false, false, null, 'quiet');
-                    TempResponseLength.restore(api);
+                    generateData = await getTextGenGenerationData(prompt, effectiveAmountGen, false, false, null, 'quiet');
                     break;
                 case 'openai': {
                     generateData = prompt;  // generateData is just the chat message object
-                    eventHook = TempResponseLength.setupEventHook(api);
                 } break;
             }
 
@@ -7698,6 +7708,7 @@ export async function generateRawData({ prompt = '', api = null, instructOverrid
             } else if (api === 'openai') {
                 data = await sendOpenAIRequest('quiet', generateData, abortController.signal, {
                     jsonSchema,
+                    responseLength: responseLengthCustomized ? responseLength : null,
                     llmPresetName: String(llmPresetName || '').trim(),
                     apiPresetName: String(apiPresetName || '').trim(),
                     apiSettingsOverride: apiSettingsOverride && typeof apiSettingsOverride === 'object' ? apiSettingsOverride : null,
@@ -7733,9 +7744,8 @@ export async function generateRawData({ prompt = '', api = null, instructOverrid
             return data;
         } finally {
             eventSource.removeListener(event_types.GENERATION_STOPPED, abortHook);
-            if (responseLengthCustomized && TempResponseLength.isCustomized()) {
-                TempResponseLength.restore(api);
-                TempResponseLength.removeEventHook(api, eventHook);
+            if (signal) {
+                signal.removeEventListener('abort', externalAbortHook);
             }
         }
     };
