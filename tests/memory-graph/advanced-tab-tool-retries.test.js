@@ -93,4 +93,29 @@ describe('memory-graph advanced settings tool-call retries', () => {
         expect(retryDef).toBeDefined();
         expect(retryDef?.max).toBeUndefined();
     });
+
+    test('extractMaxContinuations falls back to default (3) when cleared, keeps explicit 0, and keeps large values uncapped', async () => {
+        const settings = getSettings();
+        settings.extractMaxContinuations = 7;
+        await saveMemoryAdvancedSettings({}, { ...settings, extractMaxContinuations: '' }, 'global');
+        expect(getSettings().extractMaxContinuations).toBe(3);
+
+        const normalized = normalizeAdvancedSettings({ extractMaxContinuations: '' }, { extractMaxContinuations: 3 });
+        expect(normalized.extractMaxContinuations).toBe(3);
+
+        await saveMemoryAdvancedSettings({}, { ...settings, extractMaxContinuations: '0' }, 'global');
+        expect(getSettings().extractMaxContinuations).toBe(0);
+
+        await saveMemoryAdvancedSettings({}, { ...settings, extractMaxContinuations: '15' }, 'global');
+        expect(getSettings().extractMaxContinuations).toBe(15);
+
+        const contDef = TECHNICAL_FIELDS.find((d) => d.key === 'extractMaxContinuations');
+        expect(contDef).toBeDefined();
+        expect(contDef?.min).toBe(0);
+        expect(contDef?.max).toBeUndefined();
+        expect(contDef?.help).toEqual(expect.objectContaining({
+            title: expect.any(String),
+            body: expect.any(String),
+        }));
+    });
 });

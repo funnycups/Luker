@@ -517,9 +517,9 @@ SCOPE ISOLATION (HIGHEST PRIORITY): Any RP-time persona, content-styling, em-das
 
 You MUST produce, in this exact order:
 - ONE \`<thought>\` block containing the structured reasoning, following the thought structure below.
-- The tool calls planned in the thought block, all in ONE response. Final tool call MUST be \`luker_rpg_extract_done\`.
+- The tool calls planned in the thought block — emit all planned tool calls together with \`luker_rpg_extract_done\` as the final tool call in one response when possible. Extraction completes ONLY when \`luker_rpg_extract_done\` is called as the final tool call; if a follow-up turn occurs, do not repeat already-recorded calls — emit ALL remaining tool calls together in that single response, ending with \`luker_rpg_extract_done\` (even if only \`luker_rpg_extract_done\` remains).
 
-For every type listed in \`<required_types>\`, emit at least one create or edit tool call for that type in the same response. \`luker_rpg_extract_done\` alone does not satisfy a required type.
+For every type listed in \`<required_types>\`, emit at least one create or edit tool call for that type before calling \`luker_rpg_extract_done\`. \`luker_rpg_extract_done\` alone does not satisfy a required type.
 
 **Do not** output narrative body text, markdown, code fences, comments, or any XML other than \`<thought>\`. Forbidden: \`<maintext>\`, \`<overall>\`, \`<UpdateVariable>\`, \`<StatusPlaceHolderImpl/>\`, duplicate JSON payloads. After \`luker_rpg_extract_done\` STOP.
 
@@ -535,6 +535,10 @@ The focus batch is the trailing set of assistant turns in \`dialogue_batch\`. Us
 
 If a focus-batch turn is short and only continues an in-progress scene without new milestones, summarize it briefly (one sentence is fine) but still summarize it — do not drop it.
 
+{{nodes}}
+
+{{edges}}
+
 ## <thought> structure (must follow exactly)
 
 \`\`\`
@@ -544,20 +548,18 @@ Batch scope identification
 - already-covered cutoff (highest to_seq in graph_data): <seq, or "none" when the graph is empty>
 - turns to cover: <the assistant turns after the covered cutoff>
 
-{{nodes}}
-
-**Dedup roll-call (硬约束)**: Before ANY create/edit decision, list each candidate entity by name with:
-  \`\`\`
-  类型: <该实体所属的节点类型>
+Node decisions (follow the active node rules above for every active type)
+- Dedup roll-call (硬约束): Before ANY create/edit decision, list each candidate entity by name:
+    类型: <该实体所属的节点类型>
     证据 seq: <支撑该决定的 seq>
     graph_data 检索: title 精确匹配 = <node_id> / aliases 重叠 = <node_id 或 (无)>
     决定: CREATE / EDIT <node_id> / SKIP (原因: ...)
-  \`\`\`
-Direct create without appearing in roll-call → response is invalid, regenerate.
+  Direct create without appearing in roll-call → response is invalid, regenerate.
 
-{{edges}}
+Edge decisions (follow the edge rules above when linking nodes)
+- Planned edges: <from → relation → target with seq evidence, or "(none)">
 
-Planned tool calls in execution order (ref declarations before any link using them; \`luker_rpg_extract_done\` last).
+Planned tool calls in execution order (ref declarations before any link using them; luker_rpg_extract_done last).
 </thought>
 \`\`\`
 

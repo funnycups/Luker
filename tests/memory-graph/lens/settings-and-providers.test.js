@@ -65,6 +65,7 @@ function makeSettingsSnapshot(overrides = {}) {
                 extractIncludeWorldInfo: true,
                 recallIncludeWorldInfo: false,
                 recallMaxIterations: 3,
+                extractMaxContinuations: 3,
                 toolCallRetryMax: 2,
                 rpmLimit: 0,
                 recallQueryMessages: 4,
@@ -435,6 +436,23 @@ describe('settings-view UX reorganization & bug fixes', () => {
         expect(document.activeElement).toBe(rpmInput);
         expect(view.dirtyCount()).toBe(0);
         expect(view.el.querySelector('.ml-settings-sticky').classList.contains('is-dirty')).toBe(false);
+    });
+
+    test('renders extractMaxContinuations number input without max and its translated ? help popover button in Technical section', () => {
+        const { view } = mountSettingsView();
+        const contField = view.el.querySelector('[data-settings-section="technical"] [data-field-key="extractMaxContinuations"]');
+        expect(contField).toBeTruthy();
+
+        const contInput = contField.querySelector('input[type="number"]');
+        expect(contInput).toBeTruthy();
+        expect(contInput.getAttribute('min')).toBe('0');
+        expect(contInput.hasAttribute('max')).toBe(false);
+        expect(contInput.value).toBe('3');
+
+        const helpBtn = contField.querySelector('.lw-field-label .luker-field-help');
+        expect(helpBtn).toBeTruthy();
+        expect(helpBtn.getAttribute('data-luker-field-help-title')).toBe('单次抽取最多续轮次数');
+        expect(helpBtn.getAttribute('data-luker-field-help-body')).toContain('当模型只发出一部分图谱更新工具调用');
     });
 
     test('marks deleted embeddingProfileId and rerankProfileId with (missing)', () => {

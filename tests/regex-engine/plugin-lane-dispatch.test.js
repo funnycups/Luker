@@ -202,4 +202,71 @@ describe('applyPluginLaneRegex', () => {
         expect(mod.applyPluginLaneRegex(undefined)).toEqual([]);
         expect(mod.applyPluginLaneRegex(null)).toEqual([]);
     });
+
+    test('applyPluginRegex: false skips cooking, preserves tool_calls and replay fields, and strips flag', () => {
+        const toolCalls = [{ id: 'call_1', type: 'function', function: { name: 'fn', arguments: '{}' } }];
+        const nativeParts = [{ text: 'SYNTH', thought: true }];
+        const nativeBlocks = [{ type: 'thinking', thinking: 'SYNTH' }];
+        const responsesItems = [{ type: 'reasoning', id: 'rs_1' }];
+        const messages = [
+            {
+                role: 'assistant',
+                content: '<thought>SYNTH</thought>',
+                tool_calls: structuredClone(toolCalls),
+                native_parts: structuredClone(nativeParts),
+                native_content_blocks: structuredClone(nativeBlocks),
+                responses_output_items: structuredClone(responsesItems),
+                applyPluginRegex: false,
+            },
+        ];
+
+        const out = mod.applyPluginLaneRegex(messages);
+
+        expect(applyRegexMock).not.toHaveBeenCalled();
+        expect(out[0]).toEqual({
+            role: 'assistant',
+            content: '<thought>SYNTH</thought>',
+            tool_calls: toolCalls,
+            native_parts: nativeParts,
+            native_content_blocks: nativeBlocks,
+            responses_output_items: responsesItems,
+        });
+        expect(Object.hasOwn(out[0], 'applyPluginRegex')).toBe(false);
+    });
+
+    test('applyPluginRegex: true or non-boolean is cooked normally and flag is stripped', () => {
+        const messages = [
+            { role: 'user', content: 'SYNTH one', applyPluginRegex: true },
+            { role: 'assistant', content: 'SYNTH two', applyPluginRegex: 'false' },
+        ];
+
+        const out = mod.applyPluginLaneRegex(messages);
+
+        expect(applyRegexMock).toHaveBeenCalledTimes(2);
+        expect(out[0]).toEqual({ role: 'user', content: 'cooked one' });
+        expect(out[1]).toEqual({ role: 'assistant', content: 'cooked two' });
+        expect(Object.hasOwn(out[0], 'applyPluginRegex')).toBe(false);
+        expect(Object.hasOwn(out[1], 'applyPluginRegex')).toBe(false);
+    });
+
+    test('degraded path without regex API still strips applyPluginRegex from every returned message', () => {
+        globalThis.Luker = { getContext: () => ({}) };
+        mod.__resetRegexApiCacheForTests();
+
+        const out = mod.applyPluginLaneRegex([
+            { role: 'assistant', content: 'SYNTH a', applyPluginRegex: false },
+            { role: 'user', content: 'SYNTH b', applyPluginRegex: true },
+            { role: 'user', content: 'SYNTH c', applyPluginRegex: 'false' },
+        ]);
+
+        expect(applyRegexMock).not.toHaveBeenCalled();
+        expect(out).toEqual([
+            { role: 'assistant', content: 'SYNTH a' },
+            { role: 'user', content: 'SYNTH b' },
+            { role: 'user', content: 'SYNTH c' },
+        ]);
+        for (const msg of out) {
+            expect(Object.hasOwn(msg, 'applyPluginRegex')).toBe(false);
+        }
+    });
 });

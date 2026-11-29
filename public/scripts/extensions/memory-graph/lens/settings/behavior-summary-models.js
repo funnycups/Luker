@@ -606,6 +606,7 @@ export function buildMgRecallSectionModel({ values = {}, advanced = {}, options 
  */
 export function buildMgTechnicalSectionModel({ values = {}, advanced = {} } = {}) {
     const concurrent = Boolean(advanced?.extractConcurrent);
+    const maxContinuations = safeInt(advanced?.extractMaxContinuations, CONFIG_FIELDS['settings.extractMaxContinuations']?.defaultValue ?? 3, boundsOf('extractMaxContinuations'));
     const retries = safeInt(advanced?.toolCallRetryMax, CONFIG_FIELDS['settings.toolCallRetryMax']?.defaultValue ?? 2, boundsOf('toolCallRetryMax'));
     const rpm = safeInt(advanced?.rpmLimit, CONFIG_FIELDS['settings.rpmLimit']?.defaultValue ?? 0, boundsOf('rpmLimit'));
     const queryMsgs = safeInt(advanced?.recallQueryMessages, CONFIG_FIELDS['settings.recallQueryMessages']?.defaultValue ?? 2, boundsOf('recallQueryMessages'));
@@ -614,12 +615,17 @@ export function buildMgTechnicalSectionModel({ values = {}, advanced = {} } = {}
 
     const executionRow = {
         role: i18n('Execution'),
-        template: i18n('Extraction runs ${extractConcurrent}, retries invalid tool calls up to ${toolCallRetryMax} times, rate limit ${rpmLimit}.'),
+        template: i18n('Extraction runs ${extractConcurrent}, allows up to ${extractMaxContinuations} follow-up tool rounds, retries failed attempts up to ${toolCallRetryMax} times, rate limit ${rpmLimit}.'),
         tokens: {
             extractConcurrent: {
                 field: 'extractConcurrent',
                 text: concurrent ? i18n('concurrently across types') : i18n('sequentially'),
                 tone: concurrent ? 'active' : 'off',
+            },
+            extractMaxContinuations: {
+                field: 'extractMaxContinuations',
+                text: String(maxContinuations),
+                tone: maxContinuations > 0 ? 'active' : 'off',
             },
             toolCallRetryMax: {
                 field: 'toolCallRetryMax',

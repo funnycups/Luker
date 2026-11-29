@@ -17,6 +17,7 @@ import {
     normalizeAdvancedSettings,
     applyAdvancedSettings,
     normalizeExtractExcludeRecentTurns,
+    normalizeExtractMaxContinuations,
     sanitizeRecallQueryMessages,
 } from '../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js';
 import {
@@ -45,9 +46,9 @@ describe('ADVANCED_SETTING_DEFAULTS', () => {
 });
 
 describe('normalizeAdvancedSettings', () => {
-    test('returns the 25 registered keys with defaults when both sources are empty', () => {
+    test('returns the 26 registered keys with defaults when both sources are empty', () => {
         const normalized = normalizeAdvancedSettings({}, {});
-        expect(Object.keys(normalized)).toHaveLength(25);
+        expect(Object.keys(normalized)).toHaveLength(26);
         expect(normalized).toMatchObject({
             extractMode: 'oneshot',
             extractContextTurns: 2,
@@ -118,7 +119,7 @@ describe('normalizeAdvancedSettings', () => {
 });
 
 describe('applyAdvancedSettings', () => {
-    test('writes all 25 keys so the old whole-object semantics hold', () => {
+    test('writes all 26 keys so the old whole-object semantics hold', () => {
         const target = {};
         applyAdvancedSettings(target, { extractMode: 'crawl', extractIncludeWorldInfo: false, recallIncludeWorldInfo: false });
         expect(target.extractMode).toBe('crawl');
@@ -126,7 +127,7 @@ describe('applyAdvancedSettings', () => {
         expect(target.recallIncludeWorldInfo).toBe(false);
         expect(target.configIterSystemPrompt).toBe(DEFAULT_CONFIG_ITER_SYSTEM_PROMPT);
         expect(target.extractTemplate).toBe(DEFAULT_EXTRACT_TEMPLATE);
-        expect(Object.keys(target)).toHaveLength(25);
+        expect(Object.keys(target)).toHaveLength(26);
     });
 
     test('reads the existing target as the fallback source', () => {
@@ -176,5 +177,22 @@ describe('shared numeric helpers', () => {
         expect(sanitizeRecallQueryMessages(2.9)).toBe(2);
         expect(sanitizeRecallQueryMessages('nope', 7)).toBe(7);
         expect(sanitizeRecallQueryMessages('nope')).toBe(2);
+    });
+
+    test('normalizeExtractMaxContinuations preserves 0, floors positives without upper cap, and returns fallback for blank/boolean/non-finite', () => {
+        expect(normalizeExtractMaxContinuations('')).toBe(3);
+        expect(normalizeExtractMaxContinuations('   ')).toBe(3);
+        expect(normalizeExtractMaxContinuations(null)).toBe(3);
+        expect(normalizeExtractMaxContinuations(undefined)).toBe(3);
+        expect(normalizeExtractMaxContinuations(NaN)).toBe(3);
+        expect(normalizeExtractMaxContinuations(Infinity)).toBe(3);
+        expect(normalizeExtractMaxContinuations(true)).toBe(3);
+        expect(normalizeExtractMaxContinuations(false)).toBe(3);
+        expect(normalizeExtractMaxContinuations(null, 5)).toBe(5);
+        expect(normalizeExtractMaxContinuations('0')).toBe(0);
+        expect(normalizeExtractMaxContinuations(0)).toBe(0);
+        expect(normalizeExtractMaxContinuations(3.9)).toBe(3);
+        expect(normalizeExtractMaxContinuations(-2)).toBe(0);
+        expect(normalizeExtractMaxContinuations('15')).toBe(15);
     });
 });

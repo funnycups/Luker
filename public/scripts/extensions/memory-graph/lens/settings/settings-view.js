@@ -964,7 +964,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                     onAdvancedFieldMutated();
                 }, { className: 'ml-btn-ghost' })));
         }
-        return fieldWrap(field.key, formField(label, h('input', {
+        const control = formField(label, h('input', {
             class: 'ml-schema-input',
             type: 'number',
             min: field.min,
@@ -975,7 +975,14 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                 advanced[field.key] = event.target.value === '' ? '' : Number(event.target.value);
                 onAdvancedFieldMutated();
             },
-        })));
+        }));
+        if (field.help) {
+            control.querySelector('.lw-field-label').append(renderFieldHelpButtonElement({
+                title: i18n(field.help.title),
+                bodyHtml: escapeHtml(i18n(field.help.body)),
+            }));
+        }
+        return fieldWrap(field.key, control);
     }
 
     function technicalSection() {

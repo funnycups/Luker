@@ -593,6 +593,8 @@ describe('extractNodesWithLLM via runExtractionForStore rollup edit rejection', 
             extractBatchTurns: 1,
             extractContextTurns: 1,
             extractExcludeRecentTurns: 0,
+            // Pin single-round retry semantics rather than multi-turn continuation.
+            extractMaxContinuations: 0,
             toolCallRetryMax: 1,
         });
 
@@ -655,6 +657,8 @@ describe('extractNodesWithLLM via runExtractionForStore rollup edit rejection', 
             extractBatchTurns: 1,
             extractContextTurns: 1,
             extractExcludeRecentTurns: 0,
+            // Pin single-round retry exhaustion rather than multi-turn continuation.
+            extractMaxContinuations: 0,
             toolCallRetryMax: 0,
         });
 

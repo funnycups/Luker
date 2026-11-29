@@ -10,9 +10,10 @@
 //      extraction pass runs.
 //   2. MG enabled via the real settings checkboxes; auto-compression turned
 //      OFF so the only retryable LLM traffic is the extraction pass.
-//   3. The mock LLM answers the FIRST extraction request with a type-create
-//      but WITHOUT the terminal `luker_rpg_extract_done` call — an
-//      "incomplete output" failure — and answers correctly on the retry.
+//   3. The mock LLM answers the FIRST extraction request with plain assistant
+//      text and ZERO tool calls (`toolCalls: []`) — the refusal / incomplete
+//      retry trigger under multi-turn extraction — and answers with
+//      [create, done] on the retry.
 //   4. Extraction is driven by the real Fill Graph button. The retry toast
 //      must appear, and there must be exactly one of them: the batch layer
 //      re-rolls the same failure silently rather than adding a second toast.
@@ -50,10 +51,11 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
     disableTagImportPopup({ dataRoot: server.dataRoot });
     writeEmbeddedCharacter({ dataRoot: server.dataRoot });
 
-    // Extraction routing. The first extraction round omits the terminal done
-    // call (incomplete output → semantic retry + retry toast); every later
-    // round answers with a valid create + done pair. Any other request
-    // (main chat generation, world-info probes) falls through to the queue.
+    // Extraction routing. The first extraction round returns plain text with
+    // zero tool calls (incomplete output → immediate refusal retry + retry
+    // toast); every later round answers with a valid create + done pair. Any
+    // other request (main chat generation, world-info probes) falls through to
+    // the queue.
     let extractRounds = 0;
     mock.scriptCompletion((req) => {
         const names = req.toolNames || [];
@@ -66,7 +68,7 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
             arguments: { summary: '时间：测试；retry toast probe.', links: [], no_link_reason: 'mock' },
         };
         if (extractRounds === 1) {
-            return { toolCalls: [create] }; // missing luker_rpg_extract_done
+            return { text: 'I need a moment before updating the graph.', toolCalls: [] };
         }
         return { toolCalls: [create, { name: 'luker_rpg_extract_done', arguments: {} }] };
     });
@@ -134,8 +136,8 @@ test.describe('#69 — an extraction retry surfaces exactly one info toast', () 
 
         // Exactly one retry toast for the single failed round — the batch
         // layer must not add a second toast for the same failure. The mock's
-        // first round omitted the terminal done call, so the toast must name
-        // the incomplete-output reason, not a generic request failure.
+        // first round returned zero tool calls, so the toast must name the
+        // incomplete-output reason, not a generic request failure.
         const retryToastTexts = await page.evaluate(() => window.__retryToastTexts.slice());
         expect(retryToastTexts, 'exactly one retry toast for the one failed round').toHaveLength(1);
         expect(retryToastTexts[0], 'retry toast must name the incomplete-output reason').toMatch(/incomplete|不完整/);

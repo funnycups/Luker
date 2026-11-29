@@ -232,6 +232,7 @@ import { getKoboldGenerationData, kai_settings, koboldai_settings, koboldai_sett
 import { getNovelGenerationData, nai_settings, novelai_settings, novelai_setting_names } from './nai-settings.js';
 import * as EDITS_API from './lib/edits/index.js';
 import { applyPluginLaneRegex } from './lib/plugin-prompt-regex.js';
+import { normalizePromptMessages } from './lib/prompt-messages.js';
 import { readPluginFloors, floorRecordToTaskMessage } from './lib/plugin-floors.js';
 import * as ITERATION_LIBRARY_API_NS from './iteration-library/index.js';
 import * as LUKER_TABS_API from './extensions/luker-tabs.js';
@@ -902,14 +903,6 @@ function normalizeLayoutRole(role) {
     return 'system';
 }
 
-function normalizePromptMessageRole(role) {
-    const value = String(role || 'system').trim().toLowerCase();
-    if (['system', 'user', 'assistant', 'tool'].includes(value)) {
-        return value;
-    }
-    return 'system';
-}
-
 function normalizeLayoutPhase(phase) {
     const value = String(phase || 'any').trim().toLowerCase();
     if (['before', 'after', 'any', '*'].includes(value)) {
@@ -1051,81 +1044,6 @@ function getActivePromptPresetEnvelope({
     }
 
     return envelope;
-}
-
-function normalizePromptMessages(messages) {
-    if (!Array.isArray(messages)) {
-        return [];
-    }
-    const result = [];
-    for (const message of messages) {
-        if (!message || typeof message !== 'object') {
-            continue;
-        }
-        const role = normalizePromptMessageRole(message.role);
-        const hasToolCalls = Array.isArray(message.tool_calls) && message.tool_calls.length > 0;
-        const toolCallId = String(message.tool_call_id || '').trim();
-        const hasToolPayload = hasToolCalls || (role === 'tool' && toolCallId);
-        const hasRawContent = Object.hasOwn(message, 'content') && message.content !== undefined && message.content !== null;
-        const content = typeof message.content === 'string'
-            ? message.content.trim()
-            : message.content;
-
-        if (!hasToolPayload && !hasRawContent) {
-            continue;
-        }
-
-        if (!hasToolPayload && typeof content === 'string' && !content) {
-            continue;
-        }
-
-        const normalized = {
-            role,
-            content: hasRawContent ? content : '',
-        };
-
-        const name = String(message.name || '').trim();
-        if (name) {
-            normalized.name = name;
-        }
-
-        if (hasToolCalls) {
-            normalized.tool_calls = structuredClone(message.tool_calls);
-        }
-
-        if (role === 'tool' && toolCallId) {
-            normalized.tool_call_id = toolCallId;
-        }
-
-        const signature = String(message.signature || '').trim();
-        if (signature) {
-            normalized.signature = signature;
-        }
-
-        const reasoning = typeof message.reasoning === 'string' ? message.reasoning : '';
-        if (reasoning) {
-            normalized.reasoning = reasoning;
-        }
-
-        if (Array.isArray(message.reasoning_blocks) && message.reasoning_blocks.length > 0) {
-            normalized.reasoning_blocks = structuredClone(message.reasoning_blocks);
-        }
-
-        if (Array.isArray(message.reasoning_details) && message.reasoning_details.length > 0) {
-            normalized.reasoning_details = structuredClone(message.reasoning_details);
-        }
-
-        // Internal-only floor provenance (see lib/plugin-prompt-regex.js):
-        // messages converted from chat floors by floorRecordToTaskMessage
-        // carry it so applyPluginLaneRegex skips their already-done regex
-        // pass. Stripped again before any network payload leaves.
-        if (typeof message.sourceFloorIndex === 'number' && Number.isFinite(message.sourceFloorIndex)) {
-            normalized.sourceFloorIndex = message.sourceFloorIndex;
-        }
-
-        result.push(normalized);
-    }
-    return result;
 }
 
 // Plugin-lane regex cooking for prompt-message arrays lives in

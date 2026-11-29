@@ -114,6 +114,18 @@ export function normalizeCrawlCandidateLimit(value, fallback = 40) {
 }
 
 /**
+ * Normalize the max follow-up rounds per extraction setting. Returns `fallback`
+ * for null, undefined, boolean, blank strings, and non-finite inputs; floors
+ * finite numbers and clamps at 0 with no upper cap.
+ */
+export function normalizeExtractMaxContinuations(value, fallback = CONFIG_FIELDS['settings.extractMaxContinuations'].defaultValue) {
+    if (value === null || value === undefined || typeof value === 'boolean') return fallback;
+    if (typeof value === 'string' && value.trim() === '') return fallback;
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : fallback;
+}
+
+/**
  * Normalize a settings snapshot against a fallback source. Returns every
  * registered key, preserving stored prompt text including empty edits.
  */
@@ -124,9 +136,16 @@ export function normalizeAdvancedSettings(source = null, fallbackSource = null) 
     for (const def of Object.values(CONFIG_FIELDS)) {
         switch (def.kind) {
             case 'int':
-                normalized[def.key] = def.key === 'extractCrawlCandidateLimit'
-                    ? normalizeCrawlCandidateLimit(input[def.key], base[def.key] ?? def.defaultValue)
-                    : normalizeInt(def, input, base);
+                if (def.key === 'extractCrawlCandidateLimit') {
+                    normalized[def.key] = normalizeCrawlCandidateLimit(input[def.key], base[def.key] ?? def.defaultValue);
+                } else if (def.key === 'extractMaxContinuations') {
+                    normalized[def.key] = normalizeExtractMaxContinuations(
+                        input[def.key],
+                        normalizeExtractMaxContinuations(base[def.key], def.defaultValue),
+                    );
+                } else {
+                    normalized[def.key] = normalizeInt(def, input, base);
+                }
                 break;
             case 'bool':
                 normalized[def.key] = normalizeBool(def, input, base);
@@ -145,7 +164,7 @@ export function normalizeAdvancedSettings(source = null, fallbackSource = null) 
 }
 
 /**
- * Normalize `values` against `target` and write all 25 keys back. Mutates
+ * Normalize `values` against `target` and write all 26 keys back. Mutates
  * `target` in place.
  */
 export function applyAdvancedSettings(target, values) {

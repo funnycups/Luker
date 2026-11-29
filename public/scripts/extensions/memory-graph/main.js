@@ -72,6 +72,7 @@ import {
     normalizeAdvancedSettings,
     normalizeCrawlCandidateLimit,
     normalizeExtractExcludeRecentTurns,
+    normalizeExtractMaxContinuations,
     sanitizeRecallQueryMessages,
 } from './config-iteration/advanced-settings.js';
 export {
@@ -79,12 +80,17 @@ export {
     normalizeAdvancedSettings,
     normalizeCrawlCandidateLimit,
     normalizeExtractExcludeRecentTurns,
+    normalizeExtractMaxContinuations,
     sanitizeRecallQueryMessages,
 };
 import { computeDepthsFromEnd } from '../../lib/chat-regex.js';
 import { cookPluginFloorText } from '../../lib/plugin-floors.js';
 import { markPluginFloorMessage } from '../../lib/plugin-prompt-regex.js';
-import { normalizeToolCallRetryMax, requestToolCallsWithRetry } from '../../lib/iter-tool-calling.js';
+import {
+    appendStandardToolRoundMessages,
+    normalizeToolCallRetryMax,
+    requestToolCallsWithRetry,
+} from '../../lib/iter-tool-calling.js';
 import { getConnectionProfileNames, getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
 import { runRagRecall, hasRecallableNodes } from './retriever.js';
 import {
@@ -520,6 +526,10 @@ function ensureSettings() {
     extension_settings[MODULE_NAME].toolCallRetryMax = normalizeToolCallRetryMax(
         extension_settings[MODULE_NAME].toolCallRetryMax,
         defaultSettings.toolCallRetryMax,
+    );
+    extension_settings[MODULE_NAME].extractMaxContinuations = normalizeExtractMaxContinuations(
+        extension_settings[MODULE_NAME].extractMaxContinuations,
+        defaultSettings.extractMaxContinuations,
     );
     extension_settings[MODULE_NAME].rpmLimit = Math.max(
         0,
@@ -3690,6 +3700,219 @@ function buildRecallFinalizeInputTail({
     ].join('\n');
 }
 
+function markExtractionRetriesExhausted(error) {
+    const err = error instanceof Error ? error : new Error(String(error || 'Extraction failed.'));
+    err.__extractionRetriesExhausted = true;
+    return err;
+}
+
+function resolveValidEditableTarget(editableNodes, deletedNodeIds, nodeId, expectedTypeId) {
+    const mappedNodeId = String(nodeId || '').trim();
+    const targetNode = editableNodes.get(mappedNodeId);
+    if (!targetNode) {
+        return {
+            ok: false,
+            nodeId: mappedNodeId,
+            reason: `Unknown node_id "${mappedNodeId}". Use only ids from graph_data.nodes (editable nodes only).`,
+        };
+    }
+    if (deletedNodeIds.has(mappedNodeId)) {
+        return {
+            ok: false,
+            nodeId: mappedNodeId,
+            reason: `Node "${mappedNodeId}" was already deleted in an earlier round of this extraction.`,
+        };
+    }
+    const safeExpected = String(expectedTypeId || '').trim().toLowerCase();
+    if (String(targetNode?.type || '').trim().toLowerCase() !== safeExpected) {
+        return {
+            ok: false,
+            nodeId: mappedNodeId,
+            reason: `node_id "${mappedNodeId}" type mismatch: expected "${expectedTypeId}".`,
+        };
+    }
+    return { ok: true, nodeId: mappedNodeId, targetNode };
+}
+
+function evaluateExtractionToolRound(calls, {
+    specByToolName,
+    editableNodes,
+    requiredTypes,
+    includeLinks,
+    accumulatedOps,
+    calledTypes,
+    deletedNodeIds,
+}) {
+    const executedCalls = [];
+    let roundInvalidReason = '';
+    let roundFailure = null;
+    let doneAccepted = false;
+
+    const recordInvalid = (call, reason) => {
+        if (!roundInvalidReason) {
+            roundInvalidReason = reason;
+        }
+        executedCalls.push({ ...call, result: `Error: ${reason}` });
+    };
+
+    for (let idx = 0; idx < calls.length; idx++) {
+        const call = calls[idx];
+        const toolName = String(call?.name || '').trim();
+        if (toolName === 'luker_rpg_extract_done') {
+            if (roundInvalidReason) {
+                executedCalls.push({
+                    ...call,
+                    result: 'Error: Cannot complete because earlier tool call(s) in this turn failed validation. Do not repeat already-recorded calls. In your next response, emit ALL corrected and remaining tool calls together in one turn, ending with luker_rpg_extract_done.',
+                });
+                roundFailure = { reason: roundInvalidReason, category: 'invalid' };
+            } else if (idx !== calls.length - 1) {
+                executedCalls.push({
+                    ...call,
+                    result: 'Error: luker_rpg_extract_done must be the last tool call.',
+                });
+                roundFailure = { reason: 'luker_rpg_extract_done must be the last call.', category: 'incomplete' };
+            } else {
+                const missingForceTypes = [...requiredTypes].filter(typeId => !calledTypes.has(typeId));
+                if (missingForceTypes.length > 0) {
+                    executedCalls.push({
+                        ...call,
+                        result: `Error: Missing required type tool call(s): ${missingForceTypes.join(', ')}. Do not repeat already-recorded calls. In your next response, emit ALL remaining required create/edit tool calls together in one turn, ending with luker_rpg_extract_done.`,
+                    });
+                    roundFailure = {
+                        reason: `Missing force-update type tool calls: ${missingForceTypes.join(', ')}.`,
+                        category: 'incomplete',
+                    };
+                } else {
+                    doneAccepted = true;
+                    executedCalls.push({ ...call, result: 'Extraction completed.' });
+                }
+            }
+            continue;
+        }
+
+        const specEntry = specByToolName.get(toolName);
+        if (!specEntry) {
+            recordInvalid(call, `Unknown extraction tool "${toolName}".`);
+            continue;
+        }
+        const spec = { ...specEntry };
+        const safeTypeId = String(spec.id || '').trim().toLowerCase();
+
+        if (spec.op === 'delete') {
+            const deletion = buildDeleteFromDynamicToolCall(call, spec);
+            if (!deletion.payload) {
+                recordInvalid(call, `Delete call invalid for "${spec.id}": ${deletion.invalidReason}`);
+                continue;
+            }
+            const targetCheck = resolveValidEditableTarget(editableNodes, deletedNodeIds, deletion.payload.nodeId, spec.id);
+            if (!targetCheck.ok) {
+                recordInvalid(call, targetCheck.reason);
+                continue;
+            }
+            deletedNodeIds.add(targetCheck.nodeId);
+            accumulatedOps.push(deletion.payload);
+            executedCalls.push({ ...call, result: `Recorded delete ${safeTypeId} (${targetCheck.nodeId}).` });
+            continue;
+        }
+
+        if (spec.op === 'link_upsert') {
+            const linkOp = buildLinkUpsertFromToolCall(call);
+            if (!linkOp.payload) {
+                recordInvalid(call, `Link call invalid: ${linkOp.invalidReason}`);
+                continue;
+            }
+            accumulatedOps.push(linkOp.payload);
+            executedCalls.push({ ...call, result: `Recorded link_upsert (${linkOp.payload.links.length} link(s)).` });
+            continue;
+        }
+
+        if (spec.op === 'link_delete') {
+            const linkOp = buildLinkDeleteFromToolCall(call);
+            if (!linkOp.payload) {
+                recordInvalid(call, `Link delete call invalid: ${linkOp.invalidReason}`);
+                continue;
+            }
+            accumulatedOps.push(linkOp.payload);
+            executedCalls.push({
+                ...call,
+                result: `Recorded link_delete (${linkOp.payload.sourceNodeId} -> ${linkOp.payload.targetNodeId}, ${linkOp.payload.relation}).`,
+            });
+            continue;
+        }
+
+        if (spec.op === 'edit') {
+            const editOp = buildEditFromDynamicToolCall(call, spec);
+            if (!editOp.payload) {
+                recordInvalid(call, `Edit call invalid for "${spec.id}": ${editOp.invalidReason}`);
+                continue;
+            }
+            const targetCheck = resolveValidEditableTarget(editableNodes, deletedNodeIds, editOp.payload.nodeId, spec.id);
+            if (!targetCheck.ok) {
+                recordInvalid(call, targetCheck.reason);
+                continue;
+            }
+            calledTypes.add(safeTypeId);
+            accumulatedOps.push(editOp.payload);
+            executedCalls.push({ ...call, result: `Recorded edit ${safeTypeId} (${targetCheck.nodeId}).` });
+            continue;
+        }
+
+        const mapped = buildCreateFromDynamicToolCall(call, spec);
+        if (mapped.missingRequired.length > 0) {
+            recordInvalid(call, `Type "${spec.id}" missing required columns: ${mapped.missingRequired.join(', ')}.`);
+            continue;
+        }
+        // The link surface only exists when this request carries it; a node
+        // request has no `links` property on the create tool at all.
+        if (includeLinks && safeTypeId === 'event') {
+            if (!mapped.payload?.hasLinksProp) {
+                recordInvalid(call, 'Event create must include links. Use links: [] with no_link_reason if no relation is grounded.');
+                continue;
+            }
+            const eventLinkCount = Array.isArray(mapped.payload?.links) ? mapped.payload.links.length : 0;
+            const eventNoLinkReason = normalizeText(mapped.payload?.noLinkReason || '');
+            if (eventLinkCount === 0 && !eventNoLinkReason) {
+                recordInvalid(call, 'Event create has empty links. Provide no_link_reason when no links are grounded.');
+                continue;
+            }
+        }
+        if (!mapped.payload) {
+            recordInvalid(call, `Create call invalid for "${spec.id}".`);
+            continue;
+        }
+        calledTypes.add(safeTypeId);
+        accumulatedOps.push({
+            op: 'create',
+            ...mapped.payload,
+        });
+        const refSuffix = mapped.payload.ref ? ` (ref: ${mapped.payload.ref})` : '';
+        executedCalls.push({ ...call, result: `Recorded create ${safeTypeId}${refSuffix}.` });
+    }
+
+    if (doneAccepted) {
+        return { executedCalls, doneAccepted: true, roundFailure: null };
+    }
+    if (roundInvalidReason) {
+        roundFailure = { reason: roundInvalidReason, category: 'invalid' };
+    } else if (!roundFailure) {
+        roundFailure = { reason: 'luker_rpg_extract_done was not called.', category: 'incomplete' };
+    }
+    const lastExecuted = executedCalls[executedCalls.length - 1];
+    if (lastExecuted && String(lastExecuted.name || '').trim() !== 'luker_rpg_extract_done') {
+        const missingForceTypes = [...requiredTypes].filter(typeId => !calledTypes.has(typeId));
+        const missingNote = missingForceTypes.length > 0
+            ? ` Missing required type(s): ${missingForceTypes.join(', ')}.`
+            : '';
+        const continuationDirective = roundInvalidReason
+            ? `Extraction is not finished yet.${missingNote} Do not repeat already-recorded calls. In your next response, fix any failed call(s) and emit ALL remaining tool calls together in one turn, ending with luker_rpg_extract_done.`
+            : missingForceTypes.length > 0
+                ? `Extraction is not finished yet.${missingNote} Do not repeat already-recorded calls. In your next response, emit ALL remaining tool calls together in one turn, ending with luker_rpg_extract_done.`
+                : 'Extraction is not finished yet. Do not repeat already-recorded calls. In your next response, emit ALL remaining tool calls together in one turn, ending with luker_rpg_extract_done (if no further updates are needed, call luker_rpg_extract_done now).';
+        lastExecuted.result = `${lastExecuted.result}\n${continuationDirective}`;
+    }
+    return { executedCalls, doneAccepted: false, roundFailure };
+}
+
 async function extractNodesWithLLM(context, store, settings, schema, messageBatch, options = {}) {
     const messages = (Array.isArray(messageBatch) ? messageBatch : [])
         .map(item => ({
@@ -3813,6 +4036,10 @@ async function extractNodesWithLLM(context, store, settings, schema, messageBatc
     });
     const allowedNames = new Set(['luker_rpg_extract_done', ...specByToolName.keys()]);
     const semanticRetries = normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0);
+    const maxContinuations = normalizeExtractMaxContinuations(
+        settings?.extractMaxContinuations,
+        defaultSettings.extractMaxContinuations,
+    );
     const editableNodes = new Map(
         listNodesByLevel(store, LEVEL.SEMANTIC)
             .filter((node) => {
@@ -3833,7 +4060,6 @@ async function extractNodesWithLLM(context, store, settings, schema, messageBatc
             })
             .map(node => [String(node.id), node]),
     );
-    let validatedOps = [];
     let retryReason = '';
     let retryCategory = 'incomplete';
     let lastRetryableError = null;
@@ -3842,186 +4068,112 @@ async function extractNodesWithLLM(context, store, settings, schema, messageBatc
             notifyExtractionRetry(retryCategory, attempt - 1, semanticRetries);
         }
         const reminderText = attempt > 0
-            ? `Previous response was incomplete. Return COMPLETE extraction tool calls in one response: exactly one final luker_rpg_extract_done as the last call.${retryReason ? ` Fix: ${retryReason}` : ''}`
+            ? `Previous extraction attempt failed. Emit all required extraction tool calls together in one response and finish with luker_rpg_extract_done as the final call.${retryReason ? ` Fix: ${retryReason}` : ''}`
             : '';
         const tailParts = [extractInputTail];
         if (reminderText) tailParts.push(reminderText);
-        const taskMessages = [
+        const roundMessages = [
             { role: 'system', content: extractSystemPrompt },
             { role: 'system', content: extractInputHead },
             ...roleSplitChatMessages,
             { role: 'user', content: tailParts.join('\n\n') },
         ];
-        let calls = [];
-        try {
-            calls = await requestToolCallsWithRetry(context, settings, {
-                taskMessages,
-                runtimeWorldInfo: resolvedExtractWorldInfo,
-                apiPresetName,
-                llmPresetName: promptPresetName,
-                tools,
-                allowedNames,
-                retriesOverride: 0,
-                abortSignal: options?.abortSignal || null,
-                // An empty or text-only reply returns [] so the semantic
-                // retry loop below re-prompts with its reminder.
-                substituteMacros: true,
-                allowEmptyResponse: true,
-                rpmBucket: MODULE_NAME,
-                logLabel: `${MODULE_NAME}:extract`,
-            });
-        } catch (error) {
-            if (isAbortError(error, options?.abortSignal || null)) {
-                throw error;
-            }
-            if (attempt >= semanticRetries) {
-                throw error;
-            }
-            lastRetryableError = error;
-            retryReason = `request_error: ${String(error?.message || error)}`;
-            retryCategory = error?.__toolCallValidation ? 'invalid' : 'request';
-            console.warn(`[${MODULE_NAME}] Extract request failed. Retrying semantic pass (${attempt + 1}/${semanticRetries})...`, error);
-            continue;
-        }
-        if (!Array.isArray(calls) || calls.length < 1) {
-            retryReason = 'Tool calls are missing or incomplete.';
-            retryCategory = 'incomplete';
-            continue;
-        }
-        const names = calls.map(call => String(call?.name || '').trim()).filter(Boolean);
-        const doneCount = names.filter(name => name === 'luker_rpg_extract_done').length;
-        if (doneCount < 1) {
-            retryReason = 'luker_rpg_extract_done was not called.';
-            retryCategory = 'incomplete';
-            continue;
-        }
-        if (names[names.length - 1] !== 'luker_rpg_extract_done') {
-            retryReason = 'luker_rpg_extract_done must be the last call.';
-            retryCategory = 'incomplete';
-            continue;
-        }
-        const typeCalls = calls.filter(call => specByToolName.has(String(call?.name || '')));
-        const ops = [];
+        const accumulatedOps = [];
         const calledTypes = new Set();
-        let invalid = false;
-        for (const call of typeCalls) {
-            const toolName = String(call?.name || '');
-            const specEntry = specByToolName.get(toolName);
-            if (!specEntry) {
-                continue;
-            }
-            const spec = { ...specEntry };
-            if (spec.op === 'delete') {
-                const deletion = buildDeleteFromDynamicToolCall(call, spec);
-                if (!deletion.payload) {
-                    invalid = true;
-                    retryReason = `Delete call invalid for "${spec.id}": ${deletion.invalidReason}`;
-                    break;
+        const deletedNodeIds = new Set();
+        const usedToolCallIds = new Set();
+
+        for (let continuation = 0; continuation <= maxContinuations; continuation++) {
+            let response = null;
+            try {
+                response = await requestToolCallsWithRetry(context, settings, {
+                    taskMessages: roundMessages,
+                    runtimeWorldInfo: resolvedExtractWorldInfo,
+                    apiPresetName,
+                    llmPresetName: promptPresetName,
+                    tools,
+                    allowedNames,
+                    retriesOverride: 0,
+                    abortSignal: options?.abortSignal || null,
+                    // An empty or text-only reply returns [] so the attempt
+                    // immediately fails the refusal gate and advances to retry.
+                    includeAssistantText: true,
+                    substituteMacros: true,
+                    allowEmptyResponse: true,
+                    reservedToolCallIds: usedToolCallIds,
+                    rpmBucket: MODULE_NAME,
+                    logLabel: `${MODULE_NAME}:extract`,
+                });
+            } catch (error) {
+                if (isAbortError(error, options?.abortSignal || null)) {
+                    throw error;
                 }
-                const mappedNodeId = String(deletion.payload.nodeId || '').trim();
-                const targetNode = editableNodes.get(mappedNodeId);
-                if (!targetNode) {
-                    invalid = true;
-                    retryReason = `Unknown node_id "${mappedNodeId}". Use only ids from graph_data.nodes (editable nodes only).`;
-                    break;
+                if (attempt >= semanticRetries) {
+                    throw markExtractionRetriesExhausted(error);
                 }
-                if (String(targetNode?.type || '').trim().toLowerCase() !== String(spec.id || '').trim().toLowerCase()) {
-                    invalid = true;
-                    retryReason = `node_id "${mappedNodeId}" type mismatch: expected "${spec.id}".`;
-                    break;
-                }
-                ops.push(deletion.payload);
-                continue;
-            }
-            if (spec.op === 'link_upsert') {
-                const linkOp = buildLinkUpsertFromToolCall(call);
-                if (!linkOp.payload) {
-                    invalid = true;
-                    retryReason = `Link call invalid: ${linkOp.invalidReason}`;
-                    break;
-                }
-                ops.push(linkOp.payload);
-                continue;
-            }
-            if (spec.op === 'link_delete') {
-                const linkOp = buildLinkDeleteFromToolCall(call);
-                if (!linkOp.payload) {
-                    invalid = true;
-                    retryReason = `Link delete call invalid: ${linkOp.invalidReason}`;
-                    break;
-                }
-                ops.push(linkOp.payload);
-                continue;
-            }
-            if (spec.op === 'edit') {
-                const editOp = buildEditFromDynamicToolCall(call, spec);
-                if (!editOp.payload) {
-                    invalid = true;
-                    retryReason = `Edit call invalid for "${spec.id}": ${editOp.invalidReason}`;
-                    break;
-                }
-                const mappedNodeId = String(editOp.payload.nodeId || '').trim();
-                const targetNode = editableNodes.get(mappedNodeId);
-                if (!targetNode) {
-                    invalid = true;
-                    retryReason = `Unknown node_id "${mappedNodeId}". Use only ids from graph_data.nodes (editable nodes only).`;
-                    break;
-                }
-                if (String(targetNode?.type || '').trim().toLowerCase() !== String(spec.id || '').trim().toLowerCase()) {
-                    invalid = true;
-                    retryReason = `node_id "${mappedNodeId}" type mismatch: expected "${spec.id}".`;
-                    break;
-                }
-                calledTypes.add(String(spec.id || '').trim().toLowerCase());
-                ops.push(editOp.payload);
-                continue;
-            }
-            const mapped = buildCreateFromDynamicToolCall(call, spec);
-            if (mapped.missingRequired.length > 0) {
-                invalid = true;
-                retryReason = `Type "${spec.id}" missing required columns: ${mapped.missingRequired.join(', ')}.`;
+                lastRetryableError = error;
+                retryReason = `request_error: ${String(error?.message || error)}`;
+                retryCategory = error?.__toolCallValidation ? 'invalid' : 'request';
+                console.warn(`[${MODULE_NAME}] Extract request failed. Retrying semantic pass (${attempt + 1}/${semanticRetries})...`, error);
                 break;
             }
-            const safeTypeId = String(spec.id || '').trim().toLowerCase();
-            // The link surface only exists when this request carries it; a node
-            // request has no `links` property on the create tool at all.
-            if (includeLinks && safeTypeId === 'event') {
-                if (!mapped.payload?.hasLinksProp) {
-                    invalid = true;
-                    retryReason = 'Event create must include links. Use links: [] with no_link_reason if no relation is grounded.';
-                    break;
-                }
-                const eventLinkCount = Array.isArray(mapped.payload?.links) ? mapped.payload.links.length : 0;
-                const eventNoLinkReason = normalizeText(mapped.payload?.noLinkReason || '');
-                if (eventLinkCount === 0 && !eventNoLinkReason) {
-                    invalid = true;
-                    retryReason = 'Event create has empty links. Provide no_link_reason when no links are grounded.';
-                    break;
-                }
+
+            const calls = Array.isArray(response?.toolCalls) ? response.toolCalls : [];
+            if (calls.length === 0) {
+                retryReason = 'Model returned no tool calls.';
+                retryCategory = 'incomplete';
+                break;
             }
-            if (mapped.payload) {
-                calledTypes.add(safeTypeId);
-                ops.push({
-                    op: 'create',
-                    ...mapped.payload,
-                });
+
+            const { executedCalls, doneAccepted, roundFailure } = evaluateExtractionToolRound(calls, {
+                specByToolName,
+                editableNodes,
+                requiredTypes,
+                includeLinks,
+                accumulatedOps,
+                calledTypes,
+                deletedNodeIds,
+            });
+            if (doneAccepted) {
+                return accumulatedOps;
             }
+
+            if (continuation < maxContinuations) {
+                for (const executed of executedCalls) {
+                    const id = String(executed?.id || '').trim();
+                    if (id) {
+                        usedToolCallIds.add(id);
+                    }
+                }
+                const prevLen = roundMessages.length;
+                appendStandardToolRoundMessages(
+                    roundMessages,
+                    executedCalls,
+                    response?.assistantText || '',
+                    {
+                        reasoning: response?.reasoning || '',
+                        signature: response?.signature || null,
+                        reasoningBlocks: response?.reasoningBlocks || null,
+                        reasoningDetails: response?.reasoningDetails || null,
+                        nativeParts: response?.nativeParts || null,
+                        nativeContentBlocks: response?.nativeContentBlocks || null,
+                        responsesOutputItems: response?.responsesOutputItems || null,
+                    },
+                );
+                for (let m = prevLen; m < roundMessages.length; m++) {
+                    roundMessages[m].substituteMacros = false;
+                    roundMessages[m].applyPluginRegex = false;
+                }
+                continue;
+            }
+
+            retryReason = roundFailure.reason;
+            retryCategory = roundFailure.category;
+            break;
         }
-        if (invalid) {
-            retryCategory = 'invalid';
-            continue;
-        }
-        const missingForceTypes = [...requiredTypes].filter(typeId => !calledTypes.has(typeId));
-        if (missingForceTypes.length > 0) {
-            retryReason = `Missing force-update type tool calls: ${missingForceTypes.join(', ')}.`;
-            retryCategory = 'incomplete';
-            continue;
-        }
-        validatedOps = ops;
-        return validatedOps;
     }
     const failureReason = normalizeText(retryReason || String(lastRetryableError?.message || '')) || 'No valid extraction tool calls after retries.';
-    throw new Error(failureReason);
+    throw markExtractionRetriesExhausted(new Error(failureReason));
 }
 
 function upsertSemanticNode(store, item, settings = null, options = {}) {
@@ -5772,6 +5924,9 @@ async function runExtractionForStore(context, store, {
             } catch (error) {
                 restoreStoreFromRollbackSnapshot(store, attemptSnapshot);
                 if (isAbortError(error, abortSignal)) {
+                    throw error;
+                }
+                if (error?.__extractionRetriesExhausted === true) {
                     throw error;
                 }
                 lastFrameError = error;
@@ -9383,12 +9538,16 @@ export function getMemorySettingsView(context) {
 export async function saveMemoryAdvancedSettings(context, values, scope, expectedAvatar) {
     const settings = getSettings();
     const rawValues = values && typeof values === 'object' ? values : {};
-    const preparedValues = Object.prototype.hasOwnProperty.call(rawValues, 'toolCallRetryMax')
-        ? {
-            ...rawValues,
-            toolCallRetryMax: normalizeToolCallRetryMax(rawValues.toolCallRetryMax, defaultSettings.toolCallRetryMax),
-        }
-        : rawValues;
+    const preparedValues = { ...rawValues };
+    if (Object.prototype.hasOwnProperty.call(rawValues, 'toolCallRetryMax')) {
+        preparedValues.toolCallRetryMax = normalizeToolCallRetryMax(rawValues.toolCallRetryMax, defaultSettings.toolCallRetryMax);
+    }
+    if (Object.prototype.hasOwnProperty.call(rawValues, 'extractMaxContinuations')) {
+        preparedValues.extractMaxContinuations = normalizeExtractMaxContinuations(
+            rawValues.extractMaxContinuations,
+            defaultSettings.extractMaxContinuations,
+        );
+    }
     const normalized = normalizeAdvancedSettings(preparedValues, settings);
     if (scope === 'character') {
         const info = getAdvancedScopeInfo(context, settings);

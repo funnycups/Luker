@@ -23,6 +23,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Memory Graph
 
+- Added multi-turn tool continuation for memory extraction with a configurable Max follow-up rounds per extraction setting, returning partial reasoning and tool results to the model until extraction completes while retrying immediately when no tools are called.
+- Fixed nested code fences in the default Extraction Template and duplicate outer retries after extraction tool retries are exhausted.
 - Fixed duplicate node fields and Memory Graph's own world book entries being included in recall and extraction requests.
 
 ### World Info
