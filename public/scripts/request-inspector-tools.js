@@ -171,11 +171,13 @@ export function countToolParams(parameters) {
     return Object.keys(parameters.properties).length;
 }
 
+const RESERVED_REQUEST_IDS = new Set(['list', 'events']);
+
 /**
  * Validate and normalize a request-inspector entry ID before interpolating it
  * into `/api/request-inspector/:id`. Rejects empty strings, `.`/`..`, reserved
- * `list` (case-insensitive), slashes, query/hash delimiters, whitespace, and
- * ASCII control characters.
+ * route segments (`list`, `events`, case-insensitive), slashes, query/hash
+ * delimiters, whitespace, and ASCII control characters.
  *
  * @param {any} id
  * @returns {string|null}
@@ -183,7 +185,7 @@ export function countToolParams(parameters) {
 export function normalizeRequestId(id) {
     if (typeof id !== 'string' && typeof id !== 'number') return null;
     const trimmed = String(id).trim();
-    if (!trimmed || trimmed === '.' || trimmed === '..' || trimmed.toLowerCase() === 'list') return null;
+    if (!trimmed || trimmed === '.' || trimmed === '..' || RESERVED_REQUEST_IDS.has(trimmed.toLowerCase())) return null;
     if (trimmed.includes('..') || /[/\\?#\s\u0000-\u001f\u007f]/.test(trimmed)) return null;
     return trimmed;
 }

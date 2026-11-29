@@ -288,6 +288,16 @@ describe('workbench Ask model & source readers', () => {
             searchText: '【工作台说明】你在 Luker「工作台」里帮用户修改「预设」 cpa_list_entries',
         }).kind).toBe('iterate');
         expect(attribute({ id: 'a' }, { mainReplyIds: new Set(['a']) }).guessed).toBe(false);
+        expect(attribute({
+            id: 'srv-attr-1',
+            type: 'chat',
+            attribution: { kind: 'memory', label: '记忆图 · 召回规划', guessed: true },
+        })).toEqual({ kind: 'memory', label: '记忆图 · 召回规划', guessed: true });
+        expect(attribute({
+            id: 'srv-main-1',
+            type: 'chat',
+            attribution: { kind: 'other', label: '其他', guessed: true },
+        }, { mainReplyIds: new Set(['srv-main-1']) })).toEqual({ kind: 'main', label: '主模型回复', guessed: false });
         expect(attribute({ messageCount: 30 }).kind).toBe('main');
         expect(attribute({ messageCount: 2 }).kind).toBe('other');
 

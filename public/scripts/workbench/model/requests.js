@@ -50,6 +50,12 @@ export function attribute(entry, { mainReplyIds = null } = {}) {
     if (mainReplyIds?.has(entry?.id)) return { kind: 'main', label: '主模型回复', guessed: false };
     if (entry?.type === 'image') return { kind: 'image', label: '生图', guessed: false };
     if (entry?.type === 'embedding') return { kind: 'embedding', label: '向量检索', guessed: false };
+    const precomputed = entry?.attribution;
+    if (precomputed && typeof precomputed === 'object'
+        && typeof precomputed.kind === 'string' && precomputed.kind
+        && typeof precomputed.label === 'string' && precomputed.label) {
+        return { kind: precomputed.kind, label: precomputed.label, guessed: Boolean(precomputed.guessed) };
+    }
     const text = `${entry?.searchText || ''}\n${textOf(entry?.fullMessages)}`;
     for (const r of RULES) if (r.test.test(text)) return { kind: r.kind, label: r.label, guessed: true };
     // Plain chat requests with many messages are almost always the main reply.

@@ -25,13 +25,17 @@ import {
     responsePartToImage,
 } from './request-inspector-images.js';
 
-export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getRequestHeaders }) {
+export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getRequestHeaders, EventSourceCtor = undefined }) {
     const MODULE_NAME = 'RequestInspector';
+    const SEARCH_DEBOUNCE_MS = 200;
+    const SSE_SEARCH_REFRESH_DEBOUNCE_MS = 250;
     let cachedList = [];
     let cachedDetail = null;
     let currentFilter = 'all'; // 'all' | 'chat' | 'image' | 'embedding'
     let currentSearch = '';
     let currentDetailSearch = '';
+    let listRequestSeq = 0;
+    let activeSessionCleanup = null;
 
     function formatTimestamp(ts) {
         const d = new Date(ts);
@@ -179,25 +183,33 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
         return parts.join('\n\n');
     }
 
-    async function fetchList() {
+    async function fetchList(query = currentSearch) {
+        const seq = ++listRequestSeq;
+        const q = String(query || '').trim();
+        const url = q
+            ? `/api/request-inspector/list?q=${encodeURIComponent(q)}`
+            : '/api/request-inspector/list';
         try {
-            const res = await fetch('/api/request-inspector/list');
+            const res = await fetch(url);
             if (!res.ok) {
                 const error = `HTTP ${res.status}`;
                 console.error(`[${MODULE_NAME}] Failed to fetch list:`, error);
-                return { status: 'error', items: null, error };
+                return { status: seq !== listRequestSeq ? 'stale' : 'error', items: null, error };
             }
             const data = await res.json();
             if (!Array.isArray(data)) {
                 const error = 'Invalid response payload';
                 console.error(`[${MODULE_NAME}] Failed to fetch list:`, error);
-                return { status: 'error', items: null, error };
+                return { status: seq !== listRequestSeq ? 'stale' : 'error', items: null, error };
+            }
+            if (seq !== listRequestSeq) {
+                return { status: 'stale', items: null, error: '' };
             }
             cachedList = data;
             return { status: 'ok', items: data, error: '' };
         } catch (err) {
             console.error(`[${MODULE_NAME}] Failed to fetch list:`, err);
-            return { status: 'error', items: null, error: String(err?.message || err) };
+            return { status: seq !== listRequestSeq ? 'stale' : 'error', items: null, error: String(err?.message || err) };
         }
     }
 
@@ -240,13 +252,45 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
     }
 
     function getFilteredItems(items) {
-        const byType = currentFilter === 'all' ? items : items.filter(item => (item.type || 'chat') === currentFilter);
-        const q = currentSearch.trim().toLowerCase();
-        if (!q) return byType;
-        return byType.filter(item => {
-            const hay = (item.searchText || '').toLowerCase();
-            return hay.includes(q);
-        });
+        return currentFilter === 'all'
+            ? items
+            : items.filter(item => (item.type || 'chat') === currentFilter);
+    }
+
+    function applySseUpsert(items, summary) {
+        if (!summary || typeof summary !== 'object' || !summary.id) return items;
+        const next = items.slice();
+        const idx = next.findIndex(item => item.id === summary.id);
+        if (idx !== -1) {
+            next[idx] = summary;
+        } else {
+            next.unshift(summary);
+        }
+        next.sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
+        return next;
+    }
+
+    function applySseRemove(items, id) {
+        if (!id) return items;
+        const idx = items.findIndex(item => item.id === id);
+        if (idx === -1) return items;
+        const next = items.slice();
+        next.splice(idx, 1);
+        return next;
+    }
+
+    function renderTableBodyInPlace(content, items) {
+        const listBody = content.find('.ri-list-body');
+        if (!listBody.length) {
+            content.html(buildListHtml(items));
+            return;
+        }
+        const scrollHost = content.closest('.popup-content')[0];
+        const prevScrollTop = scrollHost ? scrollHost.scrollTop : null;
+        listBody.html(buildTableHtml(items));
+        if (scrollHost && prevScrollTop != null) {
+            scrollHost.scrollTop = prevScrollTop;
+        }
     }
 
     function buildInfoCell(item) {
@@ -1197,6 +1241,9 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
     }
 
     function renderListResult(content, listResult, { preserveOnError = false } = {}) {
+        if (listResult.status === 'stale') {
+            return false;
+        }
         if (listResult.status === 'ok') {
             content.html(buildListHtml(listResult.items));
             return true;
@@ -1271,48 +1318,151 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
     }
 
     async function openInspectorPanel(initialRequestId = '') {
+        activeSessionCleanup?.();
+
         const targetId = String(initialRequestId || '').trim();
         const content = $('<div class="ri-container"></div>');
         currentDetailSearch = '';
+        currentSearch = '';
         cachedDetail = null;
-        if (targetId) {
-            const result = await fetchDetail(targetId);
-            if (result.status === 'ok') {
-                cachedDetail = result.detail;
-                content.html(buildDetailHtml(result.detail));
-                bindLazyImagePreviews(content[0]);
-            } else {
-                cachedDetail = null;
-                if (result.status === 'not_found') {
-                    globalThis.toastr?.info?.(t`Request record not found or expired.`, t`Request Inspector`);
-                } else {
-                    globalThis.toastr?.error?.(`${t`Failed to load request details.`} (${result.error})`, t`Request Inspector`);
-                }
-                const listResult = await fetchList();
-                renderListResult(content, listResult);
+        content.html(`<div class="ri-loading">${t`Loading...`}</div>`);
+
+        let closed = false;
+        let initialLoadPending = true;
+        /** @type {{ kind: 'upsert' | 'remove', data: any }[]} */
+        const pendingSseEvents = [];
+        let searchTimer = null;
+        let sseSearchTimer = null;
+        let eventSource = null;
+        let hasOpenedSse = false;
+
+        function clearTimers() {
+            if (searchTimer !== null) {
+                clearTimeout(searchTimer);
+                searchTimer = null;
             }
-        } else {
-            const listResult = await fetchList();
-            renderListResult(content, listResult);
+            if (sseSearchTimer !== null) {
+                clearTimeout(sseSearchTimer);
+                sseSearchTimer = null;
+            }
+        }
+
+        function cleanupSession() {
+            if (closed) return;
+            closed = true;
+            clearTimers();
+            if (eventSource) {
+                try { eventSource.close(); } catch { /* ignore */ }
+                eventSource = null;
+            }
+            if (activeSessionCleanup === cleanupSession) {
+                activeSessionCleanup = null;
+            }
+        }
+        activeSessionCleanup = cleanupSession;
+
+        async function refreshActiveSearchInPlace() {
+            const listResult = await fetchList(currentSearch);
+            if (closed || cachedDetail || listResult.status === 'stale') return;
+            if (listResult.status === 'ok') {
+                renderTableBodyInPlace(content, listResult.items);
+                return;
+            }
+            globalThis.toastr?.error?.(`${t`Failed to load request list.`} (${listResult.error})`, t`Request Inspector`);
+        }
+
+        function scheduleSseSearchRefresh() {
+            if (sseSearchTimer !== null) {
+                clearTimeout(sseSearchTimer);
+            }
+            sseSearchTimer = setTimeout(() => {
+                sseSearchTimer = null;
+                if (closed || cachedDetail || initialLoadPending) return;
+                void refreshActiveSearchInPlace();
+            }, SSE_SEARCH_REFRESH_DEBOUNCE_MS);
+        }
+
+        function handleLiveEvent(kind, payload) {
+            if (closed || cachedDetail) return;
+            if (kind === 'remove') {
+                const next = applySseRemove(cachedList, payload?.id);
+                if (next !== cachedList) {
+                    cachedList = next;
+                    renderTableBodyInPlace(content, cachedList);
+                }
+                return;
+            }
+            if (kind === 'upsert') {
+                if (currentSearch.trim()) {
+                    scheduleSseSearchRefresh();
+                    return;
+                }
+                cachedList = applySseUpsert(cachedList, payload);
+                renderTableBodyInPlace(content, cachedList);
+            }
+        }
+
+        function onSsePayload(kind, event) {
+            if (closed) return;
+            let data;
+            try {
+                data = JSON.parse(event?.data || '');
+            } catch {
+                return;
+            }
+            if (initialLoadPending) {
+                pendingSseEvents.push({ kind, data });
+                return;
+            }
+            handleLiveEvent(kind, data);
+        }
+
+        const ES = EventSourceCtor ?? globalThis.EventSource;
+        if (typeof ES === 'function') {
+            try {
+                eventSource = new ES('/api/request-inspector/events');
+                eventSource.addEventListener('open', () => {
+                    if (closed) return;
+                    if (hasOpenedSse && !cachedDetail && !initialLoadPending) {
+                        void refreshActiveSearchInPlace();
+                    }
+                    hasOpenedSse = true;
+                });
+                eventSource.addEventListener('upsert', (event) => onSsePayload('upsert', event));
+                eventSource.addEventListener('remove', (event) => onSsePayload('remove', event));
+            } catch (err) {
+                console.error(`[${MODULE_NAME}] Failed to open live update stream:`, err);
+                eventSource = null;
+            }
         }
 
         content.on('click', '.ri-filter-btn', function () {
             currentFilter = $(this).data('filter');
-            content.html(buildListHtml(cachedList));
+            content[0]?.querySelectorAll?.('.ri-filter-btn').forEach((btn) => {
+                btn.classList.toggle('active', btn.getAttribute('data-filter') === currentFilter);
+            });
+            renderTableBodyInPlace(content, cachedList);
         });
 
         content.on('input', '.ri-search-input', function () {
             currentSearch = $(this).val() || '';
-            content.find('.ri-list-body').html(buildTableHtml(cachedList));
+            clearTimers();
+            searchTimer = setTimeout(() => {
+                searchTimer = null;
+                if (closed || cachedDetail) return;
+                void refreshActiveSearchInPlace();
+            }, SEARCH_DEBOUNCE_MS);
         });
 
         content.on('click', '.ri-row, .ri-jump-entry', async function () {
             const id = $(this).data('id');
             if (!id) return;
+            clearTimers();
             const prevDetail = cachedDetail;
             const prevHtml = content.html();
             content.html(`<div class="ri-loading">${t`Loading...`}</div>`);
             const result = await fetchDetail(id);
+            if (closed) return;
             if (result.status === 'ok') {
                 currentDetailSearch = '';
                 cachedDetail = result.detail;
@@ -1330,9 +1480,10 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
                 } else {
                     cachedDetail = null;
                     const listResult = await fetchList();
+                    if (closed) return;
                     if (listResult.status === 'ok') {
                         content.html(buildListHtml(listResult.items));
-                    } else {
+                    } else if (listResult.status !== 'stale') {
                         content.html(prevHtml);
                         globalThis.toastr?.error?.(`${t`Failed to load request list.`} (${listResult.error})`, t`Request Inspector`);
                     }
@@ -1373,7 +1524,9 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
             try {
                 await abortInspectorRequest({ id, jobId, abortKind });
                 toastr.success(t`Request aborted.`, t`Request Inspector`);
-                await refreshInspectorView(content);
+                if (!closed) {
+                    await refreshInspectorView(content);
+                }
             } catch (err) {
                 console.error(`[${MODULE_NAME}] Failed to abort request:`, err);
                 toastr.error(t`Failed to abort request.`, t`Request Inspector`);
@@ -1383,9 +1536,11 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
         });
 
         content.on('click', '.ri-back', async function () {
+            clearTimers();
             currentDetailSearch = '';
             cachedDetail = null;
-            const listResult = await fetchList();
+            const listResult = await fetchList(currentSearch);
+            if (closed) return;
             renderListResult(content, listResult);
             content.closest('.popup-content').scrollTop(0);
         });
@@ -1413,13 +1568,49 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
             document.body.removeChild(a);
         });
 
+        // Open popup immediately with loading placeholder before fetching data.
         callGenericPopup(content, POPUP_TYPE.TEXT, '', {
             wide: true,
             large: true,
             leftAlign: true,
             okButton: t`Close`,
             allowVerticalScrolling: true,
+            onClose: cleanupSession,
         });
+
+        if (targetId) {
+            const result = await fetchDetail(targetId);
+            if (closed) return;
+            if (result.status === 'ok') {
+                cachedDetail = result.detail;
+                content.html(buildDetailHtml(result.detail));
+                bindLazyImagePreviews(content[0]);
+            } else {
+                cachedDetail = null;
+                if (result.status === 'not_found') {
+                    globalThis.toastr?.info?.(t`Request record not found or expired.`, t`Request Inspector`);
+                } else {
+                    globalThis.toastr?.error?.(`${t`Failed to load request details.`} (${result.error})`, t`Request Inspector`);
+                }
+                const listResult = await fetchList();
+                if (closed) return;
+                renderListResult(content, listResult);
+            }
+        } else {
+            const listResult = await fetchList();
+            if (closed) return;
+            renderListResult(content, listResult);
+        }
+
+        initialLoadPending = false;
+        if (!closed && !cachedDetail && pendingSseEvents.length > 0) {
+            const queued = pendingSseEvents.splice(0, pendingSseEvents.length);
+            for (const ev of queued) {
+                handleLiveEvent(ev.kind, ev.data);
+            }
+        } else {
+            pendingSseEvents.length = 0;
+        }
     }
 
     return { openRequestInspector };

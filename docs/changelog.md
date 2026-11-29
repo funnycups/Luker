@@ -17,6 +17,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed Workbench Q&A requests failing on Gemini models due to an empty string option in an optional tool parameter enum.
 
+### Request Inspector
+
+- Reduced Request Inspector list payload to metadata summaries with server-side full-text search, instant popup loading, and live updates while the list is open.
+
 ### Storage & Sync
 
 - Added keep-latest pruning for native chat and settings backups in Clean-Up and the chat backups list, alongside an immediate cleanup action in Backup Settings to apply retention limits to existing backup files.
