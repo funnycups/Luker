@@ -16570,6 +16570,7 @@ export async function getSettings(options = {}) {
         return;
     }
     rememberSettingsSnapshot(null);
+    persistedSettingsSynced = false;
 
     if (useBootstrap) {
         loadedPresetApis.clear();
@@ -16583,7 +16584,7 @@ export async function getSettings(options = {}) {
         // and caller-supplied payloads use a full save to establish authority.
         // Capture before loaders and subscribers normalize or edit settings.
         if (!useBootstrap && suppliedPayload == null) {
-            rememberSettingsSnapshot(settings);
+            rememberSettingsSnapshot(settings, { serialized: data.settings });
         }
         if (settings.username !== undefined && settings.username !== '') {
             name1 = settings.username;
@@ -16738,7 +16739,9 @@ function primeCharactersSnapshot(snapshot) {
         : null;
 }
 
-function rememberSettingsSnapshot(nextSettings = null, { serialized = null, syncWorker = true } = {}) {
+let persistedSettingsSynced = false;
+
+function rememberSettingsSnapshot(nextSettings = null, { serialized = null, syncWorker = true, takeOwnership = false } = {}) {
     if (!isPlainObject(nextSettings)) {
         settingsSnapshotCache = null;
         objectPatchWorkerSettingsSeeded = false;
@@ -16751,7 +16754,7 @@ function rememberSettingsSnapshot(nextSettings = null, { serialized = null, sync
         }
         return;
     }
-    settingsSnapshotCache = structuredClone(nextSettings);
+    settingsSnapshotCache = takeOwnership ? nextSettings : structuredClone(nextSettings);
     if (!syncWorker) {
         return;
     }
@@ -16842,10 +16845,6 @@ function buildRawSettingsObject() {
     };
 }
 
-function buildSettingsPayload() {
-    return cloneAsJsonWire(buildRawSettingsObject());
-}
-
 const settingsSaveCoordinator = createSettingsSaveCoordinator({
     isBlockedForImport: () => settingsSaveBlockedForImport,
     isSettingsReady: () => settingsReady,
@@ -16853,11 +16852,22 @@ const settingsSaveCoordinator = createSettingsSaveCoordinator({
     isTempResponseLengthCustomized: () => TempResponseLength.isCustomized(),
     restoreTempResponseLength: () => TempResponseLength.restore(null),
     normalizeOptions: normalizeSettingsSaveOptions,
-    buildSettingsPayload,
+    buildSettingsPayload: buildRawSettingsObject,
     captureCharacterBoundSettingsSave,
     getSettingsSnapshot,
     rememberSettingsSnapshot,
-    onSettingsPersisted: (nextSnapshot) => { settings = nextSnapshot; },
+    onSettingsPersisted: (nextSnapshot) => {
+        settings = nextSnapshot;
+        persistedSettingsSynced = true;
+    },
+    applyPersistedSettingsPatch: (operations, serialized) => {
+        if (persistedSettingsSynced && isPlainObject(settings)) {
+            settings = applyCommittedSnapshotOperations(settings, operations);
+        } else {
+            settings = JSON.parse(serialized);
+            persistedSettingsSynced = true;
+        }
+    },
     diffSerializedSettingsWithWorker,
     buildObjectPatchOperations,
     applyCommittedSnapshotOperations,

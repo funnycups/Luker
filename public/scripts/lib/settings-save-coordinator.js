@@ -21,6 +21,22 @@ function parseNormalizedSettingsObject(serialized) {
     return isPlainObject(parsed) ? parsed : {};
 }
 
+function buildSavedOutcome(serialized) {
+    let cachedPayload;
+    let hasCachedPayload = false;
+    return {
+        ok: true,
+        status: 'saved',
+        get payload() {
+            if (!hasCachedPayload) {
+                cachedPayload = parseNormalizedSettingsObject(serialized);
+                hasCachedPayload = true;
+            }
+            return cachedPayload;
+        },
+    };
+}
+
 /**
  * Persist completion of first-run onboarding while ensuring `firstRun` is
  * rolled back to `true` ONLY when persistence actually fails before the server
@@ -76,6 +92,7 @@ export function createSettingsSaveCoordinator({
     getSettingsSnapshot = () => null,
     rememberSettingsSnapshot = () => {},
     onSettingsPersisted = () => {},
+    applyPersistedSettingsPatch = null,
     diffSerializedSettingsWithWorker = null,
     buildObjectPatchOperations = () => [],
     applyCommittedSnapshotOperations = (previousSnapshot) => previousSnapshot,
@@ -87,7 +104,7 @@ export function createSettingsSaveCoordinator({
 }) {
     let settingsSaveInFlight = null;
 
-    async function saveSettingsInternal(payload, options = {}) {
+    async function saveSettingsInternal(payloadOrSerialized, options = {}) {
         async function rejectDeletedWorldReference(response) {
             let refusal;
             try {
@@ -103,8 +120,11 @@ export function createSettingsSaveCoordinator({
 
         let workerDiff = null;
         try {
-            const serializedPayload = JSON.stringify(payload);
+            const serializedPayload = typeof payloadOrSerialized === 'string'
+                ? payloadOrSerialized
+                : JSON.stringify(payloadOrSerialized);
             let nextSnapshot = null;
+            let committedPatchOperations = null;
             let saved = false;
             const previousSnapshot = getSettingsSnapshot();
 
@@ -129,7 +149,7 @@ export function createSettingsSaveCoordinator({
                 if (operations.length === 0) {
                     workerDiff?.discard();
                     workerDiff = null;
-                    return { ok: true, status: 'saved', payload: structuredClone(previousSnapshot) };
+                    return buildSavedOutcome(serializedPayload);
                 } else if (shouldUseSettingsPatch(operations)) {
                     incrementReadPublication();
                     const patchResult = await fetch('/api/settings/patch', {
@@ -142,6 +162,7 @@ export function createSettingsSaveCoordinator({
                     if (patchResult.status === 409) await rejectDeletedWorldReference(patchResult);
                     if (saved) {
                         workerDiff?.commit();
+                        committedPatchOperations = operations;
                         nextSnapshot = nextSnapshot ?? applyCommittedSnapshotOperations(previousSnapshot, operations);
                     } else {
                         workerDiff?.discard();
@@ -164,9 +185,17 @@ export function createSettingsSaveCoordinator({
                 nextSnapshot = nextSnapshot ?? parseNormalizedSettingsObject(serializedPayload);
             }
 
-            onSettingsPersisted(structuredClone(nextSnapshot));
-            rememberSettingsSnapshot(nextSnapshot, { serialized: serializedPayload, syncWorker: !workerDiff });
-            return { ok: true, status: 'saved', payload: structuredClone(nextSnapshot) };
+            if (committedPatchOperations && typeof applyPersistedSettingsPatch === 'function') {
+                applyPersistedSettingsPatch(committedPatchOperations, serializedPayload);
+            } else {
+                onSettingsPersisted(parseNormalizedSettingsObject(serializedPayload));
+            }
+            rememberSettingsSnapshot(nextSnapshot, {
+                serialized: serializedPayload,
+                syncWorker: !workerDiff,
+                takeOwnership: true,
+            });
+            return buildSavedOutcome(serializedPayload);
         } catch (error) {
             workerDiff?.discard();
             if (error?.code !== 'world_deleted' && error?.code !== 'world_deletion_unknown') {
@@ -200,11 +229,15 @@ export function createSettingsSaveCoordinator({
             restoreTempResponseLength();
         }
 
-        let payload;
+        let serializedPayload;
         let cardPresetSave;
         try {
-            payload = buildSettingsPayload();
-            cardPresetSave = captureCharacterBoundSettingsSave(payload.oai_settings, options?.cardPresetOwner);
+            const rawPayload = buildSettingsPayload();
+            cardPresetSave = captureCharacterBoundSettingsSave(rawPayload?.oai_settings, options?.cardPresetOwner);
+            serializedPayload = JSON.stringify(rawPayload);
+            if (typeof serializedPayload !== 'string') {
+                throw new TypeError('Settings payload is not JSON serializable');
+            }
         } catch (error) {
             console.error('Error capturing settings:', error);
             notifySaveError(error);
@@ -214,7 +247,7 @@ export function createSettingsSaveCoordinator({
         const previous = settingsSaveInFlight;
         const attempt = (async () => {
             if (previous) await previous;
-            return saveSettingsInternal(payload, normalizedOptions);
+            return saveSettingsInternal(serializedPayload, normalizedOptions);
         })();
         settingsSaveInFlight = attempt;
         const outcome = await attempt;

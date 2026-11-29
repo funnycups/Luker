@@ -402,4 +402,82 @@ describe('settings-save-coordinator patch authority, deferrals, and refusal cont
         expect(results.map(r => r.payload.extension_settings.ledger.value)).toEqual(['async-patch', 'sync-full', 'sync-patch', 'async-full']);
         expect(workerCalls).toEqual(['async-patch']);
     });
+
+    test('incremental patch saves transfer snapshot ownership, patch persisted view incrementally, and materialize outcome.payload lazily', async () => {
+        const live = {
+            extension_settings: {
+                large: { content: 'x'.repeat(10_000) },
+                counter: 0,
+            },
+            oai_settings: { extensions: {} },
+        };
+        let snapshot = null;
+        let persisted = null;
+        const rememberMeta = [];
+        const patchUpdates = [];
+        const fullUpdates = [];
+
+        const coord = createSettingsSaveCoordinator({
+            buildSettingsPayload: () => live,
+            getSettingsSnapshot: () => snapshot,
+            rememberSettingsSnapshot: (next, meta) => {
+                rememberMeta.push(meta);
+                snapshot = next ? (meta?.takeOwnership ? next : structuredClone(next)) : null;
+            },
+            onSettingsPersisted: (next) => {
+                fullUpdates.push(next);
+                persisted = next;
+            },
+            applyPersistedSettingsPatch: (ops) => {
+                patchUpdates.push(ops);
+                persisted = applyPatch(persisted, ops, false, true).newDocument;
+            },
+            diffSerializedSettingsWithWorker: async (prev, serialized) => {
+                const next = JSON.parse(serialized);
+                return {
+                    operations: compare(prev, next, { alreadyNormalized: true }),
+                    commit: () => {},
+                    discard: () => {},
+                };
+            },
+            applyCommittedSnapshotOperations: (prev, ops) => applyPatch(prev, ops, false, true).newDocument,
+            shouldUseSettingsPatch: (ops) => ops.length > 0,
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+        });
+
+        globalThis.fetch = jest.fn(async () => ({ ok: true, status: 200, statusText: 'OK' }));
+
+        // Initial full save establishes baseline and persisted view.
+        const first = await coord.saveSettings(0, { directSave: true });
+        expect(first.ok).toBe(true);
+        expect(fullUpdates).toHaveLength(1);
+        expect(rememberMeta[0]).toMatchObject({ takeOwnership: true, syncWorker: true });
+
+        // Incremental patch save: mutating live after invoking saveSettings must not leak into frozen snapshot.
+        const parseSpy = jest.spyOn(JSON, 'parse');
+        live.extension_settings.counter = 1;
+        const p2 = coord.saveSettings(0, { asyncDiff: true });
+        live.extension_settings.counter = 999;
+        const second = await p2;
+
+        expect(second.ok).toBe(true);
+        expect(patchUpdates).toHaveLength(1);
+        expect(fullUpdates).toHaveLength(1);
+        expect(rememberMeta[1]).toMatchObject({ takeOwnership: true, syncWorker: false });
+        expect(persisted.extension_settings.counter).toBe(1);
+        expect(snapshot.extension_settings.counter).toBe(1);
+        expect(persisted).not.toBe(snapshot);
+
+        // Only the worker stub parsed the full serialized payload; coordinator did not eagerly parse outcome.payload.
+        const fullParses = () => parseSpy.mock.calls.filter(([arg]) => typeof arg === 'string' && arg.length > 5000).length;
+        expect(fullParses()).toBe(1);
+
+        // Reading outcome.payload lazily parses this attempt's frozen snapshot once and stays isolated from baseline.
+        expect(second.payload.extension_settings.counter).toBe(1);
+        expect(second.payload.extension_settings.counter).toBe(1);
+        expect(fullParses()).toBe(2);
+        second.payload.extension_settings.counter = -1;
+        expect(snapshot.extension_settings.counter).toBe(1);
+        expect(persisted.extension_settings.counter).toBe(1);
+    });
 });
