@@ -1500,6 +1500,28 @@ export async function importGroupChat(owner, { rawData, syncGate = true } = {}) 
     });
 }
 
+async function scheduleChatStateBackup(owner, resolved, repo, contextLabel) {
+    if (!owner?.directories?.backups || !resolved.backupName) {
+        return;
+    }
+    try {
+        const chatDoc = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
+        if (chatDoc) {
+            scheduleChatBackup({
+                handle: resolved.handle,
+                backupName: resolved.backupName,
+                backupDirectory: owner.directories.backups,
+                header: chatDoc.header,
+                body: chatDoc.body,
+                integrity: chatDoc.integrity,
+                contextLabel,
+            });
+        }
+    } catch (backupErr) {
+        console.error(`Chat backup after ${contextLabel} failed`, backupErr);
+    }
+}
+
 /**
  * Applies RFC6902 patch operations to a namespaced chat state sidecar via ChatRepo.patchState.
  * Triggers a backup when the parent chat exists.
@@ -1544,29 +1566,50 @@ export async function patchChatState(
             throw error;
         }
 
-        if (owner?.directories?.backups && resolved.backupName) {
-            try {
-                const chatDoc = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
-                if (chatDoc) {
-                    scheduleChatBackup({
-                        handle: resolved.handle,
-                        backupName: resolved.backupName,
-                        backupDirectory: owner.directories.backups,
-                        header: chatDoc.header,
-                        body: chatDoc.body,
-                        integrity: chatDoc.integrity,
-                        contextLabel: 'state/patch',
-                    });
-                }
-            } catch (backupErr) {
-                console.error('Chat backup after state/patch failed', backupErr);
-            }
-        }
+        await scheduleChatStateBackup(owner, resolved, repo, 'state/patch');
 
         return {
             applied: patchResult.meta.applied,
             created: patchResult.created,
         };
+    });
+}
+
+/**
+ * Writes a full namespaced chat state document via ChatRepo.setState.
+ * Triggers a backup when the parent chat exists.
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {object} target
+ * @param {{ namespace: string, data: object, syncGate?: boolean }} [options]
+ * @returns {Promise<{ ok: true }>}
+ */
+export async function setChatState(
+    owner,
+    target,
+    { namespace, data, syncGate = true } = {},
+) {
+    const resolved = resolveChatTarget(owner, target);
+    const safeNamespace = normalizeChatStateNamespace(namespace);
+    if (!safeNamespace) {
+        throw new ChatValidationError('invalid_namespace', 400);
+    }
+
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new ChatValidationError('invalid_state', 400);
+    }
+
+    return withOptionalSyncGate(owner, syncGate, async () => {
+        const repo = getChatRepo();
+        await repo.setState(
+            resolved.handle,
+            resolved.charDir,
+            resolved.name,
+            safeNamespace,
+            data,
+            resolved.repoOptions,
+        );
+        await scheduleChatStateBackup(owner, resolved, repo, 'state/set');
+        return { ok: true };
     });
 }
 

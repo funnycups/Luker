@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { initStorage, getChatRepo, getGroupRepo, getStorageEngine } from '../src/storage/index.js';
-import { ConflictError, UnreadableResourceError } from '../src/storage/errors.js';
+import { ConflictError, NotFoundError, UnreadableResourceError } from '../src/storage/errors.js';
 import { setDirtyListener } from '../src/sync/in-progress-gate.js';
 import { getConfigEnvKeys } from '../src/util.js';
 import {
@@ -36,6 +36,7 @@ import {
     importCharacterChats,
     importGroupChat,
     patchChatState,
+    setChatState,
     deleteChatState,
 } from '../src/chats/service.js';
 
@@ -998,6 +999,75 @@ describe.each([
         const after = await getChat(owner, target);
         expect(after.integrity).toBe(initial.integrity);
         expect(after.body.map(m => m.mes)).toEqual(['original line']);
+    });
+
+    test('setChatState writes and overwrites full state, validates inputs, enforces syncGate, and schedules backups', async () => {
+        const target = { charDir: 'Alice', name: 'state-set-chat' };
+        await saveChat(owner, target, {
+            chatData: [
+                { user_name: 'User', character_name: 'Alice', chat_metadata: {} },
+                makeMessage('User', 'parent chat'),
+            ],
+        });
+
+        flushChatBackups(directories.backups);
+        for (const existingBackup of fs.readdirSync(directories.backups)) {
+            fs.rmSync(path.join(directories.backups, existingBackup), { force: true });
+        }
+
+        const events = [];
+        setDirtyListener((info) => events.push(info));
+
+        const firstWrite = await setChatState(owner, target, {
+            namespace: 'Memory_Graph',
+            data: { cursor: 1, staleKey: 'drop-on-overwrite' },
+        });
+        expect(firstWrite).toEqual({ ok: true });
+        expect(await getChatState(owner, target, 'memory_graph')).toEqual({
+            cursor: 1,
+            staleKey: 'drop-on-overwrite',
+        });
+        expect(events).toEqual([{ handle, userRoot: path.resolve(directories.root) }]);
+
+        flushChatBackups(directories.backups);
+        const backupFiles = fs.readdirSync(directories.backups);
+        expect(backupFiles.some(f => f.startsWith(`chat_${getBackupKey('Alice')}_`))).toBe(true);
+
+        const secondWrite = await setChatState(owner, target, {
+            namespace: 'memory_graph',
+            data: { cursor: 2 },
+            syncGate: false,
+        });
+        expect(secondWrite).toEqual({ ok: true });
+        expect(await getChatState(owner, target, 'memory_graph')).toEqual({ cursor: 2 });
+        expect(events).toHaveLength(1);
+
+        for (const badNamespace of ['', '   ', null, undefined]) {
+            const err = await captureError(() => setChatState(owner, target, {
+                namespace: badNamespace,
+                data: { ok: true },
+            }));
+            expect(err).toBeInstanceOf(ChatValidationError);
+            expect(err.status).toBe(400);
+            expect(err.code).toBe('invalid_namespace');
+        }
+
+        for (const badData of [null, undefined, 'string', 42, true, ['a', 'b']]) {
+            const err = await captureError(() => setChatState(owner, target, {
+                namespace: 'memory_graph',
+                data: badData,
+            }));
+            expect(err).toBeInstanceOf(ChatValidationError);
+            expect(err.status).toBe(400);
+            expect(err.code).toBe('invalid_state');
+        }
+
+        const missingChatErr = await captureError(() => setChatState(owner, { charDir: 'Alice', name: 'missing-parent' }, {
+            namespace: 'memory_graph',
+            data: { cursor: 9 },
+        }));
+        expect(missingChatErr).toBeInstanceOf(NotFoundError);
+        expect(events).toHaveLength(1);
     });
 });
 

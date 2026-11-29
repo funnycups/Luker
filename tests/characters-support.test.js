@@ -12,6 +12,7 @@ import {
     UnsupportedPatchOpError,
 } from '../src/storage/errors.js';
 import {
+    CharacterDomainError,
     CharacterValidationError,
     CharacterNotFoundError,
     CharacterInvalidResourceError,
@@ -48,6 +49,7 @@ describe('src/characters/errors.js', () => {
     test('provides default and custom status, code, and details across error types', () => {
         const defaultValidation = new CharacterValidationError('Missing avatar');
         expect(defaultValidation).toBeInstanceOf(Error);
+        expect(defaultValidation).toBeInstanceOf(CharacterDomainError);
         expect(defaultValidation.name).toBe('CharacterValidationError');
         expect(defaultValidation.message).toBe('Missing avatar');
         expect(defaultValidation.code).toBe('invalid_args');
@@ -65,6 +67,7 @@ describe('src/characters/errors.js', () => {
 
         const defaultNotFound = new CharacterNotFoundError();
         expect(defaultNotFound).toBeInstanceOf(Error);
+        expect(defaultNotFound).toBeInstanceOf(CharacterDomainError);
         expect(defaultNotFound.name).toBe('CharacterNotFoundError');
         expect(defaultNotFound.message).toBe('Character not found.');
         expect(defaultNotFound.code).toBe('not_found');
@@ -85,6 +88,7 @@ describe('src/characters/errors.js', () => {
             details: { file: 'Alice.png' },
         });
         expect(invalidResource).toBeInstanceOf(Error);
+        expect(invalidResource).toBeInstanceOf(CharacterDomainError);
         expect(invalidResource.name).toBe('CharacterInvalidResourceError');
         expect(invalidResource.code).toBe('corrupt_card');
         expect(invalidResource.status).toBe(422);
@@ -93,6 +97,7 @@ describe('src/characters/errors.js', () => {
 
         const defaultForbidden = new CharacterForbiddenError();
         expect(defaultForbidden).toBeInstanceOf(Error);
+        expect(defaultForbidden).toBeInstanceOf(CharacterDomainError);
         expect(defaultForbidden.name).toBe('CharacterForbiddenError');
         expect(defaultForbidden.message).toBe('Forbidden.');
         expect(defaultForbidden.code).toBe('forbidden');

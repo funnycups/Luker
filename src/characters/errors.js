@@ -1,7 +1,7 @@
 /**
  * Base error for character domain failures with an HTTP-compatible status and machine code.
  */
-class CharacterDomainError extends Error {
+export class CharacterDomainError extends Error {
     /**
      * @param {string} name
      * @param {string | undefined} message

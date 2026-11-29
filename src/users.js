@@ -1659,6 +1659,40 @@ export async function getAllEnabledUsers() {
 }
 
 /**
+ * Strips credential fields from a user record.
+ * @param {User} user Raw user record
+ * @returns {{ handle: string, name: string, created: number, enabled: boolean, admin: boolean }}
+ */
+function sanitizeUserProfile(user) {
+    return {
+        handle: user.handle,
+        name: user.name,
+        created: user.created,
+        enabled: Boolean(user.enabled),
+        admin: Boolean(user.admin),
+    };
+}
+
+/**
+ * Looks up a sanitized user profile by handle without returning password or salt fields.
+ * @param {string} handle User handle
+ * @returns {Promise<{ handle: string, name: string, created: number, enabled: boolean, admin: boolean } | null>}
+ */
+export async function getUserByHandle(handle) {
+    if (typeof handle !== 'string' || !handle.trim()) {
+        return null;
+    }
+
+    if (!ENABLE_ACCOUNTS) {
+        return handle === DEFAULT_USER.handle ? sanitizeUserProfile(DEFAULT_USER) : null;
+    }
+
+    /** @type {User | undefined} */
+    const user = await storage.getItem(toKey(handle));
+    return user ? sanitizeUserProfile(user) : null;
+}
+
+/**
  * Express router for serving files from the user's directories.
  */
 export const router = express.Router();
