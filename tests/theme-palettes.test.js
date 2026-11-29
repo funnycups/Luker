@@ -80,7 +80,7 @@ describe('Declarative theme palettes & built-in Lens theme', () => {
         expect(LENS_THEME.custom_css).toBe('');
         const normalized = normalizeThemePalettes(LENS_THEME.palettes);
         expect(normalized).not.toBeNull();
-        expect(normalized.default).toBe('night');
+        expect(normalized.default).toBe('auto');
         expect(normalized.items.map((p) => p.id)).toEqual(['night', 'mist', 'ink', 'paper']);
         expect(normalized.auto).toMatchObject({ dark: 'night', light: 'mist' });
 
@@ -124,18 +124,19 @@ describe('Declarative theme palettes & built-in Lens theme', () => {
         expect(resolveThemePaletteId(lensConfig, 'paper', true)).toBe('paper');
         expect(resolveThemePaletteId(lensConfig, 'auto', true)).toBe('night');
         expect(resolveThemePaletteId(lensConfig, 'auto', false)).toBe('mist');
-        expect(resolveThemePaletteId(lensConfig, 'invalid', false)).toBe('night');
+        expect(resolveThemePaletteId(lensConfig, 'invalid', false)).toBe('mist');
         expect(resolveThemePaletteId(lensConfig, null, true)).toBe('night');
 
-        const twoTone = normalizeThemePalettes({
-            default: 'warm',
+        const autoWithoutConfig = normalizeThemePalettes({
+            default: 'auto',
             items: [
                 { id: 'warm', label: 'Warm' },
                 { id: 'cool', label: 'Cool' },
             ],
         });
-        expect(resolveThemePaletteId(twoTone, 'auto', false)).toBe('warm');
-        expect(resolveThemePaletteId(twoTone, 'cool', false)).toBe('cool');
+        expect(autoWithoutConfig.default).toBe('warm');
+        expect(resolveThemePaletteId(autoWithoutConfig, 'auto', false)).toBe('warm');
+        expect(resolveThemePaletteId(autoWithoutConfig, 'cool', false)).toBe('cool');
     });
 
     test('storage helpers isolate saved palette preferences per theme and ignore invalid modes', () => {
@@ -148,7 +149,7 @@ describe('Declarative theme palettes & built-in Lens theme', () => {
             ],
         });
 
-        expect(getSavedThemePaletteMode('Lens', lensConfig, localStorage)).toBe('night');
+        expect(getSavedThemePaletteMode('Lens', lensConfig, localStorage)).toBe('auto');
         saveThemePaletteMode('Lens', 'ink', lensConfig, localStorage);
         saveThemePaletteMode('CustomTheme', 'sand', customConfig, localStorage);
         saveThemePaletteMode('Lens', 'bogus', lensConfig, localStorage);
@@ -187,7 +188,9 @@ describe('Declarative theme palettes & built-in Lens theme', () => {
 
         const buttons = strip.querySelectorAll('.theme-palette-item');
         expect(buttons).toHaveLength(5);
-        expect(buttons[0].getAttribute('tabindex')).toBe('0');
+        expect(buttons[4].dataset.mode).toBe('auto');
+        expect(buttons[4].getAttribute('tabindex')).toBe('0');
+        expect(buttons[4].getAttribute('aria-checked')).toBe('true');
         expect(buttons[1].getAttribute('tabindex')).toBe('-1');
 
         // Click Mist swatch
@@ -197,7 +200,7 @@ describe('Declarative theme palettes & built-in Lens theme', () => {
         expect(getActiveThemePaletteColor()).toBe('#e8ecf3');
         expect(buttons[1].getAttribute('aria-checked')).toBe('true');
         expect(buttons[1].getAttribute('tabindex')).toBe('0');
-        expect(buttons[0].getAttribute('tabindex')).toBe('-1');
+        expect(buttons[4].getAttribute('tabindex')).toBe('-1');
 
         // Simulate switching to Azure: power-user.js sets meta to Azure's tint before/after sync
         const meta = document.querySelector('meta[name="theme-color"]');
@@ -211,7 +214,7 @@ describe('Declarative theme palettes & built-in Lens theme', () => {
         // Must NOT overwrite meta[name="theme-color"] back to stale '#333'
         expect(meta.getAttribute('content')).toBe('rgba(23, 30, 33, 0.61)');
         expect(events).toEqual([
-            { id: 'night', color: '#07090f', mode: 'night' },
+            { id: 'night', color: '#07090f', mode: 'auto' },
             { id: 'mist', color: '#e8ecf3', mode: 'mist' },
             { id: null, color: null, mode: null },
         ]);

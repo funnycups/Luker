@@ -12,6 +12,7 @@ import {
     getBuiltinTheme,
     getBuiltinThemeStylesheetText,
     isBuiltinThemeName,
+    isEquivalentBuiltinPalettes,
     isLegacyShippedLensCss,
     isUnmodifiedLegacyBuiltinTheme,
     listBuiltinThemeNames,
@@ -246,8 +247,10 @@ async function runMigrationForHandle(handle) {
             const hasUnsavedCss = hasCustomCssPayload && !isUnmodifiedBuiltinLens && !alreadySavedInActiveUserTheme;
 
             const activePalettes = isPlainObject(activeDoc?.palettes) ? activeDoc.palettes : null;
-            const hasUnsavedPalettes = hasCustomPalettesPayload
-                && !deepEqualJson(legacyPalettes, activePalettes);
+            const palettesMatchActive = activeBuiltinDoc
+                ? isEquivalentBuiltinPalettes(activeName, legacyPalettes, activePalettes)
+                : deepEqualJson(legacyPalettes, activePalettes);
+            const hasUnsavedPalettes = hasCustomPalettesPayload && !palettesMatchActive;
 
             if (hasUnsavedCss || hasUnsavedPalettes) {
                 const names = await getExistingNames();

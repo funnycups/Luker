@@ -62,9 +62,10 @@ async function openOptionsMenu(page) {
 
 test('Lens theme declarative palettes switch styles, persist across reload, sync native bars, and clean up on theme switch', async ({ page }) => {
     await installNativeBarSpies(page);
+    await page.emulateMedia({ colorScheme: 'dark' });
     await awaitMainUI(page, server.baseURL);
 
-    // Select Lens theme through the real User Settings UI
+    // Select Lens theme through the real User Settings UI (auto mode resolves to Night under dark scheme)
     await selectTheme(page, 'Lens');
 
     await expect.poll(() => page.evaluate(() => ({
@@ -76,6 +77,18 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
         palette: 'night',
         meta: '#07090f',
     });
+
+    // In default auto mode, switching OS color scheme to light switches to Mist automatically
+    await page.emulateMedia({ colorScheme: 'light' });
+    await expect.poll(() => page.evaluate(() => ({
+        palette: document.documentElement.dataset.themePalette,
+        meta: document.querySelector('meta[name="theme-color"]')?.getAttribute('content'),
+    }))).toEqual({
+        palette: 'mist',
+        meta: '#e8ecf3',
+    });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themePalette)).toBe('night');
 
     // Night ambient layer sits behind #bg1 so user background images remain visible
     const layerOrder = await page.evaluate(() => {

@@ -35,6 +35,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Added dark-mode adaptive Luker logos across web pages, browser tabs, Windows system tray, and desktop, iOS, Android, and HarmonyOS app icons.
 - Refined long-draft input bar expansion with smooth transitions, floating rounded styling in the Lens theme on desktop, and improved spacing across built-in themes.
+- Set the built-in Lens theme as the default theme for new setups and set its default palette mode to Auto to follow the system color scheme.
 - Fixed detached notifications and minimized capsules shifting out of viewport when opening a modal dialog in the Lens theme.
 
 ### Third-Party Extensions

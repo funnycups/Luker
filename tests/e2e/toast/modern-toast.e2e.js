@@ -468,6 +468,10 @@ test.describe('modern toast system', () => {
         expect(burstMetrics.anyOverlap).toBe(false);
         expect(burstMetrics.hitsDetached).toBe(true);
 
+        // Collapse expanded deck before interacting with the centered composer beneath it.
+        await badge.click();
+        await expect(container).toHaveAttribute('data-deck-expanded', 'false');
+
         await sendSlashCommand(page, '/loader-hide');
     });
 
