@@ -1,74 +1,75 @@
 # 后端插件开发
 
-Luker 的插件系统不仅支持运行在浏览器中的前端扩展，还支持运行在 Node.js 服务端的后端插件（Server Plugin）。后端插件可以访问文件系统、调用 Node.js 原生模块、代理外部 API 请求——这些是前端扩展无法做到的事情。
+Luker 的插件系统支持运行在浏览器中的前端扩展与运行在 Node.js 进程中的后端插件。后端插件拥有完整的 Node.js 运行时能力，可以访问文件系统、调用原生模块、代理外部 API 请求，并通过宿主上下文 API 安全读写 Luker 用户数据。
 
-本文档面向希望为 Luker 开发后端插件的开发者，涵盖启用方式、模块接口、路由注册、安全注意事项和实战示例。
+本文面向后端插件开发者，说明启用方式、模块接口、路由挂载、`init(router, context)` 宿主契约、安全约束与示例实现。
 
 ## 什么是后端插件
 
-后端插件是运行在 Luker 服务器进程中的 Node.js 模块。与前端扩展（运行在浏览器中，通过 `manifest.json` + `index.js` 注入 UI）不同，后端插件：
+后端插件是加载到 Luker 服务器进程内的 Node.js 模块。前端扩展运行在浏览器端并通过 `manifest.json` 与 `index.js` 注入界面，而后端插件具备以下特性：
 
 - 运行在服务端，拥有完整的 Node.js 运行时能力
-- 通过 Express Router 注册 API 端点，路由自动挂载到 `/api/plugins/{插件ID}/` 路径下
-- 可以直接读写文件系统、使用 `crypto`、`child_process` 等 Node.js 内置模块
-- 可以安装和使用 npm 包
-- 没有沙箱隔离，与 Luker 服务器共享同一进程
+- 通过 Express Router 注册 API 端点，路由自动挂载在 `/api/plugins/{插件ID}/` 路径下
+- 通过 `context` 领域服务或 Node.js 内置模块安全读写服务器数据
+- 支持安装并引用 npm 依赖包
+- 与 Luker 服务器共享同一进程，没有沙箱隔离
 
-一个典型的后端插件 + 前端扩展组合的工作流：前端扩展通过 `fetch` 调用后端插件暴露的 API，后端插件执行需要服务端能力的操作（如文件读写、API 代理），再将结果返回给前端。
+常见配合方式为前端扩展通过 `fetch` 请求 `/api/plugins/{插件ID}/...` 端点，后端插件完成服务端处理后返回 JSON 结果。
 
 ## 何时使用后端插件
 
 | 场景 | 前端扩展 | 后端插件 |
 |------|---------|---------|
-| 修改 UI、添加设置面板 | ✅ | ❌ |
-| 监听聊天事件、拦截生成流程 | ✅ | ❌ |
+| 修改 UI 与添加设置面板 | ✅ | ❌ |
+| 监听浏览器聊天事件与拦截生成流程 | ✅ | ❌ |
 | 读写服务器文件系统 | ❌ | ✅ |
-| 代理外部 API 请求（隐藏 API Key） | ❌ | ✅ |
+| 代理外部 API 请求并隐藏 API Key | ❌ | ✅ |
 | 使用 Node.js 原生模块 | ❌ | ✅ |
-| 安全存储凭证信息 | ❌ | ✅ |
-| 启动 WebSocket 服务器 | ❌ | ✅ |
-| 运行长时间后台任务 | ❌ | ✅ |
+| 在服务端管理用户级密钥凭证 | ❌ | ✅ |
+| 启动 WebSocket 服务 | ❌ | ✅ |
+| 运行与服务器生命周期绑定的后台任务 | ❌ | ✅ |
 
-简单来说：如果只需要操作浏览器端的 UI 和数据，用前端扩展就够了；如果需要服务端能力，就写后端插件，再配一个前端扩展来调用它。
+仅需操作浏览器端界面与状态时，采用前端扩展；需要服务端能力或凭证隔离时，编写后端插件。
 
 ## 启用后端插件
 
-后端插件默认不加载。需要在 `config.yaml` 中启用：
+后端插件默认处于禁用状态。在 `config.yaml` 中启用：
 
 ```yaml
 enableServerPlugins: true
 ```
 
-修改后重启 Luker 生效。插件加载时会在控制台输出日志：
+修改配置后重启 Luker 生效。启动加载插件时，控制台输出初始化信息与当前已加载插件总数：
 
-```
-[Plugin Loader] Loaded plugin: My Plugin (my-plugin)
+```text
+Initializing plugin from /path/to/luker/plugins/my-plugin/index.mjs
+1 server plugin(s) are currently loaded. Make sure you know exactly what they do, and only install plugins from trusted sources!
 ```
 
 ## 插件文件结构
 
-后端插件放置在项目根目录的 `plugins/` 文件夹下。支持以下文件结构：
+后端插件存放在 Luker 根目录的 `plugins/` 文件夹下，支持单文件与目录形式。
 
 ### 单文件形式
 
-```
+```text
 plugins/
 ├── my-plugin.js      # CommonJS 格式
-├── my-plugin.mjs     # ESM 格式
+└── my-plugin.mjs     # ESM 格式
 ```
 
 ### 目录形式
 
-```
+```text
 plugins/
 └── my-plugin/
-    ├── package.json   # 必须包含 "main" 字段
-    ├── index.js       # CommonJS 入口（优先级仅次于 package.json 的 main）
-    ├── index.cjs      # CommonJS 入口（显式扩展名）
-    └── index.mjs      # ESM 入口（最低优先级）
+    ├── package.json   # 包含 "main" 入口字段
+    ├── index.js       # CommonJS 默认入口，优先级次于 package.json 的 main
+    ├── index.cjs      # 显式 CommonJS 入口
+    └── index.mjs      # ESM 入口
 ```
 
-目录形式的入口文件解析优先级：
+目录形式入口解析优先级按顺序为：
 
 1. `package.json` 的 `main` 字段
 2. `index.js`
@@ -77,18 +78,18 @@ plugins/
 
 ### CommonJS 与 ESM
 
-两种模块格式均支持：
+CommonJS 与 ESM 格式均受支持：
 
-**CommonJS**（使用 `module.exports`）：
+**CommonJS**，通过 `module.exports` 导出：
 
 ```js
 // plugins/my-plugin/index.js
-async function init(router) {
-  // 注册路由
+async function init(router, context) {
+  // 注册路由并初始化资源
 }
 
 async function exit() {
-  // 清理资源
+  // 可选的关闭清理逻辑
 }
 
 const info = {
@@ -101,9 +102,9 @@ module.exports = { init, exit, info };
 ```
 
 > [!TIP]
-> 如果 Luker 的根 `package.json` 设置了 `"type": "module"`，CommonJS 插件需要在插件目录下放置自己的 `package.json` 并设置 `"type": "commonjs"`，否则 Node.js 会将 `.js` 文件当作 ESM 处理。
+> 由于 Luker 根 `package.json` 指定了 `"type": "module"`，采用 `.js` 扩展名的 CommonJS 目录插件需在自身插件目录中放置包含 `"type": "commonjs"` 的 `package.json`，或者直接使用 `.cjs` 扩展名。
 
-**ESM**（使用 `export`）：
+**ESM**，通过 `export` 导出：
 
 ```js
 // plugins/my-plugin/index.mjs
@@ -113,34 +114,33 @@ export const info = {
   description: 'A sample server plugin',
 };
 
-export async function init(router) {
-  // 注册路由
+export async function init(router, context) {
+  // 注册路由并初始化资源
 }
 
 export async function exit() {
-  // 清理资源
+  // 可选的关闭清理逻辑
 }
 ```
 
 ## 模块接口
 
-后端插件必须导出以下接口：
+后端插件导出 `info`、`init` 以及可选的 `exit`：
 
 ```typescript
-interface PluginInfo {
-  id: string;          // 插件唯一标识
-  name: string;        // 显示名称
-  description: string; // 插件描述
-}
+import type { Router } from 'express';
+import type { ServerPluginContext, ServerPluginInfo } from '@funnycups/luker';
 
-interface Plugin {
-  init: (router: Router) => Promise<void>;  // 初始化函数
-  exit: () => Promise<void>;                // 可选，服务器关闭时的清理函数
-  info: PluginInfo;                         // 插件元数据
+export interface ServerPluginModule {
+  info: ServerPluginInfo;
+  init: (router: Router, context: ServerPluginContext) => void | Promise<void>;
+  exit?: () => void | Promise<void>;
 }
 ```
 
-### `info` 对象（必需）
+### `info` 对象
+
+插件加载时必检的元数据对象：
 
 ```js
 export const info = {
@@ -150,51 +150,64 @@ export const info = {
 };
 ```
 
-- `id`：插件的唯一标识符，用于路由挂载路径和去重
-- `name`：显示在日志中的友好名称
-- `description`：简要描述插件功能
+- `id`：插件唯一标识符，用于路由挂载路径与重复检测
+- `name`：显示名称
+- `description`：插件用途简要说明
 
-### `init(router)` 函数（必需）
+### `init(router, context)` 函数
 
-接收一个 Express Router 实例。在此函数中注册 API 路由：
+必需的初始化函数，接收以下参数：
+
+- `router`：Express `Router` 实例；当插件注册路由或中间件时，自动挂载到 `/api/plugins/{id}`
+- `context`：冻结的 `ServerPluginContext` 对象，提供 `apiVersion: 1` 的宿主信息、生命周期钩子、用户解析、领域服务、同步写锁存储、密钥与技能仓储
+
+`context` 为可选参数，仅声明单参数 `init(router)` 的插件可直接运行。
 
 ```js
-export async function init(router) {
+export async function init(router, context) {
   router.get('/hello', (req, res) => {
-    res.json({ message: 'Hello from my plugin!' });
+    res.json({
+      plugin: context.plugin.id,
+      hostVersion: context.host.version,
+    });
   });
 }
 ```
 
-所有注册在 `router` 上的路由会自动挂载到 `/api/plugins/{id}/` 路径下。上面的例子中，完整路径为 `/api/plugins/my-plugin/hello`。
+### `exit()` 与 `context.onExit(fn)`
 
-### `exit()` 函数（可选）
-
-服务器关闭时调用，用于清理资源（关闭数据库连接、停止定时器等）：
+插件可通过导出 `exit()` 或在 `init` 中调用 `context.onExit(fn)` 注册退出清理逻辑：
 
 ```js
+export async function init(router, context) {
+  const timer = setInterval(() => {
+    // 周期性后台任务
+  }, 60_000);
+
+  context.onExit(async () => {
+    clearInterval(timer);
+  });
+}
+
 export async function exit() {
   console.log('[my-plugin] Cleaning up resources...');
-  // 关闭连接、清除定时器等
 }
 ```
 
-如果没有需要清理的资源，可以不导出此函数。
+- 服务器关闭时，Luker 通过 `Promise.allSettled` 独立执行所有插件的 `exit()` 与 `context.onExit(fn)` 钩子，单个插件清理失败不会阻塞其他插件或服务器退出。
+- 若 `init(router, context)` 抛出异常或返回 rejected Promise，加载器按逆序执行该次 `init` 中已登记的 `context.onExit(fn)` 回调以回滚部分初始化资源，不挂载任何路由且不占用该插件 ID。
 
-## 路由注册
+## 路由注册与中间件
 
 ### 路由路径映射
 
-后端插件的路由自动添加 `/api/plugins/{插件ID}/` 前缀：
+注册到 `router` 上的路径自动附加 `/api/plugins/{插件ID}/` 前缀：
 
 ```js
-// 插件代码
 router.get('/status', handler);
 router.post('/config', handler);
 router.put('/data/:id', handler);
 ```
-
-对应的完整 URL：
 
 | 插件中的路由 | 完整 URL |
 |-------------|---------|
@@ -202,70 +215,182 @@ router.put('/data/:id', handler);
 | `POST /config` | `POST /api/plugins/my-plugin/config` |
 | `PUT /data/:id` | `PUT /api/plugins/my-plugin/data/:id` |
 
-### 关键细节：同步注册路由
+### 异步初始化与无路由后台插件
 
-**路由必须在 `init` 函数的第一次 `await` 之前同步注册完成。** Luker 的插件加载器仅在 `router.stack.length > 0` 时才会将路由器挂载到应用上。如果路由注册出现在异步操作之后，可能导致路由器无法正确挂载。
+`loadPlugins` 会先 `await init(router, context)` 执行完成，再检查 `router.stack.length > 0` 并决定是否挂载 `/api/plugins/{id}`：
 
 ```js
-// ✅ 正确：路由在 await 之前注册
-export async function init(router) {
-  router.get('/status', (req, res) => { /* ... */ });
-  router.post('/config', (req, res) => { /* ... */ });
+export async function init(router, context) {
+  // 在注册路由前执行异步准备工作可正常挂载
+  const enabled = context.config.get('myPlugin.enabled', true, 'boolean');
+  const data = await loadInitialState(context.plugin.dir);
 
-  // 异步操作放在路由注册之后
-  const data = await loadData();
-  cache.set('data', data);
-}
-
-// ❌ 错误：路由在 await 之后注册
-export async function init(router) {
-  const data = await loadData();  // 先执行了异步操作
-  router.get('/status', (req, res) => { /* ... */ });  // 可能不会被挂载
+  if (enabled) {
+    router.get('/status', (_req, res) => {
+      res.json({ loaded: Boolean(data) });
+    });
+  }
 }
 ```
 
-### 使用 Express 中间件
+若插件未向 `router` 添加任何路由或中间件，则 `router.stack.length` 为 `0`，Luker 不为其挂载 HTTP 路由，插件作为纯后台模块订阅 `context.events` 或执行后台任务。
 
-后端插件可以使用 Express 中间件来处理请求：
+### 全局中间件与存储错误映射
+
+在插件路由执行前，Luker 的 HTTP 链路已完成认证校验与全局请求体解析：
+
+- **请求体解析**：全局已在 `/api/plugins/*` 之前挂载 `bodyParser.json({ limit: '500mb' })` 与 `bodyParser.urlencoded({ extended: true, limit: '500mb' })`。`req.body` 已完成解析，插件路由无需再次挂载 `express.json()`。
+- **鉴权与会话保护**：插件路由自动继承 Luker 的 `requireLoginMiddleware`、Basic Auth、会话 Cookie 与 CSRF 保护。通过 `context.users.fromRequest(req)` 获得已认证用户信息，通过 `context.users.requireAdmin` 限制管理员专用端点。
+- **存储错误转换**：`storageErrorHandler` 挂载在 `loadPlugins` 之后、404 处理中间件之前。插件路由通过 `next(err)` 转发存储层异常时，框架自动映射 HTTP 状态码：
+  - `StorageReadOnlyError` → `503` `{ error: 'storage_read_only', message }`
+  - `ConflictError` → `409` `{ error: err.code, details }`
+  - `NotFoundError` → `404`
 
 ```js
-import crypto from 'node:crypto';
-
-export async function init(router) {
-  // JSON 解析中间件
-  router.use(express.json({ limit: '1mb' }));
-
-  // 自定义插件级中间件（如请求日志）
-  router.use((req, res, next) => {
-    console.log(`[my-plugin] ${req.method} ${req.path}`);
+export async function init(router, context) {
+  router.use((req, _res, next) => {
+    console.log(`[${context.plugin.id}] ${req.method} ${req.path}`);
     next();
   });
 
   router.post('/data', (req, res) => {
-    // req.body 已被 JSON 中间件解析
-    res.json({ received: true });
+    // req.body 已由全局 bodyParser 中间件解析
+    res.json({ received: req.body });
   });
 }
 ```
 
-> [!NOTE]
-> 后端插件路由自动继承 Luker 的鉴权中间件（Basic Auth、CSRF、requireLogin 等），无需在插件中自行处理认证逻辑。插件中的中间件只需关注插件自身的业务逻辑即可。
+## 宿主上下文 API：`apiVersion: 1`
+
+`context` 是由 `Object.freeze` 深度冻结的只读对象，通过以下命名空间提供宿主元数据与服务端能力：
+
+| 命名空间 | 用途 |
+|---------|------|
+| `context.host` | 权威宿主身份、版本、路径、存储模式与运行时能力标识 |
+| `context.plugin` | 当前插件的 `id`、`name`、`description`、`mountPath` 与物理目录 `dir` |
+| `context.onExit(fn)` | 动态登记退出清理钩子，并在 `init` 失败时按逆序回滚 |
+| `context.config` | 只读访问 `config.yaml` 与环境变量覆盖配置 |
+| `context.events` | 订阅服务器生命周期事件，暴露 `on`、`once`、`off` 与 `EVENT_NAMES` |
+| `context.users` | 脱敏用户查询 `fromRequest`、`byHandle`、`listHandles` 与 `requireAdmin` |
+| `context.chats` | 聊天领域服务与错误类，内置同步写锁、备份调度与最近索引更新 |
+| `context.characters` | 角色卡与状态领域服务及错误类 |
+| `context.storage` | 延迟解析、带同步写锁的仓储接口，包含 `worldInfo`、`groups`、`presets`、`settings`、`namedDocs`、`pluginState` 与 `errors` |
+| `context.secrets` | 异步且带同步写锁的用户级密钥接口，包含 `SECRET_KEYS` 与读写管理方法 |
+| `context.skills` | 按用户返回的技能仓储工厂 `forOwner(owner)` |
+| `context.sync` | 直接调用 `runGatedWrite(owner, fn, options?)` |
+
+### `context.host`、`context.plugin`、`context.config` 与 `context.events`
+
+- `context.host`：
+  - `apiVersion`：固定为 `1`
+  - `name`：固定小写宿主标识 `'luker'`
+  - `version`：Luker 版本号字符串
+  - `compatVersion`：上游兼容版本号字符串
+  - `packageName`：`package.json` 中的包名，例如 `'@funnycups/luker'`，缺失时为 `null`
+  - `gitRevision`、`gitBranch`、`isDocker`、`isNpmPackage`、`serverDirectory`
+  - `dataRoot`：动态 getter，返回当前 `DATA_ROOT` 或 `null`
+  - `storageMode`：动态 getter，返回 `'fs' | 'sqlite' | 'mysql' | 'postgres' | null`
+  - `isReadOnly()`：返回当前存储引擎是否处于只读锁定状态
+  - `capabilities`：`{ hasWasm, isMobileRuntime, accountsEnabled }`
+- `context.plugin`：
+  - `id`、`name`、`description`、`mountPath`，其中 `mountPath` 形如 `/api/plugins/${id}`
+  - `dir`：插件对应的持久化物理目录路径，不受移动端加载别名软链接影响；单文件插件返回所在根目录，缺失时为 `null`
+- `context.config.get(key, defaultValue = null, typeConverter = null)`：
+  - 读取 `config.yaml` 及 `LUKER_*` / `SILLYTAVERN_*` 环境变量覆盖值，`typeConverter` 支持 `'number'`、`'boolean'` 或 `null`。
+- `context.events`：
+  - 暴露 `EVENT_NAMES`，含 `SERVER_STARTED: 'server-started'`，以及 `on`、`once`、`off` 方法，不暴露 `emit` 与 `removeAllListeners`。
+
+### `context.users`
+
+提供剥离 `password` 与 `salt` 字段的安全用户查询能力：
+
+- `accountsEnabled`：对应 `enableUserAccounts` 开关的布尔值
+- `fromRequest(req)`：返回 `{ handle, directories, profile }`，其中 `profile` 为脱敏的 `{ handle, name, created, enabled, admin }`；请求未关联用户时返回 `null`
+- `byHandle(handle)`：异步查询指定用户，用户存在且 `enabled !== false` 时返回 `{ handle, directories, profile }`，否则返回 `null`；当未设置 `DATA_ROOT` 时 `directories` 为 `null`
+- `listHandles()`：异步返回已启用用户的 handle 列表，单用户模式下返回 `['default-user']`
+- `requireAdmin`：校验管理员权限的 Express 中间件，非管理员请求返回 `403`
+
+### `context.chats` 与 `context.characters`
+
+两者均封装了无 Express 依赖的领域服务，首参统一接收 `PluginUserOwner` 对象 `{ handle, directories? }`。写操作默认启用 `syncGate: true`，自动协调文件锁、世界书引用检查、备份调度与缓存更新。
+
+- `context.chats`：包含 `resolveChatTarget`、`getChat`、`getChatSummary`、`searchChats`、`getRecentChats`、`exportChat`、`getChatState`、`getChatStateBatch`、`saveChat`、`appendMessages`、`patchMessages`、`updateMetadata`、`patchMetadata`、`mergeChats`、`splitChat`、`renameChat`、`deleteChat`、`importCharacterChats`、`importGroupChat`、`patchChatState`、`setChatState`、`deleteChatState`，以及 `errors` 下的 `ChatIntegrityConflictError`、`ChatPatchValidationError`、`ChatPatchConflictError`、`ChatValidationError`、`classifyChatPatchError`。
+- `context.characters`：包含 `resolveUniqueCharacterName`、`writeCharacterCard`、`getCharactersSnapshot`、`getCharacter`、`getCharacterResourceView`、`getCharacterSnapshot`、`listCharacterChats`、`getCharacterState`、`getCharacterStateBatch`、`exportCharacter`、`createCharacter`、`renameCharacter`、`patchCharacter`、`editCharacter`、`editCharacterAvatar`、`editCharacterAttribute`、`mergeCharacterAttributes`、`bulkMergeCharacterAttributes`、`deleteCharacter`、`duplicateCharacter`、`importCharacter`、`setCharacterState`、`patchCharacterState`、`deleteCharacterState`，以及 `errors` 下的 `CharacterDomainError`、`CharacterValidationError`、`CharacterNotFoundError`、`CharacterInvalidResourceError`、`CharacterForbiddenError`。
+
+### `context.storage`、`context.secrets`、`context.skills` 与 `context.sync`
+
+- `context.storage`：
+  - 状态辅助方法：`isInitialized()`、`isReadOnly()`、`getMode()`。
+  - 各仓储方法均在调用时延迟解析底层仓储，首参支持传入 `PluginUserOwner` 对象或 `handle` 字符串，所有写方法在存在用户根目录时自动经 `runGatedWrite` 保护：
+    - `worldInfo`：读方法 `get`、`getVersion`、`exists`、`captureIdentity`、`list`、`listNames`、`resolveName`；写方法 `save`、`delete`、`patch`
+    - `groups`：读方法 `get`、`list`、`listWithChatStats`；写方法 `save`、`delete`
+    - `presets`：读方法 `get`、`read`、`exists`、`getState`、`list`、`listWithDocs`、`listStateNamespaces`；写方法 `save`、`delete`、`patch`、`setState`、`deleteState`、`deleteAllStates`、`renameStates`；常量 `PRESET_FOLDER_BY_API_ID`
+    - `settings`：读方法 `get`、`read`、`getField`、`getFieldType`；写方法 `save`、`patch`
+    - `namedDocs`：读方法 `get`、`read`、`list`、`listWithDocs`；写方法 `save`、`delete`、`patch`；常量 `BUCKET_TO_DIR`
+    - `pluginState`：基于 `namedDocs` 的 `'globalStates'` 桶封装的插件状态接口，命名空间锁定为 `plugin.${id}` 与 `plugin.${id}.${subKey}`，提供 `get(ownerOrHandle, subKey?)`、`save(ownerOrHandle, doc, subKey?)`、`patch(ownerOrHandle, ops, subKey?)`、`delete(ownerOrHandle, subKey?)`、`listKeys(ownerOrHandle)`
+    - `errors`：`ConflictError`、`NotFoundError`、`PatchTestFailedError`、`PatchMissingParentError`、`UnsupportedPatchOpError`、`UnsafePatchPathError`、`StorageReadOnlyError`、`InvalidArgumentError`、`RestoreDumpInvalidError`、`UnreadableResourceError`
+- `context.secrets`：
+  - 暴露 `SECRET_KEYS` 与全部异步方法 `read(owner, key, id?)`、`write(owner, key, value, label?)`、`delete(owner, key, id?)`、`rotate(owner, key, id)`、`rename(owner, key, id, label)`、`getState(owner)`。所有方法均要求 `owner.directories.root` 为非空字符串，写操作受 `runGatedWrite` 保护。当 `secrets.json` 尚未创建时，`getState` 直接返回全 `null` 脱敏映射且不向磁盘写入空文件。
+- `context.skills`：
+  - `forOwner(owner)` 校验 `owner.directories.root` 后返回冻结的技能仓储对象，包含读方法 `list`、`get`、`previewInstall`、`readFile`、`listFiles`、`listFileStats`、`search` 与带同步写锁的写方法 `install`、`delete`、`rename`、`moveScope`、`writeFile`、`editFile`、`deleteFile`、`renameFile`、`deleteScope`、`renameScope`、`copyScope`；写操作成功后自动刷新对应用户的技能内存索引。
+- `context.sync`：
+  - `runGatedWrite(owner, fn, options?)` 在用户级读写同步锁下执行自定义写入回调，并在成功时触发脏数据通知，传入 `{ dirty: false }` 可跳过脏数据通知。
+
+### TypeScript 与 JSDoc 类型声明
+
+`@funnycups/luker` 通过根 `index.d.ts` 导出了完整的 `src/types/server-plugin.d.ts` 声明。
+
+在 TypeScript 插件中直接导入类型：
+
+```ts
+import type { Router } from 'express';
+import type { ServerPluginContext, ServerPluginInfo } from '@funnycups/luker';
+
+export const info: ServerPluginInfo = {
+  id: 'typed-plugin',
+  name: 'Typed Plugin',
+  description: 'Server plugin with full TypeScript support',
+};
+
+export async function init(router: Router, context: ServerPluginContext): Promise<void> {
+  // 完整类型提示与校验
+}
+```
+
+在 JavaScript 插件中通过 JSDoc 引用类型：
+
+```js
+/** @type {import('@funnycups/luker').ServerPluginInfo} */
+export const info = {
+  id: 'jsdoc-plugin',
+  name: 'JSDoc Plugin',
+  description: 'Server plugin with JSDoc typing',
+};
+
+/**
+ * @param {import('express').Router} router
+ * @param {import('@funnycups/luker').ServerPluginContext} context
+ */
+export async function init(router, context) {
+  // 通过 JSDoc 获得完整的类型补全与检查
+}
+```
 
 ## 插件 ID 规则
 
-插件 ID 必须符合以下规则：
+插件 ID 必须满足以下约束：
 
-- 仅允许**小写字母**（`a-z`）、**数字**（`0-9`）、**横杠**（`-`）和**下划线**（`_`）
-- 符合正则表达式：`/^[a-z0-9_-]+$/`
-- ID 不可重复——如果两个插件声明了相同的 ID，后加载的会被跳过并在控制台输出警告
+- 仅允许小写字母 `a-z`、数字 `0-9`、横杠 `-` 与下划线 `_`
+- 匹配正则表达式 `/^[a-z0-9_-]+$/`
+- 全局唯一，重复声明同一 ID 时后加载的插件将被跳过并输出错误日志
 
 ```js
-// ✅ 合法的 ID
+// 合法 ID
 id: 'my-plugin'
 id: 'llm_proxy'
 id: 'image-cache-v2'
 
-// ❌ 非法的 ID
+// 非法 ID
 id: 'MyPlugin'      // 包含大写字母
 id: 'my.plugin'     // 包含点号
 id: 'my plugin'     // 包含空格
@@ -275,64 +400,55 @@ id: 'my plugin'     // 包含空格
 
 ### 没有沙箱
 
-后端插件与 Luker 服务器运行在同一个进程中，**没有任何沙箱隔离**。插件可以：
-
-- 访问整个文件系统
-- 调用 `child_process` 执行系统命令
-- 修改 Luker 的运行时状态
-- 访问其他插件的数据
-
-因此，**只安装你信任的插件**。
+后端插件与 Luker 服务器运行在同一进程中，没有沙箱隔离。插件可访问整个文件系统、调用 `child_process` 执行外部命令并读写运行时状态。仅安装受信任来源的插件。
 
 ### 路径穿越防护
 
-Luker 的插件加载器会检测路径穿越攻击，防止插件通过 `../../` 等方式逃逸 `plugins/` 目录。但插件自身的路由处理器中如果接受用户输入作为文件路径，仍需自行做路径校验：
+Luker 的插件加载器会校验插件路径，防止通过 `../../` 逃逸 `plugins/` 目录。插件路由若接受用户输入作为文件参数，必须自行校验解析路径是否位于安全目录内：
 
 ```js
-import path from 'path';
-import fs from 'fs';
+import path from 'node:path';
+import fs from 'node:fs';
 
-const SAFE_DIR = '/path/to/safe/directory';
+export async function init(router, context) {
+  const safeDir = path.resolve(context.plugin.dir || '.', 'data');
 
-router.get('/file/:name', (req, res) => {
-  const resolved = path.resolve(SAFE_DIR, req.params.name);
-  // 确保解析后的路径仍在安全目录内
-  if (!resolved.startsWith(SAFE_DIR + path.sep)) {
-    return res.status(403).json({ error: 'Path not allowed' });
-  }
+  router.get('/file/:name', (req, res) => {
+    const resolved = path.resolve(safeDir, req.params.name);
+    if (!resolved.startsWith(safeDir + path.sep)) {
+      return res.status(403).json({ error: 'Path not allowed' });
+    }
 
-  const content = fs.readFileSync(resolved, 'utf-8');
-  res.send(content);
-});
+    const content = fs.readFileSync(resolved, 'utf-8');
+    res.send(content);
+  });
+}
 ```
 
 ### 凭证存储
 
-API Key 等敏感凭证应存储在服务端（后端插件的配置文件中），而非暴露到前端：
+API Key 等敏感凭证应保存在服务端的 `context.secrets` 或仅服务端读取的配置文件中，避免返回给浏览器前端：
 
 ```js
-// ✅ 正确：凭证存在服务端配置文件
-const config = JSON.parse(fs.readFileSync('./config.json', 'utf-8'));
-const apiKey = config.apiKey;
+// 通过 context.secrets 读取当前用户密钥
+const apiKey = await context.secrets.read(owner, context.secrets.SECRET_KEYS.OPENAI);
 
-// ❌ 错误：凭证通过前端代码传递
-router.get('/key', (req, res) => {
-  res.json({ apiKey: 'sk-xxx' });  // 不要这样做！
+// 禁止向前端接口直接返回明文凭证
+router.get('/key', (_req, res) => {
+  res.status(403).json({ error: 'Forbidden' });
 });
 ```
 
-推荐将配置文件放在插件目录下，并在 `.gitignore` 中排除。实际项目中常见的做法是为配置文件使用 `.example` 后缀：
+使用本地配置文件时，将实际配置存放在 `context.plugin.dir` 下并加入 `.gitignore`，仅向仓库提交 `.example` 示例文件：
 
-```
+```text
 plugins/my-plugin/
 ├── config.json.example   # 提交到 Git 的示例配置
-├── config.json           # 实际配置（.gitignore 排除）
+├── config.json           # 实际配置，由 .gitignore 排除
 └── index.js
 ```
 
 ## 前后端通信
-
-后端插件通常配合前端扩展使用。前端通过 `fetch` 调用后端插件的 API 端点：
 
 ### 前端调用后端
 
@@ -357,15 +473,16 @@ async function callBackend() {
 
 ### 后端返回结果
 
+`req.body` 已由全局 `bodyParser.json` 中间件解析：
+
 ```js
 // 后端插件中的代码
-router.post('/process', express.json(), (req, res) => {
+router.post('/process', (req, res) => {
   const { text } = req.body;
   if (!text) {
     return res.status(400).json({ error: 'Missing text field' });
   }
 
-  // 执行服务端操作
   const processed = doSomething(text);
   res.json({ result: processed });
 });
@@ -373,45 +490,50 @@ router.post('/process', express.json(), (req, res) => {
 
 ### 错误处理约定
 
-建议后端插件在出错时返回统一的 JSON 格式：
+业务校验错误建议返回统一结构的 JSON 响应，存储异常通过 `next(err)` 交给全局 `storageErrorHandler` 转换为 `503`、`409` 或 `404`：
 
 ```js
-res.status(500).json({ error: '描述错误原因的简短文字' });
+router.post('/save', async (req, res, next) => {
+  try {
+    const owner = context.users.fromRequest(req);
+    if (!owner) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    await context.storage.pluginState.save(owner, req.body);
+    return res.json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
 ```
-
-前端可以通过 `response.ok` 或 `response.status` 判断请求是否成功。
 
 ## 插件安装与更新
 
 ### 从管理员面板安装
 
-管理员可在管理员面板的「服务端插件」标签页从 Git 地址安装插件。Luker 会将仓库克隆到插件目录，并在安装或更新后提示安装插件声明的 npm 依赖。
+管理员可在管理员面板的「服务端插件」标签页从 Git 地址安装插件。Luker 将仓库克隆到插件目录，并在安装或更新后提示安装插件声明的 npm 依赖。
 
 ### 手动安装
 
-将插件文件（或目录）放入 `plugins/` 文件夹，然后重启 Luker。
+将插件文件或目录放置到 `plugins/` 文件夹后重启 Luker。
 
 ### Git 自动更新
 
-如果插件是从 Git 仓库克隆的，Luker 在启动时会自动检查更新。加载器使用 `simple-git`（如未安装则回退到 `isomorphic-git`）执行 `git pull`，拉取最新的代码。
-
-要启用自动更新，确保插件目录是一个 Git 仓库，且 `config.yaml` 中 `enableServerPlugins` 为 `true`。
+当插件目录为 Git 仓库，且 `config.yaml` 中同时开启 `enableServerPlugins` 与 `enableServerPluginsAutoUpdate` 时，Luker 启动时通过 `simple-git` 自动拉取更新，在系统 Git 不可用时回退至 `isomorphic-git`。
 
 ### npm 依赖
 
-Luker 按需安装后端插件声明的 npm 依赖，桌面端与 Android 端均支持，无需终端。安装或更新后，Luker 会提示安装缺失的依赖。仅当插件声明了尚未安装的依赖时，服务端插件标签页的插件行才显示**安装依赖**按钮；依赖就绪后，插件行显示已安装状态并隐藏该按钮。
+Luker 支持在桌面端与 Android 端按需安装后端插件声明的 npm 依赖，无需操作终端。当插件声明了尚未安装的依赖时，服务端插件标签页对应插件行显示**安装依赖**按钮；依赖安装就绪后展示已安装状态并隐藏该按钮。
 
-插件可以引用 Luker 根目录的 `node_modules` 中的包，无需重复安装。在 `package.json` 中只声明插件实际需要的依赖。
-
-对于手动放置的插件，可在服务端插件标签页从对应插件行安装依赖，或在桌面端于插件目录内执行 `npm install`。
+插件可直接引用 Luker 根目录 `node_modules` 中已有的包，在自身 `package.json` 中仅声明额外需要的依赖即可。
 
 ## 实战示例
 
 ### Hello World
 
-一个最小的后端插件，提供一个健康检查端点：
+提供单一健康检查端点的最小后端插件：
 
-```
+```text
 plugins/hello-world/
 └── index.mjs
 ```
@@ -425,7 +547,7 @@ export const info = {
 };
 
 export async function init(router) {
-  router.get('/hello', (req, res) => {
+  router.get('/hello', (_req, res) => {
     res.json({ message: 'Hello from server plugin!', time: new Date().toISOString() });
   });
 
@@ -433,13 +555,118 @@ export async function init(router) {
 }
 ```
 
-启动 Luker 后，访问 `/api/plugins/hello-world/hello` 即可看到返回的 JSON 响应。
+启动 Luker 后，访问 `/api/plugins/hello-world/hello` 获得 JSON 响应。
+
+### 宿主上下文集成示例
+
+完整 ESM 示例，覆盖宿主探测、物理插件目录 `context.plugin.dir`、事件监听与 `context.onExit`、用户解析与管理员鉴权、角色与聊天服务、同步写锁状态存储 `pluginState`、密钥与技能查询以及 `runGatedWrite`：
+
+```js
+// plugins/workspace-tools/index.mjs
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+/** @type {import('@funnycups/luker').ServerPluginInfo} */
+export const info = {
+  id: 'workspace-tools',
+  name: 'Workspace Tools',
+  description: 'Demonstrates Luker server plugin host context APIs',
+};
+
+/**
+ * @param {import('express').Router} router
+ * @param {import('@funnycups/luker').ServerPluginContext} context
+ */
+export async function init(router, context) {
+  const localConfigPath = context.plugin.dir
+    ? path.join(context.plugin.dir, 'plugin-config.json')
+    : null;
+  const maxRecent = context.config.get('workspaceTools.maxRecent', 10, 'number');
+
+  const onStarted = ({ url }) => {
+    console.log(`[${context.plugin.id}] Host ${context.host.name} ${context.host.version} listening on ${url.href}`);
+  };
+  context.events.on(context.events.EVENT_NAMES.SERVER_STARTED, onStarted);
+
+  context.onExit(async () => {
+    context.events.off(context.events.EVENT_NAMES.SERVER_STARTED, onStarted);
+  });
+
+  if (localConfigPath) {
+    await fs.mkdir(path.dirname(localConfigPath), { recursive: true });
+  }
+
+  router.get('/summary', async (req, res, next) => {
+    try {
+      const owner = context.users.fromRequest(req);
+      if (!owner) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+
+      const [state, characters, recentChats, secretState, skills] = await Promise.all([
+        context.storage.pluginState.get(owner),
+        context.characters.getCharactersSnapshot(owner, { shallow: true }),
+        context.chats.getRecentChats(owner, { max: maxRecent }),
+        context.secrets.getState(owner),
+        context.skills.forOwner(owner).list({ scope: 'all' }),
+      ]);
+
+      return res.json({
+        host: {
+          apiVersion: context.host.apiVersion,
+          name: context.host.name,
+          storageMode: context.host.storageMode,
+        },
+        pluginDir: context.plugin.dir,
+        state,
+        characterCount: characters.length,
+        recentChatsCount: recentChats.length,
+        hasOpenAiSecret: Boolean(secretState[context.secrets.SECRET_KEYS.OPENAI]),
+        skillCount: skills.length,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/note', async (req, res, next) => {
+    try {
+      const owner = context.users.fromRequest(req);
+      if (!owner) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+
+      await context.storage.pluginState.save(owner, {
+        note: String(req.body?.note || ''),
+        updatedAt: Date.now(),
+      });
+
+      const syncedValue = await context.sync.runGatedWrite(owner, async () => {
+        return { savedAt: new Date().toISOString() };
+      });
+
+      return res.json({ ok: true, ...syncedValue });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/admin/handles', context.users.requireAdmin, async (_req, res, next) => {
+    try {
+      const handles = await context.users.listHandles();
+      return res.json({ handles });
+    } catch (err) {
+      return next(err);
+    }
+  });
+}
+```
 
 ### API 代理插件
 
-一个更实际的例子——代理外部 LLM API 请求，在前端隐藏 API Key：
+在服务端保存外部 API Key 并代理请求的 CommonJS 示例：
 
-```
+```text
 plugins/llm-proxy/
 ├── index.js
 ├── config.json.example
@@ -470,10 +697,9 @@ plugins/llm-proxy/
 **index.js**：
 
 ```js
-const fs = require('fs');
-const path = require('path');
+const fs = require('node:fs');
+const path = require('node:path');
 
-const CONFIG_PATH = path.join(__dirname, 'config.json');
 const info = {
   id: 'llm-proxy',
   name: 'LLM API Proxy',
@@ -482,40 +708,38 @@ const info = {
 
 let config = null;
 
-function loadConfig() {
+function loadConfig(configPath) {
   try {
-    if (fs.existsSync(CONFIG_PATH)) {
-      config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
+    if (fs.existsSync(configPath)) {
+      config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
     }
   } catch (err) {
     console.error(`[${info.id}] Failed to load config:`, err.message);
   }
 }
 
-async function init(router) {
-  loadConfig();
+async function init(router, context) {
+  const configPath = path.join(context.plugin.dir || __dirname, 'config.json');
+  loadConfig(configPath);
 
-  // 返回插件状态（不暴露 API Key）
-  router.get('/status', (req, res) => {
+  router.get('/status', (_req, res) => {
     res.json({
       configured: !!config?.apiKey,
       model: config?.model || 'not set',
     });
   });
 
-  // 更新配置
-  router.post('/config', (req, res) => {
+  router.post('/config', context.users.requireAdmin, (req, res) => {
     const { apiUrl, apiKey, model } = req.body;
     if (!apiUrl || !apiKey || !model) {
       return res.status(400).json({ error: 'Missing required fields: apiUrl, apiKey, model' });
     }
 
     config = { apiUrl, apiKey, model };
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2));
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
     res.json({ ok: true });
   });
 
-  // 代理 LLM 请求
   router.post('/chat', async (req, res) => {
     if (!config?.apiKey) {
       return res.status(503).json({ error: 'Plugin not configured. Set config via POST /config first.' });
@@ -538,7 +762,6 @@ async function init(router) {
           messages,
           temperature: temperature ?? 0.7,
         }),
-        signal: AbortSignal.timeout(120_000),
       });
 
       if (!response.ok) {
@@ -554,9 +777,6 @@ async function init(router) {
 
       res.json({ text });
     } catch (err) {
-      if (err.name === 'AbortError' || err.name === 'TimeoutError') {
-        return res.status(504).json({ error: 'Upstream API request timed out' });
-      }
       console.error(`[${info.id}] Chat request failed:`, err.message);
       res.status(500).json({ error: 'Internal error' });
     }

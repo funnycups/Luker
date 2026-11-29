@@ -76,3 +76,5 @@ declare global {
      */
     var FORCE_GLOBAL_MODE: boolean;
 }
+
+export type * from './src/types/server-plugin.js';

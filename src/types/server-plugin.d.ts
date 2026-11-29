@@ -1,0 +1,1420 @@
+import type { Request, RequestHandler, Router } from 'express';
+
+/**
+ * Validated metadata exported by a server plugin via `export const info`.
+ */
+export interface ServerPluginInfo {
+    /** Unique plugin identifier matching `/^[a-z0-9_-]+$/`. Used in `/api/plugins/${id}`. */
+    id: string;
+    /** Human-readable display name. */
+    name: string;
+    /** Short summary of the plugin's purpose. */
+    description: string;
+}
+
+/**
+ * Contract exported by a server plugin entry module (CJS or ESM).
+ */
+export interface ServerPluginModule {
+    info: ServerPluginInfo;
+    /**
+     * Initializes the plugin. Awaited to completion before checking `router.stack.length > 0`
+     * and mounting `/api/plugins/${info.id}`.
+     */
+    init: (router: Router, context: ServerPluginContext) => void | Promise<void>;
+    /** Optional shutdown cleanup hook called independently via `Promise.allSettled`. */
+    exit?: () => void | Promise<void>;
+}
+
+/**
+ * Sanitized user profile returned by `context.users`. Never includes `password` or `salt`.
+ */
+export interface PublicUserProfile {
+    handle: string;
+    name: string;
+    created: number;
+    enabled: boolean;
+    admin: boolean;
+}
+
+/**
+ * Per-user directory paths matching `UserDirectoryList`.
+ */
+export interface PluginUserDirectories {
+    root: string;
+    thumbnails: string;
+    thumbnailsBg: string;
+    thumbnailsAvatar: string;
+    thumbnailsPersona: string;
+    worlds: string;
+    user: string;
+    avatars: string;
+    userImages: string;
+    groups: string;
+    groupChats: string;
+    chats: string;
+    characters: string;
+    backgrounds: string;
+    novelAI_Settings: string;
+    koboldAI_Settings: string;
+    openAI_Settings: string;
+    textGen_Settings: string;
+    themes: string;
+    movingUI: string;
+    extensions: string;
+    instruct: string;
+    context: string;
+    quickreplies: string;
+    assets: string;
+    comfyWorkflows: string;
+    files: string;
+    vectors: string;
+    backups: string;
+    sysprompt: string;
+    reasoning: string;
+    cardApps: string;
+    states: string;
+}
+
+/**
+ * User owner context accepted by `chats`, `characters`, `secrets`, `skills`, and `sync`.
+ */
+export interface PluginUserOwner {
+    handle: string;
+    directories?: Partial<PluginUserDirectories> | null;
+    profile?: PublicUserProfile;
+}
+
+/**
+ * Owner object or bare user handle accepted by `context.storage.*` methods.
+ */
+export type PluginOwnerOrHandle = PluginUserOwner | string;
+
+/**
+ * Active storage backend identifier.
+ */
+export type ServerPluginStorageMode = 'fs' | 'sqlite' | 'mysql' | 'postgres';
+
+/**
+ * Frozen runtime capability flags exposed on `context.host.capabilities`.
+ */
+export interface ServerPluginHostCapabilities {
+    readonly hasWasm: boolean;
+    readonly isMobileRuntime: boolean;
+    readonly accountsEnabled: boolean;
+}
+
+/**
+ * Frozen host identity, version, path, and runtime state descriptor (`context.host`).
+ */
+export interface ServerPluginHostDescriptor {
+    readonly apiVersion: 1;
+    readonly name: 'luker';
+    readonly version: string;
+    readonly compatVersion: string;
+    readonly packageName: string | null;
+    readonly gitRevision: string | null;
+    readonly gitBranch: string | null;
+    readonly isDocker: boolean;
+    readonly isNpmPackage: boolean;
+    readonly serverDirectory: string;
+    readonly dataRoot: string | null;
+    readonly storageMode: ServerPluginStorageMode | null;
+    isReadOnly(): boolean;
+    readonly capabilities: ServerPluginHostCapabilities;
+}
+
+/**
+ * Frozen metadata for the currently initializing plugin (`context.plugin`).
+ */
+export interface ServerPluginMetadata {
+    readonly id: string;
+    readonly name: string;
+    readonly description: string;
+    readonly mountPath: string;
+    /** Persistent physical directory path for this plugin, independent of mobile load-path aliases. */
+    readonly dir: string | null;
+}
+
+/**
+ * Read-only accessor for `config.yaml` and environment overrides (`context.config`).
+ */
+export interface ServerPluginConfigApi {
+    get(key: string, defaultValue: number, typeConverter: 'number'): number;
+    get(key: string, defaultValue: number | null | undefined, typeConverter: 'number'): number | null;
+    get(key: string, defaultValue: boolean | null | undefined, typeConverter: 'boolean'): boolean;
+    get<T = unknown>(key: string, defaultValue?: T, typeConverter?: null): T;
+    get(key: string, defaultValue?: unknown, typeConverter?: 'number' | 'boolean' | null): unknown;
+}
+
+/**
+ * Payload emitted with `EVENT_NAMES.SERVER_STARTED`.
+ */
+export interface ServerPluginStartedEvent {
+    url: URL;
+}
+
+/**
+ * Known server event names to listener argument tuples.
+ */
+export interface ServerPluginEventMap {
+    'server-started': [ServerPluginStartedEvent];
+}
+
+/**
+ * Frozen map of known server lifecycle event names.
+ */
+export interface ServerPluginEventNames {
+    readonly SERVER_STARTED: 'server-started';
+}
+
+/**
+ * Read/subscribe view of Luker's server event emitter (`context.events`).
+ * Does not expose `emit` or `removeAllListeners`.
+ */
+export interface ServerPluginEventsApi {
+    readonly EVENT_NAMES: ServerPluginEventNames;
+    on<K extends keyof ServerPluginEventMap>(eventName: K, listener: (...args: ServerPluginEventMap[K]) => void): this;
+    on(eventName: string | symbol, listener: (...args: unknown[]) => void): this;
+    once<K extends keyof ServerPluginEventMap>(eventName: K, listener: (...args: ServerPluginEventMap[K]) => void): this;
+    once(eventName: string | symbol, listener: (...args: unknown[]) => void): this;
+    off<K extends keyof ServerPluginEventMap>(eventName: K, listener: (...args: ServerPluginEventMap[K]) => void): this;
+    off(eventName: string | symbol, listener: (...args: unknown[]) => void): this;
+}
+
+/**
+ * Sanitized user owner returned by `context.users.fromRequest(req)`.
+ */
+export interface ServerPluginResolvedRequestUser {
+    handle: string;
+    directories: PluginUserDirectories;
+    profile: PublicUserProfile;
+}
+
+/**
+ * Sanitized user owner returned by `context.users.byHandle(handle)`.
+ */
+export interface ServerPluginResolvedHandleUser {
+    handle: string;
+    directories: PluginUserDirectories | null;
+    profile: PublicUserProfile;
+}
+
+/**
+ * Sanitized user lookup and authorization helpers (`context.users`).
+ */
+export interface ServerPluginUsersApi {
+    readonly accountsEnabled: boolean;
+    fromRequest(
+        req: Request | { user?: { profile?: unknown; directories?: unknown } } | null | undefined,
+    ): ServerPluginResolvedRequestUser | null;
+    byHandle(handle: string): Promise<ServerPluginResolvedHandleUser | null>;
+    listHandles(): Promise<string[]>;
+    readonly requireAdmin: RequestHandler;
+}
+
+/**
+ * RFC 6902 JSON Patch operation.
+ */
+export interface JsonPatchOperation {
+    op: 'add' | 'remove' | 'replace' | 'move' | 'copy' | 'test' | string;
+    path: string;
+    value?: unknown;
+    from?: string;
+}
+
+export declare class ChatIntegrityConflictError extends Error {
+    code: 'integrity';
+    status: 409;
+    currentIntegrity: string;
+    expectedIntegrity: string;
+    constructor(details?: { currentIntegrity?: string; expectedIntegrity?: string; message?: string });
+}
+
+export declare class ChatPatchValidationError extends Error {
+    status: 400;
+    constructor(message?: string);
+}
+
+export declare class ChatPatchConflictError extends Error {
+    status: 409;
+    constructor(message?: string);
+}
+
+export declare class ChatValidationError extends Error {
+    code: string;
+    status: number;
+    constructor(code: string, status?: number);
+}
+
+/**
+ * Error constructors and classifiers exposed at `context.chats.errors`.
+ */
+export interface ServerPluginChatsErrors {
+    readonly ChatIntegrityConflictError: typeof ChatIntegrityConflictError;
+    readonly ChatPatchValidationError: typeof ChatPatchValidationError;
+    readonly ChatPatchConflictError: typeof ChatPatchConflictError;
+    readonly ChatValidationError: typeof ChatValidationError;
+    readonly classifyChatPatchError: (error: unknown) => ChatPatchConflictError | ChatPatchValidationError | null;
+}
+
+/**
+ * Target descriptor identifying a character or group chat.
+ */
+export interface PluginChatTarget {
+    isGroup?: boolean;
+    is_group?: boolean;
+    charDir?: string;
+    char_dir?: string;
+    avatarUrl?: string;
+    avatar_url?: string;
+    groupId?: string;
+    id?: string;
+    name?: string;
+    fileName?: string;
+    file_name?: string;
+    file?: string;
+    chatfile?: string;
+    parentGroupId?: string;
+    group?: string;
+}
+
+export interface ResolvedChatTarget {
+    handle: string;
+    isGroup: boolean;
+    charDir: string;
+    name: string;
+    groupId: string | undefined;
+    repoOptions: { isGroup: boolean; groupId?: string };
+    logicalFilePath: string;
+    backupName: string;
+    indexOverrides: { avatar?: string; group?: string };
+}
+
+export interface ChatHeader {
+    user_name?: string;
+    character_name?: string;
+    create_date?: string;
+    chat_metadata?: Record<string, unknown>;
+    [key: string]: unknown;
+}
+
+export interface ChatMessage {
+    name?: string;
+    is_user?: boolean;
+    is_system?: boolean;
+    send_date?: number | string;
+    mes?: string;
+    extra?: Record<string, unknown>;
+    [key: string]: unknown;
+}
+
+export interface ChatDocument {
+    header: ChatHeader;
+    body: ChatMessage[];
+    integrity: string;
+    updatedAt: number;
+    createdAt: number;
+}
+
+export interface ChatSummaryInfo {
+    file_id?: string;
+    file_name?: string;
+    file_size?: string;
+    chat_items?: number;
+    mes?: string;
+    last_mes?: number | string;
+    sort_time?: number;
+    chat_metadata?: Record<string, unknown>;
+    match?: boolean;
+}
+
+export interface ChatSearchResult {
+    file_name: string;
+    file_size: string;
+    message_count: number;
+    last_mes: number | string;
+    preview_message: string;
+}
+
+export interface RecentChatEntry {
+    file_id: string;
+    file_name: string;
+    file_size: string;
+    chat_items: number;
+    mes: string;
+    last_mes: number | string;
+    sort_time: number;
+    avatar?: string;
+    group?: string;
+}
+
+/**
+ * Domain service API for character and group chats (`context.chats`).
+ */
+export interface ServerPluginChatsApi {
+    resolveChatTarget(owner: PluginUserOwner, target: PluginChatTarget): ResolvedChatTarget;
+    getChat(owner: PluginUserOwner, target: PluginChatTarget): Promise<ChatDocument | null>;
+    getChatSummary(owner: PluginUserOwner, target: PluginChatTarget): Promise<ChatSummaryInfo | null>;
+    searchChats(
+        owner: PluginUserOwner,
+        options?: { query?: string; charDir?: string; groupId?: string },
+    ): Promise<ChatSearchResult[]>;
+    getRecentChats(
+        owner: PluginUserOwner,
+        options?: {
+            pinned?: Array<{ file_name?: string; avatar?: string; group?: string; [key: string]: unknown }>;
+            max?: number;
+        },
+    ): Promise<RecentChatEntry[]>;
+    exportChat(
+        owner: PluginUserOwner,
+        target: PluginChatTarget,
+        format: string,
+    ): Promise<{ contentType: string; content: string } | null>;
+    getChatState(
+        owner: PluginUserOwner,
+        target: PluginChatTarget,
+        namespace: string,
+    ): Promise<Record<string, unknown> | null>;
+    getChatStateBatch(
+        owner: PluginUserOwner,
+        target: PluginChatTarget,
+        namespaces: string[],
+    ): Promise<Record<string, Record<string, unknown> | null>>;
+    saveChat(
+        owner: PluginUserOwner,
+        target: PluginChatTarget,
+        options: {
+            chatData: Array<Record<string, unknown>>;
+            force?: boolean;
+            checkIntegrity?: boolean;
+            allowHeaderless?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<{ integrity: string }>;
+    appendMessages(
+        owner: PluginUserOwner,
+        target: PluginChatTarget,
+        options: {
+            messages: Array<Record<string, unknown>>;
+            chatMetadata?: Record<string, unknown>;
+            integrity?: string;
+            force?: boolean;
+            incomingGenerationId?: string;
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        appended: number;
+        created: boolean;
+        skipped?: number;
+        matched_existing_generation_id?: boolean;
+        integrity: string;
+    }>;
+    patchMessages(
+        owner: PluginUserOwner,
+        target: PluginChatTarget,
+        options: {
+            operations: JsonPatchOperation[] | JsonPatchOperation;
+            chatMetadata?: Record<string, unknown>;
+            integrity?: string;
+            force?: boolean;
+            incomingGenerationId?: string;
+            allowMissing?: boolean;
+            allowDocumentPointers?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<{ applied: number; total_messages: number; integrity: string }>;
+    updateMetadata(
+        owner: PluginUserOwner,
+        target: PluginChatTarget,
+        options: {
+            chatMetadata: Record<string, unknown>;
+            integrity?: string | null;
+            force?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<{ updated: true; total_messages: number; created: boolean; integrity: string }>;
+    patchMetadata(
+        owner: PluginUserOwner,
+        target: PluginChatTarget,
+        options: {
+            operations: JsonPatchOperation[] | JsonPatchOperation;
+            integrity?: string | null;
+            force?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<{ applied: number; total_messages: number; created: boolean; integrity: string }>;
+    mergeChats(
+        owner: PluginUserOwner,
+        options: {
+            isGroup?: boolean;
+            charDir?: string;
+            parentGroupId?: string;
+            segments: Array<{ source: string; range?: [number, number] }>;
+            targetName: string;
+            syncGate?: boolean;
+        },
+    ): Promise<{ file_name: string }>;
+    splitChat(
+        owner: PluginUserOwner,
+        options: {
+            isGroup?: boolean;
+            charDir?: string;
+            parentGroupId?: string;
+            sourceName: string;
+            splitPoints: number[];
+            targetNames?: string[] | null;
+            syncGate?: boolean;
+        },
+    ): Promise<{ new_chats: Array<{ file_name: string }> }>;
+    renameChat(
+        owner: PluginUserOwner,
+        options: {
+            isGroup?: boolean;
+            charDir?: string;
+            originalName: string;
+            renamedName: string;
+            avatar?: string;
+            syncGate?: boolean;
+        },
+    ): Promise<{ sanitizedFileName: string }>;
+    deleteChat(
+        owner: PluginUserOwner,
+        target: PluginChatTarget,
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true }>;
+    importCharacterChats(
+        owner: PluginUserOwner,
+        options: {
+            charDir: string;
+            characterName?: string;
+            userName?: string;
+            format: 'json' | 'jsonl';
+            rawData: string | Record<string, unknown>;
+            syncGate?: boolean;
+        },
+    ): Promise<{ fileNames: string[] }>;
+    importGroupChat(
+        owner: PluginUserOwner,
+        options: { rawData: string; syncGate?: boolean },
+    ): Promise<{ chatName: string }>;
+    patchChatState(
+        owner: PluginUserOwner,
+        target: PluginChatTarget,
+        options: {
+            namespace: string;
+            operations: JsonPatchOperation[] | JsonPatchOperation;
+            syncGate?: boolean;
+        },
+    ): Promise<{ applied: number; created: boolean }>;
+    setChatState(
+        owner: PluginUserOwner,
+        target: PluginChatTarget,
+        options: {
+            namespace: string;
+            data: Record<string, unknown>;
+            syncGate?: boolean;
+        },
+    ): Promise<{ ok: true }>;
+    deleteChatState(
+        owner: PluginUserOwner,
+        target: PluginChatTarget,
+        namespace: string,
+        options?: { syncGate?: boolean },
+    ): Promise<{ deleted: true }>;
+    readonly errors: ServerPluginChatsErrors;
+}
+
+export declare class CharacterDomainError extends Error {
+    code: string | undefined;
+    status: number | undefined;
+    details: unknown;
+    constructor(
+        name: string,
+        message: string | undefined,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class CharacterValidationError extends CharacterDomainError {
+    constructor(
+        message: string,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class CharacterNotFoundError extends CharacterDomainError {
+    constructor(
+        message?: string,
+        options?: { code?: string; details?: unknown },
+    );
+}
+
+export declare class CharacterInvalidResourceError extends CharacterDomainError {
+    constructor(
+        message: string,
+        options?: { code?: string; details?: unknown },
+    );
+}
+
+export declare class CharacterForbiddenError extends CharacterDomainError {
+    constructor(
+        message?: string,
+        options?: { code?: string; details?: unknown },
+    );
+}
+
+/**
+ * Error class constructors exposed at `context.characters.errors`.
+ */
+export interface ServerPluginCharactersErrors {
+    readonly CharacterDomainError: typeof CharacterDomainError;
+    readonly CharacterValidationError: typeof CharacterValidationError;
+    readonly CharacterNotFoundError: typeof CharacterNotFoundError;
+    readonly CharacterInvalidResourceError: typeof CharacterInvalidResourceError;
+    readonly CharacterForbiddenError: typeof CharacterForbiddenError;
+}
+
+export interface PluginCharacterRecord {
+    spec?: string;
+    spec_version?: string;
+    name?: string;
+    avatar?: string;
+    chat?: string;
+    fav?: boolean;
+    shallow?: boolean;
+    date_added: number;
+    create_date?: string;
+    date_last_chat: number;
+    chat_size: number;
+    data_size?: number;
+    json_data?: string;
+    tags?: string[];
+    data?: {
+        name?: string;
+        description?: string;
+        personality?: string;
+        scenario?: string;
+        first_mes?: string;
+        mes_example?: string;
+        creator_notes?: string;
+        system_prompt?: string;
+        post_history_instructions?: string;
+        alternate_greetings?: string[];
+        character_book?: Record<string, unknown>;
+        tags?: string[];
+        creator?: string;
+        character_version?: string;
+        extensions?: Record<string, unknown>;
+        [key: string]: unknown;
+    };
+    [key: string]: unknown;
+}
+
+export interface CharacterResourceViewEntry {
+    raw: string;
+    view: {
+        rawLayout: Array<string | { literal: string } | { path: string }>;
+        fields: string[];
+        values: Map<string, string>;
+    };
+    projection: {
+        patch: JsonPatchOperation[];
+        keyOrder: string[];
+    };
+    projectionText: string;
+    dateLastChat: number;
+    fieldRepresentations: Map<string, unknown>;
+    projectionRepresentation: unknown;
+    fieldsDirectoryRepresentation: unknown;
+}
+
+export interface CharacterSnapshot {
+    avatar_url: string;
+    card: string;
+    states: Array<{ namespace: string; data: Record<string, unknown> }>;
+}
+
+/**
+ * Domain service API for character cards and character state (`context.characters`).
+ */
+export interface ServerPluginCharactersApi {
+    resolveUniqueCharacterName(
+        owner: PluginUserOwner,
+        baseName: string,
+        options?: { excludeInternalName?: string },
+    ): Promise<string>;
+    writeCharacterCard(
+        owner: PluginUserOwner,
+        options: {
+            inputFile: string | Buffer;
+            data: string;
+            outputFile?: string;
+            crop?: Record<string, unknown>;
+            allowMissingInputFallback?: boolean;
+            requireExistingOutput?: boolean;
+            normalize?: boolean;
+            expectedVersion?: string;
+            ifMatch?: {
+                characterVersion: string;
+                world: { name: string; version: string };
+            };
+            outputFileName?: string;
+            syncGate?: boolean;
+        },
+    ): Promise<{ version: string; outputFileName: string; outputImagePath: string }>;
+    getCharactersSnapshot(
+        owner: PluginUserOwner,
+        options?: { shallow?: boolean },
+    ): Promise<PluginCharacterRecord[]>;
+    getCharacter(owner: PluginUserOwner, avatarUrl: string): Promise<PluginCharacterRecord>;
+    getCharacterResourceView(owner: PluginUserOwner, avatar: string): Promise<CharacterResourceViewEntry>;
+    getCharacterSnapshot(owner: PluginUserOwner, avatarUrl: string): Promise<CharacterSnapshot>;
+    listCharacterChats(
+        owner: PluginUserOwner,
+        avatarUrl: string,
+        options: { simple: true; metadata?: boolean },
+    ): Promise<Array<{ file_id: string; file_name: string }>>;
+    listCharacterChats(
+        owner: PluginUserOwner,
+        avatarUrl: string,
+        options?: { simple?: false; metadata?: boolean },
+    ): Promise<ChatSummaryInfo[]>;
+    listCharacterChats(
+        owner: PluginUserOwner,
+        avatarUrl: string,
+        options?: { simple?: boolean; metadata?: boolean },
+    ): Promise<Array<ChatSummaryInfo | { file_id: string; file_name: string }>>;
+    getCharacterState(
+        owner: PluginUserOwner,
+        avatarUrl: string,
+        namespace: string,
+    ): Promise<Record<string, unknown> | null>;
+    getCharacterStateBatch(
+        owner: PluginUserOwner,
+        avatarUrl: string,
+        namespaces: string[],
+    ): Promise<Record<string, Record<string, unknown> | null>>;
+    exportCharacter(
+        owner: PluginUserOwner,
+        avatarUrl: string,
+        options: { format: 'png' | 'json'; includeSkills?: boolean },
+    ): Promise<{
+        format: 'png' | 'json';
+        contentType: string;
+        fileName: string;
+        buffer?: Buffer;
+        json?: string;
+        warnings: Array<{ reason: string; name?: string; error?: string }>;
+    }>;
+    createCharacter(
+        owner: PluginUserOwner,
+        options: {
+            body: Record<string, unknown>;
+            avatarFilePath?: string;
+            crop?: Record<string, unknown>;
+            syncGate?: boolean;
+        },
+    ): Promise<{ avatarName: string; version: string }>;
+    renameCharacter(
+        owner: PluginUserOwner,
+        options: { avatarUrl: string; newName: string; syncGate?: boolean },
+    ): Promise<{ avatar: string }>;
+    patchCharacter(
+        owner: PluginUserOwner,
+        options: { avatarUrl: string; operations: JsonPatchOperation[]; syncGate?: boolean },
+    ): Promise<{ ok: true }>;
+    editCharacter(
+        owner: PluginUserOwner,
+        options: {
+            body: Record<string, unknown>;
+            avatarFilePath?: string;
+            crop?: Record<string, unknown>;
+            syncGate?: boolean;
+        },
+    ): Promise<{ version: string }>;
+    editCharacterAvatar(
+        owner: PluginUserOwner,
+        options: {
+            avatarUrl: string;
+            avatarFilePath: string;
+            crop?: Record<string, unknown>;
+            syncGate?: boolean;
+        },
+    ): Promise<{ version: string }>;
+    editCharacterAttribute(
+        owner: PluginUserOwner,
+        options: {
+            avatarUrl: string;
+            chName: string;
+            field: string;
+            value: unknown;
+            syncGate?: boolean;
+        },
+    ): Promise<{ version: string }>;
+    mergeCharacterAttributes(
+        owner: PluginUserOwner,
+        options: {
+            update: Record<string, unknown>;
+            expectedVersion?: string;
+            syncGate?: boolean;
+        },
+    ): Promise<{ version: string }>;
+    bulkMergeCharacterAttributes(
+        owner: PluginUserOwner,
+        options: {
+            avatars: string[];
+            data: Record<string, unknown>;
+            filter?: { path?: string };
+            replacePaths?: string[];
+            syncGate?: boolean;
+        },
+    ): Promise<{ updated: string[]; skipped: string[]; failed: string[] }>;
+    deleteCharacter(
+        owner: PluginUserOwner,
+        options: {
+            avatarUrl: string;
+            deleteChats?: boolean;
+            skipAssetCascade?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<{ ok: true }>;
+    duplicateCharacter(
+        owner: PluginUserOwner,
+        options: { avatarUrl: string; syncGate?: boolean },
+    ): Promise<{ path: string }>;
+    importCharacter(
+        owner: PluginUserOwner,
+        options: {
+            filePath: string;
+            format: 'yaml' | 'yml' | 'json' | 'png' | 'charx' | 'byaf' | string;
+            preservedName?: string;
+            preservedChat?: string;
+            userName?: string;
+            syncGate?: boolean;
+        },
+    ): Promise<{ fileName: string }>;
+    setCharacterState(
+        owner: PluginUserOwner,
+        options: {
+            avatarUrl: string;
+            namespace: string;
+            data: Record<string, unknown>;
+            syncGate?: boolean;
+        },
+    ): Promise<{ ok: true }>;
+    patchCharacterState(
+        owner: PluginUserOwner,
+        options: {
+            avatarUrl: string;
+            namespace: string;
+            operations: JsonPatchOperation[];
+            syncGate?: boolean;
+        },
+    ): Promise<{ ok: true; applied: number; created: boolean }>;
+    deleteCharacterState(
+        owner: PluginUserOwner,
+        options: { avatarUrl: string; namespace: string; syncGate?: boolean },
+    ): Promise<{ ok: true; deleted: boolean }>;
+    readonly errors: ServerPluginCharactersErrors;
+}
+
+export declare class ConflictError extends Error {
+    code: string;
+    details: unknown;
+    constructor(code: string, details?: unknown);
+}
+
+export declare class NotFoundError extends Error {
+    resource: string;
+    details: unknown;
+    constructor(resource: string, details?: unknown);
+}
+
+export declare class PatchTestFailedError extends Error {
+    code: 'patch_test_failed';
+    path: string;
+    constructor(path: string);
+}
+
+export declare class PatchMissingParentError extends Error {
+    code: 'patch_missing_parent';
+    op: string;
+    path: string;
+    constructor(op: string, path: string);
+}
+
+export declare class UnsupportedPatchOpError extends Error {
+    code: string;
+    op: string;
+    constructor(op: string);
+}
+
+export declare class UnsafePatchPathError extends UnsupportedPatchOpError {
+    code: 'patch_unsafe_path';
+    path: string;
+    constructor(path: string);
+}
+
+export declare class StorageReadOnlyError extends Error {
+    code: 'storage_read_only';
+    constructor();
+}
+
+export declare class InvalidArgumentError extends Error {
+    code: 'invalid_argument';
+    constructor(message: string);
+}
+
+export declare class RestoreDumpInvalidError extends Error {
+    code: 'restore_dump_invalid';
+    constructor(detail: string);
+}
+
+export declare class UnreadableResourceError extends Error {
+    code: 'unreadable_resource';
+    kind: string;
+    details: unknown;
+    constructor(kind: string, message: string, details?: unknown);
+}
+
+/**
+ * Typed storage error constructors exposed at `context.storage.errors`.
+ */
+export interface ServerPluginStorageErrors {
+    readonly ConflictError: typeof ConflictError;
+    readonly NotFoundError: typeof NotFoundError;
+    readonly PatchTestFailedError: typeof PatchTestFailedError;
+    readonly PatchMissingParentError: typeof PatchMissingParentError;
+    readonly UnsupportedPatchOpError: typeof UnsupportedPatchOpError;
+    readonly UnsafePatchPathError: typeof UnsafePatchPathError;
+    readonly StorageReadOnlyError: typeof StorageReadOnlyError;
+    readonly InvalidArgumentError: typeof InvalidArgumentError;
+    readonly RestoreDumpInvalidError: typeof RestoreDumpInvalidError;
+    readonly UnreadableResourceError: typeof UnreadableResourceError;
+}
+
+export type StorageReadResult<T = Record<string, unknown>> =
+    | { exists: false }
+    | { exists: true; valid: false; detail: string }
+    | { exists: true; valid: true; value: T; cacheEntry?: unknown };
+
+export interface WorldInfoDocument {
+    entries: Record<string, Record<string, unknown>>;
+    name?: string;
+    extensions?: Record<string, unknown>;
+    [key: string]: unknown;
+}
+
+export interface WorldInfoListItem {
+    key: { kind: 'world'; handle: string; name: string };
+    name: string;
+    extensions: Record<string, unknown>;
+}
+
+/**
+ * Sync-gated facade for `WorldInfoRepo` (`context.storage.worldInfo`).
+ */
+export interface ServerPluginWorldInfoApi {
+    get(ownerOrHandle: PluginOwnerOrHandle, name: string): Promise<WorldInfoDocument | null>;
+    getVersion(ownerOrHandle: PluginOwnerOrHandle, name: string): Promise<string | null>;
+    exists(ownerOrHandle: PluginOwnerOrHandle, name: string): Promise<boolean>;
+    captureIdentity(ownerOrHandle: PluginOwnerOrHandle): Promise<(name: string) => Promise<string | null>>;
+    list(ownerOrHandle: PluginOwnerOrHandle): Promise<WorldInfoListItem[]>;
+    listNames(ownerOrHandle: PluginOwnerOrHandle): Promise<string[]>;
+    resolveName(ownerOrHandle: PluginOwnerOrHandle, requested: string): Promise<string | null>;
+    save(ownerOrHandle: PluginOwnerOrHandle, name: string, doc: WorldInfoDocument): Promise<string | void>;
+    delete(
+        ownerOrHandle: PluginOwnerOrHandle,
+        name: string,
+        options?: {
+            expectedVersion?: string;
+            beforeDelete?: (resolveName: (name: string) => Promise<string | null>) => unknown;
+        },
+    ): Promise<boolean>;
+    patch(
+        ownerOrHandle: PluginOwnerOrHandle,
+        name: string,
+        ops: JsonPatchOperation[],
+    ): Promise<WorldInfoDocument>;
+}
+
+export interface GroupListItem {
+    key: { kind: 'group'; handle: string; id: string };
+}
+
+/**
+ * Sync-gated facade for `GroupRepo` (`context.storage.groups`).
+ */
+export interface ServerPluginGroupsApi {
+    get(ownerOrHandle: PluginOwnerOrHandle, id: string): Promise<Record<string, unknown> | null>;
+    list(ownerOrHandle: PluginOwnerOrHandle): Promise<GroupListItem[]>;
+    listWithChatStats(ownerOrHandle: PluginOwnerOrHandle): Promise<Array<Record<string, unknown>>>;
+    save(ownerOrHandle: PluginOwnerOrHandle, id: string, doc: Record<string, unknown>): Promise<void>;
+    delete(ownerOrHandle: PluginOwnerOrHandle, id: string): Promise<{ deleted: boolean; chatsDeleted: number }>;
+}
+
+export interface PresetFolderMap {
+    readonly kobold: 'koboldAI_Settings';
+    readonly koboldhorde: 'koboldAI_Settings';
+    readonly novel: 'novelAI_Settings';
+    readonly textgenerationwebui: 'textGen_Settings';
+    readonly openai: 'openAI_Settings';
+    readonly instruct: 'instruct';
+    readonly context: 'context';
+    readonly sysprompt: 'sysprompt';
+    readonly reasoning: 'reasoning';
+}
+
+export type PresetApiId = keyof PresetFolderMap;
+
+export interface PresetListItem {
+    key: { kind: 'preset'; handle: string; dirKey: string; name: string };
+}
+
+export interface PresetWithDoc {
+    name: string;
+    doc: Record<string, unknown>;
+}
+
+/**
+ * Sync-gated facade for `PresetRepo` (`context.storage.presets`).
+ */
+export interface ServerPluginPresetsApi {
+    readonly PRESET_FOLDER_BY_API_ID: PresetFolderMap;
+    get(ownerOrHandle: PluginOwnerOrHandle, apiId: PresetApiId, name: string): Promise<Record<string, unknown> | null>;
+    read(
+        ownerOrHandle: PluginOwnerOrHandle,
+        apiId: PresetApiId,
+        name: string,
+    ): Promise<StorageReadResult<Record<string, unknown>>>;
+    exists(ownerOrHandle: PluginOwnerOrHandle, apiId: PresetApiId, name: string): Promise<boolean>;
+    getState(
+        ownerOrHandle: PluginOwnerOrHandle,
+        apiId: PresetApiId,
+        name: string,
+        namespace: string,
+    ): Promise<Record<string, unknown> | null>;
+    list(ownerOrHandle: PluginOwnerOrHandle, apiId: PresetApiId): Promise<PresetListItem[]>;
+    listWithDocs(ownerOrHandle: PluginOwnerOrHandle, apiId: PresetApiId): Promise<PresetWithDoc[]>;
+    listStateNamespaces(ownerOrHandle: PluginOwnerOrHandle, apiId: PresetApiId, name: string): Promise<string[]>;
+    save(
+        ownerOrHandle: PluginOwnerOrHandle,
+        apiId: PresetApiId,
+        name: string,
+        doc: Record<string, unknown>,
+    ): Promise<void>;
+    delete(ownerOrHandle: PluginOwnerOrHandle, apiId: PresetApiId, name: string): Promise<boolean>;
+    patch(
+        ownerOrHandle: PluginOwnerOrHandle,
+        apiId: PresetApiId,
+        name: string,
+        ops: JsonPatchOperation[],
+    ): Promise<Record<string, unknown>>;
+    setState(
+        ownerOrHandle: PluginOwnerOrHandle,
+        apiId: PresetApiId,
+        name: string,
+        namespace: string,
+        doc: Record<string, unknown>,
+    ): Promise<void>;
+    deleteState(
+        ownerOrHandle: PluginOwnerOrHandle,
+        apiId: PresetApiId,
+        name: string,
+        namespace: string,
+    ): Promise<boolean>;
+    deleteAllStates(ownerOrHandle: PluginOwnerOrHandle, apiId: PresetApiId, name: string): Promise<number>;
+    renameStates(
+        ownerOrHandle: PluginOwnerOrHandle,
+        apiId: PresetApiId,
+        oldName: string,
+        newName: string,
+    ): Promise<number>;
+}
+
+/**
+ * Sync-gated facade for `SettingsRepo` (`context.storage.settings`).
+ */
+export interface ServerPluginSettingsApi {
+    get(ownerOrHandle: PluginOwnerOrHandle): Promise<Record<string, unknown> | null>;
+    read(ownerOrHandle: PluginOwnerOrHandle): Promise<StorageReadResult<Record<string, unknown>>>;
+    getField(
+        ownerOrHandle: PluginOwnerOrHandle,
+        pointer: string,
+    ): Promise<{ exists: false } | { exists: true; value: unknown; type: string; parentType?: string; cacheEntry?: unknown }>;
+    getFieldType(
+        ownerOrHandle: PluginOwnerOrHandle,
+        pointer: string,
+    ): Promise<{ exists: false } | { exists: true; type: string }>;
+    save(ownerOrHandle: PluginOwnerOrHandle, doc: Record<string, unknown>): Promise<void>;
+    patch(ownerOrHandle: PluginOwnerOrHandle, ops: JsonPatchOperation[]): Promise<Record<string, unknown>>;
+}
+
+export interface NamedDocBucketMap {
+    readonly themes: 'themes';
+    readonly movingUI: 'movingUI';
+    readonly quickReplies: 'quickreplies';
+    readonly globalStates: 'states';
+}
+
+export type NamedDocBucket = keyof NamedDocBucketMap;
+
+export interface NamedDocListItem {
+    key: { kind: 'named-doc'; handle: string; bucket: NamedDocBucket; name: string };
+}
+
+export interface NamedDocWithBody {
+    name: string;
+    doc: Record<string, unknown>;
+}
+
+/**
+ * Sync-gated facade for `NamedDocRepo` (`context.storage.namedDocs`).
+ */
+export interface ServerPluginNamedDocsApi {
+    readonly BUCKET_TO_DIR: NamedDocBucketMap;
+    get(
+        ownerOrHandle: PluginOwnerOrHandle,
+        bucket: NamedDocBucket,
+        name: string,
+    ): Promise<Record<string, unknown> | null>;
+    read(
+        ownerOrHandle: PluginOwnerOrHandle,
+        bucket: NamedDocBucket,
+        name: string,
+    ): Promise<StorageReadResult<Record<string, unknown>>>;
+    list(ownerOrHandle: PluginOwnerOrHandle, bucket: NamedDocBucket): Promise<NamedDocListItem[]>;
+    listWithDocs(ownerOrHandle: PluginOwnerOrHandle, bucket: NamedDocBucket): Promise<NamedDocWithBody[]>;
+    save(
+        ownerOrHandle: PluginOwnerOrHandle,
+        bucket: NamedDocBucket,
+        name: string,
+        doc: Record<string, unknown>,
+    ): Promise<void>;
+    delete(
+        ownerOrHandle: PluginOwnerOrHandle,
+        bucket: NamedDocBucket,
+        name: string,
+        options?: { strict?: boolean },
+    ): Promise<boolean>;
+    patch(
+        ownerOrHandle: PluginOwnerOrHandle,
+        bucket: NamedDocBucket,
+        name: string,
+        operations: JsonPatchOperation[],
+    ): Promise<{ applied: number; created: boolean; state: Record<string, unknown> }>;
+}
+
+/**
+ * Plugin-scoped state API backed by `globalStates` under `plugin.${id}` and `plugin.${id}.${subKey}`.
+ */
+export interface ServerPluginPluginStateApi {
+    get(ownerOrHandle: PluginOwnerOrHandle, subKey?: string | null): Promise<Record<string, unknown> | null>;
+    save(
+        ownerOrHandle: PluginOwnerOrHandle,
+        doc: Record<string, unknown>,
+        subKey?: string | null,
+    ): Promise<void>;
+    patch(
+        ownerOrHandle: PluginOwnerOrHandle,
+        operations: JsonPatchOperation[],
+        subKey?: string | null,
+    ): Promise<{ applied: number; created: boolean; state: Record<string, unknown> }>;
+    delete(ownerOrHandle: PluginOwnerOrHandle, subKey?: string | null): Promise<boolean>;
+    listKeys(ownerOrHandle: PluginOwnerOrHandle): Promise<string[]>;
+}
+
+/**
+ * Lazy, sync-gated storage repositories and error classes (`context.storage`).
+ */
+export interface ServerPluginStorageApi {
+    isInitialized(): boolean;
+    isReadOnly(): boolean;
+    getMode(): ServerPluginStorageMode | null;
+    readonly worldInfo: ServerPluginWorldInfoApi;
+    readonly groups: ServerPluginGroupsApi;
+    readonly presets: ServerPluginPresetsApi;
+    readonly settings: ServerPluginSettingsApi;
+    readonly namedDocs: ServerPluginNamedDocsApi;
+    readonly pluginState: ServerPluginPluginStateApi;
+    readonly errors: ServerPluginStorageErrors;
+}
+
+export interface SecretStateEntry {
+    id: string;
+    value: string;
+    label: string;
+    active: boolean;
+}
+
+export interface ServerPluginSecretKeys {
+    readonly _MIGRATED: '_migrated';
+    readonly HORDE: 'api_key_horde';
+    readonly MANCER: 'api_key_mancer';
+    readonly VLLM: 'api_key_vllm';
+    readonly APHRODITE: 'api_key_aphrodite';
+    readonly TABBY: 'api_key_tabby';
+    readonly OPENAI: 'api_key_openai';
+    readonly NOVEL: 'api_key_novel';
+    readonly CLAUDE: 'api_key_claude';
+    readonly DEEPL: 'deepl';
+    readonly LIBRE: 'libre';
+    readonly LIBRE_URL: 'libre_url';
+    readonly LINGVA_URL: 'lingva_url';
+    readonly OPENROUTER: 'api_key_openrouter';
+    readonly AI21: 'api_key_ai21';
+    readonly ONERING_URL: 'oneringtranslator_url';
+    readonly DEEPLX_URL: 'deeplx_url';
+    readonly MAKERSUITE: 'api_key_makersuite';
+    readonly VERTEXAI: 'api_key_vertexai';
+    readonly SERPAPI: 'api_key_serpapi';
+    readonly TOGETHERAI: 'api_key_togetherai';
+    readonly MISTRALAI: 'api_key_mistralai';
+    readonly CUSTOM: 'api_key_custom';
+    readonly OPENAI_RESPONSES: 'api_key_openai_responses';
+    readonly OOBA: 'api_key_ooba';
+    readonly INFERMATICAI: 'api_key_infermaticai';
+    readonly DREAMGEN: 'api_key_dreamgen';
+    readonly NOMICAI: 'api_key_nomicai';
+    readonly KOBOLDCPP: 'api_key_koboldcpp';
+    readonly LLAMACPP: 'api_key_llamacpp';
+    readonly COHERE: 'api_key_cohere';
+    readonly JINA: 'api_key_jina';
+    readonly PERPLEXITY: 'api_key_perplexity';
+    readonly GROQ: 'api_key_groq';
+    readonly AZURE_TTS: 'api_key_azure_tts';
+    readonly FEATHERLESS: 'api_key_featherless';
+    readonly HUGGINGFACE: 'api_key_huggingface';
+    readonly STABILITY: 'api_key_stability';
+    readonly CUSTOM_OPENAI_TTS: 'api_key_custom_openai_tts';
+    readonly TAVILY: 'api_key_tavily';
+    readonly CHUTES: 'api_key_chutes';
+    readonly ELECTRONHUB: 'api_key_electronhub';
+    readonly NANOGPT: 'api_key_nanogpt';
+    readonly BFL: 'api_key_bfl';
+    readonly COMFY_RUNPOD: 'api_key_comfy_runpod';
+    readonly FALAI: 'api_key_falai';
+    readonly GENERIC: 'api_key_generic';
+    readonly DEEPSEEK: 'api_key_deepseek';
+    readonly DEEPSEEK_SEARCH: 'api_key_deepseek_search';
+    readonly SERPER: 'api_key_serper';
+    readonly BRAVE_SEARCH: 'api_key_brave_search';
+    readonly EXA: 'api_key_exa';
+    readonly AIMLAPI: 'api_key_aimlapi';
+    readonly XAI: 'api_key_xai';
+    readonly FIREWORKS: 'api_key_fireworks';
+    readonly VERTEXAI_SERVICE_ACCOUNT: 'vertexai_service_account_json';
+    readonly MINIMAX: 'api_key_minimax';
+    readonly MINIMAX_GROUP_ID: 'minimax_group_id';
+    readonly MOONSHOT: 'api_key_moonshot';
+    readonly COMETAPI: 'api_key_cometapi';
+    readonly AZURE_OPENAI: 'api_key_azure_openai';
+    readonly ZAI: 'api_key_zai';
+    readonly ZAI_SEARCH: 'api_key_zai_search';
+    readonly SILICONFLOW: 'api_key_siliconflow';
+    readonly ELEVENLABS: 'api_key_elevenlabs';
+    readonly POLLINATIONS: 'api_key_pollinations';
+    readonly VOLCENGINE_APP_ID: 'volcengine_app_id';
+    readonly VOLCENGINE_ACCESS_KEY: 'volcengine_access_key';
+    readonly WORKERS_AI: 'api_key_workers_ai';
+}
+
+/**
+ * Sync-gated, async API for per-user secrets (`context.secrets`).
+ */
+export interface ServerPluginSecretsApi {
+    readonly SECRET_KEYS: ServerPluginSecretKeys;
+    read(owner: PluginUserOwner, key: string, id?: string | null): Promise<string>;
+    write(owner: PluginUserOwner, key: string, value: string, label?: string): Promise<string>;
+    delete(owner: PluginUserOwner, key: string, id?: string | null): Promise<void>;
+    rotate(owner: PluginUserOwner, key: string, id: string): Promise<void>;
+    rename(owner: PluginUserOwner, key: string, id: string, label: string): Promise<void>;
+    getState(owner: PluginUserOwner): Promise<Record<string, SecretStateEntry[] | null>>;
+}
+
+export type SkillOrchPresetMode = 'spec' | 'agenda' | 'loop' | 'director';
+
+export type SkillScope =
+    | { kind: 'global' }
+    | { kind: 'preset'; name: string }
+    | { kind: 'orch-preset'; mode: SkillOrchPresetMode; name: string }
+    | { kind: 'character'; characterFile: string };
+
+export interface SkillEntry {
+    scope: SkillScope;
+    name: string;
+    description: string;
+    license: string | null;
+    metadata: {
+        author: string | null;
+        version: string | null;
+        tags: string[];
+    };
+    installedHash: string;
+    fileCount: number;
+    totalBytes: number;
+    hasScripts: boolean;
+    hasBinary: boolean;
+    installedAt: string;
+}
+
+export interface SkillInstallPayload {
+    files: Array<{
+        path: string;
+        content: string;
+        encoding?: 'utf8' | 'utf-8' | 'base64' | string;
+    }>;
+}
+
+export interface SkillPreviewInstallResult {
+    name: string;
+    conflict: 'new' | 'same' | 'different';
+    incomingHash: string;
+    existingHash: string | null;
+}
+
+export interface SkillInstallResult {
+    action: 'installed' | 'replaced' | 'already_installed' | 'skipped';
+    name: string;
+}
+
+export interface SkillReadFileResult {
+    content: string;
+    totalLines: number;
+    sha256: string;
+}
+
+export interface SkillFileContent {
+    path: string;
+    buffer: Buffer;
+    isBinary: boolean;
+}
+
+export interface SkillFileStats {
+    relPath: string;
+    sizeBytes: number;
+    isBinary: boolean;
+}
+
+export interface SkillSearchResult {
+    hits: Array<{
+        path: string;
+        lineStart: number;
+        lineEnd: number;
+        snippet: string;
+    }>;
+}
+
+/**
+ * Sync-gated skill repository for a single user (`context.skills.forOwner(owner)`).
+ * Write methods invalidate the user's skill memory index upon completion.
+ */
+export interface ServerPluginSkillRepository {
+    list(options: { scope: SkillScope | 'all' }): Promise<SkillEntry[]>;
+    get(name: string, scope: SkillScope): Promise<SkillEntry | null>;
+    previewInstall(options: { scope: SkillScope; payload: SkillInstallPayload }): Promise<SkillPreviewInstallResult>;
+    readFile(options: {
+        scope: SkillScope;
+        name: string;
+        path?: string;
+        offset?: number;
+        limit?: number;
+    }): Promise<SkillReadFileResult>;
+    listFiles(options: { scope: SkillScope; name: string }): Promise<SkillFileContent[]>;
+    listFileStats(options: { scope: SkillScope; name: string }): Promise<SkillFileStats[]>;
+    search(options: {
+        scope: SkillScope;
+        name: string;
+        query: string;
+        path?: string;
+        limit?: number;
+        contextLines?: number;
+    }): Promise<SkillSearchResult>;
+    install(options: {
+        scope: SkillScope;
+        payload: SkillInstallPayload;
+        conflictStrategy?: 'skip' | 'replace';
+    }): Promise<SkillInstallResult>;
+    delete(
+        name: string,
+        scope: SkillScope,
+        options?: { expectedInstalledHash?: string },
+    ): Promise<void>;
+    rename(options: { scope: SkillScope; fromName: string; toName: string }): Promise<void>;
+    moveScope(options: { name: string; fromScope: SkillScope; toScope: SkillScope }): Promise<void>;
+    writeFile(options: {
+        scope: SkillScope;
+        name: string;
+        path: string;
+        content: string | Buffer;
+        expectedSha256?: string;
+        expectAbsent?: boolean;
+    }): Promise<{ sha256: string }>;
+    editFile(options: {
+        scope: SkillScope;
+        name: string;
+        path: string;
+        oldString: string;
+        newString: string;
+        replaceAll?: boolean;
+    }): Promise<{ sha256: string; changesApplied: number }>;
+    deleteFile(options: { scope: SkillScope; name: string; path: string }): Promise<{ ok: true }>;
+    renameFile(options: {
+        scope: SkillScope;
+        name: string;
+        fromPath: string;
+        toPath: string;
+    }): Promise<{ ok: true; path: string; sha256: string }>;
+    deleteScope(scope: SkillScope): Promise<void>;
+    renameScope(
+        scope: { kind: 'preset'; name: string } | { kind: 'character'; characterFile: string },
+        newName: string,
+    ): Promise<void>;
+    renameScope(
+        scope: { kind: 'orch-preset'; mode: SkillOrchPresetMode; name: string },
+        newName: { mode: SkillOrchPresetMode; name: string },
+    ): Promise<void>;
+    renameScope(
+        scope: SkillScope,
+        newName: string | { mode: SkillOrchPresetMode; name: string },
+    ): Promise<void>;
+    copyScope(fromScope: SkillScope, toScope: SkillScope): Promise<void>;
+}
+
+/**
+ * Per-owner skill repository factory (`context.skills`).
+ */
+export interface ServerPluginSkillsApi {
+    forOwner(owner: PluginUserOwner): ServerPluginSkillRepository;
+}
+
+/**
+ * Sync write gate API (`context.sync`).
+ */
+export interface ServerPluginSyncApi {
+    runGatedWrite<T>(
+        owner: PluginUserOwner,
+        fn: () => Promise<T>,
+        options?: { dirty?: boolean },
+    ): Promise<T>;
+}
+
+/**
+ * Frozen host context passed as the second argument to `init(router, context)`.
+ */
+export interface ServerPluginContext {
+    readonly host: ServerPluginHostDescriptor;
+    readonly plugin: ServerPluginMetadata;
+    readonly onExit: (fn: () => void | Promise<void>) => void;
+    readonly config: ServerPluginConfigApi;
+    readonly events: ServerPluginEventsApi;
+    readonly users: ServerPluginUsersApi;
+    readonly chats: ServerPluginChatsApi;
+    readonly characters: ServerPluginCharactersApi;
+    readonly storage: ServerPluginStorageApi;
+    readonly secrets: ServerPluginSecretsApi;
+    readonly skills: ServerPluginSkillsApi;
+    readonly sync: ServerPluginSyncApi;
+}

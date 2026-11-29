@@ -1,76 +1,77 @@
 # Server Plugin Development
 
-Luker's plugin system supports not only frontend extensions running in the browser but also server-side plugins running in Node.js. Server plugins can access the filesystem, call native Node.js modules, and proxy external API requests — things frontend extensions cannot do.
+Luker's plugin system supports both browser-based frontend extensions and Node.js server plugins. Server plugins run inside the Luker server process with access to the filesystem, native Node.js modules, external API proxying, and Luker's typed host context API.
 
-This document is for developers building server plugins for Luker. It covers how to enable them, the module interface, route registration, security considerations, and worked examples.
+This guide covers enabling server plugins, module interfaces, route registration, the `init(router, context)` host contract, security practices, and worked examples.
 
 ## What Are Server Plugins
 
-Server plugins are Node.js modules that run inside the Luker server process. Unlike frontend extensions (which run in the browser and inject UI via `manifest.json` + `index.js`), server plugins:
+Server plugins are Node.js modules loaded inside the Luker server process. Unlike frontend extensions that run in the browser via `manifest.json` and `index.js`, server plugins:
 
-- Run on the server with full Node.js runtime access
-- Register API endpoints via Express Router; routes mount automatically under `/api/plugins/{plugin-id}/`
-- Can directly read/write the filesystem and use Node built-ins like `crypto`, `child_process`
-- Can install and use npm packages
-- Have no sandbox isolation — they share the same process as the Luker server
+- Execute on the server with full Node.js runtime access
+- Register API endpoints through an Express Router mounted automatically under `/api/plugins/{plugin-id}/`
+- Read and write server data safely through `context` domain services or Node.js built-ins
+- Install and consume npm packages
+- Share the same process as the Luker server without sandbox isolation
 
-A typical pairing: a frontend extension calls a server plugin's API via `fetch`, the server plugin performs server-side work (file I/O, API proxying, etc.), and returns the result.
+A common architecture pairs a frontend extension with a server plugin: the frontend calls `/api/plugins/{plugin-id}/...` with `fetch`, and the server plugin performs server-side work and returns JSON responses.
 
 ## When to Use Server Plugins
 
 | Scenario | Frontend Plugin | Server Plugin |
 |----------|-----------------|---------------|
 | Modify UI, add settings panel | ✅ | ❌ |
-| Listen to chat events, intercept generation | ✅ | ❌ |
+| Listen to browser chat events, intercept generation | ✅ | ❌ |
 | Read/write the server filesystem | ❌ | ✅ |
-| Proxy external API requests (hide API keys) | ❌ | ✅ |
+| Proxy external API requests and hide API keys | ❌ | ✅ |
 | Use native Node.js modules | ❌ | ✅ |
-| Securely store credentials | ❌ | ✅ |
+| Manage per-user secrets on the server | ❌ | ✅ |
 | Run a WebSocket server | ❌ | ✅ |
-| Run long-lived background tasks | ❌ | ✅ |
+| Run background tasks tied to server lifecycle | ❌ | ✅ |
 
-In short: if you only need to manipulate browser-side UI and data, a frontend plugin is enough; if you need server capabilities, write a server plugin and pair it with a frontend extension that calls it.
+Use a frontend extension for browser UI and client-side workflows; use a server plugin when server-side capabilities or secret isolation are required.
 
 ## Enabling Server Plugins
 
-Server plugins are not loaded by default. Enable them in `config.yaml`:
+Server plugins are disabled by default. Enable them in `config.yaml`:
 
 ```yaml
 enableServerPlugins: true
 ```
 
-Restart Luker for the change to take effect. The console will log each loaded plugin:
+Restart Luker to apply the setting. When plugins load, the server logs initialization and the total loaded count:
 
-```
-[Plugin Loader] Loaded plugin: My Plugin (my-plugin)
+```text
+Initializing plugin from /path/to/luker/plugins/my-plugin/index.mjs
+1 server plugin(s) are currently loaded. Make sure you know exactly what they do, and only install plugins from trusted sources!
 ```
 
 ## Plugin File Structure
 
-Server plugins live in the `plugins/` directory at the project root. Both file structures below are supported:
+Server plugins reside in the `plugins/` directory under the Luker root. Both single-file and directory layouts are supported.
 
 ### Single-File Plugin
 
-```
+```text
 plugins/
 ├── my-plugin.js      # CommonJS
-├── my-plugin.mjs     # ESM
+└── my-plugin.mjs     # ESM
 ```
 
 ### Directory Plugin
 
-```
+```text
 plugins/
 └── my-plugin/
-    ├── package.json   # Must include the "main" field
-    ├── index.js       # CommonJS entry (next priority after package.json main)
-    ├── index.cjs      # CommonJS entry (explicit extension)
-    └── index.mjs      # ESM entry (lowest priority)
+    ├── package.json   # Includes the "main" entry field
+    ├── index.js       # CommonJS entry when package.json main is absent
+    ├── index.cjs      # Explicit CommonJS entry
+    └── index.mjs      # ESM entry
 ```
 
-Entry resolution priority for directory plugins:
+Directory entry resolution order:
 
-1. `package.json`'s `main` field
+1. `package.json` `main` field
 2. `index.js`
 3. `index.cjs`
 4. `index.mjs`
@@ -79,16 +80,16 @@ Entry resolution priority for directory plugins:
 
 Both module formats are supported:
 
-**CommonJS** (using `module.exports`):
+**CommonJS** using `module.exports`:
 
 ```js
 // plugins/my-plugin/index.js
-async function init(router) {
-  // Register routes
+async function init(router, context) {
+  // Register routes and initialize resources
 }
 
 async function exit() {
-  // Clean up resources
+  // Optional shutdown cleanup
 }
 
 const info = {
@@ -101,9 +102,9 @@ module.exports = { init, exit, info };
 ```
 
 > [!TIP]
-> If Luker's root `package.json` has `"type": "module"`, a CommonJS plugin must place its own `package.json` in the plugin directory with `"type": "commonjs"`, otherwise Node.js will treat `.js` files as ESM.
+> Because Luker's root `package.json` uses `"type": "module"`, a CommonJS directory plugin using `.js` files must include its own `package.json` with `"type": "commonjs"`, or use the `.cjs` extension.
 
-**ESM** (using `export`):
+**ESM** using `export`:
 
 ```js
 // plugins/my-plugin/index.mjs
@@ -113,34 +114,33 @@ export const info = {
   description: 'A sample server plugin',
 };
 
-export async function init(router) {
-  // Register routes
+export async function init(router, context) {
+  // Register routes and initialize resources
 }
 
 export async function exit() {
-  // Clean up resources
+  // Optional shutdown cleanup
 }
 ```
 
 ## Module Interface
 
-A server plugin must export the following interface:
+A server plugin exports `info`, `init`, and optionally `exit`:
 
 ```typescript
-interface PluginInfo {
-  id: string;          // Unique plugin identifier
-  name: string;        // Display name
-  description: string; // Plugin description
-}
+import type { Router } from 'express';
+import type { ServerPluginContext, ServerPluginInfo } from '@funnycups/luker';
 
-interface Plugin {
-  init: (router: Router) => Promise<void>;  // Initialization function
-  exit: () => Promise<void>;                // Optional, cleanup on shutdown
-  info: PluginInfo;                         // Plugin metadata
+export interface ServerPluginModule {
+  info: ServerPluginInfo;
+  init: (router: Router, context: ServerPluginContext) => void | Promise<void>;
+  exit?: () => void | Promise<void>;
 }
 ```
 
-### `info` Object (Required)
+### `info` Object
+
+Required metadata object validated during loading:
 
 ```js
 export const info = {
@@ -150,51 +150,64 @@ export const info = {
 };
 ```
 
-- `id`: A unique plugin identifier used as the route mount path and for de-duplication
-- `name`: Friendly display name shown in logs
-- `description`: A short summary of the plugin's purpose
+- `id`: Unique plugin identifier used for `/api/plugins/{id}` mounting and deduplication
+- `name`: Display name
+- `description`: Short summary of the plugin's purpose
 
-### `init(router)` Function (Required)
+### `init(router, context)` Function
 
-Receives an Express Router instance. Register API routes here:
+Required initialization function. Receives:
+
+- `router`: An Express `Router` instance mounted at `/api/plugins/{id}` when at least one route or middleware is registered
+- `context`: Frozen `ServerPluginContext` (`apiVersion: 1`) exposing host metadata, lifecycle hooks, user lookup, domain services, sync-gated storage, secrets, skills, and sync locks
+
+`context` is an optional second parameter for plugin authors; plugins declaring only `init(router)` are supported without modification.
 
 ```js
-export async function init(router) {
+export async function init(router, context) {
   router.get('/hello', (req, res) => {
-    res.json({ message: 'Hello from my plugin!' });
+    res.json({
+      plugin: context.plugin.id,
+      hostVersion: context.host.version,
+    });
   });
 }
 ```
 
-Routes registered on `router` are automatically mounted under `/api/plugins/{id}/`. In the example above, the full path is `/api/plugins/my-plugin/hello`.
+### `exit()` Function and `context.onExit(fn)`
 
-### `exit()` Function (Optional)
-
-Called when the server shuts down. Use it to release resources (close database connections, stop timers, etc.):
+Both module-level `exit()` and dynamic `context.onExit(fn)` registration are supported:
 
 ```js
+export async function init(router, context) {
+  const timer = setInterval(() => {
+    // Periodic background work
+  }, 60_000);
+
+  context.onExit(async () => {
+    clearInterval(timer);
+  });
+}
+
 export async function exit() {
   console.log('[my-plugin] Cleaning up resources...');
-  // Close connections, clear timers, etc.
 }
 ```
 
-If your plugin has nothing to clean up, you can omit this export.
+- On server shutdown, Luker executes `exit()` and all `context.onExit(fn)` hooks independently via `Promise.allSettled`, so a failure in one plugin never blocks cleanup of other plugins or server exit.
+- If `init(router, context)` throws or rejects, any `context.onExit(fn)` callbacks already registered during that `init` call execute in reverse order to roll back partial setup, no routes are mounted, and the plugin ID remains available.
 
-## Route Registration
+## Route Registration and Middleware
 
 ### Route Path Mapping
 
-Server plugin routes are automatically prefixed with `/api/plugins/{plugin-id}/`:
+Routes attached to `router` are prefixed with `/api/plugins/{plugin-id}/`:
 
 ```js
-// Plugin code
 router.get('/status', handler);
 router.post('/config', handler);
 router.put('/data/:id', handler);
 ```
-
-The corresponding full URLs:
 
 | Route in plugin | Full URL |
 |-----------------|----------|
@@ -202,70 +215,182 @@ The corresponding full URLs:
 | `POST /config` | `POST /api/plugins/my-plugin/config` |
 | `PUT /data/:id` | `PUT /api/plugins/my-plugin/data/:id` |
 
-### Important: Register Routes Synchronously
+### Asynchronous Setup and Background-Only Plugins
 
-**Routes must be registered synchronously, before the first `await` in `init`.** Luker's plugin loader only mounts the router on the app when `router.stack.length > 0`. If route registration happens after an asynchronous operation, the router may not be mounted correctly.
+`loadPlugins` awaits `init(router, context)` to completion before inspecting `router.stack.length > 0` and mounting `/api/plugins/{id}` on the Express app:
 
 ```js
-// ✅ Correct: routes registered before await
-export async function init(router) {
-  router.get('/status', (req, res) => { /* ... */ });
-  router.post('/config', (req, res) => { /* ... */ });
+export async function init(router, context) {
+  // Async initialization before route registration works cleanly
+  const enabled = context.config.get('myPlugin.enabled', true, 'boolean');
+  const data = await loadInitialState(context.plugin.dir);
 
-  // Async operations happen after route registration
-  const data = await loadData();
-  cache.set('data', data);
-}
-
-// ❌ Wrong: routes registered after await
-export async function init(router) {
-  const data = await loadData();  // Async first
-  router.get('/status', (req, res) => { /* ... */ });  // May not get mounted
+  if (enabled) {
+    router.get('/status', (_req, res) => {
+      res.json({ loaded: Boolean(data) });
+    });
+  }
 }
 ```
 
-### Using Express Middleware
+If a plugin registers zero routes or middleware on `router`, `router.stack.length` is `0` and Luker skips mounting an HTTP router while keeping the plugin loaded for event listeners (`context.events`) or background work.
 
-Server plugins can use Express middleware to process requests:
+### Global Middleware and Error Mapping
+
+Luker's HTTP pipeline runs authentication, session/CSRF checks, and global body parsing before plugin routers execute:
+
+- **Body parsing**: `bodyParser.json({ limit: '500mb' })` and `bodyParser.urlencoded({ extended: true, limit: '500mb' })` run globally ahead of `/api/plugins/*`. `req.body` is already parsed for JSON and URL-encoded requests, so plugin routes do not need to mount `express.json()`.
+- **Authentication**: Plugin routes inherit Luker's configured authentication middleware (`requireLoginMiddleware`, Basic Auth, session cookies, CSRF protection). Use `context.users.fromRequest(req)` to read the authenticated user and `context.users.requireAdmin` for admin-only endpoints.
+- **Storage error handling**: `storageErrorHandler` runs after `loadPlugins` and before the catch-all 404 handler. Forwarding storage errors with `next(err)` maps them automatically:
+  - `StorageReadOnlyError` -> `503` `{ error: 'storage_read_only', message }`
+  - `ConflictError` -> `409` `{ error: err.code, details }`
+  - `NotFoundError` -> `404`
 
 ```js
-import crypto from 'node:crypto';
-
-export async function init(router) {
-  // JSON body parser
-  router.use(express.json({ limit: '1mb' }));
-
-  // Custom plugin-level middleware (e.g., request logging)
-  router.use((req, res, next) => {
-    console.log(`[my-plugin] ${req.method} ${req.path}`);
+export async function init(router, context) {
+  router.use((req, _res, next) => {
+    console.log(`[${context.plugin.id}] ${req.method} ${req.path}`);
     next();
   });
 
   router.post('/data', (req, res) => {
-    // req.body has been parsed by the JSON middleware
-    res.json({ received: true });
+    // req.body is already parsed by Luker's global bodyParser middleware
+    res.json({ received: req.body });
   });
 }
 ```
 
-> [!NOTE]
-> Server plugin routes automatically inherit Luker's authentication middleware (Basic Auth, CSRF, requireLogin, etc.); you don't need to implement auth inside the plugin. Plugin-level middleware can focus on business logic only.
+## Host Context API (`apiVersion: 1`)
+
+`context` is a deeply structured, frozen object (`Object.freeze`) providing access to Luker host metadata and services:
+
+| Namespace | Purpose |
+|-----------|---------|
+| `context.host` | Authoritative host identity, versions, paths, storage mode, capability flags |
+| `context.plugin` | Plugin `id`, `name`, `description`, `mountPath`, persistent physical `dir` |
+| `context.onExit(fn)` | Register dynamic cleanup hook with rollback on failed `init` |
+| `context.config` | Read-only `config.yaml` and environment variable lookup |
+| `context.events` | Subscribe to server lifecycle events (`on`, `once`, `off`, `EVENT_NAMES`) |
+| `context.users` | Sanitized user lookup (`fromRequest`, `byHandle`, `listHandles`) and `requireAdmin` |
+| `context.chats` | Chat domain service and `errors` with sync gate and backups |
+| `context.characters` | Character card and state domain service and `errors` |
+| `context.storage` | Lazy, sync-gated repositories (`worldInfo`, `groups`, `presets`, `settings`, `namedDocs`, `pluginState`, `errors`) |
+| `context.secrets` | Async, sync-gated per-user secret management (`SECRET_KEYS` and read/write helpers) |
+| `context.skills` | Per-owner sync-gated skill repository (`forOwner(owner)`) |
+| `context.sync` | Direct access to `runGatedWrite(owner, fn, options?)` |
+
+### `context.host`, `context.plugin`, `context.config`, and `context.events`
+
+- `context.host`:
+  - `apiVersion`: `1`
+  - `name`: `'luker'`
+  - `version`: Luker version string
+  - `compatVersion`: Upstream compatibility version string
+  - `packageName`: Package name from `package.json`, e.g. `'@funnycups/luker'`, or `null`
+  - `gitRevision`, `gitBranch`, `isDocker`, `isNpmPackage`, `serverDirectory`
+  - `dataRoot`: Dynamic getter returning active `DATA_ROOT` or `null`
+  - `storageMode`: Dynamic getter returning `'fs' | 'sqlite' | 'mysql' | 'postgres' | null`
+  - `isReadOnly()`: Returns whether storage is currently frozen read-only
+  - `capabilities`: `{ hasWasm, isMobileRuntime, accountsEnabled }`
+- `context.plugin`:
+  - `id`, `name`, `description`, `mountPath` (`/api/plugins/${id}`)
+  - `dir`: Persistent physical plugin path resolved against the real plugins directory, unaffected by mobile load-path symlinks, or `null` if unspecified
+- `context.config.get(key, defaultValue = null, typeConverter = null)`:
+  - Reads `config.yaml` with `LUKER_*` / `SILLYTAVERN_*` environment variable overrides. `typeConverter` accepts `'number'`, `'boolean'`, or `null`.
+- `context.events`:
+  - Exposes `EVENT_NAMES` (`SERVER_STARTED: 'server-started'`), `on`, `once`, and `off` (omits `emit` and `removeAllListeners`).
+
+### `context.users`
+
+Provides sanitized user owners without exposing `password` or `salt` fields:
+
+- `accountsEnabled`: Boolean matching `enableUserAccounts`
+- `fromRequest(req)`: Returns `{ handle, directories, profile }` with sanitized `PublicUserProfile` (`{ handle, name, created, enabled, admin }`), or `null` when unauthenticated
+- `byHandle(handle)`: Async lookup returning `{ handle, directories, profile }` when the user exists and `enabled !== false`, or `null` (`directories` is `null` if `DATA_ROOT` is unset)
+- `listHandles()`: Async array of enabled user handles (returns `['default-user']` in single-user mode)
+- `requireAdmin`: Express middleware enforcing authenticated admin access (responds `403` otherwise)
+
+### `context.chats` and `context.characters`
+
+Both namespaces expose the decoupled domain services directly, requiring a `PluginUserOwner` (`{ handle, directories? }`) instead of an Express `Request`. Writes default to `syncGate: true`, handle file/world-reference locks, schedule backups, and refresh caches and recent-chat indexes.
+
+- `context.chats`: `resolveChatTarget`, `getChat`, `getChatSummary`, `searchChats`, `getRecentChats`, `exportChat`, `getChatState`, `getChatStateBatch`, `saveChat`, `appendMessages`, `patchMessages`, `updateMetadata`, `patchMetadata`, `mergeChats`, `splitChat`, `renameChat`, `deleteChat`, `importCharacterChats`, `importGroupChat`, `patchChatState`, `setChatState`, `deleteChatState`, and `errors` (`ChatIntegrityConflictError`, `ChatPatchValidationError`, `ChatPatchConflictError`, `ChatValidationError`, `classifyChatPatchError`).
+- `context.characters`: `resolveUniqueCharacterName`, `writeCharacterCard`, `getCharactersSnapshot`, `getCharacter`, `getCharacterResourceView`, `getCharacterSnapshot`, `listCharacterChats`, `getCharacterState`, `getCharacterStateBatch`, `exportCharacter`, `createCharacter`, `renameCharacter`, `patchCharacter`, `editCharacter`, `editCharacterAvatar`, `editCharacterAttribute`, `mergeCharacterAttributes`, `bulkMergeCharacterAttributes`, `deleteCharacter`, `duplicateCharacter`, `importCharacter`, `setCharacterState`, `patchCharacterState`, `deleteCharacterState`, and `errors` (`CharacterDomainError`, `CharacterValidationError`, `CharacterNotFoundError`, `CharacterInvalidResourceError`, `CharacterForbiddenError`).
+
+### `context.storage`, `context.secrets`, `context.skills`, and `context.sync`
+
+- `context.storage`:
+  - Status helpers: `isInitialized()`, `isReadOnly()`, `getMode()`.
+  - Repositories resolve lazily on method invocation and accept either a `PluginUserOwner` object or a bare `handle` string (`PluginOwnerOrHandle`). All write methods run through `runGatedWrite` when a user root directory is available:
+    - `worldInfo`: read (`get`, `getVersion`, `exists`, `captureIdentity`, `list`, `listNames`, `resolveName`), write (`save`, `delete`, `patch`)
+    - `groups`: read (`get`, `list`, `listWithChatStats`), write (`save`, `delete`)
+    - `presets`: read (`get`, `read`, `exists`, `getState`, `list`, `listWithDocs`, `listStateNamespaces`), write (`save`, `delete`, `patch`, `setState`, `deleteState`, `deleteAllStates`, `renameStates`), plus `PRESET_FOLDER_BY_API_ID`
+    - `settings`: read (`get`, `read`, `getField`, `getFieldType`), write (`save`, `patch`)
+    - `namedDocs`: read (`get`, `read`, `list`, `listWithDocs`), write (`save`, `delete`, `patch`), plus `BUCKET_TO_DIR`
+    - `pluginState`: convenience facade over `namedDocs` bucket `'globalStates'` locked to namespace `plugin.${id}` (optional `subKey` maps to `plugin.${id}.${subKey}`): `get(ownerOrHandle, subKey?)`, `save(ownerOrHandle, doc, subKey?)`, `patch(ownerOrHandle, ops, subKey?)`, `delete(ownerOrHandle, subKey?)`, `listKeys(ownerOrHandle)`
+    - `errors`: `ConflictError`, `NotFoundError`, `PatchTestFailedError`, `PatchMissingParentError`, `UnsupportedPatchOpError`, `UnsafePatchPathError`, `StorageReadOnlyError`, `InvalidArgumentError`, `RestoreDumpInvalidError`, `UnreadableResourceError`
+- `context.secrets`:
+  - Exposes `SECRET_KEYS` and `async` methods requiring an `owner` with `directories.root`: `read(owner, key, id?)`, `write(owner, key, value, label?)`, `delete(owner, key, id?)`, `rotate(owner, key, id)`, `rename(owner, key, id, label)`, `getState(owner)`. All write methods execute inside `runGatedWrite`. `getState` returns an all-`null` masked map when `secrets.json` does not exist yet without creating files on disk.
+- `context.skills`:
+  - `forOwner(owner)` validates `owner.directories.root` and returns a frozen repository with read methods (`list`, `get`, `previewInstall`, `readFile`, `listFiles`, `listFileStats`, `search`) and sync-gated write methods (`install`, `delete`, `rename`, `moveScope`, `writeFile`, `editFile`, `deleteFile`, `renameFile`, `deleteScope`, `renameScope`, `copyScope`) that automatically invalidate the user's skill memory index.
+- `context.sync`:
+  - `runGatedWrite(owner, fn, options?)` executes custom filesystem or database mutations under the per-user reader/writer sync lock and notifies the sync dirty listener unless `{ dirty: false }` is passed.
+
+### TypeScript and JSDoc Declarations
+
+All host types are exported from `@funnycups/luker` (`index.d.ts` re-exports `src/types/server-plugin.d.ts`).
+
+In TypeScript:
+
+```ts
+import type { Router } from 'express';
+import type { ServerPluginContext, ServerPluginInfo } from '@funnycups/luker';
+
+export const info: ServerPluginInfo = {
+  id: 'typed-plugin',
+  name: 'Typed Plugin',
+  description: 'Server plugin with full TypeScript support',
+};
+
+export async function init(router: Router, context: ServerPluginContext): Promise<void> {
+  // Fully typed context namespaces
+}
+```
+
+In JavaScript with JSDoc:
+
+```js
+/** @type {import('@funnycups/luker').ServerPluginInfo} */
+export const info = {
+  id: 'jsdoc-plugin',
+  name: 'JSDoc Plugin',
+  description: 'Server plugin with JSDoc typing',
+};
+
+/**
+ * @param {import('express').Router} router
+ * @param {import('@funnycups/luker').ServerPluginContext} context
+ */
+export async function init(router, context) {
+  // Autocomplete and type checking via JSDoc
+}
+```
 
 ## Plugin ID Rules
 
 Plugin IDs must follow these rules:
 
-- Only **lowercase letters** (`a-z`), **digits** (`0-9`), **hyphens** (`-`), and **underscores** (`_`) are allowed
-- Must match the regex `/^[a-z0-9_-]+$/`
-- IDs must be unique — if two plugins declare the same ID, the later-loaded one is skipped and a warning is logged
+- Only lowercase letters (`a-z`), digits (`0-9`), hyphens (`-`), and underscores (`_`) are allowed
+- Must match `/^[a-z0-9_-]+$/`
+- IDs must be unique; duplicate IDs are rejected with an error logged to the console
 
 ```js
-// ✅ Valid IDs
+// Valid IDs
 id: 'my-plugin'
 id: 'llm_proxy'
 id: 'image-cache-v2'
 
-// ❌ Invalid IDs
+// Invalid IDs
 id: 'MyPlugin'      // Contains uppercase
 id: 'my.plugin'     // Contains a dot
 id: 'my plugin'     // Contains a space
@@ -275,64 +400,55 @@ id: 'my plugin'     // Contains a space
 
 ### No Sandbox
 
-Server plugins run in the same process as the Luker server, with **no sandbox isolation**. A plugin can:
-
-- Access the entire filesystem
-- Call `child_process` to run system commands
-- Modify Luker's runtime state
-- Access other plugins' data
-
-For this reason, **only install plugins you trust**.
+Server plugins run in the same Node.js process as the Luker server without sandbox isolation. A plugin can access the filesystem, spawn processes via `child_process`, and mutate runtime state. Install server plugins only from trusted sources.
 
 ### Path Traversal Protection
 
-Luker's plugin loader detects path traversal attempts and prevents plugins from escaping the `plugins/` directory via `../../`. However, if a plugin's route handlers accept user input as a file path, the plugin must still validate the path itself:
+Luker validates plugin directory resolution so plugins cannot escape `plugins/`. Route handlers accepting user-supplied paths must validate paths against an explicit base directory:
 
 ```js
-import path from 'path';
-import fs from 'fs';
+import path from 'node:path';
+import fs from 'node:fs';
 
-const SAFE_DIR = '/path/to/safe/directory';
+export async function init(router, context) {
+  const safeDir = path.resolve(context.plugin.dir || '.', 'data');
 
-router.get('/file/:name', (req, res) => {
-  const resolved = path.resolve(SAFE_DIR, req.params.name);
-  // Ensure the resolved path stays inside the safe directory
-  if (!resolved.startsWith(SAFE_DIR + path.sep)) {
-    return res.status(403).json({ error: 'Path not allowed' });
-  }
+  router.get('/file/:name', (req, res) => {
+    const resolved = path.resolve(safeDir, req.params.name);
+    if (!resolved.startsWith(safeDir + path.sep)) {
+      return res.status(403).json({ error: 'Path not allowed' });
+    }
 
-  const content = fs.readFileSync(resolved, 'utf-8');
-  res.send(content);
-});
+    const content = fs.readFileSync(resolved, 'utf-8');
+    res.send(content);
+  });
+}
 ```
 
 ### Credential Storage
 
-API keys and other sensitive credentials should live on the server (in the plugin's config file), not be exposed to the frontend:
+Keep API keys and credentials on the server via `context.secrets` or server-only config files under `context.plugin.dir`, never returning raw secrets to browser responses:
 
 ```js
-// ✅ Correct: credentials stored in a server-side config file
-const config = JSON.parse(fs.readFileSync('./config.json', 'utf-8'));
-const apiKey = config.apiKey;
+// Store and read per-user credentials via context.secrets
+const apiKey = await context.secrets.read(owner, context.secrets.SECRET_KEYS.OPENAI);
 
-// ❌ Wrong: credentials passed to the frontend
-router.get('/key', (req, res) => {
-  res.json({ apiKey: 'sk-xxx' });  // Don't do this!
+// Avoid exposing raw secrets to frontend routes
+router.get('/key', (_req, res) => {
+  res.status(403).json({ error: 'Forbidden' });
 });
 ```
 
-A common pattern is to keep config files in the plugin directory and add them to `.gitignore`. Provide an `.example` version that's safe to commit:
+For local plugin configuration files, place `config.json` in the plugin directory, exclude it in `.gitignore`, and commit a `config.json.example` template:
 
-```
+```text
 plugins/my-plugin/
 ├── config.json.example   # Example config committed to Git
-├── config.json           # Real config (excluded by .gitignore)
+├── config.json           # Local config (excluded by .gitignore)
 └── index.js
 ```
 
 ## Frontend-Backend Communication
-
-Server plugins are typically paired with a frontend extension. The frontend calls the server plugin's API endpoints via `fetch`:
 
 ### Frontend Calls Backend
 
@@ -357,15 +473,16 @@ async function callBackend() {
 
 ### Backend Returns Results
 
+`req.body` is already populated by Luker's global `bodyParser.json` middleware:
+
 ```js
 // Code in a server plugin
-router.post('/process', express.json(), (req, res) => {
+router.post('/process', (req, res) => {
   const { text } = req.body;
   if (!text) {
     return res.status(400).json({ error: 'Missing text field' });
   }
 
-  // Perform server-side work
   const processed = doSomething(text);
   res.json({ result: processed });
 });
@@ -373,45 +490,50 @@ router.post('/process', express.json(), (req, res) => {
 
 ### Error Handling Convention
 
-We recommend server plugins return errors in a consistent JSON shape:
+Return consistent JSON errors for domain validation issues, and forward storage errors via `next(err)` so `storageErrorHandler` translates `StorageReadOnlyError`, `ConflictError`, and `NotFoundError` to `503`, `409`, and `404`:
 
 ```js
-res.status(500).json({ error: 'Short text describing the failure' });
+router.post('/save', async (req, res, next) => {
+  try {
+    const owner = context.users.fromRequest(req);
+    if (!owner) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    await context.storage.pluginState.save(owner, req.body);
+    return res.json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
 ```
-
-The frontend can use `response.ok` or `response.status` to determine whether the request succeeded.
 
 ## Plugin Installation and Updates
 
 ### Installing from the Admin Panel
 
-Administrators can install a plugin from a Git URL in the Admin Panel. Luker clones the repository into the plugins directory, and after an install or update it offers to install any npm dependencies the plugin declares.
+Administrators can install a plugin from a Git URL in the Admin Panel. Luker clones the repository into the plugins directory and offers to install declared npm dependencies after installation or update.
 
 ### Manual Installation
 
-Drop the plugin file (or directory) into the `plugins/` folder, then restart Luker.
+Place the plugin file or directory into `plugins/`, then restart Luker.
 
 ### Git Auto-Update
 
-If a plugin was cloned from a Git repo, Luker checks for updates on startup. The loader uses `simple-git` (falling back to `isomorphic-git` if unavailable) to run `git pull` and fetch the latest code.
-
-To enable auto-update, make sure the plugin directory is a Git repository and `enableServerPlugins` is `true` in `config.yaml`.
+If a plugin directory is a Git repository, Luker checks for updates on startup using `simple-git` (falling back to `isomorphic-git` when system Git is unavailable) when `enableServerPlugins` and `enableServerPluginsAutoUpdate` are enabled in `config.yaml`.
 
 ### npm Dependencies
 
-Luker installs a server plugin's declared npm dependencies on demand, on both desktop and Android, with no terminal required. After an install or update, Luker offers to install any missing dependencies. A plugin row in the Server Plugins tab shows an **Install dependencies** button only when the plugin declares dependencies that are not yet installed; once the dependencies are present, the row shows the installed state and hides the button.
+Luker installs declared npm dependencies on demand across desktop and Android without requiring terminal access. A plugin row in the Server Plugins tab shows an **Install dependencies** button when declared dependencies are missing, and switches to the installed state once present.
 
-A plugin can also reference packages from Luker's root `node_modules` without reinstalling. Declare only the dependencies the plugin needs in its `package.json`.
-
-For a manually placed plugin, install dependencies from its row in the Server Plugins tab, or run `npm install` inside the plugin directory on desktop.
+Plugins can also import packages from Luker's root `node_modules` without redeclaring them. Declare only plugin-specific dependencies in the plugin's `package.json`.
 
 ## Worked Examples
 
 ### Hello World
 
-A minimal server plugin with a single health-check endpoint:
+Minimal server plugin with a single endpoint:
 
-```
+```text
 plugins/hello-world/
 └── index.mjs
 ```
@@ -425,7 +547,7 @@ export const info = {
 };
 
 export async function init(router) {
-  router.get('/hello', (req, res) => {
+  router.get('/hello', (_req, res) => {
     res.json({ message: 'Hello from server plugin!', time: new Date().toISOString() });
   });
 
@@ -433,13 +555,118 @@ export async function init(router) {
 }
 ```
 
-After starting Luker, visit `/api/plugins/hello-world/hello` to see the JSON response.
+Visit `/api/plugins/hello-world/hello` after starting Luker to inspect the JSON response.
+
+### Host Context Integration Example
+
+Complete ESM example demonstrating host detection, persistent plugin directory paths, lifecycle cleanup, user lookup, domain services, sync-gated plugin state, secrets, skills, and `runGatedWrite`:
+
+```js
+// plugins/workspace-tools/index.mjs
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+/** @type {import('@funnycups/luker').ServerPluginInfo} */
+export const info = {
+  id: 'workspace-tools',
+  name: 'Workspace Tools',
+  description: 'Demonstrates Luker server plugin host context APIs',
+};
+
+/**
+ * @param {import('express').Router} router
+ * @param {import('@funnycups/luker').ServerPluginContext} context
+ */
+export async function init(router, context) {
+  const localConfigPath = context.plugin.dir
+    ? path.join(context.plugin.dir, 'plugin-config.json')
+    : null;
+  const maxRecent = context.config.get('workspaceTools.maxRecent', 10, 'number');
+
+  const onStarted = ({ url }) => {
+    console.log(`[${context.plugin.id}] Host ${context.host.name} ${context.host.version} listening on ${url.href}`);
+  };
+  context.events.on(context.events.EVENT_NAMES.SERVER_STARTED, onStarted);
+
+  context.onExit(async () => {
+    context.events.off(context.events.EVENT_NAMES.SERVER_STARTED, onStarted);
+  });
+
+  if (localConfigPath) {
+    await fs.mkdir(path.dirname(localConfigPath), { recursive: true });
+  }
+
+  router.get('/summary', async (req, res, next) => {
+    try {
+      const owner = context.users.fromRequest(req);
+      if (!owner) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+
+      const [state, characters, recentChats, secretState, skills] = await Promise.all([
+        context.storage.pluginState.get(owner),
+        context.characters.getCharactersSnapshot(owner, { shallow: true }),
+        context.chats.getRecentChats(owner, { max: maxRecent }),
+        context.secrets.getState(owner),
+        context.skills.forOwner(owner).list({ scope: 'all' }),
+      ]);
+
+      return res.json({
+        host: {
+          apiVersion: context.host.apiVersion,
+          name: context.host.name,
+          storageMode: context.host.storageMode,
+        },
+        pluginDir: context.plugin.dir,
+        state,
+        characterCount: characters.length,
+        recentChatsCount: recentChats.length,
+        hasOpenAiSecret: Boolean(secretState[context.secrets.SECRET_KEYS.OPENAI]),
+        skillCount: skills.length,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/note', async (req, res, next) => {
+    try {
+      const owner = context.users.fromRequest(req);
+      if (!owner) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+
+      await context.storage.pluginState.save(owner, {
+        note: String(req.body?.note || ''),
+        updatedAt: Date.now(),
+      });
+
+      const syncedValue = await context.sync.runGatedWrite(owner, async () => {
+        return { savedAt: new Date().toISOString() };
+      });
+
+      return res.json({ ok: true, ...syncedValue });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/admin/handles', context.users.requireAdmin, async (_req, res, next) => {
+    try {
+      const handles = await context.users.listHandles();
+      return res.json({ handles });
+    } catch (err) {
+      return next(err);
+    }
+  });
+}
+```
 
 ### API Proxy Plugin
 
-A more practical example — proxy an external LLM API and hide the API key from the frontend:
+CommonJS example proxying an external API while keeping credentials on the server:
 
-```
+```text
 plugins/llm-proxy/
 ├── index.js
 ├── config.json.example
@@ -470,10 +697,9 @@ plugins/llm-proxy/
 **index.js**:
 
 ```js
-const fs = require('fs');
-const path = require('path');
+const fs = require('node:fs');
+const path = require('node:path');
 
-const CONFIG_PATH = path.join(__dirname, 'config.json');
 const info = {
   id: 'llm-proxy',
   name: 'LLM API Proxy',
@@ -482,40 +708,38 @@ const info = {
 
 let config = null;
 
-function loadConfig() {
+function loadConfig(configPath) {
   try {
-    if (fs.existsSync(CONFIG_PATH)) {
-      config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
+    if (fs.existsSync(configPath)) {
+      config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
     }
   } catch (err) {
     console.error(`[${info.id}] Failed to load config:`, err.message);
   }
 }
 
-async function init(router) {
-  loadConfig();
+async function init(router, context) {
+  const configPath = path.join(context.plugin.dir || __dirname, 'config.json');
+  loadConfig(configPath);
 
-  // Return plugin status (without exposing the API key)
-  router.get('/status', (req, res) => {
+  router.get('/status', (_req, res) => {
     res.json({
       configured: !!config?.apiKey,
       model: config?.model || 'not set',
     });
   });
 
-  // Update configuration
-  router.post('/config', (req, res) => {
+  router.post('/config', context.users.requireAdmin, (req, res) => {
     const { apiUrl, apiKey, model } = req.body;
     if (!apiUrl || !apiKey || !model) {
       return res.status(400).json({ error: 'Missing required fields: apiUrl, apiKey, model' });
     }
 
     config = { apiUrl, apiKey, model };
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2));
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
     res.json({ ok: true });
   });
 
-  // Proxy LLM requests
   router.post('/chat', async (req, res) => {
     if (!config?.apiKey) {
       return res.status(503).json({ error: 'Plugin not configured. Set config via POST /config first.' });
@@ -538,7 +762,6 @@ async function init(router) {
           messages,
           temperature: temperature ?? 0.7,
         }),
-        signal: AbortSignal.timeout(120_000),
       });
 
       if (!response.ok) {
@@ -554,9 +777,6 @@ async function init(router) {
 
       res.json({ text });
     } catch (err) {
-      if (err.name === 'AbortError' || err.name === 'TimeoutError') {
-        return res.status(504).json({ error: 'Upstream API request timed out' });
-      }
       console.error(`[${info.id}] Chat request failed:`, err.message);
       res.status(500).json({ error: 'Internal error' });
     }
@@ -572,7 +792,7 @@ async function exit() {
 module.exports = { init, exit, info };
 ```
 
-A frontend extension calling this plugin:
+Frontend extension calling this plugin:
 
 ```js
 // Frontend extension code
