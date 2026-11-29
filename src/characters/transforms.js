@@ -711,3 +711,20 @@ export function removeBundledSkillsFromExport(char) {
         _.unset(body, 'extensions.luker.embedded_skills_source');
     }
 }
+
+/**
+ * Checks whether a character PNG stem is safe and non-empty (rejects whitespace-only,
+ * dot segments `.` / `..`, path separators, and null bytes while preserving intentional leading spaces).
+ * @param {unknown} stem Candidate character filename stem
+ * @returns {boolean} True when the stem is valid for storage and chat routing
+ */
+export function isValidCharacterStem(stem) {
+    if (typeof stem !== 'string') {
+        return false;
+    }
+    const trimmed = stem.trim();
+    return trimmed.length > 0
+        && trimmed !== '.'
+        && trimmed !== '..'
+        && !/[/\\\x00]/.test(stem);
+}

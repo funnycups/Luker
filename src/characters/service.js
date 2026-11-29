@@ -76,6 +76,7 @@ import {
     convertWorldInfoToCharacterBook,
     getCharaCardV2,
     getStoredCharaCardV2,
+    isValidCharacterStem,
     normalizeCharacterCardForStorage,
     removeBundledSkillsFromExport,
     resolveCharacterEditFieldPath,
@@ -350,7 +351,7 @@ export async function resolveUniqueCharacterName(owner, baseName, options = {}) 
     const cardAppsDir = owner?.directories?.cardApps;
     const handle = typeof owner?.handle === 'string' ? owner.handle.trim() : '';
     const checkChatRepo = Boolean(handle) && isStorageInitialized();
-    const excludedName = String(options?.excludeInternalName || '').trim();
+    const excludedName = typeof options?.excludeInternalName === 'string' ? options.excludeInternalName : '';
 
     const internalNameExists = async (name) => {
         if (!name) {
@@ -806,12 +807,16 @@ export async function createCharacter(owner, { body, avatarFilePath, crop, syncG
     }
 
     const sanitizedChName = sanitize(String(body.ch_name ?? ''));
-    const explicitFileName = typeof body.file_name === 'string' && body.file_name.length > 0
-        ? body.file_name
-        : '';
-    if (explicitFileName) {
-        resolveCharacterPath(owner, `${explicitFileName}.png`);
+    const hasExplicitFileName = body.file_name !== undefined && body.file_name !== null;
+    if (hasExplicitFileName) {
+        if (!isValidCharacterStem(body.file_name)) {
+            throw new CharacterValidationError('Invalid character filename.');
+        }
+        resolveCharacterPath(owner, `${body.file_name}.png`);
+    } else if (!isValidCharacterStem(sanitizedChName)) {
+        throw new CharacterValidationError('Invalid character name.');
     }
+    const explicitFileName = hasExplicitFileName ? body.file_name : '';
 
     return await withOptionalSyncGate(owner, syncGate, () =>
         withWorldReferenceOperation(getStorageEngine(), handle, async () => {
@@ -819,6 +824,9 @@ export async function createCharacter(owner, { body, avatarFilePath, crop, syncG
             await healCharacterWorldBinding(charObject, handle);
             const char = JSON.stringify(charObject);
             const internalName = explicitFileName || await resolveUniqueCharacterName(owner, sanitizedChName);
+            if (!isValidCharacterStem(internalName)) {
+                throw new CharacterValidationError('Invalid character filename.');
+            }
             const avatarName = `${internalName}.png`;
             const inputFile = avatarFilePath || DEFAULT_AVATAR_PATH;
 

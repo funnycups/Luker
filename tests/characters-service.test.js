@@ -987,4 +987,178 @@ describe.each([
         expect(await importFromByaf(owner, byafFile, { ...callbacks, userName: 'Tester' })).toBe('DirectByaf');
         expect(fs.existsSync(byafFile)).toBe(true);
     });
+
+    test('renameCharacter preserves exact whitespace-prefixed stem and avoids sibling overwrite', async () => {
+        seedCardFile(directories.characters, 'Alice.png', {
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: 'Alice', description: 'plain-alice' },
+        });
+        const aliceBytesBefore = fs.readFileSync(path.join(directories.characters, 'Alice.png'));
+
+        seedCardFile(directories.characters, ' Alice.png', {
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: ' Alice', description: 'leading-space-alice' },
+        });
+
+        const sameStemRename = await renameCharacter(owner, {
+            avatarUrl: ' Alice.png',
+            newName: ' Alice',
+        });
+        expect(sameStemRename).toEqual({ avatar: ' Alice.png' });
+        expect(fs.existsSync(path.join(directories.characters, ' Alice.png'))).toBe(true);
+        expect(fs.existsSync(path.join(directories.characters, ' Alice1.png'))).toBe(false);
+        expect((await getCharacter(owner, ' Alice.png')).description).toBe('leading-space-alice');
+
+        const collideRename = await renameCharacter(owner, {
+            avatarUrl: ' Alice.png',
+            newName: 'Alice',
+        });
+        expect(collideRename).toEqual({ avatar: 'Alice1.png' });
+        expect(fs.readFileSync(path.join(directories.characters, 'Alice.png')).equals(aliceBytesBefore)).toBe(true);
+        expect((await getCharacter(owner, 'Alice.png')).description).toBe('plain-alice');
+        expect(fs.existsSync(path.join(directories.characters, ' Alice.png'))).toBe(false);
+        expect(fs.existsSync(path.join(directories.characters, 'Alice1.png'))).toBe(true);
+        expect((await getCharacter(owner, 'Alice1.png')).description).toBe('leading-space-alice');
+    });
+
+    test('nameless BYAF and empty/dot-stem imports reject with import_empty and leave zero orphan assets or chats', async () => {
+        const seedBytes = fs.readFileSync(seedPath);
+        const manifest = {
+            formatVersion: 1,
+            characters: ['character/nameless.json'],
+            scenarios: ['scenario/empty.json'],
+            author: { name: 'service-test', backyardURL: '' },
+        };
+        const namelessChar = {
+            name: '',
+            displayName: '',
+            persona: 'Nameless persona.',
+            isNSFW: false,
+            images: [
+                { path: '../image/icon.png', label: '' },
+                { path: '../image/alt.png', label: 'alt' },
+            ],
+            loreItems: [],
+        };
+        const scenario = {
+            title: 'Orphan Check',
+            backgroundImage: 'bg/stairwell.png',
+            narrative: 'Stairwell',
+            firstMessages: [{ text: 'Hello.' }],
+            exampleMessages: [],
+            formattingInstructions: '',
+            messages: [],
+        };
+        const zip = new AdmZip();
+        zip.addFile('manifest.json', Buffer.from(JSON.stringify(manifest), 'utf8'));
+        zip.addFile('character/nameless.json', Buffer.from(JSON.stringify(namelessChar), 'utf8'));
+        zip.addFile('scenario/empty.json', Buffer.from(JSON.stringify(scenario), 'utf8'));
+        zip.addFile('image/icon.png', seedBytes);
+        zip.addFile('image/alt.png', seedBytes);
+        zip.addFile('bg/stairwell.png', seedBytes);
+
+        const namelessByafPath = path.join(tmpRoot, 'nameless.byaf');
+        fs.writeFileSync(namelessByafPath, zip.toBuffer());
+
+        await expect(importCharacter(owner, {
+            filePath: namelessByafPath,
+            format: 'byaf',
+            userName: 'Reader',
+        })).rejects.toMatchObject({
+            name: 'CharacterValidationError',
+            code: 'import_empty',
+        });
+
+        expect(fs.readdirSync(directories.userImages)).toEqual([]);
+        expect(fs.readdirSync(directories.characters)).toEqual([]);
+        expect(fs.readdirSync(directories.chats)).toEqual([]);
+        expect(await getChatRepo().listForCharacter(handle, '')).toEqual([]);
+        expect(await getChatRepo().listAll(handle)).toEqual([]);
+
+        // V2/V3 JSON, YAML, PNG, and CharX with empty/dot/unsanitizable names also reject with import_empty
+        const scratchDir = path.join(tmpRoot, 'invalid-imports');
+        fs.mkdirSync(scratchDir, { recursive: true });
+
+        for (const [spec, specVersion] of [['chara_card_v2', '2.0'], ['chara_card_v3', '3.0']]) {
+            for (const badName of ['.', '..', '???', '   ']) {
+                const jsonPath = path.join(scratchDir, `bad-${spec}.json`);
+                fs.writeFileSync(jsonPath, JSON.stringify({
+                    spec,
+                    spec_version: specVersion,
+                    data: { name: badName, description: 'invalid name' },
+                }));
+                await expect(importCharacter(owner, {
+                    filePath: jsonPath,
+                    format: 'json',
+                })).rejects.toMatchObject({
+                    name: 'CharacterValidationError',
+                    code: 'import_empty',
+                });
+            }
+        }
+
+        const traversalNameJsonPath = path.join(scratchDir, 'traversal-v3.json');
+        fs.writeFileSync(traversalNameJsonPath, JSON.stringify({
+            spec: 'chara_card_v3',
+            spec_version: '3.0',
+            data: { name: '../escape', description: 'sanitized' },
+        }));
+        const sanitizedOut = await importCharacter(owner, {
+            filePath: traversalNameJsonPath,
+            format: 'json',
+        });
+        expect(sanitizedOut.fileName).toBe('..escape');
+        expect(fs.existsSync(path.join(directories.characters, '..escape.png'))).toBe(true);
+        await deleteCharacter(owner, { avatarUrl: '..escape.png' });
+
+        const badYamlPath = path.join(scratchDir, 'bad.yaml');
+        fs.writeFileSync(badYamlPath, 'name: "???"\ncontext: ctx\n');
+        await expect(importCharacter(owner, { filePath: badYamlPath, format: 'yaml' })).rejects.toMatchObject({
+            name: 'CharacterValidationError',
+            code: 'import_empty',
+        });
+
+        const badPngPath = seedCardFile(scratchDir, 'bad.png', {
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: '???', description: 'empty after sanitize' },
+        });
+        await expect(importCharacter(owner, { filePath: badPngPath, format: 'png' })).rejects.toMatchObject({
+            name: 'CharacterValidationError',
+            code: 'import_empty',
+        });
+
+        const badCharXPath = path.join(scratchDir, 'bad.charx');
+        fs.writeFileSync(badCharXPath, makeCharXBuffer('???'));
+        await expect(importCharacter(owner, { filePath: badCharXPath, format: 'charx' })).rejects.toMatchObject({
+            name: 'CharacterValidationError',
+            code: 'import_empty',
+        });
+
+        expect(fs.readdirSync(directories.characters)).toEqual([]);
+    });
+
+    test('createCharacter rejects dot, whitespace, empty, and unsanitizable stems with CharacterValidationError (400)', async () => {
+        for (const badFileName of ['.', '..', '   ', '', '../escape']) {
+            await expect(createCharacter(owner, {
+                body: { ch_name: 'Alice', file_name: badFileName },
+            })).rejects.toMatchObject({
+                name: 'CharacterValidationError',
+                status: 400,
+            });
+        }
+
+        for (const badChName of ['.', '..', '???', '   ', '']) {
+            await expect(createCharacter(owner, {
+                body: { ch_name: badChName },
+            })).rejects.toMatchObject({
+                name: 'CharacterValidationError',
+                status: 400,
+            });
+        }
+
+        expect(fs.readdirSync(directories.characters)).toEqual([]);
+    });
 });

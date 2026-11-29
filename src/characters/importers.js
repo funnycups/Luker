@@ -27,6 +27,7 @@ import {
     buildV1StoredCard,
     convertToV2,
     getStoredCharaCardV2,
+    isValidCharacterStem,
     unsetPrivateFields,
 } from './transforms.js';
 
@@ -76,8 +77,11 @@ export async function importFromYaml(owner, inputPath, { preservedFileName, writ
         throw new CharacterValidationError('Invalid YAML character data.');
     }
     console.info('Importing from YAML');
-    yamlData.name = sanitize(yamlData.name);
+    yamlData.name = sanitize(typeof yamlData.name === 'string' ? yamlData.name : String(yamlData.name ?? ''));
     const fileName = preservedFileName || await resolveUniqueName(yamlData.name);
+    if (!isValidCharacterStem(fileName)) {
+        return '';
+    }
     const char = convertToV2({
         name: yamlData.name,
         description: yamlData.context ?? '',
@@ -123,10 +127,13 @@ export async function importFromCharX(owner, inputPath, { preservedFileName, wri
     const processedCard = getStoredCharaCardV2(card);
     unsetPrivateFields(processedCard);
     processedCard.create_date = new Date().toISOString();
-    _.set(processedCard, 'data.name', sanitize(_.get(processedCard, 'data.name', processedCard.name)));
+    _.set(processedCard, 'data.name', sanitize(String(_.get(processedCard, 'data.name', processedCard.name) ?? '')));
 
     const processedCardName = _.get(processedCard, 'data.name', 'Unnamed');
     const fileName = preservedFileName || await resolveUniqueName(processedCardName);
+    if (!isValidCharacterStem(fileName)) {
+        return '';
+    }
     // Sprite directories are keyed by sanitized display name rather than unique PNG stem.
     const characterFolder = processedCardName;
 
@@ -168,9 +175,17 @@ export async function importFromByaf(owner, inputPath, { preservedFileName, user
     const byafData = await new ByafParser(data).parse();
     const card = getStoredCharaCardV2(byafData.card);
     const cardName = String(_.get(card, 'data.name', card.name) || '');
-    const fileName = preservedFileName || await resolveUniqueName(
-        sanitize(byafData.character.displayName || cardName, { replacement: sanitizeSafeCharacterReplacements }),
-    );
+    const displayName = typeof byafData.character.displayName === 'string' && byafData.character.displayName.trim()
+        ? byafData.character.displayName
+        : '';
+    const rawName = displayName || cardName;
+    const sanitizedBaseName = rawName.trim()
+        ? sanitize(rawName, { replacement: sanitizeSafeCharacterReplacements })
+        : '';
+    const fileName = preservedFileName || await resolveUniqueName(sanitizedBaseName);
+    if (!isValidCharacterStem(fileName)) {
+        return '';
+    }
 
     // Do not import chats and auxiliary images when replacing an existing card.
     if (!preservedFileName) {
@@ -262,11 +277,15 @@ export async function importFromJson(owner, inputPath, { preservedFileName, writ
 
     if (jsonData.spec !== undefined) {
         console.info(`Importing from ${jsonData.spec} json`);
+        const baseName = sanitize(String(jsonData.data?.name || jsonData.name || ''));
+        const pngName = preservedFileName || await resolveUniqueName(baseName);
+        if (!isValidCharacterStem(pngName)) {
+            return '';
+        }
         importRisuSprites(owner.directories, jsonData);
         unsetPrivateFields(jsonData);
         jsonData = getStoredCharaCardV2(jsonData);
         jsonData.create_date = new Date().toISOString();
-        const pngName = preservedFileName || await resolveUniqueName(jsonData.data?.name || jsonData.name);
         const result = await writeCard({
             inputFile: DEFAULT_AVATAR_PATH,
             data: JSON.stringify(jsonData),
@@ -277,8 +296,11 @@ export async function importFromJson(owner, inputPath, { preservedFileName, writ
 
     if (jsonData.name !== undefined) {
         console.info('Importing from v1 json');
-        jsonData.name = sanitize(jsonData.name);
+        jsonData.name = sanitize(String(jsonData.name ?? ''));
         const pngName = preservedFileName || await resolveUniqueName(jsonData.name);
+        if (!isValidCharacterStem(pngName)) {
+            return '';
+        }
         const char = buildV1StoredCard({
             name: jsonData.name,
             description: jsonData.description,
@@ -302,8 +324,11 @@ export async function importFromJson(owner, inputPath, { preservedFileName, writ
 
     if (jsonData.char_name !== undefined) {
         console.info('Importing from gradio json');
-        jsonData.char_name = sanitize(jsonData.char_name);
+        jsonData.char_name = sanitize(String(jsonData.char_name ?? ''));
         const pngName = preservedFileName || await resolveUniqueName(jsonData.char_name);
+        if (!isValidCharacterStem(pngName)) {
+            return '';
+        }
         const char = buildV1StoredCard({
             name: jsonData.char_name,
             description: jsonData.char_persona,
@@ -347,11 +372,14 @@ export async function importFromPng(owner, inputPath, { preservedFileName, write
 
     let jsonData = JSON.parse(imgData);
 
-    if (jsonData.data?.name) {
+    if (typeof jsonData.data?.name === 'string') {
         jsonData.data.name = sanitize(jsonData.data.name);
     }
-    jsonData.name = sanitize(jsonData.data?.name || jsonData.name);
+    jsonData.name = sanitize(String(jsonData.data?.name || jsonData.name || ''));
     const pngName = preservedFileName || await resolveUniqueName(jsonData.name);
+    if (!isValidCharacterStem(pngName)) {
+        return '';
+    }
 
     if (jsonData.spec !== undefined) {
         console.info(`Found a ${jsonData.spec} character file.`);

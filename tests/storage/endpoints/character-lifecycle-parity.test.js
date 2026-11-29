@@ -682,4 +682,39 @@ describe.each(ENDPOINT_HARNESSES)('character endpoints coordination, ConflictErr
             .send({ avatar_url: 'Corrupt.png', format: 'png' })
             .expect(500);
     });
+
+    test('/create and /import reject dot, whitespace, and unsanitizable stems with 400 and leave no files or uploads', async () => {
+        for (const badFileName of ['.', '..', '   ']) {
+            const createBadFileRes = await request(harness.server)
+                .post('/api/characters/create')
+                .field('ch_name', 'Alice')
+                .field('file_name', badFileName)
+                .attach('avatar', hygieneSeedPngPath);
+            expect(createBadFileRes.status).toBe(400);
+            expect(fs.readdirSync(uploadsDir)).toEqual([]);
+        }
+
+        for (const badChName of ['.', '..', '???']) {
+            const createBadChRes = await request(harness.server)
+                .post('/api/characters/create')
+                .send({ ch_name: badChName });
+            expect(createBadChRes.status).toBe(400);
+        }
+
+        for (const badJsonName of ['.', '..', '???']) {
+            const v2Payload = JSON.stringify({
+                spec: 'chara_card_v2',
+                spec_version: '2.0',
+                data: { name: badJsonName, description: 'invalid' },
+            });
+            const importBadRes = await request(harness.server)
+                .post('/api/characters/import')
+                .field('file_type', 'json')
+                .attach('avatar', Buffer.from(v2Payload, 'utf8'), 'bad.json');
+            expect(importBadRes.status).toBe(400);
+            expect(fs.readdirSync(uploadsDir)).toEqual([]);
+        }
+
+        expect(fs.existsSync(harness.dirs.characters) ? fs.readdirSync(harness.dirs.characters) : []).toEqual([]);
+    });
 });
