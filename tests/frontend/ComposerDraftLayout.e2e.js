@@ -72,7 +72,13 @@ test('expands long composer drafts via user preference across built-in and custo
     await expect(input).toHaveCSS('padding-left', '12px');
     await expect(input).toHaveCSS('padding-right', '12px');
 
+    // Shortening an already-expanded draft keeps it expanded; clearing restores compact layout.
     await input.fill('Hi');
+    await input.blur();
+    await expect(expanded).toHaveCount(1);
+    await expect(form).toHaveCSS('border-top-left-radius', '24px');
+
+    await input.fill('');
     await input.blur();
     await expect(expanded).toHaveCount(0);
     await expect(form).toHaveCSS('border-top-left-radius', '28px');
@@ -84,9 +90,9 @@ test('expands long composer drafts via user preference across built-in and custo
     await expect(form).not.toHaveAttribute('data-composer-draft-animating', /.*/);
     await expect.poll(() => input.evaluate(element => element.clientWidth)).toBeGreaterThan(compactWidthMobile);
 
-    // Reduced motion skips the FLIP animation cleanly.
+    // Reduced motion skips the FLIP animation cleanly when collapsing on clear.
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await input.fill('Hi');
+    await input.fill('');
     await expect(expanded).toHaveCount(0);
     await expect(form).not.toHaveAttribute('data-composer-draft-animating', /.*/);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -120,6 +126,8 @@ test('expands long composer drafts via user preference across built-in and custo
     await expect(expanded).toHaveCount(1);
     await expect(form).not.toHaveAttribute('data-composer-draft-layout', 'flex');
 
+    await input.fill('');
+    await expect(expanded).toHaveCount(0);
     await input.fill('Short draft');
     await input.blur();
     await expect(expanded).toHaveCount(0);
@@ -132,6 +140,10 @@ test('expands long composer drafts via user preference across built-in and custo
     await expect.poll(() => input.evaluate(element => element.clientWidth)).toBeGreaterThan(compactWidthGrid);
 
     await css.fill(customGridCss.replace('width: 420px;', 'width: 550px;'));
+    await expect(expanded).toHaveCount(1);
+    await input.fill('');
+    await expect(expanded).toHaveCount(0);
+    await input.fill('0123456789'.repeat(4));
     await expect(expanded).toHaveCount(0);
     await css.fill(customGridCss);
     await expect(expanded).toHaveCount(1);
@@ -145,6 +157,10 @@ test('expands long composer drafts via user preference across built-in and custo
         await fontScaleCounter.press('Enter');
     };
     await typeFontScale('0.75');
+    await expect(expanded).toHaveCount(1);
+    await input.fill('');
+    await expect(expanded).toHaveCount(0);
+    await input.fill('0123456789'.repeat(4));
     await expect(expanded).toHaveCount(0);
     await typeFontScale(originalScale);
     await expect(expanded).toHaveCount(1);

@@ -382,7 +382,9 @@ export function applyComposerDraftLayout(enabled, { onWrapChange = null } = {}) 
             lastObservedWidths = measureObservedWidths();
             return;
         }
-        if (text.includes('\n')) {
+        if (form.hasAttribute(WRAPPED_ATTRIBUTE) || text.includes('\n')) {
+            // Once expanded, stay expanded while non-empty so editing or IME
+            // commits near the threshold never bounce the layout back and forth.
             setWrapped(true, layout.mode, shouldAnimate);
             hasMeasured = true;
             lastObservedWidths = measureObservedWidths();

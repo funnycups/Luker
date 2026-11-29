@@ -63,7 +63,7 @@ Two settings matter when generation leaves the foreground.
 
 ## Input bar
 
-- **Expand input bar on long drafts** — located under **UI Theme** and enabled by default. When a draft contains line breaks or exceeds the single-row input width, the text box expands onto its own full-width row above the action buttons and stays expanded after losing focus until the draft is cleared or shortened.
+- **Expand input bar on long drafts** — located under **UI Theme** and enabled by default. When a draft contains line breaks or exceeds the single-row input width, the text box expands onto its own full-width row above the action buttons and stays expanded after losing focus or shortening the text until the draft is cleared.
 
 ![Auto-expanding input bar in Lens Night palette](/images/user-settings/composer-expand-lens-night.gif)
 
