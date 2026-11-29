@@ -251,18 +251,21 @@
 }
 
 .ri-role-system {
-    background: color-mix(in srgb, #9c27b0 25%, transparent);
-    color: #ce93d8;
+    background: color-mix(in srgb, #9c27b0 14%, transparent);
+    border: 1px solid color-mix(in srgb, #9c27b0 36%, transparent);
+    color: color-mix(in srgb, #9c27b0 45%, var(--SmartThemeBodyColor, #e8e8ee));
 }
 
 .ri-role-user {
-    background: color-mix(in srgb, #2196f3 25%, transparent);
-    color: #90caf9;
+    background: color-mix(in srgb, #2196f3 14%, transparent);
+    border: 1px solid color-mix(in srgb, #2196f3 36%, transparent);
+    color: color-mix(in srgb, #2196f3 45%, var(--SmartThemeBodyColor, #e8e8ee));
 }
 
 .ri-role-assistant {
-    background: color-mix(in srgb, #4caf50 25%, transparent);
-    color: #a5d6a7;
+    background: color-mix(in srgb, #4caf50 14%, transparent);
+    border: 1px solid color-mix(in srgb, #4caf50 36%, transparent);
+    color: color-mix(in srgb, #4caf50 45%, var(--SmartThemeBodyColor, #e8e8ee));
 }
 
 .ri-msg-len {
@@ -414,9 +417,10 @@
     font-size: 0.78em;
     font-weight: 600;
     padding: 2px 7px;
-    border-radius: 3px;
-    background: color-mix(in srgb, #2196f3 30%, transparent);
-    color: #90caf9;
+    border-radius: 4px;
+    background: color-mix(in srgb, #2196f3 14%, transparent);
+    border: 1px solid color-mix(in srgb, #2196f3 36%, transparent);
+    color: color-mix(in srgb, #2196f3 45%, var(--SmartThemeBodyColor, #e8e8ee));
     white-space: nowrap;
 }
 
@@ -424,28 +428,33 @@
     font-size: 0.75em;
     font-weight: 600;
     padding: 1px 6px;
-    border-radius: 3px;
+    border-radius: 4px;
+    border: 1px solid transparent;
     white-space: nowrap;
 }
 
 .ri-pt-status-parsed {
-    background: color-mix(in srgb, #4caf50 25%, transparent);
-    color: #a5d6a7;
+    background: color-mix(in srgb, #4caf50 14%, transparent);
+    border-color: color-mix(in srgb, #4caf50 36%, transparent);
+    color: color-mix(in srgb, #4caf50 45%, var(--SmartThemeBodyColor, #e8e8ee));
 }
 
 .ri-pt-status-failed {
-    background: color-mix(in srgb, #f44336 25%, transparent);
-    color: #ef9a9a;
+    background: color-mix(in srgb, #f44336 14%, transparent);
+    border-color: color-mix(in srgb, #f44336 36%, transparent);
+    color: color-mix(in srgb, #f44336 45%, var(--SmartThemeBodyColor, #e8e8ee));
 }
 
 .ri-pt-status-parsing {
-    background: color-mix(in srgb, #2196f3 25%, transparent);
-    color: #90caf9;
+    background: color-mix(in srgb, #2196f3 14%, transparent);
+    border-color: color-mix(in srgb, #2196f3 36%, transparent);
+    color: color-mix(in srgb, #2196f3 45%, var(--SmartThemeBodyColor, #e8e8ee));
 }
 
 .ri-pt-status-aborted {
-    background: color-mix(in srgb, #ff9800 25%, transparent);
-    color: #ffcc80;
+    background: color-mix(in srgb, #ff9800 14%, transparent);
+    border-color: color-mix(in srgb, #ff9800 36%, transparent);
+    color: color-mix(in srgb, #ff9800 45%, var(--SmartThemeBodyColor, #e8e8ee));
 }
 
 .ri-pt-raw-toggle {
@@ -469,7 +478,7 @@
 
 .ri-pt-error-title {
     font-weight: 600;
-    color: #ef9a9a;
+    color: color-mix(in srgb, #f44336 45%, var(--SmartThemeBodyColor, #eee));
     margin-bottom: 4px;
 }
 
@@ -513,20 +522,24 @@
 .ri-list-badge {
     display: inline-block;
     font-size: 0.72em;
+    font-weight: 600;
     padding: 0 5px;
-    border-radius: 3px;
+    border-radius: 4px;
+    border: 1px solid transparent;
     margin-left: 4px;
     vertical-align: middle;
 }
 
 .ri-list-badge-pt {
-    background: color-mix(in srgb, #2196f3 25%, transparent);
-    color: #90caf9;
+    background: color-mix(in srgb, #2196f3 14%, transparent);
+    border-color: color-mix(in srgb, #2196f3 36%, transparent);
+    color: color-mix(in srgb, #2196f3 45%, var(--SmartThemeBodyColor, #e8e8ee));
 }
 
 .ri-list-badge-err {
-    background: color-mix(in srgb, #f44336 25%, transparent);
-    color: #ef9a9a;
+    background: color-mix(in srgb, #f44336 14%, transparent);
+    border-color: color-mix(in srgb, #f44336 36%, transparent);
+    color: color-mix(in srgb, #f44336 45%, var(--SmartThemeBodyColor, #e8e8ee));
 }
 
 /* ---- Tools (request tool definitions) ---- */
@@ -1009,13 +1022,14 @@
 
 .ri-msg-reasoning-badge {
     font-size: 0.7em;
+    font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     padding: 1px 5px;
-    border-radius: 3px;
-    background: color-mix(in srgb, #9c27b0 30%, transparent);
-    color: #ce93d8;
-    opacity: 0.9;
+    border-radius: 4px;
+    background: color-mix(in srgb, #9c27b0 14%, transparent);
+    border: 1px solid color-mix(in srgb, #9c27b0 36%, transparent);
+    color: color-mix(in srgb, #9c27b0 45%, var(--SmartThemeBodyColor, #e8e8ee));
 }
 
 /* ---- Image previews (request + response sides) ---- */

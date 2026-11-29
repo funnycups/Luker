@@ -20,6 +20,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Request Inspector
 
 - Reduced Request Inspector list payload to metadata summaries with server-side full-text search, instant popup loading, and live updates while the list is open.
+- Fixed low-contrast Request Inspector status and role badges on light themes by adapting badge colors to the active theme.
 
 ### Storage & Sync
 
