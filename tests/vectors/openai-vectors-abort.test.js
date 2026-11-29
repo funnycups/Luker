@@ -18,8 +18,11 @@ function makeRequest(handle) {
 describe('vector provider inspector abort', () => {
     test('aborting the inspector entry aborts the upstream embedding fetch', async () => {
         let requestReceived = false;
+        let markRequestReceived;
+        const requestReachedServer = new Promise((resolve) => { markRequestReceived = resolve; });
         const server = http.createServer((req, _res) => {
             requestReceived = true;
+            markRequestReceived();
             // Never respond. The client abort is the only way out.
         });
         await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -46,9 +49,7 @@ describe('vector provider inspector abort', () => {
             );
 
             // Wait until the provider actually reached the upstream server.
-            for (let i = 0; i < 50 && !requestReceived; i++) {
-                await new Promise(resolve => setTimeout(resolve, 10));
-            }
+            await Promise.race([requestReachedServer, pending.catch(() => {})]);
             expect(requestReceived).toBe(true);
 
             const aborted = abortInspectionEntry(
