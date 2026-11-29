@@ -9,6 +9,16 @@ import { t } from '../../i18n.js';
 export const REGEX_HARD_THRESHOLD_MS = 500;
 
 /**
+ * 耗时达到该预警线（毫秒）时才截断保存触发样本，避免正常快正则产生字符串拷贝与内存膨胀。
+ */
+export const REGEX_SAMPLE_THRESHOLD_MS = 200;
+
+/**
+ * 慢执行样本最大保留长度（字符）。
+ */
+export const REGEX_SAMPLE_MAX_CHARS = 4000;
+
+/**
  * Maximum length of the pattern preview shown in the popup, in characters.
  */
 const PATTERN_PREVIEW_MAX = 200;
@@ -36,6 +46,7 @@ const userAllowedSlowScripts = new Set();
  * @property {number} peakMs
  * @property {string} name
  * @property {string} pattern
+ * @property {string} lastSample
  */
 
 /** @type {Map<string, RegexScriptStats>} */
@@ -59,6 +70,11 @@ export const REGEX_OPEN_SCRIPT_EVENT = 'luker:regex:open-script';
  * applies to the current message immediately.
  */
 export const REGEX_ALLOW_SLOW_SCRIPT_EVENT = 'luker:regex:allow-slow-script';
+
+/**
+ * 在慢正则弹窗点击「AI 诊断修复」时派发的事件；携带原弹窗挂载容器与样本，支持在原弹窗内就地展开。
+ */
+export const REGEX_AI_FIX_SCRIPT_EVENT = 'luker:regex:ai-fix-script';
 
 /**
  * @param {string|null|undefined} scriptId
@@ -134,16 +150,17 @@ export function getRegexScriptStats(scriptId) {
  * Records a single regex execution. If the elapsed time crosses the hard threshold,
  * the script is auto-paused and the user is notified via popup (once per session).
  *
- * @param {{id?:string, scriptName?:string, findRegex?:string}|null|undefined} script
+ * @param {{id?:string, scriptName?:string, findRegex?:string, allowSlow?:boolean}|null|undefined} script
  * @param {number} elapsedMs
+ * @param {string} [sampleText=''] 仅在超过采样阈值时才截断保留，避免正常快正则分配额外内存
  * @returns {void}
  */
-export function recordRegexExecution(script, elapsedMs) {
+export function recordRegexExecution(script, elapsedMs, sampleText = '') {
     if (!script || !script.id) return;
     const id = String(script.id);
     let entry = stats.get(id);
     if (!entry) {
-        entry = { hits: 0, totalMs: 0, peakMs: 0, name: '', pattern: '' };
+        entry = { hits: 0, totalMs: 0, peakMs: 0, name: '', pattern: '', lastSample: '' };
         stats.set(id, entry);
     }
     entry.hits += 1;
@@ -151,6 +168,9 @@ export function recordRegexExecution(script, elapsedMs) {
     if (elapsedMs > entry.peakMs) entry.peakMs = elapsedMs;
     if (script.scriptName) entry.name = String(script.scriptName);
     if (script.findRegex) entry.pattern = String(script.findRegex);
+    if (elapsedMs >= REGEX_SAMPLE_THRESHOLD_MS && typeof sampleText === 'string' && sampleText.length > 0) {
+        entry.lastSample = truncateSampleText(sampleText, REGEX_SAMPLE_MAX_CHARS);
+    }
 
     if (elapsedMs >= REGEX_HARD_THRESHOLD_MS && !pausedScripts.has(id)) {
         if (script.allowSlow || userAllowedSlowScripts.has(id)) {
@@ -211,7 +231,7 @@ async function showRegexSlowPopup(scriptId) {
     const truncatedPattern = truncatePattern(entry.pattern, PATTERN_PREVIEW_MAX);
     const displayName = entry.name || scriptId;
 
-    const container = buildPopupContent({
+    const { container, aiSlot } = buildPopupContent({
         name: displayName,
         peakMs,
         totalMs,
@@ -220,10 +240,97 @@ async function showRegexSlowPopup(scriptId) {
         wasTruncated: entry.pattern.length > PATTERN_PREVIEW_MAX,
     });
 
+    /** @type {import('../../popup.js').Popup | null} */
+    let activePopup = null;
+    let aiExpanded = false;
+    /** @type {(() => void) | null} */
+    let aiCleanup = null;
+    const aiFooterHost = document.createElement('div');
+    aiFooterHost.className = 'regex-ai-fix__popup-footer-host';
+
+    /**
+     * 可重入地补齐弹窗展开态样式与统一吸底底栏，解决入场动画期间（onOpen 尚未触发）提前点击触发按钮的竞态。
+     * @param {import('../../popup.js').Popup | null} popup 弹窗实例
+     */
+    const applyExpandedPopupChrome = (popup) => {
+        if (!popup) {
+            return;
+        }
+        if (popup.dlg) {
+            popup.dlg.classList.add('regex-ai-fix-dialog--expanded', 'regex-ai-fix-dialog--unified-footer');
+        }
+        // 展开后隐藏重复的触发按钮与「编辑」按钮（统一吸底栏内提供送入编辑器与主动作）
+        const triggerBtn = popup.buttonControls?.querySelector('.regex-redos-ai-trigger-btn');
+        if (triggerBtn instanceof HTMLElement) {
+            triggerBtn.classList.add('displayNone');
+        }
+        const editBtn = popup.buttonControls?.querySelector(`[data-result="${POPUP_RESULT.CUSTOM2}"]`);
+        if (editBtn instanceof HTMLElement) {
+            editBtn.classList.add('displayNone');
+        }
+        // 弱化「始终允许」并打标便于吸底栏统一排序
+        const allowSlowBtn = popup.buttonControls?.querySelector(`[data-result="${POPUP_RESULT.CUSTOM1}"]`);
+        if (allowSlowBtn instanceof HTMLElement) {
+            allowSlowBtn.classList.add('regex-ai-fix__allow-slow-btn');
+        }
+        // 将原生「知道了」降级为中性「关闭」，取消蓝色/红色默认主按钮高亮，避免与「应用并重载」抢焦点
+        const okBtn = popup.okButton || popup.buttonControls?.querySelector('.popup-button-ok');
+        if (okBtn instanceof HTMLElement) {
+            okBtn.classList.remove('menu_button_default');
+            okBtn.classList.add('regex-ai-fix__popup-close-btn');
+            okBtn.textContent = t`Close`;
+            okBtn.dataset.i18n = 'Close';
+        }
+        if (popup.buttonControls && aiFooterHost.parentElement !== popup.buttonControls) {
+            popup.buttonControls.prepend(aiFooterHost);
+        }
+    };
+
+    const expandInlineAiFixer = () => {
+        if (aiExpanded) {
+            applyExpandedPopupChrome(activePopup);
+            return;
+        }
+        aiExpanded = true;
+        container.classList.add('is-ai-expanded');
+        aiSlot.classList.remove('displayNone');
+        applyExpandedPopupChrome(activePopup);
+        try {
+            window.dispatchEvent(new CustomEvent(REGEX_AI_FIX_SCRIPT_EVENT, {
+                detail: {
+                    id: scriptId,
+                    sample: entry.lastSample || '',
+                    stats: {
+                        hits: entry.hits,
+                        totalMs: entry.totalMs,
+                        peakMs: entry.peakMs,
+                        name: entry.name,
+                        pattern: entry.pattern,
+                    },
+                    mountContainer: aiSlot,
+                    footerContainer: aiFooterHost,
+                    popup: activePopup,
+                    getPopup: () => activePopup,
+                    registerCleanup: (fn) => {
+                        aiCleanup = typeof fn === 'function' ? fn : null;
+                    },
+                },
+            }));
+        } catch (error) {
+            console.warn('[Regex] Failed to dispatch AI fix event', { id: scriptId, error });
+        }
+    };
+
     const result = await callGenericPopup(container, POPUP_TYPE.TEXT, '', {
         okButton: t`Got it`,
         cancelButton: false,
         customButtons: [
+            {
+                text: t`AI Diagnose & Fix`,
+                icon: 'fa-wand-magic-sparkles',
+                classes: ['regex-redos-ai-trigger-btn'],
+                action: expandInlineAiFixer,
+            },
             { text: t`Edit`, result: POPUP_RESULT.CUSTOM2 },
             {
                 text: t`Allow anyway`,
@@ -234,6 +341,21 @@ async function showRegexSlowPopup(scriptId) {
         wide: false,
         allowVerticalScrolling: true,
         defaultResult: POPUP_RESULT.AFFIRMATIVE,
+        onOpen: (popup) => {
+            activePopup = popup;
+            if (aiExpanded) {
+                applyExpandedPopupChrome(activePopup);
+            }
+        },
+        onClose: () => {
+            try {
+                aiCleanup?.();
+            } finally {
+                aiCleanup = null;
+                aiFooterHost.remove();
+                activePopup = null;
+            }
+        },
     });
 
     if (result === POPUP_RESULT.CUSTOM1) {
@@ -278,30 +400,61 @@ function truncatePattern(pat, max) {
 }
 
 /**
+ * 截断触发慢执行的原始文本样本，保留头尾关键上下文以还原未闭合标签等回溯诱因。
+ * @param {string} text
+ * @param {number} max
+ * @returns {string}
+ */
+function truncateSampleText(text, max) {
+    if (!text) return '';
+    if (text.length <= max) return text;
+    const omitted = text.length - max;
+    const marker = `\n...[truncated ${omitted} chars]...\n`;
+    const budget = Math.max(80, max - marker.length);
+    const headLen = Math.floor(budget * 0.62);
+    const tailLen = Math.max(0, budget - headLen);
+    return `${text.slice(0, headLen)}${marker}${text.slice(text.length - tailLen)}`;
+}
+
+/**
  * Builds the popup body using DOM APIs (textContent only) to avoid any HTML injection.
  *
  * @param {{name:string, peakMs:number, totalMs:number, hits:number, truncatedPattern:string, wasTruncated:boolean}} params
- * @returns {HTMLElement}
+ * @returns {{ container: HTMLElement, aiSlot: HTMLElement }}
  */
 function buildPopupContent({ name, peakMs, totalMs, hits, truncatedPattern, wasTruncated }) {
     const container = document.createElement('div');
     container.classList.add('regex-redos-warn');
 
+    const header = document.createElement('div');
+    header.className = 'regex-redos-warn__header';
+
     const heading = document.createElement('h4');
+    heading.className = 'regex-redos-warn__heading';
     heading.textContent = t`Regex script is slow`;
-    container.appendChild(heading);
+    header.appendChild(heading);
+
+    const badge = document.createElement('span');
+    badge.className = 'regex-redos-warn__pill';
+    badge.textContent = `${peakMs}ms`;
+    header.appendChild(badge);
+    container.appendChild(header);
 
     const summary = document.createElement('p');
+    summary.className = 'regex-redos-warn__summary';
     summary.textContent = t`Script "${name}" took ${peakMs}ms on a single message and was paused for this session.`;
     container.appendChild(summary);
 
+    const extraBody = document.createElement('div');
+    extraBody.className = 'regex-redos-warn__details';
+
     const cause = document.createElement('p');
     cause.textContent = t`This usually indicates catastrophic backtracking. Common causes: leading [\\s\\S]* / .*, nested quantifiers, unbounded lookahead.`;
-    container.appendChild(cause);
+    extraBody.appendChild(cause);
 
     const advice = document.createElement('p');
     advice.textContent = t`Suggestion: review or replace the pattern.`;
-    container.appendChild(advice);
+    extraBody.appendChild(advice);
 
     if (truncatedPattern) {
         const details = document.createElement('details');
@@ -316,13 +469,19 @@ function buildPopupContent({ name, peakMs, totalMs, hits, truncatedPattern, wasT
         code.textContent = wasTruncated ? truncatedPattern + '…' : truncatedPattern;
         pre.appendChild(code);
         details.appendChild(pre);
-        container.appendChild(details);
+        extraBody.appendChild(details);
     }
 
     const meta = document.createElement('p');
-    meta.classList.add('opacity50p');
+    meta.classList.add('opacity50p', 'regex-redos-warn__meta');
     meta.textContent = t`Hits this session: ${hits} · Total time: ${totalMs}ms`;
-    container.appendChild(meta);
+    extraBody.appendChild(meta);
 
-    return container;
+    container.appendChild(extraBody);
+
+    const aiSlot = document.createElement('div');
+    aiSlot.className = 'regex-redos-ai-slot displayNone';
+    container.appendChild(aiSlot);
+
+    return { container, aiSlot };
 }
