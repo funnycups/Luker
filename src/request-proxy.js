@@ -3,6 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { ProxyAgent, proxies } from 'proxy-agent';
 import { isValidUrl, color } from './util.js';
+import { redactError, sanitizeUrl } from './util/redact.js';
 
 const LOG_HEADER = '[Request Proxy]';
 
@@ -125,9 +126,9 @@ export default function initRequestProxy({ enabled, url, bypass, enableKeepAlive
         https.globalAgent = proxyAgent;
 
         console.info();
-        console.info(color.green(LOG_HEADER), 'Proxy URL is used:', color.blue(url));
+        console.info(color.green(LOG_HEADER), 'Proxy URL is used:', color.blue(sanitizeUrl(url)));
         console.info();
     } catch (error) {
-        console.error(color.red(LOG_HEADER), 'Failed to initialize request proxy:', error);
+        console.error(color.red(LOG_HEADER), 'Failed to initialize request proxy:', redactError(error));
     }
 }

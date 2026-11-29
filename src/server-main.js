@@ -17,6 +17,7 @@ import responseTime from 'response-time';
 import helmet from 'helmet';
 import bodyParser from 'body-parser';
 import { ByteBudgetLedger } from './util/byte-budget.js';
+import { redactDebugExportValue } from './util/redact.js';
 
 // Timestamp all console output and capture to circular log buffer.
 // JSON.stringify throws on circular references / BigInt — if the wrapper ever
@@ -527,39 +528,6 @@ app.post('/api/ping', (request, response) => {
 
     response.sendStatus(204);
 });
-
-// Debug export endpoint.
-// One-shot bundle export for troubleshooting: assembles every payload on the
-// server so the browser never has to stringify the full ring buffer. The client
-// posts its frontend-only fields (console logs, perf marks, UA/viewport, etc.)
-// and gets back a single attachment combining everything below, with secrets
-// redacted in one place.
-const DEBUG_EXPORT_REDACT_PATTERNS = [
-    { pattern: /sk-[a-zA-Z0-9]{20,}/g, replacement: 'sk-***REDACTED***' },
-    { pattern: /Bearer\s+[a-zA-Z0-9\-_.]{20,}/g, replacement: 'Bearer ***REDACTED***' },
-    { pattern: /(api[_-]?key|apikey|token|secret|password|passwd)\s*[=:]\s*["']?[^\s"',&]+/gi, replacement: '$1=***REDACTED***' },
-    { pattern: /eyJ[a-zA-Z0-9\-_]{20,}\.[a-zA-Z0-9\-_]{20,}\.[a-zA-Z0-9\-_]{20,}/g, replacement: '***JWT-REDACTED***' },
-    { pattern: /\b[a-f0-9]{40,}\b/gi, replacement: '***HEX-TOKEN-REDACTED***' },
-];
-
-function redactDebugExportString(input) {
-    let out = String(input);
-    for (const { pattern, replacement } of DEBUG_EXPORT_REDACT_PATTERNS) {
-        out = out.replace(pattern, replacement);
-    }
-    return out;
-}
-
-function redactDebugExportValue(value) {
-    if (typeof value === 'string') return redactDebugExportString(value);
-    if (Array.isArray(value)) return value.map(redactDebugExportValue);
-    if (value && typeof value === 'object') {
-        const cleaned = {};
-        for (const [k, v] of Object.entries(value)) cleaned[k] = redactDebugExportValue(v);
-        return cleaned;
-    }
-    return value;
-}
 
 // On-demand capture of the renderer behind the embedded webview. Mounted
 // after requireLoginMiddleware so the admin predicate can read request.user.

@@ -3,6 +3,7 @@ import { dispatchLog as console } from './logging.js';
 import fetch from 'node-fetch';
 import { createProxyBoundFetch, createRequestProxyAgent } from '../request-proxy.js';
 import { readSecret, getRequestedSecretId } from '../endpoints/secrets.js';
+import { redactText } from '../util/redact.js';
 import {
     startInspection,
     attachInspectionEndpoint,
@@ -246,7 +247,7 @@ export function createDispatchContext({ request, abortController, onEmit, onClos
                         })());
                     if (causeStr) full = `${message}: ${causeStr}`;
                 }
-                safeEmit({ kind: 'error', data: { message: full } });
+                safeEmit({ kind: 'error', data: { message: redactText(full) } });
             },
             // Emit out-of-band Luker metadata (generation_id, persisted, status,
             // plain-text function-call results) over the dedicated WS `meta`

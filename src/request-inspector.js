@@ -5,6 +5,7 @@ import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { getConfigValue } from './util.js';
 import { ByteBudgetLedger } from './util/byte-budget.js';
+import { redactText, sanitizeUrl } from './util/redact.js';
 import { getGlobalProxyInfo } from './request-proxy.js';
 import {
     ProtocolParseError,
@@ -304,24 +305,6 @@ export function resolveEffectiveApiKey(headers, fallbackKey, preferredHeaderName
     return String(fallbackKey ?? '');
 }
 
-const REDACT_QUERY_KEYS = new Set(['key', 'api_key', 'apikey', 'access_token', 'token']);
-
-function sanitizeEndpointUrl(endpoint) {
-    const raw = String(endpoint || '');
-    if (!raw) return '';
-    try {
-        const url = new URL(raw);
-        for (const name of [...url.searchParams.keys()]) {
-            if (REDACT_QUERY_KEYS.has(name.toLowerCase())) {
-                url.searchParams.set(name, '***');
-            }
-        }
-        return url.toString();
-    } catch {
-        return raw;
-    }
-}
-
 /**
  * Attach the resolved upstream endpoint and a redacted key fingerprint to the
  * current inspection entry. Call this right before fetching the upstream
@@ -342,7 +325,7 @@ function sanitizeEndpointUrl(endpoint) {
 export function attachInspectionEndpoint(request, endpoint, apiKey, wirePayload) {
     const entry = findEntry(request);
     if (!entry) return;
-    entry.endpoint = sanitizeEndpointUrl(endpoint);
+    entry.endpoint = sanitizeUrl(endpoint);
     entry.apiKeyFingerprint = fingerprintApiKey(apiKey);
     if (wirePayload && typeof wirePayload === 'object') {
         try {
@@ -666,7 +649,7 @@ function applyParsedTurnToEntry(entry, turn) {
 
 function applyParseFailureToEntry(entry, err, rawDiagnostic) {
     entry.status = 'error';
-    entry.error = err.message;
+    entry.error = redactText(err.message);
     entry.parseError = err instanceof ProtocolParseError
         ? err.toDiagnostic()
         : { protocol: String(entry.source || 'unknown'), stage: 'payload', location: 'root', message: String(err?.message || err) };
@@ -719,7 +702,7 @@ export function completeInspection(request, payload, rawApiResponse) {
     if (!protocol) {
         if (payload && typeof payload === 'object' && payload.error != null) {
             entry.status = 'error';
-            entry.error = extractProviderErrorMessage(payload.error);
+            entry.error = redactText(extractProviderErrorMessage(payload.error));
         } else {
             const text = extractLegacyTextGenText(rawApiResponse ?? payload);
             entry.responseText = text;
@@ -740,12 +723,12 @@ export function completeInspection(request, payload, rawApiResponse) {
         // passes an explicit error envelope alongside rawApiResponse.
         if (payload && typeof payload === 'object' && payload.error != null) {
             entry.status = 'error';
-            entry.error = extractProviderErrorMessage(payload.error);
+            entry.error = redactText(extractProviderErrorMessage(payload.error));
         }
     } catch (err) {
         if (err instanceof ProtocolParseError && err.stage === 'provider_error') {
             entry.status = 'error';
-            entry.error = err.message;
+            entry.error = redactText(err.message);
             if (entry.plainTextFunctionCall?.enabled
                 && (entry.plainTextFunctionCall.status === 'pending' || entry.plainTextFunctionCall.status === 'parsing')) {
                 entry.plainTextFunctionCall.status = 'network_error';
@@ -826,7 +809,7 @@ export function completeInspectionFromStream(request, events, _accumulatedText) 
             const partial = parser.getSnapshot();
             applyParsedTurnToEntry(entry, partial);
             entry.status = 'error';
-            entry.error = err.message;
+            entry.error = redactText(err.message);
             if (entry.plainTextFunctionCall?.enabled
                 && (entry.plainTextFunctionCall.status === 'pending' || entry.plainTextFunctionCall.status === 'parsing')) {
                 entry.plainTextFunctionCall.status = 'network_error';
@@ -992,7 +975,7 @@ export function failInspection(request, errorMessage, httpStatus) {
     entry.status = 'error';
     entry.durationMs = Date.now() - entry.timestamp;
     entry.httpStatus = httpStatus ?? null;
-    entry.error = String(errorMessage || 'Unknown error');
+    entry.error = redactText(errorMessage || 'Unknown error');
     if (entry.plainTextFunctionCall?.enabled
         && (entry.plainTextFunctionCall.status === 'pending' || entry.plainTextFunctionCall.status === 'parsing')) {
         entry.plainTextFunctionCall.status = 'network_error';
@@ -1372,7 +1355,7 @@ export function failImageInspection(request, errorMessage, httpStatus) {
     entry.status = 'error';
     entry.durationMs = Date.now() - entry.timestamp;
     entry.httpStatus = httpStatus ?? null;
-    entry.error = String(errorMessage || 'Unknown error');
+    entry.error = redactText(errorMessage || 'Unknown error');
     emitEntryUpsert(entry);
 }
 
@@ -1583,7 +1566,7 @@ export function failEmbeddingInspection(request, errorMessage, httpStatus) {
     entry.status = 'error';
     entry.durationMs = Date.now() - entry.timestamp;
     entry.httpStatus = httpStatus ?? null;
-    entry.error = String(errorMessage || 'Unknown error');
+    entry.error = redactText(errorMessage || 'Unknown error');
     emitEntryUpsert(entry);
 }
 

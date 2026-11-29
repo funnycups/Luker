@@ -7,6 +7,7 @@ import sanitize from 'sanitize-filename';
 
 import { appendMessagesToChatFile } from '../chats.js';
 import { getConfigValue } from '../../util.js';
+import { redactText } from '../../util/redact.js';
 import { stripJsonlExt } from '../../storage/name-validation.js';
 import { dispatchLog as console, withDispatchLogging } from '../../luker-dispatch/logging.js';
 import {
@@ -772,7 +773,7 @@ export function failGenerationJob(job, errorMessage = 'Unknown error occurred') 
     clearGenerationJobPersistenceTimer(job);
     job.persistenceInFlight = false;
     job.status = 'failed';
-    job.error = String(errorMessage || 'Unknown error occurred');
+    job.error = redactText(errorMessage || 'Unknown error occurred');
     job.updatedAt = Date.now();
     job.finishedAt = Date.now();
     job.abortController = null;

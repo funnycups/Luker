@@ -1,4 +1,5 @@
 import fetch from 'node-fetch';
+import { redactError } from '../../util/redact.js';
 
 import { getVertexApiHost } from '../vertex-host.js';
 
@@ -108,7 +109,7 @@ export async function fetchVertexModels(modelsUrl, { headers = {}, fetchImpl = f
         try {
             response = await fetchImpl(requestUrl.toString(), { method: 'GET', headers });
         } catch (cause) {
-            throw new VertexModelsResponseError(`Failed to fetch Vertex AI models page ${pageNumber}.`, { cause });
+            throw new VertexModelsResponseError(`Failed to fetch Vertex AI models page ${pageNumber}.`, { cause: redactError(cause) });
         }
 
         if (!response.ok) {

@@ -30,6 +30,7 @@ import {
 } from '../../public/scripts/lib/protocol-parser/index.js';
 import { normalizeStreamingToolReplyConfig } from '../../public/scripts/lib/streaming-tool-reply.js';
 import { createDispatchContext } from './context.js';
+import { redactError, redactText } from '../util/redact.js';
 import {
     applyPlainTextResultToResponseParts,
     buildClientPlainTextMeta,
@@ -795,13 +796,14 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                 }
             }
         } catch (err) {
+            const safeErr = redactError(err);
             if (plainTextSession.active) {
-                const isAbort = err?.name === 'AbortError' || abortController.signal.aborted;
+                const isAbort = safeErr?.name === 'AbortError' || abortController.signal.aborted;
                 try {
                     updateInspectionPlainTextState(request, {
                         status: isAbort ? 'aborted' : 'network_error',
                         failureReason: isAbort ? 'aborted' : 'network',
-                        error: err?.message || String(err || ''),
+                        error: redactText(safeErr?.message || String(safeErr || '')),
                     });
                 } catch (updateErr) {
                     console.error('[Runner] Failed to update plain-text inspection state:', updateErr);
@@ -818,15 +820,15 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
             // try/catch: any one throwing must not prevent the others (a
             // failInspection throw was previously swallowing the
             // failGenerationJob call above the fix).
-            try { ctx.emit.error(err); } catch (e) { console.warn('[Runner] emit.error threw:', e); }
-            try { failGenerationJob(job, err?.message || String(err)); } catch (e) { console.warn('[Runner] failGenerationJob threw:', e); }
+            try { ctx.emit.error(safeErr); } catch (e) { console.warn('[Runner] emit.error threw:', e); }
+            try { failGenerationJob(job, safeErr?.message || String(safeErr)); } catch (e) { console.warn('[Runner] failGenerationJob threw:', e); }
             try {
                 const entry = findEntry(request);
                 if (entry && entry.status === 'running') {
-                    if (err?.name === 'AbortError' || abortController.signal.aborted) {
+                    if (safeErr?.name === 'AbortError' || abortController.signal.aborted) {
                         ctx.inspection.abort();
                     } else if (entry.type === 'image') {
-                        ctx.inspection.failImage(err, 500);
+                        ctx.inspection.failImage(safeErr, 500);
                     } else {
                         // Explicit 500: an unhandled dispatch throw is not an
                         // upstream 4xx (those go through the dispatch's own
@@ -834,7 +836,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                         // upstream code). Route through ctx.inspection.fail so
                         // dispatches that override the inspection facade (tests)
                         // see the same call site.
-                        ctx.inspection.fail(err, 500);
+                        ctx.inspection.fail(safeErr, 500);
                     }
                 }
             } catch (e) { console.warn('[Runner] inspection.fail threw:', e); }

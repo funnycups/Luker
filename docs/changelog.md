@@ -55,6 +55,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed slow or failing extensions blocking World Info entry display, character world book navigation, and other core interface bindings during startup.
 - Added persistent startup state snapshots to web, desktop, Android, iOS, and HarmonyOS diagnostics exports and fixed Android console object logs collapsing into plain object placeholders.
+- Fixed server logs, Request Inspector, client error messages, image generation debug logs, and diagnostics exports exposing plaintext API keys and proxy credentials.
 
 ## v2.9.0 (2026-11-28)
 

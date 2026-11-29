@@ -4,6 +4,7 @@
 import { dispatchLog as console } from '../../logging.js';
 import { pipeResponseBodyToEmit } from '../../response-stream.js';
 import { getConfigValue } from '../../../util.js';
+import { redactError, redactText } from '../../../util/redact.js';
 
 /**
  * Resolve Anthropic prompt-caching settings from request body overrides with
@@ -96,11 +97,12 @@ export async function relayUpstreamResponse(ctx, resp, {
         } catch (readErr) {
             console.error(`${label} failed to read HTTP ${resp.status} error response body:`, readErr);
         }
-        console.warn(`${label} returned error: ${resp.status} ${resp.statusText} ${errText}`);
-        const msg = `${label} upstream ${resp.status}: ${errText}`;
+        const safeErrText = redactText(errText);
+        console.warn(`${label} returned error: ${resp.status} ${resp.statusText} ${safeErrText}`);
+        const msg = `${label} upstream ${resp.status}: ${safeErrText}`;
         ctx.inspection.fail(new Error(msg), resp?.status ?? 502);
-        if (errText) {
-            ctx.emit.chunk(new TextEncoder().encode(errText));
+        if (safeErrText) {
+            ctx.emit.chunk(new TextEncoder().encode(safeErrText));
         }
         ctx.emit.end();
         return;
@@ -169,7 +171,8 @@ export async function relayUpstreamResponse(ctx, resp, {
  * @param {string} label
  */
 export function handleProviderDispatchError(ctx, err, label) {
-    const isAbort = err?.name === 'AbortError' || Boolean(ctx.signal?.aborted);
+    const safeErr = redactError(err);
+    const isAbort = safeErr?.name === 'AbortError' || Boolean(ctx.signal?.aborted);
     if (isAbort) {
         try {
             ctx.inspection.abort?.();
@@ -178,11 +181,11 @@ export function handleProviderDispatchError(ctx, err, label) {
         }
     } else {
         try {
-            ctx.inspection.fail(err, 500);
+            ctx.inspection.fail(safeErr, 500);
         } catch (inspectionErr) {
             console.error(`[${label}] Failed to record failed request inspection state:`, inspectionErr);
         }
-        console.error(`Error communicating with ${label}:`, err);
+        console.error(`Error communicating with ${label}:`, safeErr);
     }
-    ctx.emit.error(err);
+    ctx.emit.error(safeErr);
 }

@@ -1,4 +1,5 @@
 import fetch from 'node-fetch';
+import { redactError } from '../../util/redact.js';
 
 const GOOGLE_MODELS_PAGE_SIZE = 1000;
 
@@ -50,7 +51,7 @@ export async function fetchGoogleModels(modelsUrl, fetchImpl = fetch, { supporte
         try {
             response = await fetchImpl(requestUrl.toString());
         } catch (cause) {
-            throw new GoogleModelsResponseError(`Failed to fetch Google AI Studio models page ${pageNumber}.`, { cause });
+            throw new GoogleModelsResponseError(`Failed to fetch Google AI Studio models page ${pageNumber}.`, { cause: redactError(cause) });
         }
 
         if (!response.ok) {
