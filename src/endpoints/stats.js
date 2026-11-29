@@ -112,7 +112,7 @@ export async function init() {
     registerStatsSyncHooks();
 
     // Save stats every 5 minutes
-    setInterval(saveStatsToFile, 5 * 60 * 1000);
+    setInterval(saveStatsToFile, 5 * 60 * 1000).unref?.();
 }
 
 /**

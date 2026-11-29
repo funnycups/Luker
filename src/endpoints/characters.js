@@ -129,6 +129,7 @@ class DiskCache {
         });
         await this.#instance.init();
         this.#syncInterval = setInterval(this.#syncCacheEntries.bind(this), DiskCache.SYNC_INTERVAL);
+        this.#syncInterval.unref?.();
         return this.#instance;
     }
 

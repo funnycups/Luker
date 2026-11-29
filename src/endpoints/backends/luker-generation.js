@@ -493,6 +493,7 @@ export function notifyJobTextProgress(job) {
         job._lastNotifiedDisplayText = textNow;
         notifyJobStatus(job);
     }, LUKER_GENERATION_TEXT_PROGRESS_NOTIFY_MS - elapsed);
+    job._textNotifyTimer.unref?.();
 }
 
 function buildGenerationJobRequestMeta(request, persistTarget) {
