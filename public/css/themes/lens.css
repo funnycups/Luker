@@ -169,7 +169,6 @@ body {
 .drawer-content,
 #character_popup,
 #dialogue_popup,
-dialog.popup,
 #select_chat_popup,
 #options,
 #extensionsMenu,
@@ -184,6 +183,31 @@ dialog.popup,
     border: 1px solid var(--lt-hair) !important;
     border-radius: var(--lt-radius) !important;
     box-shadow: var(--lt-shadow-lg) !important;
+}
+
+/* Keep backdrop-filter off dialog.popup itself so reparented #toast-container
+ * (and its position:fixed detached cards / minimized capsules) remain positioned
+ * relative to the viewport rather than trapping inside the dialog box. */
+dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader)) {
+    color: var(--lt-ink);
+    background-color: transparent !important;
+    background-image: none !important;
+    border: 1px solid var(--lt-hair) !important;
+    border-radius: var(--lt-radius) !important;
+    box-shadow: var(--lt-shadow-lg) !important;
+}
+
+dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader))::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: calc(var(--lt-radius) - 1px);
+    pointer-events: none;
+    background-color: var(--lt-panel);
+    -webkit-backdrop-filter: var(--lt-backdrop);
+    backdrop-filter: var(--lt-backdrop);
+    box-shadow: inset 0 1px 0 var(--lt-glass-hi);
 }
 
 #options .options-content,
@@ -1157,7 +1181,7 @@ body.no-blur #send_form,
 body.no-blur .drawer-content,
 body.no-blur #character_popup,
 body.no-blur #dialogue_popup,
-body.no-blur dialog.popup,
+body.no-blur dialog.popup::before,
 body.no-blur #select_chat_popup,
 body.no-blur #options,
 body.no-blur #extensionsMenu,
@@ -1176,13 +1200,24 @@ body.no-blur #shadow_select_chat_popup {
     .drawer-content,
     #character_popup,
     #dialogue_popup,
-    dialog.popup,
     #select_chat_popup {
         -webkit-backdrop-filter: none !important;
         backdrop-filter: none !important;
         background-color: color-mix(in srgb, var(--lt-surface) 94%, transparent) !important;
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28) !important;
         contain: layout style;
+    }
+
+    /* Do not set contain:layout on dialog.popup so position:fixed #toast-container
+     * descendants stay viewport-anchored when reparented into open modal dialogs. */
+    dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader)) {
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28) !important;
+    }
+
+    dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader))::before {
+        -webkit-backdrop-filter: none !important;
+        backdrop-filter: none !important;
+        background-color: color-mix(in srgb, var(--lt-surface) 94%, transparent) !important;
     }
 
     dialog::backdrop,
@@ -1243,7 +1278,6 @@ body::before {
 
 /* 顶部细高光边（仅磨砂模式非透明，0 模糊开销） */
 .drawer-content,
-dialog.popup,
 #options,
 #extensionsMenu {
     box-shadow: inset 0 1px 0 var(--lt-glass-hi), var(--lt-shadow-lg) !important;
