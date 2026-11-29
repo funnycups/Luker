@@ -324,6 +324,7 @@ test('preserves each subscriber when one caller cancels a shared request', async
         await expect(survivor).resolves.toMatchObject({ text: '"shared"' });
         expect(requests).toBe(1);
     } finally {
+        server.closeAllConnections();
         await new Promise(resolve => server.close(resolve));
     }
 });
@@ -416,8 +417,16 @@ test('invalidates an in-flight read', async () => {
     app.get('/slow', async (request, response) => {
         requests += 1;
         started();
-        await new Promise(resolve => setTimeout(resolve, 100));
-        response.type('application/json').send('"late"');
+        await new Promise((resolve) => {
+            const timer = setTimeout(resolve, 100);
+            response.once('close', () => {
+                clearTimeout(timer);
+                resolve();
+            });
+        });
+        if (!response.writableEnded && !response.destroyed) {
+            response.type('application/json').send('"late"');
+        }
     });
 
     const { server, baseURL } = await listen(app);
@@ -430,6 +439,7 @@ test('invalidates an in-flight read', async () => {
         await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
         expect(requests).toBe(1);
     } finally {
+        server.closeAllConnections();
         await new Promise(resolve => server.close(resolve));
     }
 });
@@ -446,6 +456,7 @@ test('reports an invalid JSON body as a resource error', async () => {
             code: 'invalid_resource',
         });
     } finally {
+        server.closeAllConnections();
         await new Promise(resolve => server.close(resolve));
     }
 });

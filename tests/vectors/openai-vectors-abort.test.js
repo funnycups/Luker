@@ -60,6 +60,7 @@ describe('vector provider inspector abort', () => {
 
             await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
         } finally {
+            server.closeAllConnections?.();
             await new Promise(resolve => server.close(resolve));
         }
     });

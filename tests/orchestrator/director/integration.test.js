@@ -871,14 +871,15 @@ describe('director integration — scripted main agent', () => {
                     reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
                     return;
                 }
-                opts.abortSignal?.addEventListener('abort', () => {
-                    reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
-                }, { once: true });
                 // Don't resolve naturally — wait for abort. Fallback at
                 // 200ms in case the test logic misses cancel, so the test
                 // doesn't hang forever; the assertion will still catch
                 // the missing cancel.
-                setTimeout(resolve, 200);
+                const fallbackTimer = setTimeout(resolve, 200);
+                opts.abortSignal?.addEventListener('abort', () => {
+                    clearTimeout(fallbackTimer);
+                    reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+                }, { once: true });
             });
             return { assistantText: 'never reached', toolCalls: [], reasoning: null, finishReason: 'stop' };
         });

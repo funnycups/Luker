@@ -573,9 +573,13 @@ describe('subagent dispatcher', () => {
                     reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
                     return;
                 }
-                const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+                let timer;
+                const onAbort = () => {
+                    clearTimeout(timer);
+                    reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+                };
                 opts.abortSignal?.addEventListener('abort', onAbort, { once: true });
-                setTimeout(() => {
+                timer = setTimeout(() => {
                     opts.abortSignal?.removeEventListener('abort', onAbort);
                     resolve();
                 }, 50);
