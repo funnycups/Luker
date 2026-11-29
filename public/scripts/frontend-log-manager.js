@@ -478,6 +478,13 @@ function pushFrontendLog(level, values, source = 'console') {
     }
 }
 
+function shouldSerializeBaseConsoleArgs() {
+    // Android WebView routes console output through WebChromeClient.onConsoleMessage,
+    // which stringifies JS objects into "[object Object]". Serialize objects into text
+    // on Android while preserving raw objects for desktop DevTools and iOS consoleScript.
+    return typeof window !== 'undefined' && Boolean(window.LukerAndroid);
+}
+
 function emitConsoleToBase(level, args) {
     getBaseConsoleMethod(level)(...args);
 }
@@ -510,7 +517,10 @@ export function installFrontendLogCapture() {
 
             const now = new Date();
             const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}.${String(now.getMilliseconds()).padStart(3, '0')}`;
-            emitConsoleToBase(normalizedLevel, [`[${ts}]`, ...args]);
+            const baseArgs = shouldSerializeBaseConsoleArgs()
+                ? args.map((arg) => (typeof arg === 'string' ? arg : serializeFrontendLogValue(arg)))
+                : args;
+            emitConsoleToBase(normalizedLevel, [`[${ts}]`, ...baseArgs]);
         };
     }
 
