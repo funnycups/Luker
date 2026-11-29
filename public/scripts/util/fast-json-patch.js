@@ -1,8 +1,13 @@
+import { fingerprintJsonValue, isJsonFingerprint } from '../lib/json-fingerprint.js';
+
 function isObjectLike(value) {
     return value !== null && typeof value === 'object';
 }
 
 function cloneJsonValue(value) {
+    if (!isObjectLike(value)) {
+        return value;
+    }
     if (typeof structuredClone === 'function') {
         try {
             return structuredClone(value);
@@ -339,7 +344,9 @@ export function applyPatch(document, patch, validateOperation = true, mutateDocu
                 : (Array.isArray(container)
                     ? container[normalizeArrayIndex(key, container.length)]
                     : container?.[key]);
-            const passed = isSameJsonValue(currentValue, rawOperation.value);
+            const passed = Object.hasOwn(rawOperation, 'hash')
+                ? (isJsonFingerprint(rawOperation.hash) && fingerprintJsonValue(currentValue) === rawOperation.hash)
+                : isSameJsonValue(currentValue, rawOperation.value);
             if (!passed) {
                 throw new Error(`JSON Patch test failed at path ${String(path)}`);
             }

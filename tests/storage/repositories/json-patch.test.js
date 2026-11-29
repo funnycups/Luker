@@ -1,4 +1,5 @@
 import { applyJsonPatch } from '../../../src/storage/repositories/json-patch.js';
+import { fingerprintJsonValue } from '../../../public/scripts/lib/json-fingerprint.js';
 import {
     PatchTestFailedError,
     PatchMissingParentError,
@@ -170,5 +171,32 @@ describe('applyJsonPatch', () => {
     test('non-empty path without leading slash throws UnsupportedPatchOpError', () => {
         expect(() => applyJsonPatch({ a: 1 }, [{ op: 'replace', path: 'a', value: 2 }]))
             .toThrow(UnsupportedPatchOpError);
+    });
+
+    test('hashed test op verifies large strings and order-independent objects and rejects mismatches or missing keys', () => {
+        const longOld = 'function run() { return "' + 'x'.repeat(2000) + '"; }';
+        const longNew = longOld + '//edited';
+        expect(applyJsonPatch({ script: longOld }, [
+            { op: 'test', path: '/script', hash: fingerprintJsonValue(longOld) },
+            { op: 'replace', path: '/script', value: longNew },
+        ])).toEqual({ script: longNew });
+
+        expect(() => applyJsonPatch({ script: longOld + '!' }, [
+            { op: 'test', path: '/script', hash: fingerprintJsonValue(longOld) },
+        ])).toThrow(PatchTestFailedError);
+
+        // Key-order independent object digest
+        expect(applyJsonPatch({ cfg: { b: 2, a: 1 } }, [
+            { op: 'test', path: '/cfg', hash: fingerprintJsonValue({ a: 1, b: 2 }) },
+            { op: 'remove', path: '/cfg' },
+        ])).toEqual({});
+
+        // Malformed hash or missing key must fail instead of falling through to value: undefined
+        expect(() => applyJsonPatch({}, [
+            { op: 'test', path: '/missing', hash: 'jfp1:undefined' },
+        ])).toThrow(PatchTestFailedError);
+        expect(() => applyJsonPatch({}, [
+            { op: 'test', path: '/missing', hash: '' },
+        ])).toThrow(PatchTestFailedError);
     });
 });

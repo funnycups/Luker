@@ -389,6 +389,7 @@ import { applyStreamFadeIn } from './scripts/util/stream-fadein.js';
 import { initDomHandlers } from './scripts/dom-handlers.js';
 import { SimpleMutex } from './scripts/util/SimpleMutex.js';
 import { applyCommittedSnapshotOperations, applyPatch as applyJsonPatch, compare as compareJsonPatch } from './scripts/util/fast-json-patch.js';
+import { createPatchTestOperation } from './scripts/lib/json-fingerprint.js';
 import { shouldUseSettingsPatch } from './scripts/util/settings-patch-threshold.js';
 import { cloneAsJsonWire } from './scripts/util/json-clone.js';
 import { AudioPlayer } from './scripts/audio-player.js';
@@ -12884,7 +12885,7 @@ export function buildObjectPatchOperations(previousState, nextState, options = {
     if (operations.length > maxOperations) {
         return [{ op: 'replace', path: '', value: cloneAsJsonWire(next) }];
     }
-    return attachObjectPatchTests(previous, operations);
+    return attachDiffPatchTests(previous, operations);
 }
 
 function cleanupObjectPatchWorker(error = null) {
@@ -13097,6 +13098,50 @@ function getJsonPointerValue(root, path) {
     return { found: true, value: cursor };
 }
 
+function attachDiffPatchTests(previousState, operations) {
+    const sourceOperations = Array.isArray(operations)
+        ? operations.filter(op => op && typeof op === 'object')
+        : [];
+    if (sourceOperations.length === 0) {
+        return sourceOperations;
+    }
+
+    let lastTestedPath = null;
+    /** @type {object[]} */
+    const guardedOperations = [];
+
+    for (const operation of sourceOperations) {
+        const opName = String(operation.op || '').trim().toLowerCase();
+        const path = typeof operation.path === 'string' ? operation.path : null;
+        if (opName === 'test') {
+            guardedOperations.push(operation);
+            if (typeof path === 'string') {
+                lastTestedPath = path;
+            }
+            continue;
+        }
+
+        const shouldAddTest = (opName === 'replace' || opName === 'remove')
+            && typeof path === 'string'
+            && path !== lastTestedPath;
+        if (shouldAddTest) {
+            const resolved = getJsonPointerValue(previousState, path);
+            if (resolved.found) {
+                guardedOperations.push(createPatchTestOperation(path, resolved.value));
+                lastTestedPath = path;
+            }
+        }
+
+        guardedOperations.push(operation);
+
+        if (opName === 'add' || opName === 'remove') {
+            lastTestedPath = null;
+        }
+    }
+
+    return guardedOperations;
+}
+
 function attachObjectPatchTests(previousState, operations) {
     const sourceOperations = Array.isArray(operations)
         ? operations.filter(op => op && typeof op === 'object')
@@ -13127,11 +13172,7 @@ function attachObjectPatchTests(previousState, operations) {
         if (shouldAddTest) {
             const resolved = getJsonPointerValue(workingState, path);
             if (resolved.found) {
-                guardedOperations.push({
-                    op: 'test',
-                    path,
-                    value: cloneAsJsonWire(resolved.value),
-                });
+                guardedOperations.push(createPatchTestOperation(path, resolved.value));
                 lastTestedPath = path;
             }
         }
@@ -13139,7 +13180,7 @@ function attachObjectPatchTests(previousState, operations) {
         guardedOperations.push(operation);
 
         try {
-            const patchResult = applyJsonPatch(workingState, [operation], true, false);
+            const patchResult = applyJsonPatch(workingState, [operation], true, true);
             workingState = patchResult?.newDocument;
         } catch {
             // Keep operation list intact even if local simulation fails.

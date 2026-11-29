@@ -1,6 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
 
 import { applyPatch, compare } from '../public/scripts/util/fast-json-patch.js';
+import { fingerprintJsonValue } from '../public/scripts/lib/json-fingerprint.js';
 
 describe('JSON Patch shared references', () => {
     test('projects a shared array into an additional property', () => {
@@ -56,5 +57,23 @@ describe('JSON Patch shared references', () => {
 
         expect(() => compare(side === 'source' ? cyclic : {}, side === 'target' ? cyclic : {}))
             .toThrow(TypeError);
+    });
+
+    test('supports hashed test operations and rejects mismatched or malformed hashes', () => {
+        const big = 'payload-' + 'z'.repeat(1000);
+        const res = applyPatch({ script: big, meta: { b: 2, a: 1 } }, [
+            { op: 'test', path: '/script', hash: fingerprintJsonValue(big) },
+            { op: 'test', path: '/meta', hash: fingerprintJsonValue({ a: 1, b: 2 }) },
+            { op: 'replace', path: '/script', value: 'updated' },
+        ]);
+        expect(res.newDocument).toEqual({ script: 'updated', meta: { b: 2, a: 1 } });
+
+        expect(() => applyPatch({ script: big + '!' }, [
+            { op: 'test', path: '/script', hash: fingerprintJsonValue(big) },
+        ])).toThrow(/JSON Patch test failed/);
+
+        expect(() => applyPatch({}, [
+            { op: 'test', path: '/missing', hash: 'jfp1:undefined' },
+        ])).toThrow(/JSON Patch test failed/);
     });
 });
