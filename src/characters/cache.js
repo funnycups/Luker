@@ -1,0 +1,532 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { Buffer } from 'node:buffer';
+
+import bytes from 'bytes';
+import storage from 'node-persist';
+
+import { parse } from '../character-card-parser.js';
+import { createPrivateRepresentation } from '../http-resource-cache.js';
+import { getUserDirectories } from '../users.js';
+import { MemoryLimitedMap, getConfigValue } from '../util.js';
+
+// With 100 MB limit it would take roughly 3000 characters to reach this limit
+const memoryCacheCapacity = getConfigValue('performance.memoryCacheCapacity', '100mb');
+const memoryCache = new MemoryLimitedMap(memoryCacheCapacity);
+// Some Android devices require tighter memory management
+const isAndroid = process.platform === 'android';
+// Use shallow character data for the character list
+const useShallowCharacters = isAndroid || !!getConfigValue('performance.lazyLoadCharacters', true, 'boolean');
+const useDiskCache = !!getConfigValue('performance.useDiskCache', true, 'boolean');
+
+/**
+ * Returns whether the process is running on Android.
+ * @returns {boolean}
+ */
+export function isAndroidPlatform() {
+    return isAndroid;
+}
+
+/**
+ * Returns whether character snapshots default to shallow mode.
+ * @returns {boolean}
+ */
+export function useShallowCharactersDefault() {
+    return useShallowCharacters;
+}
+
+/**
+ * Returns whether persistent disk caching for parsed character cards is enabled.
+ * @returns {boolean}
+ */
+export function isDiskCacheEnabled() {
+    return useDiskCache;
+}
+
+class DiskCache {
+    /**
+     * @type {string}
+     * @readonly
+     */
+    static DIRECTORY = 'characters';
+
+    /**
+     * @type {number}
+     * @readonly
+     */
+    static SYNC_INTERVAL = 5 * 60 * 1000;
+
+    /** @type {import('node-persist').LocalStorage | undefined} */
+    #instance;
+
+    /** @type {Promise<import('node-persist').LocalStorage> | undefined} */
+    #instancePromise;
+
+    /** @type {NodeJS.Timeout | undefined} */
+    #syncInterval;
+
+    /**
+     * Queue of user handles to sync.
+     * @type {Set<string>}
+     * @readonly
+     */
+    syncQueue = new Set();
+
+    /**
+     * Path to the cache directory.
+     * @returns {string}
+     */
+    get cachePath() {
+        return path.join(globalThis.DATA_ROOT, '_cache', DiskCache.DIRECTORY);
+    }
+
+    /**
+     * Returns the list of hashed keys in the cache.
+     * @returns {string[]}
+     */
+    get hashedKeys() {
+        return fs.readdirSync(this.cachePath);
+    }
+
+    /**
+     * Processes the synchronization queue.
+     * @returns {Promise<void>}
+     */
+    async #syncCacheEntries() {
+        try {
+            if (!useDiskCache || this.syncQueue.size === 0) {
+                return;
+            }
+
+            const directories = [...this.syncQueue].map(entry => getUserDirectories(entry));
+            this.syncQueue.clear();
+
+            await this.verify(directories);
+        } catch (error) {
+            console.error('Error while synchronizing cache entries:', error);
+        }
+    }
+
+    /**
+     * Gets the disk cache instance.
+     * @returns {Promise<import('node-persist').LocalStorage>}
+     */
+    async instance() {
+        if (this.#instance) {
+            return this.#instance;
+        }
+        if (this.#instancePromise) {
+            return this.#instancePromise;
+        }
+
+        this.#instancePromise = (async () => {
+            const instance = storage.create({
+                dir: this.cachePath,
+                ttl: false,
+                forgiveParseErrors: true,
+                expiredInterval: 0,
+                // @ts-ignore
+                maxFileDescriptors: 100,
+            });
+            await instance.init();
+            this.#instance = instance;
+            this.#syncInterval = setInterval(this.#syncCacheEntries.bind(this), DiskCache.SYNC_INTERVAL);
+            this.#syncInterval.unref?.();
+            return this.#instance;
+        })();
+
+        try {
+            return await this.#instancePromise;
+        } finally {
+            this.#instancePromise = undefined;
+        }
+    }
+
+    /**
+     * Verifies disk cache entries against existing character PNG files and prunes stale items.
+     * @param {import('../users.js').UserDirectoryList[]} directoriesList List of user directories
+     * @returns {Promise<void>}
+     */
+    async verify(directoriesList) {
+        try {
+            if (!useDiskCache) {
+                return;
+            }
+
+            const cache = await this.instance();
+            const validKeys = new Set();
+            for (const dir of directoriesList) {
+                const files = fs.readdirSync(dir.characters, { withFileTypes: true });
+                for (const file of files.filter(f => f.isFile() && path.extname(f.name).toLowerCase() === '.png')) {
+                    const filePath = path.join(dir.characters, file.name);
+                    const cacheKey = getCacheKey(filePath);
+                    validKeys.add(path.parse(cache.getDatumPath(cacheKey)).base);
+                }
+            }
+            for (const key of this.hashedKeys) {
+                if (!validKeys.has(key)) {
+                    try {
+                        await fs.promises.unlink(path.join(this.cachePath, key));
+                    } catch (error) {
+                        if (error?.code !== 'ENOENT') {
+                            throw error;
+                        }
+                    }
+                }
+            }
+        } catch (error) {
+            console.error('Error while verifying disk cache:', error);
+        }
+    }
+
+    /**
+     * Stops the background sync timer so callers and tests can shut down cleanly.
+     * @returns {void}
+     */
+    dispose() {
+        if (this.#syncInterval) {
+            clearInterval(this.#syncInterval);
+            this.#syncInterval = undefined;
+        }
+    }
+}
+
+export const diskCache = new DiskCache();
+
+/**
+ * Gets the cache key for the specified image file.
+ * @param {string} inputFile Path to the image file
+ * @returns {string} Cache key
+ */
+export function getCacheKey(inputFile) {
+    if (fs.existsSync(inputFile)) {
+        const stat = fs.statSync(inputFile);
+        return `card-v2:${inputFile}-${stat.mtimeMs}`;
+    }
+
+    return `card-v2:${inputFile}`;
+}
+
+/**
+ * Reads the character card from the specified image file using memory and disk caches.
+ * @param {string} inputFile Path to the image file
+ * @param {string} [inputFormat='png'] Source image format
+ * @returns {Promise<string | undefined>} Character card JSON payload
+ */
+export async function readCharacterData(inputFile, inputFormat = 'png') {
+    const cacheKey = getCacheKey(inputFile);
+    if (memoryCache.has(cacheKey)) {
+        return memoryCache.get(cacheKey);
+    }
+    if (useDiskCache) {
+        try {
+            const cache = await diskCache.instance();
+            const cachedData = await cache.getItem(cacheKey);
+            if (cachedData) {
+                return cachedData;
+            }
+        } catch (error) {
+            console.warn('Error while reading from disk cache:', error);
+        }
+    }
+
+    const result = await parse(inputFile, inputFormat);
+    if (getCacheKey(inputFile) === cacheKey) {
+        if (!isAndroid && !memoryCache.has(cacheKey)) {
+            memoryCache.set(cacheKey, result);
+        }
+        if (useDiskCache) {
+            try {
+                const cache = await diskCache.instance();
+                await cache.setItem(cacheKey, result);
+            } catch (error) {
+                console.warn('Error while writing to disk cache:', error);
+            }
+        }
+    }
+    return result;
+}
+
+/**
+ * Invalidates in-memory character card cache entries matching the given file paths.
+ * @param {Iterable<string>} filePaths File paths to invalidate
+ * @returns {void}
+ */
+export function invalidateCharacterCardMemoryCache(filePaths) {
+    if (!filePaths || typeof filePaths === 'string' || typeof filePaths[Symbol.iterator] !== 'function') {
+        return;
+    }
+
+    const matchers = [];
+    for (const filePath of filePaths) {
+        if (typeof filePath === 'string' && filePath.length > 0) {
+            matchers.push({ filePath, prefix: `card-v2:${filePath}` });
+        }
+    }
+    if (matchers.length === 0) {
+        return;
+    }
+
+    for (const key of [...memoryCache.keys()]) {
+        if (matchers.some(({ filePath, prefix }) => key === filePath || key.startsWith(prefix))) {
+            memoryCache.delete(key);
+        }
+    }
+}
+
+/**
+ * Queues a user handle for periodic disk cache pruning.
+ * @param {string} handle User profile handle
+ * @returns {void}
+ */
+export function queueDiskCacheSync(handle) {
+    if (useDiskCache && typeof handle === 'string' && handle.length > 0) {
+        diskCache.syncQueue.add(handle);
+    }
+}
+
+/**
+ * Primes memory and disk caches with the preferred parsed payload for a newly written PNG.
+ * @param {string} outputImagePath Written character PNG path
+ * @param {string} preferredData Preferred card JSON string (e.g., from embedded V3 chunk)
+ * @returns {Promise<void>}
+ */
+export async function primeCharacterCardCache(outputImagePath, preferredData) {
+    if (typeof outputImagePath !== 'string' || !outputImagePath || typeof preferredData !== 'string') {
+        return;
+    }
+
+    const outputCacheKey = getCacheKey(outputImagePath);
+    if (outputCacheKey) {
+        if (!isAndroid) {
+            memoryCache.set(outputCacheKey, preferredData);
+        }
+        if (useDiskCache) {
+            try {
+                const cache = await diskCache.instance();
+                await cache.setItem(outputCacheKey, preferredData);
+            } catch (error) {
+                console.warn('Error while writing output character payload to disk cache:', error);
+            }
+        }
+    }
+}
+
+const characterResourceViewBudget = Math.max(0, Number(bytes.parse(memoryCacheCapacity)) || 0);
+const characterResourceViews = new Map();
+const characterResourceViewLoads = new Map();
+const characterResourceViewBytes = new Map();
+let characterResourceViewTotalBytes = 0;
+
+function characterResourceViewSize(entry) {
+    const fieldBytes = entry.view?.values instanceof Map
+        ? [...entry.view.values.values()].reduce((total, value) => total + Buffer.byteLength(value, 'utf8'), 0)
+        : 0;
+    return Buffer.byteLength(entry.raw ?? '', 'utf8')
+        + fieldBytes
+        + Buffer.byteLength(entry.projectionText ?? '', 'utf8');
+}
+
+function dropCharacterResourceView(key) {
+    characterResourceViews.delete(key);
+    const size = characterResourceViewBytes.get(key);
+    if (size !== undefined) {
+        characterResourceViewTotalBytes -= size;
+        characterResourceViewBytes.delete(key);
+    }
+}
+
+function characterResourceCacheKey(handle, avatar) {
+    return `${handle}\0${avatar}`;
+}
+
+/**
+ * Retrieves a cached character resource view entry and refreshes its LRU recency.
+ * @param {string} handle User profile handle
+ * @param {string} avatar Character avatar filename
+ * @returns {object | undefined}
+ */
+export function getCachedCharacterResourceView(handle, avatar) {
+    if (!handle || !avatar) {
+        return undefined;
+    }
+
+    const key = characterResourceCacheKey(handle, avatar);
+    const entry = characterResourceViews.get(key);
+    if (entry !== undefined) {
+        // Refresh insertion order so active views remain at the MRU end.
+        characterResourceViews.delete(key);
+        characterResourceViews.set(key, entry);
+    }
+    return entry;
+}
+
+/**
+ * Stores a character resource view entry under the configured byte budget, evicting LRU entries as needed.
+ * @param {string} handle User profile handle
+ * @param {string} avatar Character avatar filename
+ * @param {object} entry Resource view cache entry
+ * @returns {void}
+ */
+export function rememberCharacterResourceView(handle, avatar, entry) {
+    if (!handle || !avatar || !entry || characterResourceViewBudget <= 0) {
+        return;
+    }
+
+    const key = characterResourceCacheKey(handle, avatar);
+    const size = characterResourceViewSize(entry);
+    if (size > characterResourceViewBudget) {
+        dropCharacterResourceView(key);
+        return;
+    }
+
+    dropCharacterResourceView(key);
+    while (characterResourceViewTotalBytes + size > characterResourceViewBudget) {
+        const oldestKey = characterResourceViews.keys().next().value;
+        if (oldestKey === undefined) {
+            break;
+        }
+        dropCharacterResourceView(oldestKey);
+    }
+
+    characterResourceViews.set(key, entry);
+    characterResourceViewBytes.set(key, size);
+    characterResourceViewTotalBytes += size;
+}
+
+/**
+ * Coalesces concurrent resource view builds for the same `(handle, avatar)` pair.
+ * @template T
+ * @param {string} handle User profile handle
+ * @param {string} avatar Character avatar filename
+ * @param {() => Promise<T>} loader Async builder invoked when no load is in flight
+ * @returns {Promise<T>}
+ */
+export async function getOrStartResourceViewLoad(handle, avatar, loader) {
+    if (!handle || !avatar) {
+        throw new TypeError('Expected non-empty handle and avatar.');
+    }
+    if (typeof loader !== 'function') {
+        throw new TypeError('Expected a resource view loader function.');
+    }
+
+    const key = characterResourceCacheKey(handle, avatar);
+    const pending = characterResourceViewLoads.get(key);
+    if (pending) {
+        return pending;
+    }
+
+    const loading = (async () => await loader())();
+    characterResourceViewLoads.set(key, loading);
+    try {
+        return await loading;
+    } finally {
+        if (characterResourceViewLoads.get(key) === loading) {
+            characterResourceViewLoads.delete(key);
+        }
+    }
+}
+
+/**
+ * Invalidates the cached resource view and any pending load promise for `(handle, avatar)`.
+ * @param {string} handle User profile handle
+ * @param {string} avatar Character avatar filename
+ * @returns {void}
+ */
+export function invalidateCharacterResourceView(handle, avatar) {
+    if (handle && avatar) {
+        const key = characterResourceCacheKey(handle, avatar);
+        dropCharacterResourceView(key);
+        characterResourceViewLoads.delete(key);
+    }
+}
+
+/**
+ * Invalidates both card memory cache entries and resource views for a character mutation.
+ * @param {string} handle User profile handle
+ * @param {object} [targets]
+ * @param {Iterable<string>} [targets.filePaths=[]] Character PNG paths to clear from memoryCache
+ * @param {Iterable<string>} [targets.avatars=[]] Character avatar filenames to clear from resource views
+ * @returns {void}
+ */
+export function invalidateAllCharacterCaches(handle, targets = {}) {
+    const { filePaths = [], avatars = [] } = targets || {};
+    invalidateCharacterCardMemoryCache(filePaths);
+    if (!handle || !avatars || typeof avatars === 'string' || typeof avatars[Symbol.iterator] !== 'function') {
+        return;
+    }
+    for (const avatar of avatars) {
+        if (typeof avatar === 'string' && avatar.length > 0) {
+            invalidateCharacterResourceView(handle, avatar);
+        }
+    }
+}
+
+/**
+ * Returns the cached or newly built private representation for a single character field.
+ * @param {object} entry Cached resource view entry
+ * @param {string} account Authenticated user handle
+ * @param {string} avatar Character avatar filename
+ * @param {string} fieldPath JSON Pointer field path
+ * @returns {object}
+ */
+export function getCharacterFieldRepresentation(entry, account, avatar, fieldPath) {
+    let representation = entry.fieldRepresentations.get(fieldPath);
+    if (!representation) {
+        representation = createPrivateRepresentation({
+            account,
+            resource: `character:${avatar}:field:${fieldPath}`,
+            text: entry.view.values.get(fieldPath),
+            contentType: 'application/json; charset=utf-8',
+        });
+        entry.fieldRepresentations.set(fieldPath, representation);
+    }
+    return representation;
+}
+
+/**
+ * Returns the cached or newly built private representation for a character runtime projection.
+ * @param {object} entry Cached resource view entry
+ * @param {string} account Authenticated user handle
+ * @param {string} avatar Character avatar filename
+ * @returns {object}
+ */
+export function getCharacterProjectionRepresentation(entry, account, avatar) {
+    if (!entry.projectionRepresentation) {
+        entry.projectionRepresentation = createPrivateRepresentation({
+            account,
+            resource: `character:${avatar}:projection`,
+            text: entry.projectionText,
+            contentType: 'application/json; charset=utf-8',
+        });
+    }
+    return entry.projectionRepresentation;
+}
+
+/**
+ * Returns the cached or newly built private representation for the character fields directory.
+ * @param {object} entry Cached resource view entry
+ * @param {string} account Authenticated user handle
+ * @param {string} avatar Character avatar filename
+ * @returns {object}
+ */
+export function getCharacterFieldsDirectoryRepresentation(entry, account, avatar) {
+    if (!entry.fieldsDirectoryRepresentation) {
+        const fields = entry.view.fields.map((fieldPath) => ({
+            path: fieldPath,
+            etag: getCharacterFieldRepresentation(entry, account, avatar, fieldPath).etag,
+        }));
+        const projection = getCharacterProjectionRepresentation(entry, account, avatar);
+        entry.fieldsDirectoryRepresentation = createPrivateRepresentation({
+            account,
+            resource: `character:${avatar}:fields`,
+            text: JSON.stringify({
+                rawLayout: entry.view.rawLayout,
+                fields,
+                projection: { etag: projection.etag },
+            }),
+            contentType: 'application/json; charset=utf-8',
+        });
+    }
+    return entry.fieldsDirectoryRepresentation;
+}
