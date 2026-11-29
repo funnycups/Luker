@@ -304,6 +304,9 @@ async function prepareExportCharacterCard(owner, avatarUrl, rawJsonText, include
     } catch {
         throw new CharacterValidationError('Invalid character card JSON.');
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new CharacterValidationError('Invalid character card JSON.');
+    }
 
     const jsonObject = getStoredCharaCardV2(parsed);
     const warnings = [];
@@ -766,7 +769,12 @@ export async function exportCharacter(owner, avatarUrl, { format, includeSkills 
         };
     }
 
-    const rawJson = await readCharacterData(filePath);
+    let rawJson;
+    try {
+        rawJson = await readCharacterData(filePath);
+    } catch (error) {
+        throw new CharacterValidationError('Failed to read character card.', { details: error?.message });
+    }
     if (rawJson === undefined) {
         throw new CharacterValidationError('Failed to read character card.');
     }
@@ -1381,11 +1389,10 @@ export async function bulkMergeCharacterAttributes(owner, { avatars, data, filte
  */
 export async function deleteCharacter(owner, { avatarUrl, deleteChats = false, skipAssetCascade = false, syncGate = true } = {}) {
     const handle = resolveHandle(owner);
-    const avatarPath = resolveCharacterPath(owner, avatarUrl);
-
-    if (avatarUrl !== sanitize(avatarUrl)) {
+    if (typeof avatarUrl === 'string' && avatarUrl && avatarUrl !== sanitize(avatarUrl)) {
         throw new CharacterForbiddenError('Malicious filename prevented');
     }
+    const avatarPath = resolveCharacterPath(owner, avatarUrl);
 
     const dirName = avatarUrl.replace(/\.png$/i, '');
     if (!dirName.length) {
@@ -1587,7 +1594,7 @@ export async function importCharacter(owner, { filePath, format, preservedName, 
                 });
 
                 if (!fileName) {
-                    throw new CharacterValidationError('Failed to import character.');
+                    throw new CharacterValidationError('Failed to import character.', { code: 'import_empty' });
                 }
 
                 const charId = fileName.replace(/\.png$/i, '');

@@ -168,7 +168,7 @@ import { flushSettingsBackups, init as settingsInit } from './endpoints/settings
 import { ServerStartup, setupPrivateEndpoints } from './server-startup.js';
 import { verifyWsTicket } from './ws-ticket-router.js';
 import { createDeliveryServer } from './ws-delivery.js';
-import { diskCache } from './endpoints/characters.js';
+import { diskCache } from './characters/cache.js';
 import { migrateFlatSecrets } from './endpoints/secrets.js';
 import { migrateGroupChatsMetadataFormat } from './endpoints/groups.js';
 import { migrateLegacyThemesForAllUsers } from './themes/theme-migration.js';

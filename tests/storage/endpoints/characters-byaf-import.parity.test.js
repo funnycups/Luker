@@ -22,7 +22,8 @@ import request from 'supertest';
 import AdmZip from 'adm-zip';
 
 import { ENDPOINT_HARNESSES, makeEndpointHarness } from '../harness/endpoint-harness.js';
-import { router as charactersRouter, diskCache } from '../../../src/endpoints/characters.js';
+import { diskCache } from '../../../src/characters/cache.js';
+import { router as charactersRouter } from '../../../src/endpoints/characters.js';
 import { getChatRepo } from '../../../src/storage/index.js';
 
 const __filename = fileURLToPath(import.meta.url);

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import AdmZip from 'adm-zip';
 
-import { read as readCardChunk, write as writeCardChunk } from '../src/character-card-parser.js';
+import { read as readCardChunk, stripCharacterMetadata, write as writeCardChunk } from '../src/character-card-parser.js';
 import {
     diskCache,
     getCachedCharacterResourceView,
@@ -504,7 +504,9 @@ describe.each([
     });
 
     test('deleteCharacter enforces asset cascade, shared-name fail-closed protection, forbidden unsanitized names, and cache invalidation', async () => {
-        await expect(deleteCharacter(owner, { avatarUrl: 'Bad:Name.png' })).rejects.toBeInstanceOf(CharacterForbiddenError);
+        for (const forbiddenAvatar of ['Bad:Name.png', '.', '..', 'foo\\bar.png']) {
+            await expect(deleteCharacter(owner, { avatarUrl: forbiddenAvatar })).rejects.toBeInstanceOf(CharacterForbiddenError);
+        }
 
         const alicePath = seedCardFile(directories.characters, 'Alice.png', {
             spec: 'chara_card_v2',
@@ -615,6 +617,12 @@ describe.each([
 
         // On-disk card remains byte-identical
         expect(fs.readFileSync(cardPath).equals(beforeBytes)).toBe(true);
+
+        // Corrupt / metadata-less PNG yields CharacterValidationError on JSON export
+        fs.writeFileSync(path.join(directories.characters, 'Corrupt.png'), 'not-a-png');
+        fs.writeFileSync(path.join(directories.characters, 'NoMeta.png'), stripCharacterMetadata(fs.readFileSync(seedPath)));
+        await expect(exportCharacter(owner, 'Corrupt.png', { format: 'json' })).rejects.toBeInstanceOf(CharacterValidationError);
+        await expect(exportCharacter(owner, 'NoMeta.png', { format: 'json' })).rejects.toBeInstanceOf(CharacterValidationError);
     });
 
     test('importCharacter fixes Gradio chat field, preserves caller source filePath across all formats, and supports preservedName/preservedChat', async () => {

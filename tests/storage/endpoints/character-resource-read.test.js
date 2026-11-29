@@ -9,10 +9,10 @@ import { fileURLToPath } from 'node:url';
 import request from 'supertest';
 
 import { ENDPOINT_HARNESSES, makeEndpointHarness } from '../harness/endpoint-harness.js';
+import { diskCache } from '../../../src/characters/cache.js';
 import { router as charactersRouter } from '../../../src/endpoints/characters.js';
 import { write as writeCardChunk, read as readCard } from '../../../src/character-card-parser.js';
 import { getChatRepo } from '../../../src/storage/index.js';
-import { diskCache } from '../../../src/endpoints/characters.js';
 import { assembleCharacterRaw } from '../../../src/character-resource-view.js';
 import { applyPatch } from '../../../public/scripts/util/fast-json-patch.js';
 

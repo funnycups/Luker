@@ -985,7 +985,7 @@ export async function enumerateChatFile(chatAbsPath, chatFileName, categoryPath)
 }
 
 /**
- * character sidecar 命名 infix(与 src/endpoints/characters.js:40 保持一致).
+ * character sidecar 命名 infix(与 src/characters/state.js 保持一致).
  * 注意与 chat sidecar `.luker-state.` 不同 · 别混.
  */
 const CHARACTER_SIDECAR_INFIX = '.state.';

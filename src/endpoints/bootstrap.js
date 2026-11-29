@@ -1,7 +1,7 @@
 import express from 'express';
 
 import { getConfigValue, getImages } from '../util.js';
-import { getCharactersSnapshot } from './characters.js';
+import { getCharactersSnapshot } from '../characters/service.js';
 import { getGroupsSnapshot } from './groups.js';
 import { SecretManager } from './secrets.js';
 import { buildSettingsResponse } from './settings.js';
@@ -29,7 +29,7 @@ router.post('/bootstrap', async (request, response) => {
         const directories = request.user.directories;
         const handle = request.user.profile.handle;
         const includeSettings = request.body?.includeSettings !== false;
-        const charactersPromise = getCharactersSnapshot(directories, { useShallowCharacters: true, handle });
+        const charactersPromise = getCharactersSnapshot({ handle, directories }, { shallow: true });
         const groupsPromise = getGroupsSnapshot(handle);
         const settings = includeSettings
             ? await buildSettingsResponse(request, {
