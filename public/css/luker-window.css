@@ -22,6 +22,7 @@
     border: 0;
     background: transparent;
     overflow: hidden;
+    overflow: clip;
     z-index: 10050;
     font-family: var(--dw-font);
     font-size: 13px;
@@ -287,6 +288,8 @@ dialog.dw-layer::backdrop {
 .dw-scrim {
     position: absolute;
     inset: 0;
+    touch-action: none;
+    overscroll-behavior: none;
     background: var(--dw-scrim);
     animation: dw-fade 160ms ease-out;
 }
@@ -422,10 +425,12 @@ dialog.dw-layer::backdrop {
     width: 150px;
     padding: 10px 8px;
     border-right: 1px solid var(--dw-border);
+    background: var(--dw-surface);
     display: flex;
     flex-direction: column;
     gap: 2px;
     overflow: auto;
+    overscroll-behavior: contain;
 }
 
 .dw-tab {
@@ -497,8 +502,12 @@ dialog.dw-layer::backdrop {
     position: relative;
     flex: 1;
     min-width: 0;
-    overflow: auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
     overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    background: var(--dw-surface);
     padding: 18px 20px 0;
 }
 
@@ -521,9 +530,14 @@ dialog.dw-layer::backdrop {
     display: flex;
     flex-direction: column;
     gap: 16px;
+    min-width: 0;
     min-height: 100%;
     padding-bottom: 20px;
     animation: dw-page 160ms var(--dw-ease);
+}
+
+.dw-body > * {
+    min-width: 0;
 }
 
 @keyframes dw-page {
@@ -1461,14 +1475,54 @@ details[open] > summary .dw-chev {
 /* ---------- phone: same centered window, nav across the top ---------- */
 
 @media (max-width: 640px) {
+    .dw-scrim {
+        animation: none;
+    }
+
+    /* Keep rounded overflow clipping and transform/animation off .dw-win on mobile
+     * so Android Chromium does not drop raster paint on inner scroll layers. */
     .dw-win {
+        left: 8px;
+        top: 16px;
         width: calc(100vw - 16px);
         height: calc(100dvh - 32px);
-        border-radius: 16px;
+        transform: none;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+        overflow: visible;
+        animation: none;
     }
 
     .dw-titlebar {
         cursor: default;
+        border-radius: 16px 16px 0 0;
+        border: 1px solid var(--dw-border-strong);
+        border-bottom: 1px solid var(--dw-border);
+        overflow: hidden;
+        overflow: clip;
+    }
+
+    .dw-shell {
+        background: var(--dw-surface);
+        border-radius: 0 0 16px 16px;
+        border: 1px solid var(--dw-border-strong);
+        border-top: 0;
+        overflow: hidden;
+        overflow: clip;
+    }
+
+    .dw-body,
+    .dw-themes,
+    .dw-pop,
+    .dw-menu,
+    .dw-modal,
+    .dw-toast {
+        animation: none;
+    }
+
+    .dw-modal {
+        border-radius: 16px;
     }
 }
 
@@ -1485,7 +1539,17 @@ details[open] > summary .dw-chev {
         border-right: 0;
         border-bottom: 1px solid var(--dw-border);
         overflow-x: auto;
+        overscroll-behavior-x: contain;
+        -webkit-overflow-scrolling: touch;
         scrollbar-width: none;
+    }
+
+    .dw-rail::-webkit-scrollbar {
+        display: none;
+    }
+
+    .dw-body {
+        animation: none;
     }
 
     .dw-tab {
@@ -1567,11 +1631,11 @@ details[open] > summary .dw-chev {
     .dw-grid2,
     .dw-grid-ep,
     .dw-radios {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .dw-setrow {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
         gap: 8px;
     }
 

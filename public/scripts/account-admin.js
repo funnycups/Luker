@@ -1616,9 +1616,13 @@ export class AdminPages {
      */
     onAction(act, el) {
         switch (act) {
-            case 'adm-seg':
+            case 'adm-seg': {
+                if (this.seg === el.dataset.seg) return;
                 this.seg = el.dataset.seg;
-                return this.w.render();
+                const main = this.w.root.querySelector('.dw-main');
+                if (main) main.scrollTop = 0;
+                return this.w.rerender();
+            }
             case 'adm-filter':
                 this.filter = el.dataset.filter;
                 return this.w.rerender();
