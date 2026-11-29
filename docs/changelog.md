@@ -36,6 +36,15 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added dark-mode adaptive Luker logos across web pages, browser tabs, Windows system tray, and desktop, iOS, Android, and HarmonyOS app icons.
 - Refined long-draft input bar expansion with smooth transitions, floating rounded styling in the Lens theme on desktop, and improved spacing across built-in themes.
 
+### Third-Party Extensions
+
+- Fixed extension stylesheet loading hanging on duplicate or colliding extension names and fixed manifest loading-order sorting when loading order is omitted.
+
+### Platform
+
+- Fixed slow or failing extensions blocking World Info entry display, character world book navigation, and other core interface bindings during startup.
+- Added persistent startup state snapshots to web, desktop, Android, iOS, and HarmonyOS diagnostics exports and fixed Android console object logs collapsing into plain object placeholders.
+
 ## v2.9.0 (2026-11-28)
 
 ### Documentation

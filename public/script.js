@@ -338,6 +338,8 @@ import { installFrontendLogCapture, setFrontendConsoleDebugLoggingEnabled } from
 import { initDebugExportButton } from './scripts/debug-export.js';
 import { initDebugMenuCapture } from './scripts/debug-menu-capture.js';
 import { initAndroidDebugTrail } from './scripts/luker-android-debug-trail.js';
+import { startupDiagnostics } from './scripts/lib/startup-diagnostics.js';
+import { runStartupTasks } from './scripts/lib/startup-runner.js';
 import { currentUser, getConfigValidationMessage, isAdmin, setUserControls } from './scripts/user.js';
 import './scripts/sync-status.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup, callGenericPopup, fixToastrForDialogs } from './scripts/popup.js';
@@ -2196,6 +2198,8 @@ export async function pingServer() {
 
 //MARK: firstLoadInit
 async function firstLoadInit() {
+    startupDiagnostics.begin();
+    startupDiagnostics.enterStage('csrf-and-ws');
     console.debug('[init] firstLoadInit start');
     performance.mark('[init] start');
     installSettingsGetRequestInterceptor();
@@ -2281,6 +2285,8 @@ async function firstLoadInit() {
         } catch { /* toastr may not be ready yet */ }
     }
 
+    startupDiagnostics.completeStage('csrf-and-ws');
+    startupDiagnostics.enterStage('settings');
     console.debug('[init] csrf-token done, showing loader');
     showLoader();
     const clientVersionPromise = getClientVersion();
@@ -2351,6 +2357,11 @@ async function firstLoadInit() {
         console.debug('[init] loader hidden');
         performance.mark('[init] loader hidden');
     }
+    startupDiagnostics.completeStage('settings');
+    const startupTaskFailures = [];
+    const onStartupTaskError = (failure) => startupTaskFailures.push(failure);
+
+    startupDiagnostics.enterStage('batch-1');
     await fixViewport();
     await yieldToBrowser();
     console.debug('[init] initPresetManager start');
@@ -2364,98 +2375,154 @@ async function firstLoadInit() {
     }
 
     console.debug('[init] startup tasks batch 1 start');
-    await runStartupTasks([
-        () => initTags(),
-        () => initBookmarks(),
-        () => initBackgrounds(),
-        () => initAuthorsNote(),
-        () => getUserAvatars(true, user_avatar),
-        () => getCharacters(),
-    ]);
+    await runStartupTasks('batch-1', [
+        { name: 'initTags', run: () => initTags() },
+        { name: 'initBookmarks', run: () => initBookmarks() },
+        { name: 'initBackgrounds', run: () => initBackgrounds() },
+        { name: 'initAuthorsNote', run: () => initAuthorsNote() },
+        { name: 'getUserAvatars', run: () => getUserAvatars(true, user_avatar) },
+        { name: 'getCharacters', run: () => getCharacters() },
+    ], { diagnostics: startupDiagnostics, onTaskError: onStartupTaskError });
     console.debug('[init] startup tasks batch 1 done');
     performance.mark('[init] batch1 done');
+    startupDiagnostics.completeStage('batch-1');
     await yieldToBrowser();
 
     const shouldAutoloadCurrentChat = Boolean(power_user.auto_load_chat && (active_character || active_group));
     if (!shouldAutoloadCurrentChat) {
+        startupDiagnostics.enterStage('welcome-screen');
         console.debug('[init] openWelcomeScreen start');
         await openWelcomeScreen({ force: true });
         console.debug('[init] openWelcomeScreen done');
+        startupDiagnostics.completeStage('welcome-screen');
         await yieldToBrowser();
     }
 
-    console.debug('[init] startup tasks batch 2 start (extensions)');
-    await runStartupTasks([
-        () => initTextGenModelSelects(),
-        () => initSystemMessages(),
-        () => initAnnouncements(),
-        () => {
-            void initWhatsNew({
-                getRequestHeaders,
-                getLocale: getCurrentLocale,
-                translate,
-                waitForAnnouncements: whenCriticalAnnouncementsDone,
-            });
+    // Bind pure-sync, zero-network core UI handlers after first paint and
+    // before third-party extension activation so a slow or broken extension
+    // cannot leave core panels (such as World Info) unresponsive.
+    startupDiagnostics.enterStage('core-ui');
+    console.debug('[init] startup tasks core-ui start');
+    await runStartupTasks('core-ui', [
+        { name: 'initTextGenModelSelects', run: () => initTextGenModelSelects() },
+        { name: 'initWorldInfo', run: () => initWorldInfo() },
+        { name: 'initHorde', run: () => initHorde() },
+        { name: 'initStats', run: () => initStats() },
+        { name: 'initCfg', run: () => initCfg() },
+        { name: 'initLogprobs', run: () => initLogprobs() },
+        { name: 'initInputMarkdown', run: () => initInputMarkdown() },
+        { name: 'initServerHistory', run: () => initServerHistory() },
+        { name: 'initSettingsSearch', run: () => initSettingsSearch() },
+        { name: 'initBulkEdit', run: () => initBulkEdit() },
+        { name: 'initReasoning', run: () => initReasoning() },
+        { name: 'initDataMaid', run: () => initDataMaid() },
+        { name: 'initItemizedPrompts', run: () => initItemizedPrompts() },
+        { name: 'initAccessibility', run: () => initAccessibility() },
+        { name: 'initSwipePicker', run: () => initSwipePicker() },
+        { name: 'initWorkbench', run: () => initWorkbench() },
+        { name: 'addDebugFunctions', run: () => addDebugFunctions() },
+        {
+            name: 'registerSkillEmbedLifecycle',
+            run: () => {
+                // Hook the skills embed lifecycle (import dialogs, preset export
+                // bundling, delete cascades) into the core boot sequence so it
+                // works whether or not the orchestrator extension is enabled.
+                registerSkillEmbedLifecycle({ context: getContext(), t: translate });
+            },
         },
-        () => initExtensions(),
-        () => bootstrapExtensions(),
-        () => initExtensionSlashCommands(),
-        () => ToolManager.initToolSlashCommands(),
-        () => initTokenizers(),
-        () => initPersonas(),
-        () => initSlashCommandAutoComplete(),
-        () => loadMacroAutoCompleteModule().then(({ initMacroAutoComplete }) => initMacroAutoComplete()),
-    ]);
+        {
+            name: 'bindPresetDeleteCacheInvalidation',
+            run: () => {
+                // Drop the batched preset-state read cache for a preset the
+                // moment PRESET_DELETED fires. The server-side PresetRepo.delete
+                // is now atomic (main doc + every sidecar in one transaction),
+                // so this is purely local cleanup so subsequent
+                // getPresetStateBatch calls don't return stale rows for a name
+                // that has just been deleted (or reused for a new preset).
+                eventSource.on(event_types.PRESET_DELETED, async ({ apiId, name } = {}) => {
+                    if (!apiId || !name) return;
+                    await invalidateAllPresetStateRequestCache({ apiId, name });
+                });
+            },
+        },
+    ], { diagnostics: startupDiagnostics, onTaskError: onStartupTaskError });
+    console.debug('[init] startup tasks core-ui done');
+    performance.mark('[init] core-ui done');
+    startupDiagnostics.completeStage('core-ui');
+
+    startupDiagnostics.enterStage('extensions');
+    console.debug('[init] startup tasks batch 2 start (extensions)');
+    await runStartupTasks('extensions', [
+        { name: 'initSystemMessages', run: () => initSystemMessages() },
+        { name: 'initAnnouncements', run: () => initAnnouncements() },
+        {
+            name: 'initWhatsNew',
+            run: () => {
+                void initWhatsNew({
+                    getRequestHeaders,
+                    getLocale: getCurrentLocale,
+                    translate,
+                    waitForAnnouncements: whenCriticalAnnouncementsDone,
+                });
+            },
+        },
+        { name: 'initExtensions', run: () => initExtensions() },
+        { name: 'bootstrapExtensions', run: () => bootstrapExtensions() },
+        { name: 'initExtensionSlashCommands', run: () => initExtensionSlashCommands() },
+        { name: 'ToolManager.initToolSlashCommands', run: () => ToolManager.initToolSlashCommands() },
+        { name: 'initTokenizers', run: () => initTokenizers() },
+        { name: 'initPersonas', run: () => initPersonas() },
+        { name: 'initSlashCommandAutoComplete', run: () => initSlashCommandAutoComplete() },
+        { name: 'initMacroAutoComplete', run: () => loadMacroAutoCompleteModule().then(({ initMacroAutoComplete }) => initMacroAutoComplete()) },
+    ], { diagnostics: startupDiagnostics, onTaskError: onStartupTaskError });
     console.debug('[init] startup tasks batch 2 done');
     performance.mark('[init] batch2 done');
+    startupDiagnostics.completeStage('extensions');
     await yieldToBrowser();
 
+    startupDiagnostics.enterStage('post-extensions');
     console.debug('[init] startup tasks batch 3 start');
-    await runStartupTasks([
-        () => initWorldInfo(),
-        () => initHorde(),
-        () => initRossMods(),
-        () => initStats(),
-        () => initCfg(),
-        () => initLogprobs(),
-        () => initInputMarkdown(),
-        () => initServerHistory(),
-        () => initSettingsSearch(),
-        () => initBulkEdit(),
-        () => initReasoning(),
-        () => initScrapers(),
-        () => initCustomSelectedSamplers(),
-        () => initDataMaid(),
-        () => initItemizedPrompts(),
-        () => initAccessibility(),
-        () => initSwipePicker(),
-        () => initWorkbench(),
-        () => addDebugFunctions(),
-        () => doDailyExtensionUpdatesCheck(),
-        () => {
-            // Hook the skills embed lifecycle (import dialogs, preset export
-            // bundling, delete cascades) into the core boot sequence so it
-            // works whether or not the orchestrator extension is enabled.
-            registerSkillEmbedLifecycle({ context: getContext(), t: translate });
-        },
-        () => {
-            // Drop the batched preset-state read cache for a preset the
-            // moment PRESET_DELETED fires. The server-side PresetRepo.delete
-            // is now atomic (main doc + every sidecar in one transaction),
-            // so this is purely local cleanup so subsequent
-            // getPresetStateBatch calls don't return stale rows for a name
-            // that has just been deleted (or reused for a new preset).
-            eventSource.on(event_types.PRESET_DELETED, async ({ apiId, name } = {}) => {
-                if (!apiId || !name) return;
-                await invalidateAllPresetStateRequestCache({ apiId, name });
-            });
-        },
-    ]);
+    await runStartupTasks('post-extensions', [
+        { name: 'initRossMods', run: () => initRossMods() },
+        { name: 'initScrapers', run: () => initScrapers() },
+        { name: 'initCustomSelectedSamplers', run: () => initCustomSelectedSamplers() },
+        { name: 'doDailyExtensionUpdatesCheck', run: () => doDailyExtensionUpdatesCheck() },
+    ], { diagnostics: startupDiagnostics, onTaskError: onStartupTaskError });
     console.debug('[init] startup tasks batch 3 done');
     performance.mark('[init] batch3 done');
-    await eventSource.emit(event_types.APP_INITIALIZED);
-    await eventSource.emit(event_types.APP_READY);
+    startupDiagnostics.completeStage('post-extensions');
+
+    startupDiagnostics.enterStage('app-ready');
+    await runStartupTasks('app-ready', [
+        {
+            name: 'APP_INITIALIZED',
+            run: async () => {
+                await eventSource.emit(event_types.APP_INITIALIZED);
+                startupDiagnostics.markAppInitialized();
+            },
+        },
+        {
+            name: 'APP_READY',
+            run: async () => {
+                await eventSource.emit(event_types.APP_READY);
+                startupDiagnostics.markAppReady();
+            },
+        },
+    ], { diagnostics: startupDiagnostics, onTaskError: onStartupTaskError });
+    startupDiagnostics.completeStage('app-ready');
+
     initialStartupReady = true;
+    startupDiagnostics.complete();
+    if (startupTaskFailures.length > 0) {
+        const failedNames = startupTaskFailures.map((failure) => failure.name).join(', ');
+        try {
+            toastr.error(
+                t`Startup initialization failed for: ${failedNames}`,
+                t`Error`,
+                { timeOut: 0, extendedTimeOut: 0, preventDuplicates: true },
+            );
+        } catch { /* toastr may be unavailable in non-UI environments */ }
+    }
     void warmPreloadFullSettings({ apiIds: Array.from(new Set([activePresetApiId({ main_api }), 'openai'])) });
     console.debug('[init] firstLoadInit complete');
     performance.mark('[init] complete');
@@ -2466,13 +2533,6 @@ async function fixViewport() {
     document.body.style.position = 'absolute';
     await delay(1);
     document.body.style.position = '';
-}
-
-function runStartupTasks(tasks) {
-    return tasks.reduce(
-        (chain, task) => chain.then(() => task()),
-        Promise.resolve(),
-    );
 }
 
 async function yieldToBrowser() {
@@ -23392,5 +23452,10 @@ jQuery(async function () {
     });
 
     // Added here to prevent execution before script.js is loaded and get rid of quirky timeouts
-    await firstLoadInit();
+    try {
+        await firstLoadInit();
+    } catch (error) {
+        startupDiagnostics.failFatal(error);
+        console.error('[init] firstLoadInit failed:', error);
+    }
 });

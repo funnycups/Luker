@@ -8538,5 +8538,6 @@
     "Clean up": "開始清理",
     "This will permanently delete ${0} old backup(s) (${1}) across all users, keeping up to ${2} backup(s) per chat and settings file and up to ${3} total chat backup(s) per user.": "此操作將永久刪除所有使用者共 ${0} 份舊備份（${1}），每個聊天與設定檔案最多保留 ${2} 份備份，每位使用者最多保留 ${3} 份聊天備份。",
     "This will permanently delete ${0} old backup(s) (${1}) across all users, keeping up to ${2} backup(s) per chat and settings file.": "此操作將永久刪除所有使用者共 ${0} 份舊備份（${1}），每個聊天與設定檔案最多保留 ${2} 份備份。",
-    "Cleaned up ${0} old backup(s) (${1} freed).": "已清理 ${0} 份舊備份（釋放 ${1}）。"
+    "Cleaned up ${0} old backup(s) (${1} freed).": "已清理 ${0} 份舊備份（釋放 ${1}）。",
+    "Startup initialization failed for: ${0}": "啟動初始化失敗：${0}"
 }
