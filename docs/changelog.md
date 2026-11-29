@@ -4,6 +4,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ## Unreleased
 
+### Documentation
+
+- Updated the [Server Plugin Development](/development/server-plugin) guide with the typed host context API reference, TypeScript declarations, and worked examples.
+
 ### Connections & Models
 
 - Fixed unsupported request parameters, reasoning effort mappings, and context limits across chat completion providers and OpenAI-compatible proxies, and added the Extra high reasoning effort option for Google AI Studio and Vertex AI.
@@ -25,12 +29,18 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Storage & Sync
 
 - Added keep-latest pruning for native chat and settings backups in Clean-Up and the chat backups list, alongside an immediate cleanup action in Backup Settings to apply retention limits to existing backup files.
+- Fixed database storage backends creating leftover chat sync files and empty chat directories on disk, and rejected optimistic-concurrency chat saves when stored integrity metadata is missing.
 
 ### Memory Graph
 
 - Added multi-turn tool continuation for memory extraction with a configurable Max follow-up rounds per extraction setting, returning partial reasoning and tool results to the model until extraction completes while retrying immediately when no tools are called.
 - Fixed nested code fences in the default Extraction Template and duplicate outer retries after extraction tool retries are exhausted.
 - Fixed duplicate node fields and Memory Graph's own world book entries being included in recall and extraction requests.
+
+### Character Cards
+
+- Fixed renaming a character card overwriting a sibling card whose name differs only by leading or trailing whitespace, fixed card renames and deletions leaving stale disk cache entries or old thumbnails, and fixed disk cache verification pruning valid cached entries.
+- Fixed Gradio JSON character imports dropping the character chat name, fixed BYAF imports writing orphan chat or background files for empty filenames, and rejected dot-only character names when creating or importing JSON cards.
 
 ### World Info
 
@@ -46,6 +56,11 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Notifications
 
 - Enabled countdown progress bars by default on auto-dismissing notifications with theme-adaptive colors and semantic accent bars in the built-in Lens theme.
+
+### Server Plugins
+
+- Added a typed host context API for server plugins exposing host metadata, configuration, event hooks, user lookup, chat and character services, sync-gated storage, per-user plugin state, secrets, skills, and cleanup hooks.
+- Fixed server plugin routes bypassing the shared storage error handler and fixed a failing plugin exit hook aborting cleanup for remaining plugins.
 
 ### Third-Party Extensions
 
