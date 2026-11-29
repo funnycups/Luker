@@ -7,6 +7,7 @@ import * as isomorphicGit from 'isomorphic-git';
 import http from 'isomorphic-git/http/node';
 import { default as git, CheckRepoActions } from 'simple-git';
 import { canFallbackToBuiltinGit, shouldUseSystemGit } from './git/client.js';
+import { createHostDescriptor, createPluginContext } from './plugin-context.js';
 import { getConfigValue, color } from './util.js';
 
 const getConfiguredGitBackend = () => getConfigValue('git.backend', 'auto');
@@ -610,18 +611,48 @@ const isESModule = (file) => path.extname(file) === '.mjs';
  * be called before the server shuts down.
  */
 export async function loadPlugins(app, pluginsPath) {
-    try {
-        const exitHooks = [];
-        const emptyFn = () => { };
+    /** @type {Array<{ id: string, fn: Function }>} */
+    const exitEntries = [];
+    /** @type {string[]} */
+    const batchPluginIds = [];
+    let cleanupStarted = false;
+    /** @type {Promise<void> | null} */
+    let cleanupPromise = null;
+    const isCleanupStarted = () => cleanupStarted;
 
+    // Call all plugin exit hooks independently and isolate failures
+    const cleanup = () => {
+        if (!cleanupPromise) {
+            cleanupStarted = true;
+            cleanupPromise = (async () => {
+                try {
+                    const outcomes = await Promise.allSettled(
+                        exitEntries.map(async ({ fn }) => await fn()),
+                    );
+                    outcomes.forEach((outcome, index) => {
+                        if (outcome.status === 'rejected') {
+                            console.error(`Failed to clean up server plugin '${exitEntries[index].id}':`, outcome.reason);
+                        }
+                    });
+                } finally {
+                    for (const id of batchPluginIds) {
+                        loadedPlugins.delete(id);
+                    }
+                }
+            })();
+        }
+        return cleanupPromise;
+    };
+
+    try {
         // Server plugins are disabled.
         if (!enableServerPlugins) {
-            return emptyFn;
+            return cleanup;
         }
 
         // Plugins directory does not exist.
         if (!fs.existsSync(pluginsPath)) {
-            return emptyFn;
+            return cleanup;
         }
 
         // Android stores plugins outside the runtime. Import through its prepared
@@ -635,40 +666,73 @@ export async function loadPlugins(app, pluginsPath) {
 
         // No plugins to load.
         if (files.length === 0) {
-            return emptyFn;
+            return cleanup;
         }
 
         await updatePlugins(pluginsPath);
 
+        const host = await createHostDescriptor();
+        const persistentPluginsRoot = path.resolve(pluginsPath);
+
         for (const file of files) {
             const pluginFilePath = path.join(loadPath, file);
 
-            if (fs.statSync(pluginFilePath).isDirectory()) {
-                await loadFromDirectory(app, pluginFilePath, exitHooks);
-                continue;
-            }
+            try {
+                if (fs.statSync(pluginFilePath).isDirectory()) {
+                    await loadFromDirectory(
+                        app,
+                        pluginFilePath,
+                        exitEntries,
+                        host,
+                        batchPluginIds,
+                        path.resolve(persistentPluginsRoot, file),
+                        isCleanupStarted,
+                    );
+                    continue;
+                }
 
-            // Not a JavaScript file.
-            if (!isCommonJS(file) && !isESModule(file)) {
-                continue;
-            }
+                // Not a JavaScript file.
+                if (!isCommonJS(file) && !isESModule(file)) {
+                    continue;
+                }
 
-            await loadFromFile(app, pluginFilePath, exitHooks);
+                await loadFromFile(
+                    app,
+                    pluginFilePath,
+                    exitEntries,
+                    host,
+                    batchPluginIds,
+                    persistentPluginsRoot,
+                    isCleanupStarted,
+                );
+            } catch (entryError) {
+                console.error(`Failed to inspect plugin entry ${pluginFilePath}:`, entryError);
+            }
         }
 
         if (loadedPlugins.size > 0) {
             console.log(`${loadedPlugins.size} server plugin(s) are currently loaded. Make sure you know exactly what they do, and only install plugins from trusted sources!`);
         }
 
-        // Call all plugin "exit" functions at once and wait for them to finish
-        return () => Promise.all(exitHooks.map(exitFn => exitFn()));
+        return cleanup;
     } catch (error) {
         console.error('Plugin loading failed.', error);
-        return () => { };
+        return cleanup;
     }
 }
 
-async function loadFromDirectory(app, pluginDirectoryPath, exitHooks) {
+/**
+ * Loads and initializes a plugin from a directory.
+ * @param {import('express').Express} app Express app
+ * @param {string} pluginDirectoryPath Path to plugin directory
+ * @param {Array<{ id: string, fn: Function }>} exitEntries Collected exit entries for this load batch
+ * @param {object} host Shared host descriptor
+ * @param {string[]} batchPluginIds Plugin IDs registered in this load batch
+ * @param {string} pluginDir Persistent physical plugin directory path
+ * @param {Function} isCleanupStarted Batch cleanup state predicate
+ * @returns {Promise<void>}
+ */
+async function loadFromDirectory(app, pluginDirectoryPath, exitEntries, host, batchPluginIds, pluginDir, isCleanupStarted) {
     const files = fs.readdirSync(pluginDirectoryPath);
 
     // No plugins to load.
@@ -677,11 +741,14 @@ async function loadFromDirectory(app, pluginDirectoryPath, exitHooks) {
     }
 
     // Plugin is an npm package.
+    let attemptedPackageMain = null;
     const packageJsonFilePath = path.join(pluginDirectoryPath, 'package.json');
     if (fs.existsSync(packageJsonFilePath)) {
-        if (await loadFromPackage(app, packageJsonFilePath, exitHooks)) {
+        const result = await loadFromPackage(app, packageJsonFilePath, exitEntries, host, batchPluginIds, pluginDir, isCleanupStarted);
+        if (result.loaded) {
             return;
         }
+        attemptedPackageMain = result.attemptedPath;
     }
 
     // Plugin is a module file.
@@ -689,8 +756,11 @@ async function loadFromDirectory(app, pluginDirectoryPath, exitHooks) {
 
     for (const fileType of fileTypes) {
         const filePath = path.join(pluginDirectoryPath, fileType);
+        if (attemptedPackageMain && path.resolve(filePath) === attemptedPackageMain) {
+            continue;
+        }
         if (fs.existsSync(filePath)) {
-            if (await loadFromFile(app, filePath, exitHooks)) {
+            if (await loadFromFile(app, filePath, exitEntries, host, batchPluginIds, pluginDir, isCleanupStarted)) {
                 return;
             }
         }
@@ -701,37 +771,46 @@ async function loadFromDirectory(app, pluginDirectoryPath, exitHooks) {
  * Loads and initializes a plugin from an npm package.
  * @param {import('express').Express} app Express app
  * @param {string} packageJsonPath Path to package.json file
- * @param {Array<Function>} exitHooks Array of functions to be run on plugin exit. Will be pushed to if the plugin has
- * an "exit" function.
- * @returns {Promise<boolean>} Promise that resolves to true if plugin was loaded successfully
+ * @param {Array<{ id: string, fn: Function }>} exitEntries Collected exit entries for this load batch
+ * @param {object} host Shared host descriptor
+ * @param {string[]} batchPluginIds Plugin IDs registered in this load batch
+ * @param {string} pluginDir Persistent physical plugin directory path
+ * @param {Function} isCleanupStarted Batch cleanup state predicate
+ * @returns {Promise<{ loaded: boolean, attemptedPath: string | null }>} Load result and resolved main entry path
  */
-async function loadFromPackage(app, packageJsonPath, exitHooks) {
+async function loadFromPackage(app, packageJsonPath, exitEntries, host, batchPluginIds, pluginDir, isCleanupStarted) {
+    let attemptedPath = null;
     try {
         const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
         if (packageJson.main) {
             const pluginFilePath = path.join(path.dirname(packageJsonPath), packageJson.main);
-            return await loadFromFile(app, pluginFilePath, exitHooks);
+            attemptedPath = path.resolve(pluginFilePath);
+            const loaded = await loadFromFile(app, pluginFilePath, exitEntries, host, batchPluginIds, pluginDir, isCleanupStarted);
+            return { loaded, attemptedPath };
         }
     } catch (error) {
         console.error(`Failed to load plugin from ${packageJsonPath}: ${error}`);
     }
-    return false;
+    return { loaded: false, attemptedPath };
 }
 
 /**
  * Loads and initializes a plugin from a file.
  * @param {import('express').Express} app Express app
- * @param {string} pluginFilePath Path to plugin directory
- * @param {Array.<Function>} exitHooks Array of functions to be run on plugin exit. Will be pushed to if the plugin has
- * an "exit" function.
+ * @param {string} pluginFilePath Path to plugin entry file
+ * @param {Array<{ id: string, fn: Function }>} exitEntries Collected exit entries for this load batch
+ * @param {object} host Shared host descriptor
+ * @param {string[]} batchPluginIds Plugin IDs registered in this load batch
+ * @param {string} pluginDir Persistent physical plugin directory path
+ * @param {Function} isCleanupStarted Batch cleanup state predicate
  * @returns {Promise<boolean>} Promise that resolves to true if plugin was loaded successfully
  */
-async function loadFromFile(app, pluginFilePath, exitHooks) {
+async function loadFromFile(app, pluginFilePath, exitEntries, host, batchPluginIds, pluginDir, isCleanupStarted) {
     try {
         const fileUrl = url.pathToFileURL(pluginFilePath).toString();
         const plugin = await import(fileUrl);
         console.log(`Initializing plugin from ${pluginFilePath}`);
-        return await initPlugin(app, plugin, exitHooks);
+        return await initPlugin(app, plugin, exitEntries, host, batchPluginIds, pluginDir, isCleanupStarted);
     } catch (error) {
         console.error(`Failed to load plugin from ${pluginFilePath}: ${error}`);
         return false;
@@ -751,13 +830,16 @@ function isValidPluginID(id) {
  * Initializes a plugin module.
  * @param {import('express').Express} app Express app
  * @param {any} plugin Plugin module
- * @param {Array.<Function>} exitHooks Array of functions to be run on plugin exit. Will be pushed to if the plugin has
- * an "exit" function.
+ * @param {Array<{ id: string, fn: Function }>} exitEntries Collected exit entries for this load batch
+ * @param {object} host Shared host descriptor
+ * @param {string[]} batchPluginIds Plugin IDs registered in this load batch
+ * @param {string} pluginDir Persistent physical plugin directory path
+ * @param {Function} isCleanupStarted Batch cleanup state predicate
  * @returns {Promise<boolean>} Promise that resolves to true if plugin was initialized successfully
  */
-async function initPlugin(app, plugin, exitHooks) {
+async function initPlugin(app, plugin, exitEntries, host, batchPluginIds, pluginDir, isCleanupStarted) {
     const info = plugin.info || plugin.default?.info;
-    if (typeof info !== 'object') {
+    if (!info || typeof info !== 'object') {
         console.error('Failed to load plugin module; plugin info not found');
         return false;
     }
@@ -791,10 +873,40 @@ async function initPlugin(app, plugin, exitHooks) {
 
     // Allow the plugin to register API routes under /api/plugins/[plugin ID] via a router
     const router = express.Router();
+    /** @type {Function[]} */
+    const pluginExitHooks = [];
+    let initCompleted = false;
+    const context = createPluginContext({
+        host,
+        pluginInfo: info,
+        pluginDir,
+        registerExitHook: (fn) => {
+            if (!initCompleted) {
+                pluginExitHooks.push(fn);
+                return;
+            }
+            if (isCleanupStarted()) {
+                throw new Error(`Cannot register onExit hook for server plugin '${id}' after cleanup has started`);
+            }
+            exitEntries.push({ id, fn });
+        },
+    });
 
-    await init(router);
+    try {
+        await init(router, context);
+    } catch (error) {
+        for (const fn of [...pluginExitHooks].reverse()) {
+            try {
+                await fn();
+            } catch (rollbackError) {
+                console.error(`Failed to roll back server plugin '${id}':`, rollbackError);
+            }
+        }
+        throw error;
+    }
 
     loadedPlugins.set(id, plugin);
+    batchPluginIds.push(id);
 
     // Add API routes to the app if the plugin registered any
     if (router.stack.length > 0) {
@@ -803,8 +915,12 @@ async function initPlugin(app, plugin, exitHooks) {
 
     const exit = plugin.exit || plugin.default?.exit;
     if (typeof exit === 'function') {
-        exitHooks.push(exit);
+        exitEntries.push({ id, fn: exit });
     }
+    for (const fn of pluginExitHooks) {
+        exitEntries.push({ id, fn });
+    }
+    initCompleted = true;
 
     return true;
 }

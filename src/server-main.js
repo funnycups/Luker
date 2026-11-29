@@ -623,15 +623,6 @@ app.post('/api/system/update-check', async function (request, response) {
 
 setupPrivateEndpoints(app);
 
-// Storage-layer typed errors (StorageReadOnlyError / ConflictError /
-// NotFoundError) thrown or forwarded by any of the routers above are mapped
-// to clean HTTP responses here. Must come AFTER all route mounts and BEFORE
-// `apply404Middleware` (which is registered by `.then(apply404Middleware)`
-// after `preSetupTasks`) so unhandled errors don't fall through to a generic
-// 500. Anything not recognized is passed through to Express's default error
-// handler.
-app.use(storageErrorHandler);
-
 /**
  * Tasks that need to be run before the server starts listening.
  * @returns {Promise<void>}
@@ -698,6 +689,17 @@ async function preSetupTasks() {
     }
 
     const cleanupPlugins = await loadPlugins(app, SERVER_PLUGINS_DIRECTORY);
+
+    // Storage-layer typed errors (StorageReadOnlyError / ConflictError /
+    // NotFoundError) thrown or forwarded by any of the routers above (both
+    // built-in endpoints and server plugins) are mapped to clean HTTP
+    // responses here. Must come AFTER both `setupPrivateEndpoints(app)` and
+    // `loadPlugins(...)` and BEFORE `apply404Middleware` (which is registered
+    // by `.then(apply404Middleware)` after `preSetupTasks`) so unhandled
+    // errors don't fall through to a generic 500. Anything not recognized is
+    // passed through to Express's default error handler.
+    app.use(storageErrorHandler);
+
     const consoleTitle = process.title;
 
     let isExiting = false;
@@ -714,7 +716,11 @@ async function preSetupTasks() {
         }
         await statsOnExit();
         if (typeof cleanupPlugins === 'function') {
-            await cleanupPlugins();
+            try {
+                await cleanupPlugins();
+            } catch (error) {
+                console.error('Failed to clean up server plugins before shutdown:', error);
+            }
         }
         diskCache.dispose();
         setWindowTitle(consoleTitle);
