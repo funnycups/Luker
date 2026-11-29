@@ -520,6 +520,7 @@ test.describe('modern toast system', () => {
             const surface = card.querySelector('.luker-toast-surface');
             const title = card.querySelector('.toast-title');
             const icon = card.querySelector('.luker-toast-icon');
+            const progress = card.querySelector('.toast-progress');
             const cap = document.querySelector('#toast-container .toast.luker-toast-minimized');
             const capInner = cap.querySelector('.luker-toast-capsule');
             return {
@@ -529,6 +530,9 @@ test.describe('modern toast system', () => {
                 cardBorderLeft: getComputedStyle(card).borderLeftColor,
                 titleColor: getComputedStyle(title).color,
                 iconColor: getComputedStyle(icon).color,
+                progressBg: progress ? getComputedStyle(progress).backgroundColor : null,
+                progressHeight: progress ? getComputedStyle(progress).height : null,
+                capHasProgress: Boolean(cap.querySelector('.toast-progress')),
                 surfaceBg: getComputedStyle(surface).backgroundColor,
                 surfaceBorder: getComputedStyle(surface).borderTopWidth,
                 surfaceRadius: getComputedStyle(surface).borderRadius,
@@ -544,6 +548,9 @@ test.describe('modern toast system', () => {
         expect(themedMetrics.cardBorderLeft).toBe('rgb(224, 64, 56)');
         expect(themedMetrics.titleColor).toBe('rgb(224, 64, 56)');
         expect(themedMetrics.iconColor).toBe('rgb(55, 53, 51)');
+        expect(themedMetrics.progressBg).toBe('rgb(55, 53, 51)');
+        expect(parseFloat(themedMetrics.progressHeight)).toBeGreaterThan(0);
+        expect(themedMetrics.capHasProgress).toBe(false);
         expect(themedMetrics.surfaceBg).toBe('rgba(0, 0, 0, 0)');
         expect(themedMetrics.surfaceBorder).toBe('0px');
         expect(themedMetrics.surfaceRadius).toBe('0px');
@@ -578,6 +585,7 @@ test.describe('modern toast system', () => {
             smallColor: getComputedStyle(card.querySelector('.toast-message small')).color,
             iconColor: getComputedStyle(card.querySelector('.luker-toast-icon')).color,
             closeColor: getComputedStyle(card.querySelector('.toast-close-button')).color,
+            progressBg: getComputedStyle(card.querySelector('.toast-progress')).backgroundColor,
         }));
         expect(solidMetrics.bg).toBe('rgb(47, 150, 180)');
         expect(solidMetrics.radius).toBe('6px');
@@ -586,6 +594,7 @@ test.describe('modern toast system', () => {
         expect(solidMetrics.smallColor).toBe('rgb(255, 255, 255)');
         expect(solidMetrics.iconColor).toBe('rgb(255, 255, 255)');
         expect(solidMetrics.closeColor).toBe('rgb(255, 255, 255)');
+        expect(solidMetrics.progressBg).toBe('rgb(255, 255, 255)');
 
         await classicToast.click();
         await expect(classicToast).toHaveCount(0, { timeout: 5_000 });
@@ -611,10 +620,12 @@ test.describe('modern toast system', () => {
             radius: getComputedStyle(card).borderRadius,
             borderLeft: getComputedStyle(card).borderLeftColor,
             iconColor: getComputedStyle(card.querySelector('.luker-toast-icon')).color,
+            progressBg: getComputedStyle(card.querySelector('.toast-progress')).backgroundColor,
         }));
         expect(lensMetrics.radius).toBe('12px');
         expect(lensMetrics.borderLeft).toBe('rgb(43, 125, 233)');
         expect(lensMetrics.iconColor).toBe('rgb(43, 125, 233)');
+        expect(lensMetrics.progressBg).toBe('rgb(43, 125, 233)');
     });
 
     test('fans stepped behind cards visibly, signals behind errors on badge, and pauses occluded error until promoted', async ({ page }) => {

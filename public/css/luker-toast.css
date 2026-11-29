@@ -467,6 +467,11 @@ body.activity-pill-visible #toast-container.toast-top-right {
     pointer-events: none;
 }
 
+#toast-container .luker-toast.rtl .toast-progress {
+    left: auto;
+    right: 0;
+}
+
 /* Minimized capsule inner layout (visual surface lives on .toast.luker-toast-minimized) */
 #toast-container .luker-toast-capsule {
     display: none;
@@ -727,6 +732,8 @@ body.activity-pill-visible #toast-container.toast-top-right {
         color: #fff;
         --luker-toast-icon-color: currentColor;
         --luker-toast-icon-opacity: 0.92;
+        --luker-toast-progress-color: currentColor;
+        --luker-toast-progress-opacity: 0.45;
     }
 
     /* Neutral currentColor icon avoids clashing with third-party theme palettes
@@ -783,10 +790,13 @@ body.activity-pill-visible #toast-container.toast-top-right {
         box-shadow: 0 0 0 2px var(--toast-accent);
     }
 
+    /* Neutral currentColor progress bar stays legible without clashing with
+     * themed accents or solid backgrounds; themes may opt into accent bars via
+     * --luker-toast-progress-color. */
     #toast-container .toast-progress {
         height: 2.5px;
-        background-color: var(--toast-accent);
-        opacity: 0.8;
+        background-color: var(--luker-toast-progress-color, currentColor);
+        opacity: var(--luker-toast-progress-opacity, 0.3);
     }
 
     /* Minimized capsule shares the single .toast surface so themed toasts never double-box. */

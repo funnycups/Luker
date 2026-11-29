@@ -81,7 +81,7 @@ function getDefaultOptions() {
         closeClass: 'toast-close-button',
         newestOnTop: true,
         preventDuplicates: false,
-        progressBar: false,
+        progressBar: true,
         progressClass: 'toast-progress',
         rtl: false,
         onclick: undefined,
@@ -570,6 +570,9 @@ export function createToastEngine() {
         entry.maxHideTime = total;
         entry.hideTimer = setTimeout(() => {
             entry.remainingTimeMs = 0;
+            if (entry.progressEl) {
+                entry.progressEl.style.width = '0%';
+            }
             hideEntry(entry, { forced: false });
         }, ms);
 
@@ -1629,6 +1632,7 @@ export function createToastEngine() {
         if (options.progressBar && !policy.isPersistent) {
             progressEl = document.createElement('div');
             progressEl.className = options.progressClass || 'toast-progress';
+            progressEl.style.width = '100%';
             surfaceEl.appendChild(progressEl);
         }
 

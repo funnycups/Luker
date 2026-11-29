@@ -38,6 +38,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Set the built-in Lens theme as the default theme for new setups and set its default palette mode to Auto to follow the system color scheme.
 - Fixed detached notifications and minimized capsules shifting out of viewport when opening a modal dialog in the Lens theme.
 
+### Notifications
+
+- Enabled countdown progress bars by default on auto-dismissing notifications with theme-adaptive colors and semantic accent bars in the built-in Lens theme.
+
 ### Third-Party Extensions
 
 - Fixed extension stylesheet loading hanging on duplicate or colliding extension names and fixed manifest loading-order sorting when loading order is omitted.

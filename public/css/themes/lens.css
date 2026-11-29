@@ -1086,6 +1086,8 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
     --toast-accent: var(--lt-accent);
     --luker-toast-icon-color: var(--toast-accent);
     --luker-toast-icon-opacity: 1;
+    --luker-toast-progress-color: var(--toast-accent);
+    --luker-toast-progress-opacity: 0.72;
     border-radius: var(--lt-radius);
     border: 1px solid color-mix(in srgb, var(--toast-accent) 34%, var(--lt-hair-strong));
     border-left: 3px solid var(--toast-accent);
@@ -1114,6 +1116,8 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
     color: #ffffff;
     --luker-toast-icon-color: currentColor;
     --luker-toast-icon-opacity: 0.92;
+    --luker-toast-progress-color: currentColor;
+    --luker-toast-progress-opacity: 0.45;
 }
 
 #toast-container > .toast.luker-toast-minimized {

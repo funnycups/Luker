@@ -490,7 +490,7 @@ setToastTranslator(translate);
 toastr.options = {
     positionClass: 'toast-top-center',
     closeButton: false,
-    progressBar: false,
+    progressBar: true,
     showDuration: 250,
     hideDuration: 250,
     timeOut: 4000,

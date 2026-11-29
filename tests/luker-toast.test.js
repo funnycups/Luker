@@ -748,6 +748,46 @@ describe('final review regression fixes', () => {
         // 82 + 8 + 62 = 152 (includes outer padding+border, not just inner 60+40)
         expect(badgeOffset).toBeGreaterThanOrEqual(152);
     });
+
+    test('enables progressBar by default on timed toasts, preserves 100% initial width when queued behind, decays on front, and skips persistent or opted-out toasts', () => {
+        jest.useFakeTimers();
+        const fresh = createToastEngine();
+        try {
+            fresh.toastr.options = {
+                showDuration: 0,
+                hideDuration: 0,
+                newestOnTop: false,
+            };
+
+            const $first = fresh.toastr.info('First timed', '', { timeOut: 2000 });
+            const $second = fresh.toastr.error('Queued behind', '', { timeOut: 3000 });
+            const $persistent = fresh.toastr.info('Ongoing task', '', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false });
+            const $optedOut = fresh.toastr.info('No bar', '', { timeOut: 4000, progressBar: false });
+
+            const firstBar = $first[0].querySelector('.toast-progress');
+            const secondBar = $second[0].querySelector('.toast-progress');
+            expect(firstBar).not.toBeNull();
+            expect(secondBar).not.toBeNull();
+            expect(secondBar.style.width).toBe('100%');
+            expect($persistent[0].querySelector('.toast-progress')).toBeNull();
+            expect($optedOut[0].querySelector('.toast-progress')).toBeNull();
+
+            // Front card drains over time while queued behind card stays full at 100%
+            jest.advanceTimersByTime(1000);
+            expect(parseFloat(firstBar.style.width)).toBeLessThan(60);
+            expect(parseFloat(firstBar.style.width)).toBeGreaterThan(30);
+            expect(secondBar.style.width).toBe('100%');
+
+            // Once front dismisses, queued behind card promotes and begins draining
+            jest.advanceTimersByTime(1050);
+            expect(document.body.contains($first[0])).toBe(false);
+            jest.advanceTimersByTime(1500);
+            expect(parseFloat(secondBar.style.width)).toBeLessThan(60);
+            expect(parseFloat(secondBar.style.width)).toBeGreaterThan(30);
+        } finally {
+            fresh.reset();
+        }
+    });
 });
 
 
