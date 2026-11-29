@@ -2387,7 +2387,7 @@ body[data-stscript-style] .hljs.language-stscript {
                     order: -1;
                     height: 14px;
                     aspect-ratio: 1 / 1;
-                    background-image: url('/favicon.ico');
+                    background-image: var(--luker-logo-url, url('/img/logo-dark.png'));
                     background-size: contain;
                     background-repeat: no-repeat;
                 }
@@ -7055,4 +7055,19 @@ body:not(.movingUI) .drawer-content.maximized {
     color: var(--SmartThemeBodyColor);
     font-size: calc(var(--mainFontSize) * 0.85);
     pointer-events: none;
+}
+
+/* Adaptive Luker monochrome logo polarity synced by syncThemeLuminance(). */
+:root {
+    --luker-logo-url: url('/img/logo-dark.png');
+}
+
+html[data-theme-luminance="light"] {
+    --luker-logo-url: url('/img/logo-light.png');
+}
+
+html[data-theme-luminance="light"] .welcomePanel .welcomeHeaderLogo,
+html[data-theme-luminance="light"] .avatar img[src="img/logo.png"],
+html[data-theme-luminance="light"] .avatar img[src="/img/logo.png"] {
+    filter: invert(1);
 }

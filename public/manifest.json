@@ -3,8 +3,8 @@
     "short_name": "Luker",
     "start_url": "/",
     "display": "standalone",
-    "theme_color": "#202124",
-    "background_color": "#202124",
+    "theme_color": "#15171A",
+    "background_color": "#15171A",
     "icons": [
         {
             "src": "img/apple-icon-57x57.png",
@@ -29,12 +29,14 @@
         {
             "src": "img/apple-icon-192x192.png",
             "sizes": "192x192",
-            "type": "image/png"
+            "type": "image/png",
+            "purpose": "any maskable"
         },
         {
             "src": "img/apple-icon-512x512.png",
             "sizes": "512x512",
-            "type": "image/png"
+            "type": "image/png",
+            "purpose": "any maskable"
         }
     ]
 }

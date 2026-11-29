@@ -78,6 +78,7 @@ import { ARGUMENT_TYPE, SlashCommandArgument, SlashCommandNamedArgument } from '
 import { AUTOCOMPLETE_SELECT_KEY, AUTOCOMPLETE_STATE, AUTOCOMPLETE_WIDTH } from './autocomplete/AutoComplete.js';
 import { didMobileLayoutWidthChange, isWorldInfoEditorInputFocused } from './browser-fixes.js';
 import { SlashCommandEnumValue, enumTypes } from './slash-commands/SlashCommandEnumValue.js';
+import { classifyThemeLuminance } from './theme-luminance.js';
 import { commonEnumProviders, enumIcons } from './slash-commands/SlashCommandCommonEnumsProvider.js';
 import { POPUP_TYPE, callGenericPopup, fixToastrForDialogs } from './popup.js';
 import { loadSystemPrompts } from './sysprompt.js';
@@ -709,7 +710,15 @@ function syncIosSystemBarsColor() {
     }
 }
 
+function syncThemeLuminance() {
+    if (typeof document === 'undefined' || !document.documentElement) {
+        return;
+    }
+    document.documentElement.dataset.themeLuminance = classifyThemeLuminance(getEffectiveThemeColor());
+}
+
 function syncThemeChromeColors() {
+    syncThemeLuminance();
     syncMetaThemeColor();
     syncAndroidSystemBarsColor();
     syncIosSystemBarsColor();

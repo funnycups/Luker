@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -29,7 +29,14 @@ import {
     resolveStartupListenPlan,
     updateConfigPort,
 } from './startup-config.js';
-import { hidesOnClose, usesTray, devtoolsShortcutFor, reloadShortcutFor } from './window-behaviour.js';
+import {
+    hidesOnClose,
+    usesTray,
+    trayIconFilename,
+    bindTrayThemeSync,
+    devtoolsShortcutFor,
+    reloadShortcutFor,
+} from './window-behaviour.js';
 
 // Electron's main process exposes V8's WebAssembly but not the streaming
 // compile helpers, which live at the Blink layer in Chromium. Emscripten-built
@@ -1190,6 +1197,7 @@ async function runMigrationSession(current, strings, locale) {
 let quitting = false;
 let mainWindow = null;
 let tray = null;
+let disposeTrayThemeSync = null;
 let trayHintShown = false;
 
 function showMainWindow(win) {
@@ -1216,8 +1224,16 @@ function openDataDirectory() {
     return shell.openPath(userData);
 }
 
+function loadTrayIcon(filename) {
+    return nativeImage.createFromPath(path.join(import.meta.dirname, filename));
+}
+
 function createTray(win, strings) {
-    tray = new Tray(nativeImage.createFromPath(path.join(import.meta.dirname, 'tray-icon.png')));
+    if (disposeTrayThemeSync) {
+        disposeTrayThemeSync();
+        disposeTrayThemeSync = null;
+    }
+    tray = new Tray(loadTrayIcon(trayIconFilename(nativeTheme.shouldUseDarkColorsForSystemIntegratedUI)));
     tray.setToolTip('Luker');
     tray.setContextMenu(Menu.buildFromTemplate([
         { label: strings.showWindow, click: () => showMainWindow(win) },
@@ -1226,6 +1242,7 @@ function createTray(win, strings) {
         { label: strings.quit, click: () => app.quit() },
     ]));
     tray.on('click', () => showMainWindow(win));
+    disposeTrayThemeSync = bindTrayThemeSync({ tray, nativeTheme, loadIcon: loadTrayIcon });
 }
 
 function installApplicationMenu(strings) {
@@ -1501,6 +1518,10 @@ app.on('before-quit', () => {
 });
 
 app.on('will-quit', () => {
+    if (disposeTrayThemeSync) {
+        disposeTrayThemeSync();
+        disposeTrayThemeSync = null;
+    }
     if (tray) {
         tray.destroy();
         tray = null;
