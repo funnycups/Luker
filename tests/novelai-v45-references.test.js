@@ -128,17 +128,17 @@ describe('NovelAI V4/V4.5 director references, vibe caching, and char_captions',
                 const parsed = raw ? JSON.parse(raw) : null;
                 if (req.url === '/ai/encode-vibe') {
                     encodeVibeCalls.push({ headers: req.headers, body: parsed });
-                    res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+                    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Connection': 'close' });
                     res.end(Buffer.from('encoded-vibe-vector-bytes'));
                     return;
                 }
                 if (req.url === '/ai/generate-image') {
                     generateCalls.push({ headers: req.headers, body: parsed });
-                    res.writeHead(200, { 'Content-Type': 'application/zip' });
+                    res.writeHead(200, { 'Content-Type': 'application/zip', 'Connection': 'close' });
                     res.end(sampleZip);
                     return;
                 }
-                res.writeHead(404);
+                res.writeHead(404, { 'Connection': 'close' });
                 res.end('not found');
             });
         });
@@ -147,6 +147,7 @@ describe('NovelAI V4/V4.5 director references, vibe caching, and char_captions',
     });
 
     afterAll(async () => {
+        upstreamServer.closeAllConnections?.();
         await new Promise(resolve => upstreamServer.close(resolve));
     });
 
@@ -169,21 +170,15 @@ describe('NovelAI V4/V4.5 director references, vibe caching, and char_captions',
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     });
 
-    test('padImageForNovelDirectorRef pads portrait, square, and landscape images into 1024x1536, 1472x1472, and 1536x1024', async () => {
-        const portraitBuf = await makeSolidPngBuffer(200, 300);
-        const portraitB64 = await padImageForNovelDirectorRef(portraitBuf);
-        const portraitOut = await Jimp.read(Buffer.from(portraitB64, 'base64'));
-        expect([portraitOut.bitmap.width, portraitOut.bitmap.height]).toEqual([1024, 1536]);
-
-        const squareBuf = await makeSolidPngBuffer(200, 200);
-        const squareB64 = await padImageForNovelDirectorRef(squareBuf);
-        const squareOut = await Jimp.read(Buffer.from(squareB64, 'base64'));
-        expect([squareOut.bitmap.width, squareOut.bitmap.height]).toEqual([1472, 1472]);
-
-        const landscapeBuf = await makeSolidPngBuffer(300, 200);
-        const landscapeB64 = await padImageForNovelDirectorRef(landscapeBuf);
-        const landscapeOut = await Jimp.read(Buffer.from(landscapeB64, 'base64'));
-        expect([landscapeOut.bitmap.width, landscapeOut.bitmap.height]).toEqual([1536, 1024]);
+    test.each([
+        ['portrait', 200, 300, 1024, 1536],
+        ['square', 200, 200, 1472, 1472],
+        ['landscape', 300, 200, 1536, 1024],
+    ])('padImageForNovelDirectorRef pads %s image (%dx%d) into %dx%d', async (_label, inW, inH, outW, outH) => {
+        const inputBuf = await makeSolidPngBuffer(inW, inH);
+        const paddedB64 = await padImageForNovelDirectorRef(inputBuf);
+        const paddedOut = await Jimp.read(Buffer.from(paddedB64, 'base64'));
+        expect([paddedOut.bitmap.width, paddedOut.bitmap.height]).toEqual([outW, outH]);
     });
 
     test('dispatchSdNovelImage supports non-exclusive V4.5 character ref + cached style vibe + char_captions and disables sm/sm_dyn', async () => {

@@ -84,7 +84,7 @@ describe('Google Gemini native image and chat_image multimodal reference provide
                 });
 
                 if (req.url.includes(':generateContent')) {
-                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.writeHead(200, { 'Content-Type': 'application/json', 'Connection': 'close' });
                     res.end(JSON.stringify({
                         candidates: [{
                             content: {
@@ -99,7 +99,7 @@ describe('Google Gemini native image and chat_image multimodal reference provide
                 }
 
                 if (req.url.includes(':predict')) {
-                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.writeHead(200, { 'Content-Type': 'application/json', 'Connection': 'close' });
                     res.end(JSON.stringify({
                         predictions: [{ bytesBase64Encoded: PNG_1X1_B64 }],
                     }));
@@ -108,7 +108,7 @@ describe('Google Gemini native image and chat_image multimodal reference provide
 
                 if (req.url === '/v1/chat/completions') {
                     const mode = req.headers['x-test-response-shape'] || 'images_array';
-                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.writeHead(200, { 'Content-Type': 'application/json', 'Connection': 'close' });
                     if (mode === 'content_parts') {
                         res.end(JSON.stringify({
                             choices: [{
@@ -135,7 +135,7 @@ describe('Google Gemini native image and chat_image multimodal reference provide
                 }
 
                 if (req.url === '/v1/images/generations' || req.url === '/v1/images/edits') {
-                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.writeHead(200, { 'Content-Type': 'application/json', 'Connection': 'close' });
                     res.end(JSON.stringify({
                         data: [{ b64_json: PNG_1X1_B64 }],
                     }));
@@ -143,18 +143,18 @@ describe('Google Gemini native image and chat_image multimodal reference provide
                 }
 
                 if (req.url === '/sdapi/v1/options') {
-                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.writeHead(200, { 'Content-Type': 'application/json', 'Connection': 'close' });
                     res.end(JSON.stringify({ sd_model_checkpoint: 'test.safetensors' }));
                     return;
                 }
 
                 if (req.url === '/sdapi/v1/img2img' || req.url === '/sdapi/v1/txt2img') {
-                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.writeHead(200, { 'Content-Type': 'application/json', 'Connection': 'close' });
                     res.end(JSON.stringify({ images: [PNG_1X1_B64] }));
                     return;
                 }
 
-                res.writeHead(404);
+                res.writeHead(404, { 'Connection': 'close' });
                 res.end('not found');
             });
         });
@@ -164,6 +164,7 @@ describe('Google Gemini native image and chat_image multimodal reference provide
     });
 
     afterAll(async () => {
+        upstreamServer.closeAllConnections?.();
         await new Promise(resolve => upstreamServer.close(resolve));
     });
 

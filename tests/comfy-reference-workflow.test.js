@@ -170,7 +170,7 @@ describe('ComfyUI reference slot inspection, branch pruning, and /upload/image',
                 const raw = Buffer.concat(chunks).toString('utf8');
                 uploads.push({ url: req.url, headers: req.headers, raw });
                 const idx = uploads.length;
-                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.writeHead(200, { 'Content-Type': 'application/json', 'Connection': 'close' });
                 res.end(JSON.stringify({
                     name: `uploaded_${idx}.png`,
                     subfolder: idx === 2 ? 'refs' : '',
@@ -198,6 +198,7 @@ describe('ComfyUI reference slot inspection, branch pruning, and /upload/image',
             expect(uploads[0].raw).toContain('name="overwrite"');
             expect(uploads[0].raw).toContain('name="image"');
         } finally {
+            server.closeAllConnections?.();
             await new Promise(resolve => server.close(resolve));
             fs.rmSync(tmpRoot, { recursive: true, force: true });
         }
