@@ -1,5 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
-import { validateReplacePaths, applyReplacePaths, toStoredV2Character, applyCharacterMergeUpdate } from '../src/endpoints/characters.js';
+import { validateReplacePaths, applyReplacePaths, toStoredV2Character, applyCharacterMergeUpdate } from '../src/characters/transforms.js';
 import { deepMerge } from '../src/util.js';
 
 describe('validateReplacePaths', () => {
@@ -255,7 +255,7 @@ describe('applyCharacterMergeUpdate on a card with a legacy root extensions copy
                 },
             },
         };
-        const merged = applyCharacterMergeUpdate(makeStored(), update, ['data.extensions.orchestrator'], {});
+        const merged = applyCharacterMergeUpdate(makeStored(), update, ['data.extensions.orchestrator']);
         const written = toStoredV2Character(merged);
         expect(Object.keys(written.data.extensions.orchestrator.presetLibraries.loop)).toEqual(['tide_log']);
         expect(written.data.extensions.orchestrator.activePresetIds.loop).toBe('tide_log');
@@ -267,14 +267,14 @@ describe('applyCharacterMergeUpdate on a card with a legacy root extensions copy
         const update = {
             data: { extensions: { orchestrator: { presetLibraries: { loop: { reef_watch: '__@@UNSET@@__' } } } } },
         };
-        const merged = applyCharacterMergeUpdate(makeStored(), update, [], {});
+        const merged = applyCharacterMergeUpdate(makeStored(), update, []);
         const written = toStoredV2Character(merged);
         expect(Object.keys(written.data.extensions.orchestrator.presetLibraries.loop)).toEqual(['tide_log']);
     });
 
     test('an unset replace of a key present in the root copy keeps the key removed', () => {
         const update = { data: { extensions: { legacy_plugin: '__@@UNSET@@__' } } };
-        const merged = applyCharacterMergeUpdate(makeStored(), update, ['data.extensions.legacy_plugin'], {});
+        const merged = applyCharacterMergeUpdate(makeStored(), update, ['data.extensions.legacy_plugin']);
         const written = toStoredV2Character(merged);
         expect(written.data.extensions).not.toHaveProperty('legacy_plugin');
     });
@@ -283,7 +283,7 @@ describe('applyCharacterMergeUpdate on a card with a legacy root extensions copy
         const stored = makeStored();
         delete stored.extensions;
         const update = { data: { extensions: { orchestrator: { activePresetIds: { loop: 'tide_log' } } } } };
-        const merged = applyCharacterMergeUpdate(stored, update, [], {});
+        const merged = applyCharacterMergeUpdate(stored, update, []);
         expect(merged.data.extensions.orchestrator.activePresetIds.loop).toBe('tide_log');
         expect(Object.keys(merged.data.extensions.orchestrator.presetLibraries.loop)).toEqual(['reef_watch', 'tide_log']);
     });
