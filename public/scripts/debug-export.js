@@ -7,6 +7,7 @@
  * straight to disk as the download.
  */
 import { getFrontendLogsSnapshot } from './frontend-log-manager.js';
+import { flushStartupDiagnosticsToNative, getStartupDiagnosticsSnapshot } from './lib/startup-diagnostics.js';
 import { getRequestHeaders } from '../script.js';
 import { t } from './i18n.js';
 
@@ -21,6 +22,7 @@ function collectClientPayload() {
         connectionType: navigator.connection?.effectiveType ?? 'unknown',
         memoryGB: navigator.deviceMemory ?? 'unknown',
         frontendLogs: getFrontendLogsSnapshot().entries,
+        startupDiagnostics: getStartupDiagnosticsSnapshot(),
         performanceMarks: performance.getEntriesByType('mark').map(m => ({
             name: m.name,
             startTime: m.startTime,
@@ -37,6 +39,7 @@ export async function downloadDebugBundle() {
     const bridge = typeof window !== 'undefined' ? (window.LukerIOS || window.LukerAndroid) : null;
     if (bridge && typeof bridge.exportDiagnosticsBundle === 'function') {
         try {
+            flushStartupDiagnosticsToNative();
             bridge.exportDiagnosticsBundle();
             toastr.success(t`Debug logs export started.`, t`Export started`);
         } catch (error) {

@@ -584,6 +584,7 @@ app.post('/api/debug/export', (request, response) => {
             memoryGB: client.memoryGB ?? null,
         },
         frontendLogs: Array.isArray(client.frontendLogs) ? client.frontendLogs : [],
+        startupDiagnostics: client.startupDiagnostics && typeof client.startupDiagnostics === 'object' ? client.startupDiagnostics : null,
         performanceMarks: Array.isArray(client.performanceMarks) ? client.performanceMarks : [],
         performanceMeasures: Array.isArray(client.performanceMeasures) ? client.performanceMeasures : [],
         requestInspector: handle ? getInspectorBufferForHandle(handle) : [],

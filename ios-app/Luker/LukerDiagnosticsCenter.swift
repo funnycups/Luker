@@ -22,6 +22,7 @@ final class LukerDiagnosticsCenter {
             NSLog("[LukerDiagnostics] Failed to create the diagnostics directory: %@", String(describing: error))
         }
         LukerDebugTrail.shared.attach(directory: root)
+        LukerStartupDiagnostics.shared.attach(directory: root)
         // Read the trail before appending this launch's first line so the
         // report below contains the run that died, not this run.
         let previousTrail = LukerDebugTrail.shared.readPersisted()

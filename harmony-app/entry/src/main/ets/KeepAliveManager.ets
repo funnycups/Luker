@@ -7,6 +7,7 @@ import { ImmersiveManager } from './ImmersiveManager';
 import { SafeAreaManager } from './SafeAreaManager';
 import { ExternalLinkSettings } from './ExternalLinkPolicy';
 import { RuntimeNotification } from './RuntimeNotification';
+import { writeStartupDiagnostics as persistStartupDiagnostics } from './crash/StartupDiagnosticsStore';
 
 const TAG: string = 'luker.keepalive';
 const DOMAIN: number = 0xE1EC;
@@ -299,5 +300,14 @@ export class LukerHarmonyBridge {
 
   reloadWebView(): void {
     this.onReloadWebView?.();
+  }
+
+  writeStartupDiagnostics(json: string): void {
+    try {
+      const filesDir: string = KeepAliveManager.getAbilityContext().filesDir;
+      persistStartupDiagnostics(filesDir, String(json ?? ''));
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'writeStartupDiagnostics failed: %{public}s', JSON.stringify(e));
+    }
   }
 }

@@ -79,6 +79,11 @@ object LukerDiagnosticsExporter {
             writeEntry(zip, "debug-trail.txt", trail.toByteArray(Charsets.UTF_8))
             LukerDebugTrail.rotatedTrailFile()?.let { writeFileEntry(zip, "debug-trail.old.log", it) }
 
+            val startupSnapshot = runCatching { LukerStartupDiagnostics.readSnapshot() }.getOrNull()
+            if (!startupSnapshot.isNullOrEmpty()) {
+                writeEntry(zip, LukerStartupDiagnostics.FILE_NAME, startupSnapshot.toByteArray(Charsets.UTF_8))
+            }
+
             val currentLogcat = LukerLogcatTail.currentLogFile(context)
             if (currentLogcat.isFile) {
                 writeFileEntry(zip, "logcat/current.log", currentLogcat)

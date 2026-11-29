@@ -1112,6 +1112,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun writeStartupDiagnostics(json: String?) {
+            LukerStartupDiagnostics.write(json.orEmpty())
+        }
+
+        @JavascriptInterface
         fun exportDiagnosticsBundle() {
             runOnUiThread {
                 exportAndShareDiagnosticsBundle(R.string.debug_export_share_subject)

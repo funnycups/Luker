@@ -109,6 +109,11 @@ final class LukerBridge: NSObject {
             LukerDebugTrail.shared.append(category: category, text: String(text.prefix(8000)))
             reply(nil, nil)
 
+        case "writeStartupDiagnostics":
+            let json = body["json"] as? String ?? ""
+            LukerStartupDiagnostics.shared.write(json)
+            reply(nil, nil)
+
         case "exportDiagnosticsBundle":
             DispatchQueue.main.async { [weak self] in
                 self?.presenter?.exportDiagnosticsBundle()
@@ -252,6 +257,12 @@ final class LukerBridge: NSObject {
                     method: 'pushDebugTrail',
                     category: String(category == null ? '' : category),
                     text: String(text == null ? '' : text),
+                });
+            },
+            writeStartupDiagnostics(json) {
+                post({
+                    method: 'writeStartupDiagnostics',
+                    json: String(json == null ? '' : json),
                 });
             },
             exportDiagnosticsBundle() {

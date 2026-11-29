@@ -895,6 +895,7 @@ struct Index {
                 'openExternalUrl',
                 'openEndpointSettings',
                 'reloadWebView',
+                'writeStartupDiagnostics',
               ],
               controller: this.controller
             })

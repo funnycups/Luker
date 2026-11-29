@@ -52,6 +52,10 @@ final class LukerDiagnosticsExporter {
             entries.append(("debug-trail.old.log", data))
         }
 
+        if let startupState = LukerStartupDiagnostics.shared.readSnapshot(), !startupState.isEmpty {
+            entries.append((LukerStartupDiagnostics.fileName, Data(startupState.utf8)))
+        }
+
         for artifact in runtime.listNodeDiagnosticArtifacts() {
             if let data = try? Data(contentsOf: artifact) {
                 entries.append(("node/\(artifact.lastPathComponent)", data))
