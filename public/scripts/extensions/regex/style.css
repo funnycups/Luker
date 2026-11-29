@@ -527,32 +527,28 @@ dialog.popup.regex-ai-fix-dialog--expanded {
     background: color-mix(in srgb, var(--SmartThemeQuoteColor, #5b8def) 8%, transparent);
 }
 
-.regex-ai-fix__risks {
+.regex-ai-fix__options {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    align-items: center;
+    gap: 6px 14px;
+    font-size: 0.84em;
 }
 
-.regex-ai-fix__chip {
+.regex-ai-fix__option-toggle {
     display: inline-flex;
     align-items: center;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 0.78em;
-    font-weight: 500;
-    line-height: 1.35;
+    gap: 6px;
+    margin: 0;
+    cursor: pointer;
+    opacity: 0.9;
 }
 
-.regex-ai-fix__chip--high {
-    color: color-mix(in srgb, #e05252 58%, var(--SmartThemeBodyColor, #fff));
-    background: color-mix(in srgb, #e05252 13%, transparent);
-    border: 1px solid color-mix(in srgb, #e05252 38%, transparent);
-}
-
-.regex-ai-fix__chip--medium {
-    color: color-mix(in srgb, #d98a2b 56%, var(--SmartThemeBodyColor, #fff));
-    background: color-mix(in srgb, #d98a2b 13%, transparent);
-    border: 1px solid color-mix(in srgb, #d98a2b 38%, transparent);
+.regex-ai-fix__stopwatch {
+    font-size: 0.84em;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
 }
 
 .regex-ai-fix__body {
@@ -616,7 +612,14 @@ dialog.popup.regex-ai-fix-dialog--expanded {
 .regex-ai-fix__metrics {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 6px;
+}
+
+.regex-ai-fix__stop-baseline-btn {
+    min-height: 24px;
+    padding: 2px 8px !important;
+    font-size: 0.8em !important;
 }
 
 .regex-ai-fix__metric-chip {
@@ -730,7 +733,7 @@ dialog.popup.regex-ai-fix-dialog--expanded {
 .regex-ai-fix__footer {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     gap: 8px;
     flex-wrap: wrap;
     padding-top: 6px;
@@ -741,7 +744,6 @@ dialog.popup.regex-ai-fix-dialog--expanded {
     display: none;
 }
 
-.regex-ai-fix__footer-left,
 .regex-ai-fix__footer-right {
     display: inline-flex;
     align-items: center;
@@ -842,13 +844,9 @@ dialog.popup.regex-ai-fix-dialog--unified-footer .popup-controls .menu_button.re
     filter: none !important;
 }
 
-dialog.popup.regex-ai-fix-dialog--unified-footer .popup-controls .regex-ai-fix__btn-restore {
-    order: 1;
-    margin-right: auto !important;
-}
-
 dialog.popup.regex-ai-fix-dialog--unified-footer .popup-controls .regex-ai-fix__allow-slow-btn {
     order: 2;
+    margin-right: auto !important;
     opacity: 0.82;
     background-color: transparent !important;
 }
@@ -914,7 +912,6 @@ dialog.popup.regex-ai-fix-dialog--unified-footer .popup-controls .regex-ai-fix__
         align-items: stretch;
     }
 
-    .regex-ai-fix__footer-left,
     .regex-ai-fix__footer-right {
         width: 100%;
         justify-content: stretch;
@@ -949,7 +946,6 @@ dialog.popup.regex-ai-fix-dialog--unified-footer .popup-controls .regex-ai-fix__
         justify-content: center;
     }
 
-    dialog.popup.regex-ai-fix-dialog--unified-footer .popup-controls .regex-ai-fix__btn-restore,
     dialog.popup.regex-ai-fix-dialog--unified-footer .popup-controls .regex-ai-fix__allow-slow-btn,
     dialog.popup.regex-ai-fix-dialog--unified-footer .popup-controls .regex-ai-fix__btn-secondary,
     dialog.popup.regex-ai-fix-dialog--unified-footer .popup-controls .menu_button.popup-button-ok {

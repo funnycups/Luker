@@ -9,16 +9,6 @@ import { t } from '../../i18n.js';
 export const REGEX_HARD_THRESHOLD_MS = 500;
 
 /**
- * 耗时达到该预警线（毫秒）时才截断保存触发样本，避免正常快正则产生字符串拷贝与内存膨胀。
- */
-export const REGEX_SAMPLE_THRESHOLD_MS = 200;
-
-/**
- * 慢执行样本最大保留长度（字符）。
- */
-export const REGEX_SAMPLE_MAX_CHARS = 4000;
-
-/**
  * Maximum length of the pattern preview shown in the popup, in characters.
  */
 const PATTERN_PREVIEW_MAX = 200;
@@ -152,7 +142,7 @@ export function getRegexScriptStats(scriptId) {
  *
  * @param {{id?:string, scriptName?:string, findRegex?:string, allowSlow?:boolean}|null|undefined} script
  * @param {number} elapsedMs
- * @param {string} [sampleText=''] 仅在超过采样阈值时才截断保留，避免正常快正则分配额外内存
+ * @param {string} [sampleText=''] Retained by reference only when execution reaches REGEX_HARD_THRESHOLD_MS
  * @returns {void}
  */
 export function recordRegexExecution(script, elapsedMs, sampleText = '') {
@@ -168,8 +158,8 @@ export function recordRegexExecution(script, elapsedMs, sampleText = '') {
     if (elapsedMs > entry.peakMs) entry.peakMs = elapsedMs;
     if (script.scriptName) entry.name = String(script.scriptName);
     if (script.findRegex) entry.pattern = String(script.findRegex);
-    if (elapsedMs >= REGEX_SAMPLE_THRESHOLD_MS && typeof sampleText === 'string' && sampleText.length > 0) {
-        entry.lastSample = truncateSampleText(sampleText, REGEX_SAMPLE_MAX_CHARS);
+    if (elapsedMs >= REGEX_HARD_THRESHOLD_MS && typeof sampleText === 'string' && sampleText.length > 0) {
+        entry.lastSample = sampleText;
     }
 
     if (elapsedMs >= REGEX_HARD_THRESHOLD_MS && !pausedScripts.has(id)) {
@@ -295,6 +285,18 @@ async function showRegexSlowPopup(scriptId) {
         container.classList.add('is-ai-expanded');
         aiSlot.classList.remove('displayNone');
         applyExpandedPopupChrome(activePopup);
+        let handled = false;
+        const showMountError = (message) => {
+            aiSlot.innerHTML = '';
+            const box = document.createElement('div');
+            box.className = 'regex-ai-fix__error';
+            box.textContent = message;
+            aiSlot.appendChild(box);
+            const editBtn = activePopup?.buttonControls?.querySelector(`[data-result="${POPUP_RESULT.CUSTOM2}"]`);
+            if (editBtn instanceof HTMLElement) {
+                editBtn.classList.remove('displayNone');
+            }
+        };
         try {
             window.dispatchEvent(new CustomEvent(REGEX_AI_FIX_SCRIPT_EVENT, {
                 detail: {
@@ -311,13 +313,22 @@ async function showRegexSlowPopup(scriptId) {
                     footerContainer: aiFooterHost,
                     popup: activePopup,
                     getPopup: () => activePopup,
+                    markHandled: () => {
+                        handled = true;
+                    },
+                    onMountError: showMountError,
                     registerCleanup: (fn) => {
+                        handled = true;
                         aiCleanup = typeof fn === 'function' ? fn : null;
                     },
                 },
             }));
+            if (!handled && aiSlot.childElementCount === 0) {
+                showMountError(t`Regex AI fixer is unavailable.`);
+            }
         } catch (error) {
-            console.warn('[Regex] Failed to dispatch AI fix event', { id: scriptId, error });
+            console.error('[Regex] Failed to dispatch AI fix event', { id: scriptId, error });
+            showMountError(t`Failed to open AI diagnosis panel.`);
         }
     };
 
@@ -397,23 +408,6 @@ function truncatePattern(pat, max) {
     if (!pat) return '';
     if (pat.length <= max) return pat;
     return pat.slice(0, max);
-}
-
-/**
- * 截断触发慢执行的原始文本样本，保留头尾关键上下文以还原未闭合标签等回溯诱因。
- * @param {string} text
- * @param {number} max
- * @returns {string}
- */
-function truncateSampleText(text, max) {
-    if (!text) return '';
-    if (text.length <= max) return text;
-    const omitted = text.length - max;
-    const marker = `\n...[truncated ${omitted} chars]...\n`;
-    const budget = Math.max(80, max - marker.length);
-    const headLen = Math.floor(budget * 0.62);
-    const tailLen = Math.max(0, budget - headLen);
-    return `${text.slice(0, headLen)}${marker}${text.slice(text.length - tailLen)}`;
 }
 
 /**

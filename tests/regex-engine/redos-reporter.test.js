@@ -119,22 +119,53 @@ describe('regex slow-script reporter', () => {
         expect(reporter.getRegexScriptStats('reset-all')).toBeUndefined();
     });
 
-    test('captures and truncates slow sample only when elapsed meets sample threshold', () => {
+    test('retains full untruncated trigger sample only when elapsed meets REGEX_HARD_THRESHOLD_MS', () => {
         const script = { id: 'sample-capture', scriptName: 'Sample', findRegex: '/[\\s\\S]*x/' };
-        reporter.recordRegexExecution(script, 12, 'fast sample should not be retained');
+        reporter.recordRegexExecution(script, HARD - 10, 'below threshold sample should not be retained');
         expect(reporter.getRegexScriptStats('sample-capture')?.lastSample).toBe('');
 
         const longInput = 'HEAD_MARKER_' + 'a'.repeat(5000) + '_TAIL_MARKER';
-        reporter.recordRegexExecution(script, reporter.REGEX_SAMPLE_THRESHOLD_MS + 10, longInput);
+        reporter.recordRegexExecution(script, HARD + 10, longInput);
         const saved = reporter.getRegexScriptStats('sample-capture')?.lastSample || '';
-        expect(saved.length).toBeLessThanOrEqual(reporter.REGEX_SAMPLE_MAX_CHARS);
-        expect(saved.startsWith('HEAD_MARKER_')).toBe(true);
-        expect(saved.endsWith('_TAIL_MARKER')).toBe(true);
+        expect(saved).toBe(longInput);
+    });
+
+    test('renders inline error and restores Edit button when no AI fixer listener handles the event', async () => {
+        let resolvePopup;
+        callGenericPopup.mockImplementationOnce(() => new Promise(resolve => {
+            resolvePopup = resolve;
+        }));
+        const script = { id: 'ai-unhandled', scriptName: 'Unhandled', findRegex: '/(a+)+$/' };
+        reporter.recordRegexExecution(script, HARD + 50, 'aaaaaaaa!');
+        await flushAsync();
+
+        const [container, , , popupOptions] = callGenericPopup.mock.calls[0];
+        const mockDlg = document.createElement('dialog');
+        const mockControls = document.createElement('div');
+        const mockEditBtn = document.createElement('div');
+        mockEditBtn.setAttribute('data-result', String(POPUP_RESULT.CUSTOM2));
+        mockControls.appendChild(mockEditBtn);
+        popupOptions.onOpen({ dlg: mockDlg, buttonControls: mockControls, okButton: null });
+
+        const aiButton = popupOptions.customButtons.find(btn => btn.classes?.includes('regex-redos-ai-trigger-btn'));
+        aiButton.action();
+
+        const errorBox = container.querySelector('.regex-redos-ai-slot .regex-ai-fix__error');
+        expect(errorBox).toBeTruthy();
+        expect(errorBox.textContent).toContain('unavailable');
+        expect(mockEditBtn.classList.contains('displayNone')).toBe(false);
+
+        popupOptions.onClose();
+        resolvePopup(POPUP_RESULT.AFFIRMATIVE);
+        await flushAsync();
     });
 
     test('clicking AI Diagnose & Fix expands inline slot and dispatches REGEX_AI_FIX_SCRIPT_EVENT without closing popup', async () => {
         const received = [];
-        const onAiFix = event => received.push(event.detail);
+        const onAiFix = event => {
+            event.detail.markHandled?.();
+            received.push(event.detail);
+        };
         window.addEventListener(reporter.REGEX_AI_FIX_SCRIPT_EVENT, onAiFix);
         try {
             nextPopupResult = POPUP_RESULT.AFFIRMATIVE;
@@ -167,7 +198,10 @@ describe('regex slow-script reporter', () => {
 
     test('re-applies expanded dialog classes and exposes popup via getPopup when AI button is clicked before onOpen finishes', async () => {
         const received = [];
-        const onAiFix = event => received.push(event.detail);
+        const onAiFix = event => {
+            event.detail.markHandled?.();
+            received.push(event.detail);
+        };
         window.addEventListener(reporter.REGEX_AI_FIX_SCRIPT_EVENT, onAiFix);
         try {
             let resolvePopup;
