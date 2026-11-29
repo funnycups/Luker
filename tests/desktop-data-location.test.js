@@ -1,5 +1,5 @@
 import {
-    chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, rmSync,
+    chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, renameSync, rmSync,
     symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -450,12 +450,16 @@ test('migration refuses a target that is not there', async () => {
 test('migration refuses a target that was replaced after the choice', async () => {
     const source = path.join(dir, 'source');
     const target = path.join(dir, 'target');
+    const replacement = path.join(dir, 'replacement');
     mkdirSync(path.join(source, 'data'), { recursive: true });
     writeFileSync(path.join(source, 'data', 'chat.txt'), 'hello');
     mkdirSync(target);
     const identity = directoryIdentity(target);
+    // Create the replacement while the original target still exists so the
+    // filesystem cannot recycle the freed inode into the same dev:ino identity.
+    mkdirSync(replacement);
     rmSync(target, { recursive: true, force: true });
-    mkdirSync(target);
+    renameSync(replacement, target);
     await expect(migrateDataDirectory({ source, target, targetIdentity: identity }))
         .rejects.toThrow(/no longer the chosen folder/);
     expect(readFileSync(path.join(source, 'data', 'chat.txt'), 'utf8')).toBe('hello');
