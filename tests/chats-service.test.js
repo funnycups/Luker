@@ -153,6 +153,30 @@ describe('resolveChatTarget', () => {
             backupName: 'Bob',
             indexOverrides: { avatar: 'Bob.png' },
         });
+
+        const fromUppercaseAvatar = resolveChatTarget(owner, {
+            avatar_url: 'Alice.PNG',
+            file_name: 'chat-upper',
+        });
+        expect(fromUppercaseAvatar).toEqual({
+            handle: 'default-user',
+            isGroup: false,
+            charDir: 'Alice',
+            name: 'chat-upper',
+            groupId: undefined,
+            repoOptions: { isGroup: false },
+            logicalFilePath: path.join('/tmp/user-root/chats', 'Alice', 'chat-upper.jsonl'),
+            backupName: 'Alice',
+            indexOverrides: { avatar: 'Alice.PNG' },
+        });
+
+        const fromCharDirAndUppercaseAvatar = resolveChatTarget(owner, {
+            charDir: 'Alice',
+            avatarUrl: 'Alice.PNG',
+            name: 'chat-upper-2',
+        });
+        expect(fromCharDirAndUppercaseAvatar.charDir).toBe('Alice');
+        expect(fromCharDirAndUppercaseAvatar.indexOverrides).toEqual({ avatar: 'Alice.PNG' });
     });
 
     test('resolves group chat targets with charDir="" and groupId=name', () => {
@@ -627,6 +651,51 @@ describe.each([
         flushChatBackups(directories.backups);
         const backupFiles = fs.readdirSync(directories.backups);
         expect(backupFiles.some(f => f.startsWith(`chat_${getBackupKey('written-slice')}_`))).toBe(true);
+    });
+
+    test('uppercase .PNG character avatars share charDir with character service and preserve avatar casing in warm recent index', async () => {
+        await ensureRecentChatIndex(owner);
+
+        await saveChat(owner, { avatar_url: 'Alice.PNG', file_name: 'upper-a' }, {
+            chatData: [
+                { user_name: 'User', character_name: 'Alice', chat_metadata: {} },
+                makeMessage('User', 'u0'),
+                makeMessage('Alice', 'u1'),
+            ],
+        });
+
+        const listed = await getChatRepo().listForCharacter(handle, 'Alice', { orderBy: 'name' });
+        expect(listed.map(e => e.key.name)).toEqual(['upper-a']);
+
+        let recent = await getRecentChats(owner, {});
+        expect(recent.find(e => e.file_id === 'upper-a')).toMatchObject({
+            file_id: 'upper-a',
+            avatar: 'Alice.PNG',
+        });
+
+        const merged = await mergeChats(owner, {
+            isGroup: false,
+            charDir: 'Alice',
+            avatarUrl: 'Alice.PNG',
+            segments: [{ source: 'upper-a' }],
+            targetName: 'upper-merged',
+        });
+        expect(merged.file_name).toBe('upper-merged');
+
+        const split = await splitChat(owner, {
+            isGroup: false,
+            charDir: 'Alice',
+            avatarUrl: 'Alice.PNG',
+            sourceName: 'upper-a',
+            splitPoints: [1],
+            targetNames: ['upper-p1', 'upper-p2'],
+        });
+        expect(split.new_chats.map(c => c.file_name)).toEqual(['upper-p1', 'upper-p2']);
+
+        recent = await getRecentChats(owner, {});
+        expect(recent.find(e => e.file_id === 'upper-merged')?.avatar).toBe('Alice.PNG');
+        expect(recent.find(e => e.file_id === 'upper-p1')?.avatar).toBe('Alice.PNG');
+        expect(recent.find(e => e.file_id === 'upper-p2')?.avatar).toBe('Alice.PNG');
     });
 
     test('syncGate: true triggers one dirty notification and syncGate: false triggers none', async () => {

@@ -123,6 +123,21 @@ function resolveCharDirectory(rawCharDir, rawAvatarUrl) {
     throw new ChatValidationError('invalid_target', 400);
 }
 
+function resolveIndexAvatar(charDir, rawAvatarUrl) {
+    if (rawAvatarUrl !== undefined && rawAvatarUrl !== null) {
+        const rawAvatar = String(rawAvatarUrl).trim();
+        if (
+            rawAvatar
+            && !hasUnsafePathToken(rawAvatar)
+            && /\.png$/i.test(rawAvatar)
+            && resolveAvatarDirectoryName(rawAvatar) === charDir
+        ) {
+            return rawAvatar;
+        }
+    }
+    return `${charDir}.png`;
+}
+
 function normalizeOperations(operations) {
     if (Array.isArray(operations)) {
         return operations;
@@ -274,9 +289,10 @@ export function resolveChatTarget(owner, target) {
         };
     }
 
+    const rawAvatarUrl = target?.avatarUrl ?? target?.avatar_url;
     const charDir = resolveCharDirectory(
         target?.charDir ?? target?.char_dir,
-        target?.avatarUrl ?? target?.avatar_url,
+        rawAvatarUrl,
     );
     const rawName = target?.name
         ?? target?.fileName
@@ -305,7 +321,7 @@ export function resolveChatTarget(owner, target) {
         repoOptions: { isGroup: false },
         logicalFilePath,
         backupName: charDir,
-        indexOverrides: { avatar: `${charDir}.png` },
+        indexOverrides: { avatar: resolveIndexAvatar(charDir, rawAvatarUrl) },
     };
 }
 
@@ -1090,16 +1106,16 @@ export async function patchMetadata(
 /**
  * Merges ordered slices from one or more chats into a new chat, updating group membership, backups, and index.
  * @param {{ handle: string, directories?: object }} owner
- * @param {{ isGroup?: boolean, charDir?: string, parentGroupId?: string, segments: Array<{ source: string, range?: [number, number] }>, targetName: string, syncGate?: boolean }} options
+ * @param {{ isGroup?: boolean, charDir?: string, avatarUrl?: string, parentGroupId?: string, segments: Array<{ source: string, range?: [number, number] }>, targetName: string, syncGate?: boolean }} options
  * @returns {Promise<{ file_name: string }>}
  */
 export async function mergeChats(
     owner,
-    { isGroup = false, charDir = '', parentGroupId = '', segments, targetName, syncGate = true } = {},
+    { isGroup = false, charDir = '', avatarUrl = '', parentGroupId = '', segments, targetName, syncGate = true } = {},
 ) {
     const handle = resolveHandle(owner);
     const groupMode = Boolean(isGroup);
-    const resolvedCharDir = groupMode ? '' : resolveCharDirectory(charDir, null);
+    const resolvedCharDir = groupMode ? '' : resolveCharDirectory(charDir, avatarUrl || null);
 
     if (!Array.isArray(segments) || segments.length === 0) {
         throw new ChatValidationError('segments_required', 400);
@@ -1151,7 +1167,7 @@ export async function mergeChats(
             owner,
             groupMode
                 ? { isGroup: true, groupId: finalName, parentGroupId }
-                : { isGroup: false, charDir: resolvedCharDir, name: finalName },
+                : { isGroup: false, charDir: resolvedCharDir, avatarUrl, name: finalName },
         );
 
         const saved = await repo.save(
@@ -1185,16 +1201,16 @@ export async function mergeChats(
 /**
  * Splits a source chat at `splitPoints` into multiple chats, registering group membership, backups, and index even on partial failure.
  * @param {{ handle: string, directories?: object }} owner
- * @param {{ isGroup?: boolean, charDir?: string, parentGroupId?: string, sourceName: string, splitPoints: number[], targetNames?: string[] | null, syncGate?: boolean }} options
+ * @param {{ isGroup?: boolean, charDir?: string, avatarUrl?: string, parentGroupId?: string, sourceName: string, splitPoints: number[], targetNames?: string[] | null, syncGate?: boolean }} options
  * @returns {Promise<{ new_chats: Array<{ file_name: string }> }>}
  */
 export async function splitChat(
     owner,
-    { isGroup = false, charDir = '', parentGroupId = '', sourceName, splitPoints, targetNames, syncGate = true } = {},
+    { isGroup = false, charDir = '', avatarUrl = '', parentGroupId = '', sourceName, splitPoints, targetNames, syncGate = true } = {},
 ) {
     const handle = resolveHandle(owner);
     const groupMode = Boolean(isGroup);
-    const resolvedCharDir = groupMode ? '' : resolveCharDirectory(charDir, null);
+    const resolvedCharDir = groupMode ? '' : resolveCharDirectory(charDir, avatarUrl || null);
 
     if (!sourceName || !Array.isArray(splitPoints)) {
         throw new ChatValidationError('invalid_split_params', 400);
@@ -1239,7 +1255,7 @@ export async function splitChat(
                     owner,
                     groupMode
                         ? { isGroup: true, groupId: finalName, parentGroupId }
-                        : { isGroup: false, charDir: resolvedCharDir, name: finalName },
+                        : { isGroup: false, charDir: resolvedCharDir, avatarUrl, name: finalName },
                 );
                 const saved = await repo.save(
                     handle,
@@ -1369,7 +1385,7 @@ export async function renameChat(
             await deleteRecentChatIndexEntry(owner, oldLogicalPath);
         }
         if (newLogicalPath) {
-            const avatarOverride = groupMode ? '' : (avatar ? String(avatar) : `${resolvedCharDir}.png`);
+            const avatarOverride = groupMode ? '' : resolveIndexAvatar(resolvedCharDir, avatar);
             const groupOverride = groupMode ? String(previousRecentEntry?.group || '') : '';
             await refreshRecentChatIndexEntry(owner, newLogicalPath, {
                 avatar: avatarOverride,
@@ -1412,15 +1428,15 @@ export async function deleteChat(owner, target, { syncGate = true } = {}) {
 /**
  * Imports one or more character chats from external JSON or JSONL payloads.
  * @param {{ handle: string, directories?: object }} owner
- * @param {{ charDir: string, characterName?: string, userName?: string, format: 'json' | 'jsonl', rawData: string | object, syncGate?: boolean }} options
+ * @param {{ charDir?: string, avatarUrl?: string, characterName?: string, userName?: string, format: 'json' | 'jsonl', rawData: string | object, syncGate?: boolean }} options
  * @returns {Promise<{ fileNames: string[] }>}
  */
 export async function importCharacterChats(
     owner,
-    { charDir, characterName, userName, format, rawData, syncGate = true } = {},
+    { charDir, avatarUrl = '', characterName, userName, format, rawData, syncGate = true } = {},
 ) {
     const handle = resolveHandle(owner);
-    const resolvedCharDir = resolveCharDirectory(charDir, null);
+    const resolvedCharDir = resolveCharDirectory(charDir, avatarUrl || null);
     if (owner?.directories?.chats && !isPathUnderParent(owner.directories.chats, path.join(owner.directories.chats, resolvedCharDir))) {
         throw new ChatValidationError('invalid_target', 400);
     }
@@ -1457,6 +1473,7 @@ export async function importCharacterChats(
             const targetMeta = resolveChatTarget(owner, {
                 isGroup: false,
                 charDir: resolvedCharDir,
+                avatarUrl,
                 name: finalBaseName,
             });
             await repo.save(

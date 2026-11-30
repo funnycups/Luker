@@ -315,6 +315,10 @@ describe('src/chats/transforms.js', () => {
             expect(normalizeJsonlFileName('my chat.jsonl')).toBe('my chat.jsonl');
             expect(normalizeJsonlFileName('')).toBe('');
             expect(resolveAvatarDirectoryName('Alice.png')).toBe('Alice');
+            expect(resolveAvatarDirectoryName('Alice.PNG')).toBe('Alice');
+            expect(resolveAvatarDirectoryName('Alice.Png')).toBe('Alice');
+            expect(resolveAvatarDirectoryName('nested/Alice.PNG')).toBe('Alice');
+            expect(resolveAvatarDirectoryName('my.png.card.PNG')).toBe('my.png.card');
 
             const longMsg = 'x'.repeat(450);
             expect(getPreviewMessage('')).toBe('');

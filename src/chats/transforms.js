@@ -97,7 +97,7 @@ export function normalizeJsonlFileName(fileName) {
  * @returns {string} Sanitized avatar directory name.
  */
 export function resolveAvatarDirectoryName(avatarUrl) {
-    return path.basename(String(avatarUrl || '').replace('.png', ''));
+    return path.basename(String(avatarUrl || '').replace(/\.png$/i, ''));
 }
 
 /**

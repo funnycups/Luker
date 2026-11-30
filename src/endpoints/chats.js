@@ -385,6 +385,7 @@ router.post('/merge', validateAvatarUrlMiddleware, async (request, response) => 
         const result = await mergeChats(ownerFromRequest(request), {
             isGroup: false,
             charDir: resolveAvatarDirectoryName(avatarUrl),
+            avatarUrl,
             segments,
             targetName: desiredName,
             syncGate: false,
@@ -408,6 +409,7 @@ router.post('/split', validateAvatarUrlMiddleware, async (request, response) => 
         const { new_chats } = await splitChat(ownerFromRequest(request), {
             isGroup: false,
             charDir: resolveAvatarDirectoryName(avatarUrl),
+            avatarUrl,
             sourceName: sourceFileName,
             splitPoints,
             targetNames,
@@ -805,6 +807,7 @@ router.post('/import', validateAvatarUrlMiddleware, async function (request, res
         const data = readUploadedTempFile(request.file);
         const { fileNames } = await importCharacterChats(ownerFromRequest(request), {
             charDir,
+            avatarUrl: request.body.avatar_url,
             characterName: request.body.character_name,
             userName: request.body.user_name,
             format: request.body.file_type,
