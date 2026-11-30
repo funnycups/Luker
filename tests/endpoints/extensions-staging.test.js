@@ -296,6 +296,32 @@ describe('staged extension install and update', () => {
             expect(fs.existsSync(marker)).toBe(false);
         });
 
+        test('recognizes extensions shipped in the enclosing repository', async () => {
+            setUpCase('host-tracked');
+            gitRun(caseDir, 'init', '-b', 'release');
+            const manifest = path.join(extensionsDir, 'bundled', 'manifest.json');
+            fs.mkdirSync(path.dirname(manifest));
+            fs.writeFileSync(manifest, JSON.stringify({ display_name: 'Bundled' }));
+            gitRun(caseDir, 'add', manifest);
+            gitRun(caseDir, 'commit', '-m', 'Ship bundled extension');
+            gitRun(caseDir, 'branch', 'other');
+
+            const app = buildApp();
+            const target = { extensionName: 'bundled' };
+            const update = await request(app).post('/update').send(target).expect(200);
+            expect(update.body.isUpToDate).toBe(true);
+            await request(app).post('/branches').send(target).expect(200, []);
+            await request(app).post('/switch').send({ ...target, branch: 'other' }).expect(409);
+            expect(gitRun(caseDir, 'branch', '--show-current')).toBe('release');
+            expect(stagingEntries(extensionsDir)).toEqual([]);
+            expect(dirtyCalls).toEqual([]);
+
+            // An untracked extension can live next to a bundled one.
+            fs.mkdirSync(path.join(extensionsDir, 'restored'));
+            fs.copyFileSync(manifest, path.join(extensionsDir, 'restored', 'manifest.json'));
+            await request(app).post('/update').send({ extensionName: 'restored' }).expect(422);
+        });
+
         test('returns 422 and isGitRepo: false for non-git extensions without staging copies', async () => {
             setUpCase('non-git-ext');
             const nonGitDir = path.join(extensionsDir, 'restored-ext');

@@ -340,6 +340,19 @@ function hasExtensionGitRepo(extensionPath) {
     }
 }
 
+/** Recognize a bundled extension by its manifest in the host's committed tree. */
+async function isBundledExtension(extensionPath) {
+    try {
+        const dir = await isomorphicGit.findRoot({ fs, filepath: path.dirname(path.resolve(extensionPath)) });
+        const filepath = path.relative(dir, path.resolve(extensionPath)).split(path.sep).join('/');
+        const oid = await isomorphicGit.resolveRef({ fs, dir, ref: 'HEAD' });
+        const { tree } = await isomorphicGit.readTree({ fs, dir, oid, filepath });
+        return tree.some(entry => entry.path === 'manifest.json' && entry.type === 'blob');
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Maps an extension Git/network/manifest failure to a redacted, actionable
  * HTTP status and user-facing message.
@@ -915,6 +928,9 @@ router.post('/update', async (request, response) => {
         }
 
         if (!hasExtensionGitRepo(extensionPath)) {
+            if (await isBundledExtension(extensionPath)) {
+                return response.send({ shortCommitHash: '', extensionPath, isUpToDate: true, remoteUrl: '' });
+            }
             return response.status(422).send('This extension is not a Git repository. Reinstall it from its repository URL to enable updates.');
         }
 
@@ -1062,6 +1078,9 @@ router.post('/branches', async (request, response) => {
         }
 
         if (!hasExtensionGitRepo(extensionPath)) {
+            if (await isBundledExtension(extensionPath)) {
+                return response.send([]);
+            }
             return response.status(422).send('This extension is not a Git repository. Reinstall it from its repository URL to manage branches.');
         }
 
@@ -1136,6 +1155,9 @@ router.post('/switch', async (request, response) => {
         }
 
         if (!hasExtensionGitRepo(extensionPath)) {
+            if (await isBundledExtension(extensionPath)) {
+                return response.status(409).send('This bundled extension follows the Luker branch.');
+            }
             return response.status(422).send('This extension is not a Git repository. Reinstall it from its repository URL to manage branches.');
         }
 
