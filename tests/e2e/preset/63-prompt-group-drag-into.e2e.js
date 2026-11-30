@@ -62,14 +62,10 @@ test.afterAll(async () => {
 });
 
 /**
- * Seed a prompt group whose members are two contiguous prompts near the
- * top of the current prompt_order. This is setup — the *tested* action
- * is the subsequent drag gesture. Uses the PromptManager's own group
- * creation API (same one the "create group from selection" toolbar
- * button calls), which enforces contiguity for a valid initial state.
+ * Seed two contiguous group members, optionally under a collapsed parent.
  */
-async function seedGroupWithContiguousPair(page) {
-    return page.evaluate(() => {
+async function seedGroupWithContiguousPair(page, hiddenByParent) {
+    return page.evaluate((hiddenByParent) => {
         const pm = window.SillyTavern?.getContext?.().openai?.promptManager;
         if (!pm) throw new Error('promptManager not reachable via SillyTavern.getContext().openai.promptManager');
         const order = pm.getPromptOrderForCharacter(pm.activeCharacter);
@@ -79,53 +75,44 @@ async function seedGroupWithContiguousPair(page) {
         // the visual list (needed to have a drag source).
         const midIdx = Math.floor(order.length / 2);
         const identifiers = [order[midIdx].identifier, order[midIdx + 1].identifier];
-        const group = pm.createPromptGroup('Persona Tone', identifiers);
-        if (!group) throw new Error('createPromptGroup returned null');
-        // Force-expand the seeded group so its body is visible before
-        // drag starts (auto-expand-on-drag is what the fix adds; the
-        // seed itself should not depend on that behavior).
+        pm.ensurePromptGroups().length = 0;
+        const parent = hiddenByParent ? pm.createPromptGroup('Persona', [order[midIdx - 1].identifier]) : null;
+        const group = pm.createPromptGroup('Persona Tone', identifiers, parent?.id);
+        if (!group || (hiddenByParent && !parent)) throw new Error('createPromptGroup returned null');
         group.collapsed = false;
         pm.saveServiceSettings();
-        // Trigger a full re-render so the group header + child rows
-        // appear in the DOM, then re-bind the Sortable to the new <li>
-        // nodes (renderPromptManagerListItems wipes innerHTML but does
-        // not reattach jQuery UI Sortable on its own — the containing
-        // render() path does that; from evaluate we call it directly).
         return pm.renderPromptManagerListItems().then(() => {
             pm.makeDraggable();
             return {
                 groupId: group.id,
                 memberIds: identifiers,
-                allOrder: order.map(e => e.identifier),
             };
         });
-    });
+    }, hiddenByParent);
 }
 
 /**
  * Return the identifier of the first ungrouped prompt in visual order.
  * We'll drag this one into the seeded group.
  */
-async function pickUngroupedSource(page, seededMemberIds) {
-    return page.evaluate((memberIds) => {
+async function pickUngroupedSource(page) {
+    return page.evaluate(() => {
         const pm = window.SillyTavern?.getContext?.().openai?.promptManager;
         const order = pm.getPromptOrderForCharacter(pm.activeCharacter);
-        const memberSet = new Set(memberIds);
         for (const entry of order) {
-            if (memberSet.has(entry.identifier)) continue;
             // Skip system-only prompts that don't render a draggable row
             // (marker prompts). The DOM is the source of truth.
             const li = document.querySelector(`#completion_prompt_manager_list li[data-pm-identifier="${entry.identifier}"]`);
-            if (!li) continue;
-            if (!li.classList.contains('completion_prompt_manager_prompt_draggable')) continue;
-            return entry.identifier;
+            if (li?.classList.contains('completion_prompt_manager_prompt_draggable') && !li.hasAttribute('data-pm-group-id')) return entry.identifier;
         }
         throw new Error('no ungrouped draggable source prompt found');
-    }, seededMemberIds);
+    });
 }
 
-test.describe('#63 — drag a prompt INTO an existing group (real gesture)', () => {
-    test('dropped prompt joins the group and persists across reload', async ({ page }) => {
+for (const hiddenByParent of [false, true]) {
+    const groupState = hiddenByParent ? 'hidden by its parent' : 'already visible';
+
+    test(`dropped prompt joins a group (${groupState}) and persists across reload`, async ({ page }) => {
         await awaitMainUI(page, server.baseURL);
         await ensureOaiDrawerOpen(page);
 
@@ -136,8 +123,8 @@ test.describe('#63 — drag a prompt INTO an existing group (real gesture)', () 
         }, null, { timeout: 15_000 });
 
         // Seed the target group.
-        const seeded = await seedGroupWithContiguousPair(page);
-        const sourceId = await pickUngroupedSource(page, seeded.memberIds);
+        const seeded = await seedGroupWithContiguousPair(page, hiddenByParent);
+        const sourceId = await pickUngroupedSource(page);
 
         // Confirm precondition: sourceId is NOT yet in the group.
         const before = await page.evaluate((gid) => {
@@ -170,7 +157,7 @@ test.describe('#63 — drag a prompt INTO an existing group (real gesture)', () 
         const targetRow = page.locator(
             `#completion_prompt_manager_list li[data-pm-identifier="${lastMemberId}"]`,
         ).first();
-        await expect(targetRow).toBeVisible();
+        await expect.poll(() => targetRow.isVisible()).toBe(!hiddenByParent);
 
         // Perform the real drag with explicit mouse events so jQuery UI
         // sortable (which listens for mousedown/mousemove/mouseup on the
@@ -191,19 +178,10 @@ test.describe('#63 — drag a prompt INTO an existing group (real gesture)', () 
         await page.waitForTimeout(30);
 
         // Re-measure after scroll — bounding boxes shift.
-        const sourceRowBox = await sourceRow.boundingBox();
         const sourceBox = await sourceHandle.boundingBox();
-        const targetBox = await targetRow.boundingBox();
-        if (!sourceRowBox || !sourceBox || !targetBox) throw new Error('missing bounding box for drag source/target');
-
-        // PromptManager shrinks the drag placeholder to 4px + 8px vertical margins (20px);
-        // lifting a row above the target shifts the target up by sourceRowBox.height so the
-        // post-swap placeholder sits at [targetBox.y + targetBox.height - sourceRowBox.height, +20],
-        // directly before the 1px .prompt-manager-group-end sentinel.
+        if (!sourceBox) throw new Error('missing bounding box for drag source');
         const startX = sourceBox.x + sourceBox.width / 2;
         const startY = sourceBox.y + sourceBox.height / 2;
-        const endX = targetBox.x + targetBox.width / 2;
-        const endY = targetBox.y + targetBox.height - sourceRowBox.height + 8;
 
         await page.mouse.move(startX, startY);
         await page.mouse.down();
@@ -216,6 +194,17 @@ test.describe('#63 — drag a prompt INTO an existing group (real gesture)', () 
         await page.waitForTimeout(20);
         await page.mouse.move(startX + 8, startY + 4);
         await page.waitForTimeout(20);
+        await expect(targetRow).toBeVisible();
+        expect(await targetRow.evaluate(el => {
+            const sortable = window.jQuery(el.parentElement).sortable('instance');
+            return sortable.items.some(item => item.item[0] === el && item.height > 0);
+        })).toBe(true);
+        const targetBox = await targetRow.boundingBox();
+        expect(targetBox).not.toBeNull();
+        // The drag has already lifted the original row. Aim at the lower part
+        // of the last member, immediately before the group's end marker.
+        const endX = targetBox.x + targetBox.width / 2;
+        const endY = targetBox.y + targetBox.height - 12;
         // Multi-step move so jQuery UI's mousemove threshold triggers
         // and intermediate over/change callbacks have a chance to fire.
         const steps = 25;
@@ -274,4 +263,4 @@ test.describe('#63 — drag a prompt INTO an existing group (real gesture)', () 
         expect(after).toContain(sourceId);
         expect(after?.length).toBe(3);
     });
-});
+}
