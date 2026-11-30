@@ -114,6 +114,7 @@ import {
     notifyMessageFailure,
     notifyMessageProgressStart,
     clearMessageProgressNotification,
+    ensureAllContextPresetsHydrated,
 } from './scripts/power-user.js';
 
 import {
@@ -295,6 +296,7 @@ import {
     formatInstructModeExamples,
     formatInstructModeStoryString,
     getInstructStoppingSequences,
+    ensureAllInstructPresetsHydrated,
 } from './scripts/instruct-mode.js';
 import { getCurrentLocale, initLocales, t, translate } from './scripts/i18n.js';
 import { setToastTranslator } from './scripts/luker-toast.js';
@@ -352,7 +354,7 @@ import { initDynamicStyles } from './scripts/dynamic-styles.js';
 import { initInputMarkdown } from './scripts/input-md-formatting.js';
 
 import { AbortReason } from './scripts/util/AbortReason.js';
-import { initSystemPrompts } from './scripts/sysprompt.js';
+import { ensureAllSystemPromptsHydrated, initSystemPrompts } from './scripts/sysprompt.js';
 import { registerExtensionSlashCommands as initExtensionSlashCommands } from './scripts/extensions-slashcommands.js';
 import { ToolManager } from './scripts/tool-calling.js';
 import { classifyInvocationSummary, getOpenToolTaskTailStart } from './scripts/tool-invocation-hide.js';
@@ -369,7 +371,7 @@ import { getContext } from './scripts/st-context.js';
 // that consume ctx off the global.  Must import AFTER st-context.js so
 // getContext() returns a fully-populated object (character.presets et al).
 import './scripts/lukerContext.js';
-import { extractNativeTurnFromData, extractReasoningBlocksFromData, extractReasoningDetailsFromData, extractReasoningFromData, extractReasoningSignatureFromData, initReasoning, parseReasoningInSwipes, PromptReasoning, ReasoningHandler, ReasoningType, registerReasoningSlashCommands, removeReasoningFromString, updateReasoningUI } from './scripts/reasoning.js';
+import { ensureAllReasoningTemplatesHydrated, extractNativeTurnFromData, extractReasoningBlocksFromData, extractReasoningDetailsFromData, extractReasoningFromData, extractReasoningSignatureFromData, initReasoning, parseReasoningInSwipes, PromptReasoning, ReasoningHandler, ReasoningType, registerReasoningSlashCommands, removeReasoningFromString, updateReasoningUI } from './scripts/reasoning.js';
 import { extractCitationsFromData, mergeCitations, renderMessageCitations } from './scripts/lib/citations.js';
 import { accountStorage } from './scripts/util/AccountStorage.js';
 import { fetchRecentChatsSnapshot, initWelcomeScreen, openPermanentAssistantChat, openPermanentAssistantCard, getPermanentAssistantAvatar, openWelcomeScreen, primeRecentChatsSnapshotPromise } from './scripts/welcome-screen.js';
@@ -2161,7 +2163,10 @@ async function firstLoadInit() {
             );
         } catch { /* toastr may be unavailable in non-UI environments */ }
     }
-    void warmPreloadFullSettings({ apiIds: Array.from(new Set([activePresetApiId({ main_api }), 'openai'])) });
+    void warmPreloadFullSettings({
+        apiIds: Array.from(new Set([activePresetApiId({ main_api }), 'openai'])),
+        templateApis: ['reasoning'],
+    });
     console.debug('[init] firstLoadInit complete');
     performance.mark('[init] complete');
     initDebugExportButton();
@@ -16189,17 +16194,50 @@ function collectHydratedPresetNamesByApi() {
     };
 }
 
+const TEMPLATE_API_IDS = Object.freeze(['context', 'instruct', 'sysprompt', 'reasoning']);
+
+async function hydrateTemplateApi(apiId, { concurrency } = {}) {
+    try {
+        switch (apiId) {
+            case 'context':
+                await ensureAllContextPresetsHydrated({ concurrency });
+                return true;
+            case 'instruct':
+                await ensureAllInstructPresetsHydrated({ concurrency });
+                return true;
+            case 'sysprompt':
+                await ensureAllSystemPromptsHydrated({ concurrency });
+                return true;
+            case 'reasoning':
+                await ensureAllReasoningTemplatesHydrated({ concurrency });
+                return true;
+            default:
+                return true;
+        }
+    } catch (error) {
+        console.warn(`Deferred template preload failed for "${apiId}"`, error);
+        return false;
+    }
+}
+
 async function warmPreloadFullSettings({
     apiIds = PRESET_API_IDS,
+    templateApis = [],
     concurrency = BACKGROUND_PRELOAD_CONCURRENCY,
 } = {}) {
     const requestedApis = Array.from(new Set(
         (Array.isArray(apiIds) ? apiIds : PRESET_API_IDS)
             .filter(apiId => PRESET_API_IDS.includes(apiId)),
     ));
-    if (requestedApis.length === 0) {
+    const requestedTemplates = Array.from(new Set(
+        (Array.isArray(templateApis) ? templateApis : [])
+            .filter(apiId => TEMPLATE_API_IDS.includes(apiId)),
+    ));
+    if (requestedApis.length === 0 && requestedTemplates.length === 0) {
         return true;
     }
+
+    const templatePromises = requestedTemplates.map((apiId) => hydrateTemplateApi(apiId, { concurrency }));
 
     const inFlightPromises = new Set();
     const apisToLoad = [];
@@ -16216,10 +16254,10 @@ async function warmPreloadFullSettings({
     }
 
     if (apisToLoad.length === 0) {
-        if (inFlightPromises.size === 0) {
+        if (inFlightPromises.size === 0 && templatePromises.length === 0) {
             return true;
         }
-        const settled = await Promise.all([...inFlightPromises]);
+        const settled = await Promise.all([...inFlightPromises, ...templatePromises]);
         return settled.every(Boolean);
     }
 
@@ -16250,16 +16288,14 @@ async function warmPreloadFullSettings({
         presetApiPreloadPromises.set(apiId, batchPromise);
     }
 
-    const settled = await Promise.all([...inFlightPromises, batchPromise]);
+    const settled = await Promise.all([...inFlightPromises, batchPromise, ...templatePromises]);
     return settled.every(Boolean);
 }
 
 export async function ensureFullSettingsLoaded() {
-    if (PRESET_API_IDS.every(apiId => loadedPresetApis.has(apiId))) {
-        return true;
-    }
     return warmPreloadFullSettings({
         apiIds: PRESET_API_IDS,
+        templateApis: TEMPLATE_API_IDS,
         concurrency: BULK_RESOURCE_READ_CONCURRENCY,
     });
 }

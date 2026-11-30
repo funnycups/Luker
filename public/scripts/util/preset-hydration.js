@@ -1,3 +1,112 @@
+import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from './concurrent-map.js';
+
+const presetApplicationPromises = new Map();
+
+function normalizeTrackedPresetApiId(apiId) {
+    const key = String(apiId || '').trim();
+    return key === 'koboldhorde' ? 'kobold' : key;
+}
+
+/**
+ * Registers the active async preset application promise for an API so callers
+ * such as `PresetManager.selectPreset()` can await hydration and UI updates.
+ *
+ * @param {string} apiId
+ * @param {Promise<any>} promise
+ * @returns {Promise<any>}
+ */
+export function trackPresetApplication(apiId, promise) {
+    const key = normalizeTrackedPresetApiId(apiId);
+    const tracked = Promise.resolve(promise);
+    if (!key) {
+        return tracked;
+    }
+    presetApplicationPromises.set(key, tracked);
+    const cleanup = () => {
+        if (presetApplicationPromises.get(key) === tracked) {
+            presetApplicationPromises.delete(key);
+        }
+    };
+    tracked.then(cleanup, cleanup);
+    return tracked;
+}
+
+/**
+ * Returns the currently pending preset application promise for an API, or an
+ * already-resolved promise when idle.
+ *
+ * @param {string} apiId
+ * @returns {Promise<any>}
+ */
+export function getTrackedPresetApplicationPromise(apiId) {
+    const key = normalizeTrackedPresetApiId(apiId);
+    if (!key) {
+        return Promise.resolve();
+    }
+    return presetApplicationPromises.get(key) ?? Promise.resolve();
+}
+
+/**
+ * Hydrates only `{ _summary: true }` placeholder entries in a template list in
+ * place without re-fetching already-hydrated entries or overwriting concurrent
+ * user edits.
+ *
+ * @param {object[]} list
+ * @param {{ readDocument: (name: string, options?: { signal?: AbortSignal }) => Promise<any>, concurrency?: number, signal?: AbortSignal }} options
+ * @returns {Promise<void>}
+ */
+export async function hydrateSummaryTemplateList(
+    list,
+    { readDocument, concurrency = BULK_RESOURCE_READ_CONCURRENCY, signal } = {},
+) {
+    if (!Array.isArray(list) || typeof readDocument !== 'function') {
+        return;
+    }
+
+    const pendingNames = [];
+    const seen = new Set();
+    for (const entry of list) {
+        if (entry && typeof entry === 'object' && entry._summary === true && typeof entry.name === 'string' && entry.name && !seen.has(entry.name)) {
+            seen.add(entry.name);
+            pendingNames.push(entry.name);
+        }
+    }
+
+    if (pendingNames.length === 0) {
+        return;
+    }
+
+    const fetchedEntries = await mapWithConcurrency(pendingNames, concurrency, async (name, _index, itemSignal) => {
+        try {
+            const doc = await readDocument(name, { signal: itemSignal });
+            if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+                return null;
+            }
+            const stamped = typeof doc.name === 'string' && doc.name ? doc : { ...doc, name };
+            return { name, doc: stamped };
+        } catch (error) {
+            if (error?.status === 404 || error?.status === 422) {
+                return null;
+            }
+            throw error;
+        }
+    }, { signal, abortOnError: true });
+
+    const byName = new Map();
+    for (const entry of fetchedEntries) {
+        if (entry) {
+            byName.set(entry.name, entry.doc);
+        }
+    }
+
+    for (let index = 0; index < list.length; index += 1) {
+        const current = list[index];
+        if (current && typeof current === 'object' && current._summary === true && byName.has(current.name)) {
+            list[index] = byName.get(current.name);
+        }
+    }
+}
+
 export function normalizePresetNameIndexMap(presetNames) {
     if (Array.isArray(presetNames)) {
         return presetNames.reduce((acc, name, index) => {

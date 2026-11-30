@@ -35,7 +35,7 @@ import { getContext } from './st-context.js';
 import { persistPreset } from './preset-persistence.js';
 import { readPresetDocument } from './named-resource-read.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from './util/concurrent-map.js';
-import { synthesizeCardBoundPresetList } from './util/preset-hydration.js';
+import { getTrackedPresetApplicationPromise, synthesizeCardBoundPresetList } from './util/preset-hydration.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup } from './popup.js';
 import { context_presets, getContextSettings, power_user } from './power-user.js';
 import { reasoning_templates } from './reasoning.js';
@@ -805,6 +805,8 @@ class PresetManager {
         $(this.select).val(value).trigger('change');
         if (this.apiId === 'openai') {
             await getPresetApplicationPromise();
+        } else {
+            await getTrackedPresetApplicationPromise(this.apiId);
         }
     }
 
@@ -910,9 +912,11 @@ class PresetManager {
      * @param {boolean} [options.select=true] If true, the freshly saved preset becomes the active one when the list updates.
      */
     async savePreset(name, settings, { skipUpdate = false, select = true } = {}) {
-        if (settings !== undefined && (!settings || typeof settings !== 'object' || Array.isArray(settings))) {
-            const receivedType = settings === null ? 'null' : (Array.isArray(settings) ? 'array' : typeof settings);
-            const errorMessage = `Cannot save preset "${name}": settings payload must be an object (received ${receivedType})`;
+        if (settings !== undefined && (!settings || typeof settings !== 'object' || Array.isArray(settings) || settings._summary === true)) {
+            const receivedType = settings === null
+                ? 'null'
+                : (Array.isArray(settings) ? 'array' : (settings?._summary === true ? 'unhydrated summary stub' : typeof settings));
+            const errorMessage = `Cannot save preset "${name}": settings payload must be a hydrated object (received ${receivedType})`;
             console.error(errorMessage);
             throw new Error(errorMessage);
         }
@@ -1743,7 +1747,7 @@ class PresetManager {
 
         // Otherwise, read from the preset by name
         const preset = this.getCompletionPresetByName(presetName);
-        if (!preset) {
+        if (!preset || preset._summary === true) {
             return null;
         }
 

@@ -14,30 +14,23 @@ import { renderTemplateAsync } from './templates.js';
 import { isTrueBoolean, resetScrollHeight } from './utils.js';
 import {
     isSummaryResourceEntry,
-    loadPresetDocumentEntries,
     readPresetDocument,
-    stampNamedDocuments,
 } from './named-resource-read.js';
+import { hydrateSummaryTemplateList, trackPresetApplication } from './util/preset-hydration.js';
 
 export let system_prompts = [];
 let syspromptSelectionToken = 0;
 let allSystemPromptsHydratePromise = null;
 
-async function ensureAllSystemPromptsHydrated() {
+export async function ensureAllSystemPromptsHydrated({ concurrency } = {}) {
     if (!system_prompts.some(isSummaryResourceEntry)) {
         return;
     }
     if (!allSystemPromptsHydratePromise) {
-        allSystemPromptsHydratePromise = (async () => {
-            const fullEntries = stampNamedDocuments(await loadPresetDocumentEntries('sysprompt'));
-            const byName = new Map(fullEntries.map(entry => [entry.name, entry]));
-            for (let index = 0; index < system_prompts.length; index += 1) {
-                const current = system_prompts[index];
-                if (isSummaryResourceEntry(current) && byName.has(current.name)) {
-                    system_prompts[index] = byName.get(current.name);
-                }
-            }
-        })().finally(() => {
+        allSystemPromptsHydratePromise = hydrateSummaryTemplateList(system_prompts, {
+            readDocument: (name, opts) => readPresetDocument('sysprompt', name, opts),
+            concurrency,
+        }).finally(() => {
             allSystemPromptsHydratePromise = null;
         });
     }
@@ -192,51 +185,53 @@ export function initSystemPrompts() {
         saveSettingsDebounced();
     });
 
-    $select.on('change', async function () {
+    $select.on('change', function () {
         const selectionToken = ++syspromptSelectionToken;
         if (!power_user.sysprompt.enabled) {
             $enabled.prop('checked', true).trigger('input');
         }
 
         const name = String($(this).val());
-        let prompt = system_prompts.find(p => p.name === name);
-        if (prompt && isSummaryResourceEntry(prompt)) {
-            try {
-                const fetched = await readPresetDocument('sysprompt', name);
-                if (selectionToken !== syspromptSelectionToken) {
+        return trackPresetApplication('sysprompt', (async () => {
+            let prompt = system_prompts.find(p => p.name === name);
+            if (prompt && isSummaryResourceEntry(prompt)) {
+                try {
+                    const fetched = await readPresetDocument('sysprompt', name);
+                    if (selectionToken !== syspromptSelectionToken) {
+                        return;
+                    }
+                    if (!fetched || typeof fetched !== 'object' || Array.isArray(fetched)) {
+                        throw new Error(`System prompt "${name}" payload is not a JSON object`);
+                    }
+                    const stamped = typeof fetched.name === 'string' && fetched.name
+                        ? fetched
+                        : { ...fetched, name };
+                    const idx = system_prompts.findIndex(p => p.name === name);
+                    if (idx !== -1) {
+                        system_prompts[idx] = stamped;
+                    }
+                    prompt = stamped;
+                } catch (error) {
+                    console.error(`Failed to load system prompt "${name}"`, error);
+                    toastr.error(t`Failed to load template.`);
                     return;
                 }
-                if (!fetched || typeof fetched !== 'object' || Array.isArray(fetched)) {
-                    throw new Error(`System prompt "${name}" payload is not a JSON object`);
-                }
-                const stamped = typeof fetched.name === 'string' && fetched.name
-                    ? fetched
-                    : { ...fetched, name };
-                const idx = system_prompts.findIndex(p => p.name === name);
-                if (idx !== -1) {
-                    system_prompts[idx] = stamped;
-                }
-                prompt = stamped;
-            } catch (error) {
-                console.error(`Failed to load system prompt "${name}"`, error);
-                toastr.error(t`Failed to load template.`);
-                return;
             }
-        }
-        if (prompt) {
-            $content.val(prompt.content || '');
-            $postHistory.val(prompt.post_history || '');
+            if (prompt) {
+                $content.val(prompt.content || '');
+                $postHistory.val(prompt.post_history || '');
 
-            if (!CSS.supports('field-sizing', 'content')) {
-                await resetScrollHeight($content);
-                await resetScrollHeight($postHistory);
+                if (!CSS.supports('field-sizing', 'content')) {
+                    await resetScrollHeight($content);
+                    await resetScrollHeight($postHistory);
+                }
+
+                power_user.sysprompt.name = name;
+                power_user.sysprompt.content = prompt.content || '';
+                power_user.sysprompt.post_history = prompt.post_history || '';
             }
-
-            power_user.sysprompt.name = name;
-            power_user.sysprompt.content = prompt.content || '';
-            power_user.sysprompt.post_history = prompt.post_history || '';
-        }
-        saveSettingsDebounced();
+            saveSettingsDebounced();
+        })());
     });
 
     $content.on('input', function () {

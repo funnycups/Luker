@@ -97,6 +97,7 @@ import { getBackgroundPath, isCustomBackgroundUrl } from './backgrounds.js';
 import { downloadCurrentSelfProfileReport, setSelfProfilerPreference, syncSelfProfilerEnabled } from './self-profiler.js';
 import { registerDebugMenuAction, setDebugMenuToggleState } from './debug-export.js';
 import { isSummaryResourceEntry, readNamedDocument, readPresetDocument } from './named-resource-read.js';
+import { hydrateSummaryTemplateList, trackPresetApplication } from './util/preset-hydration.js';
 import { persona_description_positions as _persona_description_positions } from './personas.js';
 
 export const toastPositionClasses = [
@@ -2350,6 +2351,22 @@ async function applyTheme(name) {
 
 let movingUIPresetSelectionToken = 0;
 let contextPresetSelectionToken = 0;
+let allContextPresetsHydratePromise = null;
+
+export async function ensureAllContextPresetsHydrated({ concurrency } = {}) {
+    if (!context_presets.some(isSummaryResourceEntry)) {
+        return;
+    }
+    if (!allContextPresetsHydratePromise) {
+        allContextPresetsHydratePromise = hydrateSummaryTemplateList(context_presets, {
+            readDocument: (name, opts) => readPresetDocument('context', name, opts),
+            concurrency,
+        }).finally(() => {
+            allContextPresetsHydratePromise = null;
+        });
+    }
+    await allContextPresetsHydratePromise;
+}
 
 async function applyMovingUIPreset(name) {
     const selectionToken = ++movingUIPresetSelectionToken;
@@ -3051,81 +3068,83 @@ async function loadContextSettings() {
         $('#context_presets').append(option);
     });
 
-    $('#context_presets').on('change', async function () {
+    $('#context_presets').on('change', function () {
         const selectionToken = ++contextPresetSelectionToken;
         const name = String($(this).find(':selected').text());
-        let preset = context_presets.find(x => x.name === name);
+        return trackPresetApplication('context', (async () => {
+            let preset = context_presets.find(x => x.name === name);
 
-        if (!preset) {
-            return;
-        }
-
-        if (isSummaryResourceEntry(preset)) {
-            try {
-                const fetched = await readPresetDocument('context', name);
-                if (selectionToken !== contextPresetSelectionToken) {
-                    return;
-                }
-                if (!fetched || typeof fetched !== 'object' || Array.isArray(fetched)) {
-                    throw new Error(`Context template "${name}" payload is not a JSON object`);
-                }
-                const stamped = typeof fetched.name === 'string' && fetched.name
-                    ? fetched
-                    : { ...fetched, name };
-                const idx = context_presets.findIndex(x => x.name === name);
-                if (idx !== -1) {
-                    context_presets[idx] = stamped;
-                }
-                preset = stamped;
-            } catch (error) {
-                console.error(`Failed to load context template "${name}"`, error);
-                toastr.error(t`Failed to load template.`);
+            if (!preset) {
                 return;
             }
-        }
 
-        // Migrate story string to add missing fields
-        autoFixStoryString(preset);
-
-        power_user.context.preset = name;
-
-        contextControls.forEach(control => {
-            const presetValue = preset[control.property] ?? control.defaultValue;
-
-            if (presetValue !== undefined) {
-                if (control.isGlobalSetting) {
-                    power_user[control.property] = presetValue;
-                } else {
-                    power_user.context[control.property] = presetValue;
-                }
-
-                const $element = $(`#${control.id}`);
-
-                if (control.isCheckbox) {
-                    $element
-                        .prop('checked', control.isGlobalSetting ? power_user[control.property] : power_user.context[control.property])
-                        .trigger('input');
-                } else {
-                    $element.val(control.isGlobalSetting ? power_user[control.property] : power_user.context[control.property]);
-                    $element.trigger('input');
+            if (isSummaryResourceEntry(preset)) {
+                try {
+                    const fetched = await readPresetDocument('context', name);
+                    if (selectionToken !== contextPresetSelectionToken) {
+                        return;
+                    }
+                    if (!fetched || typeof fetched !== 'object' || Array.isArray(fetched)) {
+                        throw new Error(`Context template "${name}" payload is not a JSON object`);
+                    }
+                    const stamped = typeof fetched.name === 'string' && fetched.name
+                        ? fetched
+                        : { ...fetched, name };
+                    const idx = context_presets.findIndex(x => x.name === name);
+                    if (idx !== -1) {
+                        context_presets[idx] = stamped;
+                    }
+                    preset = stamped;
+                } catch (error) {
+                    console.error(`Failed to load context template "${name}"`, error);
+                    toastr.error(t`Failed to load template.`);
+                    return;
                 }
             }
-        });
 
-        if (power_user.instruct.bind_to_context) {
-            // Select matching instruct preset
-            for (const instruct_preset of instruct_presets) {
-                // If instruct preset matches the context template
-                if (instruct_preset.name === name) {
-                    selectInstructPreset(instruct_preset.name, { isAuto: true });
-                    break;
+            // Migrate story string to add missing fields
+            autoFixStoryString(preset);
+
+            power_user.context.preset = name;
+
+            contextControls.forEach(control => {
+                const presetValue = preset[control.property] ?? control.defaultValue;
+
+                if (presetValue !== undefined) {
+                    if (control.isGlobalSetting) {
+                        power_user[control.property] = presetValue;
+                    } else {
+                        power_user.context[control.property] = presetValue;
+                    }
+
+                    const $element = $(`#${control.id}`);
+
+                    if (control.isCheckbox) {
+                        $element
+                            .prop('checked', control.isGlobalSetting ? power_user[control.property] : power_user.context[control.property])
+                            .trigger('input');
+                    } else {
+                        $element.val(control.isGlobalSetting ? power_user[control.property] : power_user.context[control.property]);
+                        $element.trigger('input');
+                    }
+                }
+            });
+
+            if (power_user.instruct.bind_to_context) {
+                // Select matching instruct preset
+                for (const instruct_preset of instruct_presets) {
+                    // If instruct preset matches the context template
+                    if (instruct_preset.name === name) {
+                        selectInstructPreset(instruct_preset.name, { isAuto: true });
+                        break;
+                    }
                 }
             }
-        }
 
-        updateBindModelTemplatesState();
+            updateBindModelTemplatesState();
 
-        saveSettingsDebounced();
+            saveSettingsDebounced();
+        })());
     });
 }
 

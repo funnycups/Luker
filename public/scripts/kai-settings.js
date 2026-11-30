@@ -24,12 +24,13 @@ import {
 import { getEventSourceStream } from './sse-stream.js';
 import { onLukerResponseMeta } from './ws-delivery.js';
 import { attachStreamingResponseMeta } from './lib/response-meta-subscription.js';
-import { hydrateIndexedPresetEntries } from './util/preset-hydration.js';
+import { hydrateIndexedPresetEntries, trackPresetApplication } from './util/preset-hydration.js';
 import { getOrderedPresetNames, getSortableDelay, versionCompare } from './utils.js';
 import { unescapeMacroBracesInRequestData } from './macros/util/escape.js';
 
 export let koboldai_settings;
 export let koboldai_setting_names;
+let koboldPresetSelectionToken = 0;
 
 export const kai_settings = {
     temp: 1,
@@ -583,44 +584,47 @@ export function initKoboldSettings() {
         saveSettingsDebounced();
     });
 
-    $('#settings_preset').on('change', async function () {
-        if ($('#settings_preset').find(':selected').val() != 'gui') {
-            const selectedName = $('#settings_preset').find(':selected').text();
-            kai_settings.preset_settings = selectedName;
-            let preset = koboldai_settings[koboldai_setting_names[selectedName]];
-            if (!preset) {
-                try {
-                    preset = await ensureKoboldPresetHydrated(selectedName);
-                } catch (error) {
-                    console.error(`Failed to load Kobold preset "${selectedName}"`, error);
-                    toastr.error(t`Failed to load preset.`);
+    $('#settings_preset').on('change', function () {
+        const selectionToken = ++koboldPresetSelectionToken;
+        return trackPresetApplication('kobold', (async () => {
+            if ($('#settings_preset').find(':selected').val() != 'gui') {
+                const selectedName = $('#settings_preset').find(':selected').text();
+                kai_settings.preset_settings = selectedName;
+                let preset = koboldai_settings[koboldai_setting_names[selectedName]];
+                if (!preset) {
+                    try {
+                        preset = await ensureKoboldPresetHydrated(selectedName);
+                    } catch (error) {
+                        console.error(`Failed to load Kobold preset "${selectedName}"`, error);
+                        toastr.error(t`Failed to load preset.`);
+                        return;
+                    }
+                    if (selectionToken !== koboldPresetSelectionToken || $('#settings_preset').find(':selected').text() !== selectedName) {
+                        return;
+                    }
+                }
+                if (!preset) {
                     return;
                 }
-                if ($('#settings_preset').find(':selected').text() !== selectedName) {
-                    return;
-                }
-            }
-            if (!preset) {
-                return;
-            }
-            loadKoboldSettingsFromPreset(preset);
-            setGenerationParamsFromPreset(preset);
-            $('#kobold_api-settings').find('input').prop('disabled', false);
-            $('#kobold_api-settings').css('opacity', 1.0);
-            $('#kobold_order')
-                .css('opacity', 1)
-                .sortable('enable');
-        } else {
-            kai_settings.preset_settings = 'gui';
+                loadKoboldSettingsFromPreset(preset);
+                setGenerationParamsFromPreset(preset);
+                $('#kobold_api-settings').find('input').prop('disabled', false);
+                $('#kobold_api-settings').css('opacity', 1.0);
+                $('#kobold_order')
+                    .css('opacity', 1)
+                    .sortable('enable');
+            } else {
+                kai_settings.preset_settings = 'gui';
 
-            $('#kobold_api-settings').find('input').prop('disabled', true);
-            $('#kobold_api-settings').css('opacity', 0.5);
+                $('#kobold_api-settings').find('input').prop('disabled', true);
+                $('#kobold_api-settings').css('opacity', 0.5);
 
-            $('#kobold_order')
-                .css('opacity', 0.5)
-                .sortable('disable');
-        }
-        saveSettingsDebounced();
-        await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'kobold', name: kai_settings.preset_settings });
+                $('#kobold_order')
+                    .css('opacity', 0.5)
+                    .sortable('disable');
+            }
+            saveSettingsDebounced();
+            await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'kobold', name: kai_settings.preset_settings });
+        })());
     });
 }
