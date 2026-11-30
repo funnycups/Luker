@@ -2642,7 +2642,7 @@ export async function getOneCharacter(avatarUrl, { preserveChat = false } = {}) 
         return;
     }
 
-    getData.name = DOMPurify.sanitize(getData.name);
+    getData.name = DOMPurify.sanitize(getCharacterName(getData));
     getData.chat = String(getData.chat ?? '');
 
     const indexOf = characters.findIndex(x => x.avatar === avatarUrl);
@@ -2759,11 +2759,11 @@ export async function getCharacters() {
         characters.splice(0, characters.length);
         for (let i = 0; i < getData.length; i++) {
             characters[i] = getData[i];
-            characters[i].name = DOMPurify.sanitize(characters[i].name);
+            characters[i].name = DOMPurify.sanitize(getCharacterName(characters[i]));
 
             // For dropped-in cards
             if (!characters[i].chat) {
-                characters[i].chat = `${characters[i].name} - ${humanizedDateTime()}`;
+                characters[i].chat = `${getCharacterName(characters[i])} - ${humanizedDateTime()}`;
             }
 
             // Carry the pre-rebuild pointer across when the client was
@@ -6360,7 +6360,7 @@ export function getCharacterCardFieldsLazy({ chid = undefined, replace = baseCha
         },
         firstMessage: () => {
             if (!character) return '';
-            const firstMes = character.first_mes?.trim() || '';
+            const firstMes = getCharacterFirstMessage(character)?.trim() || '';
             return replace(firstMes);
         },
         alternateGreetings: () => {
@@ -18690,7 +18690,7 @@ async function persistCharacterDataLegacy(charId) {
     const depth = (ext.depth_prompt && typeof ext.depth_prompt === 'object') ? ext.depth_prompt : {};
     const formData = new FormData();
     formData.set('avatar_url', String(character.avatar || ''));
-    formData.set('ch_name', String(d.name || character.name || ''));
+    formData.set('ch_name', String(getCharacterName(character) || ''));
     formData.set('description', String(d.description || ''));
     formData.set('personality', String(d.personality || ''));
     formData.set('scenario', String(d.scenario || ''));

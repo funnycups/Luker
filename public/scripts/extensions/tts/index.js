@@ -1735,7 +1735,7 @@ export function getCharacters(unrestricted) {
         for (let member of group.members) {
             const character = context.characters.find(char => char.avatar == member);
             if (character) {
-                characters.push(character.name);
+                characters.push(character?.data?.name ?? character.name);
             }
         }
     }
@@ -1800,7 +1800,7 @@ export function isNpcVoiceMapKey(key) {
         for (const member of group?.members ?? []) {
             const character = (context.characters ?? []).find(char => char.avatar == member);
             if (character) {
-                participants.push(character.name);
+                participants.push(character?.data?.name ?? character.name);
             }
         }
     }

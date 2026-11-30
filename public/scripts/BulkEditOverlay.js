@@ -7,6 +7,7 @@ import {
     eventSource,
     getCharacters,
     getRequestHeaders,
+    isCharacterFavorite,
     buildAvatarList,
     characterToEntity,
     printCharactersDebounced,
@@ -68,17 +69,15 @@ class CharacterContextMenu {
      */
     static favorite = async (characterId) => {
         const character = CharacterContextMenu.#getCharacter(characterId);
-        const newFavState = !character.data.extensions.fav;
+        const newFavState = !isCharacterFavorite(character);
 
         const data = {
-            name: character.name,
             avatar: character.avatar,
             data: {
                 extensions: {
                     fav: newFavState,
                 },
             },
-            fav: newFavState,
         };
 
         const mergeResponse = await fetch('/api/characters/merge-attributes', {

@@ -17,6 +17,7 @@ import {
     extension_prompt_roles,
     extension_prompt_types,
     Generate,
+    getCharacterName,
     getCurrentChatId,
     getExtensionPrompt,
     getExtensionPromptMaxDepth,
@@ -90,6 +91,7 @@ import {
     createThumbnail,
     delay,
     download,
+    escapeHtml,
     getAudioDurationFromDataURL,
     getBase64Async,
     getFileText,
@@ -7049,14 +7051,16 @@ async function bindCurrentChatCompletionPresetToCharacter(characterId = this_chi
     // OVERWRITING the card copy, not creating a new one. Otherwise the
     // additive Bind is what they expect.
     const existing = getCharacterBoundPreset(character, currentPreset);
+    const characterName = getCharacterName(character);
+    const escapedCharacterName = escapeHtml(characterName);
     const confirmation = existing
         ? await Popup.show.confirm(
             t`Bind Character Preset`,
-            t`Preset '${currentPreset}' is already bound to '${character.name}'. Overwrite the card copy?`,
+            t`Preset '${currentPreset}' is already bound to '${escapedCharacterName}'. Overwrite the card copy?`,
         )
         : await Popup.show.confirm(
             t`Bind Character Preset`,
-            t`Bind current chat completion preset '${currentPreset}' to character '${character.name}'?`,
+            t`Bind current chat completion preset '${currentPreset}' to character '${escapedCharacterName}'?`,
         );
 
     if (!confirmation) {
@@ -7079,7 +7083,7 @@ async function bindCurrentChatCompletionPresetToCharacter(characterId = this_chi
         toastr.error(t`Failed to bind character preset.`);
         return;
     }
-    toastr.success(t`Bound preset '${currentPreset}' to '${character.name}'.`, t`Character Preset Bound`);
+    toastr.success(t`Bound preset '${currentPreset}' to '${characterName}'.`, t`Character Preset Bound`);
     await maybeApplyCharacterBoundPreset();
 }
 
@@ -7120,9 +7124,11 @@ async function clearCharacterBoundChatCompletionPreset(characterId = this_chid) 
     // presets[]). There is nothing to salvage in that case — the binding
     // is a plain name reference to a global preset the user retains
     // control of. Just confirm and wipe.
+    const characterName = getCharacterName(character);
+    const escapedCharacterName = escapeHtml(characterName);
     const confirmation = await Popup.show.confirm(
         t`Clear Character Preset`,
-        t`Clear ALL bound chat completion presets from '${character.name}'?`,
+        t`Clear ALL bound chat completion presets from '${escapedCharacterName}'?`,
     );
 
     if (!confirmation) {
@@ -7136,7 +7142,7 @@ async function clearCharacterBoundChatCompletionPreset(characterId = this_chid) 
         toastr.error(t`Failed to clear character preset.`);
         return;
     }
-    toastr.success(t`Cleared all bound presets from '${character.name}'.`, t`Character Preset Cleared`);
+    toastr.success(t`Cleared all bound presets from '${characterName}'.`, t`Character Preset Cleared`);
     await maybeApplyCharacterBoundPreset();
 }
 

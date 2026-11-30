@@ -64,15 +64,15 @@ async function readCardSnapshot(context, card, abortSignal) {
     }
     return {
         found: true,
-        name: String(card.name || cardData.name || ''),
+        name: String(cardData.name ?? card.name ?? ''),
         avatar: avatarFile,
         avatarImagePath: `/characters/${avatarFile}`,
         primaryWorldBook: String(cardData?.extensions?.world || ''),
-        description: String(card.description || cardData.description || ''),
-        personality: String(card.personality || cardData.personality || ''),
-        scenario: String(card.scenario || cardData.scenario || ''),
-        firstMessage: String(card.first_mes || cardData.first_mes || ''),
-        creatorNotes: String(cardData.creator_notes || card.creatorcomment || ''),
+        description: String(cardData.description ?? card.description ?? ''),
+        personality: String(cardData.personality ?? card.personality ?? ''),
+        scenario: String(cardData.scenario ?? card.scenario ?? ''),
+        firstMessage: String(cardData.first_mes ?? card.first_mes ?? ''),
+        creatorNotes: String(cardData.creator_notes ?? card.creatorcomment ?? ''),
         sprites: rawSprites.map(item => ({
             label: String(item?.label || ''),
             imagePath: String(item?.path || '').replace(/\?.*$/, ''),

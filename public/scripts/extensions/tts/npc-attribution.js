@@ -161,7 +161,7 @@ export function buildRoster(context, attributionMap) {
             for (const member of group?.members ?? []) {
                 const character = (context.characters ?? []).find(char => char.avatar == member);
                 if (character) {
-                    names.push(character.name);
+                    names.push(character?.data?.name ?? character.name);
                 }
             }
         }

@@ -1,6 +1,6 @@
 import { Fuse } from '../lib.js';
 
-import { saveSettingsDebounced as scheduleSettingsSaveDebounced, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, name1, buildObjectPatchOperationsAsync, requestAsyncDiffForNextSettingsSave, getOneCharacter, select_selected_character } from '../script.js';
+import { saveSettingsDebounced as scheduleSettingsSaveDebounced, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, name1, buildObjectPatchOperationsAsync, requestAsyncDiffForNextSettingsSave, getCharacterName, getOneCharacter, select_selected_character } from '../script.js';
 import { readWorldInfoDocument } from './named-resource-read.js';
 import { areLookupNamesEqual, download, debounce, findCanonicalIndexInList, findCanonicalNameInList, initScrollHeight, resetScrollHeight, parseJsonFile, extractDataFromPng, getFileBuffer, getCharaFilename, PAGINATION_TEMPLATE, navigation_option, waitUntilCondition, isTrueBoolean, setValueByPath, flashHighlight, select2ModifyOptions, getSelect2OptionId, dynamicSelect2DataViaAjax, highlightRegex, select2ChoiceClickSubscribe, isFalseBoolean, getSanitizedFilename, checkOverwriteExistingData, getStringHash, parseStringArray, cancelDebounce, findChar, onlyUnique, equalsIgnoreCaseAndAccents, uuidv4, normalizeArray, getUniqueName, logSlashCommandWarn, addLongPressEvent, escapeHtml, setInfoBlock, clearInfoBlock } from './utils.js';
 import { extension_settings, getContext, writeExtensionField } from './extensions.js';
@@ -1476,7 +1476,7 @@ function registerWorldInfoSlashCommands() {
         }
 
         if (isTrueBoolean(String(create)) && books.length === 0) {
-            const newName = await createWorldWithName(name, `Character Book ${character.name}`.replace(/[^a-z0-9 -]/gi, '_').replace(/_{2,}/g, '_').substring(0, 64));
+            const newName = await createWorldWithName(name, `Character Book ${getCharacterName(character)}`.replace(/[^a-z0-9 -]/gi, '_').replace(/_{2,}/g, '_').substring(0, 64));
             if (!newName) return '';
             // Also assign the book now - additional if requested, otherwise as primary
             if (type === 'additional') {
@@ -7070,7 +7070,7 @@ function fillCharacterAndTagOptionsHelper({ characterFilter, entry }) {
     const characters = getContext().characters;
     characters.forEach((character) => {
         const option = document.createElement('option');
-        const name = character.avatar.replace(/\.[^/.]+$/, '') ?? character.name;
+        const name = character.avatar.replace(/\.[^/.]+$/, '') ?? getCharacterName(character);
         option.innerText = name;
         option.selected = entry.characterFilter?.names?.includes(name);
         option.setAttribute('data-type', 'character');
@@ -8299,10 +8299,12 @@ async function updateWorldInfoLinks(oldName, newName, { retargetPersonaLore } = 
                     activeCharacterUpdated = true;
                 }
 
-                toastr.success(`Successfully updated link for ${character.name}.`);
+                const characterName = getCharacterName(character);
+                toastr.success(`Successfully updated link for ${characterName}.`);
             } catch (e) {
-                toastr.error(`Failed to update link for ${character.name}.`);
-                console.error(`Backend update for character ${character.name} failed:`, e);
+                const characterName = getCharacterName(character);
+                toastr.error(`Failed to update link for ${characterName}.`);
+                console.error(`Backend update for character ${characterName} failed:`, e);
             }
         }
 
@@ -10326,7 +10328,7 @@ export function checkEmbeddedWorld(chid) {
             } else {
                 toastr.info(
                     'To import and use it, select "Import Card Lore" in the "More..." dropdown menu on the character panel.',
-                    `${characters[chid].name} has an embedded World/Lorebook`,
+                    `${getCharacterName(characters[chid])} has an embedded World/Lorebook`,
                     { timeOut: 5000, extendedTimeOut: 10000 },
                 );
             }
@@ -10396,7 +10398,7 @@ export async function importEmbeddedWorldInfo(skipPopup = false, character = cha
     const worldSource = JSON.stringify(character.data?.extensions?.world);
     const previousOperation = primaryWorldOperations.get(character);
     const ownsBook = () => character.data?.character_book === book && JSON.stringify(book) === bookSource;
-    const bookName = String(book.name || '').trim() || `${character.name}'s Lorebook`;
+    const bookName = String(book.name || '').trim() || `${getCharacterName(character)}'s Lorebook`;
     result.bookName = bookName;
     const existingBookName = resolveWorldInfoName(bookName);
     let worldVersion;
@@ -10404,7 +10406,7 @@ export async function importEmbeddedWorldInfo(skipPopup = false, character = cha
     let operation;
 
     if (!skipPopup) {
-        const confirmation = await Popup.show.confirm(t`Are you sure you want to import '${bookName}'?`, existingBookName ? t`It will overwrite the World/Lorebook with the same name.` : '');
+        const confirmation = await Popup.show.confirm(t`Are you sure you want to import '${escapeHtml(bookName)}'?`, existingBookName ? t`It will overwrite the World/Lorebook with the same name.` : '');
         if (!confirmation) {
             return result;
         }

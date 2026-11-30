@@ -30,6 +30,7 @@
 
 import { Popup, POPUP_TYPE, POPUP_RESULT } from '/scripts/popup.js';
 import { t } from '/scripts/i18n.js';
+import { getCharacterName } from '../../script.js';
 import { getContext } from '/scripts/st-context.js';
 import {
     listCharacterBoundPresets,
@@ -113,10 +114,11 @@ function renderDialogHtml(character) {
         .filter(n => !items.some(it => it.name === n))
         .map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`)
         .join('');
-    const characterName = escapeHtml(character?.name ?? '');
+    const rawCharacterName = getCharacterName(character);
+    const characterName = escapeHtml(rawCharacterName);
     return `
 <div id="${DIALOG_ID}">
-    <h3 class="luker-mbp-heading">${escapeHtml(t`Card-bound presets for '${character?.name ?? ''}'`)}</h3>
+    <h3 class="luker-mbp-heading">${escapeHtml(t`Card-bound presets for '${rawCharacterName}'`)}</h3>
     <div class="luker-mbp-rows">${rows}</div>
     <div class="luker-mbp-add">
         <label for="luker-mbp-add-select" class="luker-mbp-add-label">${escapeHtml(t`Add from local preset:`)}</label>
@@ -357,10 +359,11 @@ export async function openClearWithSalvageDialog(character) {
         }
 
         const savedCount = saveRows.length;
+        const characterName = getCharacterName(character);
         if (savedCount > 0) {
-            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${character.name}'. ${savedCount} saved to global preset library.`);
+            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${characterName}'. ${savedCount} saved to global preset library.`);
         } else {
-            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${character.name}'.`);
+            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${characterName}'.`);
         }
         return true;
     }
@@ -476,7 +479,7 @@ function renderSalvageDialogHtml(character, slots, picks) {
     }).join('');
     return `
 <div id="${CLEAR_DIALOG_ID}">
-    <h3 class="luker-cbp-heading">${escapeHtml(t`Clear card-bound presets for '${character?.name ?? ''}'`)}</h3>
+    <h3 class="luker-cbp-heading">${escapeHtml(t`Clear card-bound presets for '${getCharacterName(character)}'`)}</h3>
     <p class="luker-cbp-intro">${escapeHtml(t`Choose what to do with each slot. Saved slots become global presets you can reuse on any character. Discarded slots are permanently deleted.`)}</p>
     <div class="luker-cbp-bulk">
         <button type="button" class="menu_button luker-cbp-bulk-save">${escapeHtml(t`Save all to global`)}</button>
