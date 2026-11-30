@@ -399,17 +399,31 @@ export function registerPresetHandler(tx) {
     tx.listPresetStateRecords = ({ handle, dirKey }) => db.prepare('SELECT name, namespace FROM preset_states WHERE handle=? AND dir_key=? ORDER BY name, namespace').all(handle, dirKey);
 }
 
+const sqliteWorldCacheByDb = new WeakMap();
+
+function getSqliteWorldCache(db) {
+    let map = sqliteWorldCacheByDb.get(db);
+    if (!map) {
+        map = new Map();
+        sqliteWorldCacheByDb.set(db, map);
+    }
+    return map;
+}
+
 export function registerWorldInfoHandler(tx) {
     const db = tx._db;
+    const worldCache = getSqliteWorldCache(db);
+    const cacheKeyOf = (handle, name) => `${handle}\0${name}`;
     const stmt = {
         get: db.prepare('SELECT doc FROM worlds WHERE handle=? AND name=?'),
+        getMeta: db.prepare('SELECT revision, updated_at, length(doc) AS doc_len FROM worlds WHERE handle=? AND name=?'),
         upsert: db.prepare(`INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)
                             ON CONFLICT(handle, name) DO UPDATE SET doc = excluded.doc, updated_at = excluded.updated_at, revision = excluded.revision`),
         del: db.prepare('DELETE FROM worlds WHERE handle=? AND name=?'),
         delIfMatch: db.prepare('DELETE FROM worlds WHERE handle=? AND name=? AND revision=?'),
         version: db.prepare('SELECT revision FROM worlds WHERE handle=? AND name=?'),
         listNames: db.prepare('SELECT name FROM worlds WHERE handle=? ORDER BY name ASC'),
-        listAll: db.prepare('SELECT name, doc FROM worlds WHERE handle=? ORDER BY name ASC'),
+        listMeta: db.prepare('SELECT name, revision, updated_at, length(doc) AS doc_len FROM worlds WHERE handle=? ORDER BY name ASC'),
     };
 
     function resolveCanonical(handle, requested, catalog = stmt.listNames.all(handle).map(row => row.name)) {
@@ -428,6 +442,51 @@ export function registerWorldInfoHandler(tx) {
                 return parsed;
             } catch { return null; }
         },
+        read(key) {
+            const canonical = resolveCanonical(key.handle, key.name);
+            if (canonical == null) return { exists: false };
+            const metaRow = stmt.getMeta.get(key.handle, canonical);
+            if (!metaRow) return { exists: false };
+            const ck = cacheKeyOf(key.handle, canonical);
+            const fp = metaRow.revision != null
+                ? `${metaRow.revision}:${metaRow.updated_at}:${metaRow.doc_len}`
+                : null;
+            const cached = fp ? worldCache.get(ck) : null;
+            if (fp && cached?.fingerprint === fp && cached.readCacheEntry) {
+                return {
+                    exists: true,
+                    valid: true,
+                    canonical,
+                    value: cached.readCacheEntry.value,
+                    cacheEntry: cached.readCacheEntry,
+                };
+            }
+            const row = stmt.get.get(key.handle, canonical);
+            if (!row) return { exists: false };
+            let parsed;
+            try {
+                parsed = JSON.parse(row.doc);
+            } catch {
+                return { exists: true, valid: false, canonical };
+            }
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                return { exists: true, valid: false, canonical };
+            }
+            const displayName = typeof parsed.name === 'string' && parsed.name ? parsed.name : canonical;
+            const extensions = parsed.extensions && typeof parsed.extensions === 'object' && !Array.isArray(parsed.extensions)
+                ? parsed.extensions
+                : {};
+            let readCacheEntry = null;
+            if (fp) {
+                readCacheEntry = { fingerprint: fp, value: parsed, derived: new Map() };
+                worldCache.set(ck, {
+                    fingerprint: fp,
+                    meta: { name: displayName, extensions },
+                    readCacheEntry,
+                });
+            }
+            return { exists: true, valid: true, canonical, value: parsed, cacheEntry: readCacheEntry };
+        },
         put(key, record) {
             assertSafeRepoNameShape(key.name, { field: 'world.name' });
             // Match FS behavior: if a tolerant match exists under a different name, overwrite THAT one.
@@ -436,6 +495,7 @@ export function registerWorldInfoHandler(tx) {
             if (!targetName) throw new Error(`world put: invalid name ${key.name}`);
             const revision = randomUUID();
             stmt.upsert.run(key.handle, targetName, JSON.stringify(record.doc), Date.now(), revision);
+            worldCache.delete(cacheKeyOf(key.handle, targetName));
             return revision;
         },
         delete(key, { expectedVersion, resolvedTarget } = {}) {
@@ -448,25 +508,47 @@ export function registerWorldInfoHandler(tx) {
                 ? stmt.del.run(key.handle, canonical)
                 : stmt.delIfMatch.run(key.handle, canonical, expectedVersion);
             if (expectedVersion !== undefined && !result.changes) throw new ConflictError('world_changed');
+            worldCache.delete(cacheKeyOf(key.handle, canonical));
             return result.changes > 0;
         },
         list(filter) {
-            const rows = stmt.listAll.all(filter.handle);
+            const rows = stmt.listMeta.all(filter.handle);
             return rows.map((row) => {
+                const ck = cacheKeyOf(filter.handle, row.name);
+                const fp = row.revision != null
+                    ? `${row.revision}:${row.updated_at}:${row.doc_len}`
+                    : null;
+                const cached = fp ? worldCache.get(ck) : null;
+                if (fp && cached?.fingerprint === fp && cached.meta) {
+                    return {
+                        key: { kind: 'world', handle: filter.handle, name: row.name },
+                        name: cached.meta.name || row.name,
+                        extensions: structuredClone(cached.meta.extensions),
+                    };
+                }
+                const docRow = stmt.get.get(filter.handle, row.name);
                 let parsed = {};
                 try {
-                    const candidate = JSON.parse(row.doc);
+                    const candidate = docRow ? JSON.parse(docRow.doc) : null;
                     if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
                         parsed = candidate;
                     }
                 } catch { /* swallow */ }
+                const displayName = typeof parsed.name === 'string' && parsed.name ? parsed.name : row.name;
                 const extensions = parsed.extensions && typeof parsed.extensions === 'object' && !Array.isArray(parsed.extensions)
                     ? parsed.extensions
                     : {};
+                if (fp) {
+                    worldCache.set(ck, {
+                        fingerprint: fp,
+                        meta: { name: displayName, extensions },
+                        readCacheEntry: cached?.fingerprint === fp ? cached.readCacheEntry : null,
+                    });
+                }
                 return {
                     key: { kind: 'world', handle: filter.handle, name: row.name },
-                    name: parsed.name || row.name,
-                    extensions,
+                    name: displayName,
+                    extensions: structuredClone(extensions),
                 };
             });
         },

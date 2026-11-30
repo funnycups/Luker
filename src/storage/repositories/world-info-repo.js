@@ -13,6 +13,10 @@ export class WorldInfoRepo {
         return this._engine.withTransaction(handle, (tx) => tx.getResource(this._key(handle, name)));
     }
 
+    async read(handle, name) {
+        return this._engine.withTransaction(handle, (tx) => tx.readResource(this._key(handle, name)));
+    }
+
     async save(handle, name, doc) {
         assertWritable();
         if (!_.isObjectLike(doc) || Array.isArray(doc) || !_.isObjectLike(doc.entries) || Array.isArray(doc.entries)) {
@@ -51,7 +55,7 @@ export class WorldInfoRepo {
             const key = this._key(handle, name);
             const existing = await tx.getResource(key);
             const seed = (_.isObjectLike(existing) && !Array.isArray(existing)) ? existing : { entries: {} };
-            const next = applyJsonPatch(seed, ops);
+            const next = applyJsonPatch(seed, ops, { mutate: true });
             if (!_.isObjectLike(next) || Array.isArray(next)) {
                 throw new Error('World info patch must produce an object root.');
             }

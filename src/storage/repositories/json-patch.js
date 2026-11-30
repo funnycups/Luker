@@ -7,8 +7,8 @@ function isPlainObjectDoc(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function applyJsonPatch(doc, ops) {
-    let result = _.cloneDeep(doc);
+export function applyJsonPatch(doc, ops, { mutate = false } = {}) {
+    let result = mutate ? doc : _.cloneDeep(doc);
     for (const op of ops) {
         if (typeof op?.path !== 'string' || (op.path !== '' && !op.path.startsWith('/'))) {
             throw new UnsafePatchPathError(op?.path);

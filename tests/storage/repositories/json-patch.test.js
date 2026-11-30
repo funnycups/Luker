@@ -84,6 +84,13 @@ describe('applyJsonPatch', () => {
         expect(input).toEqual({ a: { b: 1 } });
     });
 
+    test('mutates input in place when { mutate: true } is explicitly requested', () => {
+        const input = { entries: { 0: { content: 'old' } } };
+        const result = applyJsonPatch(input, [{ op: 'replace', path: '/entries/0/content', value: 'new' }], { mutate: true });
+        expect(result).toBe(input);
+        expect(result.entries[0].content).toBe('new');
+    });
+
     test('failure throws PatchTestFailedError', () => {
         expect(() => applyJsonPatch({ a: 1 }, [{ op: 'test', path: '/a', value: 99 }]))
             .toThrow(PatchTestFailedError);

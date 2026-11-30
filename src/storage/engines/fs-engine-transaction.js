@@ -643,6 +643,12 @@ function registerPresetHandler(tx) {
     });
 }
 
+const worldListMetaCache = new Map();
+
+function worldStatFingerprint(stat) {
+    return `${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
 function registerWorldInfoHandler(tx) {
     const worldsDir = (handle) => tx._directoriesByHandle(handle).worlds;
 
@@ -730,6 +736,27 @@ function registerWorldInfoHandler(tx) {
                 return parsed;
             } catch { return null; }
         },
+        read(key) {
+            const filename = resolveCanonicalFilename(key);
+            if (!filename) return { exists: false };
+            const canonical = path.parse(filename).name;
+            const fp = path.join(worldsDir(key.handle), filename);
+            let cached;
+            try {
+                cached = readCurrentJsonFileEntry(fp);
+            } catch (error) {
+                if (error instanceof SyntaxError) {
+                    return { exists: true, valid: false, canonical };
+                }
+                throw error;
+            }
+            if (!cached) return { exists: false };
+            const parsed = cached.value;
+            if (!_.isObjectLike(parsed) || Array.isArray(parsed)) {
+                return { exists: true, valid: false, canonical };
+            }
+            return { exists: true, valid: true, canonical, value: parsed, cacheEntry: cached };
+        },
         put(key, record) {
             assertSafeRepoNameShape(key.name, { field: 'world.name' });
             const existing = resolveCanonicalFilename(key);
@@ -739,6 +766,8 @@ function registerWorldInfoHandler(tx) {
             if (!fp) throw new Error(`world put: invalid name ${key.name}`);
             fs.mkdirSync(path.dirname(fp), { recursive: true });
             writeFileAtomic(fp, JSON.stringify(record.doc, null, 4));
+            invalidateCurrentJsonFile(fp);
+            worldListMetaCache.delete(path.resolve(fp));
             return getFileVersion(fp);
         },
         delete(key, { expectedVersion, resolvedTarget } = {}) {
@@ -752,6 +781,8 @@ function registerWorldInfoHandler(tx) {
             if (expectedVersion !== undefined && getFileVersion(fp) !== expectedVersion) throw new ConflictError('world_changed');
             // No asynchronous gap between resource version validation and unlink.
             fs.unlinkSync(fp);
+            invalidateCurrentJsonFile(fp);
+            worldListMetaCache.delete(path.resolve(fp));
             return true;
         },
         list(filter) {
@@ -763,22 +794,49 @@ function registerWorldInfoHandler(tx) {
             const out = [];
             for (const entry of entries) {
                 const fp = path.join(dir, entry.name);
+                const resolvedFp = path.resolve(fp);
+                const fileNameWithoutExt = path.parse(entry.name).name;
+                let stat = null;
+                try {
+                    stat = fs.statSync(resolvedFp, { bigint: true });
+                } catch (error) {
+                    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+                        worldListMetaCache.delete(resolvedFp);
+                        continue;
+                    }
+                    throw error;
+                }
+                const fpKey = worldStatFingerprint(stat);
+                const cached = worldListMetaCache.get(resolvedFp);
+                if (cached?.fingerprint === fpKey) {
+                    out.push({
+                        key: { kind: 'world', handle: filter.handle, name: fileNameWithoutExt },
+                        name: cached.name || fileNameWithoutExt,
+                        extensions: structuredClone(cached.extensions),
+                    });
+                    continue;
+                }
                 let parsed = null;
                 try {
-                    const raw = fs.readFileSync(fp, 'utf-8');
+                    const raw = fs.readFileSync(resolvedFp, 'utf-8');
                     parsed = JSON.parse(raw);
                 } catch {
                     parsed = null;
                 }
-                const fileNameWithoutExt = path.parse(entry.name).name;
                 const safeParsed = (_.isObjectLike(parsed) && !Array.isArray(parsed)) ? parsed : {};
+                const displayName = typeof safeParsed.name === 'string' && safeParsed.name ? safeParsed.name : fileNameWithoutExt;
                 const extensions = _.isObjectLike(safeParsed.extensions) && !Array.isArray(safeParsed.extensions)
                     ? safeParsed.extensions
                     : {};
+                worldListMetaCache.set(resolvedFp, {
+                    fingerprint: fpKey,
+                    name: displayName,
+                    extensions,
+                });
                 out.push({
                     key: { kind: 'world', handle: filter.handle, name: fileNameWithoutExt },
-                    name: safeParsed.name || fileNameWithoutExt,
-                    extensions,
+                    name: displayName,
+                    extensions: structuredClone(extensions),
                 });
             }
             return out;

@@ -389,4 +389,109 @@ describe.each(ENDPOINT_HARNESSES)('domain resource GETs on $name', ({ mode }) =>
         expect(updatedPreset.body).toEqual({ temperature: 0.9, marker: 'v2' });
         expect(updatedPreset.headers.etag).not.toBe(firstPreset.headers.etag);
     });
+
+    test('reuses cached representations across conditional world reads and invalidates on write', async () => {
+        const v1 = { entries: { 0: { uid: 0, key: ['alpha'], content: 'v1' } }, extensions: { tag: 'a' } };
+        await getWorldInfoRepo().save(harness.handle, 'CachedWorld', v1);
+
+        const first = await request(harness.server)
+            .get('/api/worldinfo/get')
+            .query({ account: harness.handle, name: 'CachedWorld' })
+            .expect(200);
+        expect(first.body).toEqual(v1);
+
+        const readFileSpy = jest.spyOn(fs, 'readFileSync');
+        const hashSpy = jest.spyOn(crypto, 'createHash');
+        try {
+            readFileSpy.mockClear();
+            hashSpy.mockClear();
+
+            await request(harness.server)
+                .get('/api/worldinfo/get')
+                .query({ account: harness.handle, name: 'CachedWorld' })
+                .set('If-None-Match', first.headers.etag)
+                .expect(304);
+
+            expect(hashSpy).not.toHaveBeenCalled();
+            expect(mode === 'fs' ? readFileSpy.mock.calls.length : 0).toBe(0);
+        } finally {
+            readFileSpy.mockRestore();
+            hashSpy.mockRestore();
+        }
+
+        const v2 = { entries: { 0: { uid: 0, key: ['alpha'], content: 'v2' } }, extensions: { tag: 'b' } };
+        await getWorldInfoRepo().save(harness.handle, 'CachedWorld', v2);
+        const updated = await request(harness.server)
+            .get('/api/worldinfo/get')
+            .query({ account: harness.handle, name: 'CachedWorld' })
+            .set('If-None-Match', first.headers.etag)
+            .expect(200);
+        expect(updated.body).toEqual(v2);
+        expect(updated.headers.etag).not.toBe(first.headers.etag);
+    });
+
+    test('POST /api/worldinfo/list-lite returns names without reading book contents and POST /list caches unchanged metadata', async () => {
+        await getWorldInfoRepo().save(harness.handle, 'BookB', {
+            name: 'Display B',
+            entries: { 0: { uid: 0, content: 'b' } },
+            extensions: { group: 'g1' },
+        });
+        await getWorldInfoRepo().save(harness.handle, 'BookA', {
+            entries: { 0: { uid: 0, content: 'a' } },
+            extensions: { group: 'g0' },
+        });
+
+        // list-lite should never read world file contents on disk
+        const readFileSpy = jest.spyOn(fs, 'readFileSync');
+        try {
+            readFileSpy.mockClear();
+            const lite = await request(harness.server)
+                .post('/api/worldinfo/list-lite')
+                .send({})
+                .expect(200);
+            expect(lite.body).toEqual({ names: ['BookA', 'BookB'] });
+            expect(mode === 'fs' ? readFileSpy.mock.calls.length : 0).toBe(0);
+        } finally {
+            readFileSpy.mockRestore();
+        }
+
+        // First POST /list populates metadata cache
+        const firstList = await request(harness.server)
+            .post('/api/worldinfo/list')
+            .send({})
+            .expect(200);
+        expect(firstList.body).toEqual([
+            { file_id: 'BookA', name: 'BookA', extensions: { group: 'g0' } },
+            { file_id: 'BookB', name: 'Display B', extensions: { group: 'g1' } },
+        ]);
+
+        // Second POST /list reuses cached metadata without re-reading files
+        const listReadSpy = jest.spyOn(fs, 'readFileSync');
+        try {
+            listReadSpy.mockClear();
+            const secondList = await request(harness.server)
+                .post('/api/worldinfo/list')
+                .send({})
+                .expect(200);
+            expect(secondList.body).toEqual(firstList.body);
+            expect(mode === 'fs' ? listReadSpy.mock.calls.length : 0).toBe(0);
+        } finally {
+            listReadSpy.mockRestore();
+        }
+
+        // Updating a book invalidates its cached metadata immediately
+        await getWorldInfoRepo().save(harness.handle, 'BookB', {
+            name: 'Display B2',
+            entries: { 0: { uid: 0, content: 'b2' } },
+            extensions: { group: 'g2' },
+        });
+        const thirdList = await request(harness.server)
+            .post('/api/worldinfo/list')
+            .send({})
+            .expect(200);
+        expect(thirdList.body).toEqual([
+            { file_id: 'BookA', name: 'BookA', extensions: { group: 'g0' } },
+            { file_id: 'BookB', name: 'Display B2', extensions: { group: 'g2' } },
+        ]);
+    });
 });

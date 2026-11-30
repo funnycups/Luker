@@ -506,6 +506,20 @@ export function registerWorldInfoHandler(tx) {
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
             return parsed;
         },
+        async read(key) {
+            const canonical = await resolveCanonical(key.handle, key.name);
+            if (canonical == null) return { exists: false };
+            const [rows] = await conn.execute(
+                'SELECT doc FROM worlds WHERE handle=? AND name=?',
+                [key.handle, canonical],
+            );
+            if (!rows.length) return { exists: false };
+            const parsed = coerceJson(rows[0].doc);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                return { exists: true, valid: false, canonical };
+            }
+            return { exists: true, valid: true, canonical, value: parsed, cacheEntry: null };
+        },
         async put(key, record) {
             assertSafeRepoNameShape(key.name, { field: 'world.name' });
             // Match FS behavior: if a tolerant match exists under a different
@@ -537,21 +551,22 @@ export function registerWorldInfoHandler(tx) {
         },
         async list(filter) {
             const [rows] = await conn.execute(
-                'SELECT name, doc FROM worlds WHERE handle=? ORDER BY name ASC',
+                `SELECT name,
+                        CASE WHEN JSON_TYPE(doc) = 'OBJECT' AND JSON_TYPE(JSON_EXTRACT(doc, '$.name')) = 'STRING'
+                             THEN JSON_UNQUOTE(JSON_EXTRACT(doc, '$.name')) END AS display_name,
+                        CASE WHEN JSON_TYPE(doc) = 'OBJECT' AND JSON_TYPE(JSON_EXTRACT(doc, '$.extensions')) = 'OBJECT'
+                             THEN JSON_EXTRACT(doc, '$.extensions') END AS extensions
+                 FROM worlds WHERE handle=? ORDER BY name ASC`,
                 [filter.handle],
             );
             return rows.map((row) => {
-                let parsed = {};
-                const candidate = coerceJson(row.doc);
-                if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
-                    parsed = candidate;
-                }
-                const extensions = parsed.extensions && typeof parsed.extensions === 'object' && !Array.isArray(parsed.extensions)
-                    ? parsed.extensions
+                const candidateExt = row.extensions != null ? coerceJson(row.extensions) : null;
+                const extensions = candidateExt && typeof candidateExt === 'object' && !Array.isArray(candidateExt)
+                    ? candidateExt
                     : {};
                 return {
                     key: { kind: 'world', handle: filter.handle, name: row.name },
-                    name: parsed.name || row.name,
+                    name: row.display_name || row.name,
                     extensions,
                 };
             });
