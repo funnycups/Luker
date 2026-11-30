@@ -149,8 +149,7 @@ object LukerRuntimeManager {
                 serverPort = selectedPort
 
                 val script = File(paths.runtimeRoot, "bootstrap.js")
-                val args = ServerPluginRuntime.nodeArguments(
-                    script,
+                val serverArgs = mutableListOf(
                     "--port",
                     selectedPort.toString(),
                     "--dataRoot",
@@ -163,6 +162,15 @@ object LukerRuntimeManager {
                     File(paths.dataRoot, CONFIG_FILE_NAME).absolutePath,
                     "--backupsPath",
                     File(paths.dataRoot, "backups").absolutePath,
+                )
+                val systemProxy = LukerSystemProxy.resolve(context)
+                if (systemProxy != null) {
+                    serverArgs.addAll(LukerSystemProxy.toNodeCliArguments(systemProxy))
+                    Log.i(TAG, "Forwarding Android system HTTP proxy to runtime: ${systemProxy.url}")
+                }
+                val args = ServerPluginRuntime.nodeArguments(
+                    script,
+                    *serverArgs.toTypedArray(),
                 )
                 val exitCode = startNodeWithArguments(args)
                 if (exitCode != 0) {
