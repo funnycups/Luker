@@ -939,4 +939,37 @@ describe('orchestrator/lens/iterate-target.js', () => {
         expect(extAfterUndo2.presetLibraries.spec.default.presets.distiller.systemPrompt).toBe('Char distiller from turn 1');
         expect(extAfterUndo2.presetLibraries.spec.default.presets.synthesizer.systemPrompt).toBe('Global synth');
     });
+
+    test('activates newly written default override when activePresetIds holds a dangling preset ID', async () => {
+        const gSpec = makeSpecProfile({
+            presets: {
+                distiller: { systemPrompt: 'Global distiller', userPromptTemplate: '', apiPresetName: '', promptPresetName: '' },
+                synthesizer: { systemPrompt: 'Global synth', userPromptTemplate: '', apiPresetName: '', promptPresetName: '' },
+            },
+        });
+        const h = makeHarness({ mode: 'spec', hasCharOverride: false, globalProfile: gSpec });
+        // Card points to a deleted preset ID that is absent from presetLibraries.spec
+        h.ctx.characters[0].data.extensions.orchestrator = {
+            presetLibraries: { spec: {} },
+            activePresetIds: { spec: 'deleted-preset-id' },
+        };
+
+        const loaded = await h.target.load('character', h.ctx);
+        expect(loaded.target.hasOverride).toBe(false);
+        expect(loaded.live.presets.distiller.systemPrompt).toBe('Global distiller');
+
+        const edited = clone(loaded.live);
+        edited.presets.distiller.systemPrompt = 'Edited override distiller';
+        const outcome = await h.target.commit(loaded.target, loaded.live, edited, ['preset:distiller']);
+
+        const persistedExt = h.ctx.characters[0].data.extensions.orchestrator;
+        expect(persistedExt.activePresetIds.spec).toBe('default');
+        expect(persistedExt.presetLibraries.spec.default.presets.distiller.systemPrompt).toBe('Edited override distiller');
+        expect(persistedExt.presetLibraries.spec.default.presets.synthesizer.systemPrompt).toBe('Global synth');
+
+        await outcome.undo();
+        const revertedExt = h.ctx.characters[0].data.extensions.orchestrator;
+        expect(revertedExt.presetLibraries.spec.default).toBeUndefined();
+        expect(revertedExt.activePresetIds.spec).toBe('deleted-preset-id');
+    });
 });

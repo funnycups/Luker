@@ -860,7 +860,9 @@ export function createOrchIterateTarget(getCtx = defaultGetContext, deps = {}) {
             if (!ext.presetLibraries[mode][id]) {
                 if (target.hasOverride) throw new SourceError('preset-missing', i18nFormat('Preset "${0}" no longer exists.', id));
             }
-            if (!target.hasOverride && !ext.activePresetIds[mode]) {
+            const currentActiveId = ext.activePresetIds[mode];
+            const hasValidActivePreset = Boolean(currentActiveId && ext.presetLibraries[mode][currentActiveId]);
+            if (!target.hasOverride && !hasValidActivePreset) {
                 ext.activePresetIds[mode] = id;
             }
             const existingName = ext.presetLibraries[mode][id]?.name || 'Default';
