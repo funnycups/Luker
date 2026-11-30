@@ -103,25 +103,54 @@ export function createRegexEngine(deps) {
         return current;
     }
 
+    function resolveScopedCharacterByAvatar(characters, preferredId, requestedAvatar) {
+        if (!requestedAvatar) {
+            return null;
+        }
+        if (preferredId !== null) {
+            const candidate = characters?.[preferredId] ?? null;
+            if (candidate && String(candidate.avatar || '').trim() === requestedAvatar) {
+                return {
+                    characterId: preferredId,
+                    character: candidate,
+                    avatar: requestedAvatar,
+                };
+            }
+        }
+        if (Array.isArray(characters)) {
+            const byAvatar = characters.findIndex(entry => String(entry?.avatar || '').trim() === requestedAvatar);
+            if (byAvatar !== -1) {
+                const candidate = characters[byAvatar];
+                return {
+                    characterId: byAvatar,
+                    character: candidate,
+                    avatar: String(candidate.avatar || '').trim(),
+                };
+            }
+        }
+        return null;
+    }
+
     function resolveScopedCharacterTarget(target = null) {
+        const characters = deps.getCharacters();
         if (target && Object.prototype.hasOwnProperty.call(target, 'character')) {
             const expectedCharacter = unwrapCharacterTarget(target.character);
             if (!expectedCharacter) {
                 return null;
             }
             const preferredId = normalizeCharacterId(target.characterId);
-            if (preferredId !== null && unwrapCharacterTarget(deps.getCharacters()?.[preferredId]) === expectedCharacter) {
-                const matched = deps.getCharacters()[preferredId];
+            if (preferredId !== null && unwrapCharacterTarget(characters?.[preferredId]) === expectedCharacter) {
+                const matched = characters[preferredId];
                 return {
                     characterId: preferredId,
                     character: matched,
                     avatar: String(matched.avatar || '').trim(),
                 };
             }
-            if (Array.isArray(deps.getCharacters())) {
-                const reindexed = deps.getCharacters().findIndex(entry => unwrapCharacterTarget(entry) === expectedCharacter);
+            if (Array.isArray(characters)) {
+                const reindexed = characters.findIndex(entry => unwrapCharacterTarget(entry) === expectedCharacter);
                 if (reindexed !== -1) {
-                    const matched = deps.getCharacters()[reindexed];
+                    const matched = characters[reindexed];
                     return {
                         characterId: reindexed,
                         character: matched,
@@ -129,28 +158,21 @@ export function createRegexEngine(deps) {
                     };
                 }
             }
-            return null;
+            const requestedAvatar = typeof target.avatar === 'string' ? target.avatar.trim() : '';
+            return resolveScopedCharacterByAvatar(characters, preferredId, requestedAvatar);
         }
 
         if (target && (Object.prototype.hasOwnProperty.call(target, 'characterId') || Object.prototype.hasOwnProperty.call(target, 'avatar'))) {
             const preferredId = normalizeCharacterId(target.characterId);
             const requestedAvatar = typeof target.avatar === 'string' ? target.avatar.trim() : '';
+            if (requestedAvatar) {
+                return resolveScopedCharacterByAvatar(characters, preferredId, requestedAvatar);
+            }
             if (preferredId !== null) {
-                const candidate = deps.getCharacters()?.[preferredId] ?? null;
-                if (candidate && (!requestedAvatar || String(candidate.avatar || '').trim() === requestedAvatar)) {
+                const candidate = characters?.[preferredId] ?? null;
+                if (candidate) {
                     return {
                         characterId: preferredId,
-                        character: candidate,
-                        avatar: String(candidate.avatar || '').trim(),
-                    };
-                }
-            }
-            if (requestedAvatar && Array.isArray(deps.getCharacters())) {
-                const byAvatar = deps.getCharacters().findIndex(entry => String(entry?.avatar || '').trim() === requestedAvatar);
-                if (byAvatar !== -1) {
-                    const candidate = deps.getCharacters()[byAvatar];
-                    return {
-                        characterId: byAvatar,
                         character: candidate,
                         avatar: String(candidate.avatar || '').trim(),
                     };
@@ -160,7 +182,7 @@ export function createRegexEngine(deps) {
         }
 
         const characterId = normalizeCharacterId(deps.getThisChid());
-        const character = characterId !== null ? (deps.getCharacters()?.[characterId] ?? null) : null;
+        const character = characterId !== null ? (characters?.[characterId] ?? null) : null;
         if (characterId === null || !character) {
             return null;
         }

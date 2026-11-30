@@ -290,4 +290,86 @@ describe('regex engine scoped save outcomes and isolation', () => {
         expect(replaced).toBe('a beacon glows');
         expect(characters[0].data.extensions.regex_scripts[0]).toBe(liveRef);
     });
+
+    test('captured scoped target resolves by avatar when character object is replaced in place', async () => {
+        const capturedTarget = engine.captureRegexTarget(engine.SCRIPT_TYPES.SCOPED);
+        const freshCharA = {
+            avatar: 'watchpost-a.png',
+            data: {
+                extensions: {
+                    regex_scripts: [makeScript('script-a-reloaded', 'Reloaded A')],
+                },
+            },
+        };
+        characters[0] = freshCharA;
+
+        const read = engine.getScriptsByType(engine.SCRIPT_TYPES.SCOPED, { target: capturedTarget });
+        expect(read).toBe(freshCharA.data.extensions.regex_scripts);
+        expect(read.map(s => s.id)).toEqual(['script-a-reloaded']);
+
+        const result = await engine.updateScopedRegexScripts(
+            current => [...current, makeScript('script-a-added', 'Added After Reload')],
+            capturedTarget,
+        );
+        expect(result.changed).toBe(true);
+        expect(result.characterId).toBe(0);
+        expect(result.character).toBe(freshCharA);
+        expect(freshCharA.data.extensions.regex_scripts.map(s => s.id)).toEqual(['script-a-reloaded', 'script-a-added']);
+    });
+
+    test('captured scoped target resolves by avatar when character objects are replaced and reindexed', async () => {
+        const capturedTarget = engine.captureRegexTarget(engine.SCRIPT_TYPES.SCOPED);
+        const freshCharB = {
+            avatar: 'watchpost-b.png',
+            data: {
+                extensions: {
+                    regex_scripts: [makeScript('script-b-fresh', 'Fresh B')],
+                },
+            },
+        };
+        const freshCharA = {
+            avatar: 'watchpost-a.png',
+            data: {
+                extensions: {
+                    regex_scripts: [makeScript('script-a-fresh', 'Fresh A')],
+                },
+            },
+        };
+        characters.splice(0, characters.length, freshCharB, freshCharA);
+
+        const read = engine.getScriptsByType(engine.SCRIPT_TYPES.SCOPED, { target: capturedTarget });
+        expect(read).toBe(freshCharA.data.extensions.regex_scripts);
+
+        await engine.saveScriptsByType(
+            [makeScript('script-a-saved', 'Saved After Reindex')],
+            engine.SCRIPT_TYPES.SCOPED,
+            { target: capturedTarget },
+        );
+        expect(freshCharA.data.extensions.regex_scripts.map(s => s.id)).toEqual(['script-a-saved']);
+        expect(freshCharB.data.extensions.regex_scripts.map(s => s.id)).toEqual(['script-b-fresh']);
+    });
+
+    test('captured scoped target returns empty/unavailable when the character is deleted or has empty avatar', async () => {
+        const capturedTarget = engine.captureRegexTarget(engine.SCRIPT_TYPES.SCOPED);
+        const [, charB] = characters;
+        characters.splice(0, characters.length, charB);
+
+        expect(engine.getScriptsByType(engine.SCRIPT_TYPES.SCOPED, { target: capturedTarget })).toEqual([]);
+        await expect(
+            engine.saveScriptsByType([makeScript('script-a-lost', 'Lost')], engine.SCRIPT_TYPES.SCOPED, { target: capturedTarget }),
+        ).rejects.toThrow(/unavailable/i);
+        await expect(
+            engine.updateScopedRegexScripts(current => current, capturedTarget),
+        ).rejects.toThrow(/unavailable/i);
+        expect(charB.data.extensions.regex_scripts.map(s => s.id)).toEqual(['script-b']);
+
+        // Stale target with empty avatar must never match whatever currently sits at preferredId
+        const emptyAvatarTarget = {
+            scriptType: engine.SCRIPT_TYPES.SCOPED,
+            characterId: 0,
+            character: { avatar: '' },
+            avatar: '',
+        };
+        expect(engine.getScriptsByType(engine.SCRIPT_TYPES.SCOPED, { target: emptyAvatarTarget })).toEqual([]);
+    });
 });
