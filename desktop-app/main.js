@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, session, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -167,7 +167,7 @@ const updatesDirectory = path.join(userData, 'updates');
 // network and writes it under the data root. Streamed through a counting
 // transform so the renderer sees `{ received, total }` while it downloads.
 async function downloadUpdate(url, destination, onProgress) {
-    const response = await fetch(url);
+    const response = await net.fetch(url);
     if (!response.ok) {
         throw new Error(`The update download failed (HTTP ${response.status}).`);
     }
@@ -467,6 +467,10 @@ async function startBackend(win, locale, port, configPath) {
     const { EVENT_NAMES, serverEvents } = await import(
         pathToFileURL(path.resolve(backendRoot, 'src', 'server-events.js')).href
     );
+    const { setSystemProxyResolver } = await import(
+        pathToFileURL(path.resolve(backendRoot, 'src', 'request-proxy.js')).href
+    );
+    setSystemProxyResolver((targetUrl) => session.defaultSession.resolveProxy(targetUrl));
 
     serverEvents.once(EVENT_NAMES.SERVER_STARTED, ({ url }) => {
         // The server is up, so the startup window is over either way. A
