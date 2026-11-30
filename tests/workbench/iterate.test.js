@@ -2928,4 +2928,105 @@ describe('workbench iterate page (scopes, controls, preview, runId isolation)', 
             if (savedLuker !== undefined) globalThis.Luker = savedLuker;
         }
     });
+
+    test('onSnapshot() refreshes target renderControls when scope is unchanged without tearing down header rail or body scroll', async () => {
+        const savedLuker = globalThis.Luker;
+        delete globalThis.Luker;
+        try {
+            let modeLabel = 'Spec';
+            let hasOverride = false;
+            const orchTarget = {
+                id: 'orch',
+                label: 'Orchestrator',
+                tone: 'orch',
+                scopes: async () => ({ global: true, character: true }),
+                load: async () => ({ live: { a: '1' }, target: { scope: 'character', avatar: 'alice.png' }, title: 'Alice' }),
+                renderControls: () => {
+                    const wrap = document.createElement('div');
+                    wrap.className = 'wb-orch-controls';
+                    const pill = document.createElement('span');
+                    pill.className = 'wb-pill';
+                    pill.textContent = modeLabel;
+                    const resetBtn = document.createElement('button');
+                    resetBtn.type = 'button';
+                    resetBtn.dataset.wbOrchControl = 'reset-global';
+                    resetBtn.disabled = !hasOverride;
+                    resetBtn.textContent = 'Reset to global';
+                    wrap.append(pill, resetBtn);
+                    return wrap;
+                },
+                prompt: async () => 'sys',
+                tools: async () => [],
+                isRead: () => false,
+                runRead: async () => ({}),
+                runEdit: async (_c, l) => l,
+                units: () => new Map(),
+                rebuild: (b) => b,
+                commit: async () => ({ applied: [], skipped: [], failure: '', undo: async () => {} }),
+            };
+            const cardTarget = {
+                id: 'card',
+                label: 'Card',
+                tone: 'card',
+                scopes: async () => ({ character: true }),
+                load: async () => ({ live: { d: '1' }, target: { scope: 'character', avatar: 'alice.png' }, title: 'Alice' }),
+                prompt: async () => 'sys',
+                tools: async () => [],
+                isRead: () => false,
+                runRead: async () => ({}),
+                runEdit: async (_c, l) => l,
+                units: () => new Map(),
+                rebuild: (b) => b,
+                commit: async () => ({ applied: [], skipped: [], failure: '', undo: async () => {} }),
+            };
+
+            const page = createIteratePage({
+                sessions: createMemorySessionStore(),
+                layer: document.body,
+                iterateTargets: () => [orchTarget, cardTarget],
+                snapshot: () => ({ card: { avatar: 'alice.png', name: 'Alice' }, chat: { character: { avatar: 'alice.png', name: 'Alice' } } }),
+                settings: () => ({ builtinPrompt: false, reviewChanges: true }),
+                history: { record: () => 'h_1', canUndo: () => false, undo: async () => {} },
+                isCompact: () => true,
+                toast: jest.fn(),
+                reload: jest.fn(),
+                refreshBadges: jest.fn(),
+                source: { aiRequest: jest.fn() },
+            });
+            document.body.appendChild(page.el);
+            await page.show({ ws: 'orch', scope: 'character' });
+            await flushMicrotasks();
+
+            const head = page.el.querySelector('.wb-chat-head');
+            const wsSeg = head.querySelector('.wb-ws-seg');
+            const body = page.el.querySelector('.wb-chat-body');
+            Object.defineProperty(body, 'scrollHeight', { configurable: true, value: 1200 });
+            Object.defineProperty(body, 'clientHeight', { configurable: true, value: 300 });
+            body.scrollTop = 180;
+            body.dispatchEvent(new Event('scroll'));
+            wsSeg.scrollLeft = 42;
+
+            expect(page.el.querySelector('.wb-orch-controls .wb-pill').textContent).toBe('Spec');
+            expect(page.el.querySelector('[data-wb-orch-control="reset-global"]').disabled).toBe(true);
+
+            // External state changes (mode switched to Director, character override created) without changing scope identity
+            modeLabel = 'Director';
+            hasOverride = true;
+            page.onSnapshot();
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            // Header controls must update
+            expect(page.el.querySelector('.wb-orch-controls .wb-pill').textContent).toBe('Director');
+            expect(page.el.querySelector('[data-wb-orch-control="reset-global"]').disabled).toBe(false);
+            // Mobile rail DOM + scrollLeft and body scrollTop must remain preserved
+            expect(head.querySelector('.wb-ws-seg')).toBe(wsSeg);
+            expect(wsSeg.scrollLeft).toBe(42);
+            expect(body.scrollTop).toBe(180);
+
+            page.destroy();
+        } finally {
+            if (savedLuker !== undefined) globalThis.Luker = savedLuker;
+        }
+    });
 });

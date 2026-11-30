@@ -823,6 +823,7 @@ export function createIteratePage(app) {
             locale,
         ];
         if (!force && !pendingLaunch && head.childNodes.length > 0 && shallowTupleEqual(nextHeadDeps, headDeps)) {
+            paintControls();
             return;
         }
         const prevWsSegLeft = head.querySelector('.wb-ws-seg')?.scrollLeft ?? 0;
