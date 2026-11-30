@@ -57,6 +57,12 @@ import {
     ValidationError as AnnouncementValidationError,
 } from '../announcements.js';
 import { ensureDirectory, getConfigFilePath, getConfigValue, hasGitMetadataSegment, normalizeZipEntryPath, reloadConfigCache } from '../util.js';
+import {
+    classifyExtensionGitPath,
+    hasNonCanonicalGitSegment,
+    readStreamUtf8,
+    sanitizeGitEntryContent,
+} from '../git/safe-git-archive.js';
 import { persistBackupConfig, readBackupConfigState, validateBackupConfigPayload } from '../backup-config.js';
 import { pruneAllUsersBackups } from '../backup-prune.js';
 import {
@@ -190,7 +196,7 @@ async function importGlobalExtensionsZip(uploadPath, originalName = '') {
                         return;
                     }
 
-                    if (hasGitMetadataSegment(entry.fileName) || hasGitMetadataSegment(normalized)) {
+                    if (hasNonCanonicalGitSegment(entry.fileName) || hasNonCanonicalGitSegment(normalized)) {
                         result.rejectedCount += 1;
                         zipfile.readEntry();
                         return;
@@ -203,7 +209,9 @@ async function importGlobalExtensionsZip(uploadPath, originalName = '') {
                         return;
                     }
 
-                    if (hasGitMetadataSegment(relativeTargetPath)) {
+                    const hasRawGit = hasGitMetadataSegment(entry.fileName) || hasGitMetadataSegment(normalized);
+                    const gitMeta = classifyExtensionGitPath(relativeTargetPath);
+                    if (gitMeta.kind === 'reject' || (hasRawGit && gitMeta.kind === 'normal')) {
                         result.rejectedCount += 1;
                         zipfile.readEntry();
                         return;
@@ -216,7 +224,10 @@ async function importGlobalExtensionsZip(uploadPath, originalName = '') {
                         return;
                     }
 
-                    ensureDirectory(path.dirname(targetPath));
+                    const isTextGitMetadata = gitMeta.kind !== 'normal' && gitMeta.kind !== 'binary';
+                    if (!isTextGitMetadata) {
+                        ensureDirectory(path.dirname(targetPath));
+                    }
 
                     zipfile.openReadStream(entry, async (streamError, readStream) => {
                         if (streamError) {
@@ -225,8 +236,21 @@ async function importGlobalExtensionsZip(uploadPath, originalName = '') {
                         }
 
                         try {
-                            await fsPromises.chmod(targetPath, 0o644).catch(() => {});
-                            await pipeline(readStream, fs.createWriteStream(targetPath, { mode: 0o644 }));
+                            if (isTextGitMetadata) {
+                                const rawText = await readStreamUtf8(readStream);
+                                const sanitized = sanitizeGitEntryContent(gitMeta.kind, rawText, gitMeta.gitRelPath);
+                                if (sanitized === null) {
+                                    result.rejectedCount += 1;
+                                    zipfile.readEntry();
+                                    return;
+                                }
+                                ensureDirectory(path.dirname(targetPath));
+                                await fsPromises.chmod(targetPath, 0o644).catch(() => {});
+                                await fsPromises.writeFile(targetPath, sanitized, { encoding: 'utf8', mode: 0o644 });
+                            } else {
+                                await fsPromises.chmod(targetPath, 0o644).catch(() => {});
+                                await pipeline(readStream, fs.createWriteStream(targetPath, { mode: 0o644 }));
+                            }
                             result.importedCount += 1;
                             zipfile.readEntry();
                         } catch (error) {

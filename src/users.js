@@ -26,6 +26,7 @@ import { getStorageEngine } from './storage/index.js';
 import { ENGINE_META_ENTRY, ENGINE_DUMP_ENTRY } from './storage/engine-backup-entries.js';
 import { classifyBackupDirEntry } from './storage/migration/selection-mapping.js';
 import { getInitialSeenVersionFields } from './whats-new.js';
+import { appendExtensionDirectoryToArchive } from './git/safe-git-archive.js';
 
 export const KEY_PREFIX = 'user:';
 const AVATAR_PREFIX = 'avatar:';
@@ -1609,15 +1610,24 @@ export async function createBackupArchive(handle, response, selectionInput = und
         archive.file(filePath, { name: archivePath });
     }
 
+    const extensionDirectories = new Set([
+        path.resolve(directories.extensions),
+        path.resolve(PUBLIC_DIRECTORIES.globalExtensions),
+    ]);
+
     for (const directoryPath of targets.directories) {
         if (!fs.existsSync(directoryPath) || !fs.statSync(directoryPath).isDirectory()) {
             continue;
         }
 
         const archivePath = getBackupArchivePath(directories.root, directoryPath);
-        archive.directory(directoryPath, archivePath, (entry) => (
-            hasGitMetadataSegment(entry.name) ? false : entry
-        ));
+        if (extensionDirectories.has(path.resolve(directoryPath))) {
+            appendExtensionDirectoryToArchive(archive, directoryPath, archivePath);
+        } else {
+            archive.directory(directoryPath, archivePath, (entry) => (
+                hasGitMetadataSegment(entry.name) ? false : entry
+            ));
+        }
     }
 
     for (const { directory, match } of targets.filteredDirectories) {
