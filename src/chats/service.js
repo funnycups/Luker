@@ -1302,7 +1302,7 @@ export async function splitChat(
         }
 
         if (writeError) {
-            if (typeof writeError === 'object' && writeError !== null) {
+            if (partialWrites.length > 0 && typeof writeError === 'object' && writeError !== null) {
                 writeError.partialWrites = partialWrites;
             }
             throw writeError;

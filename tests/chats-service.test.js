@@ -653,6 +653,27 @@ describe.each([
         expect(backupFiles.some(f => f.startsWith(`chat_${getBackupKey('written-slice')}_`))).toBe(true);
     });
 
+    test('splitChat does not attach empty partialWrites when segment 1 fails before any write', async () => {
+        await saveChat(owner, { charDir: 'Alice', name: 'src-seg1-fail' }, {
+            chatData: [
+                { user_name: 'User', character_name: 'Alice', chat_metadata: {} },
+                makeMessage('User', 'm0'),
+                makeMessage('Alice', 'm1'),
+            ],
+        });
+
+        const invalidNameErr = await captureError(() => splitChat(owner, {
+            isGroup: false,
+            charDir: 'Alice',
+            sourceName: 'src-seg1-fail',
+            splitPoints: [1],
+            targetNames: ['///', 'valid-part-2'],
+        }));
+        expect(invalidNameErr).toBeInstanceOf(ChatValidationError);
+        expect(invalidNameErr.code).toBe('target_name_invalid');
+        expect(invalidNameErr.partialWrites).toBeUndefined();
+    });
+
     test('uppercase .PNG character avatars share charDir with character service and preserve avatar casing in warm recent index', async () => {
         await ensureRecentChatIndex(owner);
 

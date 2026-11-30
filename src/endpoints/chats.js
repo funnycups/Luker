@@ -275,7 +275,7 @@ function handleChatGetError(response, error) {
 }
 
 function handleMergeSplitError(response, error, routeLabel) {
-    if (Array.isArray(error?.partialWrites)) {
+    if (Array.isArray(error?.partialWrites) && error.partialWrites.length > 0) {
         console.error(`${routeLabel} partial failure`, error);
         return response.status(500).send({
             ok: false,

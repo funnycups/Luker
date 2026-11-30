@@ -14,8 +14,10 @@ const configPath = fs.existsSync(localConfigPath) ? localConfigPath : defaultCon
 
 let app;
 let chatStore;
+let saveHook;
 
 beforeEach(async () => {
+    saveHook = null;
     chatStore = new Map();
     chatStore.set('Aqua||chatA', {
         header: { user_name: 'U', character_name: 'Aqua', create_date: '2026-01-01 00:00:00', chat_metadata: { tainted: false, main_chat: 'somewhere', branches: ['x'] } },
@@ -34,6 +36,9 @@ beforeEach(async () => {
             return v ? structuredClone(v) : null;
         },
         async save(handle, charDir, name, header, body) {
+            if (typeof saveHook === 'function') {
+                await saveHook({ handle, charDir, name, header, body });
+            }
             const key = `${charDir}||${name}`;
             if (chatStore.has(key)) {
                 const err = new Error('exists');
@@ -167,5 +172,53 @@ describe('POST /api/chats/split', () => {
         expect(res.status).toBe(200);
         expect(res.body.new_chats[0].file_name).toBe('chatA part 1');
         expect(res.body.new_chats[1].file_name).toBe('chatA part 2');
+    });
+
+    test('segment 1 validation, slot exhaustion, and read-only failures preserve 400, 409, and 503 status codes', async () => {
+        const invalidRes = await request(app).post('/api/chats/split').send({
+            avatar_url: 'Aqua.png',
+            source_file_name: 'chatA',
+            split_points: [2],
+            target_names: ['///', 'part2'],
+        });
+        expect(invalidRes.status).toBe(400);
+        expect(invalidRes.body).toEqual({ ok: false, error: 'target_name_invalid' });
+
+        for (let attempt = 1; attempt <= 99; attempt++) {
+            const name = attempt === 1 ? 'full' : `full (${attempt})`;
+            chatStore.set(`Aqua||${name}`, { header: { chat_metadata: {} }, body: [] });
+        }
+        const exhaustedRes = await request(app).post('/api/chats/split').send({
+            avatar_url: 'Aqua.png',
+            source_file_name: 'chatA',
+            split_points: [2],
+            target_names: ['full', 'part2'],
+        });
+        expect(exhaustedRes.status).toBe(409);
+        expect(exhaustedRes.body).toEqual({ ok: false, error: 'target_name_exhausted' });
+
+        const { StorageReadOnlyError } = await import('../../src/storage/errors.js');
+        saveHook = () => {
+            throw new StorageReadOnlyError('Storage is read-only');
+        };
+        const readOnlyRes = await request(app).post('/api/chats/split').send({
+            avatar_url: 'Aqua.png',
+            source_file_name: 'chatA',
+            split_points: [2],
+            target_names: ['ro1', 'ro2'],
+        });
+        expect(readOnlyRes.status).toBe(503);
+        expect(readOnlyRes.body).toEqual({ error: 'storage_read_only', message: 'Storage is read-only' });
+
+        // Segment 1 succeeds and segment 2 fails -> 500 with non-empty partial_writes.
+        saveHook = null;
+        const partialRes = await request(app).post('/api/chats/split').send({
+            avatar_url: 'Aqua.png',
+            source_file_name: 'chatA',
+            split_points: [2],
+            target_names: ['written1', 'full'],
+        });
+        expect(partialRes.status).toBe(500);
+        expect(partialRes.body).toMatchObject({ ok: false, partial_writes: ['written1'] });
     });
 });
