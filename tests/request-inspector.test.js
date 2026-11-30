@@ -1176,5 +1176,77 @@ describe('request-inspector: slim /list, server-side search, and /events SSE', (
             await new Promise((resolve) => server.close(resolve));
         }
     });
+
+    test('startEmbeddingInspection emits live SSE upsert with abortKind request before completion', async () => {
+        const handle = `ri-sse-embed-${Date.now()}-${++counter}`;
+        const app = makeApp(handle);
+        const server = await new Promise((resolve) => {
+            const s = http.createServer(app);
+            s.listen(0, '127.0.0.1', () => resolve(s));
+        });
+
+        const received = [];
+        let sseReq = null;
+        let sseRes = null;
+
+        try {
+            const { port } = server.address();
+            await new Promise((resolve, reject) => {
+                let rawBuf = '';
+                sseReq = http.get({ host: '127.0.0.1', port, path: '/api/request-inspector/events' }, (res) => {
+                    sseRes = res;
+                    if (res.statusCode !== 200) {
+                        reject(new Error(`Expected SSE HTTP 200, got ${res.statusCode}`));
+                        return;
+                    }
+                    res.setEncoding('utf8');
+                    res.on('data', (chunk) => {
+                        rawBuf += chunk;
+                        const frames = rawBuf.split('\n\n');
+                        rawBuf = frames.pop() || '';
+                        for (const frame of frames) {
+                            const lines = frame.split('\n');
+                            let event = 'message';
+                            let data = '';
+                            for (const line of lines) {
+                                if (line.startsWith('event:')) event = line.slice(6).trim();
+                                else if (line.startsWith('data:')) data += line.slice(5).trim();
+                            }
+                            if (data) {
+                                received.push({ event, data: JSON.parse(data) });
+                            }
+                        }
+                        resolve();
+                    });
+                });
+                sseReq.on('error', reject);
+            });
+
+            const embedReq = { user: { profile: { handle } }, body: {} };
+            startEmbeddingInspection(embedReq, {
+                source: 'openai',
+                model: 'text-embedding-3-small',
+                routeKind: 'query',
+                inputCount: 1,
+                inputCharTotal: 5,
+                inputTexts: [{ index: 0, text: 'hello' }],
+            });
+            completeEmbeddingInspection(embedReq, { resultCount: 1, vectorDim: 3 });
+
+            await new Promise(r => setTimeout(r, 50));
+
+            const embedEvents = received.filter(ev => ev.data.id === embedReq.__inspectorId);
+            expect(embedEvents.map(ev => `${ev.event}:${ev.data.status}`)).toEqual([
+                'upsert:running',
+                'upsert:success',
+            ]);
+            expect(embedEvents[0].data.abortKind).toBe('request');
+            expect(embedEvents[1].data.abortKind).toBe('');
+        } finally {
+            sseRes?.destroy();
+            sseReq?.destroy();
+            await new Promise((resolve) => server.close(resolve));
+        }
+    });
 });
 

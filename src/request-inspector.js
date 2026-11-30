@@ -1514,12 +1514,12 @@ export function startEmbeddingInspection(request, meta) {
     };
     entry.attribution = attributeInspectorEntry(entry);
 
-    pushEntry(handle, entry);
     const abortController = new AbortController();
     inspectionAbortControllers.set(entry.id, abortController);
     request.__inspectorAbortController = abortController;
     request.__inspectorId = entry.id;
     request.__inspectorTimestamp = entry.timestamp;
+    pushEntry(handle, entry);
 }
 
 /**
