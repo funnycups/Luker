@@ -184,3 +184,48 @@ test('expands prompt groups without replacing rows or refreshing Sortable', asyn
     await parentPrompt.locator('.prompt-manager-edit-action').click();
     await expect(page.locator('#completion_prompt_manager_popup_entry_form_name')).toHaveValue(parentPromptName);
 });
+
+test('opening the drawer skips Sortable size reads for collapsed prompts', async ({ page }) => {
+    await awaitMainUI(page, server.baseURL);
+    await page.evaluate(() => document.querySelector('#leftNavDrawerIcon.openIcon')?.click());
+    const list = page.locator('#completion_prompt_manager_list');
+    await expect(list).toBeHidden();
+
+    const collapsedCount = await page.evaluate(async () => {
+        const { promptManager: pm } = await import('/scripts/openai.js');
+        const order = pm.getPromptOrderForCharacter(pm.activeCharacter);
+        for (let group = 0; group < 4; group++) {
+            const identifiers = Array.from({ length: 50 }, (_, index) => `sortable-${group}-${index}`);
+            for (const identifier of identifiers) {
+                pm.addPrompt({ name: identifier, role: 'system', content: 'Keep the scene moving.' }, identifier);
+                order.push({ identifier, enabled: false });
+            }
+            pm.createPromptGroup(`Collapsed group ${group}`, identifiers);
+        }
+        await pm.renderPromptManagerListItems();
+        pm.makeDraggable();
+        return pm.listElement.querySelectorAll('.prompt-manager-group-child-hidden.completion_prompt_manager_prompt_draggable').length;
+    });
+    expect(collapsedCount).toBe(200);
+
+    await list.evaluate(el => {
+        const $ = window.jQuery;
+        el.testSizeReads = { hidden: 0, visible: 0 };
+        for (const method of ['outerWidth', 'outerHeight']) {
+            const original = $.fn[method];
+            $.fn[method] = function (...args) {
+                if (this[0]?.parentElement === el && this[0].classList.contains('completion_prompt_manager_prompt_draggable')) {
+                    const key = this[0].classList.contains('prompt-manager-group-child-hidden') ? 'hidden' : 'visible';
+                    el.testSizeReads[key]++;
+                }
+                return original.apply(this, args);
+            };
+        }
+    });
+
+    await ensureOaiDrawerOpen(page);
+    await expect.poll(() => list.evaluate(el => Boolean(window.jQuery(el).sortable('instance')))).toBe(true);
+    const reads = await list.evaluate(el => el.testSizeReads);
+    expect(reads.visible).toBeGreaterThan(0);
+    expect(reads.hidden).toBe(0);
+});

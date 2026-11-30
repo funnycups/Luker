@@ -5019,7 +5019,8 @@ class PromptManager {
         $(listSelector).sortable({
             delay: this.configuration.sortableDelay,
             handle: '.prompt-manager-marker-handle',
-            items: `.${this.configuration.prefix}prompt_manager_prompt_draggable`,
+            // Measuring display:none rows makes jQuery temporarily change their styles.
+            items: `.${this.configuration.prefix}prompt_manager_prompt_draggable:not(.prompt-manager-group-child-hidden)`,
             helper: (_event, ui) => buildPromptManagerDragHelper(ui),
             appendTo: document.body,
             tolerance: 'pointer',
@@ -5048,14 +5049,10 @@ class PromptManager {
                     }
                 }
                 if (dragAutoExpandedGroupIds.size > 0) {
-                    // Expand visually without triggering a full re-render
-                    // (which would destroy the in-flight Sortable state).
-                    const $list = $(listSelector);
-                    for (const gid of dragAutoExpandedGroupIds) {
-                        const safeId = String(gid).replace(/"/g, '\\"');
-                        $list.find(`li.prompt-manager-group[data-pm-group-id="${safeId}"]`).addClass('expanded');
-                        $list.find(`li[data-pm-group-id="${safeId}"]`).removeClass('prompt-manager-group-child-hidden prompt-manager-group-hidden');
-                    }
+                    this.updateGroupCollapseInPlace(listNode);
+                    // Collect and measure the newly visible rows before the first drag hit test.
+                    // @ts-ignore
+                    $(listNode).sortable('refresh');
                 }
             },
             over: (_event, ui) => {
