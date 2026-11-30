@@ -24,6 +24,7 @@
 import { readSelectedPresetRef } from './save-dispatch.js';
 import { getCharacterBoundPreset } from './presets.js';
 import { getContext } from '/scripts/st-context.js';
+import { peekPresetSlot } from '../util/lazy-preset-slots.js';
 
 /**
  * @param {string} presetName
@@ -93,7 +94,7 @@ export function hasUnsavedOpenAIPresetChanges(presetName, options, deps) {
     //     card slot).
     const presetIndex = deps.openaiSettingNames?.[normalizedName];
     if (!Number.isInteger(presetIndex)) return false;
-    const savedPresetBody = deps.openaiSettings?.[presetIndex];
+    const savedPresetBody = peekPresetSlot(deps.openaiSettings, presetIndex);
     if (!savedPresetBody || typeof savedPresetBody !== 'object') return false;
     return !deps.areComparableOpenAIPresetBodiesEqual(
         deps.getChatCompletionPreset(deps.oaiSettings, { clone: false }),

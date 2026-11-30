@@ -115,13 +115,20 @@ export async function captureTaskPromptContext({ scope, llmPresetName = '', apiP
     macroEnv.contextSnapshot.formattedExamples = (isInstruct
         ? formatInstructModeExamples(examples, macroEnv.names.user, macroEnv.names.char, { substitute: exampleSubstitute })
         : examples).join('');
+    const completionApi = llmPresetName ? 'openai' : profile.requestApi;
+    if (llmPresetName) {
+        await context.getPresetManager(completionApi)?.ensurePresetHydrated?.(llmPresetName);
+    }
     const envelope = context.getActivePromptPresetEnvelope({
         includeCharacterCard: includeChat,
-        api: llmPresetName ? 'openai' : profile.requestApi,
+        api: completionApi,
         promptPresetName: llmPresetName,
         capturedContext: { fields, character: includeChat ? { name: macroEnv.names.char } : null, macroEnv },
     });
     const manager = context.getPresetManager(envelope.completionApi);
+    if (llmPresetName && envelope.presetRefs.completion) {
+        await manager?.ensurePresetHydrated?.(envelope.presetRefs.completion);
+    }
     const preset = {
         apiId: envelope.completionApi,
         name: envelope.presetRefs.completion,

@@ -88,6 +88,7 @@ import {
 } from './lib/protocol-parser/index.js';
 import { resolveStreamingToolReplyTarget } from './lib/streaming-tool-reply.js';
 import { readPresetDocument } from './named-resource-read.js';
+import { peekPresetSlot, readPresetDocumentSync, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
 import { hydrateIndexedPresetEntries } from './util/preset-hydration.js';
 import {
     areLookupNamesEqual,
@@ -4450,7 +4451,7 @@ async function sendOpenAIRequest(type, messages, signal, {
         const canonicalLlmPresetName = resolveExistingOpenAIPresetName(requestedLlmPresetName);
         if (canonicalLlmPresetName) {
             const presetIndex = openai_setting_names?.[canonicalLlmPresetName];
-            const presetBody = Number.isInteger(presetIndex) ? openai_settings?.[presetIndex] : null;
+            const presetBody = Number.isInteger(presetIndex) ? peekPresetSlot(openai_settings, presetIndex) : null;
             if (!presetBody || typeof presetBody !== 'object') {
                 await ensureOpenAIPresetHydrated(canonicalLlmPresetName, { signal });
             }
@@ -6296,6 +6297,7 @@ export function hydrateOpenAIPresetData(data = {}, options = {}) {
         nextNamesInput: data.openai_setting_names,
         nextBodiesInput: data.openai_settings,
         preserveExisting: options?.preserveExisting === true,
+        lazy: { apiId: 'openai', loadSync: readPresetDocumentSync },
     });
     openai_setting_names = hydrated.names;
     openai_settings = hydrated.bodies;
@@ -6378,7 +6380,7 @@ function loadOpenAISettings(data, settings) {
     }
 
     const activePresetIndex = openai_setting_names?.[oai_settings.preset_settings_openai];
-    const activePresetBody = Number.isInteger(activePresetIndex) ? openai_settings?.[activePresetIndex] : null;
+    const activePresetBody = Number.isInteger(activePresetIndex) ? peekPresetSlot(openai_settings, activePresetIndex) : null;
     if (wasCharacterBoundSession && activePresetBody && typeof activePresetBody === 'object') {
         // When the previous session ended on a character-bound preset, settings.json
         // holds that card slot's fields and extensions (including regex_scripts).
@@ -6775,8 +6777,9 @@ function getCurrentPresetBodyForBinding() {
 
     const currentPreset = String(oai_settings.preset_settings_openai ?? '').trim();
     const presetIndex = openai_setting_names?.[currentPreset];
-    if (Number.isInteger(presetIndex) && openai_settings[presetIndex]) {
-        return structuredClone(openai_settings[presetIndex]);
+    const currentBody = Number.isInteger(presetIndex) ? peekPresetSlot(openai_settings, presetIndex) : null;
+    if (currentBody) {
+        return structuredClone(currentBody);
     }
 
     return getChatCompletionPreset(oai_settings, { includeConnectionFields: false });
@@ -7143,7 +7146,7 @@ function getActiveOpenAIPresetBody() {
         return ghost.body;
     }
     const presetIndex = openai_setting_names?.[oai_settings.preset_settings_openai];
-    const presetBody = Number.isInteger(presetIndex) ? openai_settings?.[presetIndex] : null;
+    const presetBody = Number.isInteger(presetIndex) ? peekPresetSlot(openai_settings, presetIndex) : null;
     return presetBody && typeof presetBody === 'object' ? presetBody : null;
 }
 
@@ -7401,7 +7404,7 @@ async function saveOpenAIPresetBody(name, presetBody, triggerUi = true) {
     const existingName = findCanonicalNameInList(Object.keys(openai_setting_names || {}), data.name);
     if (existingName) {
         const value = openai_setting_names[existingName];
-        openai_settings[value] = mergeStoredOpenAIPreset(openai_settings[value], structuredClone(presetBody));
+        openai_settings[value] = mergeStoredOpenAIPreset(peekPresetSlot(openai_settings, value), structuredClone(presetBody));
 
         if (triggerUi) {
             oai_settings.preset_settings_openai = existingName;
@@ -7666,14 +7669,11 @@ async function onExportPresetClick() {
         }
         preset = hit.preset;
     } else {
-        preset = getOpenAIPresetByName(presetName);
-        if (!preset) {
-            try {
-                preset = await ensureOpenAIPresetHydrated(presetName);
-            } catch (error) {
-                console.error(`Failed to hydrate preset "${presetName}" for export`, error);
-                preset = null;
-            }
+        try {
+            preset = await ensureOpenAIPresetHydrated(presetName);
+        } catch (error) {
+            console.error(`Failed to hydrate preset "${presetName}" for export`, error);
+            preset = null;
         }
         if (!preset || typeof preset !== 'object') {
             toastr.error(t`Failed to resolve preset for export`);
@@ -7768,7 +7768,7 @@ async function onDeletePresetClick() {
 
     const nameToDelete = oai_settings.preset_settings_openai;
     let value = openai_setting_names[nameToDelete];
-    if (Number.isInteger(value) && !openai_settings[value]) {
+    if (Number.isInteger(value) && !peekPresetSlot(openai_settings, value)) {
         try {
             await ensureOpenAIPresetHydrated(nameToDelete);
         } catch (error) {
@@ -7776,9 +7776,12 @@ async function onDeletePresetClick() {
         }
         value = openai_setting_names[nameToDelete];
     }
-    const presetBodyToDelete = structuredClone(openai_settings[value] || {});
+    const presetBodyToDelete = structuredClone(peekPresetSlot(openai_settings, value) || {});
     $(`#settings_preset_openai option[value="${value}"]`).remove();
     delete openai_setting_names[oai_settings.preset_settings_openai];
+    if (Number.isInteger(value)) {
+        setPresetSlotHydrated(openai_settings, value, undefined);
+    }
     oai_settings.preset_settings_openai = null;
     oai_settings.global_preset_settings_openai = '';
     oai_settings.character_bound_preset_active = false;
@@ -8070,7 +8073,7 @@ export function getPresetApplicationPromise() {
 function getCachedOpenAIPresetClone(presetName) {
     const canonical = resolveExistingOpenAIPresetName(presetName) || String(presetName ?? '').trim();
     const idx = openai_setting_names?.[canonical];
-    const entry = Number.isInteger(idx) ? openai_settings?.[idx] : null;
+    const entry = Number.isInteger(idx) ? peekPresetSlot(openai_settings, idx) : null;
     if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
         return structuredClone(entry);
     }
@@ -8085,7 +8088,7 @@ export async function ensureOpenAIPresetHydrated(presetName, { signal } = {}) {
 
     const canonicalBefore = resolveExistingOpenAIPresetName(requested) || requested;
     const existingIdx = openai_setting_names?.[canonicalBefore];
-    const existingBody = Number.isInteger(existingIdx) ? openai_settings?.[existingIdx] : null;
+    const existingBody = Number.isInteger(existingIdx) ? peekPresetSlot(openai_settings, existingIdx) : null;
     if (existingBody && typeof existingBody === 'object' && !Array.isArray(existingBody)) {
         return existingBody;
     }
@@ -8102,7 +8105,7 @@ export async function ensureOpenAIPresetHydrated(presetName, { signal } = {}) {
         idx = openai_settings.length - 1;
         openai_setting_names[canonicalAfter] = idx;
     } else {
-        const current = openai_settings?.[idx];
+        const current = peekPresetSlot(openai_settings, idx);
         if (!current || typeof current !== 'object' || Array.isArray(current)) {
             openai_settings[idx] = structuredClone(fetched);
         }

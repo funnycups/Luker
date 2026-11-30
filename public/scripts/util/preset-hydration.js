@@ -1,5 +1,6 @@
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from './concurrent-map.js';
 import { findCanonicalNameInList } from './lookup-name.js';
+import { cloneLazyPresetArray, installLazyPresetSlots, peekPresetSlot } from './lazy-preset-slots.js';
 
 const presetApplicationPromises = new Map();
 
@@ -139,7 +140,7 @@ export function listHydratedIndexedPresetNames(nameMap, bodies) {
     }
     const hydrated = [];
     for (const [name, index] of Object.entries(nameMap)) {
-        const body = bodies[index];
+        const body = peekPresetSlot(bodies, index);
         if (name && body && typeof body === 'object') {
             hydrated.push(name);
         }
@@ -153,11 +154,12 @@ export function hydrateIndexedPresetEntries({
     nextNamesInput,
     nextBodiesInput,
     preserveExisting = false,
+    lazy = null,
 } = {}) {
     const existingByName = new Map();
     if (preserveExisting && currentNames && typeof currentNames === 'object' && Array.isArray(currentBodies)) {
         for (const [name, index] of Object.entries(currentNames)) {
-            const existing = currentBodies[index];
+            const existing = peekPresetSlot(currentBodies, index);
             if (name && existing && typeof existing === 'object') {
                 existingByName.set(name, existing);
             }
@@ -183,6 +185,9 @@ export function hydrateIndexedPresetEntries({
             if (typeof item === 'string') {
                 return JSON.parse(item);
             }
+            if (item && typeof item === 'object' && !Array.isArray(item)) {
+                return item;
+            }
             return null;
         })
         : [];
@@ -192,8 +197,17 @@ export function hydrateIndexedPresetEntries({
             if (!(name in names)) {
                 bodies.push(existingBody);
                 names[name] = bodies.length - 1;
+                nameAtIndex.set(bodies.length - 1, name);
             }
         }
+    }
+
+    if (lazy?.apiId) {
+        installLazyPresetSlots(bodies, {
+            apiId: lazy.apiId,
+            nameForIndex: (index) => nameAtIndex.get(index) ?? '',
+            ...(typeof lazy.loadSync === 'function' ? { loadSync: lazy.loadSync } : {}),
+        });
     }
 
     return { names, bodies };
@@ -206,7 +220,7 @@ export function listHydratedOrderedPresetNames(names, bodies) {
     const hydrated = [];
     for (let index = 0; index < names.length; index += 1) {
         const name = names[index];
-        const body = bodies[index];
+        const body = peekPresetSlot(bodies, index);
         if (typeof name === 'string' && name && body && typeof body === 'object') {
             hydrated.push(name);
         }
@@ -220,12 +234,13 @@ export function hydrateOrderedPresetEntries({
     nextNamesInput,
     nextBodiesInput,
     preserveExisting = false,
+    lazy = null,
 } = {}) {
     const existingByName = new Map();
     if (preserveExisting && Array.isArray(currentNames) && Array.isArray(currentBodies)) {
         for (let index = 0; index < currentNames.length; index += 1) {
             const name = currentNames[index];
-            const existing = currentBodies[index];
+            const existing = peekPresetSlot(currentBodies, index);
             if (typeof name === 'string' && name && existing && typeof existing === 'object') {
                 existingByName.set(name, existing);
             }
@@ -244,6 +259,9 @@ export function hydrateOrderedPresetEntries({
             if (typeof item === 'string') {
                 return JSON.parse(item);
             }
+            if (item && typeof item === 'object' && !Array.isArray(item)) {
+                return item;
+            }
             return null;
         })
         : [];
@@ -257,6 +275,14 @@ export function hydrateOrderedPresetEntries({
                 presentNames.add(name);
             }
         }
+    }
+
+    if (lazy?.apiId) {
+        installLazyPresetSlots(bodies, {
+            apiId: lazy.apiId,
+            nameForIndex: (index) => names[index] ?? '',
+            ...(typeof lazy.loadSync === 'function' ? { loadSync: lazy.loadSync } : {}),
+        });
     }
 
     return { names, bodies };
@@ -283,8 +309,9 @@ export function synthesizeCardBoundPresetList(raw, ghost) {
     if (Object.prototype.hasOwnProperty.call(raw.preset_names, ghost.name)) {
         const existingIndex = raw.preset_names[ghost.name];
         if (Number.isInteger(existingIndex) && existingIndex >= 0 && existingIndex < raw.presets.length) {
-            const nextPresets = [...raw.presets];
-            nextPresets[existingIndex] = ghost.body;
+            const nextPresets = cloneLazyPresetArray(raw.presets, {
+                replaceAt: { index: existingIndex, value: ghost.body },
+            });
             return {
                 presets: nextPresets,
                 preset_names: { ...raw.preset_names },
@@ -295,7 +322,7 @@ export function synthesizeCardBoundPresetList(raw, ghost) {
 
     const synthIndex = raw.presets.length;
     return {
-        presets: [...raw.presets, ghost.body],
+        presets: cloneLazyPresetArray(raw.presets, { append: ghost.body, hasAppend: true }),
         preset_names: { ...raw.preset_names, [ghost.name]: synthIndex },
         settings: raw.settings,
     };

@@ -12,6 +12,7 @@ const inFlight = new Map();
 const generations = new Map();
 const FIELD_READ_CONCURRENCY = BULK_RESOURCE_READ_CONCURRENCY;
 let bootstrapPromise = null;
+let cachedResourceAccount = null;
 
 function resourceError(code, resource, detail, extra = {}) {
     const error = new Error(detail || code);
@@ -203,6 +204,7 @@ export async function loadResourceBootstrap({ signal, url = '/api/bootstrap/meta
             if (!value || typeof value.account !== 'string' || !value.account) {
                 throw resourceError('invalid_resource', url, 'Bootstrap metadata has no account.');
             }
+            cachedResourceAccount = value.account;
             return value;
         }).catch((error) => {
             bootstrapPromise = null;
@@ -265,6 +267,10 @@ export function invalidateResourceReadsByPrefix(prefix = '') {
     }
 }
 
+export function getCachedResourceAccount() {
+    return cachedResourceAccount;
+}
+
 export function resetResourceReads() {
     for (const entry of inFlight.values()) {
         entry.controller.abort();
@@ -272,4 +278,5 @@ export function resetResourceReads() {
     inFlight.clear();
     generations.clear();
     bootstrapPromise = null;
+    cachedResourceAccount = null;
 }

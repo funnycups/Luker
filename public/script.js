@@ -33,6 +33,7 @@ import {
 } from './scripts/kai-settings.js';
 
 import {
+    ensureTextGenPresetHydrated,
     hydrateTextGenPresetData,
     textgenerationwebui_settings as textgen_settings,
     textgenerationwebui_presets,
@@ -125,6 +126,7 @@ import {
     sendOpenAIRequest,
     isLastOpenAIReplyPersistedByServer,
     getLastOpenAIGenerationId,
+    ensureOpenAIPresetHydrated,
     hydrateOpenAIPresetData,
     loadOpenAISettings,
     oai_settings,
@@ -413,6 +415,7 @@ import { createSettingsSaveCoordinator, persistFirstRunCompletion } from './scri
 import { activePresetApiId, loadSettingsEnvelope } from './scripts/settings-resource-read.js';
 import { PRESET_API_IDS, listPresetDocuments, loadPresetResources, readPresetDocument } from './scripts/named-resource-read.js';
 import { initWorkbench } from './scripts/workbench/index.js';
+import { peekPresetSlot } from './scripts/util/lazy-preset-slots.js';
 import { listHydratedIndexedPresetNames, listHydratedOrderedPresetNames } from './scripts/util/preset-hydration.js';
 
 installFrontendLogCapture();
@@ -2164,7 +2167,7 @@ async function firstLoadInit() {
         } catch { /* toastr may be unavailable in non-UI environments */ }
     }
     void warmPreloadFullSettings({
-        apiIds: Array.from(new Set([activePresetApiId({ main_api }), 'openai'])),
+        apiIds: [],
         templateApis: ['reasoning'],
     });
     console.debug('[init] firstLoadInit complete');
@@ -7338,13 +7341,13 @@ export async function generateRawData({ prompt = '', api = null, instructOverrid
                         generateData = { prompt: prompt, gui_settings: true, max_length: effectiveAmountGen, max_context_length: max_context, api_server: kai_settings.api_server };
                     } else {
                         const isHorde = api === 'koboldhorde';
-                        const koboldSettings = koboldai_settings[koboldai_setting_names[kai_settings.preset_settings]]
+                        const koboldSettings = peekPresetSlot(koboldai_settings, koboldai_setting_names[kai_settings.preset_settings])
                             || await ensureKoboldPresetHydrated(kai_settings.preset_settings, { signal: eventAbortController.signal });
                         generateData = getKoboldGenerationData(prompt.toString(), koboldSettings, effectiveAmountGen, max_context, isHorde, 'quiet');
                     }
                     break;
                 case 'novel': {
-                    const novelSettings = novelai_settings[novelai_setting_names[nai_settings.preset_settings_novel]]
+                    const novelSettings = peekPresetSlot(novelai_settings, novelai_setting_names[nai_settings.preset_settings_novel])
                         || await ensureNovelPresetHydrated(nai_settings.preset_settings_novel, { signal: eventAbortController.signal });
                     generateData = getNovelGenerationData(prompt, novelSettings, effectiveAmountGen, false, false, null, 'quiet');
                     break;
@@ -9145,7 +9148,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
             if (kai_settings.preset_settings != 'gui') {
                 const isHorde = main_api == 'koboldhorde';
-                const presetSettings = koboldai_settings[koboldai_setting_names[kai_settings.preset_settings]]
+                const presetSettings = peekPresetSlot(koboldai_settings, koboldai_setting_names[kai_settings.preset_settings])
                     || await ensureKoboldPresetHydrated(kai_settings.preset_settings);
                 const maxContext = (adjustedParams && horde_settings.auto_adjust_context_length) ? adjustedParams.maxContextLength : max_context;
                 generate_data = getKoboldGenerationData(finalPrompt, presetSettings, maxLength, maxContext, isHorde, type);
@@ -9158,7 +9161,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         }
         case 'novel': {
             const cfgValues = useCfgPrompt ? { guidanceScale: cfgGuidanceScale } : null;
-            const presetSettings = novelai_settings[novelai_setting_names[nai_settings.preset_settings_novel]]
+            const presetSettings = peekPresetSlot(novelai_settings, novelai_setting_names[nai_settings.preset_settings_novel])
                 || await ensureNovelPresetHydrated(nai_settings.preset_settings_novel);
             generate_data = getNovelGenerationData(finalPrompt, presetSettings, maxLength, isImpersonate, isContinue, cfgValues, type);
             break;
@@ -15886,7 +15889,7 @@ export function changeMainAPI(api = null) {
     setupChatCompletionPromptManager(oai_settings);
     forceCharacterEditorTokenize();
     if (initialStartupReady) {
-        void warmPreloadFullSettings({ apiIds: [activePresetApiId({ main_api })] });
+        void ensureActivePresetHydratedForApi(activePresetApiId({ main_api }));
     }
 }
 
@@ -16222,6 +16225,37 @@ async function hydrateTemplateApi(apiId, { concurrency } = {}) {
     } catch (error) {
         console.warn(`Deferred template preload failed for "${apiId}"`, error);
         return false;
+    }
+}
+
+async function ensureActivePresetHydratedForApi(apiId) {
+    try {
+        switch (apiId) {
+            case 'openai':
+                if (oai_settings.preset_settings_openai) {
+                    await ensureOpenAIPresetHydrated(oai_settings.preset_settings_openai);
+                }
+                break;
+            case 'kobold':
+                if (kai_settings.preset_settings && kai_settings.preset_settings !== 'gui') {
+                    await ensureKoboldPresetHydrated(kai_settings.preset_settings);
+                }
+                break;
+            case 'novel':
+                if (nai_settings.preset_settings_novel) {
+                    await ensureNovelPresetHydrated(nai_settings.preset_settings_novel);
+                }
+                break;
+            case 'textgenerationwebui':
+                if (textgen_settings.preset) {
+                    await ensureTextGenPresetHydrated(textgen_settings.preset);
+                }
+                break;
+            default:
+                break;
+        }
+    } catch (error) {
+        console.error(`[script] Failed to hydrate active preset for "${apiId}":`, error);
     }
 }
 

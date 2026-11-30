@@ -16,6 +16,7 @@ import { getTextTokens, tokenizers } from './tokenizers.js';
 import { getEventSourceStream } from './sse-stream.js';
 import { onLukerResponseMeta } from './ws-delivery.js';
 import { attachStreamingResponseMeta } from './lib/response-meta-subscription.js';
+import { peekPresetSlot, readPresetDocumentSync } from './util/lazy-preset-slots.js';
 import { hydrateIndexedPresetEntries, trackPresetApplication } from './util/preset-hydration.js';
 import {
     getSortableDelay,
@@ -227,6 +228,7 @@ export function hydrateNovelPresetData(data = {}, options = {}) {
         nextNamesInput: data.novelai_setting_names,
         nextBodiesInput: data.novelai_settings,
         preserveExisting: options?.preserveExisting === true,
+        lazy: { apiId: 'novel', loadSync: readPresetDocumentSync },
     });
     novelai_setting_names = hydrated.names;
     novelai_settings = hydrated.bodies;
@@ -238,7 +240,7 @@ export async function ensureNovelPresetHydrated(name, { signal } = {}) {
         return null;
     }
     const existingIdx = novelai_setting_names?.[presetName];
-    const existing = Number.isInteger(existingIdx) ? novelai_settings?.[existingIdx] : null;
+    const existing = Number.isInteger(existingIdx) ? peekPresetSlot(novelai_settings, existingIdx) : null;
     if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
         return existing;
     }
@@ -249,7 +251,7 @@ export async function ensureNovelPresetHydrated(name, { signal } = {}) {
     }
     const idx = novelai_setting_names?.[presetName];
     if (Number.isInteger(idx)) {
-        const current = novelai_settings?.[idx];
+        const current = peekPresetSlot(novelai_settings, idx);
         if (!current || typeof current !== 'object' || Array.isArray(current)) {
             novelai_settings[idx] = fetched;
         }
@@ -971,7 +973,7 @@ export function initNovelAISettings() {
         return trackPresetApplication('novel', (async () => {
             const selectedName = $('#settings_preset_novel').find(':selected').text();
             nai_settings.preset_settings_novel = selectedName;
-            let preset = novelai_settings[novelai_setting_names[selectedName]];
+            let preset = peekPresetSlot(novelai_settings, novelai_setting_names[selectedName]);
             if (!preset) {
                 try {
                     preset = await ensureNovelPresetHydrated(selectedName);

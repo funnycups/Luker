@@ -8,6 +8,7 @@
 import { acquireActivityLease, resolveRequestActivityLeaseOptions, withActivityLease } from './activity-guard.js';
 import { regexAgentPluginOutput } from './lib/chat-regex.js';
 import { transientSessionHeaders } from './lib/transient-session.js';
+import { peekPresetSlot } from './util/lazy-preset-slots.js';
 
 function getDefaultResolver() {
     const ctx = typeof globalThis.Luker?.getContext === 'function'
@@ -561,13 +562,13 @@ export async function dispatchToSender({
         }
         let rt = s.getKoboldRuntime();
         let settings = rt?.koboldai_settings && rt?.koboldai_setting_names
-            ? rt.koboldai_settings[rt.koboldai_setting_names[rt.kai_settings?.preset_settings]]
+            ? peekPresetSlot(rt.koboldai_settings, rt.koboldai_setting_names[rt.kai_settings?.preset_settings])
             : null;
         if (!settings && rt?.kai_settings?.preset_settings && rt.kai_settings.preset_settings !== 'gui' && typeof s.ensurePresetHydrated === 'function') {
             await s.ensurePresetHydrated('kobold', rt.kai_settings.preset_settings, { signal: abortSignal });
             rt = s.getKoboldRuntime();
             settings = rt?.koboldai_settings && rt?.koboldai_setting_names
-                ? rt.koboldai_settings[rt.koboldai_setting_names[rt.kai_settings?.preset_settings]]
+                ? peekPresetSlot(rt.koboldai_settings, rt.koboldai_setting_names[rt.kai_settings?.preset_settings])
                 : null;
         }
         const data = s.getKoboldGenerationData(String(payload), settings, rt?.amount_gen, rt?.max_context, true, 'quiet');
@@ -595,13 +596,13 @@ export async function dispatchToSender({
             };
         } else {
             let settings = rt?.koboldai_settings && rt?.koboldai_setting_names
-                ? rt.koboldai_settings[rt.koboldai_setting_names[rt.kai_settings.preset_settings]]
+                ? peekPresetSlot(rt.koboldai_settings, rt.koboldai_setting_names[rt.kai_settings.preset_settings])
                 : null;
             if (!settings && rt?.kai_settings?.preset_settings && typeof s.ensurePresetHydrated === 'function') {
                 await s.ensurePresetHydrated('kobold', rt.kai_settings.preset_settings, { signal: abortSignal });
                 rt = s.getKoboldRuntime();
                 settings = rt?.koboldai_settings && rt?.koboldai_setting_names
-                    ? rt.koboldai_settings[rt.koboldai_setting_names[rt.kai_settings.preset_settings]]
+                    ? peekPresetSlot(rt.koboldai_settings, rt.koboldai_setting_names[rt.kai_settings.preset_settings])
                     : null;
             }
             body = s.getKoboldGenerationData(String(payload), settings, rt?.amount_gen, rt?.max_context, false, 'quiet');
@@ -612,13 +613,13 @@ export async function dispatchToSender({
         }
         let rt = s.getNovelRuntime();
         let settings = rt?.novelai_settings && rt?.novelai_setting_names
-            ? rt.novelai_settings[rt.novelai_setting_names[rt.nai_settings?.preset_settings_novel]]
+            ? peekPresetSlot(rt.novelai_settings, rt.novelai_setting_names[rt.nai_settings?.preset_settings_novel])
             : null;
         if (!settings && rt?.nai_settings?.preset_settings_novel && typeof s.ensurePresetHydrated === 'function') {
             await s.ensurePresetHydrated('novel', rt.nai_settings.preset_settings_novel, { signal: abortSignal });
             rt = s.getNovelRuntime();
             settings = rt?.novelai_settings && rt?.novelai_setting_names
-                ? rt.novelai_settings[rt.novelai_setting_names[rt.nai_settings?.preset_settings_novel]]
+                ? peekPresetSlot(rt.novelai_settings, rt.novelai_setting_names[rt.nai_settings?.preset_settings_novel])
                 : null;
         }
         body = s.getNovelGenerationData(payload, settings, rt?.amount_gen, false, false, null, 'quiet');

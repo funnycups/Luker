@@ -74,8 +74,10 @@ function getLocalPresetNames() {
 }
 
 /** Get local preset stored body by name, bypassing active card-bound ghost synthesis. */
-function getLocalPresetBody(name) {
-    const raw = getContext().getPresetManager?.('openai')?.getPresetListRaw?.('openai');
+async function getLocalPresetBody(name) {
+    const manager = getContext().getPresetManager?.('openai');
+    await manager?.ensurePresetHydrated?.(name);
+    const raw = manager?.getPresetListRaw?.('openai');
     const body = lookupPresetInRawList(raw, name);
     return body && typeof body === 'object' ? structuredClone(body) : null;
 }
@@ -565,7 +567,7 @@ export async function openManageBoundPresetsDialog(character) {
 
     $dlg.on('click', `#${DIALOG_ID} .luker-mbp-update-from-local`, async (ev) => {
         await withRowName(ev, async (name) => {
-            const body = getLocalPresetBody(name);
+            const body = await getLocalPresetBody(name);
             if (!body || typeof body !== 'object') {
                 toastr.error(t`Local preset '${name}' not found.`);
                 return;
@@ -681,7 +683,7 @@ export async function openManageBoundPresetsDialog(character) {
             toastr.info(t`Select a local preset to add.`);
             return;
         }
-        const body = getLocalPresetBody(name);
+        const body = await getLocalPresetBody(name);
         if (!body || typeof body !== 'object') {
             toastr.error(t`Local preset '${name}' not found.`);
             return;
