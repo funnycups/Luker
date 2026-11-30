@@ -7,7 +7,7 @@ import { extension_settings, getContext, writeExtensionField } from './extension
 import { NOTE_MODULE_NAME, metadata_keys, shouldWIAddPrompt } from './authors-note.js';
 import { isMobile } from './RossAscends-mods.js';
 import { FILTER_TYPES, FilterHelper, WORLD_INFO_SEARCH_MODES, keywordSearchWorldInfo } from './filters.js';
-import { getTokenCountAsync } from './tokenizers.js';
+import { getTokenCountAsync, getTokenCountFramingOverheadAsync } from './tokenizers.js';
 import { power_user } from './power-user.js';
 import { getTagKeyForEntity } from './tags.js';
 import { debounce_timeout, GENERATION_TYPE_TRIGGERS } from './constants.js';
@@ -41,6 +41,7 @@ import {
     WorldInfoBufferCore,
     WorldInfoTimedEffectsCore,
 } from './lib/world-info-scan-core.js';
+import { IncrementalBudgetCounter } from './lib/world-info-budget.js';
 export { parseRegexFromString };
 import {
     WORLD_INFO_PROGRESSIVE_BATCH_SIZE,
@@ -9267,19 +9268,20 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
         }
 
 
-        let newContent = '';
-        const textToScanTokens = await getTokenCountAsync(allActivatedText);
         const entriesBeforeGroupFilter = [...newEntries];
         filterByInclusionGroups(newEntries, allActivatedEntries, buffer, scanState, timedEffects);
-        for (const groupedOutEntry of entriesBeforeGroupFilter) {
-            if (!newEntries.includes(groupedOutEntry)) {
-                recordActivationAttempt(
-                    groupedOutEntry,
-                    'inclusion_group_filtered',
-                    withRecursionTraceSources({
-                        group: String(groupedOutEntry.group || ''),
-                    }),
-                );
+        if (entriesBeforeGroupFilter.length > newEntries.length) {
+            const survivingEntries = new Set(newEntries);
+            for (const groupedOutEntry of entriesBeforeGroupFilter) {
+                if (!survivingEntries.has(groupedOutEntry)) {
+                    recordActivationAttempt(
+                        groupedOutEntry,
+                        'inclusion_group_filtered',
+                        withRecursionTraceSources({
+                            group: String(groupedOutEntry.group || ''),
+                        }),
+                    );
+                }
             }
         }
 
@@ -9287,9 +9289,23 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
         !newEntries.length && console.debug('[WI] No probability checks to do');
 
         let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;
+        let remainingBudgeted = newEntries.length - ignoresBudget;
+        const textToScanTokens = (!token_budget_overflowed && remainingBudgeted > 0 && allActivatedText)
+            ? await getTokenCountAsync(allActivatedText)
+            : 0;
+        const budgetCounter = new IncrementalBudgetCounter({
+            budget,
+            baseTokens: textToScanTokens,
+            countTokens: getTokenCountAsync,
+            getFramingOverhead: getTokenCountFramingOverheadAsync,
+        });
 
         for (const entry of newEntries) {
-            ignoresBudget -= (entry.ignoreBudget ? 1 : 0);
+            if (entry.ignoreBudget) {
+                ignoresBudget -= 1;
+            } else {
+                remainingBudgeted -= 1;
+            }
             if (token_budget_overflowed && !entry.ignoreBudget) {
                 if (ignoresBudget > 0) {
                     continue;
@@ -9342,9 +9358,13 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
             // request boundary, so the LLM sees literal `{{...}}` while
             // authoring sources keep the backslash.
             entry.content = resolveMacro(entry.content);
-            newContent += `${entry.content}\n`;
+            const chunk = `${entry.content}\n`;
+            const budgetExceeded = await budgetCounter.addChunk(chunk, {
+                checkBudget: !entry.ignoreBudget,
+                trackForLaterBudget: !token_budget_overflowed && remainingBudgeted > 0,
+            });
 
-            if (!entry.ignoreBudget && (textToScanTokens + (await getTokenCountAsync(newContent))) >= budget) {
+            if (budgetExceeded) {
                 if (!token_budget_overflowed) {
                     console.debug('[WI] --- BUDGET OVERFLOW CHECK ---');
                     if (!isolated && world_info_overflow_alert) {

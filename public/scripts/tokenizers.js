@@ -628,6 +628,20 @@ function callServerTokenizer(type, str, resolve) {
 }
 
 /**
+ * Returns the fixed per-call wrapper overhead added by `getTokenCountAsync(str)`
+ * for the active tokenizer/model (such as OpenAI chat message framing tokens),
+ * or 0 when counting raw text directly.
+ * @returns {Promise<number>} Framing token overhead per `getTokenCountAsync` call.
+ */
+export async function getTokenCountFramingOverheadAsync() {
+    const selectedTokenizerType = getCountingTokenizerType();
+    if (main_api === 'openai' && selectedTokenizerType === tokenizers.BEST_MATCH) {
+        return countTokensOpenAIAsync({ content: '' }, true);
+    }
+    return 0;
+}
+
+/**
  * Gets the token count for a string using the current model tokenizer.
  * @param {string} str String to tokenize
  * @param {number | undefined} padding Optional padding tokens. Defaults to 0.
