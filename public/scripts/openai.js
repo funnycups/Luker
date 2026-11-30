@@ -87,6 +87,7 @@ import {
     syncParsedTurnIntoStreamState,
 } from './lib/protocol-parser/index.js';
 import { resolveStreamingToolReplyTarget } from './lib/streaming-tool-reply.js';
+import { hasNativePartsInlineImage, matchesNativePartsImageRef } from './lib/native-parts-media.js';
 import { readPresetDocument } from './named-resource-read.js';
 import { peekPresetSlot, readPresetDocumentSync, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
 import { hydrateIndexedPresetEntries } from './util/preset-hydration.js';
@@ -1600,8 +1601,7 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
             if (attached) {
                 const keepGeminiNativeForImage = media.type === MEDIA_TYPE.IMAGE
                     && chatMessage.role === 'assistant'
-                    && Array.isArray(chatMessage.native_parts)
-                    && chatMessage.native_parts.some(p => p && !p.thought && (p.inlineData || p.inline_data));
+                    && hasNativePartsInlineImage(chatMessage.native_parts);
                 if (!keepGeminiNativeForImage) {
                     chatMessage.native_parts = null;
                 }
@@ -1623,8 +1623,8 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
             }
         }
 
-        if (Array.isArray(chatMessage.native_parts) && chatMessage.native_parts.some(p => p && (p.inlineData || p.inline_data))) {
-            const hasNonThoughtInlineImage = chatMessage.native_parts.some(p => p && !p.thought && (p.inlineData || p.inline_data));
+        if (hasNativePartsInlineImage(chatMessage.native_parts, { includeThought: true })) {
+            const hasNonThoughtInlineImage = hasNativePartsInlineImage(chatMessage.native_parts);
             if (!imageInlining) {
                 chatMessage.native_parts = null;
             } else if (hasNonThoughtInlineImage && activeMedia.length === 0) {
@@ -4965,6 +4965,9 @@ async function sendOpenAIRequest(type, messages, signal, {
                             text += frameDelta.refusalDelta;
                         }
                     }
+                    if (frameDelta.usageDelta) {
+                        state.usage = frameDelta.usageDelta;
+                    }
                     if (frameDelta.hasMetadataUpdate) {
                         syncTurnIntoState(streamParser.getSnapshot());
                     }
@@ -5523,6 +5526,7 @@ class Message {
     async addImage(image) {
         this.content = this.ensureContentIsArray();
         const isDataUrl = isDataURL(image);
+        const rawImageUrl = isDataUrl ? '' : String(image || '');
         if (!isDataUrl) {
             try {
                 const response = await fetch(image, { method: 'GET', cache: 'force-cache' });
@@ -5539,28 +5543,11 @@ class Message {
         // already present in `this.native_parts` when targeting Gemini so
         // `convertGooglePrompt` can replay verbatim per-Part `thoughtSignature`s
         // without canvas re-encoding mismatch (e.g. 2K/4K PNG outputs > 2 MiB).
-        const normalizeImageMime = (mime) => {
-            const lower = String(mime || '').toLowerCase();
-            return lower === 'image/jpg' ? 'image/jpeg' : lower;
-        };
         const isGeminiSource = oai_settings.chat_completion_source === chat_completion_sources.MAKERSUITE
             || oai_settings.chat_completion_source === chat_completion_sources.VERTEXAI;
         const matchesNativeGeminiImage = isGeminiSource
             && this.role === 'assistant'
-            && Array.isArray(this.native_parts)
-            && (() => {
-                const match = /^data:([^;]+);base64,(.*)$/s.exec(image);
-                if (!match) return false;
-                const rawMime = normalizeImageMime(match[1]);
-                const rawData = match[2];
-                return this.native_parts.some((p) => {
-                    if (!p || p.thought) return false;
-                    const inline = p.inlineData ?? p.inline_data;
-                    if (!inline) return false;
-                    return normalizeImageMime(inline.mimeType ?? inline.mime_type) === rawMime
-                        && String(inline.data ?? '') === rawData;
-                });
-            })();
+            && matchesNativePartsImageRef(this.native_parts, { url: rawImageUrl, dataUrl: image });
 
         if (!matchesNativeGeminiImage) {
             image = await this.compressImage(image);

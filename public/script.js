@@ -165,6 +165,7 @@ import {
     resolveStreamingFrameDisplay,
     shouldSkipIntermediaryFinalizeForToolPreview,
 } from './scripts/lib/streaming-tool-reply.js';
+import { compactNativePartsWithSavedImages } from './scripts/lib/native-parts-media.js';
 
 import {
     ensureNovelPresetHydrated,
@@ -11198,6 +11199,7 @@ async function processImageAttachment(message, { imageUrls }) {
         return;
     }
 
+    const savedImages = [];
     for (const [index, imageUrl] of imageUrls.filter(onlyUnique).entries()) {
         if (!imageUrl) {
             continue;
@@ -11208,8 +11210,23 @@ async function processImageAttachment(message, { imageUrls }) {
             const fileName = `inline_image_${Date.now().toString()}_${index}`;
             const [mime, base64] = /^data:(.*?);base64,(.*)$/.exec(imageUrl).slice(1);
             url = await saveBase64AsFile(base64, message.name, fileName, mime.split('/')[1]);
+            if (url) {
+                savedImages.push({ mimeType: mime, data: base64, url });
+            }
         }
         saveImageToMessage({ image: url, inline: true }, message);
+    }
+
+    if (savedImages.length > 0) {
+        if (Array.isArray(message?.extra?.native_parts)) {
+            message.extra.native_parts = compactNativePartsWithSavedImages(message.extra.native_parts, savedImages);
+        }
+        const activeSwipeExtra = Number.isInteger(message?.swipe_id)
+            ? message?.swipe_info?.[message.swipe_id]?.extra
+            : null;
+        if (Array.isArray(activeSwipeExtra?.native_parts)) {
+            activeSwipeExtra.native_parts = compactNativePartsWithSavedImages(activeSwipeExtra.native_parts, savedImages);
+        }
     }
 }
 

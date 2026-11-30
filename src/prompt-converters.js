@@ -714,6 +714,7 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
         // When exact native Gemini Parts were captured for this model turn, replay them
         // verbatim in original order so per-Part thoughtSignature, interleaved text,
         // functionCall ids, and inlineData remain intact.
+        let replayedContentImages = [];
         const canReplayNativeParts = (() => {
             if (message.role !== 'model' || !Array.isArray(message.native_parts) || message.native_parts.length === 0) {
                 return false;
@@ -769,15 +770,24 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
                 return lower === 'image/jpg' ? 'image/jpeg' : lower;
             };
             const nativeInlineImages = parts
-                .filter(part => !part.thought && (part.inlineData || part.inline_data))
+                .filter(part => !part.thought && (part.inlineData || part.inline_data || part.inlineDataRef))
                 .map(part => {
                     const inline = part.inlineData ?? part.inline_data;
+                    if (inline && typeof inline === 'object') {
+                        return {
+                            kind: 'inline',
+                            mimeType: normalizeImageMime(inline.mimeType ?? inline.mime_type),
+                            data: String(inline.data ?? ''),
+                        };
+                    }
+                    const ref = part.inlineDataRef;
                     return {
-                        mimeType: normalizeImageMime(inline?.mimeType ?? inline?.mime_type),
-                        data: String(inline?.data ?? ''),
+                        kind: 'ref',
+                        mimeType: normalizeImageMime(ref?.mimeType ?? ref?.mime_type),
+                        url: String(ref?.url ?? ''),
                     };
                 })
-                .filter(img => img.mimeType && img.data);
+                .filter(img => img.mimeType && (img.kind === 'ref' ? Boolean(img.url) : Boolean(img.data)));
 
             if (Array.isArray(message.content)) {
                 const contentTexts = [];
@@ -806,11 +816,18 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
                     return false;
                 }
                 for (let imgIdx = 0; imgIdx < contentImages.length; imgIdx++) {
-                    if (contentImages[imgIdx].mimeType !== nativeInlineImages[imgIdx].mimeType
-                        || contentImages[imgIdx].data !== nativeInlineImages[imgIdx].data) {
+                    if (contentImages[imgIdx].mimeType !== nativeInlineImages[imgIdx].mimeType) {
+                        return false;
+                    }
+                    if (nativeInlineImages[imgIdx].kind === 'inline'
+                        && contentImages[imgIdx].data !== nativeInlineImages[imgIdx].data) {
+                        return false;
+                    }
+                    if (nativeInlineImages[imgIdx].kind === 'ref' && !contentImages[imgIdx].data) {
                         return false;
                     }
                 }
+                replayedContentImages = contentImages;
             } else {
                 if (nativeInlineImages.length > 0) {
                     return false;
@@ -826,9 +843,23 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
         })();
 
         if (canReplayNativeParts) {
+            let replayedImageCursor = 0;
             const nativeParts = message.native_parts
                 .filter(part => part && typeof part === 'object')
-                .map(part => structuredClone(part));
+                .map((part) => {
+                    const cloned = structuredClone(part);
+                    if (!cloned.thought && (cloned.inlineData || cloned.inline_data || cloned.inlineDataRef)) {
+                        const contentImage = replayedContentImages[replayedImageCursor++];
+                        if (!cloned.inlineData && !cloned.inline_data && cloned.inlineDataRef && contentImage) {
+                            cloned.inlineData = {
+                                mimeType: contentImage.mimeType,
+                                data: contentImage.data,
+                            };
+                            delete cloned.inlineDataRef;
+                        }
+                    }
+                    return cloned;
+                });
             const fallbackToolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
             let nativeCallIdx = 0;
             for (const part of nativeParts) {

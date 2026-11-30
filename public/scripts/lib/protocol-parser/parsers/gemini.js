@@ -207,11 +207,12 @@ function createAccumulator() {
 
     function ingestPayload(payload) {
         let hasMetadataUpdate = false;
+        let usageDelta = null;
         if (payload.usageMetadata && typeof payload.usageMetadata === 'object') {
             const u = normalizeGeminiUsage(payload.usageMetadata);
             if (u) {
                 usage = mergeNormalizedUsage(usage, u);
-                hasMetadataUpdate = true;
+                usageDelta = cloneValue(usage);
             }
         }
         if (payload.promptFeedback?.blockReason) {
@@ -233,7 +234,7 @@ function createAccumulator() {
         if (toolCalls.length - hidden.size !== prevToolCount || signature !== prevSignature) {
             hasMetadataUpdate = true;
         }
-        return { ...partDelta, hasMetadataUpdate };
+        return { ...partDelta, usageDelta, hasMetadataUpdate };
     }
 
     function getSnapshot() {
@@ -372,7 +373,7 @@ export function createGeminiStreamParser() {
 
         if (rawData === '[DONE]') {
             sawTerminalSignal = true;
-            return { textDelta: '', reasoningDelta: '', refusalDelta: '', imagesDelta: [], logprobsPayload: null, hasMetadataUpdate: false };
+            return { textDelta: '', reasoningDelta: '', refusalDelta: '', imagesDelta: [], logprobsPayload: null, usageDelta: null, hasMetadataUpdate: false };
         }
 
         const parsed = parseSseJsonFrame(rawData, { protocol: PROTOCOL, location, label: 'Gemini' });
@@ -392,7 +393,7 @@ export function createGeminiStreamParser() {
             if (!firstUnrecognizedFrame) {
                 firstUnrecognizedFrame = { location, payload: parsed };
             }
-            return { textDelta: '', reasoningDelta: '', refusalDelta: '', imagesDelta: [], logprobsPayload: null, hasMetadataUpdate: false };
+            return { textDelta: '', reasoningDelta: '', refusalDelta: '', imagesDelta: [], logprobsPayload: null, usageDelta: null, hasMetadataUpdate: false };
         }
 
         sawFrames = true;
@@ -417,6 +418,7 @@ export function createGeminiStreamParser() {
             refusalDelta: '',
             imagesDelta: delta.imagesDelta,
             logprobsPayload: null,
+            usageDelta: delta.usageDelta,
             hasMetadataUpdate: delta.hasMetadataUpdate,
         };
     }
