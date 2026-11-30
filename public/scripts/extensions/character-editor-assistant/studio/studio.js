@@ -135,8 +135,12 @@ const SESSION_VERSION = 1;
 
 // ==================== Session Persistence (Character Sidecar) ====================
 
-function resolveStudioCharacter(context, charId) {
+function resolveStudioCharacter(context, charId, pinnedAvatar = '') {
     const chars = Array.isArray(context?.characters) ? context.characters : [];
+    const normalizedAvatar = String(pinnedAvatar || '').trim();
+    if (normalizedAvatar) {
+        return chars.find(card => String(card?.avatar || '').trim() === normalizedAvatar) || null;
+    }
     const normalizedCharId = String(charId || '').trim();
     if (normalizedCharId && typeof context?.getCharaFilename === 'function') {
         const matched = chars.find(card => card?.avatar && context.getCharaFilename(null, { manualAvatarKey: card.avatar }) === normalizedCharId);
@@ -145,14 +149,41 @@ function resolveStudioCharacter(context, charId) {
     return chars[context?.characterId] || null;
 }
 
+function syncCurrentCharacter(context = getContext()) {
+    const chars = Array.isArray(context?.characters) ? context.characters : [];
+    if (currentCharacter) {
+        const idx = chars.indexOf(currentCharacter);
+        if (idx >= 0) {
+            currentCharacter = chars[idx];
+            if (!currentAvatar) currentAvatar = String(currentCharacter?.avatar || '').trim();
+            return currentCharacter;
+        }
+    }
+    const avatar = String(currentAvatar || currentCharacter?.avatar || '').trim();
+    if (avatar) {
+        const refreshed = resolveStudioCharacter(context, currentCharId, avatar);
+        if (refreshed) {
+            currentCharacter = refreshed;
+            currentAvatar = String(refreshed.avatar || '').trim();
+            return currentCharacter;
+        }
+        return currentCharacter;
+    }
+    const resolved = resolveStudioCharacter(context, currentCharId);
+    if (resolved) {
+        currentCharacter = resolved;
+        currentAvatar = String(resolved.avatar || '').trim();
+    }
+    return currentCharacter;
+}
+
 /**
  * Get the current character's avatar string for sidecar storage.
  * @returns {string} The avatar URL (e.g. 'xxx.png')
  */
 function getCurrentAvatar() {
     if (currentAvatar) return currentAvatar;
-    const context = getContext();
-    const character = currentCharacter || resolveStudioCharacter(context, currentCharId);
+    const character = syncCurrentCharacter(getContext());
     return String(character?.avatar || '').trim();
 }
 
@@ -1464,9 +1495,10 @@ async function handleAISend() {
         const ceaSettings = extension_settings?.character_editor_assistant || {};
         const llmPresetName = String(ceaSettings.requestLlmPresetName || '').trim();
         const apiProfileName = String(ceaSettings.requestApiPresetName || '').trim();
+        const liveCharacter = syncCurrentCharacter();
         const result = await sendAIMessage(currentCharId, conversationMessages, userText, {
             abortSignal: controller.signal,
-            character: currentCharacter,
+            character: liveCharacter,
             attachments,
             llmPresetName,
             apiPresetName: apiProfileName,
@@ -1517,6 +1549,7 @@ async function handleAISend() {
         }
         renderChatMessage('assistant', err.message === 'Request aborted' ? t('(Request cancelled)') : tFormat('Error: ${0}', err.message));
     } finally {
+        if (isStudioOpen) syncCurrentCharacter();
         if (activeAbortController === controller) activeAbortController = null;
         isSending = false;
         syncComposerState();

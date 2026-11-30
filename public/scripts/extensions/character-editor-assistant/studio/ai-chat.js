@@ -823,13 +823,19 @@ function resolveStudioTargetCharacter(charId, explicitCharacter = null) {
     const list = Array.isArray(ctx?.characters) ? ctx.characters : (Array.isArray(characters) ? characters : null);
     if (explicitCharacter) {
         if (!list) return null;
-        const idx = list.indexOf(explicitCharacter);
-        if (idx < 0) return null;
+        let idx = list.indexOf(explicitCharacter);
+        if (idx < 0) {
+            const explicitAvatar = String(explicitCharacter.avatar || '').trim();
+            if (!explicitAvatar) return null;
+            idx = list.findIndex(card => String(card?.avatar || '').trim() === explicitAvatar);
+            if (idx < 0) return null;
+        }
+        const liveCard = list[idx];
         return {
             ctx,
-            character: explicitCharacter,
+            character: liveCard,
             characterId: idx,
-            avatar: String(explicitCharacter.avatar || '').trim(),
+            avatar: String(liveCard?.avatar || explicitCharacter.avatar || '').trim(),
         };
     }
     const normalizedCharId = String(charId || '').trim();
@@ -1074,13 +1080,17 @@ export async function executeTool(charId, toolName, args, options = {}) {
                         updated.push(key);
                     }
                 }
+                const resolveLiveCharacterId = () => {
+                    const liveTarget = resolveStudioTargetCharacter(charId, char);
+                    return liveTarget ? liveTarget.characterId : -1;
+                };
                 if (Object.keys(formPatch).length > 0) {
-                    const characterId = getContext().characters.indexOf(char);
+                    const characterId = resolveLiveCharacterId();
                     if (characterId < 0) return { ok: false, error: 'The character changed before its fields could be saved.' };
                     await getContext().updateCharacterData(characterId, formPatch, { immediate: true });
                 }
                 for (const [topKey, value] of Object.entries(extPatchesByTopKey)) {
-                    const characterId = getContext().characters.indexOf(char);
+                    const characterId = resolveLiveCharacterId();
                     if (characterId < 0) return { ok: false, error: 'The character changed before its fields could be saved.' };
                     if (await writeExtensionField(characterId, topKey, value) === false) {
                         return { ok: false, error: `Failed to save character extension: ${topKey}` };
