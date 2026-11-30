@@ -1034,8 +1034,9 @@ export function normalizeResponse({ requestApi, mode, raw }) {
                 { details: { rawType: typeof raw } },
             );
         }
+        const cleanedJsonString = jsonString.replace(/^\s*(?:<think>[\s\S]*?<\/think>\s*)+/i, '').trim();
         try {
-            result.jsonData = JSON.parse(jsonString);
+            result.jsonData = JSON.parse(cleanedJsonString);
         } catch (e) {
             throw new GenerateTaskError(
                 'json_schema_violation',
