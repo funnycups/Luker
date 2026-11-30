@@ -1361,19 +1361,22 @@ async function updateExtension(extensionName, quiet, timeout = null, force = fal
 
         if (!response.ok) {
             const text = await response.text();
+            if (response.status === 422 && quiet) {
+                nonGitExtensions.add(extensionName);
+                return 'skipped_non_git';
+            }
             if (response.status === 409 && !force && !quiet) {
                 const confirmForce = await callGenericPopup(
                     t`Extension update conflict detected. Force update will discard local extension changes and reinstall from remote. Continue?`,
                     POPUP_TYPE.CONFIRM,
                 );
                 if (confirmForce === POPUP_RESULT.AFFIRMATIVE) {
-                    await updateExtension(extensionName, quiet, timeout, true);
-                    return;
+                    return await updateExtension(extensionName, quiet, timeout, true);
                 }
             }
             toastr.error(text || response.statusText, t`Extension update failed`, { timeOut: 5000 });
             console.error('Extension update failed', response.status, response.statusText, text);
-            return;
+            return 'error';
         }
 
         const data = await response.json();
@@ -1906,6 +1909,7 @@ export function doDailyExtensionUpdatesCheck() {
 const concurrencyLimit = 5;
 let activeRequestsCount = 0;
 const versionCheckQueue = [];
+const nonGitExtensions = new Set();
 
 function enqueueVersionCheck(fn) {
     return new Promise((resolve, reject) => {
@@ -1933,6 +1937,7 @@ function processVersionCheckQueue() {
  * @returns {Promise<any[]>}
  */
 async function checkForUpdatesManual(sortFn, abortSignal) {
+    nonGitExtensions.clear();
     const promises = [];
     for (const id of Object.keys(manifests).filter(x => x.startsWith('third-party')).sort((a, b) => sortFn(manifests[a], manifests[b]))) {
         const externalId = id.replace('third-party', '');
@@ -1945,6 +1950,23 @@ async function checkForUpdatesManual(sortFn, abortSignal) {
                 const selector = getNameSelector(externalId, { prefix: '' });
                 const extensionBlock = document.querySelector(`.extension_block[data-name="${selector}"]`);
                 if (extensionBlock && data) {
+                    if (data.isGitRepo === false) {
+                        nonGitExtensions.add(externalId);
+                        const branchButton = extensionBlock.querySelector('.btn_branch');
+                        if (branchButton) {
+                            branchButton.classList.add('displayNone');
+                        }
+                        const versionElement = extensionBlock.querySelector('.extension_version');
+                        if (versionElement) {
+                            const notice = t`Not a Git repository (reinstall to enable updates)`;
+                            versionElement.textContent = versionElement.textContent
+                                ? `${versionElement.textContent} · ${notice}`
+                                : notice;
+                        }
+                        return;
+                    }
+                    nonGitExtensions.delete(externalId);
+
                     if (data.isUpToDate === false) {
                         const buttonElement = extensionBlock.querySelector('.btn_update');
                         if (buttonElement) {
@@ -1960,7 +1982,7 @@ async function checkForUpdatesManual(sortFn, abortSignal) {
                     let origin = data.remoteUrl;
 
                     const originLink = extensionBlock.querySelector('a');
-                    if (originLink) {
+                    if (originLink && origin) {
                         try {
                             const url = new URL(origin);
                             if (!['https:', 'http:'].includes(url.protocol)) {
@@ -2078,6 +2100,7 @@ async function autoUpdateExtensions(forceAll) {
     const banner = toastr.info(t`Auto-updating extensions. This may take several minutes.`, t`Please wait...`, { timeOut: 10000, extendedTimeOut: 10000 });
     const isCurrentUserAdmin = isAdmin();
     const promises = [];
+    let skippedNonGitCount = 0;
     const autoUpdateTimeout = 60 * 1000;
     for (const [id, manifest] of Object.entries(manifests)) {
         const isDisabled = extension_settings.disabledExtensions.includes(id);
@@ -2091,12 +2114,26 @@ async function autoUpdateExtensions(forceAll) {
             continue;
         }
         if ((forceAll || manifest.auto_update) && id.startsWith('third-party')) {
+            const externalId = id.replace('third-party', '');
+            if (nonGitExtensions.has(externalId)) {
+                skippedNonGitCount += 1;
+                continue;
+            }
             console.debug(`Auto-updating 3rd-party extension: ${manifest.display_name} (${id})`);
-            promises.push(updateExtension(id.replace('third-party', ''), true, autoUpdateTimeout));
+            promises.push(
+                updateExtension(externalId, true, autoUpdateTimeout).then((outcome) => {
+                    if (outcome === 'skipped_non_git') {
+                        skippedNonGitCount += 1;
+                    }
+                }),
+            );
         }
     }
     await Promise.allSettled(promises);
     toastr.clear(banner);
+    if (skippedNonGitCount > 0) {
+        toastr.info(t`Skipped ${skippedNonGitCount} non-Git extension(s). Reinstall them from their repository URL to enable updates.`);
+    }
 }
 
 /**

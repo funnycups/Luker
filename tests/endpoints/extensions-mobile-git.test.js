@@ -309,6 +309,7 @@ describe('third-party extensions and server plugins git operations under mobile 
                 spawnCalls: [],
                 installedStatus: 200,
                 versionInitial: {
+                    isGitRepo: true,
                     currentBranchName: 'main',
                     currentCommitHash: currentMainHead,
                     isUpToDate: true,
@@ -319,6 +320,7 @@ describe('third-party extensions and server plugins git operations under mobile 
                 branchNames: ['main', 'origin/feature', 'origin/main'],
                 switchedStatus: 204,
                 versionFeature: {
+                    isGitRepo: true,
                     currentBranchName: 'feature',
                     currentCommitHash: featureHead,
                     isUpToDate: true,
@@ -360,6 +362,7 @@ describe('third-party extensions and server plugins git operations under mobile 
             expect(updateChild.result).toEqual({
                 spawnCalls: [],
                 beforeUpdate: {
+                    isGitRepo: true,
                     currentBranchName: 'main',
                     currentCommitHash: currentMainHead,
                     isUpToDate: false,
@@ -373,6 +376,7 @@ describe('third-party extensions and server plugins git operations under mobile 
                     remoteUrl: repoUrl,
                 }),
                 afterUpdate: {
+                    isGitRepo: true,
                     currentBranchName: 'main',
                     currentCommitHash: pushedHead,
                     isUpToDate: true,
@@ -442,6 +446,7 @@ describe('third-party extensions and server plugins git operations under mobile 
         expect(child.result).toEqual({
             spawnCalls: [],
             version: {
+                isGitRepo: true,
                 currentBranchName: 'main',
                 currentCommitHash: currentMainHead,
                 isUpToDate: true,
@@ -496,6 +501,7 @@ describe('third-party extensions and server plugins git operations under mobile 
         expect(child.result).toEqual({
             spawnCalls: [],
             versionBefore: {
+                isGitRepo: true,
                 currentBranchName: 'main',
                 currentCommitHash: previousHead,
                 isUpToDate: false,
@@ -564,5 +570,57 @@ describe('third-party extensions and server plugins git operations under mobile 
             updatedShortHash: nextHead.slice(0, 7),
             pluginUpdatedCommit: nextHead,
         });
+    });
+
+    test('reports non-git extensions cleanly on mobile and surfaces actionable redacted error details', async () => {
+        const missingRepoUrl = `http://user:s3cr3t@127.0.0.1:${server.address().port}/does-not-exist.git`;
+        const child = await runInIsolatedRuntime(
+            { platform: 'android', forbidAllSpawns: true },
+            `
+            const restoredDir = path.join(extensionsDir, 'restored-ext');
+            fs.mkdirSync(restoredDir, { recursive: true });
+            fs.writeFileSync(path.join(restoredDir, 'manifest.json'), JSON.stringify({ display_name: 'Restored', version: '1.0.0' }));
+
+            const versionRes = await postJson('/version', { extensionName: 'restored-ext', global: false });
+            const updateRes = await postJson('/update', { extensionName: 'restored-ext', global: false });
+            const branchesRes = await postJson('/branches', { extensionName: 'restored-ext', global: false });
+            const switchRes = await postJson('/switch', { extensionName: 'restored-ext', branch: 'main', global: false });
+            const failedInstall = await postJson('/install', { url: ${JSON.stringify(missingRepoUrl)} });
+
+            writeResult({
+                version: versionRes.json,
+                updateStatus: updateRes.status,
+                updateText: updateRes.text,
+                branchesStatus: branchesRes.status,
+                branchesText: branchesRes.text,
+                switchStatus: switchRes.status,
+                switchText: switchRes.text,
+                failedInstallStatus: failedInstall.status,
+                failedInstallText: failedInstall.text,
+            });
+            `,
+        );
+
+        expect(child.status).toBe(0);
+        expect(child.result).toEqual({
+            spawnCalls: [],
+            version: {
+                isGitRepo: false,
+                currentBranchName: '',
+                currentCommitHash: '',
+                isUpToDate: true,
+                remoteUrl: '',
+                remoteCommitHash: '',
+            },
+            updateStatus: 422,
+            updateText: expect.stringMatching(/not a Git repository/i),
+            branchesStatus: 422,
+            branchesText: expect.stringMatching(/not a Git repository/i),
+            switchStatus: 422,
+            switchText: expect.stringMatching(/not a Git repository/i),
+            failedInstallStatus: 502,
+            failedInstallText: expect.stringMatching(/404/),
+        });
+        expect(child.result.failedInstallText).not.toContain('s3cr3t');
     });
 });

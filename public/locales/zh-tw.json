@@ -2560,6 +2560,8 @@
     "Error loading extensions. See browser console for details.": "載入擴充功能時出現錯誤。詳細資訊請檢視瀏覽器控制台。",
     "You don't have permission to update global extensions.": "您無權更新全域擴充功能。",
     "Extension update failed": "擴充功能更新失敗",
+    "Not a Git repository (reinstall to enable updates)": "非 Git 儲存庫（重新安裝以啟用更新）",
+    "Skipped ${0} non-Git extension(s). Reinstall them from their repository URL to enable updates.": "已略過 ${0} 個非 Git 擴充功能。請透過儲存庫連結重新安裝以啟用更新。",
     "Extension ${0} updated to ${1}": "擴充功能 ${0} 已更新至 ${1}",
     "Reload the page to apply updates": "重新載入頁面以使用更新",
     "You don't have permission to delete global extensions.": "您無權刪除全域擴充功能。",
