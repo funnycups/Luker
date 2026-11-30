@@ -125,7 +125,7 @@ import basicAuthMiddleware from './middleware/basicAuth.js';
 import getWhitelistMiddleware from './middleware/whitelist.js';
 import accessLoggerMiddleware, { getAccessLogPath, migrateAccessLog } from './middleware/accessLogWriter.js';
 import multerMonkeyPatch from './middleware/multerMonkeyPatch.js';
-import initRequestProxy from './request-proxy.js';
+import initRequestProxy, { hasSystemProxyResolver } from './request-proxy.js';
 import initPrivateRequestFilter from './private-request-filter.js';
 import cacheBuster from './middleware/cacheBuster.js';
 import corsProxyMiddleware from './middleware/corsProxy.js';
@@ -761,12 +761,20 @@ async function preSetupTasks() {
         logAllowed: !!getConfigValue('privateAddressWhitelist.log.allowedRequests', false, 'boolean'),
         allowUnresolvedHosts: !!getConfigValue('privateAddressWhitelist.allowUnresolvedHosts', false, 'boolean'),
         enableKeepAlive: cliArgs.enableKeepAlive,
-        requestProxyEnabled: !!cliArgs.requestProxyEnabled,
+        requestProxyEnabled: Boolean(cliArgs.requestProxyEnabled || cliArgs.systemProxyUrl || hasSystemProxyResolver()),
     };
     initPrivateRequestFilter(requestFilterOptions);
 
     // Add request proxy.
-    initRequestProxy({ enabled: cliArgs.requestProxyEnabled, url: cliArgs.requestProxyUrl, bypass: cliArgs.requestProxyBypass, enableKeepAlive: cliArgs.enableKeepAlive, privateRequestFilterEnabled: requestFilterOptions.enabled });
+    initRequestProxy({
+        enabled: cliArgs.requestProxyEnabled,
+        url: cliArgs.requestProxyUrl,
+        bypass: cliArgs.requestProxyBypass,
+        systemProxyUrl: cliArgs.systemProxyUrl,
+        systemProxyBypass: cliArgs.systemProxyBypass,
+        enableKeepAlive: cliArgs.enableKeepAlive,
+        privateRequestFilterEnabled: requestFilterOptions.enabled,
+    });
 
     // Wait for frontend libs to compile
     await webpackMiddleware.runWebpackCompiler({ pruneCache: true });

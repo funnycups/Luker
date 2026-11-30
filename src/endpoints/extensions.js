@@ -9,6 +9,7 @@ import { CheckRepoActions, default as simpleGit } from 'simple-git';
 import { PUBLIC_DIRECTORIES } from '../constants.js';
 import { color, getConfigValue, isValidUrl } from '../util.js';
 import { redactError, redactText } from '../util/redact.js';
+import { buildProxyEnvForUrl } from '../request-proxy.js';
 import {
     GIT_BACKENDS,
     canFallbackToBuiltinGit,
@@ -40,6 +41,22 @@ const OPTIONS = Object.freeze({ timeout: { block: 5 * 60 * 1000 } });
  */
 function createExtensionGit(baseDir) {
     return simpleGit(createHardenedSimpleGitOptions({ baseDir, ...OPTIONS }));
+}
+
+/**
+ * Applies the resolved global/system proxy environment to a `simple-git`
+ * instance for a remote URL when a proxy applies.
+ * @param {import('simple-git').SimpleGit} git
+ * @param {string} remoteUrl
+ * @returns {Promise<import('simple-git').SimpleGit>}
+ */
+async function withResolvedGitProxy(git, remoteUrl) {
+    const trimmed = String(remoteUrl || '').trim();
+    if (!trimmed) {
+        return git;
+    }
+    const proxyEnv = await buildProxyEnvForUrl(trimmed);
+    return proxyEnv ? git.env(proxyEnv) : git;
 }
 
 async function getIsomorphicGitAuthor(extensionPath) {
@@ -693,7 +710,8 @@ async function checkIfRepoIsUpToDate(extensionPath) {
         };
     }
 
-    const lsRemoteOutput = await git.listRemote(['origin', `refs/heads/${branchName}`]);
+    const remoteGit = await withResolvedGitProxy(git, remoteUrl);
+    const lsRemoteOutput = await remoteGit.listRemote(['origin', `refs/heads/${branchName}`]);
     const remoteCommitHash = parseLsRemoteSha(lsRemoteOutput);
 
     return {
@@ -968,7 +986,8 @@ router.post('/update', async (request, response) => {
             const { isUpToDate, remoteUrl } = await checkIfRepoIsUpToDate(workPath);
             const currentBranch = await git.branch();
             if (!isUpToDate) {
-                await git.pull('origin', currentBranch.current);
+                const remoteGit = await withResolvedGitProxy(git, remoteUrl);
+                await remoteGit.pull('origin', currentBranch.current);
                 console.info(`Extension has been updated at ${extensionPath}`);
             } else {
                 console.info(`Extension is up to date at ${extensionPath}`);
@@ -1046,16 +1065,18 @@ router.post('/branches', async (request, response) => {
 
         try {
             const git = createExtensionGit(extensionPath);
+            const remotes = await git.getRemotes(true);
+            const remoteGit = await withResolvedGitProxy(git, remotes[0]?.refs?.fetch || '');
             // Unshallow the repository if it is shallow
             const isShallow = await git.revparse(['--is-shallow-repository']) === 'true';
             if (isShallow) {
                 console.info(`Unshallowing the repository at ${extensionPath}`);
-                await git.fetch('origin', ['--unshallow']);
+                await remoteGit.fetch('origin', ['--unshallow']);
             }
 
             // Fetch all branches
             await git.remote(['set-branches', 'origin', '*']);
-            await git.fetch('origin');
+            await remoteGit.fetch('origin');
             const localBranches = await git.branchLocal();
             const remoteBranches = await git.branch(['-r', '--list', 'origin/*']);
             const result = [
@@ -1283,7 +1304,8 @@ router.post('/version', async (request, response) => {
             }
 
             try {
-                const lsRemoteOutput = await git.listRemote(['origin', `refs/heads/${currentBranchName}`]);
+                const remoteGit = await withResolvedGitProxy(git, remoteUrl);
+                const lsRemoteOutput = await remoteGit.listRemote(['origin', `refs/heads/${currentBranchName}`]);
                 const remoteCommitHash = parseLsRemoteSha(lsRemoteOutput);
                 return response.send({
                     isGitRepo: true,
