@@ -58,6 +58,7 @@ const EXPECTED_CHARACTER_METHODS = [
     'getCharactersSnapshot',
     'getCharacter',
     'getCharacterResourceView',
+    'getCharacterRuntimeMeta',
     'getCharacterSnapshot',
     'listCharacterChats',
     'getCharacterState',

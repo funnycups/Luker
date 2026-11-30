@@ -619,15 +619,14 @@ export interface CharacterResourceViewEntry {
         fields: string[];
         values: Map<string, string>;
     };
-    projection: {
-        patch: JsonPatchOperation[];
-        keyOrder: string[];
-    };
-    projectionText: string;
-    dateLastChat: number;
     fieldRepresentations: Map<string, unknown>;
-    projectionRepresentation: unknown;
     fieldsDirectoryRepresentation: unknown;
+}
+
+export interface CharacterRuntimeMeta {
+    date_added: number;
+    date_last_chat: number;
+    chat_size: number;
 }
 
 export interface CharacterSnapshot {
@@ -670,6 +669,7 @@ export interface ServerPluginCharactersApi {
     ): Promise<PluginCharacterRecord[]>;
     getCharacter(owner: PluginUserOwner, avatarUrl: string): Promise<PluginCharacterRecord>;
     getCharacterResourceView(owner: PluginUserOwner, avatar: string): Promise<CharacterResourceViewEntry>;
+    getCharacterRuntimeMeta(owner: PluginUserOwner, avatar: string): Promise<CharacterRuntimeMeta>;
     getCharacterSnapshot(owner: PluginUserOwner, avatarUrl: string): Promise<CharacterSnapshot>;
     listCharacterChats(
         owner: PluginUserOwner,

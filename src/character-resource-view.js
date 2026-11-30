@@ -1,9 +1,5 @@
-import { compare } from '../public/scripts/util/fast-json-patch.js';
-
 /**
- * Segments a character card JSON string without changing any source text and
- * returns the already-parsed JSON object alongside the source view so callers
- * avoid reparsing multi-megabyte cards.
+ * Segments a character card JSON string without changing any source text.
  *
  * Field boundaries follow the card's storage shape: root properties, direct
  * `data` properties, and the direct namespaces of `data.extensions`. Values
@@ -11,9 +7,9 @@ import { compare } from '../public/scripts/util/fast-json-patch.js';
  * book or a plugin namespace is still one independently cacheable resource.
  *
  * @param {{raw: string, account?: string, avatar?: string}} input
- * @returns {{view: {rawLayout: Array<string|{literal: string}|{path: string}>, fields: string[], values: Map<string,string>}, parsed: object}}
+ * @returns {{rawLayout: Array<string|{literal: string}|{path: string}>, fields: string[], values: Map<string,string>}}
  */
-export function buildCharacterSourceViewWithParsed({ raw }) {
+export function buildCharacterSourceView({ raw }) {
     if (typeof raw !== 'string' || raw.length === 0) {
         throw resourceError('invalid_resource', 'Character source is empty.');
     }
@@ -39,38 +35,7 @@ export function buildCharacterSourceViewWithParsed({ raw }) {
     if (rootNode.objectTo < raw.length) {
         rawLayout.push(raw.slice(rootNode.objectTo));
     }
-    return {
-        view: { rawLayout, fields: [...values.keys()], values },
-        parsed,
-    };
-}
-
-/**
- * Segments a character card JSON string without changing any source text.
- *
- * @param {{raw: string, account?: string, avatar?: string}} input
- * @returns {{rawLayout: Array<string|{literal: string}|{path: string}>, fields: string[], values: Map<string,string>}}
- */
-export function buildCharacterSourceView({ raw }) {
-    return buildCharacterSourceViewWithParsed({ raw }).view;
-}
-
-/**
- * Builds the patch between the raw card object and the existing runtime
- * character object. `json_data` is intentionally not part of the patch: the
- * client restores it from the lossless raw layout.
- *
- * @param {{raw: string, parsed?: object, character: object}} input
- * @returns {{patch: object[], keyOrder: string[]}}
- */
-export function buildCharacterProjection({ raw, parsed, character }) {
-    const base = parsed !== undefined ? parsed : JSON.parse(raw);
-    const runtime = { ...character };
-    delete runtime.json_data;
-    return {
-        patch: compare(base, runtime, { leftAlreadyNormalized: true }),
-        keyOrder: Object.keys(character),
-    };
+    return { rawLayout, fields: [...values.keys()], values };
 }
 
 /**

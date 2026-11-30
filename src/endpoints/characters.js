@@ -9,7 +9,6 @@ import _ from 'lodash';
 import {
     getCharacterFieldRepresentation,
     getCharacterFieldsDirectoryRepresentation,
-    getCharacterProjectionRepresentation,
 } from '../characters/cache.js';
 import {
     CharacterForbiddenError,
@@ -29,6 +28,7 @@ import {
     exportCharacter,
     getCharacter,
     getCharacterResourceView,
+    getCharacterRuntimeMeta,
     getCharacterSnapshot,
     getCharacterState,
     getCharacterStateBatch,
@@ -455,15 +455,17 @@ router.get('/field', async function (request, response) {
     }
 });
 
-router.get('/projection', async function (request, response) {
+router.get('/meta', async function (request, response) {
     const target = getQueryCharacterAvatar(request, response);
     if (!target) return;
     try {
-        const entry = await getCharacterResourceView(ownerFromRequest(request), target.avatar);
-        const representation = getCharacterProjectionRepresentation(entry, target.handle, target.avatar);
-        return sendPrivateRepresentation(request, response, representation);
+        const meta = await getCharacterRuntimeMeta(ownerFromRequest(request), target.avatar);
+        return sendJsonResource(request, response, {
+            resource: `character:${target.avatar}:meta`,
+            value: meta,
+        });
     } catch (error) {
-        return handleResourceReadError(response, target.avatar, 'Error reading character projection:', error);
+        return handleResourceReadError(response, target.avatar, 'Error reading character runtime meta:', error);
     }
 });
 

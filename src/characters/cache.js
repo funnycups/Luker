@@ -322,9 +322,7 @@ function characterResourceViewSize(entry) {
     const fieldBytes = entry.view?.values instanceof Map
         ? [...entry.view.values.values()].reduce((total, value) => total + Buffer.byteLength(value, 'utf8'), 0)
         : 0;
-    return Buffer.byteLength(entry.raw ?? '', 'utf8')
-        + fieldBytes
-        + Buffer.byteLength(entry.projectionText ?? '', 'utf8');
+    return Buffer.byteLength(entry.raw ?? '', 'utf8') + fieldBytes;
 }
 
 function dropCharacterResourceView(key) {
@@ -485,25 +483,6 @@ export function getCharacterFieldRepresentation(entry, account, avatar, fieldPat
 }
 
 /**
- * Returns the cached or newly built private representation for a character runtime projection.
- * @param {object} entry Cached resource view entry
- * @param {string} account Authenticated user handle
- * @param {string} avatar Character avatar filename
- * @returns {object}
- */
-export function getCharacterProjectionRepresentation(entry, account, avatar) {
-    if (!entry.projectionRepresentation) {
-        entry.projectionRepresentation = createPrivateRepresentation({
-            account,
-            resource: `character:${avatar}:projection`,
-            text: entry.projectionText,
-            contentType: 'application/json; charset=utf-8',
-        });
-    }
-    return entry.projectionRepresentation;
-}
-
-/**
  * Returns the cached or newly built private representation for the character fields directory.
  * @param {object} entry Cached resource view entry
  * @param {string} account Authenticated user handle
@@ -516,14 +495,12 @@ export function getCharacterFieldsDirectoryRepresentation(entry, account, avatar
             path: fieldPath,
             etag: getCharacterFieldRepresentation(entry, account, avatar, fieldPath).etag,
         }));
-        const projection = getCharacterProjectionRepresentation(entry, account, avatar);
         entry.fieldsDirectoryRepresentation = createPrivateRepresentation({
             account,
             resource: `character:${avatar}:fields`,
             text: JSON.stringify({
                 rawLayout: entry.view.rawLayout,
                 fields,
-                projection: { etag: projection.etag },
             }),
             contentType: 'application/json; charset=utf-8',
         });

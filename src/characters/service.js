@@ -9,7 +9,7 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { isCharacterFolderNameShared, readCharacterFolderName } from '../character-assets.js';
 import { read, writeWithMetadata } from '../character-card-parser.js';
-import { buildCharacterProjection, buildCharacterSourceViewWithParsed } from '../character-resource-view.js';
+import { buildCharacterSourceView } from '../character-resource-view.js';
 import { assertWorldNotBound, validateBindingPrecondition } from '../character-world-ownership.js';
 import { deleteRecentChatIndexEntriesUnderDirectory, invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { DEFAULT_AVATAR_PATH } from '../constants.js';
@@ -182,56 +182,23 @@ async function calculateChatSize(handle, charDir) {
     return { chatSize, dateLastChat };
 }
 
-/**
- * Shallowly copies only the structural container levels that `toStoredV2Character`
- * and `projectRuntimeCharacterFields` may mutate (root, `data`, `data.extensions`,
- * `data.extensions.depth_prompt`, and `data.character_book`), leaving large nested
- * extension payloads and book entries reference-shared with the unmutated source.
- *
- * @param {object} parsed
- * @returns {object}
- */
-function cloneCharacterSurfaceForProjection(parsed) {
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return parsed;
-    }
-    const copy = { ...parsed };
-    if (parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)) {
-        copy.data = { ...parsed.data };
-        if (parsed.data.extensions && typeof parsed.data.extensions === 'object' && !Array.isArray(parsed.data.extensions)) {
-            copy.data.extensions = { ...parsed.data.extensions };
-            if (parsed.data.extensions.depth_prompt
-                && typeof parsed.data.extensions.depth_prompt === 'object'
-                && !Array.isArray(parsed.data.extensions.depth_prompt)) {
-                copy.data.extensions.depth_prompt = { ...parsed.data.extensions.depth_prompt };
-            }
-        }
-        if (parsed.data.character_book
-            && typeof parsed.data.character_book === 'object'
-            && !Array.isArray(parsed.data.character_book)) {
-            copy.data.character_book = { ...parsed.data.character_book };
-        }
-    }
-    return copy;
-}
-
-async function processCharacter(item, owner, { shallow, preloadedRaw, preloadedParsed, preloadedChatStats } = {}) {
+async function processCharacter(item, owner, { shallow }) {
     try {
         const imgFile = path.join(owner.directories.characters, item);
-        const imgData = preloadedRaw !== undefined ? preloadedRaw : await readCharacterData(imgFile);
+        const imgData = await readCharacterData(imgFile);
         if (imgData === undefined) {
             throw new Error('Failed to read character file');
         }
 
-        const parsedObject = preloadedParsed !== undefined ? preloadedParsed : JSON.parse(imgData);
         const charStat = fs.statSync(imgFile);
         const charStem = item.replace(/\.png$/i, '');
         const handle = typeof owner?.handle === 'string' ? owner.handle.trim() : '';
-        const { chatSize, dateLastChat } = preloadedChatStats
-            ?? (handle ? await calculateChatSize(handle, charStem) : { chatSize: 0, dateLastChat: 0 });
+        const { chatSize, dateLastChat } = handle
+            ? await calculateChatSize(handle, charStem)
+            : { chatSize: 0, dateLastChat: 0 };
 
         const character = assembleRuntimeCharacter({
-            parsed: parsedObject,
+            parsed: JSON.parse(imgData),
             raw: imgData,
             avatar: item,
             meta: {
@@ -598,7 +565,8 @@ export async function getCharacter(owner, avatarUrl) {
 }
 
 /**
- * Builds or retrieves a cached fine-grained resource view and runtime projection for a character.
+ * Builds or retrieves a cached fine-grained source view for a character card,
+ * keyed strictly by the card's raw JSON bytes (decoupled from chat stats).
  * @param {object} owner Character owner `{ handle, directories }`
  * @param {string} avatar Character PNG filename
  * @returns {Promise<object>}
@@ -620,18 +588,15 @@ export async function getCharacterResourceView(owner, avatar) {
         throw new CharacterNotFoundError('Character card is missing.');
     }
 
-    const chatStats = await calculateChatSize(handle, avatar.replace(/\.png$/i, ''));
-    const { dateLastChat } = chatStats;
     const cached = getCachedCharacterResourceView(handle, avatar);
-    if (cached?.raw === raw && cached.dateLastChat === dateLastChat) {
+    if (cached?.raw === raw) {
         return cached;
     }
 
     return await getOrStartResourceViewLoad(handle, avatar, async () => {
         let view;
-        let parsed;
         try {
-            ({ view, parsed } = buildCharacterSourceViewWithParsed({ raw, account: handle, avatar }));
+            view = buildCharacterSourceView({ raw, account: handle, avatar });
         } catch (error) {
             if (error?.code === 'invalid_resource') {
                 throw new CharacterInvalidResourceError(error.message);
@@ -639,30 +604,43 @@ export async function getCharacterResourceView(owner, avatar) {
             throw error;
         }
 
-        const character = await processCharacter(avatar, owner, {
-            shallow: false,
-            preloadedRaw: raw,
-            preloadedParsed: cloneCharacterSurfaceForProjection(parsed),
-            preloadedChatStats: chatStats,
-        });
-        if (!character?.json_data) {
-            throw new CharacterInvalidResourceError('Character card could not be normalized.');
-        }
-
-        const projection = buildCharacterProjection({ raw, parsed, character });
         const entry = {
             raw,
             view,
-            projection,
-            projectionText: JSON.stringify(projection),
-            dateLastChat,
             fieldRepresentations: new Map(),
-            projectionRepresentation: null,
             fieldsDirectoryRepresentation: null,
         };
         rememberCharacterResourceView(handle, avatar, entry);
         return entry;
     });
+}
+
+/**
+ * Reads volatile server-computed runtime metadata for a character card.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {string} avatar Character PNG filename
+ * @returns {Promise<{ date_added: number, date_last_chat: number, chat_size: number }>}
+ */
+export async function getCharacterRuntimeMeta(owner, avatar) {
+    const handle = resolveHandle(owner);
+    const imagePath = resolveCharacterPath(owner, avatar);
+
+    let charStat;
+    try {
+        charStat = fs.statSync(imagePath);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            throw new CharacterNotFoundError('Character not found.');
+        }
+        throw error;
+    }
+
+    const { chatSize, dateLastChat } = await calculateChatSize(handle, avatar.replace(/\.png$/i, ''));
+    return {
+        date_added: charStat.ctimeMs,
+        date_last_chat: dateLastChat,
+        chat_size: chatSize,
+    };
 }
 
 /**

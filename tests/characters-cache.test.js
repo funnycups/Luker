@@ -6,14 +6,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { read as readCard, write as writeCard } from '../src/character-card-parser.js';
-import { buildCharacterProjection, buildCharacterSourceView } from '../src/character-resource-view.js';
+import { buildCharacterSourceView } from '../src/character-resource-view.js';
 import {
     diskCache,
     getCacheKey,
     getCachedCharacterResourceView,
     getCharacterFieldRepresentation,
     getCharacterFieldsDirectoryRepresentation,
-    getCharacterProjectionRepresentation,
     getOrStartResourceViewLoad,
     invalidateAllCharacterCaches,
     invalidateCharacterCardMemoryCache,
@@ -30,26 +29,12 @@ import {
 const seedPath = fileURLToPath(new URL('../default/content/default_Seraphina.png', import.meta.url));
 const defaultConfigPath = fileURLToPath(new URL('../default/config.yaml', import.meta.url));
 
-function makeResourceEntry(raw, { name = 'Alice', dateLastChat = 1234 } = {}) {
-    const parsed = JSON.parse(raw);
+function makeResourceEntry(raw) {
     const view = buildCharacterSourceView({ raw, account: 'u1', avatar: 'Alice.png' });
-    const character = {
-        avatar: 'Alice.png',
-        spec: parsed.spec,
-        data: parsed.data,
-        name,
-        json_data: raw,
-        date_last_chat: dateLastChat,
-    };
-    const projection = buildCharacterProjection({ raw, character });
     return {
         raw,
         view,
-        projection,
-        projectionText: JSON.stringify(projection),
-        dateLastChat,
         fieldRepresentations: new Map(),
-        projectionRepresentation: null,
         fieldsDirectoryRepresentation: null,
     };
 }
@@ -308,7 +293,7 @@ describe('src/characters/cache.js', () => {
         expect(f1).toEqual({ fresh: true });
     });
 
-    test('reuses cached field, projection, and directory representations with zero repeat SHA-256 hashes', () => {
+    test('reuses cached field and directory representations with zero repeat SHA-256 hashes', () => {
         const raw = JSON.stringify({
             spec: 'chara_card_v2',
             data: {
@@ -317,23 +302,25 @@ describe('src/characters/cache.js', () => {
                 extensions: { custom: { enabled: true } },
             },
         });
-        const entry = makeResourceEntry(raw, { name: 'Alice' });
+        const entry = makeResourceEntry(raw);
         const hashSpy = jest.spyOn(crypto, 'createHash');
 
         const directory1 = getCharacterFieldsDirectoryRepresentation(entry, 'u1', 'Alice.png');
         const field1 = getCharacterFieldRepresentation(entry, 'u1', 'Alice.png', '/data/description');
-        const projection1 = getCharacterProjectionRepresentation(entry, 'u1', 'Alice.png');
         expect(hashSpy).toHaveBeenCalled();
+
+        const directoryBody = JSON.parse(directory1.text);
+        expect(Array.isArray(directoryBody.rawLayout)).toBe(true);
+        expect(Array.isArray(directoryBody.fields)).toBe(true);
+        expect(directoryBody.projection).toBeUndefined();
 
         hashSpy.mockClear();
 
         const directory2 = getCharacterFieldsDirectoryRepresentation(entry, 'u1', 'Alice.png');
         const field2 = getCharacterFieldRepresentation(entry, 'u1', 'Alice.png', '/data/description');
-        const projection2 = getCharacterProjectionRepresentation(entry, 'u1', 'Alice.png');
 
         expect(directory2).toBe(directory1);
         expect(field2).toBe(field1);
-        expect(projection2).toBe(projection1);
         expect(hashSpy).not.toHaveBeenCalled();
     });
 
@@ -390,11 +377,11 @@ describe('src/characters/cache.js', () => {
                 { name: label },
             );
 
-            // Each ~100-char payload yields ~450-500 bytes total across raw + values + projectionText.
-            const entryA = makeSizedEntry('A', 60);
-            const entryB = makeSizedEntry('B', 60);
-            const entryC = makeSizedEntry('C', 60);
-            const oversized = makeSizedEntry('TooBig', 800);
+            // Each ~250-char payload yields ~450-500 bytes total across raw + field values.
+            const entryA = makeSizedEntry('A', 200);
+            const entryB = makeSizedEntry('B', 200);
+            const entryC = makeSizedEntry('C', 200);
+            const oversized = makeSizedEntry('TooBig', 600);
 
             isolatedCache.rememberCharacterResourceView('u1', 'A.png', entryA);
             isolatedCache.rememberCharacterResourceView('u1', 'B.png', entryB);

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,6 +39,7 @@ import {
     exportCharacter,
     getCharacter,
     getCharacterResourceView,
+    getCharacterRuntimeMeta,
     getCharacterSnapshot,
     getCharacterState,
     getCharacterStateBatch,
@@ -274,9 +275,26 @@ describe.each([
         expect(single.date_last_chat).toBeGreaterThan(0);
         expect(single.date_last_chat).toBe(listed.date_last_chat);
 
-        const viewEntry = await getCharacterResourceView(owner, 'Alice.png');
-        expect(viewEntry.dateLastChat).toBe(single.date_last_chat);
+        const meta = await getCharacterRuntimeMeta(owner, 'Alice.png');
+        expect(meta.date_last_chat).toBe(single.date_last_chat);
+        expect(meta.date_added).toBe(single.date_added);
+        expect(meta.chat_size).toBe(single.chat_size);
 
+        const listSpy = jest.spyOn(getChatRepo(), 'listForCharacter');
+        try {
+            const viewEntryBefore = await getCharacterResourceView(owner, 'Alice.png');
+            expect(viewEntryBefore.raw).toBe(single.json_data);
+            expect(listSpy).not.toHaveBeenCalled();
+
+            await getChatRepo().save(handle, 'Alice', 'second', HEADER, MESSAGES, null);
+            const viewEntryAfter = await getCharacterResourceView(owner, 'Alice.png');
+            expect(viewEntryAfter).toBe(viewEntryBefore);
+            expect(listSpy).not.toHaveBeenCalled();
+        } finally {
+            listSpy.mockRestore();
+        }
+
+        await expect(getCharacterRuntimeMeta(owner, 'Missing.png')).rejects.toBeInstanceOf(CharacterNotFoundError);
         await expect(getCharacterResourceView(owner, 'Missing.png')).rejects.toBeInstanceOf(CharacterNotFoundError);
         fs.writeFileSync(path.join(directories.characters, 'Broken.png'), 'not-a-png');
         await expect(getCharacterResourceView(owner, 'Broken.png')).rejects.toBeInstanceOf(CharacterInvalidResourceError);
