@@ -1,6 +1,6 @@
 import { DOMPurify, Fuse } from '../../../lib.js';
 
-import { activateSendButtons, CONNECT_API_MAP, deactivateSendButtons, event_types, eventSource, main_api, online_status, saveSettingsDebounced } from '../../../script.js';
+import { activateSendButtons, CONNECT_API_MAP, deactivateSendButtons, event_types, eventSource, main_api, online_status, saveSettings, saveSettingsDebounced } from '../../../script.js';
 import { extension_settings, getContext, renderExtensionTemplateAsync } from '../../extensions.js';
 import { callGenericPopup, Popup, POPUP_RESULT, POPUP_TYPE } from '../../popup.js';
 import { SlashCommand } from '../../slash-commands/SlashCommand.js';
@@ -1330,6 +1330,14 @@ export async function init() {
         saveSettingsDebounced();
     }
     const container = document.getElementById('rm_api_block');
+    container.addEventListener('click', event => {
+        const button = event.target.closest('.connection_profile_help_toggle');
+        if (!button) return;
+        const panel = document.getElementById(button.getAttribute('aria-controls'));
+        panel.hidden = !panel.hidden;
+        button.setAttribute('aria-expanded', String(!panel.hidden));
+    });
+
     const settings = await renderExtensionTemplateAsync(MODULE_NAME, 'settings');
     container.insertAdjacentHTML('afterbegin', settings);
 
@@ -2145,7 +2153,7 @@ export async function init() {
         }
         extension_settings.connectionManager.profiles.push(profile);
         extension_settings.connectionManager.selectedProfile = profile.id;
-        saveSettingsDebounced();
+        await saveSettings();
         renderConnectionProfiles(profiles);
         await renderDetailsContent(detailsContent);
         toggleProfileSpecificButtons();
@@ -2164,11 +2172,11 @@ export async function init() {
         const oldProfile = structuredClone(profile);
         await updateConnectionProfile(profile);
         await renderDetailsContent(detailsContent);
-        saveSettingsDebounced();
+        const saved = await saveSettings();
         toggleProfileSpecificButtons();
         await eventSource.emit(event_types.CONNECTION_PROFILE_UPDATED, oldProfile, profile);
         await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, profile.name);
-        toastr.success('Connection profile updated', '', { timeOut: 1500 });
+        if (saved.ok) toastr.success('Connection profile updated', '', { timeOut: 1500 });
     });
 
     const deleteButton = document.getElementById('delete_connection_profile');
@@ -2256,12 +2264,10 @@ export async function init() {
             await updateConnectionProfile(profile);
         }
 
-        if (profile.name !== newName) {
-            toastr.success('Connection profile renamed.');
-            profile.name = newName;
-        }
-
-        saveSettingsDebounced();
+        const renamed = profile.name !== newName;
+        profile.name = newName;
+        const saved = await saveSettings();
+        if (renamed && saved.ok) toastr.success('Connection profile renamed.');
         await eventSource.emit(event_types.CONNECTION_PROFILE_UPDATED, oldProfile, profile);
         renderConnectionProfiles(profiles);
         await renderDetailsContent(detailsContent);

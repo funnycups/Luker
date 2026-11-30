@@ -83,6 +83,40 @@
     padding: 10px 12px;
 }
 
+#rm_api_block .connection_profile_help_toggle {
+    background: transparent;
+    border: 0;
+    color: inherit;
+    cursor: pointer;
+    flex: 0 0 auto;
+}
+
+/* Keep the help button beside its label on narrow screens. */
+#rm_api_block .connection_profile_label_group {
+    align-items: center;
+    display: flex;
+    flex: 1 1 auto;
+    gap: 4px;
+    min-width: 0;
+}
+
+#rm_api_block .connection_profile_label_group > label,
+#rm_api_block .connection_profile_label_group > h4 {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+#rm_api_block .connection_profile_help_text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 2px 0 6px;
+}
+
+#rm_api_block .connection_profile_help_text[hidden] {
+    display: none;
+}
+
 #rm_api_block .connection_profile_inline_editor .embed-rerank-profile-form > h3 {
     display: none;
 }

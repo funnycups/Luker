@@ -96,3 +96,35 @@ test('Advanced Network Proxy persists on the profile and routes the chat request
         return profile ? Object.hasOwn(profile, 'network-proxy') : true;
     }, { timeout: 10_000 }).toBe(false);
 });
+
+test('advanced help is keyboard accessible and a profile update waits for storage', async ({ page }) => {
+    await awaitMainUI(page, server.baseURL);
+    await openAdvancedProfileSettings(page);
+    const button = page.getByRole('button').and(page.locator('[aria-controls="connection-help-request-timeout"]'));
+    const hint = page.locator('#connection-help-request-timeout');
+    await expect(hint).toBeHidden();
+    await button.focus();
+    await button.press('Enter');
+    await expect(hint).toBeVisible();
+    await expect(button).toHaveAttribute('aria-expanded', 'true');
+    await button.press('Space');
+    await expect(hint).toBeHidden();
+
+    let releaseWrite;
+    const writeGate = new Promise(resolve => { releaseWrite = resolve; });
+    const settingsWrite = /\/api\/settings\/(?:save|patch)$/;
+    await page.route(settingsWrite, async route => {
+        await writeGate;
+        await route.continue();
+    });
+    const requestStarted = page.waitForRequest(settingsWrite, { timeout: 15_000 });
+    const success = page.getByText('Connection profile updated', { exact: true });
+    try {
+        await page.locator('#update_connection_profile').click();
+        await requestStarted;
+        await expect(success).toBeHidden();
+    } finally {
+        releaseWrite();
+    }
+    await expect(success).toBeVisible();
+});

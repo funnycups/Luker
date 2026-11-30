@@ -58,33 +58,63 @@
                     <input id="connection_profile_rpm_limit" class="text_pole widthUnset" type="number" min="0" step="1" value="0" />
                 </div>
                 <div id="connection_profile_max_request_retries_block" class="flex-container alignItemsCenter gap10 marginTop10">
-                    <label for="connection_profile_max_request_retries" data-i18n="Max request retries">Max request retries</label>
+                    <div class="connection_profile_label_group">
+                        <label for="connection_profile_max_request_retries" data-i18n="Max request retries">Max request retries</label>
+                        <button type="button" class="connection_profile_help_toggle note-link-span fa-solid fa-circle-question" aria-expanded="false" data-i18n="[title]Hint;[aria-label]Hint" title="Hint" aria-label="Hint" aria-controls="connection-help-max-request-retries"></button>
+                    </div>
                     <input id="connection_profile_max_request_retries" class="text_pole widthUnset" type="number" min="0" step="1" value="0" />
                 </div>
+                <div class="connection_profile_help_text" id="connection-help-max-request-retries" hidden>
+                    <small class="opacity50p" data-i18n="Applies to both text and image generation. Retries on network errors and rate-limit / server errors. Streaming responses are not retried after the stream begins.">Applies to both text and image generation. Retries on network errors and rate-limit / server errors. Streaming responses are not retried after the stream begins.</small>
+                </div>
                 <div id="connection_profile_retry_status_whitelist_block" class="flex-container alignItemsCenter gap10 marginTop10">
-                    <label for="connection_profile_retry_status_whitelist" data-i18n="Retry status whitelist">Retry status whitelist</label>
+                    <div class="connection_profile_label_group">
+                        <label for="connection_profile_retry_status_whitelist" data-i18n="Retry status whitelist">Retry status whitelist</label>
+                        <button type="button" class="connection_profile_help_toggle note-link-span fa-solid fa-circle-question" aria-expanded="false" data-i18n="[title]Hint;[aria-label]Hint" title="Hint" aria-label="Hint" aria-controls="connection-help-retry-status-whitelist"></button>
+                    </div>
                     <input id="connection_profile_retry_status_whitelist" class="text_pole flex1" type="text" placeholder="429, 500-599" />
                 </div>
+                <div class="connection_profile_help_text" id="connection-help-retry-status-whitelist" hidden>
+                    <small class="opacity50p" data-i18n="Whitelist accepts comma-separated HTTP status codes and ranges (100–599). Examples: 429, 500-599, or 429, 500-504. Leave empty to retry the default set (429 and any 5xx). When non-empty, only listed codes are retried.">Whitelist accepts comma-separated HTTP status codes and ranges (100–599). Examples: 429, 500-599, or 429, 500-504. Leave empty to retry the default set (429 and any 5xx). When non-empty, only listed codes are retried.</small>
+                </div>
                 <div id="connection_profile_request_timeout_block" class="flex-container alignItemsCenter gap10 marginTop10">
-                    <label for="connection_profile_request_timeout" data-i18n="Request timeout (seconds, 0 = disabled)">Request timeout (seconds, 0 = disabled)</label>
+                    <div class="connection_profile_label_group">
+                        <label for="connection_profile_request_timeout" data-i18n="Request timeout (seconds, 0 = disabled)">Request timeout (seconds, 0 = disabled)</label>
+                        <button type="button" class="connection_profile_help_toggle note-link-span fa-solid fa-circle-question" aria-expanded="false" data-i18n="[title]Hint;[aria-label]Hint" title="Hint" aria-label="Hint" aria-controls="connection-help-request-timeout"></button>
+                    </div>
                     <input id="connection_profile_request_timeout" class="text_pole widthUnset" type="number" min="0" step="1" value="0" />
+                </div>
+                <div class="connection_profile_help_text" id="connection-help-request-timeout" hidden>
+                    <small class="opacity50p" data-i18n="Streaming: maximum silence between chunks. Non-streaming: maximum wait for the reply. Timed-out requests are cancelled.">Streaming: maximum silence between chunks. Non-streaming: maximum wait for the reply. Timed-out requests are cancelled.</small>
                 </div>
                 <div id="connection_profile_network_proxy_block" class="flex-container alignItemsCenter gap10 marginTop10">
                     <label for="connection_profile_network_proxy" data-i18n="Network Proxy">Network Proxy</label>
                     <input id="connection_profile_network_proxy" class="text_pole flex1" type="text" placeholder="http://127.0.0.1:7890" />
                 </div>
                 <div id="connection_profile_auto_continue_truncated_block" class="marginTop10">
-                    <label class="checkbox_label" for="connection_profile_auto_continue_on_truncated">
-                        <input id="connection_profile_auto_continue_on_truncated" type="checkbox" />
-                        <span data-i18n="Auto-continue when the response is truncated">Auto-continue when the response is truncated</span>
-                    </label>
+                    <div class="connection_profile_label_group">
+                        <label class="checkbox_label" for="connection_profile_auto_continue_on_truncated">
+                            <input id="connection_profile_auto_continue_on_truncated" type="checkbox" />
+                            <span data-i18n="Auto-continue when the response is truncated">Auto-continue when the response is truncated</span>
+                        </label>
+                        <button type="button" class="connection_profile_help_toggle note-link-span fa-solid fa-circle-question" aria-expanded="false" data-i18n="[title]Hint;[aria-label]Hint" title="Hint" aria-label="Hint" aria-controls="connection-help-auto-continue"></button>
+                    </div>
                     <div id="connection_profile_auto_continue_truncated_max_attempts_block" class="flex-container alignItemsCenter gap10 marginTop5">
                         <label for="connection_profile_auto_continue_on_truncated_max_attempts" data-i18n="Max auto-continue attempts">Max auto-continue attempts</label>
                         <input id="connection_profile_auto_continue_on_truncated_max_attempts" class="text_pole widthUnset" type="number" min="1" step="1" value="3" />
                     </div>
+                    <div class="connection_profile_help_text" id="connection-help-auto-continue" hidden>
+                        <small class="opacity50p" data-i18n="Main-chat only. Fires on output cap or safety cutoff. Stops if the last round produced no new content. Counter resets on user input, chat switch, or a normal-finish reply.">Main-chat only. Fires on output cap or safety cutoff. Stops if the last round produced no new content. Counter resets on user input, chat switch, or a normal-finish reply.</small>
+                    </div>
                 </div>
                 <div id="connection_profile_claude_cache_block" class="marginTop10" data-source="claude,openrouter">
-                    <h4 class="margin0" data-i18n="Claude Prompt Caching">Claude Prompt Caching</h4>
+                    <div class="connection_profile_label_group">
+                        <h4 class="margin0" data-i18n="Claude Prompt Caching">Claude Prompt Caching</h4>
+                        <button type="button" class="connection_profile_help_toggle note-link-span fa-solid fa-circle-question" aria-expanded="false" data-i18n="[title]Hint;[aria-label]Hint" title="Hint" aria-label="Hint" aria-controls="connection-help-claude-cache"></button>
+                    </div>
+                    <div class="connection_profile_help_text" id="connection-help-claude-cache" hidden>
+                        <small class="opacity50p" data-i18n="Only effective when the prompt prefix is stable across requests (no in-chat lorebook injections or random macros). Cache writes cost 1.25× base (5m) or 2× base (1h)\; reads cost 0.1×.">Only effective when the prompt prefix is stable across requests (no in-chat lorebook injections or random macros). Cache writes cost 1.25× base (5m) or 2× base (1h); reads cost 0.1×.</small>
+                    </div>
                     <label class="checkbox_label marginTop5">
                         <input id="connection_profile_claude_enable_system_prompt_cache" type="checkbox" />
                         <span data-i18n="Cache system prompt">Cache system prompt</span>
@@ -99,7 +129,14 @@
                     </div>
                 </div>
                 <div id="connection_profile_gemini_cache_block" class="marginTop10" data-source="openrouter">
-                    <h4 class="margin0" data-i18n="OpenRouter Gemini Prompt Caching">OpenRouter Gemini Prompt Caching</h4>
+                    <div class="connection_profile_label_group">
+                        <h4 class="margin0" data-i18n="OpenRouter Gemini Prompt Caching">OpenRouter Gemini Prompt Caching</h4>
+                        <button type="button" class="connection_profile_help_toggle note-link-span fa-solid fa-circle-question" aria-expanded="false" data-i18n="[title]Hint;[aria-label]Hint" title="Hint" aria-label="Hint" aria-controls="connection-help-gemini-cache"></button>
+                    </div>
+                    <div class="connection_profile_help_text" id="connection-help-gemini-cache" hidden>
+                        <small class="opacity50p" data-i18n="Only applied when OpenRouter routes to a Gemini model that supports caching. Same prefix-stability caveat as Claude caching.">Only applied when OpenRouter routes to a Gemini model that supports caching. Same prefix-stability caveat as Claude caching.</small>
+                        <small class="opacity50p" data-i18n="The current input is also kept uncached. Reuses a fixed history prefix for up to five minutes, then advances it. Changed history or summaries rebuild the prefix. Cache hits and savings depend on the provider.">The current input is also kept uncached. Reuses a fixed history prefix for up to five minutes, then advances it. Changed history or summaries rebuild the prefix. Cache hits and savings depend on the provider.</small>
+                    </div>
                     <label class="checkbox_label marginTop5">
                         <input id="connection_profile_gemini_enable_system_prompt_cache" type="checkbox" />
                         <span data-i18n="Cache system prompt">Cache system prompt</span>
