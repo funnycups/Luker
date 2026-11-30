@@ -1,11 +1,22 @@
 import { randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
-import { S3Client, GetObjectCommand, PutObjectCommand, HeadObjectCommand, DeleteObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { createSyncAgents } from '../../net-guard.js';
 import { syncError } from '../../errors.js';
 import { getConfigValue } from '../../../util.js';
 import { normalizeS3Settings, objectKey } from './layout.js';
+
+let awsS3ModulePromise = null;
+
+function loadAwsS3Module() {
+    if (!awsS3ModulePromise) {
+        awsS3ModulePromise = import('@aws-sdk/client-s3').catch((error) => {
+            awsS3ModulePromise = null;
+            throw error;
+        });
+    }
+    return awsS3ModulePromise;
+}
 
 function safeError(error) {
     const status = error?.$metadata?.httpStatusCode;
@@ -34,23 +45,31 @@ export function createS3Client({ owner, settings: input, network }) {
         enableAccounts: getConfigValue('enableUserAccounts', false, 'boolean'),
         allowPrivateAddressesForUsers: getConfigValue('sync.allowPrivateAddressesForUsers', false, 'boolean'),
     });
-    const sdk = new S3Client({
-        endpoint: settings.endpoint, region: settings.region, forcePathStyle: settings.forcePathStyle,
-        credentials: { accessKeyId: settings.accessKeyId, secretAccessKey: settings.secretAccessKey },
-        maxAttempts: 1, followRegionRedirects: false, requestChecksumCalculation: 'WHEN_REQUIRED',
-        requestHandler: { connectionTimeout: 0, requestTimeout: 0, socketTimeout: 0, httpAgent: agents.httpAgent, httpsAgent: agents.httpsAgent },
-    });
+    let sdk = null;
     const requests = new Set();
     const bodies = new Map();
     let closed = false;
     let closing;
+    async function getSdkAndModule() {
+        const mod = await loadAwsS3Module();
+        if (closed) throw syncError('S3_TRANSPORT_CLOSED', 'S3 transport is closed');
+        if (!sdk) {
+            sdk = new mod.S3Client({
+                endpoint: settings.endpoint, region: settings.region, forcePathStyle: settings.forcePathStyle,
+                credentials: { accessKeyId: settings.accessKeyId, secretAccessKey: settings.secretAccessKey },
+                maxAttempts: 1, followRegionRedirects: false, requestChecksumCalculation: 'WHEN_REQUIRED',
+                requestHandler: { connectionTimeout: 0, requestTimeout: 0, socketTimeout: 0, httpAgent: agents.httpAgent, httpsAgent: agents.httpsAgent },
+            });
+        }
+        return { client: sdk, mod };
+    }
     function own(body) {
         if (bodies.has(body)) return bodies.get(body);
         const completion = finished(body, { cleanup: true }).catch(() => {}).finally(() => bodies.delete(body));
         bodies.set(body, completion);
         return completion;
     }
-    async function send(command, source) {
+    async function send(buildCommand, source) {
         const controller = new AbortController();
         let sourceError;
         let finishing = false;
@@ -65,13 +84,20 @@ export function createS3Client({ owner, settings: input, network }) {
         try {
             if (closed) throw syncError('S3_TRANSPORT_CLOSED', 'S3 transport is closed');
             if (source?.errored || source?.destroyed) throw syncError('S3_SOURCE_ERROR', 'S3 upload source failed');
-            const result = await sdk.send(command, { abortSignal: controller.signal });
+            const { client, mod } = await getSdkAndModule();
+            if (closed) throw syncError('S3_TRANSPORT_CLOSED', 'S3 transport is closed');
             if (sourceError) throw sourceError;
-            return result;
-        } catch (error) {
-            if (sourceError) throw sourceError;
-            if (['S3_TRANSPORT_CLOSED', 'S3_SOURCE_ERROR'].includes(error.code)) throw error;
-            throw safeError(error);
+            if (source?.errored || source?.destroyed) throw syncError('S3_SOURCE_ERROR', 'S3 upload source failed');
+            const command = buildCommand(mod);
+            try {
+                const result = await client.send(command, { abortSignal: controller.signal });
+                if (sourceError) throw sourceError;
+                return result;
+            } catch (error) {
+                if (sourceError) throw sourceError;
+                if (['S3_TRANSPORT_CLOSED', 'S3_SOURCE_ERROR'].includes(error.code)) throw error;
+                throw safeError(error);
+            }
         } finally {
             if (source) {
                 finishing = true;
@@ -88,8 +114,9 @@ export function createS3Client({ owner, settings: input, network }) {
     }
     const target = relativeKey => ({ Bucket: settings.bucket, Key: objectKey(settings, relativeKey) });
     async function read(relativeKey, head) {
+        const params = target(relativeKey);
         try {
-            const result = await send(head ? new HeadObjectCommand(target(relativeKey)) : new GetObjectCommand(target(relativeKey)));
+            const result = await send(mod => head ? new mod.HeadObjectCommand(params) : new mod.GetObjectCommand(params));
             if (!head) {
                 own(result.Body);
                 if (closed) {
@@ -123,11 +150,15 @@ export function createS3Client({ owner, settings: input, network }) {
                 || (ifNoneMatch !== undefined && ifNoneMatch !== '*') || (ifMatch !== undefined && typeof ifMatch !== 'string')) {
                 throw syncError('S3_SETTINGS_INVALID', 'S3_SETTINGS_INVALID');
             }
-            const result = await send(new PutObjectCommand({ ...target(relativeKey), Body: body, ContentLength: contentLength, IfMatch: ifMatchValue(settings, ifMatch), IfNoneMatch: ifNoneMatch }), body instanceof Readable ? body : undefined);
+            const params = { ...target(relativeKey), Body: body, ContentLength: contentLength, IfMatch: ifMatchValue(settings, ifMatch), IfNoneMatch: ifNoneMatch };
+            const result = await send(mod => new mod.PutObjectCommand(params), body instanceof Readable ? body : undefined);
             if (!result.ETag) throw syncError('S3_PROVIDER_ERROR', 'S3 response has no ETag');
             return { etag: result.ETag };
         },
-        async delete(relativeKey) { await send(new DeleteObjectCommand(target(relativeKey))); },
+        async delete(relativeKey) {
+            const params = target(relativeKey);
+            await send(mod => new mod.DeleteObjectCommand(params));
+        },
         async list(relativePrefix, continuationToken) {
             // List prefixes may end in a separator, unlike object keys.
             if (typeof relativePrefix !== 'string' || (continuationToken !== undefined && typeof continuationToken !== 'string')) {
@@ -135,7 +166,7 @@ export function createS3Client({ owner, settings: input, network }) {
             }
             const suffix = relativePrefix.endsWith('/') ? '/' : '';
             const prefix = relativePrefix ? objectKey(settings, relativePrefix.replace(/\/$/, '')) + suffix : settings.prefix ? `${settings.prefix}/` : '';
-            const result = await send(new ListObjectsV2Command({ Bucket: settings.bucket, Prefix: prefix, ContinuationToken: continuationToken }));
+            const result = await send(mod => new mod.ListObjectsV2Command({ Bucket: settings.bucket, Prefix: prefix, ContinuationToken: continuationToken }));
             const base = settings.prefix ? `${settings.prefix}/` : '';
             return { objects: (result.Contents ?? []).map(item => ({ key: item.Key.slice(base.length), etag: item.ETag ?? null, size: item.Size ?? null })), nextToken: result.NextContinuationToken ?? null };
         },
@@ -145,7 +176,7 @@ export function createS3Client({ owner, settings: input, network }) {
                 for (const request of requests) request.controller.abort();
                 for (const body of bodies.keys()) body.destroy();
                 agents.destroy();
-                sdk.destroy();
+                sdk?.destroy();
                 closing = (async () => {
                     await Promise.all([...requests].map(request => request.settled));
                     await Promise.all([...bodies.values()]);

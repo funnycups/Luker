@@ -11,7 +11,7 @@ import { hasCompleteClosure } from '../../objects.js';
 import { syncError } from '../../errors.js';
 import { validateHead } from './layout.js';
 import { decryptObject } from './crypto.js';
-import { inspectPack, validatePackIndex, gitObjectOid } from './pack-integrity.js';
+import { inspectPack, readPackObjectAtOffset, validatePackIndex, gitObjectOid } from './pack-integrity.js';
 
 const FILENAME = /^pack-[a-f0-9]{40}\.pack$/;
 const NAME = /^[a-f0-9]{32}$/;
@@ -98,11 +98,22 @@ async function inspectStore(paths) {
         const indexFile = path.join(packdir, name), packFile = indexFile.slice(0, -4) + '.pack';
         try {
             if (!FILENAME.test(path.basename(packFile))) fail();
-            pending.set(name, { indexFile, packFile, pack: await bytes(paths, packFile), index: await bytes(paths, indexFile) });
+            safePath(paths, indexFile);
+            safePath(paths, packFile);
+            const [packStat, indexStat] = await Promise.all([fs.lstat(packFile), fs.lstat(indexFile)]);
+            if (!packStat.isFile() || !indexStat.isFile()) fail();
+            pending.set(name, { indexFile, packFile });
         } catch { await quarantine(paths, [indexFile, packFile]); }
     }
     async function readExternalObject(oid) {
-        const object = lookup.get(oid) ?? await looseObject(paths, oid);
+        const location = lookup.get(oid);
+        if (location) {
+            const pack = await bytes(paths, location.packFile);
+            const object = await readPackObjectAtOffset(pack, location.offset, { readExternalObject });
+            if (!object || gitObjectOid(object.type, object.body) !== oid) fail();
+            return object;
+        }
+        const object = await looseObject(paths, oid);
         if (!object) fail();
         return object;
     }
@@ -110,11 +121,22 @@ async function inspectStore(paths) {
         let progress = false;
         for (const [name, pair] of pending) {
             try {
-                const inspection = await inspectPack(pair.pack, { readExternalObject });
-                validatePackIndex({ ...pair, inspection });
+                // Stream one pack at a time so compressed pack bytes and inflated
+                // object bodies from earlier packs are released immediately.
+                const pack = await bytes(paths, pair.packFile);
+                const index = await bytes(paths, pair.indexFile);
+                const inspection = await inspectPack(pack, { readExternalObject, includeBodies: false });
+                validatePackIndex({ pack, index, inspection });
                 if (path.basename(pair.packFile) !== `pack-${inspection.checksum}.pack`) fail();
-                valid.set(path.basename(pair.packFile), { ...pair, inspection });
-                for (const object of inspection.objects) lookup.set(object.oid, object);
+                valid.set(path.basename(pair.packFile), {
+                    indexFile: pair.indexFile,
+                    packFile: pair.packFile,
+                    packSize: pack.length,
+                    checksum: inspection.checksum,
+                });
+                for (const object of inspection.objects) {
+                    lookup.set(object.oid, { packFile: pair.packFile, offset: object.offset });
+                }
                 pending.delete(name); progress = true;
             } catch (error) { pair.error = error; }
         }
@@ -126,7 +148,7 @@ async function inspectStore(paths) {
     for (const [name, record] of Object.entries(ledger.packs)) {
         const artifact = valid.get(record.filename);
         // AES-GCM envelope overhead is fixed by LKSR v1, not a transfer cap.
-        if (!artifact || record.size !== artifact.pack.length + 41) { delete ledger.packs[name]; changed = true; }
+        if (!artifact || record.size !== artifact.packSize + 41) { delete ledger.packs[name]; changed = true; }
     }
     if (changed) await writeLedger(paths, ledger);
     return { valid, readExternalObject, ledger };
@@ -158,8 +180,17 @@ export async function fetchAndIndexPacks({ transport, key, keyId, context, head:
     const missing = await withLocal(async () => {
         await sweepOwned(paths);
         const store = await inspectStore(paths);
-        return head.packs.filter(remote => store.ledger.packs[remote.name]?.size !== remote.size);
+        const needed = head.packs.filter(remote => store.ledger.packs[remote.name]?.size !== remote.size);
+        if (needed.length === 0) {
+            if (!await hasCompleteClosure({ dir: paths.workdir, gitdir: paths.gitDir, oid: head.commit, verify: true })) {
+                throw syncError('S3_INCOMPLETE_OBJECTS', 'S3 head object closure is incomplete');
+            }
+        }
+        return needed;
     });
+    if (missing.length === 0) {
+        return;
+    }
     for (const remote of missing) {
         let qRoot;
         try {
@@ -190,9 +221,12 @@ export async function fetchAndIndexPacks({ transport, key, keyId, context, head:
             await withLocal(async () => {
                 const store = await inspectStore(paths);
                 const bases = new Map();
-                const inspection = await inspectPack(pack, { readExternalObject: async oid => {
-                    const object = await store.readExternalObject(oid); bases.set(oid, object); return object;
-                } });
+                const inspection = await inspectPack(pack, {
+                    includeBodies: false,
+                    readExternalObject: async oid => {
+                        const object = await store.readExternalObject(oid); bases.set(oid, object); return object;
+                    },
+                });
                 const qWorkdir = path.join(qRoot, 'workdir'), qGitdir = path.join(qRoot, 'repo.git');
                 safePath(paths, qWorkdir); safePath(paths, qGitdir);
                 await fs.mkdir(qWorkdir); await fs.mkdir(qGitdir);

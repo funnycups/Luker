@@ -1,6 +1,6 @@
 import { expect, test } from '@jest/globals';
 import zlib from 'node:zlib';
-import { inspectPack, validatePackIndex } from '../../src/sync/backends/s3/pack-integrity.js';
+import { inspectPack, readPackObjectAtOffset, validatePackIndex } from '../../src/sync/backends/s3/pack-integrity.js';
 import { buildPackFixture, entryHeader, rawPack, refDelta, objectOid, seal, highBitPackSignature, hash } from './_lib/s3-pack-fixtures.js';
 
 const body = Buffer.from('hello');
@@ -104,4 +104,40 @@ test.each(['fanout', 'sort', 'crc', 'boundary', 'pack-sha', 'index-sha', 'count'
     let failure;
     try { validatePackIndex({ pack: fixture.pack, index, inspection }); } catch (error) { failure = error; }
     expect(failure?.code).toBe(kind === 'large-offset' ? 'S3_GIT_FORMAT_UNSUPPORTED' : 'S3_PACK_INVALID');
+});
+
+test('inspectPack with includeBodies:false omits object body Buffers while binding IDX', async () => {
+    const fixture = await buildPackFixture({ objects: [{ body }, { body: Buffer.from('world') }] });
+    const inspection = await inspectPack(fixture.pack, { includeBodies: false });
+    expect(inspection.objects).toHaveLength(2);
+    for (const object of inspection.objects) {
+        expect(object.body).toBeUndefined();
+        expect(object.oid).toMatch(/^[a-f0-9]{40}$/);
+        expect(typeof object.offset).toBe('number');
+    }
+    expect(() => validatePackIndex({ ...fixture, inspection })).not.toThrow();
+});
+
+test('readPackObjectAtOffset resolves plain, OFS_DELTA, and REF_DELTA entries on demand', async () => {
+    const baseEntry = Buffer.concat([entryHeader(3, body.length), zlib.deflateSync(body)]);
+    const delta = Buffer.from([5, 6, 0x90, 5, 1, 33]); // hello -> hello!
+    const ofsEntry = Buffer.concat([entryHeader(6, delta.length), Buffer.from([baseEntry.length]), zlib.deflateSync(delta)]);
+    const pack = rawPack([baseEntry, ofsEntry]);
+    const inspection = await inspectPack(pack, { includeBodies: false });
+
+    const baseObj = await readPackObjectAtOffset(pack, inspection.objects[0].offset);
+    expect(baseObj).toEqual({ type: 'blob', body: Buffer.from('hello') });
+
+    const deltaObj = await readPackObjectAtOffset(pack, inspection.objects[1].offset);
+    expect(deltaObj).toEqual({ type: 'blob', body: Buffer.from('hello!') });
+
+    const refPack = rawPack([refDelta(objectOid('blob', body), delta)]);
+    const refInspection = await inspectPack(refPack, {
+        includeBodies: false,
+        readExternalObject: async () => ({ type: 'blob', body }),
+    });
+    const refObj = await readPackObjectAtOffset(refPack, refInspection.objects[0].offset, {
+        readExternalObject: async () => ({ type: 'blob', body }),
+    });
+    expect(refObj).toEqual({ type: 'blob', body: Buffer.from('hello!') });
 });
