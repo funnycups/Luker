@@ -71,10 +71,9 @@ import {
 } from './state.js';
 import {
     applyCharacterMergeUpdate,
-    calculateDataSize,
+    assembleRuntimeCharacter,
     charaFormatData,
     convertWorldInfoToCharacterBook,
-    getCharaCardV2,
     getStoredCharaCardV2,
     isValidCharacterStem,
     normalizeCharacterCardForStorageWithParsed,
@@ -225,21 +224,22 @@ async function processCharacter(item, owner, { shallow, preloadedRaw, preloadedP
         }
 
         const parsedObject = preloadedParsed !== undefined ? preloadedParsed : JSON.parse(imgData);
-        const jsonObject = getCharaCardV2(parsedObject, false);
-        jsonObject.avatar = item;
-        const character = jsonObject;
-        character.json_data = imgData;
         const charStat = fs.statSync(imgFile);
-        character.date_added = charStat.ctimeMs;
-        character.create_date = jsonObject.create_date || new Date(Math.round(charStat.ctimeMs)).toISOString();
         const charStem = item.replace(/\.png$/i, '');
-
         const handle = typeof owner?.handle === 'string' ? owner.handle.trim() : '';
         const { chatSize, dateLastChat } = preloadedChatStats
             ?? (handle ? await calculateChatSize(handle, charStem) : { chatSize: 0, dateLastChat: 0 });
-        character.chat_size = chatSize;
-        character.date_last_chat = dateLastChat;
-        character.data_size = calculateDataSize(jsonObject?.data);
+
+        const character = assembleRuntimeCharacter({
+            parsed: parsedObject,
+            raw: imgData,
+            avatar: item,
+            meta: {
+                date_added: charStat.ctimeMs,
+                date_last_chat: dateLastChat,
+                chat_size: chatSize,
+            },
+        });
         return shallow ? toShallow(character) : character;
     } catch (err) {
         console.error(`Could not process character: ${item}`);

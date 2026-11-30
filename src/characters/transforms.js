@@ -1,6 +1,26 @@
 import _ from 'lodash';
 
+import {
+    assembleRuntimeCharacter,
+    calculateDataSize,
+    convertToV2,
+    getCharaCardV2,
+    getStoredCharaCardV2,
+    legacyCharacterStorageFieldSpecs,
+    projectRuntimeCharacterFields,
+    toStoredV2Character,
+} from '../../public/scripts/character/runtime-projection.js';
 import { deepMerge, humanizedDateTime, tryParse } from '../util.js';
+
+export {
+    assembleRuntimeCharacter,
+    calculateDataSize,
+    convertToV2,
+    getCharaCardV2,
+    getStoredCharaCardV2,
+    projectRuntimeCharacterFields,
+    toStoredV2Character,
+};
 
 /**
  * Sentinel value that signals a field should be completely removed (unset)
@@ -12,80 +32,6 @@ import { deepMerge, humanizedDateTime, tryParse } from '../util.js';
  * @type {string}
  */
 export const UNSET_SENTINEL = '__@@UNSET@@__';
-
-/**
- * Legacy root-field to canonical V2 storage mappings.
- */
-const legacyCharacterStorageFieldSpecs = Object.freeze({
-    name: { path: 'data.name', normalize: value => String(value ?? '') },
-    description: { path: 'data.description', normalize: value => String(value ?? '') },
-    personality: { path: 'data.personality', normalize: value => String(value ?? '') },
-    scenario: { path: 'data.scenario', normalize: value => String(value ?? '') },
-    first_mes: { path: 'data.first_mes', normalize: value => String(value ?? '') },
-    mes_example: { path: 'data.mes_example', normalize: value => String(value ?? '') },
-    creatorcomment: { path: 'data.creator_notes', normalize: value => String(value ?? '') },
-    creator_notes: { path: 'data.creator_notes', normalize: value => String(value ?? '') },
-    system_prompt: { path: 'data.system_prompt', normalize: value => String(value ?? '') },
-    post_history_instructions: { path: 'data.post_history_instructions', normalize: value => String(value ?? '') },
-    tags: {
-        path: 'data.tags',
-        normalize: value => Array.isArray(value)
-            ? value.map(tag => String(tag ?? '').trim()).filter(Boolean)
-            : String(value ?? '').split(',').map(tag => tag.trim()).filter(Boolean),
-    },
-    creator: { path: 'data.creator', normalize: value => String(value ?? '') },
-    character_version: { path: 'data.character_version', normalize: value => String(value ?? '') },
-    alternate_greetings: {
-        path: 'data.alternate_greetings',
-        normalize: value => Array.isArray(value)
-            ? value.map(item => String(item ?? ''))
-            : (typeof value === 'string' ? [value] : []),
-    },
-    talkativeness: {
-        path: 'data.extensions.talkativeness',
-        normalize: value => {
-            const numericValue = Number(value);
-            return Number.isFinite(numericValue) ? numericValue : 0.5;
-        },
-    },
-    fav: {
-        path: 'data.extensions.fav',
-        normalize: value => {
-            if (typeof value === 'string') {
-                const normalized = value.trim().toLowerCase();
-                if (normalized === 'true') return true;
-                if (normalized === 'false' || normalized === '') return false;
-            }
-            return Boolean(value);
-        },
-    },
-    world: { path: 'data.extensions.world', normalize: value => String(value ?? '') },
-    depth_prompt_prompt: { path: 'data.extensions.depth_prompt.prompt', normalize: value => String(value ?? '') },
-    depth_prompt_depth: {
-        path: 'data.extensions.depth_prompt.depth',
-        normalize: value => {
-            const numericValue = Number(value);
-            return Number.isFinite(numericValue) ? numericValue : 4;
-        },
-    },
-    depth_prompt_role: { path: 'data.extensions.depth_prompt.role', normalize: value => String(value ?? 'system') || 'system' },
-});
-
-const legacyCharacterStorageRootFields = Object.freeze([
-    ...Object.keys(legacyCharacterStorageFieldSpecs),
-    'extensions',
-]);
-
-/**
- * Calculates the total string length of the values in a character `data` object.
- * @param {object} data Character data object
- * @returns {number} Total string length
- */
-export function calculateDataSize(data) {
-    return data && typeof data === 'object'
-        ? Object.values(data).reduce((acc, val) => acc + String(val).length, 0)
-        : 0;
-}
 
 /**
  * Only get fields that are used to display the character list.
@@ -140,65 +86,6 @@ export function toShallow(character) {
 }
 
 /**
- * Normalizes a character object to canonical stored Spec V2 shape by hoisting missing
- * legacy root fields into `data.*` and stripping legacy root duplicates.
- * @param {object} character Character object
- * @returns {object} Stored Spec V2 character
- */
-export function toStoredV2Character(character) {
-    if (!character || typeof character !== 'object' || Array.isArray(character)) {
-        return character;
-    }
-
-    _.unset(character, 'json_data');
-
-    if (!_.isPlainObject(character.data)) {
-        character.data = {};
-    }
-
-    if (!_.isPlainObject(character.data.extensions)) {
-        character.data.extensions = {};
-    }
-
-    if (_.isPlainObject(character.data.character_book)) {
-        if (!Array.isArray(character.data.character_book.entries)) {
-            character.data.character_book.entries = [];
-        }
-        if (!_.isPlainObject(character.data.character_book.extensions)) {
-            character.data.character_book.extensions = {};
-        }
-    }
-
-    for (const [field, spec] of Object.entries(legacyCharacterStorageFieldSpecs)) {
-        if (!Object.prototype.hasOwnProperty.call(character, field)) {
-            continue;
-        }
-
-        // `data.<field>` is the canonical V2 slot; the legacy root field is a
-        // backwards-compat shim. When both are present (the runtime shape after
-        // `projectRuntimeCharacterFields`), the canonical value must win — the
-        // legacy root may be stale after a partial mutation that only updated
-        // the data path. Only fall back to the legacy root when the canonical
-        // slot is genuinely missing (real V1 import case).
-        const canonicalValue = _.get(character, spec.path);
-        const sourceValue = canonicalValue === undefined ? character[field] : canonicalValue;
-        _.set(character, spec.path, spec.normalize(sourceValue));
-    }
-
-    if (_.isPlainObject(character.extensions)) {
-        // Same rule as the scalar fields above: a canonical `data.extensions`
-        // key wins wholesale; keys present only in the legacy root copy are kept.
-        character.data.extensions = { ...character.extensions, ...character.data.extensions };
-    }
-
-    for (const field of legacyCharacterStorageRootFields) {
-        _.unset(character, field);
-    }
-
-    return character;
-}
-
-/**
  * Resolves a character attribute edit field name to its canonical V2 path.
  * @param {string} field Requested field name or dot-path
  * @returns {string} Canonical dot-path
@@ -232,65 +119,6 @@ export function unsetPrivateFields(char) {
     _.unset(char, 'fav');
     _.set(char, 'data.extensions.fav', false);
     _.unset(char, 'chat');
-}
-
-/**
- * Projects canonical Spec V2 fields onto legacy root properties for runtime consumers.
- * @param {object} char Character object in Spec V2 format
- * @returns {object} Runtime character object
- */
-export function projectRuntimeCharacterFields(char) {
-    if (_.isUndefined(char.data)) {
-        console.warn(`Char ${char.name} has Spec v2 data missing`);
-        return char;
-    }
-
-    // If 'json_data' was already saved, don't let it propagate
-    _.unset(char, 'json_data');
-
-    const fieldMappings = {
-        name: 'name',
-        description: 'description',
-        personality: 'personality',
-        scenario: 'scenario',
-        first_mes: 'first_mes',
-        mes_example: 'mes_example',
-        talkativeness: 'extensions.talkativeness',
-        fav: 'extensions.fav',
-        tags: 'tags',
-    };
-
-    _.forEach(fieldMappings, (v2Path, charField) => {
-        const v2Value = _.get(char.data, v2Path);
-        if (!_.isUndefined(v2Value)) {
-            char[charField] = v2Value;
-            return;
-        }
-
-        switch (v2Path) {
-            case 'extensions.talkativeness':
-                char[charField] = 0.5;
-                return;
-            case 'extensions.fav':
-                char[charField] = false;
-                return;
-            case 'tags':
-                char[charField] = [];
-                return;
-            default:
-                char[charField] = '';
-                return;
-        }
-    });
-
-    // Do NOT mint a placeholder `<name> - <NOW>` here. Returning '' lets the
-    // client take the explicit "no active chat" branch instead of accidentally
-    // creating a phantom chat file under a server-minted timestamp.
-    if (char.chat == null) {
-        char.chat = '';
-    }
-
-    return char;
 }
 
 /**
@@ -364,73 +192,6 @@ export function charaFormatData(data) {
     // syncing from the bound world belongs exclusively to export handlers.
 
     return toStoredV2Character(char);
-}
-
-/**
- * Convert a character object to Spec V2 format.
- * @param {object} char Character object
- * @returns {object} Character object in Spec V2 format
- */
-export function convertToV2(char) {
-    // Simulate incoming data from frontend form
-    const result = charaFormatData({
-        json_data: JSON.stringify(char),
-        ch_name: _.get(char, 'data.name', char.name),
-        description: _.get(char, 'data.description', char.description),
-        personality: _.get(char, 'data.personality', char.personality),
-        scenario: _.get(char, 'data.scenario', char.scenario),
-        first_mes: _.get(char, 'data.first_mes', char.first_mes),
-        mes_example: _.get(char, 'data.mes_example', char.mes_example),
-        creator_notes: _.get(char, 'data.creator_notes', char.creatorcomment),
-        talkativeness: _.get(char, 'data.extensions.talkativeness', char.talkativeness),
-        fav: _.get(char, 'data.extensions.fav', char.fav),
-        creator: _.get(char, 'data.creator', char.creator),
-        tags: _.get(char, 'data.tags', char.tags),
-        depth_prompt_prompt: _.get(char, 'data.extensions.depth_prompt.prompt', char.depth_prompt_prompt),
-        depth_prompt_depth: _.get(char, 'data.extensions.depth_prompt.depth', char.depth_prompt_depth),
-        depth_prompt_role: _.get(char, 'data.extensions.depth_prompt.role', char.depth_prompt_role),
-    });
-
-    // See projectRuntimeCharacterFields for why we don't mint a stamp
-    // here — a missing .chat must surface as '' so callers take the
-    // explicit "no active chat" path instead of writing first_message
-    // under a server-minted timestamp.
-    result.chat = char.chat ?? '';
-    result.create_date = char.create_date;
-
-    return result;
-}
-
-/**
- * Convert a character object to stored Spec V2 format.
- * @param {object} jsonObject Character object
- * @param {boolean} [hoistDate=true] Will set the create_date field to the current date if it is missing
- * @returns {object} Character object in stored Spec V2 format
- */
-export function getStoredCharaCardV2(jsonObject, hoistDate = true) {
-    if (jsonObject.spec === undefined) {
-        jsonObject = convertToV2(jsonObject);
-
-        if (hoistDate && !jsonObject.create_date) {
-            jsonObject.create_date = new Date().toISOString();
-        }
-    } else {
-        jsonObject = toStoredV2Character(jsonObject);
-        if (hoistDate && !jsonObject.create_date) {
-            jsonObject.create_date = new Date().toISOString();
-        }
-    }
-    return jsonObject;
-}
-
-/**
- * Convert a character object to runtime Spec V2 format with legacy root-field projections.
- * @param {object} jsonObject Character object
- * @param {boolean} [hoistDate=true] Will set the create_date field to the current date if it is missing
- * @returns {object} Character object in runtime Spec V2 format
- */
-export function getCharaCardV2(jsonObject, hoistDate = true) {
-    return projectRuntimeCharacterFields(getStoredCharaCardV2(jsonObject, hoistDate));
 }
 
 /**
