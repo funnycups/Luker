@@ -167,12 +167,14 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
     }
 
     const persistTarget = request.body?.luker_generation?.persist_target || null;
+    const isImageEndpoint = String(endpoint || '').startsWith('sd/');
     let job;
     try {
         job = createGenerationJob(request, {
             job_id: requestId,
             persist_target: persistTarget,
             streaming_tool_reply: streamingToolReply,
+            endpoint,
         });
     } catch (error) {
         response.status(error.status || 500).json({ error: error.message, code: error.code });
@@ -419,11 +421,15 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                     // Chunk-only side channels:
                     //   - accumulate job.text so /jobs/status recovery
                     //     shows live text (frontend `handleStatus` reads
-                    //     `payload.text`).
+                    //     `payload.text`). Image (`sd/*`) endpoints never
+                    //     produce chat recovery text and would otherwise
+                    //     double-buffer multi-MB base64 payloads.
                     //   - decode + SSE-frame into `inspectionEvents` for
                     //     completeInspectionFromStream at dispatch tail.
                     const bytes = event.data;
-                    accumulateChunkTextIntoJob(job, bytes);
+                    if (!isImageEndpoint) {
+                        accumulateChunkTextIntoJob(job, bytes);
+                    }
                     // Live backend detection of entering plain-text call syntax
                     // during streaming keeps Request Inspector in `parsing`
                     // state until terminal completion or interruption.
@@ -455,7 +461,9 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                     // Throttled status push so a reconnecting client's
                     // recovery preview streams live instead of freezing at
                     // its subscribe-time snapshot until awaiting_ack.
-                    notifyJobTextProgress(job);
+                    if (!isImageEndpoint) {
+                        notifyJobTextProgress(job);
+                    }
                     let text = '';
                     if (bytes && typeof bytes === 'string') {
                         text = bytes;

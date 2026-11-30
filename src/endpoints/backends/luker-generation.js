@@ -28,12 +28,86 @@ import {
 } from '../../transient-sessions.js';
 
 const generationJobs = new Map();
-// In-memory job registry bounds: cap retained job snapshots and per-job event
-// replay queues so long-running servers do not grow heap unboundedly.
+// In-memory job registry bounds: cap retained job snapshots, per-job event
+// replay queues, and total retained payload bytes so multi-MB image/multimodal
+// responses cannot exhaust Node V8 old-space heap on long-running servers or
+// mobile runtimes.
 const LUKER_GENERATION_JOB_MAX_ITEMS = 128;
 const LUKER_GENERATION_JOB_TTL_MS = 2 * 60 * 60 * 1000;
 const LUKER_GENERATION_JOB_MAX_EVENTS = 8000;
+const DEFAULT_GENERATION_JOB_BYTE_BUDGET_BYTES = 64 * 1024 * 1024;
+let generationJobByteBudgetBytes = DEFAULT_GENERATION_JOB_BYTE_BUDGET_BYTES;
+let totalGenerationJobBytes = 0;
+const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 const LUKER_GENERATION_ACK_GRACE_MS = Math.max(1000, Number(getConfigValue('generationAckGraceMs', 15_000, 'number')) || 15_000);
+
+function estimateGenerationEventBytes(rawData) {
+    if (typeof rawData === 'string') {
+        return rawData.length * 2;
+    }
+    if (rawData && typeof rawData === 'object') {
+        const inner = rawData.data;
+        if (Buffer.isBuffer(inner) || ArrayBuffer.isView(inner)) {
+            return inner.byteLength + 64;
+        }
+        if (typeof inner === 'string') {
+            return inner.length * 2 + 64;
+        }
+        return 128;
+    }
+    return 64;
+}
+
+function adjustJobPayloadBytes(job, delta) {
+    if (!job || !Number.isFinite(delta) || delta === 0) {
+        return;
+    }
+    const prev = Number(job._payloadBytes || 0);
+    const next = Math.max(0, prev + delta);
+    job._payloadBytes = next;
+    totalGenerationJobBytes = Math.max(0, totalGenerationJobBytes + (next - prev));
+}
+
+function releaseJobPayloadBuffers(job) {
+    if (!job || typeof job !== 'object') {
+        return;
+    }
+    const prev = Number(job._payloadBytes || 0);
+    if (prev > 0) {
+        job._payloadBytes = 0;
+        totalGenerationJobBytes = Math.max(0, totalGenerationJobBytes - prev);
+    }
+    if (Array.isArray(job.events)) {
+        job.events.length = 0;
+    }
+    job._sseBuffer = '';
+    job._parsedRawNonStreamPayload = null;
+    job.parsedTurn = null;
+    job._protocolParser = null;
+    job._sseFramer = null;
+    job._utf8Decoder = null;
+}
+
+function deleteGenerationJob(id, job) {
+    clearGenerationJobPersistenceTimer(job);
+    releaseJobPayloadBuffers(job);
+    jobSubscribers.delete(id);
+    generationJobs.delete(id);
+}
+
+export function setGenerationJobByteBudgetForTest(budgetBytes) {
+    generationJobByteBudgetBytes = budgetBytes == null
+        ? DEFAULT_GENERATION_JOB_BYTE_BUDGET_BYTES
+        : Math.max(1, Math.floor(Number(budgetBytes) || 1));
+}
+
+export function getGenerationJobByteBudgetStats() {
+    return {
+        totalBytes: totalGenerationJobBytes,
+        budgetBytes: generationJobByteBudgetBytes,
+        jobCount: generationJobs.size,
+    };
+}
 
 function normalizePersistJsonlFileName(fileName) {
     const raw = String(fileName || '').trim();
@@ -268,6 +342,9 @@ export function finalizeJobProtocolStream(job) {
  */
 export function accumulateChunkTextIntoJob(job, chunkBytes) {
     if (!job || chunkBytes == null) return;
+    if (String(job.endpoint || '').startsWith('sd/')) {
+        return;
+    }
 
     let text;
     if (typeof chunkBytes === 'string') {
@@ -311,8 +388,8 @@ export function accumulateChunkTextIntoJob(job, chunkBytes) {
                 const extracted = extractLegacyTextGenFinalPayload(parsed);
                 if (extracted) {
                     job.text += extracted;
-                    job._sseBuffer = '';
                 }
+                job._sseBuffer = '';
             } catch {
                 // Incomplete JSON chunk — keep buffering until complete.
             }
@@ -400,6 +477,21 @@ export function accumulateChunkTextIntoJob(job, chunkBytes) {
     }
 }
 
+function evictTerminalJobsForByteBudget() {
+    if (totalGenerationJobBytes <= generationJobByteBudgetBytes) {
+        return;
+    }
+    for (const [key, job] of generationJobs.entries()) {
+        if (totalGenerationJobBytes <= generationJobByteBudgetBytes) {
+            break;
+        }
+        if (!TERMINAL_JOB_STATUSES.has(String(job?.status || ''))) {
+            continue;
+        }
+        deleteGenerationJob(key, job);
+    }
+}
+
 function pruneGenerationJobs() {
     const now = Date.now();
     const ordinaryKeys = [];
@@ -407,17 +499,17 @@ function pruneGenerationJobs() {
         if (job.transientSessionId) continue;
         const updatedAt = Number(job?.updatedAt || job?.createdAt || 0);
         if (!updatedAt || (now - updatedAt) > LUKER_GENERATION_JOB_TTL_MS) {
-            clearGenerationJobPersistenceTimer(job);
-            generationJobs.delete(key);
+            deleteGenerationJob(key, job);
         } else {
             ordinaryKeys.push(key);
         }
     }
 
     for (const oldestKey of ordinaryKeys.slice(0, Math.max(0, ordinaryKeys.length - LUKER_GENERATION_JOB_MAX_ITEMS))) {
-        clearGenerationJobPersistenceTimer(generationJobs.get(oldestKey));
-        generationJobs.delete(oldestKey);
+        deleteGenerationJob(oldestKey, generationJobs.get(oldestKey));
     }
+
+    evictTerminalJobsForByteBudget();
 }
 
 function clearGenerationJobPersistenceTimer(job) {
@@ -589,6 +681,8 @@ export function createGenerationJob(request, options) {
         requestMeta: null,
         userRoot: '',
         modelName: '',
+        endpoint: String(options.endpoint || ''),
+        _payloadBytes: 0,
         _parsedRawNonStreamPayload: null,
         _streamingToolReply: null,
         _toolCallPreview: '',
@@ -607,20 +701,15 @@ export function createGenerationJob(request, options) {
     // never aborted, so it keeps generating in parallel with the retry.
     if (existing) {
         try { existing.abortController?.abort('superseded by retry'); } catch { /* ignore */ }
+        releaseJobPayloadBuffers(job);
         job.events = [];
         job.lastSeq = 0;
         job.text = '';
-        job.parsedTurn = null;
         job.parseError = null;
-        job._protocolParser = null;
-        job._sseFramer = null;
-        job._sseBuffer = '';
         job._streamMode = null;
-        job._utf8Decoder = null;
         job._lastNotifiedTextLen = 0;
         job._lastNotifiedDisplayText = '';
         job._lastTextNotifyAt = 0;
-        job._parsedRawNonStreamPayload = null;
         job._toolCallPreview = '';
         job._plainTextMaskActive = false;
         job._plainTextVisibleText = '';
@@ -628,6 +717,7 @@ export function createGenerationJob(request, options) {
 
     clearGenerationJobPersistenceTimer(job);
     job._streamingToolReply = normalizeStreamingToolReplyConfig(options.streaming_tool_reply);
+    job.endpoint = String(options.endpoint || job.endpoint || '');
     job.status = 'running';
     job.updatedAt = now;
     job.error = '';
@@ -676,8 +766,17 @@ export function appendGenerationEvent(job, rawData) {
     job.lastSeq = nextSeq;
     const entry = { seq: nextSeq, data: rawData, ts: Date.now() };
     job.events.push(entry);
+    adjustJobPayloadBytes(job, estimateGenerationEventBytes(rawData));
     if (!job.transientSessionId && job.events.length > LUKER_GENERATION_JOB_MAX_EVENTS) {
-        job.events.splice(0, job.events.length - LUKER_GENERATION_JOB_MAX_EVENTS);
+        const evicted = job.events.splice(0, job.events.length - LUKER_GENERATION_JOB_MAX_EVENTS);
+        let evictedBytes = 0;
+        for (const item of evicted) {
+            evictedBytes += estimateGenerationEventBytes(item.data);
+        }
+        adjustJobPayloadBytes(job, -evictedBytes);
+    }
+    if (totalGenerationJobBytes > generationJobByteBudgetBytes) {
+        evictTerminalJobsForByteBudget();
     }
     job.updatedAt = Date.now();
 
@@ -1064,6 +1163,7 @@ export async function persistGenerationJobIfUnacked(job) {
         job.status = 'completed';
         job.updatedAt = Date.now();
         job.finishedAt = Date.now();
+        releaseJobPayloadBuffers(job);
         notifyJobStatus(job);
         return false;
     }
@@ -1080,6 +1180,7 @@ export async function persistGenerationJobIfUnacked(job) {
         job.error = persisted ? '' : 'Generation could not be persisted on server.';
         job.updatedAt = Date.now();
         job.finishedAt = Date.now();
+        releaseJobPayloadBuffers(job);
         notifyJobStatus(job);
         return Boolean(job.persisted);
     } catch (error) {
@@ -1128,6 +1229,7 @@ export function acknowledgeGenerationJobsForRequest(request, generationIds = [])
         job.updatedAt = acknowledgedAt;
         job.finishedAt = acknowledgedAt;
         job.abortController = null;
+        releaseJobPayloadBuffers(job);
         acknowledged.push(id);
     }
 
@@ -1209,10 +1311,7 @@ export function getGenerationJobForRequest(request, jobId) {
 export function releaseTransientGenerationJobs(session) {
     for (const [id, job] of generationJobs) {
         if (job.transientSessionId !== session.id || job.handle !== session.userHandle) continue;
-        clearGenerationJobPersistenceTimer(job);
-        jobSubscribers.delete(id);
-        generationJobs.delete(id);
-        job.events.length = 0;
+        deleteGenerationJob(id, job);
         job.text = '';
         job.requestMeta = null;
     }
