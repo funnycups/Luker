@@ -59,7 +59,7 @@
 .wbench .wb-title-ctx { min-width: 0; color: var(--wb-muted); font-size: 12.5px; padding-left: 10px; border-left: 1px solid var(--wb-border-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .wbench .wb-body { flex: 1; display: flex; min-height: 0; }
-.wbench .wb-rail { flex: none; width: 150px; padding: 10px 8px; border-right: 1px solid var(--wb-border); display: flex; flex-direction: column; gap: 2px; overflow: auto; overscroll-behavior: contain; }
+.wbench .wb-rail { flex: none; width: 150px; padding: 10px 8px; border-right: 1px solid var(--wb-border); background: var(--wb-surface); display: flex; flex-direction: column; gap: 2px; overflow: auto; overscroll-behavior: contain; }
 .wbench .wb-tab {
     flex: none;
     display: flex; align-items: center; gap: 9px; width: 100%; height: 34px; padding: 0 10px;
@@ -117,9 +117,11 @@
 .wbench .wb-toast-btn { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border: 0; border-radius: 999px; background: var(--wb-accent-soft); color: var(--wb-accent); font-weight: 600; cursor: pointer; }
 
 /* ---- Phone: compact floating window (<= 640px) ---- */
-.wbench.is-compact .wb-win { min-width: 0; min-height: 0; border-radius: 0; background: transparent; box-shadow: none; overflow: visible; animation: none; }
+/* Clear desktop transform promotion so Android Chromium WebView does not drop
+ * raster paint on non-composited header bands while inner scrollers move. */
+.wbench.is-compact .wb-win { min-width: 0; min-height: 0; border-radius: 0; background: transparent; box-shadow: none; overflow: visible; transform: none; animation: none; }
 .wbench.is-compact .wb-title-ctx { display: none; }
-.wbench.is-compact .wb-titlebar { height: 46px; gap: 6px; padding: 0 6px 0 12px; border-radius: var(--wb-r-lg) var(--wb-r-lg) 0 0; border: 1px solid var(--wb-border-strong); border-bottom: 1px solid var(--wb-border); overflow: hidden; }
+.wbench.is-compact .wb-titlebar { height: 46px; gap: 6px; padding: 0 6px 0 12px; border-radius: var(--wb-r-lg) var(--wb-r-lg) 0 0; border: 1px solid var(--wb-border-strong); border-bottom: 1px solid var(--wb-border); overflow: hidden; overflow: clip; }
 .wbench.is-compact .wb-win.is-max .wb-titlebar { border-radius: 12px 12px 0 0; }
 .wbench.is-compact .wb-resize { width: 32px; height: 32px; }
 .wbench.is-compact .wb-resize::after { right: 6px; bottom: 6px; width: 8px; height: 8px; }

@@ -2,7 +2,7 @@
 .wbench .wb-sess-head { display: flex; gap: 6px; padding: 12px 10px 6px; }
 .wbench .wb-sess-head .lw-btn:first-child,
 .wbench .wb-sess-head .wb-btn:first-child { flex: 1; }
-.wbench .wb-sess-list { flex: 1; overflow: auto; padding: 0 6px 10px; }
+.wbench .wb-sess-list { flex: 1; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 0 6px 10px; }
 .wbench .wb-sess-empty { padding: 10px 8px; }
 .wbench .wb-sess-row { display: flex; align-items: flex-start; gap: 2px; border-radius: var(--wb-r-sm); }
 .wbench .wb-sess-row:hover { background: var(--wb-hover); }
@@ -31,7 +31,7 @@
 .wbench .wb-preset-controls { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .wbench .wb-iter-ctrl { display: inline-flex; align-items: center; }
 .wbench .wb-preset-controls .lw-select { max-width: 170px; }
-.wbench .wb-iter-preview { flex: none; width: 280px; min-height: 0; overflow: auto; padding: 12px; border-left: 1px solid var(--wb-border); background: var(--wb-surface); }
+.wbench .wb-iter-preview { flex: none; width: 280px; min-height: 0; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 12px; border-left: 1px solid var(--wb-border); background: var(--wb-surface); }
 .wbench .wb-preview-toggle { display: none; }
 .wbench .wb-card-preview,
 .wbench .wb-preset-preview { display: flex; flex-direction: column; gap: 10px; }

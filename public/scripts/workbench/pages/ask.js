@@ -11,6 +11,7 @@ import { h, put, clear, formatTokens, relativeTime, copyText } from '../../lens-
 import { confirmDialog } from '../../lens-shared/ui.js';
 import { icon } from '../icons.js';
 import { button, iconButton, checkRow, msgActions } from '../ui/components.js';
+import { createChatScrollController } from '../ui/chat-scroll.js';
 import { renderMarkdown } from '../ui/markdown.js';
 import { runAsk, readsSummary, buildAskHistory } from '../model/ask.js';
 import { finishOverview } from '../model/requests.js';
@@ -73,6 +74,7 @@ export function createAskPage(app) {
     const side = h('aside', { class: 'wb-src' });
     const chatHead = h('div', { class: 'wb-chat-head' });
     const body = h('div', { class: 'wb-chat-body' });
+    const bodyScroll = createChatScrollController(body);
     const input = h('textarea', { class: 'wb-input', rows: 1, placeholder: i18n('Ask anything, for example: why did she suddenly forget yesterday?'), 'aria-label': i18n('Q&A') });
     const sendBtn = button(i18n('Send'), () => send(), { iconName: 'send', className: 'is-primary wb-send' });
     const chipsRow = h('div', { class: 'wb-chips' });
@@ -290,7 +292,7 @@ export function createAskPage(app) {
                 selectionVersion++;
                 session = null;
                 paintHead();
-                paintBody();
+                paintBody({ scroll: 'bottom' });
                 input.focus({ preventScroll: true });
             }, { iconName: 'plus', className: 'is-ghost wb-chat-new', title: i18n('New conversation') }));
     }
@@ -320,7 +322,7 @@ export function createAskPage(app) {
                 session = null;
             }
             paintHead();
-            paintBody();
+            paintBody({ scroll: 'bottom' });
             app.toast(i18n('Conversation deleted'));
         } catch (err) {
             app.toast(String(err?.message || err), { error: true });
@@ -341,13 +343,13 @@ export function createAskPage(app) {
             if (!pickedId) {
                 session = null;
                 paintHead();
-                paintBody();
+                paintBody({ scroll: 'bottom' });
                 return;
             }
             const cached = recentSessions.find(s => s.id === pickedId) || null;
             if (cached && Array.isArray(cached.turns)) {
                 session = cached;
-                paintBody();
+                paintBody({ scroll: 'bottom' });
             }
             if (!store) return;
             try {
@@ -355,7 +357,7 @@ export function createAskPage(app) {
                 if (version !== selectionVersion) return;
                 session = loaded || (Array.isArray(cached?.turns) ? cached : null);
                 paintHead();
-                paintBody();
+                paintBody({ scroll: 'bottom' });
             } catch (err) {
                 if (version === selectionVersion) app.toast(String(err?.message || err), { error: true });
             }
@@ -363,27 +365,28 @@ export function createAskPage(app) {
         return sel;
     }
 
-    function paintBody() {
-        clear(body);
+    function paintBody({ scroll = 'follow' } = {}) {
         const busy = currentBusy();
         const run = session?.id ? activeRunForSession(session.id) : null;
         const turns = session?.turns || [];
-        if (!turns.length && !busy) {
-            put(body, h('div', { class: 'wb-empty' },
-                icon('ask', { size: 28 }),
-                h('b', { text: i18n('Ask whatever you want to know') }),
-                h('div', { text: i18n('For example: "why did this reply take so long", "why did she forget yesterday\'s promise", "which extension uses the most tokens". Ask looks through requests, logs, character cards and the memory graph by itself.') })));
-        }
-        if (session?.forkedFrom) put(body, h('div', { class: 'wb-fork-note', text: i18nFormat('Branched from "${0}"', session.forkedFrom) }));
-        turns.forEach((t, i) => put(body, t.role === 'user' ? userBlock(t, i, busy) : answerBlock(t, i, busy)));
-        if (busy) {
-            const liveSteps = run?.steps || [];
-            put(body, h('div', { class: 'wb-msg-ai' },
-                h('div', { class: 'wb-reads is-live' }, h('span', { class: 'wb-spinner', 'aria-hidden': 'true' }),
-                    h('span', { text: liveSteps.length ? i18nFormat('Reading ${0}…', readsSummary(liveSteps)) : i18n('Thinking it over…') })),
-                run ? button(i18n('Stop answering'), () => run.abort?.abort(), { iconName: 'stop', className: 'is-ghost is-sm' }) : null));
-        }
-        requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
+        bodyScroll.paint(() => {
+            clear(body);
+            if (!turns.length && !busy) {
+                put(body, h('div', { class: 'wb-empty' },
+                    icon('ask', { size: 28 }),
+                    h('b', { text: i18n('Ask whatever you want to know') }),
+                    h('div', { text: i18n('For example: "why did this reply take so long", "why did she forget yesterday\'s promise", "which extension uses the most tokens". Ask looks through requests, logs, character cards and the memory graph by itself.') })));
+            }
+            if (session?.forkedFrom) put(body, h('div', { class: 'wb-fork-note', text: i18nFormat('Branched from "${0}"', session.forkedFrom) }));
+            turns.forEach((t, i) => put(body, t.role === 'user' ? userBlock(t, i, busy) : answerBlock(t, i, busy)));
+            if (busy) {
+                const liveSteps = run?.steps || [];
+                put(body, h('div', { class: 'wb-msg-ai' },
+                    h('div', { class: 'wb-reads is-live' }, h('span', { class: 'wb-spinner', 'aria-hidden': 'true' }),
+                        h('span', { text: liveSteps.length ? i18nFormat('Reading ${0}…', readsSummary(liveSteps)) : i18n('Thinking it over…') })),
+                    run ? button(i18n('Stop answering'), () => run.abort?.abort(), { iconName: 'stop', className: 'is-ghost is-sm' }) : null));
+            }
+        }, { scroll });
         paintOpts();
     }
 
@@ -431,7 +434,7 @@ export function createAskPage(app) {
             session = created;
             await refreshRecent();
             paintHead();
-            paintBody();
+            paintBody({ scroll: 'bottom' });
             return created;
         } catch (err) {
             if (copyMap.size > 0) {
@@ -510,7 +513,7 @@ export function createAskPage(app) {
                             input.value = '';
                             grow();
                         }
-                        paintBody();
+                        paintBody({ scroll: 'preserve' });
                     }
                 }
             } catch (restoreErr) {
@@ -708,7 +711,7 @@ export function createAskPage(app) {
             pendingSessions.delete(ownerId);
             if (session?.id === ownerId) {
                 paintHead();
-                paintBody();
+                paintBody({ scroll: 'bottom' });
             }
 
             const history = buildAskHistory(priorTurns);
@@ -732,7 +735,7 @@ export function createAskPage(app) {
                     request: (messages, tools) => app.source.aiRequest('ask', { messages, tools, signal: controller.signal }),
                     onStep: (step) => {
                         run.steps.push(step);
-                        if (session?.id === ownerId) paintBody();
+                        if (session?.id === ownerId) paintBody({ scroll: 'follow' });
                     },
                 }));
                 turn = { role: 'ai', ...result, at: Date.now() };
@@ -770,7 +773,7 @@ export function createAskPage(app) {
             paintHead();
             const viewingOwner = ownerId ? session?.id === ownerId : stillViewingStart();
             if (viewingOwner) {
-                paintBody();
+                paintBody({ scroll: 'follow' });
             } else {
                 paintOpts();
             }
@@ -790,7 +793,7 @@ export function createAskPage(app) {
         }
         recentSessions = [];
         if (!fetchRecent) return;
-        paintBody();
+        paintBody({ scroll: 'bottom' });
         paintHead();
         await refreshRecent();
         if (activeScopeKey === nextKey) paintHead();
@@ -804,7 +807,7 @@ export function createAskPage(app) {
             paintChips();
             paintSide();
             paintHead();
-            paintBody();
+            paintBody({ scroll: 'bottom' });
             loadCounts();
             if (o.draft) { input.value = o.draft; grow(); }
             await refreshRecent();
@@ -826,6 +829,7 @@ export function createAskPage(app) {
             return false;
         },
         destroy() {
+            bodyScroll.destroy();
             attachmentTray.destroy();
             for (const run of activeRuns.values()) run.abort?.abort();
             activeRuns.clear();

@@ -15,6 +15,7 @@ import { h, put, clear, relativeTime, copyText, scrollChildIntoView } from '../.
 import { confirmDialog } from '../../lens-shared/ui.js';
 import { icon } from '../icons.js';
 import { button, iconButton, checkRow, segmented, dot, msgActions, loading } from '../ui/components.js';
+import { createChatScrollController } from '../ui/chat-scroll.js';
 import { renderMarkdown } from '../ui/markdown.js';
 import { changeList } from '../ui/change-list.js';
 import { approvalMatches, diffUnits } from '../model/units.js';
@@ -205,6 +206,7 @@ export function createIteratePage(app) {
     const head = h('div', { class: 'wb-chat-head' });
     const controlsSlot = h('div', { class: 'wb-iter-controls', hidden: true });
     const body = h('div', { class: 'wb-chat-body' });
+    const bodyScroll = createChatScrollController(body);
     const input = h('textarea', {
         class: 'wb-input',
         rows: 1,
@@ -254,6 +256,9 @@ export function createIteratePage(app) {
     const deleting = new Set();
     let clearing = false;
     let previewDeps = null;
+    let headDeps = null;
+    let bodyDeps = null;
+    let lastCenteredWs = '';
 
     // Saved copies per target+scope key: { base, target, title }
     const work = new Map();
@@ -764,14 +769,21 @@ export function createIteratePage(app) {
         }
     }
 
-    function paintHead() {
-        clear(head);
+    function paintHead({ force = true } = {}) {
         const targets = getTargets();
+        const locale = getCtx()?.getCurrentLocale?.() || '';
         if (!targets.length) {
+            const nextHeadDeps = ['empty', locale];
+            if (!force && !pendingLaunch && head.childNodes.length > 0 && shallowTupleEqual(nextHeadDeps, headDeps)) {
+                return;
+            }
+            clear(head);
             put(head,
                 iconButton('list', i18n('Chat list'), () => { sessOpen = true; paintSessions(); }, { className: 'wb-src-toggle' }),
                 h('span', { class: 'wb-chat-title', text: i18n('AI iteration') }));
             controlsSlot.hidden = true;
+            headDeps = nextHeadDeps;
+            lastCenteredWs = '';
             return;
         }
         if (!targets.some(t => t.id === ws)) ws = targets[0].id;
@@ -782,6 +794,37 @@ export function createIteratePage(app) {
         const name = charName();
         const pName = presetName();
         const cLabel = chatLabel();
+        const isDisabled = disabled();
+        const isBlocked = blocked();
+        const noteText = isBlocked ? '' : scopeNoteText(t, scope);
+        const nextHeadDeps = [
+            targets.map(item => `${item.id}\0${targetLabel(item)}\0${item.tone || item.id}`).join('\x01'),
+            ws,
+            scope,
+            a.global,
+            a.character,
+            a.preset,
+            a.chat,
+            scopeSupported('global'),
+            scopeSupported('character'),
+            scopeSupported('preset'),
+            scopeSupported('chat'),
+            locked,
+            name,
+            pName,
+            cLabel,
+            Boolean(t && typeof t.renderPreview === 'function'),
+            previewOpen,
+            noteText,
+            isDisabled,
+            isBlocked,
+            locale,
+        ];
+        if (!force && !pendingLaunch && head.childNodes.length > 0 && shallowTupleEqual(nextHeadDeps, headDeps)) {
+            return;
+        }
+        const prevWsSegLeft = head.querySelector('.wb-ws-seg')?.scrollLeft ?? 0;
+        clear(head);
 
         const scopeOptions = [
             {
@@ -860,85 +903,123 @@ export function createIteratePage(app) {
                 paintHead();
                 paintPreview();
             }, { className: 'wb-preview-toggle', pressed: previewOpen }) : null,
-            h('span', { class: 'wb-scope-note', text: blocked() ? '' : scopeNoteText(t, scope) }));
+            h('span', { class: 'wb-scope-note', text: noteText }));
 
         paintControls();
-        if (app.isCompact?.()) {
-            globalThis.requestAnimationFrame?.(() => {
-                const seg = head.querySelector('.wb-ws-seg');
-                scrollChildIntoView(seg, seg?.querySelector('[aria-pressed="true"]'), { inline: 'center' });
-            });
+        headDeps = nextHeadDeps;
+        const seg = head.querySelector('.wb-ws-seg');
+        if (seg) {
+            if (ws === lastCenteredWs) {
+                seg.scrollLeft = prevWsSegLeft;
+            } else if (app.isCompact?.()) {
+                lastCenteredWs = ws;
+                globalThis.requestAnimationFrame?.(() => {
+                    const currentSeg = head.querySelector('.wb-ws-seg');
+                    scrollChildIntoView(currentSeg, currentSeg?.querySelector('[aria-pressed="true"]'), { inline: 'center' });
+                });
+            }
         }
     }
 
     // ----- body -----------------------------------------------------------
-    function paintBody() {
-        clear(body);
+    function paintBody({ force = true, scroll = 'follow' } = {}) {
         const t = selectDefaultTarget();
         const busy = currentBusy();
         const run = currentRun();
-
-        if (!t) {
-            put(body, h('div', { class: 'wb-empty' },
-                icon('spark', { size: 28 }),
-                h('b', { text: i18n('AI iteration') }),
-                h('div', { text: i18n('No iteration targets are registered yet.') })));
-            composer.hidden = true;
-            return;
-        }
-        if (disabled()) {
-            put(body, h('div', { class: 'wb-empty' },
-                icon('card', { size: 28 }),
-                h('b', { text: i18n('This workbench is unavailable') }),
-                h('div', { text: i18n('The Luker extension it depends on is disabled. Enable it under Manage Extensions, then reload the page.') })));
-            composer.hidden = true;
-            return;
-        }
-        if (blocked()) {
-            put(body, h('div', { class: 'wb-empty' },
-                icon('card', { size: 28 }),
-                h('b', { text: i18n('Nothing selected to edit') }),
-                h('div', {
-                    text: ws === 'world'
-                        ? i18n('No globally active world book and no character chat open. Select a global book in the world info panel, or open a character\'s chat (not a group chat).')
-                        : scope === 'preset'
-                            ? i18n('Select a chat completion preset in Luker first, then come back.')
-                            : scope === 'chat'
-                                ? i18n('Open a chat in Luker first, then come back.')
-                                : i18n('Open a character\'s chat in Luker first (not a group chat), or switch to an available scope.'),
-                })));
-            composer.hidden = true;
-            return;
-        }
-
-        composer.hidden = false;
+        const isDisabled = disabled();
+        const isBlocked = blocked();
         const turns = session?.turns || [];
-        if (!turns.length && !busy) {
-            const w = work.get(keyOf());
-            put(body, h('div', { class: 'wb-empty' },
-                icon('spark', { size: 28 }),
-                h('b', { text: i18nFormat('Edit ${0} with AI', targetName()) }),
-                h('div', {
-                    text: loadError || (w
-                        ? i18nFormat('Editing: ${0}. Say what you do not like. The AI puts its edits in a change list, and you tick what to apply.', w.title)
-                        : i18n('Say what you do not like. The AI puts its edits in a change list, and you tick what to apply.')),
-                })));
+        const w = (!turns.length && !busy) ? work.get(keyOf()) : null;
+        const undoSig = turns
+            .map(turn => (turn?.historyId ? `${turn.historyId}:${app.history?.canUndo?.(turn.historyId) ? 1 : 0}` : ''))
+            .join(',');
+        const nextBodyDeps = [
+            t?.id || '',
+            t ? targetName() : '',
+            isDisabled,
+            isBlocked,
+            ws,
+            scope,
+            busy,
+            run?.runId || '',
+            run?.liveStep || '',
+            session,
+            session?.turns || null,
+            turns.length,
+            session?.forkedFrom || '',
+            w?.title || '',
+            loadError,
+            app.settings().reviewChanges !== false,
+            undoSig,
+            getCtx()?.getCurrentLocale?.() || '',
+        ];
+        if (!force && body.childNodes.length > 0 && shallowTupleEqual(nextBodyDeps, bodyDeps)) {
+            return;
         }
-        if (session?.forkedFrom) {
-            put(body, h('div', { class: 'wb-fork-note', text: i18nFormat('Branched from "${0}"', session.forkedFrom) }));
-        }
-        turns.forEach((turn, i) => {
-            if (turn.role === 'user' && turn.hidden) return;
-            put(body, turn.role === 'user' ? userBlock(turn, i, busy) : aiBlock(turn, i, busy));
-        });
-        if (busy) {
-            put(body, h('div', { class: 'wb-msg-ai' },
-                h('div', { class: 'wb-reads is-live' },
-                    h('span', { class: 'wb-spinner', 'aria-hidden': 'true' }),
-                    h('span', { text: run?.liveStep || i18n('Thinking it over…') })),
-                run ? button(i18n('Stop answering'), () => run.abort?.abort(), { iconName: 'stop', className: 'is-ghost is-sm' }) : null));
-        }
-        requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
+
+        bodyScroll.paint(() => {
+            clear(body);
+
+            if (!t) {
+                put(body, h('div', { class: 'wb-empty' },
+                    icon('spark', { size: 28 }),
+                    h('b', { text: i18n('AI iteration') }),
+                    h('div', { text: i18n('No iteration targets are registered yet.') })));
+                composer.hidden = true;
+                return;
+            }
+            if (isDisabled) {
+                put(body, h('div', { class: 'wb-empty' },
+                    icon('card', { size: 28 }),
+                    h('b', { text: i18n('This workbench is unavailable') }),
+                    h('div', { text: i18n('The Luker extension it depends on is disabled. Enable it under Manage Extensions, then reload the page.') })));
+                composer.hidden = true;
+                return;
+            }
+            if (isBlocked) {
+                put(body, h('div', { class: 'wb-empty' },
+                    icon('card', { size: 28 }),
+                    h('b', { text: i18n('Nothing selected to edit') }),
+                    h('div', {
+                        text: ws === 'world'
+                            ? i18n('No globally active world book and no character chat open. Select a global book in the world info panel, or open a character\'s chat (not a group chat).')
+                            : scope === 'preset'
+                                ? i18n('Select a chat completion preset in Luker first, then come back.')
+                                : scope === 'chat'
+                                    ? i18n('Open a chat in Luker first, then come back.')
+                                    : i18n('Open a character\'s chat in Luker first (not a group chat), or switch to an available scope.'),
+                    })));
+                composer.hidden = true;
+                return;
+            }
+
+            composer.hidden = false;
+            if (!turns.length && !busy) {
+                put(body, h('div', { class: 'wb-empty' },
+                    icon('spark', { size: 28 }),
+                    h('b', { text: i18nFormat('Edit ${0} with AI', targetName()) }),
+                    h('div', {
+                        text: loadError || (w
+                            ? i18nFormat('Editing: ${0}. Say what you do not like. The AI puts its edits in a change list, and you tick what to apply.', w.title)
+                            : i18n('Say what you do not like. The AI puts its edits in a change list, and you tick what to apply.')),
+                    })));
+            }
+            if (session?.forkedFrom) {
+                put(body, h('div', { class: 'wb-fork-note', text: i18nFormat('Branched from "${0}"', session.forkedFrom) }));
+            }
+            turns.forEach((turn, i) => {
+                if (turn.role === 'user' && turn.hidden) return;
+                put(body, turn.role === 'user' ? userBlock(turn, i, busy) : aiBlock(turn, i, busy));
+            });
+            if (busy) {
+                put(body, h('div', { class: 'wb-msg-ai' },
+                    h('div', { class: 'wb-reads is-live' },
+                        h('span', { class: 'wb-spinner', 'aria-hidden': 'true' }),
+                        h('span', { text: run?.liveStep || i18n('Thinking it over…') })),
+                    run ? button(i18n('Stop answering'), () => run.abort?.abort(), { iconName: 'stop', className: 'is-ghost is-sm' }) : null));
+            }
+        }, { scroll });
+        bodyDeps = nextBodyDeps;
     }
 
     // ----- message actions ------------------------------------------------
@@ -1165,7 +1246,7 @@ export function createIteratePage(app) {
                                 input.value = '';
                                 grow();
                             }
-                            paintBody();
+                            paintBody({ scroll: 'preserve' });
                             paintSessions();
                             paintPreview();
                         }
@@ -1288,7 +1369,7 @@ export function createIteratePage(app) {
                     const n = clone(app.settings());
                     n.reviewChanges = !v;
                     app.saveSettings(n);
-                    paintBody();
+                    paintBody({ scroll: 'preserve' });
                 },
             }));
         sendBtn.disabled = busy;
@@ -1296,10 +1377,10 @@ export function createIteratePage(app) {
         attachmentTray.setDisabled(busy);
     }
 
-    function paintAll() {
+    function paintAll({ scroll = 'bottom' } = {}) {
         paintSessions();
         paintHead();
-        paintBody();
+        paintBody({ scroll });
         paintOpts();
         paintPreview();
         void ensureWork();
@@ -1339,12 +1420,12 @@ export function createIteratePage(app) {
             loadError = '';
             paintControls();
             paintPreview();
-            if (!session?.turns?.length && !currentBusy()) paintBody();
+            if (!session?.turns?.length && !currentBusy()) paintBody({ scroll: 'preserve' });
             return w;
         } catch (err) {
             if (ver === workLoadVersion) {
                 loadError = String(err?.message || err);
-                paintBody();
+                paintBody({ scroll: 'preserve' });
                 paintPreview();
             }
             return null;
@@ -1594,7 +1675,7 @@ export function createIteratePage(app) {
             pendingSessions.delete(ownerId);
             if (session?.id === ownerId) {
                 paintHead();
-                paintBody();
+                paintBody({ scroll: 'bottom' });
                 paintOpts();
                 paintPreview();
             }
@@ -1645,7 +1726,7 @@ export function createIteratePage(app) {
             const viewingOwner = ownerId ? session?.id === ownerId : stillViewingStart();
             if (viewingOwner) {
                 paintHead();
-                paintBody();
+                paintBody({ scroll: 'follow' });
                 paintOpts();
                 paintPreview();
             } else {
@@ -1707,7 +1788,7 @@ export function createIteratePage(app) {
                     },
                     onRound: (info) => {
                         run.liveStep = i18nFormat('Read ${0} times, edited ${1} times…', info.reads, info.edits);
-                        if (session?.id === run.sessionId) paintBody();
+                        if (session?.id === run.sessionId) paintBody({ scroll: 'follow' });
                     },
                     signal: controller.signal,
                 });
@@ -1980,7 +2061,7 @@ export function createIteratePage(app) {
             applying.delete(id);
         }
         await refreshSessions();
-        paintAll();
+        paintAll({ scroll: 'preserve' });
         app.refreshBadges?.();
     }
 
@@ -2052,7 +2133,7 @@ export function createIteratePage(app) {
             applying.delete(id);
         }
         await refreshSessions();
-        paintAll();
+        paintAll({ scroll: 'preserve' });
         app.refreshBadges?.();
     }
 
@@ -2120,7 +2201,7 @@ export function createIteratePage(app) {
             applying.delete(id);
         }
         await refreshSessions();
-        paintAll();
+        paintAll({ scroll: 'preserve' });
         app.refreshBadges?.();
         return undone;
     }
@@ -2303,10 +2384,10 @@ export function createIteratePage(app) {
                     loadError = '';
                 }
                 if (!currentBusy()) {
-                    if (scopeChanged) paintAll();
+                    if (scopeChanged) paintAll({ scroll: 'bottom' });
                     else {
-                        paintHead();
-                        paintBody();
+                        paintHead({ force: false });
+                        paintBody({ force: false, scroll: 'preserve' });
                         paintPreview();
                     }
                 }
@@ -2323,10 +2404,11 @@ export function createIteratePage(app) {
             const ver = ++snapshotVersion;
             refreshScopes().then(() => {
                 if (ver !== snapshotVersion || !isVisible()) return;
+                const prevKey = activeScopeKey;
                 fixScope();
                 activeScopeKey = currentScopeKey();
                 loadedSessionsScopeKey = '';
-                paintAll();
+                paintAll({ scroll: activeScopeKey !== prevKey ? 'bottom' : 'preserve' });
                 void refreshSessions();
             });
         },
@@ -2349,6 +2431,7 @@ export function createIteratePage(app) {
             return reviews.complete();
         },
         destroy() {
+            bodyScroll.destroy();
             detachDiffOverlay();
             attachmentTray.destroy();
             for (const run of activeRuns.values()) run.abort?.abort();

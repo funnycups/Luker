@@ -311,4 +311,126 @@ test.describe('Mobile Workbench IME & Memory Graph layout', () => {
         expect(midGeom.chatW).toBeGreaterThan(350);
         expect(midGeom.inputVisible).toBe(true);
     });
+
+    test('AI Iteration mobile chat stays scrolled up across background refreshes and satisfies mobile compositing invariants', async ({ page }) => {
+        await awaitMainUI(page, server.baseURL);
+        await selectCharacterByName(page, 'Ash the Cartographer');
+        await page.setViewportSize({ width: 390, height: 844 });
+
+        const win = await openWorkbench(page, { via: 'wand' });
+        await win.locator('.wb-ctl-max').click();
+        await switchWorkbenchTab(page, 'ai');
+
+        const longReply = Array.from({ length: 24 }, (_, idx) => (
+            `### Section ${idx + 1}\n`
+            + '1. **Harbor chart note**: Keep coastal bearings legible when reading earlier paragraphs in a long reply.\n'
+            + '2. **Scroll check**: Scrolling upward must remain where the reader stopped without snapping back to the bottom.'
+        )).join('\n\n');
+
+        mock.scriptCompletion(() => ({ text: longReply, toolCalls: [] }));
+        try {
+            await win.locator('.wb-chat .wb-input').fill('Explain why long replies jump back to the bottom.');
+            await win.locator('.wb-chat .wb-send').click({ timeout: 10_000 });
+            await expect(win.locator('.wb-chat-body .wb-msg-ai')).toBeVisible({ timeout: 20_000 });
+            await expect(win.locator('.wb-reads.is-live')).toHaveCount(0, { timeout: 20_000 });
+        } finally {
+            mock.clearScriptedCompletion();
+        }
+
+        const compositing = await page.evaluate(() => {
+            const winEl = document.querySelector('.wbench .wb-win');
+            const railEl = document.querySelector('.wbench .wb-rail');
+            const chatEl = document.querySelector('.wbench .wb-chat');
+            const headEl = document.querySelector('.wbench .wb-chat-head');
+            const bodyEl = document.querySelector('.wbench .wb-chat-body');
+            const compEl = document.querySelector('.wbench .wb-composer');
+            return {
+                winTransform: getComputedStyle(winEl).transform,
+                winOverflow: getComputedStyle(winEl).overflow,
+                railBg: getComputedStyle(railEl).backgroundColor,
+                chatOverflowY: getComputedStyle(chatEl).overflowY,
+                chatBg: getComputedStyle(chatEl).backgroundColor,
+                headBg: getComputedStyle(headEl).backgroundColor,
+                bodyOverflowX: getComputedStyle(bodyEl).overflowX,
+                bodyOverflowY: getComputedStyle(bodyEl).overflowY,
+                bodyOverscrollY: getComputedStyle(bodyEl).overscrollBehaviorY,
+                bodyBg: getComputedStyle(bodyEl).backgroundColor,
+                compBg: getComputedStyle(compEl).backgroundColor,
+                bodyMaxScroll: Math.round(bodyEl.scrollHeight - bodyEl.clientHeight),
+            };
+        });
+        expect(compositing.winTransform).toBe('none');
+        expect(compositing.winOverflow).toBe('visible');
+        expect(compositing.railBg).not.toBe('rgba(0, 0, 0, 0)');
+        expect(compositing.chatOverflowY).toBe('hidden');
+        expect(compositing.chatBg).not.toBe('rgba(0, 0, 0, 0)');
+        expect(compositing.headBg).not.toBe('rgba(0, 0, 0, 0)');
+        expect(compositing.bodyOverflowX).toBe('hidden');
+        expect(compositing.bodyOverflowY).toBe('auto');
+        expect(compositing.bodyOverscrollY).toBe('contain');
+        expect(compositing.bodyBg).not.toBe('rgba(0, 0, 0, 0)');
+        expect(compositing.compBg).not.toBe('rgba(0, 0, 0, 0)');
+        expect(compositing.bodyMaxScroll).toBeGreaterThan(400);
+
+        // Scroll upward using real wheel input over .wb-chat-body and verify earlier context is reachable and stable.
+        const bodyBox = await win.locator('.wb-chat-body').boundingBox();
+        expect(bodyBox).toBeTruthy();
+        await page.mouse.move(bodyBox.x + bodyBox.width / 2, bodyBox.y + bodyBox.height / 2);
+        await page.mouse.wheel(0, -600);
+        await expect.poll(
+            () => page.evaluate(() => Math.round(document.querySelector('.wbench .wb-chat-body').scrollTop)),
+            { timeout: 5_000 },
+        ).toBeLessThan(compositing.bodyMaxScroll - 200);
+
+        const scrolledBeforeEvents = await page.evaluate(() => {
+            const bodyEl = document.querySelector('.wbench .wb-chat-body');
+            const headEl = document.querySelector('.wbench .wb-chat-head');
+            bodyEl.firstElementChild.dataset.testKeepMsg = '1';
+            headEl.firstElementChild.dataset.testKeepHead = '1';
+            return {
+                top: Math.round(bodyEl.scrollTop),
+                max: Math.round(bodyEl.scrollHeight - bodyEl.clientHeight),
+            };
+        });
+        expect(scrolledBeforeEvents.top).toBeLessThan(scrolledBeforeEvents.max - 200);
+
+        // Emit SETTINGS_UPDATED / ITEMIZED_PROMPTS_SAVED and wait past Workbench's 400ms refresh debounce + paint frames.
+        await page.evaluate(() => new Promise((resolve) => {
+            const ctx = window.SillyTavern.getContext();
+            ctx.eventSource.emit(ctx.eventTypes.ITEMIZED_PROMPTS_SAVED, { chatId: ctx.getCurrentChatId?.() || '' });
+            ctx.eventSource.emit(ctx.eventTypes.SETTINGS_UPDATED);
+            setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 700);
+        }));
+
+        const afterBackgroundEvents = await page.evaluate(() => {
+            const bodyEl = document.querySelector('.wbench .wb-chat-body');
+            const headEl = document.querySelector('.wbench .wb-chat-head');
+            return {
+                top: Math.round(bodyEl.scrollTop),
+                keptMsg: bodyEl.firstElementChild?.dataset?.testKeepMsg || '',
+                keptHead: headEl.firstElementChild?.dataset?.testKeepHead || '',
+            };
+        });
+        expect(afterBackgroundEvents.keptMsg).toBe('1');
+        expect(afterBackgroundEvents.keptHead).toBe('1');
+        expect(Math.abs(afterBackgroundEvents.top - scrolledBeforeEvents.top)).toBeLessThanOrEqual(2);
+
+        // Toggling "Apply automatically" while scrolled up must also preserve scroll position.
+        const autoApplyBox = win.locator('.wb-composer-opts [role="checkbox"]').nth(1);
+        const beforeChecked = await autoApplyBox.getAttribute('aria-checked');
+        await autoApplyBox.click({ timeout: 10_000 });
+        await expect(autoApplyBox).toHaveAttribute('aria-checked', beforeChecked === 'true' ? 'false' : 'true', { timeout: 5_000 });
+        await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const afterToggleTop = await page.evaluate(() => Math.round(document.querySelector('.wbench .wb-chat-body').scrollTop));
+        expect(Math.abs(afterToggleTop - scrolledBeforeEvents.top)).toBeLessThanOrEqual(2);
+
+        // Continuing to scroll upward reaches the very top of the conversation (user prompt visible).
+        await page.mouse.move(bodyBox.x + bodyBox.width / 2, bodyBox.y + bodyBox.height / 2);
+        await page.mouse.wheel(0, -4000);
+        await expect.poll(
+            () => page.evaluate(() => Math.round(document.querySelector('.wbench .wb-chat-body').scrollTop)),
+            { timeout: 5_000 },
+        ).toBe(0);
+        await expect(win.locator('.wb-chat-body .wb-msg-me').first()).toBeInViewport();
+    });
 });

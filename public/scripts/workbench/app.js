@@ -96,6 +96,29 @@ export function mountWorkbench({
     let toastTimer = 0;
     let shown = !startCollapsed;
     let current = null;
+    let lastRailSignature = '';
+    let lastScrolledActiveTab = '';
+    let railScrollRaf = 0;
+    const nodeIconIds = new WeakMap();
+    let nextNodeIconId = 1;
+
+    function iconSignature(value) {
+        if (value instanceof Node) {
+            let id = nodeIconIds.get(value);
+            if (!id) {
+                id = nextNodeIconId++;
+                nodeIconIds.set(value, id);
+            }
+            return `node:${id}`;
+        }
+        return String(value || 'mark');
+    }
+
+    function cancelRailScrollRaf() {
+        if (!railScrollRaf) return;
+        globalThis.cancelAnimationFrame?.(railScrollRaf);
+        railScrollRaf = 0;
+    }
 
     const win = createWindow({
         title: i18n('Workbench'),
@@ -106,6 +129,7 @@ export function mountWorkbench({
         pillVisible: () => settings.pill !== false,
         onExpand: () => {
             if (!shown) { shown = true; showPage(); }
+            paintRail({ scrollActive: true });
             load();
         },
         onLayout: (info) => {
@@ -175,7 +199,7 @@ export function mountWorkbench({
             }
             activeTab = id;
             if (isKnownCore(id)) savePrefs({ page: id });
-            paintRail();
+            paintRail({ scrollActive: true });
             return showPage(opts);
         },
         open(opts = {}) {
@@ -253,48 +277,71 @@ export function mountWorkbench({
         return out;
     }
 
-    function paintRail() {
-        clear(rail);
-        const coreTab = (def) => h('button', {
-            type: 'button',
-            role: 'tab',
-            class: 'wb-tab',
-            'aria-selected': String(activeTab === def.id),
-            onClick: () => app.go(def.id),
-        },
-        icon(def.iconName),
-        h('span', { class: 'wb-tab-label', text: def.label() }),
-        def.id === 'ai' && pendingCount() ? h('span', { class: 'wb-tab-count', text: String(pendingCount()) }) : null);
+    function paintRail({ scrollActive = false } = {}) {
+        const enabledWorkspaces = registry.getWorkspaces({ enabledOnly: true });
+        const aiPending = pendingCount();
+        const railSignature = [
+            activeTab,
+            String(aiPending),
+            ...CORE_PAGES.map(p => `${p.id}\0${p.label()}`),
+            `${FOOTER_PAGE.id}\0${FOOTER_PAGE.label()}`,
+            ...enabledWorkspaces.map((ws) => {
+                const unsaved = Number(workspaceViews.get(ws.id)?.unsavedCount?.() || 0);
+                return `${ws.id}\0${ws.title || ''}\0${iconSignature(ws.icon)}\0${ws.badge ?? ''}\0${unsaved}`;
+            }),
+        ].join('\x01');
 
-        const wsTab = (ws) => {
-            const tabId = `ws:${ws.id}`;
-            const unsaved = Number(workspaceViews.get(ws.id)?.unsavedCount?.() || 0);
-            return h('button', {
+        if (railSignature !== lastRailSignature || rail.childNodes.length === 0) {
+            const prevRailScrollLeft = rail.scrollLeft;
+            clear(rail);
+            const coreTab = (def) => h('button', {
                 type: 'button',
                 role: 'tab',
-                class: `wb-tab ${unsaved > 0 ? 'is-dirty' : ''}`.trim(),
-                'aria-selected': String(activeTab === tabId),
-                title: unsaved > 0 ? i18nFormat('"${0}" has unsaved changes', ws.title || ws.id) : null,
-                onClick: () => app.go(tabId, { ws: ws.id }),
+                class: 'wb-tab',
+                'aria-selected': String(activeTab === def.id),
+                onClick: () => app.go(def.id),
             },
-            ws.icon instanceof Node ? ws.icon.cloneNode(true) : icon(ws.icon || 'mark'),
-            h('span', { class: 'wb-tab-label', text: ws.title || ws.id }),
-            unsaved > 0
-                ? h('span', { class: 'wb-tab-dirty', title: i18n('Unsaved changes'), text: String(unsaved) })
-                : (ws.badge ? h('span', { class: 'wb-tab-count', text: String(ws.badge) }) : null));
-        };
+            icon(def.iconName),
+            h('span', { class: 'wb-tab-label', text: def.label() }),
+            def.id === 'ai' && aiPending ? h('span', { class: 'wb-tab-count', text: String(aiPending) }) : null);
 
-        const enabledWorkspaces = registry.getWorkspaces({ enabledOnly: true });
-        put(
-            rail,
-            CORE_PAGES.map(coreTab),
-            enabledWorkspaces.map(wsTab),
-            h('div', { class: 'wb-rail-foot' }, coreTab(FOOTER_PAGE)),
-        );
-        if (win.isCompact()) {
-            globalThis.requestAnimationFrame?.(() => {
-                scrollChildIntoView(rail, rail.querySelector('[aria-selected="true"]'), { inline: 'center' });
-            });
+            const wsTab = (ws) => {
+                const tabId = `ws:${ws.id}`;
+                const unsaved = Number(workspaceViews.get(ws.id)?.unsavedCount?.() || 0);
+                return h('button', {
+                    type: 'button',
+                    role: 'tab',
+                    class: `wb-tab ${unsaved > 0 ? 'is-dirty' : ''}`.trim(),
+                    'aria-selected': String(activeTab === tabId),
+                    title: unsaved > 0 ? i18nFormat('"${0}" has unsaved changes', ws.title || ws.id) : null,
+                    onClick: () => app.go(tabId, { ws: ws.id }),
+                },
+                ws.icon instanceof Node ? ws.icon.cloneNode(true) : icon(ws.icon || 'mark'),
+                h('span', { class: 'wb-tab-label', text: ws.title || ws.id }),
+                unsaved > 0
+                    ? h('span', { class: 'wb-tab-dirty', title: i18n('Unsaved changes'), text: String(unsaved) })
+                    : (ws.badge ? h('span', { class: 'wb-tab-count', text: String(ws.badge) }) : null));
+            };
+
+            put(
+                rail,
+                CORE_PAGES.map(coreTab),
+                enabledWorkspaces.map(wsTab),
+                h('div', { class: 'wb-rail-foot' }, coreTab(FOOTER_PAGE)),
+            );
+            rail.scrollLeft = prevRailScrollLeft;
+            lastRailSignature = railSignature;
+        }
+        if (win.isCompact() && (scrollActive || activeTab !== lastScrolledActiveTab)) {
+            lastScrolledActiveTab = activeTab;
+            cancelRailScrollRaf();
+            if (typeof globalThis.requestAnimationFrame === 'function') {
+                railScrollRaf = globalThis.requestAnimationFrame(() => {
+                    railScrollRaf = 0;
+                    if (destroyed) return;
+                    scrollChildIntoView(rail, rail.querySelector('[aria-selected="true"]'), { inline: 'center' });
+                });
+            }
         }
         paintPill();
     }
@@ -369,7 +416,7 @@ export function mountWorkbench({
             } else {
                 activeTab = 'home';
                 next = corePages.home;
-                paintRail();
+                paintRail({ scrollActive: true });
             }
         }
         if (!next) {
@@ -451,6 +498,7 @@ export function mountWorkbench({
         if (destroyed) return;
         destroyed = true;
         clearTimeout(toastTimer);
+        cancelRailScrollRaf();
         unsubscribeSource();
         unsubscribeRegistry();
         scheduleLoad.cancel?.();
@@ -465,7 +513,7 @@ export function mountWorkbench({
         if (!destroyed) win.refresh();
     });
     win.refresh();
-    paintRail();
+    paintRail({ scrollActive: true });
     if (shown) {
         showPage();
         win.focus();
