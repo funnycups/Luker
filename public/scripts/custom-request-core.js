@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { ProtocolParseError, createProtocolStreamParser, getSseEventName, isParsedTurnEmpty, parseCompatChatCompletionResponse, resolveWireProtocol } from './lib/protocol-parser/index.js';
+import { ProtocolParseError, createProtocolStreamParser, extractProviderErrorMessage, getSseEventName, isParsedTurnEmpty, parseCompatChatCompletionResponse, resolveWireProtocol } from './lib/protocol-parser/index.js';
 import { reconcileGeminiStickyToggles } from './lib/capabilities/index.js';
 import { unescapeMacroBracesInRequestData } from './macros/util/escape.js';
 import EventSourceStream from './lib/event-source-stream.js';
@@ -375,16 +375,29 @@ export function createCompletionServices({
                     });
 
                     const json = await response.json();
-                    const arrayError = Array.isArray(json) ? json[0]?.error : null;
-                    const nativeMessageError = !Array.isArray(json)
+                    const hasKnownSuccessEnvelope = !Array.isArray(json)
                         && json && typeof json === 'object'
-                        && typeof json.message === 'string' && json.message.trim().length > 0
-                        && !Array.isArray(json.choices) && !Array.isArray(json.candidates) && !Array.isArray(json.content) && !Array.isArray(json.output);
-                    if (!response.ok || json?.error || arrayError || nativeMessageError) {
-                        const errObj = json?.error ?? arrayError;
-                        const errMsg = typeof errObj === 'string'
-                            ? errObj
-                            : (errObj?.message || (nativeMessageError ? json.message : 'Response not OK'));
+                        && (Array.isArray(json.choices) || Array.isArray(json.candidates) || Array.isArray(json.content) || Array.isArray(json.output));
+                    const arrayError = Array.isArray(json) ? json[0]?.error : null;
+                    const quotaError = !Array.isArray(json) && json?.quota_error != null ? json.quota_error : null;
+                    const moderationError = !Array.isArray(json) && !hasKnownSuccessEnvelope && json?.moderation != null ? json.moderation : null;
+                    const detailError = !Array.isArray(json) && !hasKnownSuccessEnvelope && json?.detail != null ? json.detail : null;
+                    const nativeMessageError = !Array.isArray(json)
+                        && !hasKnownSuccessEnvelope
+                        && json && typeof json === 'object'
+                        && typeof json.message === 'string' && json.message.trim().length > 0;
+                    if (!response.ok || json?.error || arrayError || quotaError != null || moderationError != null || detailError != null || nativeMessageError) {
+                        const errObj = json?.error ?? arrayError ?? moderationError ?? detailError;
+                        let errMsg;
+                        if (errObj != null) {
+                            errMsg = extractProviderErrorMessage(errObj);
+                        } else if (quotaError != null) {
+                            errMsg = typeof quotaError === 'boolean' ? 'Quota error' : extractProviderErrorMessage(quotaError);
+                        } else if (nativeMessageError) {
+                            errMsg = json.message;
+                        } else {
+                            errMsg = 'Response not OK';
+                        }
                         throw new Error(String(errMsg || 'Response not OK'));
                     }
 
@@ -434,6 +447,23 @@ export function createCompletionServices({
                     const turn = protocol
                         ? parseCompatChatCompletionResponse(protocol, json)
                         : { text: extractMessageFromData(json, ChatCompletionService.TYPE), reasoning: '', images: [], swipes: [], signature: '', finishReason: null };
+                    const toolSignatures = {};
+                    if (Array.isArray(turn.reasoningDetails)) {
+                        for (const detail of turn.reasoningDetails) {
+                            if (detail?.type === 'reasoning.encrypted'
+                                && typeof detail.data === 'string' && detail.data
+                                && typeof detail.id === 'string' && /^(tool_|call_)/.test(detail.id)) {
+                                toolSignatures[detail.id] = detail.data;
+                            }
+                        }
+                    }
+                    if (Array.isArray(turn.toolCalls)) {
+                        for (const tc of turn.toolCalls) {
+                            if (typeof tc?.id === 'string' && tc.id && typeof tc?.signature === 'string' && tc.signature) {
+                                toolSignatures[tc.id] = tc.signature;
+                            }
+                        }
+                    }
                     yield {
                         text: turn.text ?? '',
                         swipes: Array.isArray(turn.swipes) ? turn.swipes : [],
@@ -441,6 +471,7 @@ export function createCompletionServices({
                             reasoning: turn.reasoning ?? '',
                             images: Array.isArray(turn.images) ? turn.images : [],
                             signature: turn.signature || '',
+                            toolSignatures,
                             finishReason: turn.finishReason ?? null,
                         },
                     };
@@ -457,7 +488,33 @@ export function createCompletionServices({
             return wrapStreamFactoryWithActivityLease(leaseOptions, async function* streamData() {
                 let text = '';
                 const swipes = [];
-                const state = { reasoning: '', images: [], signature: '', finishReason: null };
+                const state = { reasoning: '', images: [], signature: '', toolSignatures: {}, finishReason: null };
+                const syncToolSignatures = (turn) => {
+                    if (!turn || typeof turn !== 'object') return false;
+                    let changed = false;
+                    if (Array.isArray(turn.reasoningDetails)) {
+                        for (const detail of turn.reasoningDetails) {
+                            if (detail?.type === 'reasoning.encrypted'
+                                && typeof detail.data === 'string' && detail.data
+                                && typeof detail.id === 'string' && /^(tool_|call_)/.test(detail.id)
+                                && state.toolSignatures[detail.id] !== detail.data) {
+                                state.toolSignatures[detail.id] = detail.data;
+                                changed = true;
+                            }
+                        }
+                    }
+                    if (Array.isArray(turn.toolCalls)) {
+                        for (const tc of turn.toolCalls) {
+                            if (typeof tc?.id === 'string' && tc.id
+                                && typeof tc?.signature === 'string' && tc.signature
+                                && state.toolSignatures[tc.id] !== tc.signature) {
+                                state.toolSignatures[tc.id] = tc.signature;
+                                changed = true;
+                            }
+                        }
+                    }
+                    return changed;
+                };
                 let sawDirectText = false;
                 let sawAnyFrame = false;
                 let finishedNormally = false;
@@ -496,7 +553,8 @@ export function createCompletionServices({
                                 const prevFinish = state.finishReason;
                                 state.signature = finalTurn.signature || state.signature;
                                 state.finishReason = finalTurn.finishReason;
-                                if (state.signature !== prevSig || state.finishReason !== prevFinish) {
+                                const sigsChanged = syncToolSignatures(finalTurn);
+                                if (state.signature !== prevSig || state.finishReason !== prevFinish || sigsChanged) {
                                     yield { text, swipes, state };
                                 }
                             }
@@ -509,6 +567,7 @@ export function createCompletionServices({
                             streamParser.feedFrame('[DONE]');
                             continue;
                         }
+                        tryParseStreamingError(response, rawData, { quiet: true });
                         const frame = streamParser.feedFrame(rawData, getSseEventName(value));
                         if (frame.textDelta) {
                             sawDirectText = true;
@@ -534,6 +593,7 @@ export function createCompletionServices({
                             const snap = streamParser.getSnapshot();
                             state.signature = snap.signature || '';
                             state.finishReason = snap.finishReason;
+                            syncToolSignatures(snap);
                         }
 
                         yield { text, swipes: swipes, state };

@@ -70,4 +70,123 @@ describe('ChatCompletionService SSE and error handling', () => {
         expect(last.text).toBe('Hello from SSE type');
         expect(last.state.finishReason).toBe('stop');
     });
+
+    test('non-streaming extractData=false rejects HTTP 200 quota_error, moderation, and detail bodies while allowing valid choices with moderation metadata', async () => {
+        const { ChatCompletionService } = createServices();
+
+        const errorPayloads = [
+            [{ quota_error: true }, /Quota error/i],
+            [{ quota_error: 'Daily quota exceeded' }, /Daily quota exceeded/],
+            [{ moderation: { message: 'Flagged by moderation' } }, /Flagged by moderation/],
+            [{ detail: 'Rate limit exceeded' }, /Rate limit exceeded/],
+        ];
+        for (const [payload, expectedRegex] of errorPayloads) {
+            globalThis.fetch = jest.fn(async () => new Response(JSON.stringify(payload), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+            }));
+            await expect(ChatCompletionService.sendRequest({
+                stream: false,
+                chat_completion_source: 'openai',
+                model: 'gpt-4o',
+                messages: [{ role: 'user', content: 'hi' }],
+            }, false)).rejects.toThrow(expectedRegex);
+        }
+
+        const validPayload = {
+            choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+            moderation: { flagged: false },
+        };
+        globalThis.fetch = jest.fn(async () => new Response(JSON.stringify(validPayload), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+        }));
+        const raw = await ChatCompletionService.sendRequest({
+            stream: false,
+            chat_completion_source: 'openai',
+            model: 'gpt-4o',
+            messages: [{ role: 'user', content: 'hi' }],
+        }, false);
+        expect(raw).toEqual(validPayload);
+    });
+
+    test('streaming exposes toolSignatures on state and invokes tryParseStreamingError with quiet:true on frames', async () => {
+        const tryParseStreamingError = jest.fn((_resp, rawData) => {
+            const parsed = JSON.parse(rawData);
+            if (parsed.quota_error) {
+                throw new Error('Quota error');
+            }
+        });
+        const { ChatCompletionService } = createServices({ tryParseStreamingError });
+
+        // Normal OpenRouter stream with encrypted tool signature
+        const okSse = [
+            `data: ${JSON.stringify({
+                choices: [{
+                    index: 0,
+                    delta: {
+                        content: 'ok',
+                        reasoning_details: [{ type: 'reasoning.encrypted', id: 'call_9', data: 'enc-sig-9' }],
+                    },
+                }],
+            })}\n\n`,
+            `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`,
+            'data: [DONE]\n\n',
+        ].join('');
+        globalThis.fetch = jest.fn(async () => makeRawSseResponse(okSse));
+
+        const genFactory = await ChatCompletionService.sendRequest({
+            stream: true,
+            chat_completion_source: 'openrouter',
+            model: 'anthropic/claude-opus-4-6',
+            messages: [{ role: 'user', content: 'hi' }],
+        });
+        const chunks = [];
+        for await (const chunk of genFactory()) {
+            chunks.push(chunk);
+        }
+        expect(tryParseStreamingError).toHaveBeenCalledWith(expect.any(Response), expect.any(String), { quiet: true });
+        expect(chunks[chunks.length - 1].state.toolSignatures).toEqual({ call_9: 'enc-sig-9' });
+
+        // Streaming error frame intercepted via tryParseStreamingError
+        const quotaSse = 'data: {"quota_error":true}\n\n';
+        globalThis.fetch = jest.fn(async () => makeRawSseResponse(quotaSse));
+        const errGenFactory = await ChatCompletionService.sendRequest({
+            stream: true,
+            chat_completion_source: 'claude',
+            model: 'claude-sonnet-4-5',
+            messages: [{ role: 'user', content: 'hi' }],
+        });
+        await expect((async () => {
+            for await (const chunk of errGenFactory()) {
+                expect(chunk).toBeDefined();
+            }
+        })()).rejects.toThrow('Quota error');
+    });
+
+    test('presetToGeneratePayload reconciles inherited sticky Gemini toggles when overridePayload injects tools or switches model', async () => {
+        const { ChatCompletionService } = createServices({
+            createGenerationParameters: async (settings, model) => ({
+                generate_data: {
+                    model: model || 'gemini-2.5-flash',
+                    chat_completion_source: settings.chat_completion_source || 'makersuite',
+                    enable_web_search: true,
+                    request_images: true,
+                },
+            }),
+        });
+        const result = await ChatCompletionService.presetToGeneratePayload(
+            {},
+            {},
+            {
+                chat_completion_source: 'makersuite',
+                model: 'gemini-2.5-flash',
+                messages: [{ role: 'user', content: 'hi' }],
+                tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
+            },
+        );
+        expect(result.request_images).toBe(false);
+        expect(result.enable_web_search).toBe(false);
+        expect(result.tools).toHaveLength(1);
+    });
 });
