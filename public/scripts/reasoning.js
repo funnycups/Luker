@@ -35,6 +35,32 @@ export const reasoning_templates = [];
 let reasoningSelectionToken = 0;
 let allReasoningTemplatesHydratePromise = null;
 
+/**
+ * Clears provider-native replay envelopes (`native_content_blocks`, `native_parts`,
+ * `responses_output_items`) from a message's `extra` and its active swipe's `extra`
+ * when the user edits message text or reasoning. Stale native envelopes would replay
+ * pre-edit content and prevent `mergeMessages` from merging consecutive same-role turns.
+ *
+ * @param {object} message Chat message object
+ */
+export function clearNativeReplayBlocks(message) {
+    if (!message || typeof message !== 'object') {
+        return;
+    }
+    const clearExtra = (extra) => {
+        if (!extra || typeof extra !== 'object') {
+            return;
+        }
+        delete extra.native_content_blocks;
+        delete extra.native_parts;
+        delete extra.responses_output_items;
+    };
+    clearExtra(message.extra);
+    if (typeof message.swipe_id === 'number' && Array.isArray(message.swipe_info)) {
+        clearExtra(message.swipe_info[message.swipe_id]?.extra);
+    }
+}
+
 export async function ensureAllReasoningTemplatesHydrated({ concurrency } = {}) {
     if (!reasoning_templates.some(isSummaryResourceEntry)) {
         return;
@@ -1452,6 +1478,7 @@ function setReasoningEventHandlers() {
         const reasoning = getRegexedString(value, regex_placement.REASONING, { isEdit: true });
         message.extra.reasoning = reasoning;
         message.extra.reasoning_type = message.extra.reasoning_type ? ReasoningType.Edited : ReasoningType.Manual;
+        clearNativeReplayBlocks(message);
     }
 
     $(document).on('click', '.mes_reasoning_details', function (e) {
@@ -1632,6 +1659,7 @@ function setReasoningEventHandlers() {
         message.extra.reasoning = '';
         delete message.extra.reasoning_type;
         delete message.extra.reasoning_duration;
+        clearNativeReplayBlocks(message);
         await saveChatConditional();
         updateMessageBlock(messageId, message);
         const textarea = messageBlock.find('.reasoning_edit_textarea');
