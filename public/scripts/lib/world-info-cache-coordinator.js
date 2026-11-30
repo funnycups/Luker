@@ -256,7 +256,8 @@ export function createWorldInfoPersistenceCoordinator({
         } else {
             onInvalidateSearch();
         }
-        await onWorldInfoUpdated(name, payload);
+        const updatePayload = payload !== null && typeof payload === 'object' ? structuredClone(payload) : payload;
+        await onWorldInfoUpdated(name, updatePayload);
 
         if (normalizedOptions.refreshEditor) {
             await onRefreshEditor(name);
@@ -326,12 +327,13 @@ export function createWorldInfoPersistenceCoordinator({
         const cacheWriteToken = { deleteEpoch: worldInfoDeleteEpochs.get(normalizedName) || 0 };
         worldInfoCacheWriteTokens.set(normalizedName, cacheWriteToken);
 
-        setCacheOwned(normalizedName, data);
+        const isolatedData = data !== null && typeof data === 'object' ? structuredClone(data) : data;
+        setCacheOwned(normalizedName, isolatedData);
         const normalizedOptions = normalizeWorldInfoSaveOptions(options);
 
         if (immediately) {
             try {
-                return await _save(normalizedName, data, normalizedOptions, cacheWriteToken);
+                return await _save(normalizedName, isolatedData, normalizedOptions, cacheWriteToken);
             } catch (error) {
                 restoreWorldInfoCacheIfOwned(normalizedName, cacheWriteToken);
                 throw error;
@@ -339,7 +341,7 @@ export function createWorldInfoPersistenceCoordinator({
         }
 
         pendingWorldInfoSaves.delete(normalizedName);
-        pendingWorldInfoSaves.set(normalizedName, { data, options: normalizedOptions, cacheWriteToken });
+        pendingWorldInfoSaves.set(normalizedName, { data: isolatedData, options: normalizedOptions, cacheWriteToken });
         saveWorldDebounced();
     }
 

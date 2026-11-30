@@ -1128,11 +1128,7 @@ const worldInfoPersistence = createWorldInfoPersistenceCoordinator({
     debounce,
     cancelDebounce,
     debounceTimeoutMs: debounce_timeout.relaxed,
-    onWorldInfoUpdated: (name, payload) => {
-        const listenerCount = eventSource.events?.[event_types.WORLDINFO_UPDATED]?.length ?? 0;
-        const eventPayload = listenerCount > 1 && isPlainObject(payload) ? structuredClone(payload) : payload;
-        return eventSource.emit(event_types.WORLDINFO_UPDATED, name, eventPayload);
-    },
+    onWorldInfoUpdated: (name, payload) => eventSource.emit(event_types.WORLDINFO_UPDATED, name, payload),
     onInvalidateSearch: () => invalidateWorldInfoManagerEntrySearch(),
     onRefreshEditor: async (name) => {
         if (!hasWorldInfoName(name)) {
