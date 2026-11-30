@@ -5136,14 +5136,23 @@ class PromptManager {
 
                 const shouldRerender = Boolean(this._dragDidMutate);
 
-                // Re-collapse any groups we auto-expanded that were not
-                // the actual drop target. The drop-target group stays
-                // open so the user can see where their item landed.
+                // Re-collapse any groups we auto-expanded that are neither
+                // the drop target nor an ancestor of it. The drop-target
+                // chain stays open so the user can see where their item landed.
                 if (dragAutoExpandedGroupIds && dragAutoExpandedGroupIds.size > 0) {
-                    const droppedInto = this._lastDragDropGroupId;
-                    for (const group of this.getPromptGroups()) {
+                    const groups = this.getPromptGroups();
+                    const keepOpenGroupIds = new Set();
+                    if (this._lastDragDropGroupId) {
+                        const groupMap = new Map(groups.map(group => [group.id, group]));
+                        let current = groupMap.get(this._lastDragDropGroupId);
+                        while (current && !keepOpenGroupIds.has(current.id)) {
+                            keepOpenGroupIds.add(current.id);
+                            current = current.parentId ? groupMap.get(current.parentId) : null;
+                        }
+                    }
+                    for (const group of groups) {
                         if (!dragAutoExpandedGroupIds.has(group.id)) continue;
-                        if (group.id === droppedInto) continue;
+                        if (keepOpenGroupIds.has(group.id)) continue;
                         group.collapsed = true;
                     }
                     this.saveServiceSettings();
