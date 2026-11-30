@@ -1,8 +1,16 @@
 const FRONTEND_LOG_LIMIT = 3000;
+// Soft byte budget for the in-memory frontend log ring buffer.
+// Mobile WebView and browser renderer tabs face OOM kills around 512 MB–1 GB,
+// and /api/debug/export serializes the whole buffer into one JSON body.
+// Entry count alone cannot bound heap when third-party scripts log multi-MB
+// objects; 16 MB retains the full 3000-entry window of normal log lines while
+// evicting oversized payloads oldest-first.
+export const FRONTEND_LOG_BYTE_BUDGET_BYTES = 16 * 1024 * 1024;
 const ALWAYS_VISIBLE_LEVELS = new Set(['error']);
 const WRAPPED_CONSOLE_LEVELS = Object.freeze(['trace', 'debug', 'log', 'info', 'warn', 'error']);
 
 const frontendLogBuffer = [];
+let frontendLogBytes = 0;
 const baseConsoleMethods = new Map();
 
 let frontendLogNextId = 1;
@@ -457,6 +465,12 @@ function getRequestDurationMs(startTime) {
     return Math.max(0, Math.round(endTime - startTime));
 }
 
+function estimateFrontendLogEntryBytes(entry) {
+    // Match src/util/byte-budget.js: fixed object header + 2 bytes/char UTF-16 worst case.
+    return 128
+        + (entry.level.length + entry.source.length + entry.message.length) * 2;
+}
+
 function pushFrontendLog(level, values, source = 'console') {
     const normalizedLevel = normalizeLevel(level);
     const normalizedSource = String(source || 'console');
@@ -465,16 +479,32 @@ function pushFrontendLog(level, values, source = 'console') {
         ? values.map(serializeFrontendLogValue).join(' ')
         : serializeFrontendLogValue(values);
 
-    frontendLogBuffer.push({
+    const entry = {
         id: frontendLogNextId++,
         timestamp: Date.now(),
         level: normalizedLevel,
         source: normalizedSource,
         message: String(message || ''),
-    });
+    };
+    frontendLogBuffer.push(entry);
+    frontendLogBytes += estimateFrontendLogEntryBytes(entry);
 
     if (frontendLogBuffer.length > FRONTEND_LOG_LIMIT) {
-        frontendLogBuffer.splice(0, frontendLogBuffer.length - FRONTEND_LOG_LIMIT);
+        const excess = frontendLogBuffer.length - FRONTEND_LOG_LIMIT;
+        for (let i = 0; i < excess; i++) {
+            frontendLogBytes -= estimateFrontendLogEntryBytes(frontendLogBuffer[i]);
+        }
+        frontendLogBuffer.splice(0, excess);
+    }
+
+    // Evict oldest entries first once over budget; always keep the newest entry
+    // so a single oversized log line is still captured instead of silently dropped.
+    while (frontendLogBytes > FRONTEND_LOG_BYTE_BUDGET_BYTES && frontendLogBuffer.length > 1) {
+        const evicted = frontendLogBuffer.shift();
+        frontendLogBytes -= estimateFrontendLogEntryBytes(evicted);
+    }
+    if (frontendLogBytes < 0) {
+        frontendLogBytes = 0;
     }
 }
 
@@ -630,4 +660,5 @@ export function getFrontendLogsSnapshot(options = {}) {
 
 export function clearFrontendLogs() {
     frontendLogBuffer.length = 0;
+    frontendLogBytes = 0;
 }
