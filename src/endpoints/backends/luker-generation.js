@@ -6,6 +6,7 @@ import { StringDecoder } from 'node:string_decoder';
 import sanitize from 'sanitize-filename';
 
 import { appendMessages } from '../../chats/service.js';
+import { resolveAvatarDirectoryName } from '../../chats/transforms.js';
 import { getConfigValue } from '../../util.js';
 import { redactText } from '../../util/redact.js';
 import { stripJsonlExt } from '../../storage/name-validation.js';
@@ -44,11 +45,11 @@ function normalizePersistJsonlFileName(fileName) {
 }
 
 function normalizePersistAvatarDirectory(avatarUrl) {
-    const raw = String(avatarUrl || '').replace('.png', '').trim();
+    const raw = resolveAvatarDirectoryName(avatarUrl).trim();
     if (!raw) {
         return '';
     }
-    return sanitize(path.basename(raw));
+    return sanitize(raw);
 }
 
 function extractLegacyTextGenFinalPayload(payload) {
@@ -885,7 +886,7 @@ async function persistGeneratedReply(job, text, generationId = '', modelName = '
         const baseName = fileName.replace(/\.jsonl$/i, '');
         await appendMessages(
             owner,
-            { isGroup: false, charDir: avatar, name: baseName },
+            { isGroup: false, charDir: avatar, avatarUrl: persistTarget.avatar_url, name: baseName },
             {
                 messages: [message],
                 chatMetadata: persistTarget.chat_metadata || {},

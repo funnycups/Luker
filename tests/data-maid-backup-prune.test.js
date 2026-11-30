@@ -103,4 +103,37 @@ describe('Data Maid backup pruning helpers', () => {
         expect(secondPass.olderItems.map(i => i.hash)).toEqual(['a1']);
         expect(secondPass.freedBytes).toBe(10);
     });
+
+    test('DataMaidService.generateReport recognizes uppercase .PNG character cards as owning their chat folder', async () => {
+        const dirs = {
+            root: caseDir,
+            characters: path.join(caseDir, 'characters'),
+            chats: path.join(caseDir, 'chats'),
+            groupChats: path.join(caseDir, 'group chats'),
+            groups: path.join(caseDir, 'groups'),
+            userImages: path.join(caseDir, 'user/images'),
+            files: path.join(caseDir, 'user/files'),
+            thumbnailsAvatar: path.join(caseDir, 'thumbnails/avatar'),
+            thumbnailsBg: path.join(caseDir, 'thumbnails/bg'),
+            thumbnailsPersona: path.join(caseDir, 'thumbnails/persona'),
+            backgrounds: path.join(caseDir, 'backgrounds'),
+            avatars: path.join(caseDir, 'User Avatars'),
+            backups: path.join(caseDir, 'backups'),
+        };
+        for (const dir of Object.values(dirs)) {
+            fs.mkdirSync(dir, { recursive: true });
+        }
+
+        fs.writeFileSync(path.join(dirs.characters, 'Alice.PNG'), 'stub-png');
+        const ownedChat = path.join(dirs.chats, 'Alice', 'session.jsonl');
+        const orphanChat = path.join(dirs.chats, 'Orphan', 'loose.jsonl');
+        fs.mkdirSync(path.dirname(ownedChat), { recursive: true });
+        fs.mkdirSync(path.dirname(orphanChat), { recursive: true });
+        fs.writeFileSync(ownedChat, '{}\n');
+        fs.writeFileSync(orphanChat, '{}\n');
+
+        const service = new DataMaidService('tester', dirs);
+        const report = await service.generateReport();
+        expect(report.chats).toEqual([orphanChat]);
+    });
 });

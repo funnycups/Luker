@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, test } from '@jest/globals';
+import { flushChatBackups } from '../../src/chats/backups.js';
+import { initStorage, getChatRepo, getStorageEngine } from '../../src/storage/index.js';
 import {
     accumulateChunkTextIntoJob,
     completeGenerationJobFromText,
@@ -142,5 +147,55 @@ describe('luker-generation SSE framing detection & terminal job guards', () => {
         const recycled = createGenerationJob(req, { job_id: jobId });
         expect(recycled).toBe(job);
         expect(recycled._parsedRawNonStreamPayload).toBeNull();
+    });
+
+    test('persistGenerationJobIfUnacked strips uppercase .PNG extension when persisting character chats', async () => {
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-gen-upper-png-'));
+        const handle = 'proto-upper-png';
+        const directories = {
+            root: tmpRoot,
+            chats: path.join(tmpRoot, 'chats'),
+            groupChats: path.join(tmpRoot, 'group chats'),
+            backups: path.join(tmpRoot, 'backups'),
+        };
+        for (const dir of Object.values(directories)) {
+            fs.mkdirSync(dir, { recursive: true });
+        }
+
+        try {
+            await initStorage({
+                mode: 'fs',
+                directoriesByHandle: () => directories,
+            });
+            const req = {
+                user: { profile: { handle }, directories },
+                body: { chat_completion_source: 'openai', model: 'gpt-4o' },
+            };
+            const job = createGenerationJob(req, {
+                job_id: `upper-png-persist-${++seq}`,
+                persist_target: {
+                    kind: 'character',
+                    avatar_url: 'Alice.PNG',
+                    file_name: 'session-1.jsonl',
+                    char_name: 'Alice',
+                },
+            });
+            job.status = 'awaiting_ack';
+            job.text = 'Persisted reply';
+
+            const persisted = await persistGenerationJobIfUnacked(job);
+            expect(persisted).toBe(true);
+
+            const saved = await getChatRepo().get(handle, 'Alice', 'session-1', { isGroup: false });
+            expect(saved).not.toBeNull();
+            expect(saved.body.map(m => m.mes)).toEqual(['Persisted reply']);
+        } finally {
+            flushChatBackups(directories.backups);
+            const engine = getStorageEngine();
+            if (engine && typeof engine.close === 'function') {
+                await engine.close();
+            }
+            fs.rmSync(tmpRoot, { recursive: true, force: true });
+        }
     });
 });

@@ -343,8 +343,8 @@ export class DataMaidService {
             const knownChatFolders = new Set();
             const characters = await fs.promises.readdir(this.directories.characters, { withFileTypes: true });
             for (const file of characters) {
-                if (file.isFile() && path.parse(file.name).ext === '.png') {
-                    knownChatFolders.add(file.name.replace('.png', ''));
+                if (file.isFile() && path.extname(file.name).toLowerCase() === '.png') {
+                    knownChatFolders.add(file.name.replace(/\.png$/i, ''));
                 }
             }
             const chatFolders = await fs.promises.readdir(this.directories.chats, { withFileTypes: true });
