@@ -1194,7 +1194,7 @@ async function deleteRegexScript(id, scriptType, saveSettingsFlag = true, option
  * @param {SCRIPT_TYPES|null} fromType Source type, if null it will be determined automatically
  * @param {boolean} saveSettingsFlag Whether to save the settings immediately
  * @param {{ fromTarget?: ReturnType<typeof captureRegexTarget> | null, toTarget?: ReturnType<typeof captureRegexTarget> | null }} [options]
- * @returns {Promise<{ ok: boolean, partial?: boolean }>}
+ * @returns {Promise<{ ok: boolean, partial?: boolean, sourceRemoved?: boolean }>}
  */
 async function moveRegexScript(script, toType, fromType = null, saveSettingsFlag = true, options = {}) {
     if (!Object.values(SCRIPT_TYPES).includes(toType)) {
@@ -1242,8 +1242,9 @@ async function moveRegexScript(script, toType, fromType = null, saveSettingsFlag
         return { ok: false, partial: false };
     }
 
+    let sourceRemoved = false;
     try {
-        await deleteRegexScript(sourcePersistedId, fromType, false, {
+        sourceRemoved = await deleteRegexScript(sourcePersistedId, fromType, false, {
             target: fromTarget,
             scriptIndex: sourceIndex,
             persistGlobalImmediately: fromType === SCRIPT_TYPES.GLOBAL,
@@ -1260,7 +1261,7 @@ async function moveRegexScript(script, toType, fromType = null, saveSettingsFlag
             await loadRegexScripts();
             await requestRegexChatReload();
         }
-        return { ok: false, partial: true };
+        return { ok: false, partial: true, sourceRemoved: false };
     }
 
     if (saveSettingsFlag) {
@@ -1268,7 +1269,7 @@ async function moveRegexScript(script, toType, fromType = null, saveSettingsFlag
         await loadRegexScripts();
         await requestRegexChatReload();
     }
-    return { ok: true };
+    return { ok: true, sourceRemoved };
 }
 
 async function syncRegexEditorState(requestId) {
@@ -3514,27 +3515,53 @@ export async function init() {
             return;
         }
         const toTarget = captureRegexTarget(toType);
-        // Process descending by index within each scope so index-based removal of
-        // scripts lacking a persisted id does not shift earlier unmoved entries.
-        const moves = refs
-            .filter(ref => ref.scriptType !== SCRIPT_TYPE_UNKNOWN && ref.scriptType !== toType)
-            .sort((a, b) => b.index - a.index)
-            .map(ref => ({
+        const fromTargetsByType = new Map();
+        const movesByType = new Map();
+        for (const ref of refs) {
+            if (ref.scriptType === SCRIPT_TYPE_UNKNOWN || ref.scriptType === toType) {
+                continue;
+            }
+            if (!fromTargetsByType.has(ref.scriptType)) {
+                fromTargetsByType.set(ref.scriptType, captureRegexTarget(ref.scriptType));
+                movesByType.set(ref.scriptType, []);
+            }
+            movesByType.get(ref.scriptType).push({
                 script: ref.script,
                 fromType: ref.scriptType,
-                fromTarget: captureRegexTarget(ref.scriptType),
+                fromTarget: fromTargetsByType.get(ref.scriptType),
                 sourceIndex: ref.index,
                 sourcePersistedId: ref.persistedId,
-            }));
+            });
+        }
+
+        // Preserve source scope grouping and ascending index order so destination
+        // execution priority matches the selection order, while adjusting source
+        // indices for prior removals within each scope when deleting scripts
+        // without persisted IDs.
+        const moves = [];
+        for (const scopeMoves of movesByType.values()) {
+            scopeMoves.sort((a, b) => a.sourceIndex - b.sourceIndex);
+            moves.push(...scopeMoves);
+        }
 
         let anyChanged = false;
+        const removedSourceIndexesByType = new Map();
         for (const { script, fromType, fromTarget, sourceIndex, sourcePersistedId } of moves) {
+            const removedIndexes = removedSourceIndexesByType.get(fromType) || [];
+            const removedBefore = sourceIndex >= 0
+                ? removedIndexes.filter(idx => idx < sourceIndex).length
+                : 0;
+            const adjustedSourceIndex = sourceIndex >= 0 ? sourceIndex - removedBefore : -1;
             const outcome = await moveRegexScript(script, toType, fromType, false, {
                 fromTarget,
                 toTarget,
-                sourceIndex,
+                sourceIndex: adjustedSourceIndex,
                 sourcePersistedId,
             });
+            if (outcome?.ok && outcome?.sourceRemoved && sourceIndex >= 0) {
+                removedIndexes.push(sourceIndex);
+                removedSourceIndexesByType.set(fromType, removedIndexes);
+            }
             if (outcome?.ok || outcome?.partial) {
                 anyChanged = true;
             }
