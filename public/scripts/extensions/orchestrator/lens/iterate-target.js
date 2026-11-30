@@ -833,14 +833,13 @@ export function createOrchIterateTarget(getCtx = defaultGetContext, deps = {}) {
 
     function resolveLiveProfileOwner(ctx, settings, owner) {
         if (owner?.scope === 'character' && !owner.hasOverride) {
-            const destId = destinationPresetId(owner);
             const ext = deps.getCharacterExtensionDataByAvatar?.(ctx, owner.avatar);
-            const isActivated = ext?.activePresetIds?.[owner.mode] === destId;
-            const existing = isActivated
-                ? deps.getPreset?.(settings, owner.mode, 'character', destId, { context: ctx, avatar: owner.avatar })
-                : null;
-            if (existing) {
-                return { ...owner, hasOverride: true, presetId: destId };
+            const activeId = String(ext?.activePresetIds?.[owner.mode] || '').trim();
+            if (activeId) {
+                const existing = deps.getPreset?.(settings, owner.mode, 'character', activeId, { context: ctx, avatar: owner.avatar });
+                if (existing) {
+                    return { ...owner, hasOverride: true, presetId: activeId };
+                }
             }
         }
         return owner;
@@ -1407,7 +1406,7 @@ export function createOrchIterateTarget(getCtx = defaultGetContext, deps = {}) {
                 }
             }
 
-            const owner = { ...meta, mode: m, scope: sc, avatar };
+            const owner = resolveLiveProfileOwner(c, settings, { ...meta, mode: m, scope: sc, avatar });
             const destId = destinationPresetId(owner);
             const createdCardOverride = sc === 'character' && !owner.hasOverride;
             const prevCardExt = sc === 'character'
