@@ -107,7 +107,7 @@ export async function buildMemorySnapshot(ctx, deps = {}) {
         out.types = schema.length;
     }
 
-    if (activeChatId(ctx) && typeof ensureMemoryStoreLoaded === 'function' && typeof getMemoryGraphReadApi === 'function') {
+    if (out.enabled && activeChatId(ctx) && typeof ensureMemoryStoreLoaded === 'function' && typeof getMemoryGraphReadApi === 'function') {
         const store = await ensureMemoryStoreLoaded(ctx);
         const read = store ? getMemoryGraphReadApi(store, ctx) : null;
         const nodes = read?.listNodes?.({ activeOnly: false }) || [];
@@ -126,7 +126,7 @@ export async function buildMemorySnapshot(ctx, deps = {}) {
         out.unmerged = events.filter(node => !(Number(node.semantic_depth) > 0) && !node.parent_id).length;
     }
 
-    const proj = typeof mg.getLastRecallProjection === 'function'
+    const proj = out.enabled && typeof mg.getLastRecallProjection === 'function'
         ? await mg.getLastRecallProjection(ctx)
         : null;
     if (proj?.blocks) {

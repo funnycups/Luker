@@ -131,6 +131,7 @@ import {
     resolveInFlightAnchor,
     seqToFloor,
 } from './persistence.js';
+import { evictInactiveMemoryCaches } from './cache-eviction.js';
 import { STATE_ERROR_REASONS } from '../../lib/state-errors.js';
 import {
     LEVEL,
@@ -10919,6 +10920,16 @@ jQuery(async () => {
         // updates.
         const runtimeContext = getContext();
         const newChatKey = getChatKey(runtimeContext);
+        evictInactiveMemoryCaches({
+            activeChatKey: newChatKey,
+            memoryStoreCache,
+            memoryStoreTargets,
+            rollbackHistoryCache,
+            memoryLoadTasks,
+            extractionTimers,
+            scheduledExtractionSingleFlightStates,
+            clearCachedMeta,
+        });
         if (newChatKey && newChatKey !== 'invalid_target') {
             try {
                 await refreshMemoryStoreCacheFromFloorState(runtimeContext, newChatKey);

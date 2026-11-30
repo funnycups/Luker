@@ -806,7 +806,7 @@ describe('Workbench providers for memory-graph', () => {
             } : null,
         };
         const askProvider = createMemoryAskProvider(() => fakeCtx, {
-            getSettings: () => ({}),
+            getSettings: () => ({ enabled: true }),
             ensureMemoryStoreLoaded: async () => ({ nodes: {} }),
             getMemoryGraphReadApi: () => ({
                 listNodes: () => [
@@ -848,5 +848,28 @@ describe('Workbench providers for memory-graph', () => {
         for (const rule of suggestProvider.rules) {
             expect(rule.check(snap)).toBeTruthy();
         }
+    });
+
+    test('AskProvider skips ensureMemoryStoreLoaded when memory graph is disabled', async () => {
+        const fakeCtx = {
+            chat: [{ is_user: true }, { is_user: false, mes: 'hi' }],
+            getCurrentChatId: () => 'chat_disabled',
+            getExtensionApi: (name) => name === 'memory-graph' ? {
+                getSchemaScopeInfo: () => ({ schema: [], scope: 'global' }),
+                getAdvancedScopeInfo: () => ({ settings: {}, scope: 'global' }),
+                getLastRecallProjection: jest.fn(async () => null),
+            } : null,
+        };
+        const ensureMemoryStoreLoaded = jest.fn(async () => ({ nodes: {} }));
+        const askProvider = createMemoryAskProvider(() => fakeCtx, {
+            getSettings: () => ({ enabled: false }),
+            ensureMemoryStoreLoaded,
+            getMemoryGraphReadApi: () => ({ listNodes: () => [] }),
+        });
+
+        const snap = await askProvider.getSnapshot(fakeCtx);
+        expect(snap.enabled).toBe(false);
+        expect(snap.nodes).toBe(0);
+        expect(ensureMemoryStoreLoaded).not.toHaveBeenCalled();
     });
 });
