@@ -1200,16 +1200,22 @@ export function createToastEngine() {
             }
             entry.el.classList.remove('luker-toast-dragging');
             entry.el.style.zIndex = String(FLOATING_BASE_Z_INDEX + entry.zOrder);
-            entry.suppressNextClick = true;
-            entry.suppressClickUntil = Date.now() + 400;
+            if (!cancelled) {
+                entry.suppressNextClick = true;
+                entry.suppressClickUntil = Date.now() + 400;
+            }
 
-            if (!cancelled && !entry.exiting && !entry.policy.isPersistent) {
+            if (!entry.finalized && !entry.exiting && !entry.policy.isPersistent && entry.state === 'detached') {
                 if (!entry.hovered) {
-                    const resumeMs = entry.policy.effectiveExtendedTimeOut > 0
-                        ? entry.policy.effectiveExtendedTimeOut
-                        : (entry.remainingTimeMs > 0 ? entry.remainingTimeMs : entry.policy.rawTimeOut);
-                    if (resumeMs > 0) {
-                        startEntryTimer(entry, resumeMs);
+                    if (isHeldByCallerInputFocus(entry)) {
+                        entry.deferredAutoHide = true;
+                    } else {
+                        const resumeMs = entry.policy.effectiveExtendedTimeOut > 0
+                            ? entry.policy.effectiveExtendedTimeOut
+                            : (entry.remainingTimeMs > 0 ? entry.remainingTimeMs : entry.policy.rawTimeOut);
+                        if (resumeMs > 0) {
+                            startEntryTimer(entry, resumeMs);
+                        }
                     }
                 }
             }

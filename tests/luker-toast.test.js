@@ -625,6 +625,36 @@ describe('final review regression fixes', () => {
         expect($t1[0].classList.contains('luker-toast-dragging')).toBe(false);
     });
 
+    test('cancelling a detached drag via pointercancel or second pointerdown resumes auto-hide timer for non-persistent toasts', () => {
+        jest.useFakeTimers();
+
+        // Case 1: pointercancel on window
+        const $t1 = toastr.info('Cancel via pointercancel', '', { timeOut: 4000, extendedTimeOut: 1000, hideDuration: 0 });
+        setRect($t1[0], { left: 200, top: 80, width: 320, height: 64 });
+        $t1[0].dispatchEvent(makePointerEvent('pointerdown', { clientX: 250, clientY: 100, pointerId: 1 }));
+        window.dispatchEvent(makePointerEvent('pointermove', { clientX: 350, clientY: 200, pointerId: 1 }));
+        expect($t1[0].getAttribute('data-toast-state')).toBe('detached');
+        window.dispatchEvent(makePointerEvent('pointercancel', { clientX: 350, clientY: 200, pointerId: 1 }));
+        expect($t1[0].classList.contains('luker-toast-dragging')).toBe(false);
+
+        jest.advanceTimersByTime(1000);
+        expect(document.body.contains($t1[0])).toBe(false);
+
+        // Case 2: interrupted by second pointerdown on another toast
+        const $t2 = toastr.info('Cancel via second pointerdown', '', { timeOut: 4000, extendedTimeOut: 1000, hideDuration: 0 });
+        const $t3 = toastr.info('Interrupter', '', { timeOut: 60000, hideDuration: 0 });
+        setRect($t2[0], { left: 200, top: 80, width: 320, height: 64 });
+        setRect($t3[0], { left: 200, top: 160, width: 320, height: 64 });
+        $t2[0].dispatchEvent(makePointerEvent('pointerdown', { clientX: 250, clientY: 100, pointerId: 2 }));
+        window.dispatchEvent(makePointerEvent('pointermove', { clientX: 350, clientY: 200, pointerId: 2 }));
+        expect($t2[0].getAttribute('data-toast-state')).toBe('detached');
+        $t3[0].dispatchEvent(makePointerEvent('pointerdown', { clientX: 250, clientY: 180, pointerId: 3 }));
+        expect($t2[0].classList.contains('luker-toast-dragging')).toBe(false);
+
+        jest.advanceTimersByTime(1000);
+        expect(document.body.contains($t2[0])).toBe(false);
+    });
+
     test('marks deeply stacked collapsed cards beyond visible budget with data-stack-hidden and clears it on expand', () => {
         const toasts = [];
         for (let i = 1; i <= 11; i++) {
