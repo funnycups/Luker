@@ -95,7 +95,10 @@ describe('ChatCompletionService SSE and error handling', () => {
 
         const validPayload = {
             choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
-            moderation: { flagged: false },
+            error: false,
+            quota_error: false,
+            moderation: false,
+            detail: '',
         };
         globalThis.fetch = jest.fn(async () => new Response(JSON.stringify(validPayload), {
             status: 200,
@@ -108,6 +111,61 @@ describe('ChatCompletionService SSE and error handling', () => {
             messages: [{ role: 'user', content: 'hi' }],
         }, false);
         expect(raw).toEqual(validPayload);
+
+        // Falsy `error: false` must not shadow a truthy `detail` error
+        globalThis.fetch = jest.fn(async () => new Response(JSON.stringify({
+            error: false,
+            detail: 'Backend detail failure',
+        }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+        }));
+        await expect(ChatCompletionService.sendRequest({
+            stream: false,
+            chat_completion_source: 'openai',
+            model: 'gpt-4o',
+            messages: [{ role: 'user', content: 'hi' }],
+        }, false)).rejects.toThrow(/Backend detail failure/);
+
+        // Cohere v2 object `message` envelope counts as a known success envelope
+        const cohereValid = {
+            id: 'cohere-1',
+            message: { role: 'assistant', content: [{ type: 'text', text: 'cohere ok' }] },
+            moderation: { flagged: false },
+        };
+        globalThis.fetch = jest.fn(async () => new Response(JSON.stringify(cohereValid), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+        }));
+        const cohereRaw = await ChatCompletionService.sendRequest({
+            stream: false,
+            chat_completion_source: 'cohere',
+            model: 'command-a-03-2025',
+            messages: [{ role: 'user', content: 'hi' }],
+        }, false);
+        expect(cohereRaw).toEqual(cohereValid);
+
+        // Streaming JSON fallback also surfaces HTTP 200 JSON error bodies before protocol parsing
+        for (const [payload, expectedRegex] of [
+            [{ quota_error: true }, /Quota error/i],
+            [{ error: false, detail: 'Rate limit exceeded' }, /Rate limit exceeded/],
+        ]) {
+            globalThis.fetch = jest.fn(async () => new Response(JSON.stringify(payload), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+            }));
+            const genFactory = await ChatCompletionService.sendRequest({
+                stream: true,
+                chat_completion_source: 'openai',
+                model: 'gpt-4o',
+                messages: [{ role: 'user', content: 'hi' }],
+            });
+            await expect((async () => {
+                for await (const chunk of genFactory()) {
+                    expect(chunk).toBeDefined();
+                }
+            })()).rejects.toThrow(expectedRegex);
+        }
     });
 
     test('streaming exposes toolSignatures on state and invokes tryParseStreamingError with quiet:true on frames', async () => {

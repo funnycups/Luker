@@ -10,6 +10,43 @@ import {
     wrapStreamFactoryWithActivityLease,
 } from './lib/request-activity-lease.js';
 
+function throwIfChatCompletionJsonError(response, json) {
+    const isPlainObj = Boolean(json && typeof json === 'object' && !Array.isArray(json));
+    const hasKnownSuccessEnvelope = isPlainObj && (
+        Array.isArray(json.choices)
+        || Array.isArray(json.candidates)
+        || Array.isArray(json.content)
+        || Array.isArray(json.output)
+        || Boolean(json.message && typeof json.message === 'object')
+    );
+    const allowEnvelopeErrorFields = !response.ok || !hasKnownSuccessEnvelope;
+    const topLevelError = isPlainObj && json.error ? json.error : null;
+    const arrayError = Array.isArray(json) && json[0]?.error ? json[0].error : null;
+    const quotaError = isPlainObj && json.quota_error ? json.quota_error : null;
+    const moderationError = isPlainObj && allowEnvelopeErrorFields && json.moderation ? json.moderation : null;
+    const rawDetail = isPlainObj && allowEnvelopeErrorFields ? json.detail : null;
+    const detailError = typeof rawDetail === 'string'
+        ? (rawDetail.trim().length > 0 ? rawDetail : null)
+        : (rawDetail || null);
+    const nativeMessageError = isPlainObj
+        && allowEnvelopeErrorFields
+        && typeof json.message === 'string' && json.message.trim().length > 0;
+    if (!response.ok || topLevelError || arrayError || quotaError || moderationError || detailError || nativeMessageError) {
+        const errObj = topLevelError || arrayError || moderationError || detailError;
+        let errMsg;
+        if (errObj) {
+            errMsg = extractProviderErrorMessage(errObj);
+        } else if (quotaError) {
+            errMsg = typeof quotaError === 'boolean' ? 'Quota error' : extractProviderErrorMessage(quotaError);
+        } else if (nativeMessageError) {
+            errMsg = json.message;
+        } else {
+            errMsg = 'Response not OK';
+        }
+        throw new Error(String(errMsg || 'Response not OK'));
+    }
+}
+
 export function createCompletionServices({
     getPresetManager,
     extractJsonFromData,
@@ -375,31 +412,7 @@ export function createCompletionServices({
                     });
 
                     const json = await response.json();
-                    const hasKnownSuccessEnvelope = !Array.isArray(json)
-                        && json && typeof json === 'object'
-                        && (Array.isArray(json.choices) || Array.isArray(json.candidates) || Array.isArray(json.content) || Array.isArray(json.output));
-                    const arrayError = Array.isArray(json) ? json[0]?.error : null;
-                    const quotaError = !Array.isArray(json) && json?.quota_error != null ? json.quota_error : null;
-                    const moderationError = !Array.isArray(json) && !hasKnownSuccessEnvelope && json?.moderation != null ? json.moderation : null;
-                    const detailError = !Array.isArray(json) && !hasKnownSuccessEnvelope && json?.detail != null ? json.detail : null;
-                    const nativeMessageError = !Array.isArray(json)
-                        && !hasKnownSuccessEnvelope
-                        && json && typeof json === 'object'
-                        && typeof json.message === 'string' && json.message.trim().length > 0;
-                    if (!response.ok || json?.error || arrayError || quotaError != null || moderationError != null || detailError != null || nativeMessageError) {
-                        const errObj = json?.error ?? arrayError ?? moderationError ?? detailError;
-                        let errMsg;
-                        if (errObj != null) {
-                            errMsg = extractProviderErrorMessage(errObj);
-                        } else if (quotaError != null) {
-                            errMsg = typeof quotaError === 'boolean' ? 'Quota error' : extractProviderErrorMessage(quotaError);
-                        } else if (nativeMessageError) {
-                            errMsg = json.message;
-                        } else {
-                            errMsg = 'Response not OK';
-                        }
-                        throw new Error(String(errMsg || 'Response not OK'));
-                    }
+                    throwIfChatCompletionJsonError(response, json);
 
                     if (!extractData) {
                         return json;
@@ -443,6 +456,7 @@ export function createCompletionServices({
                 const source = data.chat_completion_source || 'openai';
                 return wrapStreamFactoryWithActivityLease(leaseOptions, async function* streamJsonFallback() {
                     const json = await response.json();
+                    throwIfChatCompletionJsonError(response, json);
                     const protocol = resolveWireProtocol(source);
                     const turn = protocol
                         ? parseCompatChatCompletionResponse(protocol, json)
