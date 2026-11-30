@@ -351,7 +351,7 @@ describe('Strict protocol mismatch, malformed JSON, tool correlation, and premat
         expect(turn.citations).toEqual(['https://example.test/policy']);
     });
 
-    test('Cohere parsedTurnToChatCompletion does not duplicate tool_plan into both content and reasoning_content', () => {
+    test('Cohere non-streaming routes tool_plan strictly to reasoning and never leaks it into visible text', () => {
         const raw = {
             id: 'cohere-1',
             finish_reason: 'TOOL_CALL',
@@ -362,9 +362,15 @@ describe('Strict protocol mismatch, malformed JSON, tool correlation, and premat
             },
         };
         const turn = parseProtocolResponse('cohere', raw);
+        expect(turn.text).toBe('');
+        expect(turn.reasoning).toBe('Checking the harbor schedule.');
+        expect(turn.parts).toEqual([
+            { type: 'reasoning', kind: 'thinking', text: 'Checking the harbor schedule.' },
+            { type: 'tool_call', id: 'tc_1', name: 'get_tide', args: {} },
+        ]);
         const oai = parsedTurnToChatCompletion(turn, raw);
-        expect(oai.choices[0].message.content).toBe('Checking the harbor schedule.');
-        expect(oai.choices[0].message.reasoning_content).toBeUndefined();
+        expect(oai.choices[0].message.content).toBe('');
+        expect(oai.choices[0].message.reasoning_content).toBe('Checking the harbor schedule.');
     });
 
     test('OpenAI Responses non-streaming rejects status=failed even without error object', () => {

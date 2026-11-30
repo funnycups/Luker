@@ -246,13 +246,6 @@ export function parsedTurnToChatCompletion(turn, rawPayload = null) {
     if (turn.protocol === WIRE_PROTOCOLS.CLAUDE && Array.isArray(turn.nativeContentBlocks)) {
         reply.content = turn.nativeContentBlocks;
     }
-    if (turn.protocol === WIRE_PROTOCOLS.COHERE
-        && typeof rawPayload?.message?.tool_plan === 'string'
-        && rawPayload.message.tool_plan
-        && !message.reasoning_content
-        && message.content !== rawPayload.message.tool_plan) {
-        message.reasoning_content = rawPayload.message.tool_plan;
-    }
     if (turn.protocol === WIRE_PROTOCOLS.GEMINI && rawPayload?.candidates?.[0]?.content) {
         reply.responseContent = rawPayload.candidates[0].content;
     } else if (turn.protocol === WIRE_PROTOCOLS.GEMINI && Array.isArray(turn.nativeParts)) {
