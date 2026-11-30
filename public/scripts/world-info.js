@@ -42,6 +42,11 @@ import {
     WorldInfoTimedEffectsCore,
 } from './lib/world-info-scan-core.js';
 import { IncrementalBudgetCounter } from './lib/world-info-budget.js';
+import {
+    prepareWorldInfoEntriesFromBook,
+    cloneWorldInfoEntriesForLoadEvent,
+    finalizePreparedWorldInfoEntry,
+} from './lib/world-info-entry-prep.js';
 export { parseRegexFromString };
 import {
     WORLD_INFO_PROGRESSIVE_BATCH_SIZE,
@@ -256,7 +261,6 @@ export const DEFAULT_DEPTH = 4;
 export const DEFAULT_WEIGHT = 100;
 export const MAX_SCAN_DEPTH = 1000;
 const MAX_COMMENT_LENGTH = 100;
-const KNOWN_DECORATORS = ['@@activate', '@@dont_activate'];
 const WI_ACTIVATION_TRACE_SCAN_LIMIT = 12;
 const wiActivationTraceByScope = new Map();
 
@@ -542,7 +546,7 @@ async function refreshWorldInfoManagerSearchResults() {
     renderWorldInfoManager();
 
     const names = Array.isArray(world_names) ? [...world_names] : [];
-    const worldData = await loadWorldInfoBatch(names);
+    const worldData = await worldInfoPersistence.loadWorldInfoBatch(names, { clone: false });
 
     if (worldInfoManagerEntrySearchState.requestId !== requestId) {
         return;
@@ -1124,7 +1128,11 @@ const worldInfoPersistence = createWorldInfoPersistenceCoordinator({
     debounce,
     cancelDebounce,
     debounceTimeoutMs: debounce_timeout.relaxed,
-    onWorldInfoUpdated: (name, payload) => eventSource.emit(event_types.WORLDINFO_UPDATED, name, payload),
+    onWorldInfoUpdated: (name, payload) => {
+        const listenerCount = eventSource.events?.[event_types.WORLDINFO_UPDATED]?.length ?? 0;
+        const eventPayload = listenerCount > 1 && isPlainObject(payload) ? structuredClone(payload) : payload;
+        return eventSource.emit(event_types.WORLDINFO_UPDATED, name, eventPayload);
+    },
     onInvalidateSearch: () => invalidateWorldInfoManagerEntrySearch(),
     onRefreshEditor: async (name) => {
         if (!hasWorldInfoName(name)) {
@@ -1305,7 +1313,7 @@ export function setWorldInfoSettings(settings, data) {
         const hasWorldInfo = hasChatWorldInfoSelection();
         $('.chat_lorebook_button').toggleClass('world_set', hasWorldInfo);
         // Pre-cache the world info data for the chat for quicker first prompt generation
-        await getSortedEntries();
+        await preloadActiveWorldInfo();
     });
 
     eventSource.on(event_types.WORLDINFO_UPDATED, async (name, payload) => {
@@ -8526,7 +8534,37 @@ export async function createNewWorldInfo(worldName, { interactive = false } = {}
     return true;
 }
 
-async function getCharacterLore() {
+async function preloadActiveWorldInfo() {
+    const names = new Set();
+    if (Array.isArray(selected_world_info)) {
+        for (const worldName of selected_world_info) {
+            if (worldName) names.add(worldName);
+        }
+    }
+    const character = characters[this_chid];
+    const baseWorldName = character?.data?.extensions?.world;
+    if (baseWorldName) {
+        names.add(baseWorldName);
+    }
+    const fileName = getCharaFilename(this_chid);
+    const extraCharLore = world_info.charLore?.find((e) => e.name === fileName);
+    if (Array.isArray(extraCharLore?.extraBooks)) {
+        for (const worldName of extraCharLore.extraBooks) {
+            if (worldName) names.add(worldName);
+        }
+    }
+    for (const worldName of getChatWorldInfoNames()) {
+        if (worldName) names.add(worldName);
+    }
+    if (power_user.persona_description_lorebook) {
+        names.add(power_user.persona_description_lorebook);
+    }
+    if (names.size > 0) {
+        await worldInfoPersistence.loadWorldInfoBatch([...names], { prefetchOnly: true });
+    }
+}
+
+async function getCharacterLore({ forLoadEvent = false } = {}) {
     const character = characters[this_chid];
     const name = character?.name;
     const chatWorlds = getChatWorldInfoNames();
@@ -8553,8 +8591,9 @@ async function getCharacterLore() {
         !selected_world_info.includes(worldName)
         && !chatWorlds.includes(worldName)
         && power_user.persona_description_lorebook !== worldName);
-    const worldData = await loadWorldInfoBatch(worldsToLoad);
-    let entries = [];
+    const worldData = await worldInfoPersistence.loadWorldInfoBatch(worldsToLoad, { clone: false });
+    const extractEntries = forLoadEvent ? cloneWorldInfoEntriesForLoadEvent : prepareWorldInfoEntriesFromBook;
+    const entries = [];
     for (const worldName of worldsToSearch) {
         if (selected_world_info.includes(worldName)) {
             console.debug(`[WI] Character ${name}'s world ${worldName} is already activated in global world info! Skipping...`);
@@ -8572,8 +8611,10 @@ async function getCharacterLore() {
         }
 
         const data = worldData.get(worldName);
-        const newEntries = data ? Object.keys(data.entries).map((x) => data.entries[x]).map(({ uid, ...rest }) => ({ uid, world: worldName, ...rest })) : [];
-        entries = entries.concat(newEntries);
+        const newEntries = extractEntries(data, worldName);
+        for (let i = 0; i < newEntries.length; i++) {
+            entries.push(newEntries[i]);
+        }
 
         if (!newEntries.length) {
             console.debug(`[WI] Character ${name}'s world ${worldName} could not be found or is empty`);
@@ -8584,17 +8625,20 @@ async function getCharacterLore() {
     return entries;
 }
 
-async function getGlobalLore() {
+async function getGlobalLore({ forLoadEvent = false } = {}) {
     if (!selected_world_info?.length) {
         return [];
     }
 
-    const worldData = await loadWorldInfoBatch(selected_world_info);
-    let entries = [];
+    const worldData = await worldInfoPersistence.loadWorldInfoBatch(selected_world_info, { clone: false });
+    const extractEntries = forLoadEvent ? cloneWorldInfoEntriesForLoadEvent : prepareWorldInfoEntriesFromBook;
+    const entries = [];
     for (const worldName of selected_world_info) {
         const data = worldData.get(worldName);
-        const newEntries = data ? Object.keys(data.entries).map((x) => data.entries[x]).map(({ uid, ...rest }) => ({ uid, world: worldName, ...rest })) : [];
-        entries = entries.concat(newEntries);
+        const newEntries = extractEntries(data, worldName);
+        for (let i = 0; i < newEntries.length; i++) {
+            entries.push(newEntries[i]);
+        }
     }
 
     console.debug(`[WI] Global world info has ${entries.length} entries`, selected_world_info);
@@ -8602,7 +8646,7 @@ async function getGlobalLore() {
     return entries;
 }
 
-async function getChatLore() {
+async function getChatLore({ forLoadEvent = false } = {}) {
     const chatWorlds = getChatWorldInfoNames();
 
     if (!chatWorlds.length) {
@@ -8610,8 +8654,9 @@ async function getChatLore() {
     }
 
     const worldsToLoad = chatWorlds.filter((worldName) => !selected_world_info.includes(worldName));
-    const worldData = await loadWorldInfoBatch(worldsToLoad);
-    let entries = [];
+    const worldData = await worldInfoPersistence.loadWorldInfoBatch(worldsToLoad, { clone: false });
+    const extractEntries = forLoadEvent ? cloneWorldInfoEntriesForLoadEvent : prepareWorldInfoEntriesFromBook;
+    const entries = [];
 
     for (const worldName of chatWorlds) {
         if (selected_world_info.includes(worldName)) {
@@ -8620,8 +8665,10 @@ async function getChatLore() {
         }
 
         const data = worldData.get(worldName);
-        const newEntries = data ? Object.keys(data.entries).map((x) => data.entries[x]).map(({ uid, ...rest }) => ({ uid, world: worldName, ...rest })) : [];
-        entries = entries.concat(newEntries);
+        const newEntries = extractEntries(data, worldName);
+        for (let i = 0; i < newEntries.length; i++) {
+            entries.push(newEntries[i]);
+        }
     }
 
     console.debug(`[WI] Chat lore has ${entries.length} entries`, chatWorlds);
@@ -8629,7 +8676,7 @@ async function getChatLore() {
     return entries;
 }
 
-async function getPersonaLore() {
+async function getPersonaLore({ forLoadEvent = false } = {}) {
     const chatWorlds = getChatWorldInfoNames();
     const personaWorld = power_user.persona_description_lorebook;
 
@@ -8647,8 +8694,12 @@ async function getPersonaLore() {
         return [];
     }
 
-    const data = await loadWorldInfo(personaWorld);
-    const entries = data ? Object.keys(data.entries).map((x) => data.entries[x]).map(({ uid, ...rest }) => ({ uid, world: personaWorld, ...rest })) : [];
+    const resolvedName = resolveWorldInfoName(personaWorld);
+    const data = resolvedName
+        ? (await worldInfoPersistence.loadWorldInfoBatch([resolvedName], { clone: false })).get(resolvedName) ?? null
+        : null;
+    const extractEntries = forLoadEvent ? cloneWorldInfoEntriesForLoadEvent : prepareWorldInfoEntriesFromBook;
+    const entries = extractEntries(data, personaWorld);
 
     console.debug(`[WI] Persona lore has ${entries.length} entries`, [personaWorld]);
 
@@ -8657,19 +8708,20 @@ async function getPersonaLore() {
 
 export async function getSortedEntries({ isolated = false } = {}) {
     try {
+        const forLoadEvent = !isolated && Boolean(eventSource.events?.[event_types.WORLDINFO_ENTRIES_LOADED]?.length);
         const [
             globalLore,
             characterLore,
             chatLore,
             personaLore,
         ] = await Promise.all([
-            getGlobalLore(),
-            getCharacterLore(),
-            getChatLore(),
-            getPersonaLore(),
+            getGlobalLore({ forLoadEvent }),
+            getCharacterLore({ forLoadEvent }),
+            getChatLore({ forLoadEvent }),
+            getPersonaLore({ forLoadEvent }),
         ]);
 
-        if (!isolated) {
+        if (forLoadEvent) {
             await eventSource.emit(event_types.WORLDINFO_ENTRIES_LOADED, { globalLore, characterLore, chatLore, personaLore });
         }
 
@@ -8694,77 +8746,17 @@ export async function getSortedEntries({ isolated = false } = {}) {
         // Chat lore always goes first, then persona lore, then the rest
         entries = [...chatLore.sort(sortFn), ...personaLore.sort(sortFn), ...entries];
 
-        // Calculate hash and parse decorators. Split maps to preserve old hashes.
-        entries = entries.map((entry) => {
-            const [decorators, content] = parseDecorators(entry.content || '');
-            return { ...entry, decorators, content };
-        }).map((entry) => {
-            const hash = getStringHash(JSON.stringify(entry));
-            return { ...entry, hash };
-        });
+        if (forLoadEvent) {
+            entries = entries.map(finalizePreparedWorldInfoEntry);
+        }
 
         console.debug(`[WI] Found ${entries.length} world lore entries. Sorted by strategy`, Object.entries(world_info_insertion_strategy).find((x) => x[1] === world_info_character_strategy));
 
-        // Need to deep clone the entries to avoid modifying the cached data
-        return structuredClone(entries);
+        return entries;
     } catch (e) {
         console.error(e);
         return [];
     }
-}
-
-
-/**
- * Parse decorators from worldinfo content
- * @param {string} content The content to parse
- * @returns {[string[],string]} The decorators found in the content and the content without decorators
-*/
-function parseDecorators(content) {
-    /**
-     * Check if the decorator is known
-     * @param {string} data string to check
-     * @returns {boolean} true if the decorator is known
-    */
-    const isKnownDecorator = (data) => {
-        if (data.startsWith('@@@')) {
-            data = data.substring(1);
-        }
-
-        for (let i = 0; i < KNOWN_DECORATORS.length; i++) {
-            if (data.startsWith(KNOWN_DECORATORS[i])) {
-                return true;
-            }
-        }
-        return false;
-    };
-
-    if (content.startsWith('@@')) {
-        let newContent = content;
-        const splited = content.split('\n');
-        let decorators = [];
-        let fallbacked = false;
-
-        for (let i = 0; i < splited.length; i++) {
-            if (splited[i].startsWith('@@')) {
-                if (splited[i].startsWith('@@@') && !fallbacked) {
-                    continue;
-                }
-
-                if (isKnownDecorator(splited[i])) {
-                    decorators.push(splited[i].startsWith('@@@') ? splited[i].substring(1) : splited[i]);
-                    fallbacked = false;
-                } else {
-                    fallbacked = true;
-                }
-            } else {
-                newContent = splited.slice(i).join('\n');
-                break;
-            }
-        }
-        return [decorators, newContent];
-    }
-
-    return [[], content];
 }
 
 /**
@@ -11417,7 +11409,7 @@ export function initWorldInfo() {
             }
 
             try {
-                const dataByName = await loadWorldInfoBatch(worldNames);
+                const dataByName = await worldInfoPersistence.loadWorldInfoBatch(worldNames, { clone: false });
                 const files = [];
                 const missing = [];
 

@@ -220,6 +220,7 @@ export function handleObjectPatchWorkerMessage(workerState, data) {
         const operations = buildObjectPatchOperations(data?.previousState, data?.nextState, {
             maxOperations: normalizedMaxOperations,
             attachTests,
+            alreadyNormalized: data?.alreadyNormalized === true,
         });
         return { id, ok: true, operations };
     } catch (error) {

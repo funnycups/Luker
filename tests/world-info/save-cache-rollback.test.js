@@ -393,4 +393,80 @@ describe('world-info-cache-coordinator saveWorldInfo cache rollback and delete f
         expect(maxInFlight).toBeGreaterThan(1);
         expect(maxInFlight).toBeLessThanOrEqual(64);
     });
+
+    test('supports zero-clone prefetch and read-only batch loads while keeping external loadWorldInfo isolated', async () => {
+        const sourceBook = { entries: { 0: { uid: 0, content: 'clean-doc' } } };
+        const readCalls = [];
+        const cache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: true });
+        const coord = createWorldInfoPersistenceCoordinator({
+            worldInfoCache: cache,
+            readWorldInfoDocument: async (name) => {
+                readCalls.push(name);
+                return structuredClone(sourceBook);
+            },
+            debounce: (fn) => fn,
+        });
+
+        // Prefetch warms cache without returning cloned data
+        const prefetched = await coord.loadWorldInfoBatch(['BookPrefetch'], { prefetchOnly: true });
+        expect(prefetched.size).toBe(0);
+        expect(cache.has('BookPrefetch')).toBe(true);
+        expect(readCalls).toEqual(['BookPrefetch']);
+
+        // Read-only load returns cached reference directly without cloning
+        const ro1 = await coord.loadWorldInfoBatch(['BookPrefetch'], { clone: false });
+        const ro2 = await coord.loadWorldInfoBatch(['BookPrefetch'], { clone: false });
+        expect(ro1.get('BookPrefetch')).toBe(ro2.get('BookPrefetch'));
+        expect(ro1.get('BookPrefetch')).toBe(cache.peek('BookPrefetch'));
+
+        // External loadWorldInfo returns an isolated clone
+        const external = await coord.loadWorldInfo('BookPrefetch');
+        expect(external).not.toBe(cache.peek('BookPrefetch'));
+        external.entries[0].content = 'mutated-externally';
+        expect(cache.peek('BookPrefetch').entries[0].content).toBe('clean-doc');
+    });
+
+    test('debounced save avoids synchronous StructuredCloneMap clone on keystroke and still rolls back on failure', async () => {
+        const persisted = { entries: { 0: { uid: 0, content: 'persisted-v0' } } };
+        const cache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: true });
+        let flushDebounced = null;
+        const patchCalls = [];
+        const coord = createWorldInfoPersistenceCoordinator({
+            worldInfoCache: cache,
+            readWorldInfoDocument: async () => structuredClone(persisted),
+            buildObjectPatchOperationsAsync: async (prev, next, opts) => {
+                patchCalls.push({ prev, next, opts });
+                return [{ op: 'replace', path: '/entries/0/content', value: next.entries[0].content }];
+            },
+            debounce: (fn) => {
+                const wrapped = () => {
+                    flushDebounced = fn;
+                };
+                wrapped.cancel = () => {
+                    flushDebounced = null;
+                };
+                return wrapped;
+            },
+        });
+
+        await coord.loadWorldInfo('BookDebounce');
+        const setSpy = jest.spyOn(cache, 'set');
+        const getSpy = jest.spyOn(cache, 'get');
+
+        const draft = { entries: { 0: { uid: 0, content: 'typing-1' } } };
+        await coord.saveWorldInfo('BookDebounce', draft, false);
+        draft.entries[0].content = 'typing-2';
+        await coord.saveWorldInfo('BookDebounce', draft, false);
+
+        // Neither keystroke triggered cloning through StructuredCloneMap.get/set
+        expect(setSpy).not.toHaveBeenCalled();
+        expect(getSpy).not.toHaveBeenCalled();
+
+        // Flush fails -> rolls back cleanly to persisted-v0
+        globalThis.fetch = jest.fn(async () => ({ ok: false, status: 500 }));
+        await flushDebounced();
+        expect(patchCalls).toHaveLength(1);
+        expect(patchCalls[0].opts?.alreadyNormalized).toBe(true);
+        expect(cache.get('BookDebounce')).toEqual(persisted);
+    });
 });

@@ -12592,14 +12592,15 @@ export function buildObjectPatchOperations(previousState, nextState, options = {
     const maxOperations = Number.isInteger(options?.maxOperations) && options.maxOperations > 0
         ? options.maxOperations
         : 2000;
+    const alreadyNormalized = options?.alreadyNormalized === true;
     const next = isPlainObject(nextState) ? nextState : null;
     if (!next) {
         return [];
     }
     const previous = isPlainObject(previousState) ? previousState : {};
-    const operations = compareJsonPatch(previous, next);
+    const operations = compareJsonPatch(previous, next, { alreadyNormalized });
     if (operations.length > maxOperations) {
-        return [{ op: 'replace', path: '', value: cloneAsJsonWire(next) }];
+        return [{ op: 'replace', path: '', value: alreadyNormalized ? next : cloneAsJsonWire(next) }];
     }
     return attachDiffPatchTests(previous, operations);
 }
@@ -12680,10 +12681,11 @@ async function buildObjectPatchOperationsWithWorker(previousState, nextState, op
         ? options.timeoutMs
         : 15000;
     const attachTests = options?.attachTests !== false;
+    const alreadyNormalized = options?.alreadyNormalized === true;
 
     const worker = ensureObjectPatchWorker();
     if (!worker) {
-        return buildObjectPatchOperations(previousState, nextState, { maxOperations });
+        return buildObjectPatchOperations(previousState, nextState, { maxOperations, alreadyNormalized });
     }
 
     return await new Promise((resolve, reject) => {
@@ -12696,7 +12698,7 @@ async function buildObjectPatchOperationsWithWorker(previousState, nextState, op
         objectPatchWorkerPending.set(id, { resolve, reject, timeoutId });
 
         try {
-            worker.postMessage({ id, previousState, nextState, maxOperations, attachTests });
+            worker.postMessage({ id, previousState, nextState, maxOperations, attachTests, alreadyNormalized });
         } catch (error) {
             clearTimeout(timeoutId);
             objectPatchWorkerPending.delete(id);
@@ -12709,6 +12711,7 @@ export async function buildObjectPatchOperationsAsync(previousState, nextState, 
     const maxOperations = Number.isInteger(options?.maxOperations) && options.maxOperations > 0
         ? options.maxOperations
         : 2000;
+    const alreadyNormalized = options?.alreadyNormalized === true;
     const next = isPlainObject(nextState) ? nextState : null;
     if (!next) {
         return [];
@@ -12720,7 +12723,7 @@ export async function buildObjectPatchOperationsAsync(previousState, nextState, 
         return await buildObjectPatchOperationsWithWorker(previous, next, options);
     } catch (error) {
         console.warn('Falling back to synchronous object patch diff', error);
-        return buildObjectPatchOperations(previous, next, { maxOperations });
+        return buildObjectPatchOperations(previous, next, { maxOperations, alreadyNormalized });
     }
 }
 
