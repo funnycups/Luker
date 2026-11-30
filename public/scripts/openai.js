@@ -84,6 +84,7 @@ import {
     parseCompatChatCompletionResponse,
     parsedTurnToChatCompletion,
     resolveWireProtocol,
+    syncParsedTurnIntoStreamState,
 } from './lib/protocol-parser/index.js';
 import { resolveStreamingToolReplyTarget } from './lib/streaming-tool-reply.js';
 import { readPresetDocument } from './named-resource-read.js';
@@ -4810,60 +4811,7 @@ async function sendOpenAIRequest(type, messages, signal, {
                 }
                 return changed;
             };
-            const syncTurnIntoState = (turn) => {
-                let changed = false;
-                if (turn.signature && state.signature !== turn.signature) {
-                    state.signature = turn.signature;
-                    changed = true;
-                }
-                const syncArrayField = (key, incoming) => {
-                    if (!Array.isArray(incoming) || incoming.length === 0) return;
-                    const prevJson = Array.isArray(state[key]) && state[key].length > 0 ? JSON.stringify(state[key]) : '';
-                    const nextJson = JSON.stringify(incoming);
-                    if (prevJson !== nextJson) changed = true;
-                    state[key] = incoming;
-                };
-                syncArrayField('reasoningBlocks', turn.reasoningBlocks);
-                syncArrayField('reasoningDetails', turn.reasoningDetails);
-                syncArrayField('nativeParts', turn.nativeParts);
-                syncArrayField('nativeContentBlocks', turn.nativeContentBlocks);
-                syncArrayField('responsesOutputItems', turn.responsesOutputItems);
-                syncArrayField('citations', turn.citations);
-                if (turn.refusal && state.refusal !== turn.refusal) {
-                    state.refusal = turn.refusal;
-                    changed = true;
-                }
-                if (turn.usage) {
-                    if (JSON.stringify(state.usage) !== JSON.stringify(turn.usage)) changed = true;
-                    state.usage = turn.usage;
-                }
-                if (turn.finishReason && state.finishReason !== turn.finishReason) {
-                    state.finishReason = turn.finishReason;
-                    changed = true;
-                }
-                if (turn.nativeFinishReason && state.nativeFinishReason !== turn.nativeFinishReason) {
-                    state.nativeFinishReason = turn.nativeFinishReason;
-                    changed = true;
-                }
-                if (turn.stopSequence && state.stopSequence !== turn.stopSequence) {
-                    state.stopSequence = turn.stopSequence;
-                    changed = true;
-                }
-                if (turn.stopDetails && JSON.stringify(state.stopDetails) !== JSON.stringify(turn.stopDetails)) {
-                    state.stopDetails = turn.stopDetails;
-                    changed = true;
-                }
-                if (Array.isArray(turn.toolCalls) && turn.toolCalls.length > 0) {
-                    const prevJson = Array.isArray(toolCalls[0]) ? JSON.stringify(toolCalls[0]) : '';
-                    const nextJson = JSON.stringify(turn.toolCalls);
-                    if (prevJson !== nextJson) changed = true;
-                    toolCalls[0] = turn.toolCalls;
-                }
-                if (syncToolSignaturesFromTurn(turn)) {
-                    changed = true;
-                }
-                return changed;
-            };
+            const syncTurnIntoState = (turn) => syncParsedTurnIntoStreamState(state, toolCalls, turn);
             const getToolCallPreview = () => {
                 if (!replyPreview || previewSuperseded) {
                     return undefined;

@@ -11,6 +11,7 @@ import {
     parseProtocolResponse,
     parsedTurnToChatCompletion,
     resolveWireProtocol,
+    syncParsedTurnIntoStreamState,
 } from '../public/scripts/lib/protocol-parser/index.js';
 import {
     completeInspection,
@@ -1181,5 +1182,71 @@ describe('Strict protocol mismatch, malformed JSON, tool correlation, and premat
         expect(extractChatCompletionErrorMessage({ error: 'plain err' }, okResp)).toBe('plain err');
         expect(extractChatCompletionErrorMessage({ error: {} }, okResp)).toBe('Unknown error');
         expect(extractChatCompletionErrorMessage({ error: {} }, badResp)).toBe('Bad Request');
+    });
+
+    test('syncParsedTurnIntoStreamState clears toolCalls, array state fields, and toolSignatures when incoming turn fields become empty', () => {
+        const state = {
+            signature: '',
+            reasoningBlocks: [{ type: 'thinking', thinking: 'a', signature: 's1' }],
+            reasoningDetails: [{ type: 'reasoning.encrypted', id: 'call_1', data: 'sig1' }],
+            toolSignatures: { call_1: 'sig1' },
+            nativeParts: [{ text: 'part1' }],
+            nativeContentBlocks: [{ type: 'text', text: 'blk1' }],
+            responsesOutputItems: [{ type: 'message', content: [] }],
+            citations: [{ url: 'https://example.com' }],
+            refusal: '',
+            usage: null,
+            finishReason: null,
+            nativeFinishReason: null,
+            stopSequence: null,
+            stopDetails: null,
+        };
+        const toolCalls = [[{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }]];
+
+        const changed = syncParsedTurnIntoStreamState(state, toolCalls, {
+            signature: null,
+            reasoningBlocks: null,
+            reasoningDetails: null,
+            nativeParts: null,
+            nativeContentBlocks: null,
+            responsesOutputItems: null,
+            citations: null,
+            refusal: null,
+            usage: null,
+            finishReason: 'stop',
+            nativeFinishReason: 'stop',
+            stopSequence: null,
+            stopDetails: null,
+            toolCalls: [],
+        });
+
+        expect(changed).toBe(true);
+        expect(toolCalls).toEqual([]);
+        expect(state.reasoningBlocks).toEqual([]);
+        expect(state.reasoningDetails).toEqual([]);
+        expect(state.toolSignatures).toEqual({});
+        expect(state.nativeParts).toEqual([]);
+        expect(state.nativeContentBlocks).toEqual([]);
+        expect(state.responsesOutputItems).toBeNull();
+        expect(state.citations).toEqual([]);
+        expect(state.finishReason).toBe('stop');
+
+        // Re-syncing the same empty turn reports no further change
+        expect(syncParsedTurnIntoStreamState(state, toolCalls, {
+            signature: null,
+            reasoningBlocks: null,
+            reasoningDetails: null,
+            nativeParts: null,
+            nativeContentBlocks: null,
+            responsesOutputItems: null,
+            citations: null,
+            refusal: null,
+            usage: null,
+            finishReason: 'stop',
+            nativeFinishReason: 'stop',
+            stopSequence: null,
+            stopDetails: null,
+            toolCalls: [],
+        })).toBe(false);
     });
 });

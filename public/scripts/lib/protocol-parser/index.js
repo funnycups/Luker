@@ -354,6 +354,102 @@ export function getSseEventName(event) {
 }
 
 /**
+ * Sync a full ParsedTurn snapshot into a streaming consumer's mutable `state`
+ * and `toolCalls` buffers, clearing array fields, `toolCalls`, and stale
+ * `toolSignatures` whenever the incoming snapshot no longer contains them.
+ *
+ * @param {Record<string, any>} state
+ * @param {any[]} toolCalls
+ * @param {Record<string, any>} turn
+ * @returns {boolean} True when any tracked field changed
+ */
+export function syncParsedTurnIntoStreamState(state, toolCalls, turn) {
+    if (!turn || typeof turn !== 'object') return false;
+    let changed = false;
+    if (turn.signature && state.signature !== turn.signature) {
+        state.signature = turn.signature;
+        changed = true;
+    }
+    const syncArrayField = (key, incoming, emptyValue = []) => {
+        const nextHasItems = Array.isArray(incoming) && incoming.length > 0;
+        const prevHasItems = Array.isArray(state[key]) && state[key].length > 0;
+        if (!nextHasItems) {
+            if (prevHasItems) {
+                state[key] = emptyValue;
+                changed = true;
+            }
+            return;
+        }
+        const prevJson = prevHasItems ? JSON.stringify(state[key]) : '';
+        const nextJson = JSON.stringify(incoming);
+        if (prevJson !== nextJson) changed = true;
+        state[key] = incoming;
+    };
+    syncArrayField('reasoningBlocks', turn.reasoningBlocks, []);
+    syncArrayField('reasoningDetails', turn.reasoningDetails, []);
+    syncArrayField('nativeParts', turn.nativeParts, []);
+    syncArrayField('nativeContentBlocks', turn.nativeContentBlocks, []);
+    syncArrayField('responsesOutputItems', turn.responsesOutputItems, null);
+    syncArrayField('citations', turn.citations, []);
+    if (turn.refusal && state.refusal !== turn.refusal) {
+        state.refusal = turn.refusal;
+        changed = true;
+    }
+    if (turn.usage) {
+        if (JSON.stringify(state.usage) !== JSON.stringify(turn.usage)) changed = true;
+        state.usage = turn.usage;
+    }
+    if (turn.finishReason && state.finishReason !== turn.finishReason) {
+        state.finishReason = turn.finishReason;
+        changed = true;
+    }
+    if (turn.nativeFinishReason && state.nativeFinishReason !== turn.nativeFinishReason) {
+        state.nativeFinishReason = turn.nativeFinishReason;
+        changed = true;
+    }
+    if (turn.stopSequence && state.stopSequence !== turn.stopSequence) {
+        state.stopSequence = turn.stopSequence;
+        changed = true;
+    }
+    if (turn.stopDetails && JSON.stringify(state.stopDetails) !== JSON.stringify(turn.stopDetails)) {
+        state.stopDetails = turn.stopDetails;
+        changed = true;
+    }
+    if (Array.isArray(turn.toolCalls) && turn.toolCalls.length > 0) {
+        const prevJson = Array.isArray(toolCalls[0]) ? JSON.stringify(toolCalls[0]) : '';
+        const nextJson = JSON.stringify(turn.toolCalls);
+        if (prevJson !== nextJson) changed = true;
+        toolCalls[0] = turn.toolCalls;
+    } else if (toolCalls.length > 0) {
+        toolCalls.length = 0;
+        changed = true;
+    }
+    const nextToolSignatures = {};
+    if (Array.isArray(turn.reasoningDetails)) {
+        for (const detail of turn.reasoningDetails) {
+            if (detail?.type === 'reasoning.encrypted'
+                && typeof detail.data === 'string' && detail.data
+                && typeof detail.id === 'string' && /^(tool_|call_)/.test(detail.id)) {
+                nextToolSignatures[detail.id] = detail.data;
+            }
+        }
+    }
+    if (Array.isArray(turn.toolCalls)) {
+        for (const tc of turn.toolCalls) {
+            if (typeof tc?.id === 'string' && tc.id
+                && typeof tc?.signature === 'string' && tc.signature) {
+                nextToolSignatures[tc.id] = tc.signature;
+            }
+        }
+    }
+    if (JSON.stringify(state.toolSignatures || {}) !== JSON.stringify(nextToolSignatures)) {
+        state.toolSignatures = nextToolSignatures;
+        changed = true;
+    }
+    return changed;
+}
+
+/**
  * Determine whether a ParsedTurn contains no assistant output at all (no text,
  * no refusal, no tool calls, no images).
  * @param {object|null|undefined} turn
