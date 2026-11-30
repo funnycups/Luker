@@ -550,6 +550,8 @@ function markEntryAborted(entry, reason) {
         entry.plainTextFunctionCall.error = entry.error;
         entry.plainTextFunctionCall.finalStatus = 'aborted';
     }
+    inspectorLedger.retouch(entry);
+    enforceByteBudget();
     emitEntryUpsert(entry);
     return true;
 }
@@ -1356,6 +1358,8 @@ export function failImageInspection(request, errorMessage, httpStatus) {
     entry.durationMs = Date.now() - entry.timestamp;
     entry.httpStatus = httpStatus ?? null;
     entry.error = redactText(errorMessage || 'Unknown error');
+    inspectorLedger.retouch(entry);
+    enforceByteBudget();
     emitEntryUpsert(entry);
 }
 
@@ -1548,6 +1552,8 @@ export function completeEmbeddingInspection(request, resultMeta) {
         if (Number.isFinite(resultMeta.vectorDim)) entry.vectorDim = resultMeta.vectorDim;
         if (Array.isArray(resultMeta.hits)) entry.hits = resultMeta.hits;
     }
+    inspectorLedger.retouch(entry);
+    enforceByteBudget();
     emitEntryUpsert(entry);
 }
 
@@ -1567,6 +1573,8 @@ export function failEmbeddingInspection(request, errorMessage, httpStatus) {
     entry.durationMs = Date.now() - entry.timestamp;
     entry.httpStatus = httpStatus ?? null;
     entry.error = redactText(errorMessage || 'Unknown error');
+    inspectorLedger.retouch(entry);
+    enforceByteBudget();
     emitEntryUpsert(entry);
 }
 
