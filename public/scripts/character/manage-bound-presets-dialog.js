@@ -364,9 +364,9 @@ export async function openClearWithSalvageDialog(character) {
         const savedCount = saveRows.length;
         const characterName = getCharacterName(character);
         if (savedCount > 0) {
-            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${characterName}'. ${savedCount} saved to global preset library.`);
+            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${characterName}'. ${savedCount} saved to global preset library.`, '', { escapeHtml: true });
         } else {
-            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${characterName}'.`);
+            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${characterName}'.`, '', { escapeHtml: true });
         }
         return true;
     }

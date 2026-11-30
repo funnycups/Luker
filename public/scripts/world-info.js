@@ -8296,10 +8296,10 @@ async function updateWorldInfoLinks(oldName, newName, { retargetPersonaLore } = 
                 }
 
                 const characterName = getCharacterName(character);
-                toastr.success(`Successfully updated link for ${characterName}.`);
+                toastr.success(`Successfully updated link for ${characterName}.`, '', { escapeHtml: true });
             } catch (e) {
                 const characterName = getCharacterName(character);
-                toastr.error(`Failed to update link for ${characterName}.`);
+                toastr.error(`Failed to update link for ${characterName}.`, '', { escapeHtml: true });
                 console.error(`Backend update for character ${characterName} failed:`, e);
             }
         }
@@ -10325,7 +10325,7 @@ export function checkEmbeddedWorld(chid) {
                 toastr.info(
                     'To import and use it, select "Import Card Lore" in the "More..." dropdown menu on the character panel.',
                     `${getCharacterName(characters[chid])} has an embedded World/Lorebook`,
-                    { timeOut: 5000, extendedTimeOut: 10000 },
+                    { timeOut: 5000, extendedTimeOut: 10000, escapeHtml: true },
                 );
             }
         }

@@ -2721,6 +2721,11 @@ export function getCharacterSource(chId = this_chid) {
     return '';
 }
 
+function sanitizeDefaultChatPrefix(rawName) {
+    const cleaned = DOMPurify.sanitize(String(rawName ?? ''), { ALLOWED_TAGS: [] }).trim();
+    return cleaned || neutralCharacterName;
+}
+
 export async function getCharacters() {
     const primedCharacterPayload = primedCharacters;
     primedCharacters = null;
@@ -2768,7 +2773,7 @@ export async function getCharacters() {
 
             // For dropped-in cards
             if (!characters[i].chat) {
-                characters[i].chat = `${getCharacterName(characters[i])} - ${humanizedDateTime()}`;
+                characters[i].chat = `${sanitizeDefaultChatPrefix(getCharacterName(characters[i]))} - ${humanizedDateTime()}`;
             }
 
             // Carry the pre-rebuild pointer across when the client was
@@ -2807,7 +2812,7 @@ async function getReplacementCharacterChatName(character) {
     chats.sort((a, b) => sortMoments(timestampToMoment(a.last_mes), timestampToMoment(b.last_mes)));
     return chats.length && typeof chats[0] === 'object'
         ? chats[0].file_name.replace(/\.jsonl$/i, '')
-        : `${getCharacterName(character)} - ${humanizedDateTime()}`;
+        : `${sanitizeDefaultChatPrefix(getCharacterName(character))} - ${humanizedDateTime()}`;
 }
 
 async function getRawCharacterChatSnapshot(characterId, fileName) {
@@ -17188,7 +17193,7 @@ async function createNewCharacterChatForContext(context) {
         return '';
     }
 
-    const prefix = String(context?.characterName || getCharacterName(character) || name2 || neutralCharacterName).trim() || neutralCharacterName;
+    const prefix = sanitizeDefaultChatPrefix(context?.characterName || getCharacterName(character) || name2);
     const newChatName = `${prefix} - ${humanizedDateTime()}`;
 
     if (isCurrentChatFileActionContextActive(context)) {
@@ -17356,10 +17361,10 @@ export function select_rm_info(type, charId, previousCharId = null) {
     }
 
     if (type === 'char_delete') {
-        toastr.warning(t`Character Deleted: ${displayName}`);
+        toastr.warning(t`Character Deleted: ${displayName}`, '', { escapeHtml: true });
     }
     if (type === 'char_create') {
-        toastr.success(t`Character Created: ${displayName}`);
+        toastr.success(t`Character Created: ${displayName}`, '', { escapeHtml: true });
     }
     if (type === 'group_create') {
         toastr.success(t`Group Created`);
@@ -17369,7 +17374,7 @@ export function select_rm_info(type, charId, previousCharId = null) {
     }
 
     if (type === 'char_import') {
-        toastr.success(t`Character Imported: ${displayName}`);
+        toastr.success(t`Character Imported: ${displayName}`, '', { escapeHtml: true });
     }
 
     selectRightMenuWithAnimation('rm_characters_block');
