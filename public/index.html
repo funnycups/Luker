@@ -5177,6 +5177,19 @@
                             </select>
                         </div>
                         <small id="version_display"></small>
+                        <div id="luker_update_controls" class="flex-container alignitemscenter" hidden style="display: none;">
+                            <label for="luker_update_ring" class="margin0" data-i18n="Update Channel">Update Channel</label>
+                            <select id="luker_update_ring" class="margin0 text_pole widthNatural">
+                                <option value="" disabled selected data-i18n="Not set">Not set</option>
+                                <option value="release" data-i18n="Release">Release</option>
+                                <option value="prerelease" data-i18n="Pre-release">Pre-release</option>
+                                <option value="dev" data-i18n="Dev">Dev</option>
+                            </select>
+                            <button id="luker_check_update_button" type="button" class="menu_button menu_button_icon margin0">
+                                <i class="fa-fw fa-solid fa-arrows-rotate"></i>
+                                <span data-i18n="Check for Updates">Check for Updates</span>
+                            </button>
+                        </div>
                     </div>
                     <div name="UserSettingsRowTwo" class="flex-container flexFlowRow">
                         <div id="account_controls" class="flex-container">
@@ -5484,10 +5497,6 @@
                                 <label for="luker_open_external_links_in_browser" class="checkbox_label" title="Open external links in the system browser" data-i18n="[title]Open external links in the system browser">
                                     <input id="luker_open_external_links_in_browser" type="checkbox" />
                                     <small data-i18n="Open external links in the system browser">Open external links in the system browser</small>
-                                </label>
-                                <label for="luker_check_beta_updates" class="checkbox_label" title="Include beta and RC releases in update checks." data-i18n="[title]Include beta and RC releases in update checks.">
-                                    <input id="luker_check_beta_updates" type="checkbox" />
-                                    <small data-i18n="Check for pre-release updates">Check for pre-release updates</small>
                                 </label>
                             </div>
                         </div>

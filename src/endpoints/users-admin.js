@@ -39,10 +39,16 @@ import {
     fetchLatestApkReleaseInfo,
     fetchLatestRelease,
     getGitUpdateStatus,
+    normalizeGitTagTarget,
     normalizeNpmUpdateTarget,
     selectDesktopAsset,
     startGitUpdate,
 } from '../updater.js';
+import {
+    getUpdateRing,
+    normalizeUpdateRing,
+    saveUpdateRing,
+} from '../update-settings.js';
 import {
     createAnnouncement,
     deleteAnnouncement,
@@ -288,6 +294,32 @@ router.post('/update/status', requireAdminMiddleware, async (request, response) 
     }
 });
 
+function resolveIncludePrerelease(body) {
+    const rawRing = body?.ring;
+    if (rawRing !== undefined && rawRing !== null) {
+        const ring = normalizeUpdateRing(rawRing);
+        if (!ring) {
+            return { error: 'Invalid update ring. Expected release, prerelease, or dev.' };
+        }
+        return { includePrerelease: ring === 'prerelease' };
+    }
+    return { includePrerelease: body?.includePrerelease === true };
+}
+
+router.post('/update/ring', requireAdminMiddleware, async (request, response) => {
+    try {
+        const ring = normalizeUpdateRing(request.body?.ring);
+        if (!ring) {
+            return response.status(400).json({ error: 'Invalid update ring. Expected release, prerelease, or dev.' });
+        }
+        const saved = await saveUpdateRing(ring);
+        return response.json(saved);
+    } catch (error) {
+        console.error('Save update ring failed:', error);
+        return response.sendStatus(500);
+    }
+});
+
 router.post('/update/start', requireAdminMiddleware, async (request, response) => {
     try {
         const rawTargetVersion = request.body?.targetVersion;
@@ -298,8 +330,30 @@ router.post('/update/start', requireAdminMiddleware, async (request, response) =
                 return response.status(400).json({ error: 'Invalid target version' });
             }
         }
-        const includePrerelease = request.body?.includePrerelease !== false;
-        const result = startGitUpdate({ targetVersion, includePrerelease });
+
+        const rawTargetTag = request.body?.targetTag;
+        let targetTag = null;
+        if (rawTargetTag !== undefined && rawTargetTag !== null && rawTargetTag !== '') {
+            targetTag = normalizeGitTagTarget(rawTargetTag);
+            if (!targetTag) {
+                return response.status(400).json({ error: 'Invalid target tag' });
+            }
+        }
+
+        let ring = null;
+        if (request.body?.ring !== undefined && request.body?.ring !== null && request.body?.ring !== '') {
+            ring = normalizeUpdateRing(request.body.ring);
+            if (!ring) {
+                return response.status(400).json({ error: 'Invalid update ring. Expected release, prerelease, or dev.' });
+            }
+        } else {
+            ring = await getUpdateRing();
+            if (!ring) {
+                return response.status(400).json({ error: 'Update ring is not configured' });
+            }
+        }
+
+        const result = startGitUpdate({ ring, targetTag, targetVersion });
         if (!result.started) {
             return response.status(409).json({ error: String(result.reason || 'already_running'), ...result });
         }
@@ -312,11 +366,15 @@ router.post('/update/start', requireAdminMiddleware, async (request, response) =
 
 router.post('/update/apk-latest', requireAdminMiddleware, async (request, response) => {
     try {
+        const { includePrerelease, error: ringError } = resolveIncludePrerelease(request.body);
+        if (ringError) {
+            return response.status(400).json({ error: ringError });
+        }
         const abis = Array.isArray(request.body?.abis)
             ? request.body.abis.map(abi => String(abi || '').trim()).filter(Boolean)
             : [];
         const release = await fetchLatestApkReleaseInfo({
-            includePrerelease: request.body?.includePrerelease === true,
+            includePrerelease,
             abis,
         });
         return response.json(release);
@@ -328,12 +386,16 @@ router.post('/update/apk-latest', requireAdminMiddleware, async (request, respon
 
 router.post('/update/desktop-latest', requireAdminMiddleware, async (request, response) => {
     try {
+        const { includePrerelease, error: ringError } = resolveIncludePrerelease(request.body);
+        if (ringError) {
+            return response.status(400).json({ error: ringError });
+        }
         const platform = String(request.body?.platform || '');
         const arch = String(request.body?.arch || '');
         const flavour = String(request.body?.flavour || '');
 
         const release = await fetchLatestRelease({
-            includePrerelease: request.body?.includePrerelease === true,
+            includePrerelease,
         });
         if (!release) {
             return response.status(400).json({ error: 'The repository has no published release.' });

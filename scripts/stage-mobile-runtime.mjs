@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { resolveGitBuildMeta, writeBuildMetaFile } from './build-meta.mjs';
 
 export const RUNTIME_TREE_VERSION_FILE = '.runtime-tree-version';
 export const PACKAGED_RUNTIME_TREE_VERSION_FILE = 'runtime-tree-version.txt';
@@ -546,6 +547,7 @@ export function writeDeterministicTar(sourceDir, tarFilePath) {
  * @param {string} [options.tarSizeFilePath]
  * @param {string} [options.versionFilePath]
  * @param {Function} [options.execFileSyncImpl]
+ * @param {NodeJS.ProcessEnv} [options.env]
  */
 export function stageMobileRuntime({
     repoRoot,
@@ -555,6 +557,7 @@ export function stageMobileRuntime({
     tarSizeFilePath = null,
     versionFilePath = null,
     execFileSyncImpl = execFileSync,
+    env = process.env,
 }) {
     if (!repoRoot || !outputDir) {
         throw new Error('stageMobileRuntime requires repoRoot and outputDir');
@@ -739,6 +742,9 @@ export function stageMobileRuntime({
     }
 
     copyPrunedNodeModules(nodeModulesSrc, nodeModulesDst, '');
+
+    writeBuildMetaFile(outputDir, resolveGitBuildMeta(repoRoot, env, execFileSyncImpl));
+    fileCount += 1;
 
     const treeVersion = writeRuntimeTreeVersionFile(outputDir, versionFilePath);
     let tarBytes = 0;

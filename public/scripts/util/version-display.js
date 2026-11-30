@@ -41,19 +41,28 @@ export function formatCompactVersion(version) {
 
 /**
  * Formats the main Luker display version shown on the welcome screen and
- * settings panel, matching the git `'branch' (sha)` layout for npm `@dev` builds.
+ * settings panel, matching the git `'branch' (sha)` layout for npm `@dev` builds
+ * and formatting detached `HEAD` checkouts cleanly.
  * @param {unknown} lukerVersion
- * @param {{ gitBranch?: string | null, gitRevision?: string | null }} [meta]
+ * @param {{ gitBranch?: string | null, gitRevision?: string | null, gitTag?: string | null }} [meta]
  * @returns {string}
  */
-export function formatLukerDisplayVersion(lukerVersion, { gitBranch = null, gitRevision = null } = {}) {
+export function formatLukerDisplayVersion(lukerVersion, { gitBranch = null, gitRevision = null, gitTag = null } = {}) {
     const raw = String(lukerVersion ?? '').trim();
-    if (gitRevision && gitBranch) {
-        return `Luker ${raw} '${gitBranch}' (${gitRevision})`;
-    }
     const dev = parseNpmDevVersion(raw);
     if (dev) {
         return `Luker ${dev.baseVersion} 'dev' (${dev.sha})`;
+    }
+    if (gitRevision && gitBranch) {
+        if (gitBranch === 'HEAD') {
+            return gitTag
+                ? `Luker ${raw} '${gitTag}' (${gitRevision})`
+                : `Luker ${raw} (${gitRevision})`;
+        }
+        return `Luker ${raw} '${gitBranch}' (${gitRevision})`;
+    }
+    if (gitRevision) {
+        return `Luker ${raw} (${gitRevision})`;
     }
     return `Luker ${raw}`;
 }

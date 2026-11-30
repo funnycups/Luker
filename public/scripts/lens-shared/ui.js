@@ -25,6 +25,10 @@ const SHARED_ICON_PATHS = {
     moon: 'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z',
     chevronDown: 'M6 9l6 6 6-6',
     chevronRight: 'M9 6l6 6-6 6',
+    download: 'M12 4v11M7 10l5 5 5-5M5 16v3h14v-3',
+    arrowUp: 'M12 19V5M6 11l6-6 6 6',
+    externalLink: 'M14 4h6v6M10 14L20 4M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6',
+    terminal: 'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM8 10l3 2.5L8 15M13 15h4',
     image: `M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM4 16l4.5-4.5 3.5 3.5 3-3 5 5${circle(9, 9.5, 1.3)}`,
 };
 

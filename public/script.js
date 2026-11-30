@@ -378,7 +378,8 @@ import { clearItemizedPrompts, deleteItemizedPromptForMessage, deleteItemizedPro
 import { getSystemMessageByType, initSystemMessages, SAFETY_CHAT, sendSystemMessage, system_message_types, system_messages } from './scripts/system-messages.js';
 import { initAnnouncements, whenCriticalAnnouncementsDone } from './scripts/announcements.js';
 import { initWhatsNew } from './scripts/whats-new.js';
-import { formatCompactVersion, formatLukerDisplayVersion } from './scripts/util/version-display.js';
+import { createUpdateCenterController } from './scripts/update-center.js';
+import { formatLukerDisplayVersion } from './scripts/util/version-display.js';
 import { event_types, eventSource } from './scripts/events.js';
 import {
     settleChatChanged,
@@ -1012,6 +1013,11 @@ let chatSaveTimeout;
 let importFlashTimeout;
 export let isChatSaving = false;
 let firstRun = false;
+let firstRunOnboardingPromise = Promise.resolve();
+
+export function whenFirstRunOnboardingDone() {
+    return firstRunOnboardingPromise;
+}
 export let settingsReady = false;
 let currentVersion = '0.0.0';
 export let displayVersion = 'Luker';
@@ -1485,445 +1491,69 @@ export { extension_prompt_types, extension_prompt_roles };
 
 export const MAX_INJECTION_DEPTH = 10000;
 
+let latestClientVersionData = null;
+let userControlsReady = false;
+
+function syncUpdateCenterControls() {
+    const controlsEl = document.getElementById('luker_update_controls');
+    const ringSelect = document.getElementById('luker_update_ring');
+    const show = userControlsReady
+        && Boolean(latestClientVersionData)
+        && latestClientVersionData.updateCheckDisabled !== true
+        && isAdmin();
+    if (controlsEl instanceof HTMLElement) {
+        controlsEl.hidden = !show;
+        $(controlsEl).toggle(show);
+    }
+    if (ringSelect instanceof HTMLSelectElement) {
+        const ringValue = typeof latestClientVersionData?.updateRing === 'string'
+            ? latestClientVersionData.updateRing
+            : '';
+        const placeholderOption = ringSelect.querySelector('option[value=""]');
+        if (placeholderOption instanceof HTMLOptionElement) {
+            placeholderOption.hidden = Boolean(ringValue);
+        }
+        ringSelect.value = ringValue;
+    }
+}
+
+const updateCenter = createUpdateCenterController({
+    getRequestHeaders,
+    isAdmin,
+    getVersionData: async () => latestClientVersionData ?? await getClientVersion(),
+    onRingPersisted: (ring) => {
+        if (latestClientVersionData) {
+            latestClientVersionData.updateRing = ring;
+        }
+        syncUpdateCenterControls();
+    },
+    translate,
+});
+
 async function getClientVersion() {
     try {
         const response = await fetch('/version');
         const data = await response.json();
+        latestClientVersionData = data;
         CLIENT_VERSION = data.agent;
         EXTENSIONS_CLIENT_VERSION = data.compatAgent || data.agent || EXTENSIONS_CLIENT_VERSION;
         const lukerVersion = data.lukerVersion || data.pkgVersion;
         displayVersion = formatLukerDisplayVersion(lukerVersion, {
             gitBranch: data.gitBranch,
             gitRevision: data.gitRevision,
+            gitTag: data.gitTag,
         });
         currentVersion = lukerVersion;
 
         const stCompatVersion = data.stCompatVersion || '1.19.1';
         $('#version_display').text(`${displayVersion} · SillyTavern ${stCompatVersion}`);
         $('#version_display_welcome').text(displayVersion);
+        syncUpdateCenterControls();
 
         return data;
     } catch (err) {
         console.error('Couldn\'t get client version', err);
         return null;
-    }
-}
-
-async function doLukerUpdateCheck(versionData) {
-    if (!versionData) {
-        return;
-    }
-
-    if (versionData.updateCheckDisabled === true) {
-        return;
-    }
-
-    try {
-        const response = await fetch('/api/system/update-check', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({
-                includePrerelease: power_user.luker_check_beta_updates !== false,
-            }),
-        });
-        if (!response.ok) return;
-        const updateData = await response.json();
-
-        if (updateData.isLatest !== false) {
-            return;
-        }
-
-        const combinedData = { ...versionData, ...updateData };
-
-        if (combinedData.isDocker === true) {
-            if (lukerUpdatePromptShown) {
-                return;
-            }
-            lukerUpdatePromptShown = true;
-            toastr.info(
-                t`A Luker update is available for this Docker deployment. Pull the ${combinedData.tagName} image and recreate the container to update.`,
-                t`Update Available`,
-                {
-                    timeOut: 0,
-                    extendedTimeOut: 0,
-                    closeButton: true,
-                    preventDuplicates: true,
-                },
-            );
-            return;
-        }
-
-        void showLukerUpdatePrompt(combinedData);
-    } catch (err) {
-        console.error('Failed to check for Luker updates in background', err);
-    }
-}
-
-let lukerUpdatePromptShown = false;
-
-function hasAndroidUpdateBridge() {
-    return typeof window !== 'undefined'
-        && typeof window.LukerAndroid === 'object'
-        && typeof window.LukerAndroid.installApkFromUrl === 'function';
-}
-
-function hasDesktopUpdateBridge() {
-    return typeof window !== 'undefined'
-        && typeof window.LukerDesktop?.installUpdateFromUrl === 'function';
-}
-
-function hasHarmonyUpdateBridge() {
-    return typeof window !== 'undefined'
-        && typeof window.LukerHarmony?.openExternalUrl === 'function';
-}
-
-async function callLukerUpdateApi(path, payload = {}) {
-    const response = await fetch(`/api/users/update/${path}`, {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify(payload),
-    });
-
-    if (!response.ok) {
-        let message = `Request failed (${response.status})`;
-        try {
-            const errorData = await response.json();
-            message = String(errorData?.error || errorData?.message || message);
-        } catch {
-            // Keep fallback message.
-        }
-        throw new Error(message);
-    }
-
-    if (response.status === 204) {
-        return null;
-    }
-
-    return await response.json();
-}
-
-function formatUpdateLogLine(entry) {
-    const timestamp = Number(entry?.timestamp);
-    const time = Number.isFinite(timestamp) ? new Date(timestamp).toLocaleTimeString() : '--:--:--';
-    return `[${time}] ${String(entry?.message || '').trim()}`;
-}
-
-async function showUpdateProgressPopup(title, runner) {
-    const template = $(`
-        <div class="justifyLeft">
-            <div class="menu_button_note lukerUpdateStatus"></div>
-            <textarea class="text_pole lukerUpdateLogs" rows="16" readonly></textarea>
-        </div>
-    `);
-
-    const statusElement = template.find('.lukerUpdateStatus');
-    const logsElement = template.find('.lukerUpdateLogs');
-    const pushLog = (line) => {
-        const text = String(line ?? '').trim();
-        if (!text) {
-            return;
-        }
-        const previous = String(logsElement.val() || '');
-        const next = previous ? `${previous}\n${text}` : text;
-        logsElement.val(next);
-        logsElement.scrollTop(logsElement[0]?.scrollHeight || 0);
-    };
-    const setStatus = (text) => {
-        statusElement.text(String(text || ''));
-    };
-
-    let canClose = false;
-    let flowError = null;
-    const popup = new Popup(template, POPUP_TYPE.TEXT, '', {
-        okButton: t`Close`,
-        cancelButton: false,
-        wide: true,
-        large: true,
-        leftAlign: true,
-        allowVerticalScrolling: true,
-        onOpen: (instance) => {
-            instance.okButton.classList.add('disabled');
-            instance.okButton.style.pointerEvents = 'none';
-        },
-        onClosing: () => canClose,
-    });
-
-    const popupPromise = popup.show();
-    void (async () => {
-        try {
-            await runner({ pushLog, setStatus });
-        } catch (error) {
-            flowError = error;
-            setStatus(t`Update failed.`);
-            pushLog(String(error?.message || error));
-        } finally {
-            canClose = true;
-            popup.okButton.classList.remove('disabled');
-            popup.okButton.style.pointerEvents = '';
-        }
-    })();
-
-    await popupPromise;
-    if (flowError) {
-        throw flowError;
-    }
-}
-
-function getGitUpdateStatusLabel(status, { isNpmPackage = false } = {}) {
-    switch (status) {
-        case 'running':
-            return isNpmPackage ? t`Updating npm package...` : t`Updating repository...`;
-        case 'succeeded':
-            return t`Update completed.`;
-        case 'failed':
-            return t`Update failed.`;
-        default:
-            return t`Preparing update...`;
-    }
-}
-
-async function runServerGitUpdateFlow(versionData = null) {
-    let finalState = null;
-    const isNpmPackage = versionData?.isNpmPackage === true;
-    await showUpdateProgressPopup(t`Luker Update`, async ({ pushLog, setStatus }) => {
-        setStatus(t`Submitting update request...`);
-        try {
-            const payload = {
-                includePrerelease: power_user.luker_check_beta_updates !== false,
-            };
-            if (typeof versionData?.tagName === 'string' && versionData.tagName.trim()) {
-                payload.targetVersion = versionData.tagName.trim();
-            }
-            const startResult = await callLukerUpdateApi('start', payload);
-            if (startResult?.started) {
-                pushLog(t`Update task started.`);
-            }
-        } catch (error) {
-            const conflict = String(error?.message || '').toLowerCase().includes('already_running');
-            if (!conflict) {
-                throw error;
-            }
-            pushLog(t`An update task is already running. Attaching to the current task...`);
-        }
-
-        let sinceId = 0;
-        while (true) {
-            const payload = await callLukerUpdateApi('status', { sinceId, limit: 600 });
-            const gitState = payload?.git;
-            if (!gitState) {
-                throw new Error(t`Update status payload is invalid.`);
-            }
-
-            finalState = gitState;
-            setStatus(getGitUpdateStatusLabel(String(gitState.status || 'idle'), { isNpmPackage }));
-
-            const logs = Array.isArray(gitState.logs) ? gitState.logs : [];
-            for (const entry of logs) {
-                const id = Number(entry?.id);
-                if (Number.isFinite(id)) {
-                    sinceId = Math.max(sinceId, id);
-                }
-                pushLog(formatUpdateLogLine(entry));
-            }
-
-            if (!gitState.running && ['succeeded', 'failed', 'idle'].includes(String(gitState.status || ''))) {
-                break;
-            }
-
-            await delay(1000);
-        }
-
-        if (!finalState || finalState.status === 'failed') {
-            throw new Error(String(finalState?.lastError || t`Update failed.`));
-        }
-    });
-
-    if (!finalState) {
-        throw new Error(t`Update finished without status.`);
-    }
-
-    if (finalState.status === 'succeeded' && finalState.restartRecommended) {
-        await Popup.show.text(
-            t`Manual Restart Required`,
-            t`The update has been applied. Please restart your backend process manually to use the new version.`,
-        );
-        return;
-    }
-
-    if (finalState.status === 'succeeded') {
-        const updated = finalState.updated === true;
-        toastr.success(
-            updated ? t`Luker update completed.` : t`Luker is already up to date.`,
-            t`Luker Update`,
-        );
-    }
-}
-
-function getAndroidSupportedAbis() {
-    if (!isRunningInLukerAndroidApp() || typeof window.LukerAndroid.getSupportedAbis !== 'function') {
-        return [];
-    }
-    const raw = window.LukerAndroid.getSupportedAbis();
-    let parsed;
-    try {
-        parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    } catch (err) {
-        console.error('[LukerUpdate] Failed to parse supported ABIs from Android bridge:', err);
-        throw new Error(`Invalid ABI list from Android bridge: ${err?.message || err}`);
-    }
-    if (!Array.isArray(parsed)) {
-        throw new Error('Invalid ABI list from Android bridge: expected an array.');
-    }
-    return parsed.map(abi => String(abi || '').trim()).filter(Boolean);
-}
-
-async function runAndroidApkUpdateFlow() {
-    if (!hasAndroidUpdateBridge()) {
-        throw new Error(t`Android update bridge is unavailable.`);
-    }
-
-    await showUpdateProgressPopup(t`Luker App Update`, async ({ pushLog, setStatus }) => {
-        setStatus(t`Fetching latest APK release...`);
-        const release = await callLukerUpdateApi('apk-latest', {
-            includePrerelease: power_user.luker_check_beta_updates !== false,
-            abis: getAndroidSupportedAbis(),
-        });
-        const apkName = String(release?.apk?.name || '');
-        const apkUrl = String(release?.apk?.url || '');
-        const tagName = String(release?.tagName || '');
-
-        if (!apkName || !apkUrl) {
-            throw new Error(t`Latest release does not include a valid APK asset.`);
-        }
-
-        pushLog(tagName ? `${t`Release`}: ${tagName}` : t`Release metadata loaded.`);
-        pushLog(`${t`APK`}: ${apkName}`);
-        setStatus(t`Starting APK download...`);
-        window.LukerAndroid.installApkFromUrl(apkUrl, apkName);
-        pushLog(t`APK download started. Android will open the installer when the download finishes.`);
-        setStatus(t`Installer handoff started.`);
-    });
-}
-
-async function runDesktopUpdateFlow() {
-    if (!hasDesktopUpdateBridge()) {
-        throw new Error(t`Desktop update bridge is unavailable.`);
-    }
-
-    const platform = String(window.LukerDesktop?.platform || '');
-    const arch = String(window.LukerDesktop?.arch || '');
-    const flavour = String(window.LukerDesktop?.installFlavour || '');
-
-    await showUpdateProgressPopup(t`Luker App Update`, async ({ pushLog, setStatus }) => {
-        setStatus(t`Fetching the latest desktop release...`);
-        const release = await callLukerUpdateApi('desktop-latest', {
-            platform,
-            arch,
-            flavour,
-            includePrerelease: power_user.luker_check_beta_updates !== false,
-        });
-        const assetName = String(release?.asset?.name || '');
-        const assetUrl = String(release?.asset?.url || '');
-        const tagName = String(release?.tagName || '');
-
-        if (!assetName || !assetUrl) {
-            window.open(String(release?.htmlUrl || ''));
-            setStatus(t`Opening the release page...`);
-            return;
-        }
-
-        pushLog(tagName ? `${t`Release`}: ${tagName}` : t`Release metadata loaded.`);
-        pushLog(`${t`Installer`}: ${assetName}`);
-
-        window.LukerDesktop.onUpdateProgress((progress) => {
-            const received = Number(progress?.received) || 0;
-            const total = Number(progress?.total) || 0;
-            pushLog(`${t`Downloading`}: ${received}/${total}`);
-        });
-
-        setStatus(t`Starting update download...`);
-        const result = await window.LukerDesktop.installUpdateFromUrl(assetUrl, assetName);
-        const savedPath = String(result?.path || '');
-        if (savedPath) {
-            pushLog(`${t`Saved`}: ${savedPath}`);
-        }
-        setStatus(flavour === 'appimage'
-            ? t`Replaced in place. Restart Luker to run the new version.`
-            : t`Installer handoff started.`);
-    });
-}
-
-async function runHarmonyReleasePageFlow(versionData) {
-    if (!hasHarmonyUpdateBridge()) {
-        throw new Error(t`HarmonyOS update bridge is unavailable.`);
-    }
-
-    const htmlUrl = String(versionData?.htmlUrl || '');
-    if (!htmlUrl) {
-        throw new Error(t`Latest release does not include a release page URL.`);
-    }
-
-    window.LukerHarmony.openExternalUrl(htmlUrl);
-}
-
-async function showLukerUpdatePrompt(versionData) {
-    if (lukerUpdatePromptShown) {
-        return;
-    }
-    lukerUpdatePromptShown = true;
-
-    try {
-        const branch = String(versionData.gitBranch || '').trim();
-        const revision = String(versionData.gitRevision || '').trim();
-        const isNpmPackage = versionData.isNpmPackage === true;
-        const environmentText = hasDesktopUpdateBridge()
-            ? t`This instance is running inside the desktop app.`
-            : hasAndroidUpdateBridge()
-                ? t`This instance is running inside the Android app.`
-                : hasHarmonyUpdateBridge()
-                    ? t`This instance is running inside the HarmonyOS app.`
-                    : isNpmPackage
-                        ? t`This instance is running from an npm package.`
-                        : t`This instance is running in Node.js server mode.`;
-        const usesNativeUpdateBridge = hasDesktopUpdateBridge()
-            || hasAndroidUpdateBridge()
-            || hasHarmonyUpdateBridge();
-        const npmSourceText = `${versionData.packageName || '@funnycups/luker'}@${formatCompactVersion(versionData.lukerVersion || '')}${versionData.tagName ? ` → ${versionData.tagName}` : ''}`;
-        const branchText = isNpmPackage
-            ? npmSourceText
-            : (branch ? `${branch}${revision ? ` @ ${revision}` : ''}` : t`unknown branch`);
-        const promptBody = `
-            <div class="justifyLeft">
-                <div>${t`A Luker update is available.`}</div>
-                <div class="menu_button_note">${environmentText}</div>
-                <div class="menu_button_note">${t`Current source`}: ${branchText}</div>
-            </div>
-        `;
-
-        const result = await callGenericPopup(promptBody, POPUP_TYPE.CONFIRM, '', {
-            okButton: usesNativeUpdateBridge ? t`Download Update` : t`Update Now`,
-            cancelButton: t`Later`,
-            wide: true,
-            large: false,
-            leftAlign: true,
-        });
-
-        if (result !== POPUP_RESULT.AFFIRMATIVE) {
-            return;
-        }
-
-        if (hasDesktopUpdateBridge()) {
-            await runDesktopUpdateFlow();
-        } else if (hasAndroidUpdateBridge()) {
-            await runAndroidApkUpdateFlow();
-        } else if (hasHarmonyUpdateBridge()) {
-            await runHarmonyReleasePageFlow(versionData);
-        } else {
-            await runServerGitUpdateFlow(versionData);
-        }
-    } catch (error) {
-        console.error('Luker update flow failed:', error);
-        toastr.error(String(error?.message || error), t`Luker Update`);
     }
 }
 
@@ -2303,7 +1933,7 @@ async function firstLoadInit() {
     addDOMPurifyHooks();
     reloadMarkdownProcessor();
     applyBrowserFixes();
-    const clientVersionData = await clientVersionPromise;
+    await clientVersionPromise;
     await initSecrets();
     console.debug('[init] fetching bootstrap snapshot...');
     const bootstrapSnapshot = await bootstrapPromise;
@@ -2339,9 +1969,10 @@ async function firstLoadInit() {
         throw error;
     }
     await getSettings({ bootstrap: true, payload: settingsPayload });
+    userControlsReady = true;
+    syncUpdateCenterControls();
     console.debug('[init] getSettings done');
     performance.mark('[init] getSettings done');
-    setTimeout(() => doLukerUpdateCheck(clientVersionData), 1);
     await checkOpenRouterAuth();
     primeRecentChatsSnapshotPromise(fetchRecentChatsSnapshot());
     initWelcomeScreen();
@@ -2458,11 +2089,18 @@ async function firstLoadInit() {
         {
             name: 'initWhatsNew',
             run: () => {
-                void initWhatsNew({
+                const whatsNewPromise = initWhatsNew({
                     getRequestHeaders,
                     getLocale: getCurrentLocale,
                     translate,
                     waitForAnnouncements: whenCriticalAnnouncementsDone,
+                });
+                void updateCenter.runStartupCheck({
+                    waitForPrerequisites: async () => {
+                        await whenFirstRunOnboardingDone();
+                        await whenCriticalAnnouncementsDone();
+                        await whatsNewPromise;
+                    },
                 });
             },
         },
@@ -16664,6 +16302,8 @@ export async function getSettings(options = {}) {
         setFrontendConsoleDebugLoggingEnabled(Boolean(settings?.power_user?.frontend_debug_logging), { announce: false });
         accountStorage.init(settings?.accountStorage);
         await setUserControls(data.enable_accounts);
+        userControlsReady = true;
+        syncUpdateCenterControls();
         setRequestCompressionConfig(data.request_compression);
 
         // Allow subscribers to mutate settings
@@ -16791,6 +16431,9 @@ export async function getSettings(options = {}) {
                 .catch((error) => {
                     console.error('Onboarding failed', error);
                 });
+            firstRunOnboardingPromise = onboardingTask;
+        } else {
+            firstRunOnboardingPromise = Promise.resolve();
         }
     }
     await validateDisabledSamplers();
@@ -23459,6 +23102,29 @@ jQuery(async function () {
     $(document).on('click', '.open_characters_library', async function () {
         await getCharacters();
         await eventSource.emit(event_types.OPEN_CHARACTER_LIBRARY);
+    });
+
+    $('#luker_update_ring').on('change', async function () {
+        const nextRing = String($(this).val() || '').trim();
+        if (!nextRing) {
+            return;
+        }
+        try {
+            await updateCenter.changeRingFromSettings(nextRing);
+        } catch {
+            syncUpdateCenterControls();
+        }
+    });
+
+    $('#luker_check_update_button').on('click', () => {
+        void updateCenter.openManualCheck();
+    });
+
+    $(document).on('click', '.luker_welcome_update_trigger, .custom-luker_welcome_update_trigger', (event) => {
+        if (isAdmin() && latestClientVersionData?.updateCheckDisabled !== true) {
+            event.preventDefault();
+            void updateCenter.openManualCheck();
+        }
     });
 
     // Added here to prevent execution before script.js is loaded and get rid of quirky timeouts

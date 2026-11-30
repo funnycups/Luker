@@ -76,6 +76,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Unified update notifications and channel selection across Node, Docker, desktop, Android, iOS, and HarmonyOS in a single modal supporting Release, Pre-release, and Dev channels, exact tag checkouts for git deployments, inline release notes and progress views, and manual checks in User Settings.
 - Fixed slow or failing extensions blocking World Info entry display, character world book navigation, and other core interface bindings during startup.
 - Added persistent startup state snapshots to web, desktop, Android, iOS, and HarmonyOS diagnostics exports and fixed Android console object logs collapsing into plain object placeholders.
 - Fixed server logs, Request Inspector, client error messages, image generation debug logs, and diagnostics exports exposing plaintext API keys and proxy credentials.

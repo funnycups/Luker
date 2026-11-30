@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import http2 from 'node:http2';
 import process from 'node:process';
 import { Readable } from 'node:stream';
-import { createRequire } from 'node:module';
 import { Buffer } from 'node:buffer';
 import { promises as dnsPromise } from 'node:dns';
 import os from 'node:os';
@@ -15,7 +14,7 @@ import { sync as commandExistsSync } from 'command-exists';
 import _ from 'lodash';
 import yauzl from 'yauzl';
 import mime from 'mime-types';
-import { default as simpleGit } from 'simple-git';
+import { CheckRepoActions, default as simpleGit } from 'simple-git';
 import chalk from 'chalk';
 import bytes from 'bytes';
 import isDocker from 'is-docker';
@@ -23,8 +22,9 @@ import { LOG_LEVELS, CHAT_COMPLETION_SOURCES, MEDIA_REQUEST_TYPE } from './const
 import { serverDirectory } from './server-directory.js';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import { isFirefox } from './express-common.js';
-import { detectNpmGlobalPrefix, fetchLatestRelease } from './updater.js';
+import { checkForUpdates, detectNpmGlobalPrefix } from './updater.js';
 import { compareSemver } from './semver.js';
+import { parseNpmDevVersion } from '../public/scripts/util/version-display.js';
 
 /**
  * Parsed config object.
@@ -173,6 +173,39 @@ export function isUpdateCheckDisabled() {
     return getConfigValue('disableUpdateCheck', false, 'boolean');
 }
 
+const SEMVER_TAG_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+/**
+ * Normalizes a git revision string, shortening full 40-char SHAs to the
+ * 9-char short revision length used by git in this repository.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function normalizeGitRevision(raw) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : String(raw || '').trim();
+    if (!trimmed) {
+        return null;
+    }
+    return /^[0-9a-f]{40}$/i.test(trimmed) ? trimmed.slice(0, 9) : trimmed;
+}
+
+/**
+ * Picks the highest SemVer tag from `git tag --points-at HEAD` output.
+ * @param {string} rawTagList
+ * @returns {string | null}
+ */
+function selectHighestSemverTag(rawTagList) {
+    const candidates = String(rawTagList || '')
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(tag => SEMVER_TAG_RE.test(tag));
+    if (candidates.length === 0) {
+        return null;
+    }
+    candidates.sort((a, b) => compareSemver(b, a));
+    return candidates[0];
+}
+
 /**
  * Reads optional git metadata injected at container build time via environment
  * variables when `.git` is unavailable. Full 40-char SHAs are normalized to
@@ -181,13 +214,37 @@ export function isUpdateCheckDisabled() {
  * @returns {{ gitRevision: string | null, gitBranch: string | null }}
  */
 export function resolveEnvGitMetadata(env = process.env) {
-    const rawRev = String(env?.LUKER_GIT_REVISION || '').trim();
-    const rawBranch = String(env?.LUKER_GIT_BRANCH || '').trim();
-    const gitRevision = rawRev
-        ? (/^[0-9a-f]{40}$/i.test(rawRev) ? rawRev.slice(0, 9) : rawRev)
-        : null;
-    const gitBranch = rawBranch || null;
+    const gitRevision = normalizeGitRevision(env?.LUKER_GIT_REVISION || '');
+    const gitBranch = String(env?.LUKER_GIT_BRANCH || '').trim() || null;
     return { gitRevision, gitBranch };
+}
+
+/**
+ * Reads baked `.luker-build-meta.json` produced by packaged builds when `.git`
+ * is unavailable. Full 40-char SHAs are normalized to 9 chars.
+ * @param {string} [dir=serverDirectory]
+ * @returns {{ gitRevision: string | null, gitBranch: string | null }}
+ */
+export function resolveBuildMetadata(dir = serverDirectory) {
+    if (!dir) {
+        return { gitRevision: null, gitBranch: null };
+    }
+    try {
+        const metaPath = path.join(dir, '.luker-build-meta.json');
+        if (!fs.existsSync(metaPath)) {
+            return { gitRevision: null, gitBranch: null };
+        }
+        const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        const gitRevision = typeof parsed?.gitRevision === 'string'
+            ? normalizeGitRevision(parsed.gitRevision)
+            : null;
+        const gitBranch = typeof parsed?.gitBranch === 'string'
+            ? (parsed.gitBranch.trim() || null)
+            : null;
+        return { gitRevision, gitBranch };
+    } catch {
+        return { gitRevision: null, gitBranch: null };
+    }
 }
 
 /**
@@ -197,28 +254,60 @@ export function resolveEnvGitMetadata(env = process.env) {
  * SillyTavern compatibility version, not the fork version. The fork version is `lukerVersion`.
  * Performs only local reads; use checkRemoteVersion() for the upstream tag comparison.
  * Does not read config.yaml, so it is safe to call before setConfigFilePath(), e.g. from webpack.config.js.
- * @returns {Promise<{agent: string, compatAgent: string, stCompatVersion: string, pkgVersion: string, lukerVersion: string, packageName: string | null, gitRevision: string | null, gitBranch: string | null, commitDate: string | null, isDocker: boolean, isNpmPackage: boolean}>} Version info object
+ * @param {{ baseDir?: string, env?: NodeJS.ProcessEnv, isDockerRuntime?: boolean }} [options]
+ * @returns {Promise<{agent: string, compatAgent: string, stCompatVersion: string, pkgVersion: string, lukerVersion: string, packageName: string | null, gitRevision: string | null, gitBranch: string | null, commitDate: string | null, isDocker: boolean, isNpmPackage: boolean, isGitRepo: boolean, gitTag: string | null, defaultBranch: string | null, gitManageable: boolean, deploymentKind: 'docker' | 'git' | 'npm' | 'packaged'}>} Version info object
  */
-export async function getVersion() {
+export async function getVersion({ baseDir = serverDirectory, env = process.env, isDockerRuntime = isDocker() } = {}) {
     let lukerVersion = 'UNKNOWN';
     let packageName = null;
     let gitRevision = null;
     let gitBranch = null;
     let commitDate = null;
+    let isGitRepo = false;
+    let gitTag = null;
+    let defaultBranch = null;
 
     try {
-        const require = createRequire(import.meta.url);
-        const pkgJson = require(path.join(serverDirectory, './package.json'));
+        const pkgJson = JSON.parse(fs.readFileSync(path.join(baseDir, 'package.json'), 'utf8'));
         lukerVersion = pkgJson.version;
         packageName = typeof pkgJson.name === 'string' ? pkgJson.name : null;
         if (commandExistsSync('git')) {
-            const git = simpleGit({ baseDir: serverDirectory });
+            const git = simpleGit({ baseDir });
             try {
-                gitRevision = await git.revparse(['--short', 'HEAD']);
-                gitBranch = await git.revparse(['--abbrev-ref', 'HEAD']);
-                commitDate = await git.show(['-s', '--format=%ci', gitRevision]);
+                isGitRepo = await git.checkIsRepo(CheckRepoActions.IS_REPO_ROOT);
+                if (!isGitRepo && await git.checkIsRepo(CheckRepoActions.TREE)) {
+                    const toplevel = String(await git.revparse(['--show-toplevel']) || '').trim();
+                    if (toplevel && fs.realpathSync(toplevel) === fs.realpathSync(baseDir)) {
+                        isGitRepo = true;
+                    }
+                }
             } catch {
-                // No local git metadata (e.g. Docker image without .git). Continue silently.
+                isGitRepo = false;
+            }
+
+            if (isGitRepo) {
+                try {
+                    gitRevision = (await git.revparse(['--short', 'HEAD'])).trim() || null;
+                    gitBranch = (await git.revparse(['--abbrev-ref', 'HEAD'])).trim() || null;
+                    commitDate = gitRevision ? await git.show(['-s', '--format=%ci', gitRevision]) : null;
+                } catch {
+                    // Unborn HEAD or missing commit metadata. Continue with partial git identity.
+                }
+
+                try {
+                    const rawTags = await git.raw(['tag', '--points-at', 'HEAD']);
+                    gitTag = selectHighestSemverTag(rawTags);
+                } catch {
+                    gitTag = null;
+                }
+
+                try {
+                    const rawSymRef = await git.raw(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+                    const stripped = String(rawSymRef || '').trim().replace(/^origin\//, '');
+                    defaultBranch = stripped || 'release';
+                } catch {
+                    defaultBranch = 'release';
+                }
             }
         }
     } catch {
@@ -226,18 +315,40 @@ export async function getVersion() {
     }
 
     if (!gitRevision || !gitBranch) {
-        const envMeta = resolveEnvGitMetadata();
+        const envMeta = resolveEnvGitMetadata(env);
         if (!gitRevision) gitRevision = envMeta.gitRevision;
         if (!gitBranch) gitBranch = envMeta.gitBranch;
     }
 
-    const stCompatVersion = String(process.env.LUKER_ST_COMPAT_VERSION || '1.19.1').trim() || '1.19.1';
+    if (!isGitRepo && (!gitRevision || !gitBranch)) {
+        const buildMeta = resolveBuildMetadata(baseDir);
+        if (!gitRevision) gitRevision = buildMeta.gitRevision;
+        if (!gitBranch) gitBranch = buildMeta.gitBranch;
+    }
+
+    if (!isGitRepo && (!gitRevision || !gitBranch)) {
+        const devMeta = parseNpmDevVersion(lukerVersion);
+        if (devMeta) {
+            if (!gitRevision) gitRevision = normalizeGitRevision(devMeta.sha);
+            if (!gitBranch) gitBranch = 'dev';
+        }
+    }
+
+    const stCompatVersion = String(env?.LUKER_ST_COMPAT_VERSION || '1.19.1').trim() || '1.19.1';
     const agent = `Luker:${lukerVersion}:Cohee#1207`;
     const compatAgent = `Luker:${stCompatVersion}:Cohee#1207`;
-    const isDockerRuntime = isDocker();
     const isNpmPackage = !isDockerRuntime
-        && !gitRevision
-        && (Boolean(detectNpmGlobalPrefix(serverDirectory, packageName)) || globalThis.FORCE_GLOBAL_MODE === true);
+        && !isGitRepo
+        && (Boolean(detectNpmGlobalPrefix(baseDir, packageName)) || globalThis.FORCE_GLOBAL_MODE === true);
+    const gitManageable = isGitRepo && (gitBranch === defaultBranch || (gitBranch === 'HEAD' && gitTag !== null));
+    const deploymentKind = isDockerRuntime
+        ? 'docker'
+        : isGitRepo
+            ? 'git'
+            : isNpmPackage
+                ? 'npm'
+                : 'packaged';
+
     return {
         agent,
         compatAgent,
@@ -250,6 +361,11 @@ export async function getVersion() {
         commitDate: commitDate?.trim() ?? null,
         isDocker: isDockerRuntime,
         isNpmPackage,
+        isGitRepo,
+        gitTag,
+        defaultBranch,
+        gitManageable,
+        deploymentKind,
     };
 }
 
@@ -258,41 +374,44 @@ export async function getVersion() {
  * Returns immediately, without touching the network, when the check is disabled via
  * the disableUpdateCheck configuration key or its LUKER_ / SILLYTAVERN_ environment
  * override. A failed probe resolves to a failure marker instead of rejecting.
- * @param {{ includePrerelease?: boolean }} [options]
+ * @param {{ includePrerelease?: boolean, ring?: 'release' | 'prerelease' | 'dev' }} [options]
  * @returns {Promise<{isLatest: boolean, updateCheckDisabled?: boolean, updateCheckFailed?: boolean, updateCheckError?: string, tagName?: string, htmlUrl?: string}>} Update info
  */
-export async function checkRemoteVersion({ includePrerelease = false } = {}) {
+export async function checkRemoteVersion({ includePrerelease = false, ring = undefined } = {}) {
     if (isUpdateCheckDisabled()) {
         return { isLatest: true, updateCheckDisabled: true };
     }
 
-    try {
-        const require = createRequire(import.meta.url);
-        const pkgJson = require(path.join(serverDirectory, './package.json'));
-        const pkgVersion = pkgJson.version;
+    const versionInfo = await getVersion();
+    const resolvedRing = ring ?? (includePrerelease ? 'prerelease' : 'release');
+    const result = await checkForUpdates({
+        ring: resolvedRing,
+        manual: false,
+        versionInfo,
+        updateCheckDisabled: false,
+    });
 
-        const release = await fetchLatestRelease({ includePrerelease });
-        if (!release) {
-            return { isLatest: true };
-        }
+    if (result.updateCheckDisabled) {
+        return { isLatest: true, updateCheckDisabled: true };
+    }
 
-        return {
-            isLatest: compareSemver(pkgVersion, release.tagName) >= 0,
-            tagName: release.tagName,
-            htmlUrl: release.htmlUrl,
-        };
-    } catch (error) {
-        // The front end deliberately shows no failure UI for an update check,
-        // so an unreachable or rate-limited release host would otherwise be
-        // invisible to both the user and the operator. An unreachable release
-        // host is expected and non-fatal, so a warning is the right level.
-        console.warn('Update check failed:', error?.message || error);
+    if (result.updateCheckFailed) {
         return {
             isLatest: true,
             updateCheckFailed: true,
-            updateCheckError: String(error?.message || error),
+            updateCheckError: result.updateCheckError,
         };
     }
+
+    if (!result.target?.tagName) {
+        return { isLatest: result.isLatest };
+    }
+
+    return {
+        isLatest: result.isLatest,
+        tagName: result.target.tagName,
+        ...(result.target.htmlUrl ? { htmlUrl: result.target.htmlUrl } : {}),
+    };
 }
 
 /**

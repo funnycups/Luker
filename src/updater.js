@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -8,12 +9,21 @@ import isDocker from 'is-docker';
 import { CheckRepoActions, default as simpleGit } from 'simple-git';
 import { serverDirectory } from './server-directory.js';
 import { compareSemver } from './semver.js';
+import { getUpdateRing, normalizeUpdateRing } from './update-settings.js';
+import { parseNpmDevVersion } from '../public/scripts/util/version-display.js';
 
 const MAX_LOG_ENTRIES = 1000;
 const DEFAULT_LOG_LIMIT = 400;
 const NPM_EXECUTABLE = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const NPM_PACKAGE_NAME_RE = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 const STRICT_SEMVER_TAG_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
+const STRICT_SEMVER_GIT_TAG_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/i;
+const DEFAULT_GITHUB_API_BASE = 'https://api.github.com';
+const DEFAULT_NPM_REGISTRY_BASE = 'https://registry.npmjs.org';
+// Standard 9-char git short SHA width matching getVersion().
+const SHORT_REVISION_LENGTH = 9;
+// Matches spec fallback query page size for /commits?sha=release&per_page=15.
+const DEV_COMMITS_PER_PAGE = 15;
 
 /**
  * @typedef {'idle'|'running'|'succeeded'|'failed'} GitUpdateStatus
@@ -180,6 +190,20 @@ export function normalizeNpmUpdateTarget(input) {
 }
 
 /**
+ * Validates a strict SemVer git tag target and normalizes it with a leading `v`.
+ * Returns null when the input is not a valid SemVer tag.
+ * @param {unknown} input
+ * @returns {string | null}
+ */
+export function normalizeGitTagTarget(input) {
+    if (typeof input !== 'string') {
+        return null;
+    }
+    const match = input.trim().match(STRICT_SEMVER_GIT_TAG_RE);
+    return match ? `v${match[1]}` : null;
+}
+
+/**
  * Infers the global npm `--prefix` when `dir` is installed under
  * `<prefix>/lib/node_modules/<pkg>` (POSIX) or `<prefix>/node_modules/<pkg>`
  * (Windows). Returns null for git checkouts, Docker builds, or ephemeral `_npx` caches.
@@ -253,12 +277,39 @@ export function buildNpmGlobalUpdateArgs({ packageName, targetVersion, prefix = 
 }
 
 /**
+ * @param {((entry: { timestamp: number, level: 'info'|'warn'|'error', message: string }) => void) | undefined} onLog
+ * @param {'info'|'warn'|'error'} level
+ * @param {string} message
+ */
+function emitLogLines(onLog, level, message) {
+    if (typeof onLog !== 'function') {
+        return;
+    }
+
+    const lines = String(message ?? '')
+        .replace(/\r/g, '\n')
+        .split('\n')
+        .map(line => line.trimEnd());
+
+    for (const line of lines) {
+        if (!line) {
+            continue;
+        }
+        onLog({
+            timestamp: Date.now(),
+            level,
+            message: line,
+        });
+    }
+}
+
+/**
  * @param {string} command
  * @param {string[]} args
- * @param {{ cwd?: string }} [options]
+ * @param {{ cwd?: string, onLog?: (entry: { timestamp: number, level: 'info'|'warn'|'error', message: string }) => void }} [options]
  * @returns {Promise<void>}
  */
-function runCommandWithLogs(command, args, { cwd = serverDirectory } = {}) {
+function runCommandWithLogs(command, args, { cwd = serverDirectory, onLog = undefined } = {}) {
     return new Promise((resolve, reject) => {
         const processHandle = spawn(command, args, {
             cwd,
@@ -268,10 +319,10 @@ function runCommandWithLogs(command, args, { cwd = serverDirectory } = {}) {
         });
 
         processHandle.stdout?.on('data', data => {
-            appendGitUpdateLog('info', String(data));
+            emitLogLines(onLog, 'info', String(data));
         });
         processHandle.stderr?.on('data', data => {
-            appendGitUpdateLog('warn', String(data));
+            emitLogLines(onLog, 'warn', String(data));
         });
 
         processHandle.on('error', error => reject(error));
@@ -285,30 +336,270 @@ function runCommandWithLogs(command, args, { cwd = serverDirectory } = {}) {
     });
 }
 
+function readPackageManifest(dir) {
+    if (!dir || path.resolve(dir) === path.resolve(serverDirectory)) {
+        return packageJson;
+    }
+    const manifestPath = path.join(dir, 'package.json');
+    if (!fs.existsSync(manifestPath)) {
+        return null;
+    }
+    return JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+}
+
+function selectHighestSemverTag(rawTagList) {
+    const candidates = String(rawTagList || '')
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(tag => STRICT_SEMVER_TAG_RE.test(tag));
+    if (candidates.length === 0) {
+        return null;
+    }
+    candidates.sort((a, b) => compareSemver(b, a));
+    return candidates[0];
+}
+
+async function resolveUpdateRingForExecution(ring) {
+    if (ring !== undefined && ring !== null) {
+        const normalized = normalizeUpdateRing(ring);
+        if (!normalized) {
+            throw new Error(`Invalid update ring: ${String(ring)}`);
+        }
+        return normalized;
+    }
+    const savedRing = await getUpdateRing();
+    if (!savedRing) {
+        throw new Error('Update ring is not configured. Select release, prerelease, or dev first.');
+    }
+    return savedRing;
+}
+
+async function resolveDefaultBranch(repo) {
+    try {
+        const rawSymRef = await repo.raw(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+        const stripped = String(rawSymRef || '').trim().replace(/^origin\//, '');
+        return stripped || 'release';
+    } catch {
+        return 'release';
+    }
+}
+
+async function getTopStashSha(repo) {
+    try {
+        return (await repo.raw(['rev-parse', '--verify', '-q', 'refs/stash'])).trim();
+    } catch {
+        return '';
+    }
+}
+
+async function clearInterruptedMergeOrRebase(repo, onLog) {
+    let status = await repo.status();
+    if (status.conflicted.length === 0) {
+        return status;
+    }
+
+    emitLogLines(onLog, 'warn', `Detected ${status.conflicted.length} unmerged file(s) from a previous interrupted operation; clearing before continuing.`);
+
+    let cleared = false;
+    try {
+        await repo.raw(['rebase', '--abort']);
+        emitLogLines(onLog, 'info', 'Aborted in-progress rebase.');
+        cleared = true;
+    } catch {
+        /* no rebase in progress */
+    }
+    if (!cleared) {
+        try {
+            await repo.raw(['merge', '--abort']);
+            emitLogLines(onLog, 'info', 'Aborted in-progress merge.');
+            cleared = true;
+        } catch {
+            /* no merge in progress */
+        }
+    }
+    if (!cleared) {
+        try {
+            await repo.raw(['reset', 'HEAD', '--', ...status.conflicted]);
+            emitLogLines(onLog, 'info', 'Cleared conflicted index entries.');
+        } catch (resetErr) {
+            emitLogLines(onLog, 'warn', `Could not clear conflicted entries: ${resetErr?.message || resetErr}`);
+        }
+    }
+
+    status = await repo.status();
+    if (status.conflicted.length > 0) {
+        throw new Error(`Could not clear ${status.conflicted.length} unmerged file(s); please resolve them manually before retrying the update.`);
+    }
+    return status;
+}
+
+async function restoreStashedChanges(repo, expectedStashSha, onLog) {
+    emitLogLines(onLog, 'info', 'Restoring stashed local changes...');
+    try {
+        const popOutput = await repo.raw(['stash', 'pop']);
+        const conflictStatus = await repo.status();
+        const conflictedFiles = Array.isArray(conflictStatus?.conflicted) ? conflictStatus.conflicted : [];
+        const topStashAfter = expectedStashSha ? await getTopStashSha(repo) : '';
+        const stashKept = Boolean(expectedStashSha && topStashAfter === expectedStashSha);
+        const outputText = String(popOutput || '').trim();
+
+        if (conflictedFiles.length > 0 || stashKept || /CONFLICT\b|The stash entry is kept/i.test(outputText)) {
+            const detail = outputText || 'Merge conflict while applying stashed local changes.';
+            const err = new Error(detail);
+            err.conflictedFiles = conflictedFiles;
+            throw err;
+        }
+
+        emitLogLines(onLog, 'info', 'Restored stashed local changes.');
+    } catch (stashError) {
+        const rawMsg = String(stashError?.message || stashError || 'git stash pop failed').trim();
+        emitLogLines(onLog, 'error', `Failed to restore stashed local changes: ${rawMsg}`);
+        let conflictedFiles = Array.isArray(stashError?.conflictedFiles) ? stashError.conflictedFiles : [];
+        if (conflictedFiles.length === 0) {
+            try {
+                const conflictStatus = await repo.status();
+                conflictedFiles = Array.isArray(conflictStatus?.conflicted) ? conflictStatus.conflicted : [];
+            } catch {
+                conflictedFiles = [];
+            }
+        }
+        if (conflictedFiles.length > 0) {
+            emitLogLines(onLog, 'error', `Conflicted file(s) during stash pop: ${conflictedFiles.join(', ')}`);
+        }
+        const fileNote = conflictedFiles.length > 0
+            ? ` Conflicted file(s): ${conflictedFiles.join(', ')}.`
+            : '';
+        throw new Error(
+            `Could not restore stashed local changes cleanly (${rawMsg}).${fileNote} Local changes remain safely preserved in git stash list.`,
+        );
+    }
+}
+
+async function ensureLocalTagRef(repo, targetTag, onLog) {
+    const tagRef = `refs/tags/${targetTag}`;
+    let tagExists = false;
+    try {
+        await repo.raw(['show-ref', '--verify', '--quiet', tagRef]);
+        tagExists = true;
+    } catch {
+        tagExists = false;
+    }
+    if (!tagExists) {
+        emitLogLines(onLog, 'info', `Fetching tag ${targetTag} from origin...`);
+        await repo.raw(['fetch', 'origin', 'tag', targetTag, '--no-tags']);
+    }
+    return tagRef;
+}
+
+async function ensureRemoteBranchRef(repo, defaultBranch, onLog) {
+    const remoteTrackingRef = `origin/${defaultBranch}`;
+    const remoteRefPath = `refs/remotes/${remoteTrackingRef}`;
+    let hasRemoteRef = false;
+    try {
+        await repo.raw(['show-ref', '--verify', '--quiet', remoteRefPath]);
+        hasRemoteRef = true;
+    } catch {
+        hasRemoteRef = false;
+    }
+    if (!hasRemoteRef) {
+        emitLogLines(onLog, 'info', `Fetching branch ${defaultBranch} from origin...`);
+        await repo.raw(['fetch', 'origin', `+refs/heads/${defaultBranch}:${remoteRefPath}`]);
+    }
+    return remoteTrackingRef;
+}
+
+async function ensureBranchUpstream(repo, defaultBranch, remoteTrackingRef) {
+    try {
+        const upstream = (await repo.revparse(['--abbrev-ref', '@{u}'])).trim();
+        return upstream || remoteTrackingRef;
+    } catch {
+        await repo.raw(['branch', '--set-upstream-to', remoteTrackingRef, defaultBranch]);
+        return remoteTrackingRef;
+    }
+}
+
+async function getAheadBehindCounts(repo, targetRef) {
+    const divergenceRaw = (await repo.raw(['rev-list', '--left-right', '--count', `HEAD...${targetRef}`])).trim();
+    const divergenceMatch = divergenceRaw.match(/(\d+)\s+(\d+)/);
+    return {
+        aheadCount: Number(divergenceMatch?.[1] ?? 0),
+        behindCount: Number(divergenceMatch?.[2] ?? 0),
+    };
+}
+
+async function syncBranchWithUpstream(repo, defaultBranch, targetRef, { onLog, onMutate = undefined }) {
+    const { aheadCount, behindCount } = await getAheadBehindCounts(repo, targetRef);
+    emitLogLines(onLog, 'info', `Ahead: ${aheadCount}, behind: ${behindCount}`);
+    if (behindCount === 0) {
+        return false;
+    }
+
+    onMutate?.();
+    if (aheadCount === 0) {
+        emitLogLines(onLog, 'info', `Fast-forwarding ${defaultBranch} to ${targetRef}...`);
+        await repo.raw(['merge', '--ff-only', targetRef]);
+    } else {
+        emitLogLines(onLog, 'info', `Rebasing ${defaultBranch} onto ${targetRef}...`);
+        await repo.raw(['rebase', targetRef]);
+    }
+    return true;
+}
+
 /**
- * Updates a globally installed npm package deployment to the requested version.
- * @param {number} runId
- * @param {{ targetVersion?: string | null, includePrerelease?: boolean }} [options]
+ * Updates a globally installed npm package deployment for the active ring.
+ * @param {{ ring: 'release'|'prerelease'|'dev', targetTag?: string | null, targetVersion?: string | null, repoDir?: string, apiBase?: string, npmRegistryBase?: string, fetchImpl?: typeof fetch, onLog?: (entry: { timestamp: number, level: 'info'|'warn'|'error', message: string }) => void }} options
  */
-async function runNpmUpdateFlow(runId, { targetVersion = null, includePrerelease = true } = {}) {
+async function executeNpmUpdate({
+    ring,
+    targetTag = null,
+    targetVersion = null,
+    repoDir = serverDirectory,
+    apiBase = undefined,
+    npmRegistryBase = undefined,
+    fetchImpl = globalThis.fetch,
+    onLog = undefined,
+}) {
     if (!commandExistsSync(NPM_EXECUTABLE) && !commandExistsSync('npm')) {
         throw new Error('npm is not installed on this server.');
     }
 
-    const packageName = String(packageJson?.name || '').trim();
+    const manifest = readPackageManifest(repoDir);
+    const packageName = String(manifest?.name || '').trim();
     if (!NPM_PACKAGE_NAME_RE.test(packageName)) {
         throw new Error(`Invalid package name for npm update: ${packageName || '(empty)'}`);
     }
 
+    const rawExplicitTarget = (targetVersion !== null && targetVersion !== undefined && String(targetVersion).trim() !== '')
+        ? targetVersion
+        : ((targetTag !== null && targetTag !== undefined && String(targetTag).trim() !== '') ? targetTag : null);
+
     let normalizedVersion = null;
-    if (targetVersion !== null && targetVersion !== undefined && String(targetVersion).trim() !== '') {
-        normalizedVersion = normalizeNpmUpdateTarget(String(targetVersion));
+    if (rawExplicitTarget !== null) {
+        normalizedVersion = normalizeNpmUpdateTarget(String(rawExplicitTarget));
         if (!normalizedVersion) {
-            throw new Error(`Invalid target version: ${String(targetVersion)}`);
+            throw new Error(`Invalid target version: ${String(rawExplicitTarget)}`);
+        }
+    } else if (ring === 'dev') {
+        emitLogLines(onLog, 'info', 'Checking latest npm dev snapshot...');
+        const devPkg = await fetchLatestNpmDevVersion({
+            packageName,
+            registryBase: npmRegistryBase,
+            fetchImpl,
+        });
+        if (!devPkg?.version) {
+            throw new Error('The npm package has no published dev dist-tag.');
+        }
+        normalizedVersion = normalizeNpmUpdateTarget(devPkg.version);
+        if (!normalizedVersion) {
+            throw new Error(`Latest dev version is not valid: ${devPkg.version}`);
         }
     } else {
-        appendGitUpdateLog('info', 'Checking latest published release...');
-        const release = await fetchLatestRelease({ includePrerelease });
+        emitLogLines(onLog, 'info', 'Checking latest published release...');
+        const release = await fetchLatestRelease({
+            apiBase,
+            fetchImpl,
+            includePrerelease: ring === 'prerelease',
+        });
         if (!release?.tagName) {
             throw new Error('The repository has no published release.');
         }
@@ -318,184 +609,367 @@ async function runNpmUpdateFlow(runId, { targetVersion = null, includePrerelease
         }
     }
 
-    const currentVersion = String(packageJson?.version || '').trim();
-    appendGitUpdateLog('info', `Package: ${packageName}`);
-    appendGitUpdateLog('info', `Current version: ${currentVersion || 'unknown'}`);
-    appendGitUpdateLog('info', `Target version: ${normalizedVersion}`);
+    const currentVersion = String(manifest?.version || '').trim();
+    emitLogLines(onLog, 'info', `Package: ${packageName}`);
+    emitLogLines(onLog, 'info', `Current version: ${currentVersion || 'unknown'}`);
+    emitLogLines(onLog, 'info', `Target version: ${normalizedVersion}`);
 
     if (currentVersion && compareSemver(currentVersion, normalizedVersion) === 0) {
-        appendGitUpdateLog('info', 'Package is already at the target version.');
-        finishGitUpdateWithSuccess({ updated: false, restartRecommended: false });
-        return;
+        emitLogLines(onLog, 'info', 'Package is already at the target version.');
+        return {
+            updated: false,
+            restartRecommended: false,
+            targetVersion: normalizedVersion,
+        };
     }
 
-    const prefix = detectNpmGlobalPrefix(serverDirectory, packageName);
+    const prefix = detectNpmGlobalPrefix(repoDir, packageName);
     const args = buildNpmGlobalUpdateArgs({
         packageName,
         targetVersion: normalizedVersion,
         prefix,
     });
     const manualCommand = `npm install -g ${packageName}@${normalizedVersion}`;
-    appendGitUpdateLog('info', `Running: npm ${args.join(' ')}`);
+    emitLogLines(onLog, 'info', `Running: npm ${args.join(' ')}`);
 
     try {
-        await runCommandWithLogs(NPM_EXECUTABLE, args, { cwd: os.tmpdir() });
+        await runCommandWithLogs(NPM_EXECUTABLE, args, { cwd: os.tmpdir(), onLog });
     } catch (error) {
-        appendGitUpdateLog('warn', `If this failed due to permissions, run manually: ${manualCommand}`);
+        emitLogLines(onLog, 'warn', `If this failed due to permissions, run manually: ${manualCommand}`);
         throw error;
     }
 
-    if (runId !== gitUpdateState.runId) {
-        return;
-    }
-
-    finishGitUpdateWithSuccess({
+    emitLogLines(onLog, 'info', `Updated ${packageName} to ${normalizedVersion}. Restart Luker to run the new version.`);
+    return {
         updated: true,
         restartRecommended: true,
-    });
-    appendGitUpdateLog('info', `Updated ${packageName} to ${normalizedVersion}. Restart Luker to run the new version.`);
+        targetVersion: normalizedVersion,
+    };
+}
+
+/**
+ * Executes a ring-aware git self-update (detached tag checkout for `release` /
+ * `prerelease`, branch attach & fast-forward/rebase for `dev`).
+ * @param {{ repo: import('simple-git').SimpleGit, ring: 'release'|'prerelease'|'dev', targetTag?: string | null, targetVersion?: string | null, repoDir: string, apiBase?: string, fetchImpl?: typeof fetch, skipDependencyInstall?: boolean, onLog?: (entry: { timestamp: number, level: 'info'|'warn'|'error', message: string }) => void }} options
+ */
+async function executeGitUpdate({
+    repo,
+    ring,
+    targetTag = null,
+    targetVersion = null,
+    repoDir,
+    apiBase = undefined,
+    fetchImpl = globalThis.fetch,
+    skipDependencyInstall = false,
+    onLog = undefined,
+}) {
+    let explicitTargetTag = null;
+    if (targetTag !== null && targetTag !== undefined && String(targetTag).trim() !== '') {
+        explicitTargetTag = normalizeGitTagTarget(targetTag);
+        if (!explicitTargetTag) {
+            throw new Error(`Invalid target tag: ${String(targetTag)}`);
+        }
+    }
+    if (targetVersion !== null && targetVersion !== undefined && String(targetVersion).trim() !== '') {
+        if (!normalizeNpmUpdateTarget(targetVersion)) {
+            throw new Error(`Invalid target version: ${String(targetVersion)}`);
+        }
+    }
+
+    const defaultBranch = await resolveDefaultBranch(repo);
+    const currentBranch = (await repo.revparse(['--abbrev-ref', 'HEAD'])).trim();
+    const previousHead = (await repo.revparse(['HEAD'])).trim();
+
+    let currentTag = null;
+    if (currentBranch === 'HEAD') {
+        try {
+            const rawTags = await repo.raw(['tag', '--points-at', 'HEAD']);
+            currentTag = selectHighestSemverTag(rawTags);
+        } catch {
+            currentTag = null;
+        }
+    }
+
+    const isAllowedState = currentBranch === defaultBranch
+        || (currentBranch === 'HEAD' && currentTag !== null);
+    if (!isAllowedState) {
+        if (currentBranch === 'HEAD') {
+            throw new Error(
+                `Automatic update only runs on the '${defaultBranch}' branch or a release tag. Currently on an untagged detached HEAD (${previousHead.slice(0, SHORT_REVISION_LENGTH)}).`,
+            );
+        }
+        throw new Error(
+            `Automatic update only runs on the '${defaultBranch}' branch or a release tag. Currently on branch '${currentBranch}'.`,
+        );
+    }
+
+    emitLogLines(onLog, 'info', `Ring: ${ring}`);
+    emitLogLines(onLog, 'info', currentTag ? `Branch: ${currentBranch} (${currentTag})` : `Branch: ${currentBranch}`);
+    emitLogLines(onLog, 'info', `Current commit: ${previousHead.slice(0, 12)}`);
+
+    const status = await clearInterruptedMergeOrRebase(repo, onLog);
+
+    let stashedSha = '';
+    if (status.files.length > 0) {
+        emitLogLines(onLog, 'warn', `Working tree has ${status.files.length} local change(s); will auto-stash during update.`);
+        const preview = status.files.slice(0, 20);
+        for (const file of preview) {
+            const flags = `${file.index || ' '}${file.working_dir || ' '}`;
+            emitLogLines(onLog, 'warn', `  [${flags}] ${file.path}`);
+        }
+        if (status.files.length > preview.length) {
+            emitLogLines(onLog, 'warn', `  ... and ${status.files.length - preview.length} more file(s)`);
+        }
+
+        const stashBefore = await getTopStashSha(repo);
+        await repo.raw(['stash', 'push', '--include-untracked', '-m', `luker-update-${Date.now()}`]);
+        const stashAfter = await getTopStashSha(repo);
+        if (stashAfter && stashAfter !== stashBefore) {
+            stashedSha = stashAfter;
+        }
+    }
+
+    let treeMutated = false;
+    let resolvedTargetTag = null;
+
+    try {
+        emitLogLines(onLog, 'info', 'Fetching remote updates...');
+        await repo.raw(['fetch', 'origin', '--tags', '--prune']);
+
+        if (ring === 'release' || ring === 'prerelease') {
+            if (explicitTargetTag) {
+                resolvedTargetTag = explicitTargetTag;
+            } else {
+                emitLogLines(onLog, 'info', 'Resolving target release tag...');
+                const release = await fetchLatestRelease({
+                    apiBase,
+                    fetchImpl,
+                    includePrerelease: ring === 'prerelease',
+                });
+                if (!release?.tagName) {
+                    throw new Error('The repository has no published release.');
+                }
+                resolvedTargetTag = normalizeGitTagTarget(release.tagName);
+                if (!resolvedTargetTag) {
+                    throw new Error(`Latest release tag is not a valid SemVer tag: ${release.tagName}`);
+                }
+            }
+
+            const tagRef = await ensureLocalTagRef(repo, resolvedTargetTag, onLog);
+            const targetCommit = (await repo.revparse([`${tagRef}^{commit}`])).trim();
+            emitLogLines(onLog, 'info', `Target tag: ${resolvedTargetTag} (${targetCommit.slice(0, 12)})`);
+
+            if (previousHead === targetCommit && currentBranch === 'HEAD') {
+                emitLogLines(onLog, 'info', `Already on target tag ${resolvedTargetTag}.`);
+            } else {
+                emitLogLines(onLog, 'info', `Checking out ${resolvedTargetTag}...`);
+                treeMutated = true;
+                await repo.raw(['checkout', '--detach', tagRef]);
+            }
+        } else {
+            const remoteTrackingRef = await ensureRemoteBranchRef(repo, defaultBranch, onLog);
+
+            if (currentBranch === 'HEAD') {
+                let hasLocalBranch = false;
+                try {
+                    await repo.raw(['show-ref', '--verify', '--quiet', `refs/heads/${defaultBranch}`]);
+                    hasLocalBranch = true;
+                } catch {
+                    hasLocalBranch = false;
+                }
+
+                treeMutated = true;
+                if (hasLocalBranch) {
+                    emitLogLines(onLog, 'info', `Switching to branch ${defaultBranch}...`);
+                    await repo.raw(['checkout', defaultBranch]);
+                    await ensureBranchUpstream(repo, defaultBranch, remoteTrackingRef);
+                    await syncBranchWithUpstream(repo, defaultBranch, remoteTrackingRef, { onLog });
+                } else {
+                    emitLogLines(onLog, 'info', `Creating branch ${defaultBranch} from ${remoteTrackingRef}...`);
+                    await repo.raw(['checkout', '-B', defaultBranch, remoteTrackingRef]);
+                }
+            } else {
+                const trackingBranch = await ensureBranchUpstream(repo, defaultBranch, remoteTrackingRef);
+                const moved = await syncBranchWithUpstream(repo, defaultBranch, trackingBranch, {
+                    onLog,
+                    onMutate: () => {
+                        treeMutated = true;
+                    },
+                });
+                if (!moved) {
+                    emitLogLines(onLog, 'info', 'Repository is already up to date.');
+                }
+            }
+        }
+    } catch (error) {
+        if (stashedSha) {
+            if (!treeMutated) {
+                try {
+                    await restoreStashedChanges(repo, stashedSha, onLog);
+                } catch (rollbackError) {
+                    const baseMsg = String(error?.message || error);
+                    const stashMsg = String(rollbackError?.message || rollbackError);
+                    throw new Error(`${baseMsg} (${stashMsg})`);
+                }
+            } else {
+                const baseMsg = String(error?.message || error);
+                emitLogLines(onLog, 'warn', 'Local changes remain safely preserved in git stash list.');
+                throw new Error(`${baseMsg}. Local changes remain safely preserved in git stash list.`);
+            }
+        }
+        throw error;
+    }
+
+    if (stashedSha) {
+        await restoreStashedChanges(repo, stashedSha, onLog);
+    }
+
+    const currentHead = (await repo.revparse(['HEAD'])).trim();
+    const finalBranch = (await repo.revparse(['--abbrev-ref', 'HEAD'])).trim();
+    const headChanged = previousHead !== currentHead;
+
+    if (headChanged) {
+        emitLogLines(onLog, 'info', `Updated commit: ${currentHead.slice(0, 12)}`);
+        const changedFiles = (await repo.diff(['--name-only', `${previousHead}..${currentHead}`]))
+            .split('\n')
+            .map(line => line.trim())
+            .filter(Boolean);
+        const requiresDependencyInstall = changedFiles.some(file => file === 'package.json' || file === 'package-lock.json');
+
+        if (requiresDependencyInstall) {
+            if (skipDependencyInstall) {
+                emitLogLines(onLog, 'info', 'Dependency manifest changed; skipping npm install per test option.');
+            } else {
+                emitLogLines(onLog, 'info', 'Dependency manifest changed. Running npm install...');
+                await runCommandWithLogs(NPM_EXECUTABLE, ['install', '--no-audit', '--no-fund', '--omit=dev'], {
+                    cwd: repoDir,
+                    onLog,
+                });
+            }
+        }
+    }
+
+    const updated = headChanged || currentBranch !== finalBranch;
+    const restartRecommended = headChanged;
+    emitLogLines(onLog, 'info', updated ? 'Update completed successfully.' : 'No update was applied.');
+
+    return {
+        updated,
+        restartRecommended,
+        previousHead,
+        currentHead,
+        ...(resolvedTargetTag ? { targetVersion: normalizeNpmUpdateTarget(resolvedTargetTag) || resolvedTargetTag } : {}),
+    };
+}
+
+/**
+ * Shared self-update engine used by both background `startGitUpdate` and the CLI
+ * updater (`scripts/update-cli.mjs`). Supports git checkouts (tag checkout for
+ * `release`/`prerelease`, branch fast-forward/rebase for `dev`) and global npm
+ * package deployments.
+ * @param {{
+ *   ring?: 'release' | 'prerelease' | 'dev' | null,
+ *   targetTag?: string | null,
+ *   targetVersion?: string | null,
+ *   repoDir?: string,
+ *   apiBase?: string,
+ *   npmRegistryBase?: string,
+ *   fetchImpl?: typeof fetch,
+ *   skipDependencyInstall?: boolean,
+ *   onLog?: (entry: { timestamp: number, level: 'info'|'warn'|'error', message: string }) => void,
+ * }} [options]
+ * @returns {Promise<{ updated: boolean, restartRecommended: boolean, previousHead?: string, currentHead?: string, targetVersion?: string }>}
+ */
+export async function executeServerUpdate({
+    ring = undefined,
+    targetTag = null,
+    targetVersion = null,
+    repoDir = serverDirectory,
+    apiBase = undefined,
+    npmRegistryBase = undefined,
+    fetchImpl = globalThis.fetch,
+    skipDependencyInstall = false,
+    onLog = undefined,
+} = {}) {
+    const effectiveRepoDir = repoDir || serverDirectory;
+    const activeRing = await resolveUpdateRingForExecution(ring);
+
+    let isRepoRoot = false;
+    let repo = null;
+    if (commandExistsSync('git')) {
+        repo = simpleGit({ baseDir: effectiveRepoDir });
+        try {
+            isRepoRoot = await repo.checkIsRepo(CheckRepoActions.IS_REPO_ROOT);
+            if (!isRepoRoot && await repo.checkIsRepo(CheckRepoActions.TREE)) {
+                const toplevel = String(await repo.revparse(['--show-toplevel']) || '').trim();
+                if (toplevel && fs.realpathSync(toplevel) === fs.realpathSync(effectiveRepoDir)) {
+                    isRepoRoot = true;
+                }
+            }
+        } catch {
+            isRepoRoot = false;
+        }
+    }
+
+    if (isRepoRoot && repo) {
+        return await executeGitUpdate({
+            repo,
+            ring: activeRing,
+            targetTag,
+            targetVersion,
+            repoDir: effectiveRepoDir,
+            apiBase,
+            fetchImpl,
+            skipDependencyInstall,
+            onLog,
+        });
+    }
+
+    const manifest = readPackageManifest(effectiveRepoDir);
+    const packageName = manifest?.name ?? packageJson?.name;
+    const isNpmInstall = !isDocker()
+        && (Boolean(detectNpmGlobalPrefix(effectiveRepoDir, packageName)) || globalThis.FORCE_GLOBAL_MODE === true);
+
+    if (isNpmInstall) {
+        return await executeNpmUpdate({
+            ring: activeRing,
+            targetTag,
+            targetVersion,
+            repoDir: effectiveRepoDir,
+            apiBase,
+            npmRegistryBase,
+            fetchImpl,
+            onLog,
+        });
+    }
+
+    if (!commandExistsSync('git')) {
+        throw new Error('Git is not installed on this server.');
+    }
+    throw new Error('Current deployment is not a git repository.');
 }
 
 /**
  * @param {number} runId
- * @param {{ targetVersion?: string | null, includePrerelease?: boolean }} [options]
+ * @param {{ ring?: 'release' | 'prerelease' | 'dev' | null, targetTag?: string | null, targetVersion?: string | null, repoDir?: string, apiBase?: string, npmRegistryBase?: string, fetchImpl?: typeof fetch, skipDependencyInstall?: boolean }} [options]
  */
 async function runGitUpdateFlow(runId, options = {}) {
     try {
-        let isRepoRoot = false;
-        let repo = null;
-        if (commandExistsSync('git')) {
-            repo = simpleGit({ baseDir: serverDirectory });
-            isRepoRoot = await repo.checkIsRepo(CheckRepoActions.IS_REPO_ROOT);
-        }
-
-        if (!isRepoRoot) {
-            const isNpmInstall = !isDocker()
-                && (Boolean(detectNpmGlobalPrefix(serverDirectory, packageJson?.name)) || globalThis.FORCE_GLOBAL_MODE === true);
-            if (isNpmInstall) {
-                await runNpmUpdateFlow(runId, options);
-                return;
-            }
-            if (!commandExistsSync('git')) {
-                throw new Error('Git is not installed on this server.');
-            }
-            throw new Error('Current deployment is not a git repository.');
-        }
-
-        const branch = (await repo.revparse(['--abbrev-ref', 'HEAD'])).trim();
-        appendGitUpdateLog('info', `Branch: ${branch}`);
-
-        let status = await repo.status();
-
-        // A previous interrupted rebase/merge leaves the index with unmerged
-        // paths. `git stash` (and therefore `git pull --autostash`) refuses to
-        // operate while unmerged paths exist, so clear that state first.
-        if (status.conflicted.length > 0) {
-            appendGitUpdateLog('warn', `Detected ${status.conflicted.length} unmerged file(s) from a previous interrupted operation; clearing before continuing.`);
-
-            let cleared = false;
-            try {
-                await repo.raw(['rebase', '--abort']);
-                appendGitUpdateLog('info', 'Aborted in-progress rebase.');
-                cleared = true;
-            } catch {
-                /* no rebase in progress */
-            }
-            if (!cleared) {
-                try {
-                    await repo.raw(['merge', '--abort']);
-                    appendGitUpdateLog('info', 'Aborted in-progress merge.');
-                    cleared = true;
-                } catch {
-                    /* no merge in progress */
+        const result = await executeServerUpdate({
+            ...options,
+            onLog: entry => {
+                if (runId !== gitUpdateState.runId) {
+                    return;
                 }
-            }
-            if (!cleared) {
-                try {
-                    await repo.raw(['reset', 'HEAD', '--', ...status.conflicted]);
-                    appendGitUpdateLog('info', 'Cleared conflicted index entries.');
-                } catch (resetErr) {
-                    appendGitUpdateLog('warn', `Could not clear conflicted entries: ${resetErr?.message || resetErr}`);
-                }
-            }
-
-            status = await repo.status();
-            if (status.conflicted.length > 0) {
-                throw new Error(`Could not clear ${status.conflicted.length} unmerged file(s); please resolve them manually before retrying the update.`);
-            }
-        }
-
-        const hasLocalChanges = status.files.length > 0;
-        if (hasLocalChanges) {
-            appendGitUpdateLog('warn', `Working tree has ${status.files.length} local change(s); will auto-stash during update.`);
-            const preview = status.files.slice(0, 20);
-            for (const file of preview) {
-                const flags = `${file.index || ' '}${file.working_dir || ' '}`;
-                appendGitUpdateLog('warn', `  [${flags}] ${file.path}`);
-            }
-            if (status.files.length > preview.length) {
-                appendGitUpdateLog('warn', `  ... and ${status.files.length - preview.length} more file(s)`);
-            }
-        }
-
-        let trackingBranch = '';
-        try {
-            trackingBranch = (await repo.revparse(['--abbrev-ref', '@{u}'])).trim();
-        } catch {
-            throw new Error(`Branch '${branch}' has no upstream tracking branch.`);
-        }
-        appendGitUpdateLog('info', `Upstream: ${trackingBranch}`);
-
-        const previousHead = (await repo.revparse(['HEAD'])).trim();
-        appendGitUpdateLog('info', `Current commit: ${previousHead.slice(0, 12)}`);
-
-        appendGitUpdateLog('info', 'Fetching remote updates...');
-        await repo.fetch(['--tags', '--prune']);
-
-        const divergenceRaw = (await repo.raw(['rev-list', '--left-right', '--count', `HEAD...${trackingBranch}`])).trim();
-        const divergenceMatch = divergenceRaw.match(/(\d+)\s+(\d+)/);
-        const aheadCount = Number(divergenceMatch?.[1] ?? 0);
-        const behindCount = Number(divergenceMatch?.[2] ?? 0);
-        appendGitUpdateLog('info', `Ahead: ${aheadCount}, behind: ${behindCount}`);
-
-        if (behindCount === 0) {
-            appendGitUpdateLog('info', 'Repository is already up to date.');
-            finishGitUpdateWithSuccess({ updated: false, restartRecommended: false });
-            return;
-        }
-
-        appendGitUpdateLog('info', 'Pulling latest commits...');
-        const pullArgs = hasLocalChanges
-            ? ['--rebase', '--autostash', '--tags']
-            : ['--ff-only', '--tags'];
-        await repo.pull(pullArgs);
-
-        const currentHead = (await repo.revparse(['HEAD'])).trim();
-        const updated = previousHead !== currentHead;
-        appendGitUpdateLog('info', `Updated commit: ${currentHead.slice(0, 12)}`);
-
-        const changedFiles = updated
-            ? (await repo.diff(['--name-only', `${previousHead}..${currentHead}`]))
-                .split('\n')
-                .map(line => line.trim())
-                .filter(Boolean)
-            : [];
-        const requiresDependencyInstall = changedFiles.some(file => file === 'package.json' || file === 'package-lock.json');
-
-        if (requiresDependencyInstall) {
-            appendGitUpdateLog('info', 'Dependency manifest changed. Running npm install...');
-            await runCommandWithLogs(NPM_EXECUTABLE, ['install', '--no-audit', '--no-fund', '--omit=dev']);
-        }
+                appendGitUpdateLog(entry.level, entry.message);
+            },
+        });
 
         if (runId !== gitUpdateState.runId) {
             return;
         }
 
-        finishGitUpdateWithSuccess({
-            updated,
-            restartRecommended: updated,
-        });
-        appendGitUpdateLog('info', updated ? 'Update completed successfully.' : 'No update was applied.');
+        finishGitUpdateWithSuccess(result);
     } catch (error) {
         if (runId !== gitUpdateState.runId) {
             return;
@@ -524,9 +998,9 @@ export function getGitUpdateStatus(options = {}) {
 }
 
 /**
- * Starts a server update flow (git pull for git checkouts, or global `npm install`
- * for npm package installations).
- * @param {{ targetVersion?: string | null, includePrerelease?: boolean }} [options]
+ * Starts a server update flow (ring-aware git checkout/pull for git checkouts,
+ * or global `npm install` for npm package installations).
+ * @param {{ ring?: 'release' | 'prerelease' | 'dev' | null, targetTag?: string | null, targetVersion?: string | null, repoDir?: string, apiBase?: string, npmRegistryBase?: string, fetchImpl?: typeof fetch, skipDependencyInstall?: boolean }} [options]
  */
 export function startGitUpdate(options = {}) {
     if (gitUpdateState.running) {
@@ -549,10 +1023,63 @@ export function startGitUpdate(options = {}) {
     };
 }
 
+function resolveGithubApiBase(apiBase) {
+    const raw = apiBase || process.env.LUKER_GITHUB_API_BASE || DEFAULT_GITHUB_API_BASE;
+    return String(raw).replace(/\/+$/, '');
+}
+
+function buildGithubHeaders() {
+    return {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'Luker-Updater',
+    };
+}
+
+function normalizeShortRevision(raw) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : String(raw || '').trim();
+    if (!trimmed) {
+        return null;
+    }
+    return /^[0-9a-f]{7,40}$/i.test(trimmed)
+        ? trimmed.slice(0, SHORT_REVISION_LENGTH).toLowerCase()
+        : trimmed;
+}
+
+function normalizeTagName(tag) {
+    return String(tag || '').trim().replace(/^v/i, '');
+}
+
+function revisionsMatch(a, b) {
+    const left = String(a || '').trim().toLowerCase();
+    const right = String(b || '').trim().toLowerCase();
+    if (!left || !right) {
+        return false;
+    }
+    return Math.min(left.length, right.length) >= 4
+        && (left.startsWith(right) || right.startsWith(left));
+}
+
+function normalizeGitHubCommit(entry) {
+    const fullSha = String(entry?.sha || '').trim();
+    const message = String(entry?.commit?.message || '')
+        .split(/\r?\n/)[0]
+        .trim();
+    const date = entry?.commit?.committer?.date || entry?.commit?.author?.date || null;
+    const url = entry?.html_url ? String(entry.html_url) : null;
+
+    return {
+        sha: normalizeShortRevision(fullSha) || '',
+        message,
+        date: date ? String(date) : null,
+        url,
+        fullSha,
+    };
+}
+
 /**
  * Converts a GitHub release payload into the shape the update checks consume.
  * @param {any} payload
- * @returns {{ tagName: string, name: string, htmlUrl: string, publishedAt: string | null, assets: Array<{ name: string, url: string, size: number }> }}
+ * @returns {{ tagName: string, name: string, htmlUrl: string, publishedAt: string | null, body: string, assets: Array<{ name: string, url: string, size: number }> }}
  */
 function mapReleasePayload(payload) {
     const assets = Array.isArray(payload?.assets) ? payload.assets : [];
@@ -562,6 +1089,7 @@ function mapReleasePayload(payload) {
         name: String(payload?.name || ''),
         htmlUrl: String(payload?.html_url || ''),
         publishedAt: payload?.published_at || null,
+        body: String(payload?.body || ''),
         assets: assets.map(asset => ({
             name: String(asset?.name || ''),
             url: String(asset?.browser_download_url || ''),
@@ -577,25 +1105,22 @@ function mapReleasePayload(payload) {
  * true, every published release is considered and the highest semantic version
  * wins, so a prerelease published after the latest stable one is returned.
  * @param {{ apiBase?: string, fetchImpl?: typeof fetch, includePrerelease?: boolean }} [options]
- * @returns {Promise<{ tagName: string, name: string, htmlUrl: string, publishedAt: string | null, assets: Array<{ name: string, url: string, size: number }> } | null>}
+ * @returns {Promise<{ tagName: string, name: string, htmlUrl: string, publishedAt: string | null, body: string, assets: Array<{ name: string, url: string, size: number }> } | null>}
  */
-export async function fetchLatestRelease({ apiBase = process.env.LUKER_GITHUB_API_BASE || 'https://api.github.com', fetchImpl = globalThis.fetch, includePrerelease = false } = {}) {
+export async function fetchLatestRelease({ apiBase = process.env.LUKER_GITHUB_API_BASE || DEFAULT_GITHUB_API_BASE, fetchImpl = globalThis.fetch, includePrerelease = false } = {}) {
     const repository = getGitHubRepository();
     if (!repository) {
         throw new Error('GitHub repository metadata is unavailable.');
     }
 
-    const base = String(apiBase).replace(/\/+$/, '');
+    const base = resolveGithubApiBase(apiBase);
     const releasesApiUrl = `${base}/repos/${repository.owner}/${repository.repo}/releases`;
     const releaseApiUrl = includePrerelease
         ? `${releasesApiUrl}?per_page=100`
         : `${releasesApiUrl}/latest`;
     const response = await fetchImpl(releaseApiUrl, {
         method: 'GET',
-        headers: {
-            Accept: 'application/vnd.github+json',
-            'User-Agent': 'Luker-Updater',
-        },
+        headers: buildGithubHeaders(),
     });
 
     if (response.status === 404) {
@@ -766,4 +1291,756 @@ export async function fetchLatestApkReleaseInfo({ includePrerelease = false, abi
             size: apkAsset.size,
         },
     };
+}
+
+/**
+ * Queries the npm registry packument for a package's `dist-tags.dev` snapshot.
+ * Returns null when the package or `dist-tags.dev` does not exist.
+ * @param {{ packageName?: string | null, registryBase?: string, fetchImpl?: typeof fetch }} [options]
+ * @returns {Promise<{ version: string, revision: string | null } | null>}
+ */
+export async function fetchLatestNpmDevVersion({
+    packageName = packageJson?.name,
+    registryBase = process.env.LUKER_NPM_REGISTRY_BASE || DEFAULT_NPM_REGISTRY_BASE,
+    fetchImpl = globalThis.fetch,
+} = {}) {
+    const normalizedPkg = String(packageName || '').trim();
+    if (!NPM_PACKAGE_NAME_RE.test(normalizedPkg)) {
+        throw new Error(`Invalid package name for npm lookup: ${normalizedPkg || '(empty)'}`);
+    }
+
+    const base = String(registryBase || process.env.LUKER_NPM_REGISTRY_BASE || DEFAULT_NPM_REGISTRY_BASE).replace(/\/+$/, '');
+    const encodedPkg = encodeURIComponent(normalizedPkg).replace(/^%40/, '@');
+    const url = `${base}/${encodedPkg}`;
+
+    const response = await fetchImpl(url, {
+        method: 'GET',
+        headers: {
+            Accept: 'application/json',
+            'User-Agent': 'Luker-Updater',
+        },
+    });
+
+    if (response.status === 404) {
+        return null;
+    }
+
+    if (!response.ok) {
+        throw new Error(`Failed to query npm registry (${response.status}).`);
+    }
+
+    const payload = await response.json();
+    const rawDevVersion = payload?.['dist-tags']?.dev;
+    if (typeof rawDevVersion !== 'string' || !rawDevVersion.trim()) {
+        return null;
+    }
+
+    const version = normalizeNpmUpdateTarget(rawDevVersion);
+    if (!version) {
+        throw new Error(`Invalid dev version returned by npm registry: ${rawDevVersion}`);
+    }
+
+    const parsedDev = parseNpmDevVersion(version);
+    const gitHead = payload?.versions?.[rawDevVersion]?.gitHead || payload?.versions?.[version]?.gitHead || null;
+    const revision = parsedDev?.sha
+        ? normalizeShortRevision(parsedDev.sha)
+        : normalizeShortRevision(gitHead);
+
+    return {
+        version,
+        revision,
+    };
+}
+
+function parseOptionalFiniteNumber(value, fallback) {
+    if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+        return fallback;
+    }
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+async function fetchGithubCompare({ repository, baseRevision, headRef, apiBase, fetchImpl }) {
+    const baseUrl = resolveGithubApiBase(apiBase);
+    const compareApiUrl = `${baseUrl}/repos/${repository.owner}/${repository.repo}/compare/${encodeURIComponent(baseRevision)}...${encodeURIComponent(headRef)}`;
+    const response = await fetchImpl(compareApiUrl, {
+        method: 'GET',
+        headers: buildGithubHeaders(),
+    });
+
+    if (response.status === 404) {
+        return null;
+    }
+
+    if (!response.ok) {
+        throw new Error(`Failed to compare GitHub revisions (${response.status}).`);
+    }
+
+    const payload = await response.json();
+    const rawCommits = Array.isArray(payload?.commits) ? payload.commits : [];
+    // GitHub Compare returns commits oldest-first; reverse so newest commit leads, matching /commits.
+    const normalizedNewestFirst = [...rawCommits].reverse().map(normalizeGitHubCommit);
+    const tipCommit = normalizedNewestFirst[0] || null;
+    const aheadBy = parseOptionalFiniteNumber(payload?.ahead_by, rawCommits.length);
+    const behindBy = parseOptionalFiniteNumber(payload?.behind_by, 0);
+
+    let targetRevision = tipCommit?.sha || null;
+    if (!targetRevision && payload?.merge_base_commit?.sha) {
+        targetRevision = normalizeShortRevision(payload.merge_base_commit.sha);
+    } else if (!targetRevision && aheadBy === 0 && behindBy === 0) {
+        targetRevision = normalizeShortRevision(baseRevision);
+    }
+
+    const publishedAt = tipCommit?.date
+        || payload?.merge_base_commit?.commit?.committer?.date
+        || payload?.merge_base_commit?.commit?.author?.date
+        || null;
+
+    return {
+        aheadBy,
+        targetRevision,
+        publishedAt: publishedAt ? String(publishedAt) : null,
+        compareUrl: payload?.html_url ? String(payload.html_url) : null,
+        commits: normalizedNewestFirst.map(({ fullSha: _fullSha, ...commit }) => commit),
+    };
+}
+
+async function resolveLocalMergeBase(repoDir, targetBranch) {
+    if (!repoDir || !commandExistsSync('git')) {
+        return null;
+    }
+    try {
+        const repo = simpleGit({ baseDir: repoDir });
+        const raw = await repo.raw(['merge-base', 'HEAD', `origin/${targetBranch}`]);
+        const sha = String(raw || '').trim();
+        return sha || null;
+    } catch {
+        return null;
+    }
+}
+
+function buildCompareBranchStatus(compare, targetBranch, repoCommitsUrl) {
+    return {
+        source: 'compare',
+        branch: targetBranch,
+        revisionKnown: true,
+        matchedCurrent: null,
+        aheadBy: compare.aheadBy,
+        targetRevision: compare.targetRevision,
+        publishedAt: compare.publishedAt,
+        htmlUrl: repoCommitsUrl,
+        compareUrl: compare.compareUrl,
+        commits: compare.commits,
+    };
+}
+
+/**
+ * Inspects the upstream `dev` (`release`) branch via read-only GitHub HTTP calls,
+ * falling back to local `git merge-base HEAD origin/<defaultBranch>` on Compare 404
+ * (for unpushed local commits) or the GitHub commits list when revision/tracking refs
+ * are unavailable.
+ * @param {{ currentRevision?: string | null, defaultBranch?: string | null, isGitRepo?: boolean, repoDir?: string, apiBase?: string, fetchImpl?: typeof fetch }} [options]
+ */
+export async function fetchDevBranchStatus({
+    currentRevision = null,
+    defaultBranch = 'release',
+    isGitRepo = false,
+    repoDir = serverDirectory,
+    apiBase = process.env.LUKER_GITHUB_API_BASE || DEFAULT_GITHUB_API_BASE,
+    fetchImpl = globalThis.fetch,
+} = {}) {
+    const repository = getGitHubRepository();
+    if (!repository) {
+        throw new Error('GitHub repository metadata is unavailable.');
+    }
+
+    const targetBranch = String(defaultBranch || 'release').trim() || 'release';
+    const normalizedCurrentRev = currentRevision ? String(currentRevision).trim() : null;
+    const repoCommitsUrl = `https://github.com/${repository.owner}/${repository.repo}/commits/${encodeURIComponent(targetBranch)}`;
+
+    if (normalizedCurrentRev) {
+        const directCompare = await fetchGithubCompare({
+            repository,
+            baseRevision: normalizedCurrentRev,
+            headRef: targetBranch,
+            apiBase,
+            fetchImpl,
+        });
+        if (directCompare) {
+            return buildCompareBranchStatus(directCompare, targetBranch, repoCommitsUrl);
+        }
+
+        if (isGitRepo) {
+            const mergeBaseSha = await resolveLocalMergeBase(repoDir, targetBranch);
+            if (mergeBaseSha && mergeBaseSha.toLowerCase() !== normalizedCurrentRev.toLowerCase()) {
+                const mergeBaseCompare = await fetchGithubCompare({
+                    repository,
+                    baseRevision: mergeBaseSha,
+                    headRef: targetBranch,
+                    apiBase,
+                    fetchImpl,
+                });
+                if (mergeBaseCompare) {
+                    return buildCompareBranchStatus(mergeBaseCompare, targetBranch, repoCommitsUrl);
+                }
+            }
+        }
+    }
+
+    const baseUrl = resolveGithubApiBase(apiBase);
+    const commitsApiUrl = `${baseUrl}/repos/${repository.owner}/${repository.repo}/commits?sha=${encodeURIComponent(targetBranch)}&per_page=${DEV_COMMITS_PER_PAGE}`;
+    const response = await fetchImpl(commitsApiUrl, {
+        method: 'GET',
+        headers: buildGithubHeaders(),
+    });
+    if (!response.ok) {
+        throw new Error(`Failed to query GitHub commits (${response.status}).`);
+    }
+
+    const payload = await response.json();
+    const rawCommits = Array.isArray(payload) ? payload : [];
+    const normalizedCommits = rawCommits.map(normalizeGitHubCommit);
+    const headCommit = normalizedCommits[0] || null;
+    const matchedCurrent = normalizedCurrentRev && headCommit
+        ? revisionsMatch(normalizedCurrentRev, headCommit.fullSha || headCommit.sha)
+        : null;
+
+    return {
+        source: 'commits',
+        branch: targetBranch,
+        revisionKnown: Boolean(normalizedCurrentRev),
+        matchedCurrent,
+        aheadBy: null,
+        targetRevision: headCommit?.sha || null,
+        publishedAt: headCommit?.date || null,
+        htmlUrl: repoCommitsUrl,
+        compareUrl: null,
+        commits: normalizedCommits.map(({ fullSha: _fullSha, ...commit }) => commit),
+    };
+}
+
+function resolveEffectiveShell(client) {
+    const rawShell = typeof client?.shell === 'string' ? client.shell.trim().toLowerCase() : 'web';
+    if (!['desktop', 'android', 'ios', 'harmony'].includes(rawShell)) {
+        return 'web';
+    }
+    if (client?.isLocalBackend === false) {
+        return 'web';
+    }
+    return rawShell;
+}
+
+const ACTIONABLE_UPDATE_STATUSES = new Set(['update_available', 'can_switch_target', 'revision_unknown']);
+const DEV_WORKFLOW_FILES = {
+    desktop: 'desktop-release.yml',
+    android: 'android-apk.yml',
+    ios: 'ios-ipa.yml',
+};
+
+function buildWorkflowAction(repoBaseUrl, shell) {
+    const workflowUrl = `${repoBaseUrl}/actions/workflows/${DEV_WORKFLOW_FILES[shell]}`;
+    return {
+        kind: 'external-actions',
+        url: workflowUrl,
+        workflowUrl,
+    };
+}
+
+/**
+ * Resolves the platform-specific update action for a completed update check.
+ * Remote mobile clients (`isLocalBackend: false`) resolve against the remote
+ * server deployment kind rather than triggering a local APK/IPA flow.
+ * @param {{
+ *   status: string,
+ *   ring: 'release' | 'prerelease' | 'dev' | null,
+ *   client?: { shell?: string, isLocalBackend?: boolean, desktop?: { platform?: string, arch?: string, flavour?: string }, android?: { abis?: string[] } } | null,
+ *   current?: { deploymentKind?: string, gitManageable?: boolean, defaultBranch?: string | null },
+ *   target?: { version?: string | null, tagName?: string | null, htmlUrl?: string | null, compareUrl?: string | null } | null,
+ *   releaseAssets?: Array<{ name: string, url: string, size: number }>,
+ *   repository?: { owner: string, repo: string } | null,
+ * }} params
+ */
+export function resolveUpdateAction({
+    status,
+    ring,
+    client = null,
+    current = {},
+    target = null,
+    releaseAssets = [],
+    repository = getGitHubRepository(),
+} = {}) {
+    if (!ACTIONABLE_UPDATE_STATUSES.has(status) || !ring) {
+        return { kind: 'none' };
+    }
+
+    const repoSlug = repository ? `${repository.owner}/${repository.repo}` : 'funnycups/Luker';
+    const repoBaseUrl = `https://github.com/${repoSlug}`;
+    const targetBranch = String(current?.defaultBranch || 'release').trim() || 'release';
+    const commitsUrl = `${repoBaseUrl}/commits/${encodeURIComponent(targetBranch)}`;
+    const releaseUrl = target?.htmlUrl || `${repoBaseUrl}/releases`;
+    const effectiveShell = resolveEffectiveShell(client);
+
+    if (ring === 'dev' && DEV_WORKFLOW_FILES[effectiveShell]) {
+        return buildWorkflowAction(repoBaseUrl, effectiveShell);
+    }
+
+    if (effectiveShell === 'desktop') {
+        const asset = selectDesktopAsset(
+            Array.isArray(releaseAssets) ? releaseAssets : [],
+            client?.desktop?.platform,
+            client?.desktop?.arch,
+            client?.desktop?.flavour,
+        );
+        if (asset) {
+            const flavour = String(client?.desktop?.flavour || '').trim();
+            return {
+                kind: 'desktop-install',
+                url: releaseUrl,
+                asset,
+                ...(flavour ? { flavour } : {}),
+            };
+        }
+        return {
+            kind: 'external-release',
+            url: releaseUrl,
+            asset: null,
+        };
+    }
+
+    if (effectiveShell === 'android') {
+        const asset = selectApkAsset(
+            Array.isArray(releaseAssets) ? releaseAssets : [],
+            client?.android?.abis,
+        );
+        if (asset) {
+            return {
+                kind: 'android-install',
+                url: releaseUrl,
+                asset,
+            };
+        }
+        return {
+            kind: 'external-release',
+            url: releaseUrl,
+            asset: null,
+        };
+    }
+
+    if (effectiveShell === 'ios') {
+        return {
+            kind: 'external-release',
+            url: releaseUrl,
+        };
+    }
+
+    if (effectiveShell === 'harmony') {
+        return {
+            kind: ring === 'dev' ? 'external-repo' : 'external-release',
+            url: ring === 'dev' ? commitsUrl : releaseUrl,
+        };
+    }
+
+    const deploymentKind = current?.deploymentKind || 'packaged';
+
+    if (deploymentKind === 'docker') {
+        const dockerTag = ring === 'dev'
+            ? 'dev'
+            : (target?.tagName || (target?.version ? `v${target.version}` : 'latest'));
+        const dockerImage = `ghcr.io/${repoSlug.toLowerCase()}:${dockerTag}`;
+        return {
+            kind: 'docker-instructions',
+            url: ring === 'dev' ? commitsUrl : releaseUrl,
+            dockerImage,
+            dockerCommands: [`docker pull ${dockerImage}`],
+        };
+    }
+
+    if (deploymentKind === 'git') {
+        if (current?.gitManageable) {
+            return {
+                kind: 'self-update-git',
+                url: ring === 'dev' ? (target?.compareUrl || commitsUrl) : releaseUrl,
+            };
+        }
+        return {
+            kind: ring === 'dev' ? 'external-repo' : 'external-release',
+            url: ring === 'dev' ? commitsUrl : releaseUrl,
+        };
+    }
+
+    if (deploymentKind === 'npm') {
+        return {
+            kind: 'self-update-npm',
+            url: ring === 'dev' ? (target?.htmlUrl || commitsUrl) : releaseUrl,
+        };
+    }
+
+    return {
+        kind: ring === 'dev' ? 'external-repo' : 'external-release',
+        url: ring === 'dev' ? commitsUrl : releaseUrl,
+    };
+}
+
+function buildCurrentIdentity(versionInfo, effectiveShell = 'web') {
+    const deploymentKind = versionInfo?.deploymentKind || (
+        versionInfo?.isDocker
+            ? 'docker'
+            : versionInfo?.isGitRepo
+                ? 'git'
+                : versionInfo?.isNpmPackage
+                    ? 'npm'
+                    : 'packaged'
+    );
+    const gitManageable = Boolean(versionInfo?.gitManageable);
+    const gitBranch = versionInfo?.gitBranch ?? null;
+    const gitRevision = versionInfo?.gitRevision ?? null;
+    const gitTag = versionInfo?.gitTag ?? null;
+    const defaultBranch = versionInfo?.defaultBranch ?? null;
+
+    let gitBlockedReason = null;
+    if (effectiveShell === 'web' && deploymentKind === 'git' && !gitManageable) {
+        const expectedBranch = defaultBranch || 'release';
+        if (gitBranch === 'HEAD') {
+            gitBlockedReason = `Automatic update only runs on the '${expectedBranch}' branch or a release tag. Currently on an untagged detached HEAD${gitRevision ? ` (${gitRevision})` : ''}.`;
+        } else if (gitBranch) {
+            gitBlockedReason = `Automatic update only runs on the '${expectedBranch}' branch or a release tag. Currently on branch '${gitBranch}'.`;
+        } else {
+            gitBlockedReason = `Automatic update only runs on the '${expectedBranch}' branch or a release tag.`;
+        }
+    }
+
+    return {
+        version: String(versionInfo?.lukerVersion || 'UNKNOWN'),
+        revision: gitRevision,
+        branch: gitBranch,
+        tag: gitTag,
+        deploymentKind,
+        gitManageable,
+        gitBlockedReason,
+        packageName: versionInfo?.packageName ?? null,
+    };
+}
+
+async function fetchOptionalNpmDevCompare({ baseRevision, headRevision, repository, apiBase, fetchImpl }) {
+    try {
+        return await fetchGithubCompare({
+            repository,
+            baseRevision,
+            headRef: headRevision,
+            apiBase,
+            fetchImpl,
+        });
+    } catch {
+        // Opportunistic commit preview only; failures leave commits empty without failing the npm check.
+        return null;
+    }
+}
+
+async function evaluateReleaseRingCheck({ activeRing, current, effectiveShell, apiBase, fetchImpl }) {
+    const release = await fetchLatestRelease({
+        apiBase,
+        fetchImpl,
+        includePrerelease: activeRing === 'prerelease',
+    });
+
+    if (!release?.tagName) {
+        return {
+            status: 'up_to_date',
+            reason: null,
+            isLatest: true,
+            target: null,
+            releaseAssets: [],
+        };
+    }
+
+    const target = {
+        version: normalizeNpmUpdateTarget(release.tagName) || normalizeTagName(release.tagName),
+        tagName: release.tagName,
+        revision: null,
+        publishedAt: release.publishedAt || null,
+        htmlUrl: release.htmlUrl || null,
+        compareUrl: null,
+        releaseNotes: release.body ? release.body : null,
+        commitsBehind: null,
+        commits: [],
+    };
+
+    const cmp = compareSemver(current.version, release.tagName);
+    const isSelfUpdatingServer = effectiveShell === 'web'
+        && ((current.deploymentKind === 'git' && current.gitManageable) || current.deploymentKind === 'npm');
+
+    if (cmp < 0) {
+        return { status: 'update_available', reason: 'upgrade', isLatest: false, target, releaseAssets: release.assets };
+    }
+
+    if (
+        cmp === 0
+        && effectiveShell === 'web'
+        && current.deploymentKind === 'git'
+        && current.gitManageable
+        && (!current.tag || normalizeTagName(current.tag) !== normalizeTagName(release.tagName))
+    ) {
+        return { status: 'can_switch_target', reason: 'align_to_tag', isLatest: true, target, releaseAssets: release.assets };
+    }
+
+    if (cmp > 0) {
+        return {
+            status: isSelfUpdatingServer ? 'can_switch_target' : 'up_to_date',
+            reason: 'ahead_of_ring',
+            isLatest: true,
+            target,
+            releaseAssets: release.assets,
+        };
+    }
+
+    return { status: 'up_to_date', reason: null, isLatest: true, target, releaseAssets: release.assets };
+}
+
+async function evaluateNpmDevRingCheck({ current, repository, apiBase, npmRegistryBase, fetchImpl }) {
+    const npmPackageName = current.packageName || packageJson?.name;
+    const devPkg = await fetchLatestNpmDevVersion({
+        packageName: npmPackageName,
+        registryBase: npmRegistryBase,
+        fetchImpl,
+    });
+
+    if (!devPkg) {
+        return { status: 'up_to_date', reason: null, isLatest: true, target: null, releaseAssets: [] };
+    }
+
+    let compareDetails = null;
+    if (current.revision && devPkg.revision && !revisionsMatch(current.revision, devPkg.revision) && repository) {
+        compareDetails = await fetchOptionalNpmDevCompare({
+            baseRevision: current.revision,
+            headRevision: devPkg.revision,
+            repository,
+            apiBase,
+            fetchImpl,
+        });
+    }
+
+    const target = {
+        version: devPkg.version,
+        tagName: null,
+        revision: devPkg.revision,
+        publishedAt: compareDetails?.publishedAt ?? null,
+        htmlUrl: `https://www.npmjs.com/package/${npmPackageName}/v/${devPkg.version}`,
+        compareUrl: compareDetails?.compareUrl ?? null,
+        releaseNotes: null,
+        commitsBehind: compareDetails?.aheadBy ?? null,
+        commits: compareDetails?.commits ?? [],
+    };
+
+    if (compareSemver(current.version, devPkg.version) < 0) {
+        return { status: 'update_available', reason: 'upgrade', isLatest: false, target, releaseAssets: [] };
+    }
+
+    return { status: 'up_to_date', reason: null, isLatest: true, target, releaseAssets: [] };
+}
+
+async function evaluateBranchDevRingCheck({ current, effectiveShell, defaultBranch, repoDir, apiBase, fetchImpl }) {
+    const devStatus = await fetchDevBranchStatus({
+        currentRevision: current.revision,
+        defaultBranch,
+        isGitRepo: current.deploymentKind === 'git',
+        repoDir,
+        apiBase,
+        fetchImpl,
+    });
+
+    const target = {
+        version: null,
+        tagName: null,
+        revision: devStatus.targetRevision,
+        publishedAt: devStatus.publishedAt,
+        htmlUrl: devStatus.htmlUrl,
+        compareUrl: devStatus.compareUrl,
+        releaseNotes: null,
+        commitsBehind: devStatus.aheadBy,
+        commits: devStatus.commits,
+    };
+
+    if (!devStatus.revisionKnown) {
+        return { status: 'revision_unknown', reason: 'missing_build_metadata', isLatest: true, target, releaseAssets: [] };
+    }
+
+    if (devStatus.source === 'compare') {
+        if ((devStatus.aheadBy ?? 0) > 0) {
+            return { status: 'update_available', reason: 'upgrade', isLatest: false, target, releaseAssets: [] };
+        }
+        if (
+            effectiveShell === 'web'
+            && current.deploymentKind === 'git'
+            && current.gitManageable
+            && current.branch === 'HEAD'
+        ) {
+            return { status: 'can_switch_target', reason: 'reattach_branch', isLatest: true, target, releaseAssets: [] };
+        }
+        return { status: 'up_to_date', reason: null, isLatest: true, target, releaseAssets: [] };
+    }
+
+    if (Boolean(devStatus.targetRevision) && devStatus.matchedCurrent === false) {
+        return { status: 'update_available', reason: 'upgrade', isLatest: false, target, releaseAssets: [] };
+    }
+
+    return { status: 'up_to_date', reason: null, isLatest: true, target, releaseAssets: [] };
+}
+
+/**
+ * Runs a unified ring-aware upstream update check across all supported rings
+ * (`release`, `prerelease`, `dev`) and deployment targets.
+ * @param {{
+ *   ring?: 'release' | 'prerelease' | 'dev' | null,
+ *   client?: { shell?: string, isLocalBackend?: boolean, desktop?: { platform?: string, arch?: string, flavour?: string }, android?: { abis?: string[] } } | null,
+ *   manual?: boolean,
+ *   versionInfo?: any,
+ *   updateCheckDisabled?: boolean,
+ *   savedRing?: 'release' | 'prerelease' | 'dev' | null,
+ *   repoDir?: string,
+ *   apiBase?: string,
+ *   npmRegistryBase?: string,
+ *   fetchImpl?: typeof fetch,
+ * }} [options]
+ */
+export async function checkForUpdates({
+    ring = undefined,
+    client = null,
+    manual = false,
+    versionInfo = undefined,
+    updateCheckDisabled = undefined,
+    savedRing = undefined,
+    repoDir = undefined,
+    apiBase = undefined,
+    npmRegistryBase = undefined,
+    fetchImpl = globalThis.fetch,
+} = {}) {
+    let loadedUtil = null;
+    const getUtil = async () => {
+        if (!loadedUtil) {
+            loadedUtil = await import('./util.js');
+        }
+        return loadedUtil;
+    };
+
+    const disabled = updateCheckDisabled !== undefined
+        ? Boolean(updateCheckDisabled)
+        : (await getUtil()).isUpdateCheckDisabled();
+
+    if (disabled) {
+        return {
+            ringConfigured: false,
+            ring: null,
+            updateCheckDisabled: true,
+            isLatest: true,
+            autoPromptSuppressed: true,
+            status: 'up_to_date',
+            reason: null,
+            current: null,
+            target: null,
+            action: { kind: 'none' },
+        };
+    }
+
+    const resolvedVersionInfo = versionInfo ?? await (await getUtil()).getVersion();
+    const effectiveShell = resolveEffectiveShell(client);
+    const current = buildCurrentIdentity(resolvedVersionInfo, effectiveShell);
+    const defaultBranch = resolvedVersionInfo?.defaultBranch || 'release';
+    const effectiveRepoDir = repoDir ?? resolvedVersionInfo?.repoDir ?? serverDirectory;
+
+    let activeRing = null;
+    if (ring !== undefined && ring !== null && ring !== '') {
+        activeRing = normalizeUpdateRing(ring);
+        if (activeRing === null) {
+            throw new Error(`Invalid update ring: ${String(ring)}`);
+        }
+    } else {
+        activeRing = savedRing !== undefined ? normalizeUpdateRing(savedRing) : await getUpdateRing();
+    }
+
+    if (activeRing === null) {
+        return {
+            ringConfigured: false,
+            ring: null,
+            isLatest: true,
+            autoPromptSuppressed: true,
+            status: 'up_to_date',
+            reason: null,
+            current,
+            target: null,
+            action: { kind: 'none' },
+        };
+    }
+
+    const repository = getGitHubRepository();
+    const gitBlocked = effectiveShell === 'web' && current.deploymentKind === 'git' && !current.gitManageable;
+
+    try {
+        let evaluation;
+        if (activeRing === 'release' || activeRing === 'prerelease') {
+            evaluation = await evaluateReleaseRingCheck({
+                activeRing,
+                current,
+                effectiveShell,
+                apiBase,
+                fetchImpl,
+            });
+        } else if (effectiveShell === 'web' && current.deploymentKind === 'npm') {
+            evaluation = await evaluateNpmDevRingCheck({
+                current,
+                repository,
+                apiBase,
+                npmRegistryBase,
+                fetchImpl,
+            });
+        } else {
+            evaluation = await evaluateBranchDevRingCheck({
+                current,
+                effectiveShell,
+                defaultBranch,
+                repoDir: effectiveRepoDir,
+                apiBase,
+                fetchImpl,
+            });
+        }
+
+        const action = resolveUpdateAction({
+            status: evaluation.status,
+            ring: activeRing,
+            client,
+            current: { ...current, defaultBranch },
+            target: evaluation.target,
+            releaseAssets: evaluation.releaseAssets,
+            repository,
+        });
+
+        return {
+            ringConfigured: true,
+            ring: activeRing,
+            isLatest: evaluation.isLatest,
+            autoPromptSuppressed: gitBlocked,
+            status: evaluation.status,
+            reason: evaluation.reason,
+            current,
+            target: evaluation.target,
+            action,
+        };
+    } catch (error) {
+        const message = String(error?.message || error || 'Unknown update check error');
+        if (!manual) {
+            console.warn('Update check failed:', message);
+        }
+        return {
+            ringConfigured: true,
+            ring: activeRing,
+            updateCheckFailed: true,
+            updateCheckError: message,
+            isLatest: true,
+            autoPromptSuppressed: true,
+            status: 'error',
+            reason: null,
+            current,
+            target: null,
+            action: { kind: 'none' },
+        };
+    }
 }

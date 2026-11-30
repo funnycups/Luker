@@ -1,0 +1,268 @@
+import { afterEach, describe, expect, test } from '@jest/globals';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { copyBackendTree } from '../desktop-app/scripts/prepare-backend.mjs';
+import { stageMobileRuntime } from '../scripts/stage-mobile-runtime.mjs';
+import { getVersion, resolveBuildMetadata } from '../src/util.js';
+import { formatLukerDisplayVersion } from '../public/scripts/util/version-display.js';
+
+const tempDirs = [];
+
+function makeTempDir(prefix) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+}
+
+function createMinimalStageRepo(repoRoot, { version = '2.9.0' } = {}) {
+    fs.writeFileSync(path.join(repoRoot, 'server.js'), 'console.log("server");\n');
+    fs.writeFileSync(path.join(repoRoot, 'webpack.config.js'), 'export default {};\n');
+    fs.writeFileSync(path.join(repoRoot, 'plugins.js'), 'export default {};\n');
+    fs.writeFileSync(path.join(repoRoot, 'package.json'), JSON.stringify({ name: '@funnycups/luker', version }));
+    fs.writeFileSync(path.join(repoRoot, 'package-lock.json'), JSON.stringify({ name: '@funnycups/luker', lockfileVersion: 3, packages: {} }));
+
+    fs.mkdirSync(path.join(repoRoot, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, 'src', 'index.js'), 'export const ok = true;\n');
+
+    fs.mkdirSync(path.join(repoRoot, 'default'), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, 'default', 'config.yaml'), 'port: 8000\n');
+
+    fs.mkdirSync(path.join(repoRoot, 'public', 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, 'public', 'scripts', 'app.js'), 'console.log("app");\n');
+
+    fs.mkdirSync(path.join(repoRoot, 'plugins'), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, 'plugins', 'package.json'), '{}');
+
+    fs.mkdirSync(path.join(repoRoot, 'docs', 'zh-CN'), { recursive: true });
+    fs.mkdirSync(path.join(repoRoot, 'docs', 'zh-TW'), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, 'docs', 'changelog.md'), '# Changelog\n');
+    fs.writeFileSync(path.join(repoRoot, 'docs', 'zh-CN', 'changelog.md'), '# Changelog\n');
+    fs.writeFileSync(path.join(repoRoot, 'docs', 'zh-TW', 'changelog.md'), '# Changelog\n');
+
+    fs.mkdirSync(path.join(repoRoot, 'dist'), { recursive: true });
+    for (const bundle of ['lib.core.bundle.js', 'lib.optional.bundle.js', 'codemirror.bundle.js']) {
+        fs.writeFileSync(path.join(repoRoot, 'dist', bundle), `// ${bundle}\n`);
+    }
+
+    fs.mkdirSync(path.join(repoRoot, 'node_modules'), { recursive: true });
+}
+
+function fakeGitLsFiles(_cmd, args) {
+    const target = args[args.length - 1];
+    if (target === 'public') return 'public/scripts/app.js\0';
+    if (target === 'default') return 'default/config.yaml\0';
+    if (target === 'plugins') return 'plugins/package.json\0';
+    if (target === 'docs') return 'docs/changelog.md\0docs/zh-CN/changelog.md\0docs/zh-TW/changelog.md\0';
+    return '';
+}
+
+afterEach(() => {
+    while (tempDirs.length > 0) {
+        fs.rmSync(tempDirs.pop(), { recursive: true, force: true });
+    }
+});
+
+describe('build commit metadata and extended version identity', () => {
+    test('resolveBuildMetadata reads .luker-build-meta.json, normalizes 40-char SHA, and falls back to nulls', () => {
+        const emptyDir = makeTempDir('luker-build-meta-empty-');
+        expect(resolveBuildMetadata(emptyDir)).toEqual({
+            gitRevision: null,
+            gitBranch: null,
+        });
+
+        const metaDir = makeTempDir('luker-build-meta-valid-');
+        const fullSha = 'c609d9312abcdef0123456789abcdef012345678';
+        fs.writeFileSync(path.join(metaDir, '.luker-build-meta.json'), JSON.stringify({
+            gitRevision: `  ${fullSha}  `,
+            gitBranch: ' release ',
+        }));
+        expect(resolveBuildMetadata(metaDir)).toEqual({
+            gitRevision: 'c609d9312',
+            gitBranch: 'release',
+        });
+
+        const invalidDir = makeTempDir('luker-build-meta-invalid-');
+        fs.writeFileSync(path.join(invalidDir, '.luker-build-meta.json'), '{not-json');
+        expect(resolveBuildMetadata(invalidDir)).toEqual({
+            gitRevision: null,
+            gitBranch: null,
+        });
+    });
+
+    test('stageMobileRuntime writes deterministic .luker-build-meta.json honoring env vars without timestamps', () => {
+        const repoRoot = makeTempDir('luker-mobile-meta-repo-');
+        const outputDirA = makeTempDir('luker-mobile-meta-out-a-');
+        const outputDirB = makeTempDir('luker-mobile-meta-out-b-');
+        createMinimalStageRepo(repoRoot);
+
+        const fullSha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+        const env = {
+            GITHUB_SHA: fullSha,
+            GITHUB_REF_NAME: 'release',
+        };
+
+        stageMobileRuntime({
+            repoRoot,
+            outputDir: outputDirA,
+            execFileSyncImpl: fakeGitLsFiles,
+            env,
+        });
+
+        const metaPathA = path.join(outputDirA, '.luker-build-meta.json');
+        expect(fs.existsSync(metaPathA)).toBe(true);
+        const parsedA = JSON.parse(fs.readFileSync(metaPathA, 'utf8'));
+        expect(Object.keys(parsedA).sort()).toEqual(['gitBranch', 'gitRevision']);
+        expect(parsedA).toEqual({
+            gitRevision: 'a1b2c3d4e',
+            gitBranch: 'release',
+        });
+
+        // LUKER_* overrides GITHUB_*
+        stageMobileRuntime({
+            repoRoot,
+            outputDir: outputDirB,
+            execFileSyncImpl: fakeGitLsFiles,
+            env: {
+                ...env,
+                LUKER_GIT_REVISION: '1234567890abcdef1234567890abcdef12345678',
+                LUKER_GIT_BRANCH: 'dev',
+            },
+        });
+        const parsedB = JSON.parse(fs.readFileSync(path.join(outputDirB, '.luker-build-meta.json'), 'utf8'));
+        expect(parsedB).toEqual({
+            gitRevision: '123456789',
+            gitBranch: 'dev',
+        });
+    });
+
+    test('copyBackendTree writes deterministic .luker-build-meta.json honoring env vars without timestamps', () => {
+        const repoRoot = makeTempDir('luker-desktop-meta-repo-');
+        const stagingDir = makeTempDir('luker-desktop-meta-stage-');
+        createMinimalStageRepo(repoRoot);
+        execFileSync('git', ['init', '-q'], { cwd: repoRoot });
+        execFileSync('git', ['add', 'public/scripts/app.js', 'default/config.yaml', 'plugins/package.json', 'docs/changelog.md', 'docs/zh-CN/changelog.md', 'docs/zh-TW/changelog.md'], { cwd: repoRoot });
+
+        copyBackendTree({
+            repoRoot,
+            staging: stagingDir,
+            env: {
+                GITHUB_SHA: 'f0e1d2c3b4a5968778695a4b3c2d1e0f12345678',
+                GITHUB_REF_NAME: 'v2.9.0',
+            },
+        });
+
+        const metaPath = path.join(stagingDir, '.luker-build-meta.json');
+        expect(fs.existsSync(metaPath)).toBe(true);
+        const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        expect(Object.keys(parsed).sort()).toEqual(['gitBranch', 'gitRevision']);
+        expect(parsed).toEqual({
+            gitRevision: 'f0e1d2c3b',
+            gitBranch: 'v2.9.0',
+        });
+    });
+
+    test('getVersion() on the repo returns extended git identity fields and deploymentKind git', async () => {
+        const version = await getVersion();
+
+        expect(version.isGitRepo).toBe(true);
+        expect(version.gitTag === null || typeof version.gitTag === 'string').toBe(true);
+        expect(typeof version.defaultBranch).toBe('string');
+        expect(typeof version.gitManageable).toBe('boolean');
+        expect(version.deploymentKind).toBe('git');
+    });
+
+    test('getVersion() resolves gitTag, defaultBranch, gitManageable, packaged fallback, and npm @dev fallback', async () => {
+        // 1. Git repo on detached HEAD pointing at SemVer tags (selects highest SemVer tag)
+        const gitDir = makeTempDir('luker-git-identity-');
+        fs.writeFileSync(path.join(gitDir, 'package.json'), JSON.stringify({ name: '@funnycups/luker', version: '2.9.0' }));
+        execFileSync('git', ['init', '-q', '-b', 'release'], { cwd: gitDir });
+        execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitDir });
+        execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: gitDir });
+        execFileSync('git', ['add', 'package.json'], { cwd: gitDir });
+        execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: gitDir });
+        execFileSync('git', ['tag', 'v2.9.0-rc.1'], { cwd: gitDir });
+        execFileSync('git', ['tag', 'v2.9.0'], { cwd: gitDir });
+        execFileSync('git', ['tag', 'not-a-semver-tag'], { cwd: gitDir });
+
+        const onReleaseBranch = await getVersion({ baseDir: gitDir, env: {}, isDockerRuntime: false });
+        expect(onReleaseBranch).toMatchObject({
+            isGitRepo: true,
+            gitBranch: 'release',
+            gitTag: 'v2.9.0',
+            defaultBranch: 'release',
+            gitManageable: true,
+            deploymentKind: 'git',
+        });
+
+        execFileSync('git', ['checkout', '-q', '--detach', 'HEAD'], { cwd: gitDir });
+        const onDetachedTag = await getVersion({ baseDir: gitDir, env: {}, isDockerRuntime: false });
+        expect(onDetachedTag).toMatchObject({
+            isGitRepo: true,
+            gitBranch: 'HEAD',
+            gitTag: 'v2.9.0',
+            defaultBranch: 'release',
+            gitManageable: true,
+            deploymentKind: 'git',
+        });
+
+        // 2. Packaged build without .git using .luker-build-meta.json
+        const packagedDir = makeTempDir('luker-packaged-meta-');
+        fs.writeFileSync(path.join(packagedDir, 'package.json'), JSON.stringify({ name: '@funnycups/luker', version: '2.9.0' }));
+        fs.writeFileSync(path.join(packagedDir, '.luker-build-meta.json'), JSON.stringify({
+            gitRevision: 'c609d9312',
+            gitBranch: 'release',
+        }));
+        const packaged = await getVersion({ baseDir: packagedDir, env: {}, isDockerRuntime: false });
+        expect(packaged).toMatchObject({
+            isGitRepo: false,
+            gitRevision: 'c609d9312',
+            gitBranch: 'release',
+            gitTag: null,
+            defaultBranch: null,
+            gitManageable: false,
+            isNpmPackage: false,
+            deploymentKind: 'packaged',
+        });
+
+        // 3. npm @dev global install without .git or .luker-build-meta.json
+        const npmRoot = makeTempDir('luker-npm-dev-');
+        const npmPkgDir = path.join(npmRoot, 'lib', 'node_modules', '@funnycups', 'luker');
+        fs.mkdirSync(npmPkgDir, { recursive: true });
+        fs.writeFileSync(path.join(npmPkgDir, 'package.json'), JSON.stringify({
+            name: '@funnycups/luker',
+            version: '2.9.0-rc.6.dev.20261128.42.ga3bc0ea',
+        }));
+        const npmDev = await getVersion({ baseDir: npmPkgDir, env: {}, isDockerRuntime: false });
+        expect(npmDev).toMatchObject({
+            isGitRepo: false,
+            isNpmPackage: true,
+            gitRevision: 'a3bc0ea',
+            gitBranch: 'dev',
+            gitManageable: false,
+            deploymentKind: 'npm',
+        });
+
+        // 4. Docker deploymentKind
+        const dockerVer = await getVersion({ baseDir: packagedDir, env: {}, isDockerRuntime: true });
+        expect(dockerVer.isDocker).toBe(true);
+        expect(dockerVer.isNpmPackage).toBe(false);
+        expect(dockerVer.deploymentKind).toBe('docker');
+    });
+
+    test('formatLukerDisplayVersion formats detached HEAD with and without gitTag', () => {
+        expect(formatLukerDisplayVersion('2.9.0', {
+            gitBranch: 'HEAD',
+            gitRevision: 'c609d9312',
+            gitTag: 'v2.9.0',
+        })).toBe('Luker 2.9.0 \'v2.9.0\' (c609d9312)');
+
+        expect(formatLukerDisplayVersion('2.9.0', {
+            gitBranch: 'HEAD',
+            gitRevision: 'c609d9312',
+            gitTag: null,
+        })).toBe('Luker 2.9.0 (c609d9312)');
+    });
+});

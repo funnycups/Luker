@@ -272,7 +272,10 @@ ipcMain.handle('luker:install-update', async (event, payload) => {
     } else if (process.env.LUKER_DESKTOP_SKIP_OPEN_INSTALLER !== '1') {
         // The e2e harness sets this so a test run never hands a file to the real
         // OS installer.
-        await shell.openPath(finalPath);
+        const openError = await shell.openPath(finalPath);
+        if (openError) {
+            throw new Error(openError);
+        }
     }
 
     return { path: finalPath };

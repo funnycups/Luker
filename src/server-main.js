@@ -134,8 +134,6 @@ import userCssMiddleware from './middleware/userCss.js';
 import { storageErrorHandler } from './middleware/storage-errors.js';
 import {
     getVersion,
-    checkRemoteVersion,
-    isUpdateCheckDisabled,
     color,
     removeColorFormatting,
     getSeparator,
@@ -145,6 +143,7 @@ import {
     getConfigValue,
     ensureDirectory,
 } from './util.js';
+import { createSystemUpdateRouter, runStartupUpdateCheck } from './endpoints/system-update.js';
 import { installLogCapture } from './log-capture.js';
 import { getBufferForHandle as getInspectorBufferForHandle } from './request-inspector.js';
 import {
@@ -610,16 +609,7 @@ app.use(multerMonkeyPatch);
 // below this line by setupPrivateEndpoints.
 app.use(syncWriteGateMiddleware());
 
-app.get('/version', async function (_, response) {
-    const data = await getVersion();
-    response.send({ ...data, updateCheckDisabled: isUpdateCheckDisabled() });
-});
-
-app.post('/api/system/update-check', async function (request, response) {
-    const includePrerelease = request.body?.includePrerelease === true;
-    const data = await checkRemoteVersion({ includePrerelease });
-    response.send(data);
-});
+app.use('/', createSystemUpdateRouter());
 
 setupPrivateEndpoints(app);
 
@@ -637,11 +627,10 @@ async function preSetupTasks() {
         const date = new Date(version.commitDate);
         const localDate = date.toLocaleString('en-US', { timeZoneName: 'short' });
         console.log(`Running '${version.gitBranch}' (${version.gitRevision}) - ${localDate}`);
-        checkRemoteVersion().then((remoteData) => {
-            if (!remoteData.isLatest && ['staging', 'release'].includes(version.gitBranch)) {
-                console.log('INFO: A newer tagged Luker version is available.');
-                console.log('      Pull latest tags/changes to update.');
-            }
+    }
+    if (version.gitManageable) {
+        runStartupUpdateCheck(version).catch((err) => {
+            console.warn('Startup update check failed:', err?.message || err);
         });
     }
     console.log();

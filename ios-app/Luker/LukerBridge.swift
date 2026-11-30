@@ -143,6 +143,26 @@ final class LukerBridge: NSObject {
             LukerExternalLinkSettings.shared.openExternally = body["enabled"] as? Bool ?? true
             reply(nil, nil)
 
+        case "openExternalUrl":
+            guard let raw = body["url"] as? String else {
+                reply(false, "invalid url")
+                return
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  let url = URL(string: trimmed),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  let host = url.host,
+                  !host.isEmpty else {
+                reply(false, "invalid url")
+                return
+            }
+            DispatchQueue.main.async {
+                UIApplication.shared.open(url)
+            }
+            reply(true, nil)
+
         default:
             reply(nil, "unknown method: \(method)")
         }
@@ -229,6 +249,9 @@ final class LukerBridge: NSObject {
             },
             setOpenExternalLinksInBrowser(enabled) {
                 post({ method: 'setOpenExternalLinksInBrowser', enabled: !!enabled });
+            },
+            openExternalUrl(url) {
+                return handler.postMessage({ method: 'openExternalUrl', url: String(url == null ? '' : url) });
             },
             notifyMessageFinished(title, body) {
                 post({

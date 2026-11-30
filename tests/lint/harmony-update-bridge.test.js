@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const KEEP_ALIVE = path.join(REPO_ROOT, 'harmony-app', 'entry', 'src', 'main', 'ets', 'KeepAliveManager.ets');
 const INDEX = path.join(REPO_ROOT, 'harmony-app', 'entry', 'src', 'main', 'ets', 'pages', 'Index.ets');
-const SCRIPT = path.join(REPO_ROOT, 'public', 'script.js');
+const UPDATE_CENTER = path.join(REPO_ROOT, 'public', 'scripts', 'update-center.js');
 
 function read(file) {
     return fs.readFileSync(file, 'utf8');
@@ -57,12 +57,13 @@ test('the page registers openExternalUrl on the javaScriptProxy method list', ()
     expect(methodList[1]).toContain('\'openExternalUrl\'');
 });
 
-test('the frontend opens the harmony release page before it falls back to the git flow', () => {
-    const source = read(SCRIPT);
-    const harmonyCall = source.indexOf('window.LukerHarmony.openExternalUrl(');
-    const gitCall = source.indexOf('await runServerGitUpdateFlow(');
+test('the frontend dispatches HarmonyOS external update URLs through LukerHarmony.openExternalUrl', () => {
+    const source = read(UPDATE_CENTER);
+    const harmonyBridgeCheck = source.indexOf('win?.LukerHarmony && typeof win.LukerHarmony.openExternalUrl === \'function\'');
+    const harmonyCall = source.indexOf('win.LukerHarmony.openExternalUrl(');
+    const windowOpenFallback = source.indexOf('win.open(safeUrl');
 
-    expect(harmonyCall).toBeGreaterThan(-1);
-    expect(gitCall).toBeGreaterThan(-1);
-    expect(harmonyCall).toBeLessThan(gitCall);
+    expect(harmonyBridgeCheck).toBeGreaterThan(-1);
+    expect(harmonyCall).toBeGreaterThan(harmonyBridgeCheck);
+    expect(windowOpenFallback).toBeGreaterThan(harmonyCall);
 });
