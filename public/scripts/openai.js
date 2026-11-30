@@ -410,14 +410,27 @@ export function getActiveCardBoundGhostSnapshot() {
  * the same object identity mirrors the global preset list: a consumer that
  * already holds `presets[i]` must observe the saved values.
  *
- * @param {{ghostValue: string, body: object}} snapshot Invocation-time runtime slot.
+ * @param {{ghostValue: string, body: object}|string} snapshot Invocation-time runtime slot or preset name.
  * @param {object} body
  * @returns {boolean} true when a matching runtime slot was refreshed
  */
 export function refreshCharacterBoundPresetRuntimeBody(snapshot, body) {
-    if (!snapshot || typeof snapshot !== 'object' || !snapshot.ghostValue) return false;
-    const cached = characterBoundPresetState.runtimeOptions.get(snapshot.ghostValue);
-    if (!cached || cached.body !== snapshot.body) return false;
+    if (!snapshot) return false;
+    let cached = null;
+    if (typeof snapshot === 'string') {
+        for (const entry of characterBoundPresetState.runtimeOptions.values()) {
+            if (entry?.name === snapshot) {
+                cached = entry;
+                break;
+            }
+        }
+        if (!cached?.body) return false;
+    } else if (typeof snapshot === 'object' && snapshot.ghostValue) {
+        cached = characterBoundPresetState.runtimeOptions.get(snapshot.ghostValue);
+        if (!cached || cached.body !== snapshot.body) return false;
+    } else {
+        return false;
+    }
     const stripped = stripOpenAIConnectionFieldsFromPreset(body);
     const target = cached.body;
     for (const key of Object.keys(target)) {
