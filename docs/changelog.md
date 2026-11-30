@@ -11,6 +11,11 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Connections & Models
 
 - Fixed unsupported request parameters, reasoning effort mappings, and context limits across chat completion providers and OpenAI-compatible proxies, and added the Extra high reasoning effort option for Google AI Studio and Vertex AI.
+- Fixed Smooth Streaming dropping text or reasoning on Claude, dropping trailing frames or splitting thought signatures on Gemini, and dropping reasoning on Cohere.
+- Fixed trailing assistant turns converted to user messages retaining assistant-only blocks on Claude or thought signatures on Gemini, and fixed edited messages and swipes retaining stale native protocol blocks.
+- Fixed Cohere non-streaming tool plans leaking into visible replies, fixed parsing Gemini underscore-formatted thought signatures and inline images, fixed image output on gemini-2.0-flash-exp, and fixed Gemini tool, web search, and Request inline images option conflicts after extension hooks or preset overrides.
+- Fixed streaming parsers ignoring named server-sent events, fixed chat completion error handling missing plain-text error details or HTTP 200 error responses, and fixed streaming state retaining cleared tool calls or omitting tool signatures.
+- Fixed leading thinking blocks breaking structured JSON output parsing, and fixed plain-text function calling failing when third-party extensions wrap HTTP responses.
 
 ### Image Generation
 
@@ -21,6 +26,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Workbench
 
 - Fixed Workbench Q&A requests failing on Gemini models due to an empty string option in an optional tool parameter enum.
+- Fixed stacked pending drafts in Workbench AI iteration retaining stale target details after applying or discarding an earlier draft, and fixed opening a character card replacement preview prematurely rolling back or aborting auto-send.
 
 ### Request Inspector
 
@@ -32,11 +38,16 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added keep-latest pruning for native chat and settings backups in Clean-Up and the chat backups list, alongside an immediate cleanup action in Backup Settings to apply retention limits to existing backup files.
 - Fixed database storage backends creating leftover chat sync files and empty chat directories on disk, and rejected optimistic-concurrency chat saves when stored integrity metadata is missing.
 
+### Multi-Agent Orchestrator
+
+- Fixed applying character-override edits overwriting prior overrides or leaving newly created overrides inactive when an invalid preset reference exists, and fixed the English Injection position help tooltip showing placeholder text.
+
 ### Memory Graph
 
 - Added multi-turn tool continuation for memory extraction with a configurable Max follow-up rounds per extraction setting, returning partial reasoning and tool results to the model until extraction completes while retrying immediately when no tools are called.
 - Fixed nested code fences in the default Extraction Template and duplicate outer retries after extraction tool retries are exhausted.
 - Fixed duplicate node fields and Memory Graph's own world book entries being included in recall and extraction requests.
+- Fixed the English Injection position help tooltip showing placeholder text.
 
 ### Character Cards
 
@@ -44,6 +55,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Optimized opening character cards by projecting compatibility fields locally on the client, loading card fields and chat statistics in parallel without invalidating field caches on chat updates, and standardizing remaining core and built-in extension card reads and writes on V2 fields.
 - Fixed renaming a character card overwriting a sibling card whose name differs only by leading or trailing whitespace, fixed card renames and deletions leaving stale disk cache entries or old thumbnails, and fixed disk cache verification pruning valid cached entries.
 - Fixed Gradio JSON character imports dropping the character chat name, fixed BYAF imports writing orphan chat or background files for empty filenames, and rejected dot-only character names when creating or importing JSON cards.
+- Fixed character cards with uppercase `.PNG` filenames mismatching chat directories across chat history, server generation, Clean-Up, and character stats, and fixed V2 PNG character cards failing validation when merging an embedded world book without extension metadata.
 
 ### World Info
 
@@ -55,10 +67,13 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Optimized Prompt Manager drawer opening performance with collapsed prompt groups by skipping hidden rows during drag setup.
 - Fixed dragging a prompt into a nested prompt group failing to reveal hidden sub-groups or collapsing the parent group again after drop.
+- Fixed non-OpenAI preset switching completing before deferred preset loading finishes, and fixed unselected reasoning templates returning incomplete placeholder entries.
+- Fixed preset extension writes failing on reactive values or deferred settings saves, and fixed card-bound presets shadowing same-named global presets for other characters or missing name-based runtime refreshes.
 
 ### Regex
 
 - Added inline AI diagnosis and sandbox verification inside the slow-regex warning dialog and regex editor, supporting background output comparison, disabled backup copies on apply, and copy-only suggestions for read-only plugin scripts.
+- Fixed third-party scripts losing live reference compatibility with regex script lists, fixed character-scoped regex actions failing after character card reloads, and fixed bulk regex moves reversing script order in the destination scope.
 
 ### Themes
 
@@ -70,6 +85,15 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Notifications
 
 - Enabled countdown progress bars by default on auto-dismissing notifications with theme-adaptive colors and semantic accent bars in the built-in Lens theme.
+- Fixed detached auto-dismissing notifications remaining on screen after a cancelled drag.
+
+### Character Editor Assistant
+
+- Fixed CardApp Studio AI tools failing after a character card refresh.
+
+### Skills
+
+- Fixed corrupt or incomplete skill directories blocking skill replacement and import previews.
 
 ### Server Plugins
 
