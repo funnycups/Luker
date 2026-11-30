@@ -16,6 +16,7 @@ import {
     startTrace,
     stopTrace,
 } from '../renderer-capture/index.js';
+import { captureNodeHeapSnapshot, readNodeMemoryStats } from '../node-heap-snapshot.js';
 
 /**
  * @param {{ isAdmin: (request: import('express').Request) => boolean }} options
@@ -37,7 +38,11 @@ export function createRendererCaptureRouter({ isAdmin }) {
 
     router.get('/status', async (_request, response) => {
         const probe = await probeCapture();
-        response.json({ ...probe, recording: isTraceRecording() });
+        response.json({ ...probe, recording: isTraceRecording(), nodeHeapAvailable: true });
+    });
+
+    router.get('/memory', (_request, response) => {
+        response.json(readNodeMemoryStats());
     });
 
     router.post('/heap', async (_request, response) => {
@@ -45,6 +50,15 @@ export function createRendererCaptureRouter({ isAdmin }) {
             response.json(await captureHeapSnapshot());
         } catch (error) {
             response.status(500).json({ error: error.message });
+        }
+    });
+
+    router.post('/node-heap', async (_request, response) => {
+        try {
+            response.json(await captureNodeHeapSnapshot());
+        } catch (error) {
+            const status = Number.isInteger(error?.status) ? error.status : 500;
+            response.status(status).json({ error: error.message });
         }
     });
 

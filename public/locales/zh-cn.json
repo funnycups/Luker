@@ -4258,6 +4258,7 @@
     "Export Debug Logs": "导出调试日志",
     "Diagnostics": "诊断",
     "Capture Memory Snapshot": "抓取内存快照",
+    "Capture Backend Memory Snapshot": "抓取后端内存快照",
     "Start Performance Recording": "开始性能录制",
     "Stop Performance Recording": "停止性能录制",
     "A capture is already running.": "已有采集正在进行。",

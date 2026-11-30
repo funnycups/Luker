@@ -4385,6 +4385,7 @@
     "Export Debug Logs": "匯出除錯日誌",
     "Diagnostics": "診斷",
     "Capture Memory Snapshot": "擷取記憶體快照",
+    "Capture Backend Memory Snapshot": "擷取後端記憶體快照",
     "Start Performance Recording": "開始效能錄製",
     "Stop Performance Recording": "停止效能錄製",
     "A capture is already running.": "已有擷取正在進行。",

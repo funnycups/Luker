@@ -7,7 +7,9 @@
 import { getRequestHeaders } from '../script.js';
 
 const STATUS_URL = '/api/debug/capture/status';
+const MEMORY_URL = '/api/debug/capture/memory';
 const HEAP_URL = '/api/debug/capture/heap';
+const NODE_HEAP_URL = '/api/debug/capture/node-heap';
 const TRACE_START_URL = '/api/debug/capture/trace/start';
 const TRACE_STOP_URL = '/api/debug/capture/trace/stop';
 const ARTIFACT_URL = '/api/debug/capture/artifact/';
@@ -21,10 +23,17 @@ async function readEnvelope(response) {
 }
 
 /**
- * @returns {Promise<{available: boolean, recording: boolean, reason: string|null}>}
+ * @returns {Promise<{available: boolean, recording: boolean, reason: string|null, nodeHeapAvailable?: boolean}>}
  */
 export async function readCaptureStatus() {
     return await readEnvelope(await fetch(STATUS_URL, { headers: getRequestHeaders({ omitContentType: true }) }));
+}
+
+/**
+ * @returns {Promise<object>}
+ */
+export async function readNodeMemoryStats() {
+    return await readEnvelope(await fetch(MEMORY_URL, { headers: getRequestHeaders({ omitContentType: true }) }));
 }
 
 /**
@@ -32,6 +41,13 @@ export async function readCaptureStatus() {
  */
 export async function requestHeapSnapshot() {
     return await readEnvelope(await fetch(HEAP_URL, { method: 'POST', headers: getRequestHeaders() }));
+}
+
+/**
+ * @returns {Promise<{name: string, bytes: number}>}
+ */
+export async function requestNodeHeapSnapshot() {
+    return await readEnvelope(await fetch(NODE_HEAP_URL, { method: 'POST', headers: getRequestHeaders() }));
 }
 
 /**
