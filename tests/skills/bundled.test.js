@@ -61,6 +61,17 @@ describe('bundled skills', () => {
         expect(got.description).toBe('bundled test');  // new bundled version
     });
 
+    test('importBundledSkills replaces a corrupt existing bundled skill directory', async () => {
+        const corruptDir = join(userRoot, 'skills/global/bundled-a');
+        await fs.mkdir(corruptDir, { recursive: true });
+        await fs.writeFile(join(corruptDir, 'SKILL.md'), 'corrupt without frontmatter\n');
+
+        const result = await importBundledSkills({ defaultRoot, repository: repo });
+        expect(result).toEqual({ installed: 0, replaced: 1, alreadyInstalled: 0 });
+        const got = await repo.get('bundled-a', { kind: 'global' });
+        expect(got?.description).toBe('bundled test');
+    });
+
     test('importBundledSkills installs new skills (no conflict)', async () => {
         const result = await importBundledSkills({ defaultRoot, repository: repo });
         expect(result.installed).toBe(1);

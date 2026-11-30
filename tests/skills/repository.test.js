@@ -136,6 +136,73 @@ describe('SkillRepository - install / conflict', () => {
         await expect(repo.install({ scope: { kind: 'global' }, payload: huge }))
             .rejects.toThrow(/file size/i);
     });
+
+    test.each([
+        {
+            label: 'missing SKILL.md',
+            seed: async (dir) => {
+                await fs.mkdir(dir, { recursive: true });
+                await fs.writeFile(pjoin(dir, 'notes.md'), 'stray\n');
+            },
+        },
+        {
+            label: 'corrupt frontmatter',
+            seed: async (dir) => {
+                await fs.mkdir(dir, { recursive: true });
+                await fs.writeFile(pjoin(dir, 'SKILL.md'), '# missing yaml frontmatter\n');
+            },
+        },
+        {
+            label: 'mismatched frontmatter name',
+            seed: async (dir) => {
+                await fs.mkdir(dir, { recursive: true });
+                await fs.writeFile(pjoin(dir, 'SKILL.md'), '---\nname: other-name\ndescription: wrong name\n---\n');
+            },
+        },
+    ])('corrupt existing directory ($label) is skipped by list/get, previewed as different, and replaceable', async ({ seed }) => {
+        const scope = { kind: 'global' };
+        const corruptDir = pjoin(tmpRoot, 'skills/global/fresh');
+        await seed(corruptDir);
+
+        expect(await repo.list({ scope })).toEqual([]);
+        expect(await repo.get('fresh', scope)).toBeNull();
+
+        const preview = await repo.previewInstall({ scope, payload: SAMPLE });
+        expect(preview.conflict).toBe('different');
+        expect(preview.existingHash).toBeNull();
+
+        await expect(repo.install({ scope, payload: SAMPLE }))
+            .rejects.toMatchObject({ code: 'skill_exists' });
+
+        const skipped = await repo.install({ scope, payload: SAMPLE, conflictStrategy: 'skip' });
+        expect(skipped).toEqual({ action: 'skipped', name: 'fresh' });
+
+        const replaced = await repo.install({ scope, payload: SAMPLE, conflictStrategy: 'replace' });
+        expect(replaced).toEqual({ action: 'replaced', name: 'fresh' });
+
+        const got = await repo.get('fresh', scope);
+        expect(got).toBeTruthy();
+        expect(got.name).toBe('fresh');
+        expect(got.fileCount).toBe(2);
+    });
+
+    test('propagates real filesystem permission errors instead of treating unreadable skills as missing or corrupt', async () => {
+        if (process.platform === 'win32' || (typeof process.getuid === 'function' && process.getuid() === 0)) {
+            return;
+        }
+        const scope = { kind: 'global' };
+        await repo.install({ scope, payload: SAMPLE });
+        const skillMdPath = pjoin(tmpRoot, 'skills/global/fresh/SKILL.md');
+        await fs.chmod(skillMdPath, 0o000);
+        try {
+            await expect(repo.get('fresh', scope)).rejects.toMatchObject({ code: 'EACCES' });
+            await expect(repo.list({ scope })).rejects.toMatchObject({ code: 'EACCES' });
+            await expect(repo.previewInstall({ scope, payload: SAMPLE })).rejects.toMatchObject({ code: 'EACCES' });
+            await expect(repo.install({ scope, payload: SAMPLE, conflictStrategy: 'replace' })).rejects.toMatchObject({ code: 'EACCES' });
+        } finally {
+            await fs.chmod(skillMdPath, 0o644);
+        }
+    });
 });
 
 describe('SkillRepository - delete / rename / moveScope', () => {

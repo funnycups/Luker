@@ -469,6 +469,67 @@ describe('REST /api/skills', () => {
             expect(preview3.body.items[0].conflict).toBe('different');
         });
 
+        test('extract-embed/preview reports different for a corrupt target directory and execute replaces it', async () => {
+            const pack = await request(app)
+                .post('/api/skills/pack-for-embed')
+                .send({
+                    scope: { kind: 'global' },
+                    names: ['packable'],
+                    mode: 'inline-files-v1',
+                });
+
+            const targetScope = { kind: 'character', characterFile: 'corrupt-char.png' };
+            const corruptDir = join(tmpRoot, 'skills', 'character', 'corrupt-char.png', 'packable');
+            await fs.mkdir(corruptDir, { recursive: true });
+
+            const preview = await request(app)
+                .post('/api/skills/extract-embed/preview')
+                .send({ payload: pack.body, targetScope });
+            expect(preview.status).toBe(200);
+            expect(preview.body.items).toEqual([{ name: 'packable', conflict: 'different' }]);
+
+            const exec = await request(app)
+                .post('/api/skills/extract-embed/execute')
+                .send({
+                    payload: pack.body,
+                    targetScope,
+                    conflictStrategies: { packable: 'replace' },
+                });
+            expect(exec.status).toBe(200);
+            expect(exec.body).toEqual({ installed: ['packable'], skipped: [] });
+            const repaired = await repo.get('packable', targetScope);
+            expect(repaired?.name).toBe('packable');
+        });
+
+        test('extract-embed/preview returns 500 on unreadable SKILL.md permission errors', async () => {
+            if (process.platform === 'win32' || (typeof process.getuid === 'function' && process.getuid() === 0)) {
+                return;
+            }
+            const pack = await request(app)
+                .post('/api/skills/pack-for-embed')
+                .send({
+                    scope: { kind: 'global' },
+                    names: ['packable'],
+                    mode: 'inline-files-v1',
+                });
+            const targetScope = { kind: 'character', characterFile: 'denied-char.png' };
+            const exec = await request(app)
+                .post('/api/skills/extract-embed/execute')
+                .send({ payload: pack.body, targetScope });
+            expect(exec.status).toBe(200);
+
+            const skillMdPath = join(tmpRoot, 'skills', 'character', 'denied-char.png', 'packable', 'SKILL.md');
+            await fs.chmod(skillMdPath, 0o000);
+            try {
+                const denied = await request(app)
+                    .post('/api/skills/extract-embed/preview')
+                    .send({ payload: pack.body, targetScope });
+                expect(denied.status).toBe(500);
+            } finally {
+                await fs.chmod(skillMdPath, 0o644);
+            }
+        });
+
         test('extract-embed/preview rejects malformed payload', async () => {
             const res = await request(app)
                 .post('/api/skills/extract-embed/preview')

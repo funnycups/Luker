@@ -147,17 +147,19 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
                     out.push({ name: null, conflict: 'invalid' });
                     continue;
                 }
-                const existing = await repo.get(name, targetScope);
+                const inspected = await repo.inspect(name, targetScope);
                 let conflict;
-                if (!existing) {
+                if (inspected.status === 'missing') {
                     conflict = 'new';
+                } else if (inspected.status === 'corrupt') {
+                    conflict = 'different';
                 } else {
                     // Compare by computed install-hash so 'same' verdict here
                     // round-trips to repository.install's `already_installed`
                     // action on execute. See computeEmbedItemHash in embed.js
                     // for the hash algorithm contract.
                     const incomingHash = await computeEmbedItemHash(item);
-                    conflict = existing.installedHash === incomingHash ? 'same' : 'different';
+                    conflict = inspected.entry.installedHash === incomingHash ? 'same' : 'different';
                 }
                 out.push({ name, conflict });
             }
