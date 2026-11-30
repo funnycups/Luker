@@ -18,7 +18,8 @@
 //   4. All-plugins case: the core loader toast keeps the core wording of
 //      "Stop" although the Character Editor Assistant table translates the
 //      same key differently, and the orchestrator and Memory Graph injection
-//      position help buttons each carry their own plugin's text for one key.
+//      position controls each keep their own plugin's label for the shared
+//      "Injection position" key and their own localized help copy.
 // Expected values come from scripts/check-i18n-coverage.js, the inventory
 // `npm run lint:i18n` checks statically.
 
@@ -44,7 +45,9 @@ const ITERATION_PLUGINS = [
 const AGENT_SEARCH = 'luker_search_agent_search';
 const AGENT_UPSERT = 'luker_search_agent_upsert_lorebook_entry';
 const MAIN_REPLY = '*Seraphina sets the lantern on the sill and studies the tide chart.* "The water will turn within the hour. We wait for it."';
-const HELP_KEY = 'Injection position help body';
+const SHARED_POSITION_KEY = 'Injection position';
+const ORCH_HELP_KEY = 'Controls where the final orchestration guidance is inserted into the chat prompt. Earlier positions carry stronger instruction weight.';
+const MG_HELP_KEY = 'Memory Graph writes recalled memories and always-inject snapshots into managed world info entries for the main model. This setting controls where those entries are inserted (Before/After Character Definitions, Author\'s Note, Example Messages, or at a chat depth).';
 
 /** @type {ReturnType<typeof import('../../../scripts/check-i18n-coverage.js').collectInventory>} */
 let inventory;
@@ -72,15 +75,6 @@ function scopedTableValue(owner, key) {
     const value = tableValue(owner, 'zh-cn', key);
     expect(value, `${owner} zh-cn table must define ${JSON.stringify(key)}`).toBeTruthy();
     return value;
-}
-
-/** zh-cn text a plugin renders for `key`: its own table first, then public/locales. */
-function resolveZhCn(plugin, key) {
-    const own = tableValue(plugin, 'zh-cn', key);
-    if (own) return own;
-    const core = inventory.json['zh-cn'][key];
-    expect(typeof core === 'string' && core.length > 0, `zh-cn translation for ${JSON.stringify(key)} in the ${plugin} table or public/locales`).toBe(true);
-    return core;
 }
 
 /** Keys that must resolve at runtime when only `plugin` is enabled. */
@@ -344,8 +338,11 @@ test.describe('i18n — zh-cn translations per plugin configuration', () => {
     });
 
     test('every plugin enabled: core keeps core wording and each plugin keeps its own', async ({ resources, page }) => {
-        const orchHelpBody = scopedTableValue('orchestrator', HELP_KEY);
-        const mgHelpBody = scopedTableValue('memory-graph', HELP_KEY);
+        const orchPositionLabel = scopedTableValue('orchestrator', SHARED_POSITION_KEY);
+        const mgPositionLabel = scopedTableValue('memory-graph', SHARED_POSITION_KEY);
+        expect(orchPositionLabel, 'the orchestrator and Memory Graph labels for "Injection position" must differ for this case to discriminate').not.toBe(mgPositionLabel);
+        const orchHelpBody = scopedTableValue('orchestrator', ORCH_HELP_KEY);
+        const mgHelpBody = scopedTableValue('memory-graph', MG_HELP_KEY);
         expect(orchHelpBody, 'the orchestrator and Memory Graph help texts must differ for this case to discriminate').not.toBe(mgHelpBody);
         expect(scopedTableValue('character-editor-assistant', 'Stop'), 'the Character Editor Assistant must word Stop differently from the core for this case to discriminate').not.toBe(zhCnJson('Stop'));
 
@@ -368,9 +365,9 @@ test.describe('i18n — zh-cn translations per plugin configuration', () => {
 
             await setOrchMode(page, 'spec');
             const orchestration = await openOrchWorkspace(page, 'settings');
-            const orchHelp = orchestration.locator('label.ol-form-row', {
-                hasText: resolveZhCn('orchestrator', 'Injection position'),
-            }).locator('.luker-field-help').first();
+            const orchField = orchestration.locator('[data-field-key="capsuleInjectPosition"]');
+            await expect(orchField.locator('span').first()).toHaveText(orchPositionLabel);
+            const orchHelp = orchField.locator('.luker-field-help').first();
             await orchHelp.waitFor({ state: 'attached', timeout: 15_000 });
             await expect(orchHelp).toHaveAttribute('data-luker-field-help-body', escapeHtml(orchHelpBody));
             await orchHelp.click();
@@ -381,7 +378,9 @@ test.describe('i18n — zh-cn translations per plugin configuration', () => {
 
             await closeWorkbench(page);
             const memory = await openMemoryWorkspace(page, { view: 'settings' });
-            const mgHelp = memory.locator('[data-field-key="recallInjectPosition"] .luker-field-help');
+            const mgField = memory.locator('[data-field-key="recallInjectPosition"]');
+            await expect(mgField.locator('.lw-field-label')).toHaveText(mgPositionLabel);
+            const mgHelp = mgField.locator('.luker-field-help');
             await mgHelp.waitFor({ state: 'attached', timeout: 15_000 });
             await expect(mgHelp).toHaveAttribute('data-luker-field-help-body', escapeHtml(mgHelpBody));
             await mgHelp.click();
