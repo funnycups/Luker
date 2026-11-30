@@ -341,6 +341,18 @@ export function parseCompatChatCompletionResponse(protocolOrSource, payload) {
 }
 
 /**
+ * Extract the SSE event name from a MessageEvent produced by EventSourceStream.
+ * The default `'message'` event type corresponds to an unnamed SSE frame (`''`).
+ *
+ * @param {{ type?: unknown } | null | undefined} event
+ * @returns {string}
+ */
+export function getSseEventName(event) {
+    if (!event || typeof event !== 'object') return '';
+    return typeof event.type === 'string' && event.type && event.type !== 'message' ? event.type : '';
+}
+
+/**
  * Determine whether a ParsedTurn contains no assistant output at all (no text,
  * no refusal, no tool calls, no images).
  * @param {object|null|undefined} turn

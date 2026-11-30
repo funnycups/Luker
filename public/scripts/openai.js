@@ -78,6 +78,7 @@ import { reconcileGeminiStickyToggles } from './lib/capabilities/index.js';
 import {
     ProtocolParseError,
     createProtocolStreamParser,
+    getSseEventName,
     isParsedTurnEmpty,
     parseCompatChatCompletionResponse,
     parsedTurnToChatCompletion,
@@ -4942,7 +4943,7 @@ async function sendOpenAIRequest(type, messages, signal, {
 
                     let frameDelta;
                     try {
-                        frameDelta = streamParser.feedFrame(rawData, value.event);
+                        frameDelta = streamParser.feedFrame(rawData, getSseEventName(value));
                     } catch (err) {
                         if (err instanceof ProtocolParseError && err.stage === 'provider_error') {
                             tryParseStreamingError(response, rawData);

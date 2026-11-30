@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { ProtocolParseError, createProtocolStreamParser, isParsedTurnEmpty, parseCompatChatCompletionResponse, resolveWireProtocol } from './lib/protocol-parser/index.js';
+import { ProtocolParseError, createProtocolStreamParser, getSseEventName, isParsedTurnEmpty, parseCompatChatCompletionResponse, resolveWireProtocol } from './lib/protocol-parser/index.js';
 import { reconcileGeminiStickyToggles } from './lib/capabilities/index.js';
 import { unescapeMacroBracesInRequestData } from './macros/util/escape.js';
 import EventSourceStream from './lib/event-source-stream.js';
@@ -509,7 +509,7 @@ export function createCompletionServices({
                             streamParser.feedFrame('[DONE]');
                             continue;
                         }
-                        const frame = streamParser.feedFrame(rawData, value.event);
+                        const frame = streamParser.feedFrame(rawData, getSseEventName(value));
                         if (frame.textDelta) {
                             sawDirectText = true;
                             text += frame.textDelta;
