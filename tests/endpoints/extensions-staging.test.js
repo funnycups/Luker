@@ -326,5 +326,21 @@ describe('staged extension install and update', () => {
             expect(swRes.status).toBe(422);
             expect(swRes.text).toMatch(/not a Git repository/i);
         });
+
+        test('cleans up staged work directory when checkIsRepo returns false and responds 422', async () => {
+            setUpCase('invalid-git-metadata-ext');
+            const brokenGitDir = path.join(extensionsDir, 'broken-git-ext');
+            fs.mkdirSync(path.join(brokenGitDir, '.git'), { recursive: true });
+            fs.writeFileSync(path.join(brokenGitDir, 'manifest.json'), JSON.stringify({ display_name: 'Broken', version: '1.0.0' }));
+            // Presence of .git/HEAD passes the quick pre-staging check, while
+            // system git rejects the incomplete directory during checkIsRepo.
+            fs.writeFileSync(path.join(brokenGitDir, '.git', 'HEAD'), 'not a valid ref\n');
+
+            const res = await request(buildApp()).post('/update').send({ extensionName: 'broken-git-ext' });
+            expect(res.status).toBe(422);
+            expect(res.text).toMatch(/not a Git repository/i);
+            expect(stagingEntries(extensionsDir)).toEqual([]);
+            expect(dirtyCalls).toEqual([]);
+        });
     });
 });

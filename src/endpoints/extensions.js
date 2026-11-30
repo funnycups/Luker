@@ -883,6 +883,13 @@ router.post('/install', async (request, response) => {
  */
 router.post('/update', async (request, response) => {
     let stagedWorkPath = null;
+    const cleanupStagedWorkPath = async () => {
+        const pathToRemove = stagedWorkPath;
+        if (!pathToRemove) return;
+        stagedWorkPath = null;
+        await fs.promises.rm(pathToRemove, { recursive: true, force: true })
+            .catch(cleanupError => console.error('Failed to remove extension staging directory', pathToRemove, cleanupError));
+    };
     try {
         if (typeof request.body.extensionName !== 'string') {
             return response.status(400).send('Bad Request: A valid extensionName is required in the request body.');
@@ -936,6 +943,7 @@ router.post('/update', async (request, response) => {
                     throw changed;
                 }
                 await swapDirectoryInto(workPath, extensionPath, { expectedFingerprint: fingerprint });
+                stagedWorkPath = null;
             });
         };
 
@@ -981,6 +989,7 @@ router.post('/update', async (request, response) => {
             const git = createExtensionGit(workPath);
             const isRepo = await git.checkIsRepo(CheckRepoActions.IS_REPO_ROOT);
             if (!isRepo) {
+                await cleanupStagedWorkPath();
                 return response.status(422).send('This extension is not a Git repository. Reinstall it from its repository URL to enable updates.');
             }
             const { isUpToDate, remoteUrl } = await checkIfRepoIsUpToDate(workPath);
@@ -1012,10 +1021,7 @@ router.post('/update', async (request, response) => {
     } catch (error) {
         // A successful swap consumed the staged copy; on failure it is
         // removed before responding so the client never sees it.
-        if (stagedWorkPath) {
-            await fs.promises.rm(stagedWorkPath, { recursive: true, force: true })
-                .catch(cleanupError => console.error('Failed to remove extension staging directory', stagedWorkPath, cleanupError));
-        }
+        await cleanupStagedWorkPath();
         if (error?.code === 'EXTENSION_CHANGED_DURING_UPDATE') {
             return response.status(409).send('The extension changed while it was updating. Retry the update.');
         }
@@ -1026,6 +1032,8 @@ router.post('/update', async (request, response) => {
         console.error('Updating extension failed', redactError(error));
         const formatted = formatExtensionErrorResponse(error);
         return response.status(formatted.status).send(formatted.message);
+    } finally {
+        await cleanupStagedWorkPath();
     }
 });
 
