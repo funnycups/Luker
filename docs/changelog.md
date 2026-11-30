@@ -70,6 +70,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed extension stylesheet loading hanging on duplicate or colliding extension names and fixed manifest loading-order sorting when loading order is omitted.
 
+### Client Apps
+
+- Updated the Windows desktop installer to allow choosing the installation directory and added a first-launch data directory selector across Windows, macOS, and Linux.
+
 ### Platform
 
 - Fixed slow or failing extensions blocking World Info entry display, character world book navigation, and other core interface bindings during startup.

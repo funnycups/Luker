@@ -31,6 +31,8 @@
       "main.js",
       "appimage-update.js",
       "data-location.js",
+      "first-run.html",
+      "first-run-preload.js",
       "http-auth.js",
       "http-auth.html",
       "http-auth-preload.js",
@@ -91,6 +93,13 @@
         }
       ],
       "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "deleteAppDataOnUninstall": false
     },
     "linux": {
       "target": [

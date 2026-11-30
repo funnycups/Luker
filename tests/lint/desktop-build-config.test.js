@@ -46,6 +46,17 @@ test('both platforms ship an installer and a zip', () => {
     expect(targetNames(build.win?.target)).toEqual(expect.arrayContaining(['nsis', 'zip']));
 });
 
+test('the Windows NSIS installer allows choosing the installation directory without deleting app data on uninstall', () => {
+    const nsis = readBuild().nsis;
+    expect(nsis).toEqual(expect.objectContaining({
+        oneClick: false,
+        perMachine: false,
+        allowToChangeInstallationDirectory: true,
+        allowElevation: true,
+        deleteAppDataOnUninstall: false,
+    }));
+});
+
 test('the mac build is ad-hoc signed', () => {
     expect(readBuild().mac?.identity).toBe('-');
 });
@@ -63,6 +74,7 @@ test('the packaged icon is 512x512 and both light and dark tray icons are packag
         expect(files).toContain(trayFile);
         expect(pngSize(path.join(DESKTOP_DIR, trayFile))).toEqual({ width: 64, height: 64 });
     }
+    expect(files).toEqual(expect.arrayContaining(['first-run.html', 'first-run-preload.js']));
 });
 
 // A checkout that satisfies the staging entry list, holding one shippable file

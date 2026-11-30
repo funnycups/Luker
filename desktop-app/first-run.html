@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Luker</title>
+<style>
+    :root {
+        color-scheme: light dark;
+    }
+
+    * {
+        box-sizing: border-box;
+    }
+
+    html, body {
+        min-height: 100%;
+        margin: 0;
+    }
+
+    body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 1.5rem;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        background: Canvas;
+        color: CanvasText;
+        -webkit-user-select: none;
+        user-select: none;
+    }
+
+    main {
+        width: 100%;
+        max-width: 34rem;
+    }
+
+    h1 {
+        margin: 0 0 0.4rem;
+        font-size: 1.6rem;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+    }
+
+    .subtitle {
+        margin: 0 0 1.25rem;
+        font-size: 0.95rem;
+        opacity: 0.8;
+    }
+
+    .path-group {
+        display: flex;
+        flex-direction: column;
+        gap: 0.6rem;
+    }
+
+    .path-row {
+        display: flex;
+        align-items: stretch;
+        gap: 0.6rem;
+    }
+
+    .path-box {
+        flex: 1;
+        min-width: 0;
+        padding: 0.55rem 0.75rem;
+        border-radius: 6px;
+        border: 1px solid rgba(127, 127, 127, 0.35);
+        background: rgba(127, 127, 127, 0.08);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.85rem;
+        line-height: 1.4;
+        overflow-x: auto;
+        white-space: nowrap;
+        -webkit-user-select: text;
+        user-select: text;
+    }
+
+    .path-actions {
+        display: flex;
+        gap: 0.5rem;
+        flex-shrink: 0;
+    }
+
+    button {
+        padding: 0.5rem 0.95rem;
+        border-radius: 6px;
+        border: 1px solid rgba(127, 127, 127, 0.4);
+        background: rgba(127, 127, 127, 0.14);
+        color: CanvasText;
+        font: inherit;
+        font-size: 0.9rem;
+        cursor: pointer;
+        white-space: nowrap;
+    }
+
+    button:hover:not(:disabled) {
+        background: rgba(127, 127, 127, 0.22);
+    }
+
+    button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+    }
+
+    button.primary {
+        background: CanvasText;
+        color: Canvas;
+        border-color: CanvasText;
+        font-weight: 500;
+        padding: 0.55rem 1.35rem;
+    }
+
+    button.primary:hover:not(:disabled) {
+        opacity: 0.88;
+    }
+
+    .secondary-row {
+        display: flex;
+        justify-content: flex-end;
+    }
+
+    button.link-btn {
+        padding: 0.2rem 0.4rem;
+        border: none;
+        background: transparent;
+        font-size: 0.85rem;
+        opacity: 0.75;
+        text-decoration: underline;
+    }
+
+    button.link-btn:hover:not(:disabled) {
+        background: transparent;
+        opacity: 1;
+    }
+
+    .status {
+        margin: 1rem 0 0;
+        padding: 0.7rem 0.85rem;
+        border-radius: 6px;
+        font-size: 0.88rem;
+        line-height: 1.5;
+        background: rgba(127, 127, 127, 0.1);
+    }
+
+    .status[data-mode="adopt"] {
+        background: rgba(59, 130, 246, 0.14);
+        border: 1px solid rgba(59, 130, 246, 0.4);
+    }
+
+    .error {
+        margin: 1rem 0 0;
+        padding: 0.7rem 0.85rem;
+        border-radius: 6px;
+        font-size: 0.88rem;
+        line-height: 1.5;
+        color: #d93025;
+        background: rgba(217, 48, 37, 0.1);
+        border: 1px solid rgba(217, 48, 37, 0.35);
+        word-break: break-word;
+    }
+
+    @media (prefers-color-scheme: dark) {
+        .error {
+            color: #ff7b72;
+            background: rgba(255, 123, 114, 0.12);
+            border-color: rgba(255, 123, 114, 0.4);
+        }
+    }
+
+    .footer {
+        margin-top: 1.5rem;
+        display: flex;
+        justify-content: flex-end;
+    }
+</style>
+</head>
+<body>
+<main>
+    <h1 id="title">Luker</h1>
+    <p id="subtitle" class="subtitle"></p>
+
+    <div class="path-group">
+        <div class="path-row">
+            <div id="data-dir-path" class="path-box" role="textbox" aria-readonly="true"></div>
+            <div class="path-actions">
+                <button id="first-run-change" type="button"></button>
+            </div>
+        </div>
+        <div class="secondary-row">
+            <button id="first-run-reset" type="button" class="link-btn" hidden></button>
+        </div>
+    </div>
+
+    <p id="first-run-status" class="status" data-mode="empty"></p>
+    <p id="first-run-error" class="error" hidden></p>
+
+    <div class="footer">
+        <button id="first-run-start" type="button" class="primary"></button>
+    </div>
+</main>
+<script>
+    const STRINGS = {
+        en: {
+            title: 'Luker',
+            subtitle: 'Choose where Luker stores its data',
+            change: 'Change…',
+            reset: 'Reset to default',
+            start: 'Start Luker',
+            starting: 'Starting…',
+            emptyHint: 'Luker stores chats, presets, world info, plugins, and configuration exclusively in this folder. Choose an empty folder or an existing Luker data folder. You can change this later in Settings.',
+            adoptHint: 'Existing Luker data detected. Luker will use the existing data in this folder directly.',
+            unknownError: 'Unable to use this folder.',
+        },
+        'zh-CN': {
+            title: 'Luker',
+            subtitle: '选择 Luker 数据的存放位置',
+            change: '更改……',
+            reset: '恢复默认',
+            start: '开始使用',
+            starting: '正在启动……',
+            emptyHint: 'Luker 会在此目录中存放聊天、预设、世界书、插件与配置，该目录由 Luker 独占。请选择空目录或已有的 Luker 数据目录，之后也可以在设置中更改。',
+            adoptHint: '检测到已有的 Luker 数据目录，将直接使用其中的现有数据。',
+            unknownError: '无法使用该目录。',
+        },
+        'zh-TW': {
+            title: 'Luker',
+            subtitle: '選擇 Luker 資料的存放位置',
+            change: '變更……',
+            reset: '恢復預設',
+            start: '開始使用',
+            starting: '正在啟動……',
+            emptyHint: 'Luker 會在此目錄中存放聊天、預設、世界書、外掛與設定，該目錄由 Luker 獨占。請選擇空目錄或既有的 Luker 資料目錄，之後也可以在設定中變更。',
+            adoptHint: '偵測到既有的 Luker 資料目錄，將直接使用其中的現有資料。',
+            unknownError: '無法使用該目錄。',
+        },
+    };
+
+    function pickStrings(locale) {
+        if (Object.prototype.hasOwnProperty.call(STRINGS, locale)) {
+            return STRINGS[locale];
+        }
+        const lower = String(locale || '').toLowerCase();
+        if (lower.startsWith('zh')) {
+            if (lower.includes('tw') || lower.includes('hk') || lower.includes('hant')) {
+                return STRINGS['zh-TW'];
+            }
+            return STRINGS['zh-CN'];
+        }
+        return STRINGS.en;
+    }
+
+    const params = new URLSearchParams(location.search);
+    let strings = pickStrings(params.get('locale'));
+
+    const titleEl = document.getElementById('title');
+    const subtitleEl = document.getElementById('subtitle');
+    const pathEl = document.getElementById('data-dir-path');
+    const changeBtn = document.getElementById('first-run-change');
+    const resetBtn = document.getElementById('first-run-reset');
+    const statusEl = document.getElementById('first-run-status');
+    const errorEl = document.getElementById('first-run-error');
+    const startBtn = document.getElementById('first-run-start');
+
+    const state = {
+        defaultPath: '',
+        selectedPath: '',
+        valid: false,
+        mode: 'empty',
+        error: null,
+        confirmError: null,
+        busy: false,
+        confirming: false,
+    };
+
+    function applyLocaleText() {
+        document.title = strings.title;
+        titleEl.textContent = strings.title;
+        subtitleEl.textContent = strings.subtitle;
+        changeBtn.textContent = strings.change;
+        resetBtn.textContent = strings.reset;
+        startBtn.textContent = state.confirming ? strings.starting : strings.start;
+    }
+
+    function render() {
+        applyLocaleText();
+        pathEl.textContent = state.selectedPath;
+        pathEl.title = state.selectedPath;
+
+        const isDefault = Boolean(state.defaultPath) && state.selectedPath === state.defaultPath;
+        resetBtn.hidden = isDefault;
+
+        if (state.valid) {
+            statusEl.hidden = false;
+            statusEl.dataset.mode = state.mode === 'adopt' ? 'adopt' : 'empty';
+            statusEl.textContent = state.mode === 'adopt' ? strings.adoptHint : strings.emptyHint;
+            if (state.confirmError) {
+                errorEl.hidden = false;
+                errorEl.textContent = state.confirmError;
+            } else {
+                errorEl.hidden = true;
+                errorEl.textContent = '';
+            }
+        } else {
+            statusEl.hidden = true;
+            errorEl.hidden = false;
+            errorEl.textContent = state.error || strings.unknownError;
+        }
+
+        changeBtn.disabled = state.busy;
+        resetBtn.disabled = state.busy;
+        startBtn.disabled = state.busy || !state.valid;
+    }
+
+    applyLocaleText();
+
+    async function init() {
+        const initial = await window.LukerFirstRun.getState();
+        if (initial?.locale) {
+            strings = pickStrings(initial.locale);
+        }
+        state.defaultPath = initial.defaultPath;
+        state.selectedPath = initial.selectedPath;
+        state.valid = Boolean(initial.valid);
+        state.mode = initial.mode || 'empty';
+        state.error = initial.error || null;
+        state.confirmError = null;
+        render();
+    }
+
+    changeBtn.addEventListener('click', async () => {
+        if (state.busy) return;
+        state.busy = true;
+        render();
+        try {
+            const result = await window.LukerFirstRun.chooseDirectory();
+            if (!result || result.canceled) {
+                return;
+            }
+            state.selectedPath = result.path;
+            state.valid = Boolean(result.valid);
+            state.mode = result.mode || 'empty';
+            state.error = result.error || null;
+            state.confirmError = null;
+        } catch (err) {
+            state.valid = false;
+            state.error = err?.message || strings.unknownError;
+            state.confirmError = null;
+        } finally {
+            state.busy = false;
+            render();
+        }
+    });
+
+    resetBtn.addEventListener('click', async () => {
+        if (state.busy) return;
+        state.busy = true;
+        render();
+        try {
+            const result = await window.LukerFirstRun.resetToDefault();
+            state.selectedPath = result.path;
+            state.valid = Boolean(result.valid);
+            state.mode = result.mode || 'empty';
+            state.error = result.error || null;
+            state.confirmError = null;
+        } catch (err) {
+            state.valid = false;
+            state.error = err?.message || strings.unknownError;
+            state.confirmError = null;
+        } finally {
+            state.busy = false;
+            render();
+        }
+    });
+
+    startBtn.addEventListener('click', async () => {
+        if (state.busy || !state.valid) return;
+        state.busy = true;
+        state.confirming = true;
+        state.confirmError = null;
+        render();
+        try {
+            const result = await window.LukerFirstRun.confirm(state.selectedPath);
+            if (!result?.ok) {
+                state.busy = false;
+                state.confirming = false;
+                state.confirmError = result?.error || strings.unknownError;
+                render();
+            }
+        } catch (err) {
+            state.busy = false;
+            state.confirming = false;
+            state.confirmError = err?.message || strings.unknownError;
+            render();
+        }
+    });
+
+    init().catch((err) => {
+        state.valid = false;
+        state.error = err?.message || strings.unknownError;
+        render();
+    });
+</script>
+</body>
+</html>

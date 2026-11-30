@@ -5,9 +5,10 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
-    POINTER_FILE, checkFreeSpace, classifyDataTarget, classifyRecoveryTarget, cleanupSourceDirectory,
-    directoryIdentity, finishPendingCleanup, migrateDataDirectory, readLocationState, resolveLocation,
-    validateWritableDirectory, writeLocationState,
+    POINTER_FILE, checkFreeSpace, classifyDataTarget, classifyFirstRunTarget, classifyRecoveryTarget,
+    cleanupSourceDirectory, directoryIdentity, finishPendingCleanup, firstRunSessionDirFor, hasExistingLukerData,
+    migrateDataDirectory, needsFirstRunSetup, readLocationState, resolveAppInstallRoot, resolveLocation,
+    validateTargetWritable, validateWritableDirectory, writeLocationState,
 } from '../desktop-app/data-location.js';
 
 let dir;
@@ -473,4 +474,222 @@ test('migration accepts the chosen folder identity', async () => {
     mkdirSync(target);
     await migrateDataDirectory({ source, target, targetIdentity: directoryIdentity(target) });
     expect(readFileSync(path.join(target, 'data', 'chat.txt'), 'utf8')).toBe('hello');
+});
+
+test('resolveAppInstallRoot returns null when unpackaged and the platform install root when packaged', () => {
+    expect(resolveAppInstallRoot({ isPackaged: false, execPath: '/opt/Luker/luker-desktop', platform: 'linux' })).toBeNull();
+    expect(resolveAppInstallRoot({ isPackaged: true, execPath: '', platform: 'win32' })).toBeNull();
+    expect(resolveAppInstallRoot({ isPackaged: true, execPath: 'D:\\Luker\\Luker.exe', platform: 'win32' })).toBe('D:\\Luker');
+    expect(resolveAppInstallRoot({
+        isPackaged: true,
+        execPath: '/Applications/Luker.app/Contents/MacOS/Luker',
+        platform: 'darwin',
+    })).toBe('/Applications/Luker.app');
+    expect(resolveAppInstallRoot({ isPackaged: true, execPath: '/opt/Luker/luker-desktop', platform: 'linux' })).toBe('/opt/Luker');
+});
+
+test('appInstallRoot overlap is rejected in move, recovery, and first-run classifiers while siblings are allowed', () => {
+    const parent = path.join(dir, 'apps');
+    const installRoot = path.join(parent, 'Luker');
+    const insideInstall = path.join(installRoot, 'sub');
+    const sibling = path.join(parent, 'LukerData');
+    const defaultDir = path.join(dir, 'default');
+    const source = path.join(dir, 'source');
+    mkdirSync(insideInstall, { recursive: true });
+    mkdirSync(sibling, { recursive: true });
+    mkdirSync(defaultDir, { recursive: true });
+    mkdirSync(source, { recursive: true });
+
+    for (const badTarget of [installRoot, insideInstall, parent]) {
+        expect(classifyDataTarget(badTarget, { source, defaultUserData: defaultDir, appInstallRoot: installRoot }))
+            .toEqual({ mode: 'reject', reason: 'app-install' });
+        expect(classifyRecoveryTarget(badTarget, { defaultUserData: defaultDir, appInstallRoot: installRoot }))
+            .toEqual({ mode: 'reject', reason: 'app-install' });
+        expect(classifyFirstRunTarget(badTarget, { defaultUserData: defaultDir, appInstallRoot: installRoot }))
+            .toEqual({ mode: 'reject', reason: 'app-install' });
+    }
+
+    expect(classifyDataTarget(sibling, { source, defaultUserData: defaultDir, appInstallRoot: installRoot }))
+        .toEqual({ mode: 'move' });
+    expect(classifyRecoveryTarget(sibling, { defaultUserData: defaultDir, appInstallRoot: installRoot }))
+        .toEqual({ mode: 'empty' });
+    expect(classifyFirstRunTarget(sibling, { defaultUserData: defaultDir, appInstallRoot: installRoot }))
+        .toEqual({ mode: 'empty' });
+});
+
+test('symlink aliases into appInstallRoot are rejected across classifiers', () => {
+    if (process.platform === 'win32') return;
+    const installRoot = path.join(dir, 'Luker.app');
+    const insideInstall = path.join(installRoot, 'Contents');
+    const alias = path.join(dir, 'install-alias');
+    const defaultDir = path.join(dir, 'default');
+    const source = path.join(dir, 'source');
+    mkdirSync(insideInstall, { recursive: true });
+    mkdirSync(defaultDir, { recursive: true });
+    mkdirSync(source, { recursive: true });
+    symlinkSync(insideInstall, alias);
+
+    expect(classifyDataTarget(alias, { source, defaultUserData: defaultDir, appInstallRoot: installRoot }))
+        .toEqual({ mode: 'reject', reason: 'app-install' });
+    expect(classifyRecoveryTarget(alias, { defaultUserData: defaultDir, appInstallRoot: installRoot }))
+        .toEqual({ mode: 'reject', reason: 'app-install' });
+    expect(classifyFirstRunTarget(alias, { defaultUserData: defaultDir, appInstallRoot: installRoot }))
+        .toEqual({ mode: 'reject', reason: 'app-install' });
+});
+
+test('case-mismatched paths and symlinks into appInstallRoot are rejected on case-insensitive macOS', () => {
+    if (process.platform !== 'darwin') return;
+    const installRoot = path.join(dir, 'LukerApp.app');
+    const insideInstall = path.join(installRoot, 'Contents');
+    const defaultDir = path.join(dir, 'default');
+    const source = path.join(dir, 'source');
+    mkdirSync(insideInstall, { recursive: true });
+    mkdirSync(defaultDir, { recursive: true });
+    mkdirSync(source, { recursive: true });
+
+    const lowerInside = path.join(dir, 'lukerapp.app', 'contents');
+    if (!existsSync(lowerInside)) return;
+
+    const alias = path.join(dir, 'case-alias');
+    symlinkSync(lowerInside, alias);
+
+    for (const candidate of [lowerInside, alias]) {
+        expect(classifyDataTarget(candidate, { source, defaultUserData: defaultDir, appInstallRoot: installRoot }))
+            .toEqual({ mode: 'reject', reason: 'app-install' });
+        expect(classifyRecoveryTarget(candidate, { defaultUserData: defaultDir, appInstallRoot: installRoot }))
+            .toEqual({ mode: 'reject', reason: 'app-install' });
+        expect(classifyFirstRunTarget(candidate, { defaultUserData: defaultDir, appInstallRoot: installRoot }))
+            .toEqual({ mode: 'reject', reason: 'app-install' });
+    }
+});
+
+test('hasExistingLukerData and needsFirstRunSetup detect fresh installs vs existing or managed runs', () => {
+    const missingDefault = path.join(dir, 'missing-default');
+    const missingLoc = resolveLocation({ defaultUserData: missingDefault, envUserData: null });
+    expect(hasExistingLukerData(missingDefault)).toBe(false);
+    expect(needsFirstRunSetup({ defaultUserData: missingDefault, location: missingLoc })).toBe(true);
+
+    const emptyDefault = path.join(dir, 'empty-default');
+    mkdirSync(emptyDefault);
+    writeFileSync(path.join(emptyDefault, '.DS_Store'), '');
+    mkdirSync(path.join(emptyDefault, 'Cache'));
+    const emptyLoc = resolveLocation({ defaultUserData: emptyDefault, envUserData: null });
+    expect(hasExistingLukerData(emptyDefault)).toBe(false);
+    expect(needsFirstRunSetup({ defaultUserData: emptyDefault, location: emptyLoc })).toBe(true);
+
+    for (const entry of ['config.yaml', 'data', 'backups', 'plugins', 'extensions', 'http-auth.json']) {
+        const seeded = path.join(dir, `seeded-${entry}`);
+        mkdirSync(seeded);
+        if (entry.includes('.')) {
+            writeFileSync(path.join(seeded, entry), 'x');
+        } else {
+            mkdirSync(path.join(seeded, entry));
+        }
+        const loc = resolveLocation({ defaultUserData: seeded, envUserData: null });
+        expect(hasExistingLukerData(seeded)).toBe(true);
+        expect(needsFirstRunSetup({ defaultUserData: seeded, location: loc })).toBe(false);
+    }
+
+    const withPointer = path.join(dir, 'with-pointer');
+    writeLocationState(path.join(withPointer, POINTER_FILE), { version: 1, userData: path.join(dir, 'custom') });
+    expect(needsFirstRunSetup({
+        defaultUserData: withPointer,
+        location: resolveLocation({ defaultUserData: withPointer, envUserData: null }),
+    })).toBe(false);
+
+    const invalidPointer = path.join(dir, 'invalid-pointer');
+    mkdirSync(invalidPointer);
+    writeFileSync(path.join(invalidPointer, POINTER_FILE), '{bad');
+    expect(needsFirstRunSetup({
+        defaultUserData: invalidPointer,
+        location: resolveLocation({ defaultUserData: invalidPointer, envUserData: null }),
+    })).toBe(false);
+
+    expect(needsFirstRunSetup({
+        defaultUserData: missingDefault,
+        location: resolveLocation({ defaultUserData: missingDefault, envUserData: path.join(dir, 'env') }),
+    })).toBe(false);
+
+    const fileDefault = path.join(dir, 'file-default');
+    writeFileSync(fileDefault, 'not-a-dir');
+    expect(needsFirstRunSetup({
+        defaultUserData: fileDefault,
+        location: resolveLocation({ defaultUserData: fileDefault, envUserData: null }),
+    })).toBe(false);
+});
+
+test('classifyFirstRunTarget handles default, missing, empty, adopt, and rejected targets', () => {
+    const parent = path.join(dir, 'parent');
+    const defaultDir = path.join(parent, 'Luker');
+    mkdirSync(parent, { recursive: true });
+
+    expect(classifyFirstRunTarget(defaultDir, { defaultUserData: defaultDir })).toEqual({ mode: 'empty' });
+    expect(classifyFirstRunTarget(path.join(dir, 'brand-new'), { defaultUserData: defaultDir })).toEqual({ mode: 'empty' });
+
+    mkdirSync(defaultDir);
+    writeFileSync(path.join(defaultDir, '.DS_Store'), '');
+    mkdirSync(path.join(defaultDir, 'Cache'));
+    expect(classifyFirstRunTarget(defaultDir, { defaultUserData: defaultDir })).toEqual({ mode: 'empty' });
+
+    const emptyCustom = path.join(dir, 'empty-custom');
+    mkdirSync(emptyCustom);
+    expect(classifyFirstRunTarget(emptyCustom, { defaultUserData: defaultDir })).toEqual({ mode: 'empty' });
+
+    const existingLuker = path.join(dir, 'existing-luker');
+    mkdirSync(path.join(existingLuker, 'data'), { recursive: true });
+    writeFileSync(path.join(existingLuker, 'config.yaml'), 'port: 8000\n');
+    expect(classifyFirstRunTarget(existingLuker, { defaultUserData: defaultDir })).toEqual({ mode: 'adopt' });
+
+    const unrelated = path.join(dir, 'unrelated');
+    mkdirSync(unrelated);
+    writeFileSync(path.join(unrelated, 'notes.txt'), 'hi');
+    expect(classifyFirstRunTarget(unrelated, { defaultUserData: defaultDir }))
+        .toEqual({ mode: 'reject', reason: 'unrecognized' });
+
+    expect(classifyFirstRunTarget(parent, { defaultUserData: defaultDir }))
+        .toEqual({ mode: 'reject', reason: 'default-ancestor' });
+
+    const file = path.join(dir, 'plain-file');
+    writeFileSync(file, 'x');
+    expect(classifyFirstRunTarget(file, { defaultUserData: defaultDir }))
+        .toEqual({ mode: 'reject', reason: 'not-directory' });
+});
+
+test('firstRunSessionDirFor is deterministic and scoped per default directory', () => {
+    const tempRoot = path.join(dir, 'tmp');
+    const first = path.join(dir, 'one');
+    const second = path.join(dir, 'two');
+    const a = firstRunSessionDirFor(first, tempRoot);
+    const b = firstRunSessionDirFor(path.join(first, '.'), tempRoot);
+    const c = firstRunSessionDirFor(second, tempRoot);
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+    expect(path.dirname(a)).toBe(tempRoot);
+    expect(path.basename(a)).toMatch(/^luker-first-run-[0-9a-f]{16}$/);
+});
+
+test('validateTargetWritable checks existing directories and missing paths via nearest ancestor without creating them', () => {
+    const writable = path.join(dir, 'writable');
+    mkdirSync(writable);
+    expect(() => validateTargetWritable(writable)).not.toThrow();
+
+    const missingNested = path.join(writable, 'does', 'not', 'exist');
+    expect(() => validateTargetWritable(missingNested)).not.toThrow();
+    expect(existsSync(path.join(writable, 'does'))).toBe(false);
+
+    const file = path.join(dir, 'a-file');
+    writeFileSync(file, 'x');
+    expect(() => validateTargetWritable(file)).toThrow();
+    expect(() => validateTargetWritable(path.join(file, 'child'))).toThrow();
+
+    if (process.getuid?.() === 0) return;
+    const readonly = path.join(dir, 'readonly-parent');
+    mkdirSync(readonly);
+    chmodSync(readonly, 0o500);
+    try {
+        expect(() => validateTargetWritable(readonly)).toThrow();
+        expect(() => validateTargetWritable(path.join(readonly, 'nested', 'new'))).toThrow();
+    } finally {
+        chmodSync(readonly, 0o700);
+    }
 });

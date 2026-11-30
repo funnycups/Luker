@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export const POINTER_FILE = 'data-location.json';
@@ -26,7 +28,7 @@ function canonicalPath(value) {
     let current = resolved;
     while (true) {
         try {
-            const real = fs.realpathSync(current);
+            const real = process.platform === 'darwin' ? fs.realpathSync.native(current) : fs.realpathSync(current);
             return missing.length === 0 ? real : path.join(real, ...missing.reverse());
         } catch (error) {
             if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
@@ -54,6 +56,78 @@ function samePath(a, b) {
 function isInside(parent, child) {
     const relative = path.relative(normalizedPath(parent), normalizedPath(child));
     return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+function overlapsAppInstall(target, appInstallRoot) {
+    if (!appInstallRoot) {
+        return false;
+    }
+    return isSameOrInside(appInstallRoot, target) || isInside(target, appInstallRoot);
+}
+
+export function resolveAppInstallRoot({ isPackaged, execPath, platform = process.platform } = {}) {
+    if (!isPackaged || typeof execPath !== 'string' || !execPath) {
+        return null;
+    }
+    if (platform === 'win32') {
+        return path.win32.dirname(execPath);
+    }
+    if (platform === 'darwin') {
+        let current = path.posix.resolve(execPath);
+        while (true) {
+            if (current.toLowerCase().endsWith('.app')) {
+                return current;
+            }
+            const parent = path.posix.dirname(current);
+            if (parent === current) {
+                return path.posix.dirname(path.posix.resolve(execPath));
+            }
+            current = parent;
+        }
+    }
+    return path.posix.dirname(execPath);
+}
+
+export function hasExistingLukerData(directory) {
+    const resolved = path.resolve(directory);
+    for (const entry of DATA_ENTRIES) {
+        try {
+            fs.lstatSync(path.join(resolved, entry));
+            return true;
+        } catch (error) {
+            if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+                continue;
+            }
+            throw error;
+        }
+    }
+    return false;
+}
+
+export function needsFirstRunSetup({ defaultUserData, location }) {
+    if (!location || location.locked || location.error || location.state !== null) {
+        return false;
+    }
+    const resolvedDefault = path.resolve(defaultUserData);
+    try {
+        const stats = fs.statSync(resolvedDefault);
+        if (!stats.isDirectory()) {
+            return false;
+        }
+    } catch (error) {
+        if (error.code !== 'ENOENT') {
+            return false;
+        }
+    }
+    return !hasExistingLukerData(resolvedDefault);
+}
+
+export function firstRunSessionDirFor(defaultUserData, tempRoot = os.tmpdir()) {
+    const digest = crypto.createHash('sha256')
+        .update(normalizedPath(defaultUserData))
+        .digest('hex')
+        .slice(0, 16);
+    return path.join(tempRoot, `luker-first-run-${digest}`);
 }
 
 function invalid(pointerPath, detail) {
@@ -157,7 +231,7 @@ export function writeLocationState(pointerPath, state) {
     }
 }
 
-export function classifyDataTarget(target, { source, defaultUserData }) {
+export function classifyDataTarget(target, { source, defaultUserData, appInstallRoot = null }) {
     const resolvedTarget = path.resolve(target);
     const resolvedSource = path.resolve(source);
     const resolvedDefault = path.resolve(defaultUserData);
@@ -169,6 +243,9 @@ export function classifyDataTarget(target, { source, defaultUserData }) {
     }
     if (isInside(resolvedTarget, resolvedDefault)) {
         return { mode: 'reject', reason: 'default-ancestor' };
+    }
+    if (overlapsAppInstall(resolvedTarget, appInstallRoot)) {
+        return { mode: 'reject', reason: 'app-install' };
     }
 
     let targetStats;
@@ -246,10 +323,13 @@ function isEmptyOrPointerOnly(directory, defaultDirectory) {
  * The folder still may not contain the pointer, and it must be an empty folder
  * or an existing Luker directory.
  */
-export function classifyRecoveryTarget(target, { defaultUserData }) {
+export function classifyRecoveryTarget(target, { defaultUserData, appInstallRoot = null }) {
     const resolvedTarget = path.resolve(target);
     if (isInside(resolvedTarget, defaultUserData)) {
         return { mode: 'reject', reason: 'default-ancestor' };
+    }
+    if (overlapsAppInstall(resolvedTarget, appInstallRoot)) {
+        return { mode: 'reject', reason: 'app-install' };
     }
     let stats;
     try {
@@ -275,6 +355,61 @@ export function classifyRecoveryTarget(target, { defaultUserData }) {
     return { mode: 'reject', reason: 'unrecognized' };
 }
 
+export function classifyFirstRunTarget(target, { defaultUserData, appInstallRoot = null }) {
+    const resolvedTarget = path.resolve(target);
+    const resolvedDefault = path.resolve(defaultUserData);
+    if (isInside(resolvedTarget, resolvedDefault)) {
+        return { mode: 'reject', reason: 'default-ancestor' };
+    }
+    if (overlapsAppInstall(resolvedTarget, appInstallRoot)) {
+        return { mode: 'reject', reason: 'app-install' };
+    }
+    if (samePath(resolvedTarget, resolvedDefault)) {
+        let defaultStats;
+        try {
+            defaultStats = fs.statSync(resolvedTarget);
+        } catch (error) {
+            if (error.code === 'ENOENT') {
+                return { mode: 'empty' };
+            }
+            if (error.code === 'ENOTDIR') {
+                return { mode: 'reject', reason: 'not-directory' };
+            }
+            throw error;
+        }
+        if (!defaultStats.isDirectory()) {
+            return { mode: 'reject', reason: 'not-directory' };
+        }
+        if (isExistingDataDirectory(resolvedTarget)) {
+            return { mode: 'adopt' };
+        }
+        return { mode: 'empty' };
+    }
+
+    let stats;
+    try {
+        stats = fs.statSync(resolvedTarget);
+    } catch (error) {
+        if (error.code === 'ENOENT') {
+            return { mode: 'empty' };
+        }
+        if (error.code === 'ENOTDIR') {
+            return { mode: 'reject', reason: 'not-directory' };
+        }
+        throw error;
+    }
+    if (!stats.isDirectory()) {
+        return { mode: 'reject', reason: 'not-directory' };
+    }
+    if (isExistingDataDirectory(resolvedTarget)) {
+        return { mode: 'adopt' };
+    }
+    if (fs.readdirSync(resolvedTarget).length === 0) {
+        return { mode: 'empty' };
+    }
+    return { mode: 'reject', reason: 'unrecognized' };
+}
+
 export function directoryIdentity(directory) {
     const stats = fs.statSync(directory, { bigint: true });
     if (!stats.isDirectory()) {
@@ -294,6 +429,30 @@ export function validateWritableDirectory(target) {
         throw new Error(`Luker cannot write to ${target}: ${error.message}`);
     } finally {
         fs.rmSync(probe, { force: true });
+    }
+}
+
+export function validateTargetWritable(target) {
+    let current = path.resolve(target);
+    while (true) {
+        try {
+            const stats = fs.statSync(current);
+            if (!stats.isDirectory()) {
+                throw new Error(`${current} is not a directory.`);
+            }
+            validateWritableDirectory(current);
+            return;
+        } catch (error) {
+            if (error.code === 'ENOENT') {
+                const parent = path.dirname(current);
+                if (parent === current) {
+                    throw new Error(`Luker cannot access ${target}: parent directory does not exist.`);
+                }
+                current = parent;
+                continue;
+            }
+            throw error;
+        }
     }
 }
 
