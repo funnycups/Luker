@@ -6,6 +6,7 @@ import {
     WIRE_PROTOCOLS,
     createProtocolStreamParser,
     createSseFramer,
+    extractChatCompletionErrorMessage,
     isParsedTurnEmpty,
     parseProtocolResponse,
     parsedTurnToChatCompletion,
@@ -1167,5 +1168,18 @@ describe('Strict protocol mismatch, malformed JSON, tool correlation, and premat
             { inline_data: { mime_type: 'image/png', data: 'AQID' } },
         ]);
         expect(turn.parts).toContainEqual({ type: 'image', mime: 'image/png', data: 'AQID' });
+    });
+
+    test('extractChatCompletionErrorMessage surfaces string, nested, and array detail payloads without falling back to Unknown error', () => {
+        const okResp = { ok: true, statusText: 'OK' };
+        const badResp = { ok: false, statusText: 'Bad Request' };
+        expect(extractChatCompletionErrorMessage({ detail: 'rate limited' }, okResp)).toBe('rate limited');
+        expect(extractChatCompletionErrorMessage({ detail: 'Invalid API key' }, badResp)).toBe('Invalid API key');
+        expect(extractChatCompletionErrorMessage({ detail: { error: { message: 'nested err' } } }, okResp)).toBe('nested err');
+        expect(extractChatCompletionErrorMessage({ detail: { message: 'obj detail' } }, okResp)).toBe('obj detail');
+        expect(extractChatCompletionErrorMessage({ detail: [{ msg: 'field required' }] }, badResp)).toBe('field required');
+        expect(extractChatCompletionErrorMessage({ error: 'plain err' }, okResp)).toBe('plain err');
+        expect(extractChatCompletionErrorMessage({ error: {} }, okResp)).toBe('Unknown error');
+        expect(extractChatCompletionErrorMessage({ error: {} }, badResp)).toBe('Bad Request');
     });
 });

@@ -78,6 +78,7 @@ import { reconcileGeminiStickyToggles } from './lib/capabilities/index.js';
 import {
     ProtocolParseError,
     createProtocolStreamParser,
+    extractChatCompletionErrorMessage,
     getSseEventName,
     isParsedTurnEmpty,
     parseCompatChatCompletionResponse,
@@ -2349,9 +2350,7 @@ export async function prepareOpenAIMessages({
  * @returns {string} Error message to display and throw
  */
 function getChatCompletionErrorMessage(data, response) {
-    const error = data?.error ?? data?.detail?.error;
-    const message = typeof error === 'string' ? error : (error?.message || error?.code || error?.type);
-    return String(message || (!response.ok && response.statusText) || t`Unknown error`);
+    return extractChatCompletionErrorMessage(data, response, t`Unknown error`);
 }
 
 /**

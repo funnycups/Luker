@@ -73,3 +73,32 @@ export function extractProviderErrorMessage(err) {
         return 'error';
     }
 }
+
+/**
+ * Extract a human-readable message from a Chat Completion error response body.
+ * Supports OpenAI-style `data.error`, nested `data.detail.error`, plain string
+ * `data.detail` (FastAPI/vLLM), object `data.detail.message`, and FastAPI
+ * validation error arrays (`data.detail[0].msg`).
+ * `response.statusText` is only used for non-2xx responses so an HTTP 200
+ * error payload never surfaces `"OK"`.
+ *
+ * @param {any} data Parsed response body
+ * @param {{ ok?: boolean, statusText?: string } | null | undefined} response Fetch response
+ * @param {string} [fallbackMessage='Unknown error']
+ * @returns {string}
+ */
+export function extractChatCompletionErrorMessage(data, response, fallbackMessage = 'Unknown error') {
+    const error = data?.error ?? data?.detail?.error ?? data?.detail;
+    let message;
+    if (typeof error === 'string') {
+        message = error;
+    } else if (Array.isArray(error)) {
+        const first = error[0];
+        message = typeof first === 'string'
+            ? first
+            : (first?.msg || first?.message || first?.code || first?.type);
+    } else if (error && typeof error === 'object') {
+        message = error.message || error.code || error.type;
+    }
+    return String(message || (!response?.ok && response?.statusText) || fallbackMessage);
+}

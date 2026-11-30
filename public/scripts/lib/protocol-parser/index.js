@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { ProtocolParseError, extractProviderErrorMessage } from './errors.js';
+import { ProtocolParseError, extractChatCompletionErrorMessage, extractProviderErrorMessage } from './errors.js';
 import {
     CLAUDE_STOP_REASON_TO_OAI,
     COHERE_FINISH_REASON_TO_OAI,
@@ -33,6 +33,7 @@ export {
     ProtocolParseError,
     WIRE_PROTOCOLS,
     createSseFramer,
+    extractChatCompletionErrorMessage,
     extractProviderErrorMessage,
     mergeNormalizedUsage,
     normalizeClaudeUsage,
