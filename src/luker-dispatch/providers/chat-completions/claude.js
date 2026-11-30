@@ -10,6 +10,7 @@ import { SECRET_KEYS } from '../../../endpoints/secrets.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import {
     convertClaudeMessages,
+    convertTrailingClaudeAssistantToUser,
     cachingAtDepthForClaude,
     getPromptNames,
     calculateClaudeBudgetTokens,
@@ -291,7 +292,7 @@ export async function dispatchClaude(ctx) {
             : null;
         const isPauseTurnResume = Boolean(body.claude_pause_turn_continuation);
         if ((fixThinkingPrefill || noPrefillModel) && !isPauseTurnResume && lastClaudeMessage?.role === 'assistant') {
-            lastClaudeMessage.role = 'user';
+            convertTrailingClaudeAssistantToUser(convertedPrompt.messages);
         }
 
         if (useVerbosity && body.verbosity && !requestBody.output_config?.effort) {

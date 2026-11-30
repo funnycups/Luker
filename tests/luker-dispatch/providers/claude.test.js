@@ -646,12 +646,17 @@ describe('dispatchClaude', () => {
             expect(sent.messages[1].content).toEqual(pausedBlocks);
         });
 
-        test('completed web-search assistant turn WITHOUT claude_pause_turn_continuation still rewrites trailing assistant to user on noPrefill models', async () => {
+        test('completed web-search assistant turn WITHOUT claude_pause_turn_continuation rewrites trailing assistant to user and strips assistant-only blocks', async () => {
             const completedBlocks = [
                 { type: 'thinking', thinking: 'Looked it up', signature: 'sig_done_1' },
+                { type: 'redacted_thinking', data: 'opaque-redacted' },
                 { type: 'server_tool_use', id: 'srvtoolu_done', name: 'web_search', input: { query: 'tide' } },
                 { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_done', content: [{ type: 'web_search_result', url: 'https://example.com', title: 'Tide' }] },
-                { type: 'text', text: 'High tide is at 18:40.' },
+                { type: 'text', text: 'High tide is at 18:40.', citations: [{ type: 'web_search_result_location', url: 'https://example.com' }] },
+            ];
+            const earlierBlocks = [
+                { type: 'thinking', thinking: 'Earlier thought', signature: 'sig_earlier' },
+                { type: 'text', text: 'Earlier reply.' },
             ];
             const ctx = fakeCtx({
                 body: {
@@ -659,6 +664,8 @@ describe('dispatchClaude', () => {
                     reasoning_effort: 'high',
                     enable_web_search: true,
                     messages: [
+                        { role: 'user', content: 'First question?' },
+                        { role: 'assistant', content: 'Earlier reply.', native_content_blocks: earlierBlocks },
                         { role: 'user', content: 'When is high tide?' },
                         { role: 'assistant', content: 'High tide is at 18:40.', native_content_blocks: completedBlocks },
                     ],
@@ -667,7 +674,44 @@ describe('dispatchClaude', () => {
             await dispatchClaude(ctx);
             expect(ctx.fetch).toHaveBeenCalledTimes(1);
             const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
-            expect(sent.messages[sent.messages.length - 1].role).toBe('user');
+            // Earlier assistant turn preserves full native_content_blocks untouched
+            expect(sent.messages[1].role).toBe('assistant');
+            expect(sent.messages[1].content).toEqual(earlierBlocks);
+            // Trailing assistant turn flipped to user carries only sanitized user blocks
+            const lastMsg = sent.messages[sent.messages.length - 1];
+            expect(lastMsg.role).toBe('user');
+            expect(lastMsg.content).toEqual([{ type: 'text', text: 'High tide is at 18:40.' }]);
+        });
+
+        test('trailing assistant containing only assistant-only blocks does not emit empty user content when flipped', async () => {
+            const ctx = fakeCtx({
+                body: {
+                    model: 'claude-sonnet-4-5',
+                    max_tokens: 4096,
+                    reasoning_effort: 'low',
+                    tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
+                    messages: [
+                        { role: 'user', content: 'Run lookup' },
+                        {
+                            role: 'assistant',
+                            content: '',
+                            native_content_blocks: [
+                                { type: 'thinking', thinking: 'Planning tool', signature: 'sig_tool' },
+                                { type: 'tool_use', id: 'toolu_1', name: 'lookup', input: {} },
+                            ],
+                            tool_calls: [{ id: 'toolu_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }],
+                        },
+                    ],
+                },
+            });
+            await dispatchClaude(ctx);
+            expect(ctx.fetch).toHaveBeenCalledTimes(1);
+            const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+            expect(sent.messages).toHaveLength(1);
+            expect(sent.messages[0]).toEqual({
+                role: 'user',
+                content: [{ type: 'text', text: 'Run lookup' }],
+            });
         });
 
         test('Claude 4.6 adaptive thinking drops temperature, top_p, and top_k', async () => {
