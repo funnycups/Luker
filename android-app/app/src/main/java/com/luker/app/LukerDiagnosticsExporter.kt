@@ -3,15 +3,19 @@
 
 package com.luker.app
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Debug
 import androidx.core.content.FileProvider
 import androidx.webkit.WebViewCompat
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -72,6 +76,10 @@ object LukerDiagnosticsExporter {
 
             for (file in LukerRuntimeManager.listNodeDiagnosticArtifacts(context)) {
                 writeFileEntry(zip, "node/${file.name}", file)
+            }
+
+            fetchLocalNodeMemoryJson()?.let { memoryJson ->
+                writeEntry(zip, "node/memory.json", memoryJson)
             }
 
             val trail = runCatching { LukerDebugTrail.readPersisted() }.getOrDefault("")
@@ -147,6 +155,31 @@ object LukerDiagnosticsExporter {
         val crashSnap = File(context.filesDir, LukerCdpCollector.CRASH_SNAPSHOT_FILE_NAME)
         sb.append("cdpCrashSnapshots=").append(if (crashSnap.isFile) 1 else 0).append('\n')
         sb.append('\n')
+        sb.append("--- process memory ---\n")
+        runCatching {
+            val memInfo = Debug.MemoryInfo()
+            Debug.getMemoryInfo(memInfo)
+            sb.append("pssKb=total:").append(memInfo.totalPss)
+                .append(", dalvik:").append(memInfo.dalvikPss)
+                .append(", native:").append(memInfo.nativePss)
+                .append(", other:").append(memInfo.otherPss).append('\n')
+            val rt = Runtime.getRuntime()
+            sb.append("jvmHeapBytes=used:").append(rt.totalMemory() - rt.freeMemory())
+                .append(", total:").append(rt.totalMemory())
+                .append(", max:").append(rt.maxMemory()).append('\n')
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (am != null) {
+                val sysMem = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(sysMem)
+                sb.append("systemMemoryBytes=avail:").append(sysMem.availMem)
+                    .append(", total:").append(sysMem.totalMem)
+                    .append(", threshold:").append(sysMem.threshold)
+                    .append(", lowMemory:").append(sysMem.lowMemory).append('\n')
+            }
+        }.onFailure {
+            sb.append("processMemory=<error: ").append(it.message ?: it.javaClass.simpleName).append(">\n")
+        }
+        sb.append('\n')
         sb.append("--- runtime diagnostics ---\n")
         runCatching { sb.append(LukerRuntimeManager.collectDiagnostics(context)) }
             .onFailure { sb.append("<failed: ").append(it.message).append('>') }
@@ -167,6 +200,26 @@ object LukerDiagnosticsExporter {
             val f = File(context.filesDir, name)
             if (f.isFile) f else null
         }
+    }
+
+    private fun fetchLocalNodeMemoryJson(): ByteArray? {
+        return runCatching {
+            val conn = (URL("${LukerRuntimeManager.SERVER_URL}/api/debug/capture/memory").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 1500
+                readTimeout = 1500
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                if (conn.responseCode in 200..299) {
+                    conn.inputStream.use { it.readBytes() }
+                } else {
+                    null
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 
     private fun writeEntry(zip: ZipOutputStream, name: String, bytes: ByteArray) {

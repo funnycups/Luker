@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 
+import Darwin
 import Foundation
 import OSLog
 import UIKit
 import UserNotifications
+import os
 
 /// Bundles every diagnostic artifact the iOS shell knows how to find into a
 /// single zip, mirroring android-app/.../LukerDiagnosticsExporter.kt.
@@ -62,6 +64,10 @@ final class LukerDiagnosticsExporter {
             }
         }
 
+        if let nodeMemory = fetchLocalNodeMemoryData(runtime: runtime) {
+            entries.append(("node/memory.json", nodeMemory))
+        }
+
         let oslog = buildOSLogText()
         entries.append(("oslog.txt", Data(oslog.utf8)))
 
@@ -86,6 +92,7 @@ final class LukerDiagnosticsExporter {
         lines.append("locale=\(ui.locale), timeZone=\(TimeZone.current.identifier)")
         lines.append("screen=\(ui.screenWidth)x\(ui.screenHeight) @\(ui.screenScale)x")
         lines.append("physicalMemory=\(process.physicalMemory) bytes, processors=\(process.processorCount)")
+        lines.append("processMemory=\(Self.processMemorySummary())")
         lines.append("thermalState=\(Self.thermalStateName(process.thermalState)), lowPowerMode=\(process.isLowPowerModeEnabled)")
         lines.append("appState=\(ui.applicationState)")
         lines.append("backgroundRefresh=\(ui.backgroundRefresh)")
@@ -217,6 +224,44 @@ final class LukerDiagnosticsExporter {
         } catch {
             return nil
         }
+    }
+
+    private func fetchLocalNodeMemoryData(runtime: LukerRuntimeManager) -> Data? {
+        guard runtime.isNodeRunning else { return nil }
+        let url = runtime.localServerURL.appendingPathComponent("api/debug/capture/memory")
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.5)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let semaphore = DispatchSemaphore(value: 0)
+        var captured: Data?
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 1.5
+        config.timeoutIntervalForResource = 1.5
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: request) { data, response, _ in
+            if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), let data, !data.isEmpty {
+                captured = data
+            }
+            semaphore.signal()
+        }
+        task.resume()
+        _ = semaphore.wait(timeout: .now() + 2.0)
+        return captured
+    }
+
+    private static func processMemorySummary() -> String {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size) / 4
+        let kr = withUnsafeMutablePointer(to: &info) { ptr -> kern_return_t in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), intPtr, &count)
+            }
+        }
+        let availableBytes = os_proc_available_memory()
+        if kr == KERN_SUCCESS {
+            return "physFootprint=\(info.phys_footprint), resident=\(info.resident_size), virtual=\(info.virtual_size), procAvailable=\(availableBytes)"
+        }
+        return "task_info_error=\(kr), procAvailable=\(availableBytes)"
     }
 
     private static let fileStamp: DateFormatter = {

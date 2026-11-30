@@ -664,21 +664,34 @@ final class LukerRuntimeManager {
     /// from --report-on-fatalerror and `*.heapsnapshot`, newest first.
     func listNodeDiagnosticArtifacts() -> [URL] {
         let manager = FileManager.default
-        guard let entries = try? manager.contentsOfDirectory(
-            at: runtimeRoot,
-            includingPropertiesForKeys: [.contentModificationDateKey]
-        ) else { return [] }
-        return entries
-            .filter { entry in
-                guard entry.hasDirectoryPath == false else { return false }
+        let dirs = [
+            runtimeRoot,
+            dataRoot.appendingPathComponent("diagnostic-reports", isDirectory: true),
+        ]
+        var seen = Set<String>()
+        var results: [URL] = []
+        for dir in dirs {
+            guard let entries = try? manager.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.contentModificationDateKey]
+            ) else { continue }
+            for entry in entries {
+                guard entry.hasDirectoryPath == false else { continue }
                 let name = entry.lastPathComponent
-                return (name.hasPrefix("report.") && name.hasSuffix(".json")) || name.hasSuffix(".heapsnapshot")
+                guard (name.hasPrefix("report.") && name.hasSuffix(".json")) || name.hasSuffix(".heapsnapshot") else {
+                    continue
+                }
+                let canonical = entry.standardizedFileURL.path
+                if seen.insert(canonical).inserted {
+                    results.append(entry)
+                }
             }
-            .sorted { lhs, rhs in
-                let lhsDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-                let rhsDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-                return lhsDate > rhsDate
-            }
+        }
+        return results.sorted { lhs, rhs in
+            let lhsDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            let rhsDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            return lhsDate > rhsDate
+        }
     }
 
     func collectDiagnostics(maxTailChars: Int = 6000) -> String {
