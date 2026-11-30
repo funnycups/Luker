@@ -40,11 +40,14 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Character Cards
 
+- Optimized reading, opening, and saving large PNG character cards by eliminating redundant metadata parsing, duplicate reads, and unnecessary image re-encoding.
 - Fixed renaming a character card overwriting a sibling card whose name differs only by leading or trailing whitespace, fixed card renames and deletions leaving stale disk cache entries or old thumbnails, and fixed disk cache verification pruning valid cached entries.
 - Fixed Gradio JSON character imports dropping the character chat name, fixed BYAF imports writing orphan chat or background files for empty filenames, and rejected dot-only character names when creating or importing JSON cards.
 
 ### World Info
 
+- Optimized World Info scanning, plain-text macro evaluation, incremental token budget counting, cache loading and saving, and server-side list and response caching for large world books.
+- Optimized World Info keyword search with per-entry normalized field caching, added pagination to keyword dropdown menus, and paused rendering of off-screen collapsed entries.
 - Optimized World Info editor opening and scrolling performance for large page sizes on desktop and mobile.
 
 ### Regex
@@ -78,6 +81,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Platform
 
 - Unified update notifications and channel selection across Node, Docker, desktop, Android, iOS, and HarmonyOS in a single modal supporting Release, Pre-release, and Dev channels, exact tag checkouts for git deployments, inline release notes and progress views, and manual checks in User Settings.
+- Coalesced overlapping Prompt Manager token-count dry runs and deferred background recalculations while the panel is hidden.
 - Fixed slow or failing extensions blocking World Info entry display, character world book navigation, and other core interface bindings during startup.
 - Added persistent startup state snapshots to web, desktop, Android, iOS, and HarmonyOS diagnostics exports and fixed Android console object logs collapsing into plain object placeholders.
 - Fixed server logs, Request Inspector, client error messages, image generation debug logs, and diagnostics exports exposing plaintext API keys and proxy credentials.
