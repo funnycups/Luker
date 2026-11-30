@@ -247,6 +247,8 @@ export function createIteratePage(app) {
     let pendingNewSelection = -1;
     let refreshVersion = 0;
     let snapshotVersion = 0;
+    let showTransitions = 0;
+    let pendingSnapshotDuringShow = false;
     let workLoadVersion = 0;
     let activeScopeKey = '';
     let loadedSessionsScopeKey = '';
@@ -2261,7 +2263,17 @@ export function createIteratePage(app) {
         flush: true,
         async show(o = {}) {
             const version = ++selectionVersion;
+            snapshotVersion++;
+            showTransitions++;
+            let transitionActive = true;
+            const endTransition = () => {
+                if (!transitionActive) return;
+                transitionActive = false;
+                showTransitions--;
+            };
             let launchReview = null;
+            let newReview = null;
+            let launchCompletion = null;
             const launchOwner = o.scopeOwner ? clone(o.scopeOwner) : null;
             const launchOwnerChanged = () => launchOwner && (scope !== launchOwner.scope || charAvatar() !== launchOwner.avatar);
             const rejectChangedLaunch = async () => {
@@ -2269,77 +2281,85 @@ export function createIteratePage(app) {
                 app.toast(i18n('The iteration target changed before the editor opened. Select the intended target and retry.'), { error: true });
                 paintAll();
             };
-            const targets = getTargets();
-            if (!ws && targets.length) ws = targets[0].id;
             const seed = typeof o.seedPrompt === 'string' ? o.seedPrompt.trim() : '';
-            pendingLaunch = o.launch && typeof o.launch === 'object' ? o.launch : null;
-            const hasLaunchReset = Boolean(
-                o.onCancelWithoutApply
-                || (o.autoSend && seed)
-                || o.sessionId
-                || o.ws
-                || (o.scope && o.scope !== scope),
-            );
-            if (hasLaunchReset && reviews.current) {
-                await reviews.complete(reviews.current);
-            }
-            let newReview = null;
-            if (typeof o.onCancelWithoutApply === 'function' || o.waitForClose) {
-                if (!hasLaunchReset && reviews.current) launchReview = reviews.current;
-                else launchReview = newReview = reviews.create(o);
-            }
-            if (version !== selectionVersion) {
-                if (newReview) await reviews.complete(newReview);
-                return;
-            }
-            if (newReview) reviews.current = newReview;
-            const launchCompletion = o.waitForClose ? launchReview : null;
-            if (o.sessionId) {
-                const sOpts = sessionScopes.get(o.sessionId) ?? null;
-                const s = store ? await store.get(o.sessionId, sOpts) : null;
-                if (version !== selectionVersion) return launchCompletion?.promise;
-                if (s) {
-                    try {
-                        restoreSessionDrafts(s);
-                    } catch (err) {
-                        app.toast(String(err?.message || err), { error: true });
-                        await reviews.complete(launchReview);
-                        return;
+            try {
+                const targets = getTargets();
+                if (!ws && targets.length) ws = targets[0].id;
+                pendingLaunch = o.launch && typeof o.launch === 'object' ? o.launch : null;
+                const hasLaunchReset = Boolean(
+                    o.onCancelWithoutApply
+                    || (o.autoSend && seed)
+                    || o.sessionId
+                    || o.ws
+                    || (o.scope && o.scope !== scope),
+                );
+                if (hasLaunchReset && reviews.current) {
+                    await reviews.complete(reviews.current);
+                }
+                if (typeof o.onCancelWithoutApply === 'function' || o.waitForClose) {
+                    if (!hasLaunchReset && reviews.current) launchReview = reviews.current;
+                    else launchReview = newReview = reviews.create(o);
+                }
+                if (version !== selectionVersion) {
+                    if (newReview) await reviews.complete(newReview);
+                    return;
+                }
+                if (newReview) reviews.current = newReview;
+                launchCompletion = o.waitForClose ? launchReview : null;
+                if (o.sessionId) {
+                    const sOpts = sessionScopes.get(o.sessionId) ?? null;
+                    const s = store ? await store.get(o.sessionId, sOpts) : null;
+                    if (version !== selectionVersion) return launchCompletion?.promise;
+                    if (s) {
+                        try {
+                            restoreSessionDrafts(s);
+                        } catch (err) {
+                            app.toast(String(err?.message || err), { error: true });
+                            await reviews.complete(launchReview);
+                            return;
+                        }
+                        session = s;
+                        if (s.ws) ws = s.ws;
+                        if (s.scope) {
+                            scope = s.scope;
+                            userPickedScope = true;
+                        }
                     }
-                    session = s;
-                    if (s.ws) ws = s.ws;
-                    if (s.scope) {
-                        scope = s.scope;
+                } else if (o.ws && o.ws !== ws) {
+                    ws = o.ws;
+                    session = null;
+                    if (o.scope) {
+                        scope = o.scope;
                         userPickedScope = true;
+                    } else {
+                        userPickedScope = false;
                     }
-                }
-            } else if (o.ws && o.ws !== ws) {
-                ws = o.ws;
-                session = null;
-                if (o.scope) {
+                } else if (o.ws) {
+                    session = null;
+                    if (o.scope) {
+                        scope = o.scope;
+                        userPickedScope = true;
+                    } else {
+                        userPickedScope = false;
+                    }
+                } else if (o.scope) {
                     scope = o.scope;
                     userPickedScope = true;
-                } else {
-                    userPickedScope = false;
+                } else if (o.autoSend && seed) {
+                    session = null;
                 }
-            } else if (o.ws) {
-                session = null;
-                if (o.scope) {
-                    scope = o.scope;
-                    userPickedScope = true;
-                } else {
-                    userPickedScope = false;
-                }
-            } else if (o.scope) {
-                scope = o.scope;
-                userPickedScope = true;
-            } else if (o.autoSend && seed) {
-                session = null;
+                activeScopeKey = currentScopeKey();
+                do {
+                    pendingSnapshotDuringShow = false;
+                    await refreshScopes();
+                    if (version !== selectionVersion) return launchCompletion?.promise;
+                } while (pendingSnapshotDuringShow);
+                fixScope();
+                activeScopeKey = currentScopeKey();
+                snapshotVersion++;
+            } finally {
+                endTransition();
             }
-            await refreshScopes();
-            if (version !== selectionVersion) return launchCompletion?.promise;
-            fixScope();
-            activeScopeKey = currentScopeKey();
             if (launchOwnerChanged()) {
                 await rejectChangedLaunch();
                 return;
@@ -2367,6 +2387,10 @@ export function createIteratePage(app) {
         },
         onSnapshot() {
             evictStaleWork();
+            if (showTransitions > 0) {
+                pendingSnapshotDuringShow = true;
+                return;
+            }
             if (!isVisible()) {
                 const nextKey = currentScopeKey();
                 if (activeScopeKey && nextKey !== activeScopeKey) {
@@ -2410,6 +2434,11 @@ export function createIteratePage(app) {
         },
         onRegistryUpdate() {
             if (!isVisible()) {
+                loadedSessionsScopeKey = '';
+                return;
+            }
+            if (showTransitions > 0) {
+                pendingSnapshotDuringShow = true;
                 loadedSessionsScopeKey = '';
                 return;
             }

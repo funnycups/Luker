@@ -2764,4 +2764,168 @@ describe('workbench iterate page (scopes, controls, preview, runId isolation)', 
             if (savedLuker !== undefined) globalThis.Luker = savedLuker;
         }
     });
+
+    test('in-flight and mid-transition onSnapshot() cannot trigger onCancelWithoutApply rollback or abort show() autoSend', async () => {
+        const savedLuker = globalThis.Luker;
+        delete globalThis.Luker;
+        try {
+            let activeChar = { avatar: 'alice.png', name: 'Alice' };
+            const pendingScopeResolvers = [];
+            let holdScopes = false;
+            const makeScopePromise = (value) => {
+                if (!holdScopes) return Promise.resolve(value);
+                return new Promise((resolve) => {
+                    pendingScopeResolvers.push(() => resolve(value));
+                });
+            };
+
+            const orchTarget = {
+                id: 'orch',
+                label: 'Orchestrator',
+                tone: 'orch',
+                scopes: () => makeScopePromise({ global: true, character: Boolean(activeChar) }),
+                load: async () => ({ live: { a: '1' }, target: { scope: 'global' }, title: 'Global' }),
+                prompt: async () => 'orch sys',
+                tools: async () => [],
+                isRead: () => false,
+                runRead: async () => ({}),
+                runEdit: async (_c, l) => l,
+                units: () => new Map(),
+                rebuild: (b) => b,
+                commit: async () => ({ applied: [], skipped: [], failure: '', undo: async () => {} }),
+            };
+            const cardTarget = {
+                id: 'card',
+                label: 'Card',
+                tone: 'card',
+                scopes: () => makeScopePromise({ character: Boolean(activeChar) }),
+                load: async () => ({ live: { desc: 'Before' }, target: { scope: 'character', avatar: activeChar.avatar }, title: activeChar.name }),
+                prompt: async () => 'card sys',
+                tools: async () => [],
+                isRead: () => false,
+                runRead: async () => ({}),
+                runEdit: async (_c, l) => l,
+                units: () => new Map(),
+                rebuild: (b) => b,
+                commit: async () => ({ applied: [], skipped: [], failure: '', undo: async () => {} }),
+            };
+
+            const sessions = createMemorySessionStore();
+            const aiRequest = jest.fn(async () => ({ text: 'Analysis done', calls: [] }));
+            const page = createIteratePage({
+                sessions,
+                layer: document.body,
+                iterateTargets: () => [orchTarget, cardTarget],
+                snapshot: () => ({ card: activeChar, chat: { character: activeChar } }),
+                settings: () => ({ builtinPrompt: false, reviewChanges: true }),
+                history: { record: () => 'h_1', canUndo: () => false, undo: async () => {} },
+                toast: jest.fn(),
+                reload: jest.fn(),
+                refreshBadges: jest.fn(),
+                source: { aiRequest },
+            });
+            document.body.appendChild(page.el);
+
+            // Start on orch:global so activeScopeKey is 'orch:global:'
+            await page.show({ ws: 'orch', scope: 'global' });
+            await flushMicrotasks();
+
+            // (a) An already-in-flight onSnapshot() resolves while show() transitions to card:character with autoSend + rollback
+            holdScopes = true;
+            page.onSnapshot();
+            await flushMicrotasks();
+            expect(pendingScopeResolvers).toHaveLength(1); // orchTarget.scopes() pending for onSnapshot
+
+            const rollbackSpy = jest.fn(async () => {});
+            const showPromise = page.show({
+                ws: 'card',
+                scope: 'character',
+                seedPrompt: 'POST_REPLACE_SEED',
+                hideSeedFromUi: true,
+                autoSend: true,
+                onCancelWithoutApply: rollbackSpy,
+                scopeOwner: { scope: 'character', avatar: 'alice.png' },
+            });
+            await flushMicrotasks();
+
+            // Drain onSnapshot's two scopes() calls FIRST, before show()'s refreshScopes() settles
+            holdScopes = false;
+            while (pendingScopeResolvers.length) {
+                pendingScopeResolvers.shift()();
+                await flushMicrotasks();
+            }
+            await showPromise;
+            await flushMicrotasks();
+
+            expect(rollbackSpy).not.toHaveBeenCalled();
+            expect(aiRequest).toHaveBeenCalledTimes(1);
+            expect(aiRequest.mock.calls[0][1].messages.some(m => m.content.includes('POST_REPLACE_SEED'))).toBe(true);
+
+            // (b) A new harmless onSnapshot() arrives mid-show() (when ws switches without explicit o.scope)
+            aiRequest.mockClear();
+            await page.show({ ws: 'orch', scope: 'global' });
+            await flushMicrotasks();
+
+            holdScopes = true;
+            const rollbackSpy2 = jest.fn(async () => {});
+            const showPromise2 = page.show({
+                ws: 'card',
+                seedPrompt: 'MID_TRANSITION_SEED',
+                hideSeedFromUi: true,
+                autoSend: true,
+                onCancelWithoutApply: rollbackSpy2,
+                scopeOwner: { scope: 'character', avatar: 'alice.png' },
+            });
+            await flushMicrotasks();
+
+            // Harmless snapshot while show() is awaiting refreshScopes()
+            page.onSnapshot();
+            holdScopes = false;
+            while (pendingScopeResolvers.length) {
+                pendingScopeResolvers.shift()();
+                await flushMicrotasks();
+            }
+            await showPromise2;
+            await flushMicrotasks();
+
+            expect(rollbackSpy2).not.toHaveBeenCalled();
+            expect(aiRequest).toHaveBeenCalledTimes(1);
+            expect(aiRequest.mock.calls[0][1].messages.some(m => m.content.includes('MID_TRANSITION_SEED'))).toBe(true);
+
+            // (c) Real character switch during show()'s refreshScopes() still triggers rollback once and blocks autoSend
+            aiRequest.mockClear();
+            await page.show({ ws: 'orch', scope: 'global' });
+            await flushMicrotasks();
+
+            holdScopes = true;
+            const rollbackSpy3 = jest.fn(async () => {});
+            const showPromise3 = page.show({
+                ws: 'card',
+                scope: 'character',
+                seedPrompt: 'ABORTED_SEED',
+                hideSeedFromUi: true,
+                autoSend: true,
+                onCancelWithoutApply: rollbackSpy3,
+                scopeOwner: { scope: 'character', avatar: 'alice.png' },
+            });
+            await flushMicrotasks();
+
+            activeChar = { avatar: 'bob.png', name: 'Bob' };
+            page.onSnapshot();
+            holdScopes = false;
+            while (pendingScopeResolvers.length) {
+                pendingScopeResolvers.shift()();
+                await flushMicrotasks();
+            }
+            await showPromise3;
+            await flushMicrotasks();
+
+            expect(rollbackSpy3).toHaveBeenCalledTimes(1);
+            expect(aiRequest).not.toHaveBeenCalled();
+
+            page.destroy();
+        } finally {
+            if (savedLuker !== undefined) globalThis.Luker = savedLuker;
+        }
+    });
 });
