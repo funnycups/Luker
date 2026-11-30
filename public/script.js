@@ -5606,6 +5606,10 @@ export function substituteParamsLegacy(content, _name1, _name2, _original, _grou
         });
     }
 
+    if (!content.includes('{{') && (!content.includes('<') || !/<(?:USER|BOT|CHAR|GROUP|CHARIFNOTGROUP)>/i.test(content))) {
+        return content;
+    }
+
     // Try to roughly detect experimental macro features to show the onboarding if needed.
     // This does not have to be 100% accurate, only best effort what we can quickly check.
     // Only do this if the warning wasn't shown yet, to prevent needless regex checks.
@@ -5774,6 +5778,10 @@ export function substituteParams(content, options = {}) {
     // Keep the new macro engine behind a feature switch for now
     if (!power_user?.experimental_macro_engine) {
         return substituteParamsLegacy(content, options.name1Override, options.name2Override, options.original, options.groupOverride, options.replaceCharacterCard, options.dynamicMacros, options.postProcessFn);
+    }
+
+    if (MacroEngine.canSkipEvaluation(content)) {
+        return content;
     }
 
     if (options.skipSideEffects) {
