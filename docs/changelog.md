@@ -16,27 +16,34 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed Cohere non-streaming tool plans leaking into visible replies, fixed parsing Gemini underscore-formatted thought signatures and inline images, fixed image output on gemini-2.0-flash-exp, and fixed Gemini tool, web search, and Request inline images option conflicts after extension hooks or preset overrides.
 - Fixed streaming parsers ignoring named server-sent events, fixed chat completion error handling missing plain-text error details or HTTP 200 error responses, and fixed streaming state retaining cleared tool calls or omitting tool signatures.
 - Fixed leading thinking blocks breaking structured JSON output parsing, and fixed plain-text function calling failing when third-party extensions wrap HTTP responses.
+- Optimized Gemini streaming state updates and saved returned inline images as disk references in chat history.
+- Fixed server generation jobs retaining acknowledged streaming and image buffers in memory.
 
 ### Image Generation
 
 - Upgraded the AI Illustration click popup into an image viewer with zoom and previous/next navigation across chat illustrations, keeping the current image prompt and action buttons below.
 - Changed ComfyUI sampler, model, scheduler, VAE, and LoRA listing requests to query only the required node definitions and abort upstream requests when the client disconnects.
 - Removed the Default prompt style option from AI Illustration presets and moved Tag style and Natural language style selection to a dialog when resetting prompts or creating a preset from an empty list.
+- Added automatic expiration cleanup and memory limits for cached ComfyUI node schemas and enabled lazy image decoding in Image Studio.
 
 ### Workbench
 
 - Fixed Workbench Q&A requests failing on Gemini models due to an empty string option in an optional tool parameter enum.
 - Fixed stacked pending drafts in Workbench AI iteration retaining stale target details after applying or discarding an earlier draft, and fixed opening a character card replacement preview prematurely rolling back or aborting auto-send.
+- Paused background refreshes and polling timers while Workbench and its Multi-Agent Orchestrator view are collapsed, and released GPU compositing layers when the Run panel is closed.
 
 ### Request Inspector
 
 - Reduced Request Inspector list payload to metadata summaries with server-side full-text search, instant popup loading, and live updates while the list is open.
 - Fixed low-contrast Request Inspector status and role badges on light themes by adapting badge colors to the active theme.
+- Fixed Request Inspector retaining cached list and detail data after closing the panel and omitting embedding results and failed or aborted requests from memory budget eviction.
 
 ### Storage & Sync
 
 - Added keep-latest pruning for native chat and settings backups in Clean-Up and the chat backups list, alongside an immediate cleanup action in Backup Settings to apply retention limits to existing backup files.
 - Fixed database storage backends creating leftover chat sync files and empty chat directories on disk, and rejected optimistic-concurrency chat saves when stored integrity metadata is missing.
+- Reduced S3 Sync memory usage by validating pack files one at a time without retaining full pack contents and loading the S3 client library on demand.
+- Enforced memory limits on server-side JSON and world book caches and cleared inactive chat integrity snapshots when switching chats.
 
 ### Multi-Agent Orchestrator
 
@@ -48,6 +55,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed nested code fences in the default Extraction Template and duplicate outer retries after extraction tool retries are exhausted.
 - Fixed duplicate node fields and Memory Graph's own world book entries being included in recall and extraction requests.
 - Fixed the English Injection position help tooltip showing placeholder text.
+- Fixed Memory Graph loading snapshots while disabled and retaining inactive chat caches in memory after switching chats.
 
 ### Character Cards
 
@@ -56,6 +64,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed renaming a character card overwriting a sibling card whose name differs only by leading or trailing whitespace, fixed card renames and deletions leaving stale disk cache entries or old thumbnails, and fixed disk cache verification pruning valid cached entries.
 - Fixed Gradio JSON character imports dropping the character chat name, fixed BYAF imports writing orphan chat or background files for empty filenames, and rejected dot-only character names when creating or importing JSON cards.
 - Fixed character cards with uppercase `.PNG` filenames mismatching chat directories across chat history, server generation, Clean-Up, and character stats, and fixed V2 PNG character cards failing validation when merging an embedded world book without extension metadata.
+- Fixed server character resource view caching bypassing the Android memory guard and undercounting cached field and directory representations.
 
 ### World Info
 
@@ -69,6 +78,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed dragging a prompt into a nested prompt group failing to reveal hidden sub-groups or collapsing the parent group again after drop.
 - Fixed non-OpenAI preset switching completing before deferred preset loading finishes, and fixed unselected reasoning templates returning incomplete placeholder entries.
 - Fixed preset extension writes failing on reactive values or deferred settings saves, and fixed card-bound presets shadowing same-named global presets for other characters or missing name-based runtime refreshes.
+- Deferred loading of unselected presets until they are accessed instead of preloading every preset on startup.
 
 ### Regex
 
@@ -116,6 +126,9 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added persistent startup state snapshots to web, desktop, Android, iOS, and HarmonyOS diagnostics exports and fixed Android console object logs collapsing into plain object placeholders.
 - Fixed server logs, Request Inspector, client error messages, image generation debug logs, and diagnostics exports exposing plaintext API keys and proxy credentials.
 - Fixed the segmented switcher and System Overview row failing to render in the mobile Account window under User management.
+- Added on-demand backend memory snapshot capture in the debug menu across web, desktop, Android, iOS, and HarmonyOS, and included backend diagnostic reports and process memory telemetry in Android and iOS diagnostics exports.
+- Enforced a byte budget on browser debug log capture and stopped dumping full prompt arrays to the console during generation.
+- Reduced backend startup and runtime memory usage by sharing tokenizers per encoding, loading tokenizer libraries on demand, and loading only runtime-compatible image codecs.
 
 ## v2.9.0 (2026-11-28)
 
