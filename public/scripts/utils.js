@@ -19,6 +19,7 @@ import { importWorldInfo } from './world-info.js';
 import { transientSessionHeaders } from './lib/transient-session.js';
 import { escapeHtml } from './lib/html-escape.js';
 import { getStringHash } from './lib/string-hash.js';
+import { normalizeSearchText, paginateSelect2Options } from './lib/search-normalize.js';
 import {
     areLookupNamesEqual,
     findCanonicalIndexInList,
@@ -2361,8 +2362,8 @@ export function compareIgnoreCaseAndAccents(a, b, comparisonFunction) {
     if (!a || !b) return comparisonFunction(a, b); // Return the comparison result if either string is empty
 
     // Normalize and remove diacritics, then convert to lower case
-    const normalizedA = normalizeLookupText(a).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-    const normalizedB = normalizeLookupText(b).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const normalizedA = normalizeSearchText(a);
+    const normalizedB = normalizeSearchText(b);
 
     // Check if the normalized strings are equal
     return comparisonFunction(normalizedA, normalizedB);
@@ -2462,16 +2463,12 @@ export function select2ModifyOptions(element, items, { select = false, changeEve
  */
 export function dynamicSelect2DataViaAjax(dataProvider) {
     function dynamicSelect2DataTransport(params, success, failure) {
-        var items = dataProvider();
-        // fitering if params.data.q available
-        if (params.data && params.data.q) {
-            items = items.filter(function (item) {
-                return includesIgnoreCaseAndAccents(item.text, params.data.q);
-            });
-        }
-        var promise = new Promise(function (resolve, reject) {
-            resolve({ results: items });
+        const items = dataProvider();
+        const pagePayload = paginateSelect2Options(items, {
+            query: params?.data?.q ?? '',
+            page: params?.data?.page ?? 1,
         });
+        const promise = Promise.resolve(pagePayload);
         promise.then(success);
         promise.catch(failure);
     }

@@ -548,6 +548,10 @@
     overflow-clip-margin: 8px;
 }
 
+#world_popup_entries_list > .world_entry.wi_entry_dormant {
+    content-visibility: hidden;
+}
+
 #world_entry_bulk_toolbar {
     flex-wrap: wrap;
     gap: 6px;

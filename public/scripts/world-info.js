@@ -5271,7 +5271,61 @@ function disconnectWorldEntriesProgressiveState() {
     if (activeWorldEntriesPageState?.observer) {
         activeWorldEntriesPageState.observer.disconnect();
     }
+    if (activeWorldEntriesPageState?.dormancyObserver) {
+        activeWorldEntriesPageState.dormancyObserver.disconnect();
+    }
+    if (activeWorldEntriesPageState?.listEl) {
+        for (const el of activeWorldEntriesPageState.listEl.querySelectorAll(':scope > .world_entry.wi_entry_dormant')) {
+            el.classList.remove('wi_entry_dormant');
+        }
+    }
     activeWorldEntriesPageState = null;
+}
+
+function ensureWorldEntriesDormancyObserver(state) {
+    if (!state || state !== activeWorldEntriesPageState || typeof IntersectionObserver !== 'function') {
+        return null;
+    }
+    if (state.dormancyObserver) {
+        return state.dormancyObserver;
+    }
+    const root = findProgressiveScrollRoot(state.listEl);
+    const observer = new IntersectionObserver((entries) => {
+        if (state !== activeWorldEntriesPageState || !state.listEl.isConnected) {
+            return;
+        }
+        for (let i = 0; i < entries.length; i++) {
+            const item = entries[i];
+            const el = item.target;
+            if (!(el instanceof HTMLElement)) {
+                continue;
+            }
+            if (item.isIntersecting || isWorldEntryBlockInteractive(el)) {
+                el.classList.remove('wi_entry_dormant');
+            } else {
+                el.classList.add('wi_entry_dormant');
+            }
+        }
+    }, {
+        root,
+        rootMargin: '600px 0px 600px 0px',
+        threshold: 0,
+    });
+    state.dormancyObserver = observer;
+    return observer;
+}
+
+function observeWorldEntriesForDormancy(state, elements) {
+    const observer = ensureWorldEntriesDormancyObserver(state);
+    if (!observer || !elements) {
+        return;
+    }
+    for (const el of elements) {
+        if (el instanceof HTMLElement) {
+            el.classList.remove('wi_entry_dormant');
+            observer.observe(el);
+        }
+    }
 }
 
 function destroyWorldEntryBlock($block) {
@@ -5951,6 +6005,7 @@ function mountNextWorldEntriesBatch(state, { count = WORLD_INFO_PROGRESSIVE_BATC
     state.mountingBatch = true;
     try {
         const fragment = document.createDocumentFragment();
+        const mountedBlocks = [];
         const newCommentTextareas = [];
         const needsManualAutosize = !supportsWorldInfoFieldSizing();
 
@@ -5968,6 +6023,7 @@ function mountNextWorldEntriesBatch(state, { count = WORLD_INFO_PROGRESSIVE_BATC
                     delegated: true,
                 });
                 fragment.appendChild(blockEl);
+                mountedBlocks.push(blockEl);
                 if (needsManualAutosize) {
                     const commentEl = blockEl.querySelector('textarea[name="comment"]');
                     if (commentEl instanceof HTMLElement) {
@@ -5981,6 +6037,7 @@ function mountNextWorldEntriesBatch(state, { count = WORLD_INFO_PROGRESSIVE_BATC
 
         state.listEl.appendChild(fragment);
         state.mountedCount = range.end;
+        observeWorldEntriesForDormancy(state, mountedBlocks);
 
         if (needsManualAutosize && newCommentTextareas.length > 0) {
             void resetWorldInfoTextareaHeights(newCommentTextareas, { preserveScroll: true });
@@ -6169,8 +6226,10 @@ async function renderWorldEntriesPage(worldEntriesList, name, data, page, render
         templatePrototype,
         mountedCount: initialCount,
         observer: null,
+        dormancyObserver: null,
         mountingBatch: false,
     };
+    observeWorldEntriesForDormancy(activeWorldEntriesPageState, nextBlocks);
     observeProgressiveAnchor(activeWorldEntriesPageState);
 }
 
