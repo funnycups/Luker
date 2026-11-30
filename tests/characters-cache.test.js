@@ -359,7 +359,7 @@ describe('src/characters/cache.js', () => {
         const previousCapacity = process.env.LUKER_PERFORMANCE_MEMORY_CACHE_CAPACITY;
         let isolatedCache;
         try {
-            process.env.LUKER_PERFORMANCE_MEMORY_CACHE_CAPACITY = '1024';
+            process.env.LUKER_PERFORMANCE_MEMORY_CACHE_CAPACITY = '1280';
             jest.resetModules();
 
             const util = await import('../src/util.js');
@@ -377,11 +377,12 @@ describe('src/characters/cache.js', () => {
                 { name: label },
             );
 
-            // Each ~250-char payload yields ~450-500 bytes total across raw + field values.
+            // Each ~250-char payload yields ~556 bytes total across raw + field values + rawLayout,
+            // so two entries fit within 1280 bytes while a third evicts the LRU entry.
             const entryA = makeSizedEntry('A', 200);
             const entryB = makeSizedEntry('B', 200);
             const entryC = makeSizedEntry('C', 200);
-            const oversized = makeSizedEntry('TooBig', 600);
+            const oversized = makeSizedEntry('TooBig', 700);
 
             isolatedCache.rememberCharacterResourceView('u1', 'A.png', entryA);
             isolatedCache.rememberCharacterResourceView('u1', 'B.png', entryB);
