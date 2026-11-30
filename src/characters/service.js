@@ -9,7 +9,7 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { isCharacterFolderNameShared, readCharacterFolderName } from '../character-assets.js';
 import { read, write } from '../character-card-parser.js';
-import { buildCharacterProjection, buildCharacterSourceView } from '../character-resource-view.js';
+import { buildCharacterProjection, buildCharacterSourceViewWithParsed } from '../character-resource-view.js';
 import { assertWorldNotBound, validateBindingPrecondition } from '../character-world-ownership.js';
 import { deleteRecentChatIndexEntriesUnderDirectory, invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { DEFAULT_AVATAR_PATH } from '../constants.js';
@@ -183,15 +183,49 @@ async function calculateChatSize(handle, charDir) {
     return { chatSize, dateLastChat };
 }
 
-async function processCharacter(item, owner, { shallow }) {
+/**
+ * Shallowly copies only the structural container levels that `toStoredV2Character`
+ * and `projectRuntimeCharacterFields` may mutate (root, `data`, `data.extensions`,
+ * `data.extensions.depth_prompt`, and `data.character_book`), leaving large nested
+ * extension payloads and book entries reference-shared with the unmutated source.
+ *
+ * @param {object} parsed
+ * @returns {object}
+ */
+function cloneCharacterSurfaceForProjection(parsed) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return parsed;
+    }
+    const copy = { ...parsed };
+    if (parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)) {
+        copy.data = { ...parsed.data };
+        if (parsed.data.extensions && typeof parsed.data.extensions === 'object' && !Array.isArray(parsed.data.extensions)) {
+            copy.data.extensions = { ...parsed.data.extensions };
+            if (parsed.data.extensions.depth_prompt
+                && typeof parsed.data.extensions.depth_prompt === 'object'
+                && !Array.isArray(parsed.data.extensions.depth_prompt)) {
+                copy.data.extensions.depth_prompt = { ...parsed.data.extensions.depth_prompt };
+            }
+        }
+        if (parsed.data.character_book
+            && typeof parsed.data.character_book === 'object'
+            && !Array.isArray(parsed.data.character_book)) {
+            copy.data.character_book = { ...parsed.data.character_book };
+        }
+    }
+    return copy;
+}
+
+async function processCharacter(item, owner, { shallow, preloadedRaw, preloadedParsed, preloadedChatStats } = {}) {
     try {
         const imgFile = path.join(owner.directories.characters, item);
-        const imgData = await readCharacterData(imgFile);
+        const imgData = preloadedRaw !== undefined ? preloadedRaw : await readCharacterData(imgFile);
         if (imgData === undefined) {
             throw new Error('Failed to read character file');
         }
 
-        const jsonObject = getCharaCardV2(JSON.parse(imgData), false);
+        const parsedObject = preloadedParsed !== undefined ? preloadedParsed : JSON.parse(imgData);
+        const jsonObject = getCharaCardV2(parsedObject, false);
         jsonObject.avatar = item;
         const character = jsonObject;
         character.json_data = imgData;
@@ -201,9 +235,8 @@ async function processCharacter(item, owner, { shallow }) {
         const charStem = item.replace(/\.png$/i, '');
 
         const handle = typeof owner?.handle === 'string' ? owner.handle.trim() : '';
-        const { chatSize, dateLastChat } = handle
-            ? await calculateChatSize(handle, charStem)
-            : { chatSize: 0, dateLastChat: 0 };
+        const { chatSize, dateLastChat } = preloadedChatStats
+            ?? (handle ? await calculateChatSize(handle, charStem) : { chatSize: 0, dateLastChat: 0 });
         character.chat_size = chatSize;
         character.date_last_chat = dateLastChat;
         character.data_size = calculateDataSize(jsonObject?.data);
@@ -580,7 +613,8 @@ export async function getCharacterResourceView(owner, avatar) {
         throw new CharacterNotFoundError('Character card is missing.');
     }
 
-    const { dateLastChat } = await calculateChatSize(handle, avatar.replace(/\.png$/i, ''));
+    const chatStats = await calculateChatSize(handle, avatar.replace(/\.png$/i, ''));
+    const { dateLastChat } = chatStats;
     const cached = getCachedCharacterResourceView(handle, avatar);
     if (cached?.raw === raw && cached.dateLastChat === dateLastChat) {
         return cached;
@@ -588,8 +622,9 @@ export async function getCharacterResourceView(owner, avatar) {
 
     return await getOrStartResourceViewLoad(handle, avatar, async () => {
         let view;
+        let parsed;
         try {
-            view = buildCharacterSourceView({ raw, account: handle, avatar });
+            ({ view, parsed } = buildCharacterSourceViewWithParsed({ raw, account: handle, avatar }));
         } catch (error) {
             if (error?.code === 'invalid_resource') {
                 throw new CharacterInvalidResourceError(error.message);
@@ -597,12 +632,17 @@ export async function getCharacterResourceView(owner, avatar) {
             throw error;
         }
 
-        const character = await processCharacter(avatar, owner, { shallow: false });
+        const character = await processCharacter(avatar, owner, {
+            shallow: false,
+            preloadedRaw: raw,
+            preloadedParsed: cloneCharacterSurfaceForProjection(parsed),
+            preloadedChatStats: chatStats,
+        });
         if (!character?.json_data) {
             throw new CharacterInvalidResourceError('Character card could not be normalized.');
         }
 
-        const projection = buildCharacterProjection({ raw, character });
+        const projection = buildCharacterProjection({ raw, parsed, character });
         const entry = {
             raw,
             view,

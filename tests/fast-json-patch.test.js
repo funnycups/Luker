@@ -1,4 +1,4 @@
-import { describe, expect, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 
 import { applyPatch, compare } from '../public/scripts/util/fast-json-patch.js';
 import { fingerprintJsonValue } from '../public/scripts/lib/json-fingerprint.js';
@@ -75,5 +75,49 @@ describe('JSON Patch shared references', () => {
         expect(() => applyPatch({}, [
             { op: 'test', path: '/missing', hash: 'jfp1:undefined' },
         ])).toThrow(/JSON Patch test failed/);
+    });
+
+    test('leftAlreadyNormalized skips shared subtrees and matches default compare across JSON normalization edge cases', () => {
+        const unchangedBig = { entries: Array.from({ length: 50 }, (_, i) => ({ id: i, text: `item-${i}` })) };
+        const left = JSON.parse(JSON.stringify({
+            keep: unchangedBig,
+            drop: 'gone',
+            arr: [1, 2, 3],
+            sameDate: '2026-01-01T00:00:00.000Z',
+            emptyObj: {},
+            num: 0,
+            big: '10',
+        }));
+        const right = {
+            keep: left.keep,
+            drop: undefined,
+            ignoredFn: () => {},
+            ignoredSym: Symbol('s'),
+            ignoredToJson: { toJSON: () => undefined },
+            arr: [1, undefined, Number.NaN, 4n],
+            sameDate: new Date('2026-01-01T00:00:00.000Z'),
+            emptyObj: new Date('2026-02-02T00:00:00.000Z'),
+            num: -0,
+            big: 10n,
+            added: { nested: Number.POSITIVE_INFINITY, undef: undefined },
+        };
+
+        const expectedPatch = compare(left, right);
+        const stringifySpy = jest.spyOn(JSON, 'stringify');
+        try {
+            const fastPatch = compare(left, right, { leftAlreadyNormalized: true });
+            expect(fastPatch).toEqual(expectedPatch);
+            // Must not stringify the whole root or unchanged shared subtree.
+            const stringifiedArgs = stringifySpy.mock.calls.map(call => call[0]);
+            expect(stringifiedArgs).not.toContain(left);
+            expect(stringifiedArgs).not.toContain(right);
+            expect(stringifiedArgs).not.toContain(left.keep);
+        } finally {
+            stringifySpy.mockRestore();
+        }
+
+        const cyclic = { name: 'loop' };
+        cyclic.self = cyclic;
+        expect(() => compare({ a: 1 }, { a: cyclic }, { leftAlreadyNormalized: true })).toThrow(TypeError);
     });
 });

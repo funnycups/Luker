@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, test, expect } from '@jest/globals';
+import { describe, test, expect, jest } from '@jest/globals';
 import {
     planCharacterFormEdit,
     resolveCharacterFormEditTarget,
@@ -137,5 +137,31 @@ describe('character form edit target resolution and planning', () => {
         });
         expect(extChangedPlan.canPatch).toBe(false);
         expect(extChangedPlan.editingExtensions).toEqual({ fav: false, other: 1 });
+    });
+
+    test('parses character.json_data only once when planning a form edit', () => {
+        const alice = makeCharacter('alice.png', {
+            name: 'Alice',
+            description: 'Old',
+        }, { plugin: { heavy: [1, 2, 3] } });
+
+        const parseSpy = jest.spyOn(JSON, 'parse');
+        try {
+            const plan = planCharacterFormEdit({
+                characters: [alice],
+                formData: makeFormData({
+                    avatar_url: 'alice.png',
+                    ch_name: 'Alice',
+                    description: 'New',
+                }),
+            });
+            expect(parseSpy).toHaveBeenCalledTimes(1);
+            expect(plan.canPatch).toBe(true);
+            expect(plan.operations).toEqual([
+                { op: 'add', path: '/data/description', value: 'New' },
+            ]);
+        } finally {
+            parseSpy.mockRestore();
+        }
     });
 });

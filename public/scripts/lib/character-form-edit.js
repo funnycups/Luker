@@ -69,8 +69,7 @@ export function characterSourceData(character) {
     }
 }
 
-export function characterDataPatchOperations(character, nextData = character?.data || {}, { isEqual = defaultDeepEqual } = {}) {
-    const sourceData = characterSourceData(character);
+export function characterDataPatchOperations(character, nextData = character?.data || {}, { isEqual = defaultDeepEqual, sourceData = characterSourceData(character) } = {}) {
     const currentExtensions = nextData.extensions ?? {};
     const sourceExtensions = sourceData?.extensions ?? {};
     if (!isEqual(currentExtensions, sourceExtensions)) {
@@ -91,9 +90,8 @@ export function characterDataPatchOperations(character, nextData = character?.da
     return operations;
 }
 
-export function characterDataFromForm(character, formData, { isEqual = defaultDeepEqual } = {}) {
+export function characterDataFromForm(character, formData, { isEqual = defaultDeepEqual, sourceData = characterSourceData(character) } = {}) {
     const current = character?.data && typeof character.data === 'object' ? character.data : {};
-    const sourceData = characterSourceData(character);
     const next = { ...current };
     const text = (name) => {
         const value = formData.get(name);
@@ -164,11 +162,12 @@ export function planCharacterFormEdit({ characters, formData, rawFile = null, cr
         throw new Error(`Cannot save character edit: form target "${displayAvatar}" is not loaded.`);
     }
 
-    const nextData = characterDataFromForm(target.character, formData, { isEqual });
+    const sourceData = characterSourceData(target.character);
+    const nextData = characterDataFromForm(target.character, formData, { isEqual, sourceData });
     const hasUploadedAvatar = Boolean(rawFile && typeof rawFile === 'object' && Number(rawFile.size) > 0);
     const operations = target.character.shallow
         ? null
-        : characterDataPatchOperations(target.character, nextData, { isEqual });
+        : characterDataPatchOperations(target.character, nextData, { isEqual, sourceData });
     const canPatch = !hasUploadedAvatar && cropData === undefined && operations !== null;
     const alternateGreetings = Array.isArray(target.character.data?.alternate_greetings)
         ? target.character.data.alternate_greetings
