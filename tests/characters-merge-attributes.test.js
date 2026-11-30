@@ -1,5 +1,6 @@
 import { describe, test, expect } from '@jest/globals';
 import { validateReplacePaths, applyReplacePaths, toStoredV2Character, applyCharacterMergeUpdate } from '../src/characters/transforms.js';
+import { TavernCardValidator } from '../src/validator/TavernCardValidator.js';
 import { deepMerge } from '../src/util.js';
 
 describe('validateReplacePaths', () => {
@@ -286,5 +287,50 @@ describe('applyCharacterMergeUpdate on a card with a legacy root extensions copy
         const merged = applyCharacterMergeUpdate(stored, update, []);
         expect(merged.data.extensions.orchestrator.activePresetIds.loop).toBe('tide_log');
         expect(Object.keys(merged.data.extensions.orchestrator.presetLibraries.loop)).toEqual(['reef_watch', 'tide_log']);
+    });
+
+    test('merging data.character_book without extensions on a V2-only card passes TavernCardValidator', () => {
+        const v2Only = {
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: {
+                name: 'Aria',
+                description: 'Desc',
+                personality: '',
+                scenario: '',
+                first_mes: 'Hello',
+                mes_example: '',
+                creator_notes: '',
+                system_prompt: '',
+                post_history_instructions: '',
+                alternate_greetings: [],
+                tags: [],
+                creator: '',
+                character_version: '',
+                extensions: {},
+            },
+        };
+
+        const merged = applyCharacterMergeUpdate(v2Only, {
+            data: {
+                character_book: {
+                    name: 'Embedded Book',
+                    entries: [{ id: 1, keys: ['beacon'], content: 'Harbor', enabled: true }],
+                },
+            },
+        }, []);
+
+        const validator = new TavernCardValidator(merged);
+        expect(validator.validate()).toBe(2);
+        expect(merged.data.character_book).toEqual({
+            name: 'Embedded Book',
+            entries: [{ id: 1, keys: ['beacon'], content: 'Harbor', enabled: true }],
+            extensions: {},
+        });
+
+        const invalidMerged = applyCharacterMergeUpdate(v2Only, {
+            data: { name: '__@@UNSET@@__' },
+        }, []);
+        expect(new TavernCardValidator(invalidMerged).validate()).toBe(false);
     });
 });

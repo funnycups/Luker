@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 import AdmZip from 'adm-zip';
 
+import encodePng from '../src/png/encode.js';
+import extractPng from '../src/png/extract.js';
 import { read as readCardChunk, stripCharacterMetadata, write as writeCardChunk } from '../src/character-card-parser.js';
 import {
     diskCache,
@@ -108,6 +110,18 @@ function seedCardFile(charsDir, fileName, card) {
     const png = writeCardChunk(seed, JSON.stringify(card));
     const filePath = path.join(charsDir, fileName);
     fs.writeFileSync(filePath, png);
+    return filePath;
+}
+
+function seedV2OnlyCardFile(charsDir, fileName, card) {
+    fs.mkdirSync(charsDir, { recursive: true });
+    const cleanSeed = stripCharacterMetadata(fs.readFileSync(seedPath));
+    const chunks = extractPng(cleanSeed);
+    const base64V2 = Buffer.from(JSON.stringify(card), 'utf8').toString('base64');
+    const textChunkData = Buffer.concat([Buffer.from('chara\0', 'latin1'), Buffer.from(base64V2, 'latin1')]);
+    chunks.splice(-1, 0, { name: 'tEXt', data: textChunkData });
+    const filePath = path.join(charsDir, fileName);
+    fs.writeFileSync(filePath, encodePng(chunks));
     return filePath;
 }
 
@@ -468,6 +482,69 @@ describe.each([
             updated: ['Bob.png'],
             skipped: ['SkipMe.png'],
             failed: ['Corrupt.png'],
+        });
+    });
+
+    test('mergeCharacterAttributes and bulkMergeCharacterAttributes normalize merged data.character_book without extensions on V2-only cards', async () => {
+        const makeV2OnlyCard = (name) => ({
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: {
+                name,
+                description: 'desc',
+                personality: '',
+                scenario: '',
+                first_mes: 'hi',
+                mes_example: '',
+                creator_notes: '',
+                system_prompt: '',
+                post_history_instructions: '',
+                alternate_greetings: [],
+                tags: [],
+                creator: '',
+                character_version: '',
+                extensions: {},
+            },
+        });
+
+        const singlePath = seedV2OnlyCardFile(directories.characters, 'SingleBook.png', makeV2OnlyCard('SingleBook'));
+        const bulkPath = seedV2OnlyCardFile(directories.characters, 'BulkBook.png', makeV2OnlyCard('BulkBook'));
+
+        await mergeCharacterAttributes(owner, {
+            update: {
+                avatar: 'SingleBook.png',
+                data: {
+                    character_book: {
+                        name: 'Single Lore',
+                        entries: [{ id: 1, keys: ['a'], content: 'b', enabled: true }],
+                    },
+                },
+            },
+        });
+        const savedSingle = JSON.parse(readCardChunk(fs.readFileSync(singlePath)));
+        expect(savedSingle.data.character_book).toEqual({
+            name: 'Single Lore',
+            entries: [{ id: 1, keys: ['a'], content: 'b', enabled: true }],
+            extensions: {},
+        });
+
+        const bulkResult = await bulkMergeCharacterAttributes(owner, {
+            avatars: ['BulkBook.png'],
+            data: {
+                data: {
+                    character_book: {
+                        name: 'Bulk Lore',
+                        entries: [],
+                    },
+                },
+            },
+        });
+        expect(bulkResult).toEqual({ updated: ['BulkBook.png'], skipped: [], failed: [] });
+        const savedBulk = JSON.parse(readCardChunk(fs.readFileSync(bulkPath)));
+        expect(savedBulk.data.character_book).toEqual({
+            name: 'Bulk Lore',
+            entries: [],
+            extensions: {},
         });
     });
 

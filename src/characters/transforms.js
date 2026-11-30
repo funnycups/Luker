@@ -396,7 +396,9 @@ export function applyCharacterMergeUpdate(character, updateData, replacePaths) {
 
     character = deepMerge(character, update);
     processUnsetSentinels(character, update);
-    return character;
+    // Re-normalize after merging so newly merged fields such as
+    // `data.character_book` satisfy V2 storage invariants before validation.
+    return toStoredV2Character(character);
 }
 
 /**
