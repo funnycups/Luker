@@ -6,6 +6,7 @@ import {
     fetchComfyObjectInfo,
     inspectComfyNodes,
     searchComfyObjectInfo,
+    sweepExpiredComfyObjectInfo,
 } from '../src/comfy-object-info.js';
 import { router as sdRouter } from '../src/endpoints/stable-diffusion.js';
 
@@ -185,5 +186,22 @@ describe('comfy-object-info service and routes', () => {
         } finally {
             failNext = false;
         }
+    });
+
+    test('sweepExpiredComfyObjectInfo evicts expired entries without waiting for another fetch', async () => {
+        clearComfyObjectInfoCache();
+        hitCount = 0;
+        await fetchComfyObjectInfo({ baseUrl: comfyBaseUrl });
+        expect(hitCount).toBe(1);
+
+        // Sweeping before TTL keeps the cached entry warm.
+        expect(sweepExpiredComfyObjectInfo(Date.now() + 1000)).toBe(0);
+        await fetchComfyObjectInfo({ baseUrl: comfyBaseUrl });
+        expect(hitCount).toBe(1);
+
+        // Sweeping past TTL evicts the entry immediately so the next call fetches fresh data.
+        expect(sweepExpiredComfyObjectInfo(Date.now() + 60 * 1000)).toBe(1);
+        await fetchComfyObjectInfo({ baseUrl: comfyBaseUrl });
+        expect(hitCount).toBe(2);
     });
 });
