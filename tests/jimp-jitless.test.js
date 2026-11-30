@@ -43,3 +43,44 @@ test('jimp encodes and decodes a JPEG under --jitless', () => {
     expect(r.h).toBeGreaterThan(0);
     expect(r.bytes).toBeGreaterThan(0);
 });
+
+test('src/jimp.js loads only WASM codecs when HAS_WASM is true and only JS codecs when jitless', () => {
+    const inspectCode = `
+        import { registerHooks } from 'node:module';
+        const resolved = [];
+        registerHooks({
+            resolve(specifier, context, nextResolve) {
+                resolved.push(specifier);
+                return nextResolve(specifier, context);
+            },
+        });
+        const { JimpMime } = await import(${JSON.stringify(JIMP_URL)});
+        console.log(JSON.stringify({ resolved, mime: JimpMime }));
+    `;
+    const wasmOut = execFileSync(process.execPath, ['--input-type=module', '-e', inspectCode], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+    });
+    const wasmRun = JSON.parse(wasmOut.trim().split('\n').pop());
+    expect(wasmRun.resolved).toContain('@jimp/wasm-png');
+    expect(wasmRun.resolved).toContain('@jimp/wasm-jpeg');
+    expect(wasmRun.resolved).not.toContain('@jimp/js-png');
+    expect(wasmRun.resolved).not.toContain('@jimp/js-jpeg');
+    expect(wasmRun.mime.png).toBe('image/png');
+    expect(wasmRun.mime.jpeg).toBe('image/jpeg');
+
+    const jitlessOut = execFileSync(process.execPath, ['--input-type=module', '-e', inspectCode], {
+        cwd: REPO_ROOT,
+        env: { ...process.env, LUKER_FORCE_JITLESS: '1' },
+        encoding: 'utf8',
+    });
+    const jitlessRun = JSON.parse(jitlessOut.trim().split('\n').pop());
+    expect(jitlessRun.resolved).toContain('@jimp/js-png');
+    expect(jitlessRun.resolved).toContain('@jimp/js-jpeg');
+    expect(jitlessRun.resolved).not.toContain('@jimp/wasm-png');
+    expect(jitlessRun.resolved).not.toContain('@jimp/wasm-jpeg');
+    expect(jitlessRun.resolved).not.toContain('@jimp/wasm-webp');
+    expect(jitlessRun.resolved).not.toContain('@jimp/wasm-avif');
+    expect(jitlessRun.mime.png).toBe('image/png');
+    expect(jitlessRun.mime.jpeg).toBe('image/jpeg');
+});
