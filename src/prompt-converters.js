@@ -553,42 +553,46 @@ const CLAUDE_USER_CONTENT_BLOCK_TYPES = new Set([
  */
 export function convertTrailingClaudeAssistantToUser(messages) {
     if (!Array.isArray(messages) || messages.length === 0) return;
-    const last = messages[messages.length - 1];
-    if (!last || last.role !== 'assistant') return;
 
-    const rawBlocks = Array.isArray(last.content)
-        ? last.content
-        : (typeof last.content === 'string' && last.content.trim() !== ''
-            ? [{ type: 'text', text: last.content }]
-            : []);
-    const sanitizedBlocks = [];
-    for (const block of rawBlocks) {
-        if (!block || typeof block !== 'object') continue;
-        if (!CLAUDE_USER_CONTENT_BLOCK_TYPES.has(block.type)) continue;
-        if (block.type === 'text') {
-            if (typeof block.text !== 'string' || block.text.trim() === '') continue;
-            const cleanText = { type: 'text', text: block.text };
-            if (block.cache_control) {
-                cleanText.cache_control = block.cache_control;
+    while (messages.length > 0) {
+        const last = messages[messages.length - 1];
+        if (!last || last.role !== 'assistant') return;
+
+        const rawBlocks = Array.isArray(last.content)
+            ? last.content
+            : (typeof last.content === 'string' && last.content.trim() !== ''
+                ? [{ type: 'text', text: last.content }]
+                : []);
+        const sanitizedBlocks = [];
+        for (const block of rawBlocks) {
+            if (!block || typeof block !== 'object') continue;
+            if (!CLAUDE_USER_CONTENT_BLOCK_TYPES.has(block.type)) continue;
+            if (block.type === 'text') {
+                if (typeof block.text !== 'string' || block.text.trim() === '') continue;
+                const cleanText = { type: 'text', text: block.text };
+                if (block.cache_control) {
+                    cleanText.cache_control = block.cache_control;
+                }
+                sanitizedBlocks.push(cleanText);
+            } else {
+                sanitizedBlocks.push(block);
             }
-            sanitizedBlocks.push(cleanText);
-        } else {
-            sanitizedBlocks.push(block);
         }
-    }
 
-    if (sanitizedBlocks.length === 0) {
-        if (messages.length > 1) {
-            messages.pop();
-        } else {
+        if (sanitizedBlocks.length === 0) {
+            if (messages.length > 1) {
+                messages.pop();
+                continue;
+            }
             last.role = 'user';
             last.content = [{ type: 'text', text: PROMPT_PLACEHOLDER }];
+            return;
         }
+
+        last.role = 'user';
+        last.content = sanitizedBlocks;
         return;
     }
-
-    last.role = 'user';
-    last.content = sanitizedBlocks;
 }
 
 /**

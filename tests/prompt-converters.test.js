@@ -2224,4 +2224,52 @@ describe('Gemini native_parts fallback tool-call id mapping and opaque metadata 
         const modelEdited = contentEdited.contents.find(c => c.role === 'model');
         expect(modelEdited.parts).toEqual([{ text: 'Continued prefix + suffix' }]);
     });
+
+    test('convertTrailingClaudeAssistantToUser loops across consecutive unmerged assistant turns when trailing turns have only assistant-only blocks', () => {
+        // Case 1: [user, assistant(thinking+text), assistant(only thinking)] -> pops last and flips preceding assistant to user with thinking stripped
+        const withPrecedingText = [
+            { role: 'user', content: [{ type: 'text', text: 'Question' }] },
+            {
+                role: 'assistant',
+                content: [
+                    { type: 'thinking', thinking: 'Earlier thought', signature: 'sig_1' },
+                    { type: 'text', text: 'Partial answer', citations: [{ type: 'web_search_result_location' }] },
+                ],
+            },
+            {
+                role: 'assistant',
+                content: [
+                    { type: 'thinking', thinking: 'Trailing thought only', signature: 'sig_2' },
+                ],
+            },
+        ];
+        mod.convertTrailingClaudeAssistantToUser(withPrecedingText);
+        expect(withPrecedingText).toEqual([
+            { role: 'user', content: [{ type: 'text', text: 'Question' }] },
+            { role: 'user', content: [{ type: 'text', text: 'Partial answer' }] },
+        ]);
+
+        // Case 2: [user, assistant(only thinking), assistant(only tool_use)] -> pops both, leaves trailing user turn
+        const twoAssistantOnly = [
+            { role: 'user', content: [{ type: 'text', text: 'Question' }] },
+            { role: 'assistant', content: [{ type: 'thinking', thinking: 'Thought', signature: 'sig_1' }] },
+            { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'lookup', input: {} }] },
+        ];
+        mod.convertTrailingClaudeAssistantToUser(twoAssistantOnly);
+        expect(twoAssistantOnly).toEqual([
+            { role: 'user', content: [{ type: 'text', text: 'Question' }] },
+        ]);
+
+        // Case 3: only assistant-only messages -> collapses to a single placeholder user message
+        const allAssistantOnly = [
+            { role: 'assistant', content: [{ type: 'thinking', thinking: 'First', signature: 'sig_1' }] },
+            { role: 'assistant', content: [{ type: 'redacted_thinking', data: 'opaque' }] },
+        ];
+        mod.convertTrailingClaudeAssistantToUser(allAssistantOnly);
+        expect(allAssistantOnly).toHaveLength(1);
+        expect(allAssistantOnly[0].role).toBe('user');
+        expect(allAssistantOnly[0].content).toHaveLength(1);
+        expect(allAssistantOnly[0].content[0].type).toBe('text');
+        expect(allAssistantOnly[0].content[0].text.trim().length).toBeGreaterThan(0);
+    });
 });
