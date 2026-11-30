@@ -617,4 +617,40 @@ describe('settings-view & setup-view DOM wiring', () => {
         loopView.destroy();
         loopView.el.remove();
     });
+
+    test('settings-view renders injection position help popover with complete English copy in en locale and localized copy in zh-cn', () => {
+        document.body.innerHTML = '';
+        const { app } = makeSettingsApp({ mode: 'spec', enabled: true });
+        const zhView = createSettingsView(app);
+        document.body.appendChild(zhView.el);
+        zhView.render();
+        const zhBtn = zhView.el.querySelector('[data-field-key="capsuleInjectPosition"] .luker-field-help');
+        expect(zhBtn).toBeTruthy();
+        const zhBody = zhBtn.getAttribute('data-luker-field-help-body');
+        zhView.destroy();
+        zhView.el.remove();
+
+        const origGetContext = globalThis.Luker.getContext;
+        globalThis.Luker.getContext = () => ({
+            ...origGetContext(),
+            getCurrentLocale: () => 'en',
+            translate: (text) => text,
+        });
+        try {
+            const enView = createSettingsView(app);
+            document.body.appendChild(enView.el);
+            enView.render();
+            const enBtn = enView.el.querySelector('[data-field-key="capsuleInjectPosition"] .luker-field-help');
+            expect(enBtn).toBeTruthy();
+            const enBody = enBtn.getAttribute('data-luker-field-help-body');
+            expect(enBody.length).toBeGreaterThan(40);
+            expect(enBody.endsWith('.')).toBe(true);
+            expect(zhBody).toBeTruthy();
+            expect(zhBody).not.toBe(enBody);
+            enView.destroy();
+            enView.el.remove();
+        } finally {
+            globalThis.Luker.getContext = origGetContext;
+        }
+    });
 });

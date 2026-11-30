@@ -228,7 +228,7 @@ export function createSettingsView(app) {
             })));
             put(row.firstElementChild, renderFieldHelpButtonElement({
                 title: i18n('About injection position'),
-                bodyHtml: escapeHtml(i18n('Injection position help body')),
+                bodyHtml: escapeHtml(i18n('Controls where the final orchestration guidance is inserted into the chat prompt. Earlier positions carry stronger instruction weight.')),
             }));
             return row;
         };
