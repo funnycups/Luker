@@ -1933,6 +1933,24 @@ describe('convertGooglePrompt', () => {
             thoughtSignature: 'real-call-signature',
         });
     });
+
+    test('does not attach thoughtSignature to trailing assistant turned user on noPrefill models', () => {
+        const messages = [
+            { role: 'user', content: 'first' },
+            { role: 'assistant', content: 'earlier reply', signature: 'sig-earlier' },
+            { role: 'user', content: 'second' },
+            { role: 'assistant', content: 'trailing prefill', signature: 'sig-trailing' },
+        ];
+        const result = mod.convertGooglePrompt(messages, 'gemini-3.7-flash', false, names);
+        const earlierModel = result.contents[1];
+        expect(earlierModel.role).toBe('model');
+        expect(earlierModel.parts[0]).toEqual({ text: 'earlier reply', thoughtSignature: 'sig-earlier' });
+
+        const trailingTurn = result.contents[result.contents.length - 1];
+        expect(trailingTurn.role).toBe('user');
+        expect(trailingTurn.parts[0]).toEqual({ text: 'trailing prefill' });
+        expect(trailingTurn.parts[0].thoughtSignature).toBeUndefined();
+    });
 });
 
 

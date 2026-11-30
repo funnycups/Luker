@@ -959,7 +959,7 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
                             args: tryParse(toolCall.function.arguments) ?? toolCall.function.arguments,
                             ...(wireId ? { id: wireId } : {}),
                         },
-                        ...(toolCall.signature ? { thoughtSignature: toolCall.signature } : {}),
+                        ...(message.role === 'model' && toolCall.signature ? { thoughtSignature: toolCall.signature } : {}),
                     });
 
                     if (rawId) {
@@ -987,7 +987,7 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
 
         // https://ai.google.dev/gemini-api/docs/gemini-3#migrating_from_other_models
         // Inject stored thought signatures, or fall back to bypass magic for Gemini 3/4
-        if (geminiCaps.media.thoughtSignature) {
+        if (geminiCaps.media.thoughtSignature && message.role === 'model') {
             const skipSignatureMagic = 'skip_thought_signature_validator';
             const textSignature = message.signature;
 
@@ -1002,7 +1002,7 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
                     if (part.functionCall && !part.thoughtSignature) {
                         part.thoughtSignature = skipSignatureMagic;
                     }
-                    if (geminiCaps.media.requiresImageThoughtSignature && message.role === 'model') {
+                    if (geminiCaps.media.requiresImageThoughtSignature) {
                         if (typeof part.text === 'string' || part.inlineData) {
                             part.thoughtSignature = skipSignatureMagic;
                         }
