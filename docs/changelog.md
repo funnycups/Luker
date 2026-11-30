@@ -51,6 +51,11 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Optimized World Info keyword search with per-entry normalized field caching, added pagination to keyword dropdown menus, and paused rendering of off-screen collapsed entries.
 - Optimized World Info editor opening and scrolling performance for large page sizes on desktop and mobile.
 
+### Presets
+
+- Optimized Prompt Manager drawer opening performance with collapsed prompt groups by skipping hidden rows during drag setup.
+- Fixed dragging a prompt into a nested prompt group failing to reveal hidden sub-groups or collapsing the parent group again after drop.
+
 ### Regex
 
 - Added inline AI diagnosis and sandbox verification inside the slow-regex warning dialog and regex editor, supporting background output comparison, disabled backup copies on apply, and copy-only suggestions for read-only plugin scripts.
