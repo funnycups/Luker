@@ -7011,14 +7011,15 @@ async function bindCurrentChatCompletionPresetToCharacter(characterId = this_chi
     const existing = getCharacterBoundPreset(character, currentPreset);
     const characterName = getCharacterName(character);
     const escapedCharacterName = escapeHtml(characterName);
+    const escapedPresetName = escapeHtml(currentPreset);
     const confirmation = existing
         ? await Popup.show.confirm(
             t`Bind Character Preset`,
-            t`Preset '${currentPreset}' is already bound to '${escapedCharacterName}'. Overwrite the card copy?`,
+            t`Preset '${escapedPresetName}' is already bound to '${escapedCharacterName}'. Overwrite the card copy?`,
         )
         : await Popup.show.confirm(
             t`Bind Character Preset`,
-            t`Bind current chat completion preset '${currentPreset}' to character '${escapedCharacterName}'?`,
+            t`Bind current chat completion preset '${escapedPresetName}' to character '${escapedCharacterName}'?`,
         );
 
     if (!confirmation) {
@@ -7041,7 +7042,7 @@ async function bindCurrentChatCompletionPresetToCharacter(characterId = this_chi
         toastr.error(t`Failed to bind character preset.`);
         return;
     }
-    toastr.success(t`Bound preset '${currentPreset}' to '${characterName}'.`, t`Character Preset Bound`);
+    toastr.success(t`Bound preset '${escapedPresetName}' to '${escapedCharacterName}'.`, t`Character Preset Bound`);
     await maybeApplyCharacterBoundPreset();
 }
 
@@ -7100,7 +7101,7 @@ async function clearCharacterBoundChatCompletionPreset(characterId = this_chid) 
         toastr.error(t`Failed to clear character preset.`);
         return;
     }
-    toastr.success(t`Cleared all bound presets from '${characterName}'.`, t`Character Preset Cleared`);
+    toastr.success(t`Cleared all bound presets from '${escapedCharacterName}'.`, t`Character Preset Cleared`);
     await maybeApplyCharacterBoundPreset();
 }
 
