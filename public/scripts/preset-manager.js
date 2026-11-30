@@ -1777,7 +1777,7 @@ class PresetManager {
         // Capture consumer-owned arguments and the original card before any
         // prerequisite yields. Synthetic read rows are never global save targets.
         path = Array.isArray(path) ? path.slice() : path;
-        value = cloneAsJsonWire(structuredClone(value));
+        value = cloneAsJsonWire(value);
         const id = Number(this_chid);
         const character = characters[id];
         const ref = isCharacterBoundOpenAIPreset ? decodeCardBoundOptionValue(selectedOption.val()) : null;
@@ -1864,17 +1864,21 @@ class PresetManager {
                 rollbackSettingsExtensions();
                 throw error;
             }
-            if (!outcome?.ok || outcome.status !== 'saved') {
+            const isSaved = Boolean(outcome?.ok) && outcome.status === 'saved';
+            const isDeferred = outcome?.status === 'deferred';
+            if (!isSaved && !isDeferred) {
                 rollbackSettingsExtensions();
                 throw new Error('Preset extension settings could not be saved');
             }
-            const settingsKey = { openai: 'oai_settings', novel: 'nai_settings', kobold: 'kai_settings', textgenerationwebui: 'textgenerationwebui_settings' }[this.apiId];
-            const acknowledged = settingsKey ? outcome.payload?.[settingsKey] : outcome.payload?.power_user?.[this.apiId];
-            if (!lodash.isEqual(acknowledged?.extensions, intendedExtensions)) {
-                rollbackSettingsExtensions();
-                throw new Error('Preset extension settings acknowledgement changed');
+            if (isSaved) {
+                const settingsKey = { openai: 'oai_settings', novel: 'nai_settings', kobold: 'kai_settings', textgenerationwebui: 'textgenerationwebui_settings' }[this.apiId];
+                const acknowledged = settingsKey ? outcome.payload?.[settingsKey] : outcome.payload?.power_user?.[this.apiId];
+                if (!lodash.isEqual(acknowledged?.extensions, intendedExtensions)) {
+                    rollbackSettingsExtensions();
+                    throw new Error('Preset extension settings acknowledgement changed');
+                }
+                settingsSaved = true;
             }
-            settingsSaved = true;
         }
 
         const markPostSettingsError = (error) => {

@@ -348,3 +348,52 @@ describe('PresetManager lazy hydration guards and selectPreset awaits', () => {
         });
     });
 });
+
+describe('PresetManager.writePresetExtensionField', () => {
+    test('accepts reactive Proxy values without DataCloneError and detaches stored wire copies', async () => {
+        globalThis.$('#select_openai').val('0');
+        mockState.oaiSettings.extensions = {};
+        mockState.openaiSettings[0] = { temperature: 0.7, extensions: {} };
+        mockState.saveSettings.mockImplementation(async () => ({
+            ok: true,
+            status: 'saved',
+            payload: { oai_settings: cloneAsJsonWire(mockState.oaiSettings) },
+        }));
+        mockState.persistPreset.mockImplementation(async ({ name }) => ({ ok: true, data: { name } }));
+
+        const rawTarget = { enabled: true, items: ['a', 'b'] };
+        const reactiveProxy = new Proxy(rawTarget, {});
+        const pm = getPresetManager('openai');
+
+        await pm.writePresetExtensionField({ name: 'Active', path: 'ext.state', value: reactiveProxy });
+
+        rawTarget.items.push('mutated-after-write');
+        expect(mockState.oaiSettings.extensions.ext.state).toEqual({ enabled: true, items: ['a', 'b'] });
+        expect(mockState.openaiSettings[0].extensions.ext.state).toEqual({ enabled: true, items: ['a', 'b'] });
+    });
+
+    test('accepts deferred saveSettings outcomes without rolling back or throwing while still rejecting failed saves', async () => {
+        globalThis.$('#select_openai').val('0');
+        mockState.oaiSettings.extensions = { existing: 1 };
+        mockState.openaiSettings[0] = { temperature: 0.7, extensions: { existing: 1 } };
+        mockState.saveSettings.mockResolvedValueOnce({
+            ok: false,
+            status: 'deferred',
+            reason: 'temporary_response_length',
+        });
+        mockState.persistPreset.mockImplementation(async ({ name }) => ({ ok: true, data: { name } }));
+
+        const pm = getPresetManager('openai');
+        await pm.writePresetExtensionField({ name: 'Active', path: 'ext.flag', value: true });
+
+        expect(mockState.oaiSettings.extensions).toEqual({ existing: 1, ext: { flag: true } });
+        expect(mockState.openaiSettings[0].extensions).toEqual({ existing: 1, ext: { flag: true } });
+        expect(mockState.persistPreset).toHaveBeenCalledTimes(1);
+
+        // Real save failure must still roll back settings.extensions and throw.
+        mockState.saveSettings.mockResolvedValueOnce({ ok: false, status: 'failed', error: 'HTTP 500' });
+        await expect(pm.writePresetExtensionField({ name: 'Active', path: 'ext.flag', value: false }))
+            .rejects.toThrow(/could not be saved/i);
+        expect(mockState.oaiSettings.extensions).toEqual({ existing: 1, ext: { flag: true } });
+    });
+});
