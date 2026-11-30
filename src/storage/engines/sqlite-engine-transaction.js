@@ -5,6 +5,8 @@ import { registerSqlChatMove } from './chat-move.js';
 import { toSqlJsonPath } from './json-field-path.js';
 import { randomUUID } from 'node:crypto';
 import { findNameMatch } from '../../util.js';
+import { HAS_WASM } from '../../runtime-capabilities.js';
+import { ByteBoundedLruMap, createTrackedDerivedMap, estimateHeapBytes } from '../../util/byte-budget.js';
 
 export class SqliteTransaction {
     constructor({ db, handle, directoriesByHandle }) {
@@ -399,12 +401,30 @@ export function registerPresetHandler(tx) {
     tx.listPresetStateRecords = ({ handle, dirKey }) => db.prepare('SELECT name, namespace FROM preset_states WHERE handle=? AND dir_key=? ORDER BY name, namespace').all(handle, dirKey);
 }
 
+// Embedded mobile Node runtimes (Android / jitless iOS) run under ~300-500 MB
+// process ceilings, whereas desktop/server Node has a ~4 GB default old-space.
+// Bounding parsed SQLite world documents + derived HTTP representations keeps
+// multi-world accounts from growing the per-DB cache without limit.
+const IS_TIGHT_MEMORY_RUNTIME = process.platform === 'android' || !HAS_WASM;
+const SQLITE_WORLD_CACHE_BYTES = IS_TIGHT_MEMORY_RUNTIME
+    ? 8 * 1024 * 1024
+    : 32 * 1024 * 1024;
+
+function estimateSqliteWorldCacheEntryBytes(entry) {
+    const derivedBytes = entry.readCacheEntry?.derived
+        ? estimateHeapBytes(entry.readCacheEntry.derived)
+        : 0;
+    return entry._metaBytes + entry._readBaseBytes + derivedBytes;
+}
+
 const sqliteWorldCacheByDb = new WeakMap();
 
 function getSqliteWorldCache(db) {
     let map = sqliteWorldCacheByDb.get(db);
     if (!map) {
-        map = new Map();
+        map = new ByteBoundedLruMap(SQLITE_WORLD_CACHE_BYTES, {
+            sizeOf: estimateSqliteWorldCacheEntryBytes,
+        });
         sqliteWorldCacheByDb.set(db, map);
     }
     return map;
@@ -478,12 +498,25 @@ export function registerWorldInfoHandler(tx) {
                 : {};
             let readCacheEntry = null;
             if (fp) {
-                readCacheEntry = { fingerprint: fp, value: parsed, derived: new Map() };
-                worldCache.set(ck, {
+                const meta = { name: displayName, extensions };
+                let cacheRecord;
+                readCacheEntry = {
                     fingerprint: fp,
-                    meta: { name: displayName, extensions },
+                    value: parsed,
+                    derived: createTrackedDerivedMap(() => {
+                        if (worldCache.peek(ck) === cacheRecord) {
+                            worldCache.updateSize(ck);
+                        }
+                    }),
+                };
+                cacheRecord = {
+                    fingerprint: fp,
+                    meta,
                     readCacheEntry,
-                });
+                    _metaBytes: estimateHeapBytes(meta) + 128,
+                    _readBaseBytes: estimateHeapBytes(parsed),
+                };
+                worldCache.set(ck, cacheRecord);
             }
             return { exists: true, valid: true, canonical, value: parsed, cacheEntry: readCacheEntry };
         },
@@ -518,7 +551,7 @@ export function registerWorldInfoHandler(tx) {
                 const fp = row.revision != null
                     ? `${row.revision}:${row.updated_at}:${row.doc_len}`
                     : null;
-                const cached = fp ? worldCache.get(ck) : null;
+                const cached = fp ? worldCache.peek(ck) : null;
                 if (fp && cached?.fingerprint === fp && cached.meta) {
                     return {
                         key: { kind: 'world', handle: filter.handle, name: row.name },
@@ -539,10 +572,14 @@ export function registerWorldInfoHandler(tx) {
                     ? parsed.extensions
                     : {};
                 if (fp) {
+                    const meta = { name: displayName, extensions };
+                    const reuseRead = cached?.fingerprint === fp ? cached.readCacheEntry : null;
                     worldCache.set(ck, {
                         fingerprint: fp,
-                        meta: { name: displayName, extensions },
-                        readCacheEntry: cached?.fingerprint === fp ? cached.readCacheEntry : null,
+                        meta,
+                        readCacheEntry: reuseRead,
+                        _metaBytes: estimateHeapBytes(meta) + 128,
+                        _readBaseBytes: reuseRead ? (cached?._readBaseBytes ?? 0) : 0,
                     });
                 }
                 return {
