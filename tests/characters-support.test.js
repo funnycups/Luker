@@ -367,6 +367,29 @@ describe('src/characters/avatar.js', () => {
         expect(fallbackFromBadBuffer.equals(defaultAvatarBytes)).toBe(true);
         expect(warnSpy).toHaveBeenCalledTimes(2);
     });
+
+    test('loadAvatarImageBuffer passes valid PNG buffers and files through without invoking Jimp when no crop is specified', async () => {
+        const img = new Jimp({ width: 64, height: 64, color: 0x123456ff });
+        const pngBuffer = await img.getBuffer('image/png');
+        const bmpBuffer = await img.getBuffer('image/bmp');
+        const pngPath = path.join(tempDir, 'passthrough.png');
+        fs.writeFileSync(pngPath, pngBuffer);
+
+        const jimpReadSpy = jest.spyOn(Jimp, 'read');
+        const jimpFromBufferSpy = jest.spyOn(Jimp, 'fromBuffer');
+
+        const fromBuf = await loadAvatarImageBuffer(pngBuffer, undefined, { allowMissingInputFallback: false });
+        const fromPath = await loadAvatarImageBuffer(pngPath, undefined, { allowMissingInputFallback: false });
+        expect(fromBuf.equals(pngBuffer)).toBe(true);
+        expect(fromPath.equals(pngBuffer)).toBe(true);
+        expect(jimpReadSpy).not.toHaveBeenCalled();
+        expect(jimpFromBufferSpy).not.toHaveBeenCalled();
+
+        // Non-PNG buffers without crop still decode through Jimp and convert to PNG.
+        const convertedBmp = await loadAvatarImageBuffer(bmpBuffer, undefined, { allowMissingInputFallback: false });
+        expect(jimpFromBufferSpy).toHaveBeenCalledTimes(1);
+        expect(convertedBmp.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
+    });
 });
 
 describe('src/characters/state.js', () => {

@@ -8,7 +8,7 @@ import sanitize from 'sanitize-filename';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { isCharacterFolderNameShared, readCharacterFolderName } from '../character-assets.js';
-import { read, write } from '../character-card-parser.js';
+import { read, writeWithMetadata } from '../character-card-parser.js';
 import { buildCharacterProjection, buildCharacterSourceViewWithParsed } from '../character-resource-view.js';
 import { assertWorldNotBound, validateBindingPrecondition } from '../character-world-ownership.js';
 import { deleteRecentChatIndexEntriesUnderDirectory, invalidateRecentChatIndex } from '../chats/recent-index.js';
@@ -77,7 +77,7 @@ import {
     getCharaCardV2,
     getStoredCharaCardV2,
     isValidCharacterStem,
-    normalizeCharacterCardForStorage,
+    normalizeCharacterCardForStorageWithParsed,
     removeBundledSkillsFromExport,
     resolveCharacterEditFieldPath,
     toShallow,
@@ -489,9 +489,17 @@ export async function writeCharacterCard(owner, options = {}) {
             withCharacterFileLocks([outputImagePath], () =>
                 withWorldReferenceWrite(getStorageEngine(), handle, async (assertReferences) => {
                     const inputImage = await loadAvatarImageBuffer(inputFile, crop, { allowMissingInputFallback });
-                    const payload = normalize ? normalizeCharacterCardForStorage(data) : data;
-                    const outputImage = write(inputImage, payload);
-                    const parsedPayload = JSON.parse(payload);
+                    let payload;
+                    let parsedPayload;
+                    if (normalize) {
+                        const normalized = normalizeCharacterCardForStorageWithParsed(data);
+                        payload = normalized.payload;
+                        parsedPayload = normalized.parsed !== undefined ? normalized.parsed : JSON.parse(payload);
+                    } else {
+                        payload = data;
+                        parsedPayload = JSON.parse(payload);
+                    }
+                    const { buffer: outputImage, preferredData } = writeWithMetadata(inputImage, payload, { parsedData: parsedPayload });
 
                     await assertReferences([parsedPayload?.data?.extensions?.world]);
                     if (ifMatch) {
@@ -527,7 +535,6 @@ export async function writeCharacterCard(owner, options = {}) {
                     const version = getFileVersion(outputImagePath);
 
                     // Reads prefer the canonical V3 chunk when present; prime caches with that exact payload.
-                    const preferredData = read(outputImage);
                     const cacheAvatars = [resolvedOutputFileName];
                     if (requestedOutputFileName !== resolvedOutputFileName) {
                         cacheAvatars.push(requestedOutputFileName);
@@ -799,7 +806,7 @@ export async function exportCharacter(owner, avatarUrl, { format, includeSkills 
         const rawBuffer = await fsPromises.readFile(filePath);
         const rawData = read(rawBuffer);
         const { card, warnings } = await prepareExportCharacterCard(owner, avatarUrl, rawData, Boolean(includeSkills));
-        const buffer = write(rawBuffer, JSON.stringify(card));
+        const { buffer } = writeWithMetadata(rawBuffer, JSON.stringify(card), { parsedData: card });
         const contentType = mime.lookup(filePath) || 'image/png';
         return {
             format: 'png',
@@ -1033,7 +1040,7 @@ export async function patchCharacter(owner, { avatarUrl, operations, syncGate = 
                 const stored = parsed.spec === undefined
                     ? getStoredCharaCardV2(parsed, false)
                     : parsed;
-                const next = applyJsonPatch(stored, operations);
+                const next = applyJsonPatch(stored, operations, { mutate: true });
                 const nextName = next?.data?.name;
                 if (typeof nextName !== 'string' || nextName.trim() === '' || nextName.trim() === '.') {
                     throw new CharacterValidationError('Character name must not be empty.');
@@ -1111,6 +1118,7 @@ export async function editCharacter(owner, { body, avatarFilePath, crop, syncGat
                         outputFile: targetFile,
                         allowMissingInputFallback: false,
                         requireExistingOutput: true,
+                        normalize: false,
                         outputFileName: avatarUrl,
                         syncGate: false,
                     });
@@ -1122,6 +1130,7 @@ export async function editCharacter(owner, { body, avatarFilePath, crop, syncGat
                     data: serialized,
                     outputFile: targetFile,
                     crop,
+                    normalize: false,
                     outputFileName: avatarUrl,
                     syncGate: false,
                 });
@@ -1231,6 +1240,7 @@ export async function editCharacterAttribute(owner, { avatarUrl, chName, field, 
                     outputFile: targetFile,
                     allowMissingInputFallback: false,
                     requireExistingOutput: true,
+                    normalize: false,
                     outputFileName: avatarUrl,
                     syncGate: false,
                 });

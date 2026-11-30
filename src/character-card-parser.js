@@ -2,8 +2,7 @@ import fs from 'node:fs';
 import { Buffer } from 'node:buffer';
 
 import encode from './png/encode.js';
-import extract from 'png-chunks-extract';
-import PNGtext from 'png-chunk-text';
+import extract from './png/extract.js';
 
 /**
  * Keyword of a tEXt chunk payload without materializing its text.
@@ -50,44 +49,85 @@ function decodeTextChunk(payload) {
 }
 
 /**
+ * Encodes a Latin-1 PNG `tEXt` chunk (`keyword\0content`) for base64 card payloads
+ * without per-byte JS validation loops or multi-megabyte regex scans.
+ *
+ * @param {string} keyword ASCII chunk keyword (< 80 bytes, no NUL)
+ * @param {string} base64Content Base64-encoded ASCII string
+ * @returns {{ name: 'tEXt', data: Buffer }}
+ */
+function encodeBase64TextChunk(keyword, base64Content) {
+    const keywordLen = keyword.length;
+    const contentLen = base64Content.length;
+    const payload = Buffer.allocUnsafe(keywordLen + 1 + contentLen);
+    payload.write(keyword, 0, keywordLen, 'latin1');
+    payload[keywordLen] = 0;
+    if (contentLen > 0) {
+        payload.write(base64Content, keywordLen + 1, contentLen, 'latin1');
+    }
+    return { name: 'tEXt', data: payload };
+}
+
+/**
+ * Writes Character metadata (`chara` V2 and `ccv3` V3 when `data` is a JSON object)
+ * to a PNG buffer and returns both the encoded PNG and the canonical payload that
+ * `read(buffer)` will return.
+ *
+ * @param {Buffer} image PNG image buffer
+ * @param {string} data Character data JSON string to write
+ * @param {object} [options]
+ * @param {object} [options.parsedData] Optional pre-parsed object matching `data` to avoid reparsing
+ * @returns {{ buffer: Buffer, preferredData: string }}
+ */
+export const writeWithMetadata = (image, data, { parsedData } = {}) => {
+    const chunks = extract(image).filter((chunk) => {
+        if (chunk.name !== 'tEXt') {
+            return true;
+        }
+        const keyword = readTextChunkKeyword(chunk.data).toLowerCase();
+        return keyword !== 'chara' && keyword !== 'ccv3';
+    });
+
+    // Add new v2 chunk before the IEND chunk
+    const base64V2 = Buffer.from(data, 'utf8').toString('base64');
+    chunks.splice(-1, 0, encodeBase64TextChunk('chara', base64V2));
+
+    // Try adding v3 chunk before the IEND chunk
+    let preferredData = data;
+    try {
+        let v3Data;
+        if (parsedData !== undefined) {
+            if (parsedData === null || typeof parsedData !== 'object' || Array.isArray(parsedData)) {
+                throw new TypeError('Card metadata must be a plain object for v3 chunk.');
+            }
+            v3Data = { ...parsedData, spec: 'chara_card_v3', spec_version: '3.0' };
+        } else {
+            v3Data = JSON.parse(data);
+            v3Data.spec = 'chara_card_v3';
+            v3Data.spec_version = '3.0';
+        }
+
+        const v3Json = JSON.stringify(v3Data);
+        const base64V3 = Buffer.from(v3Json, 'utf8').toString('base64');
+        chunks.splice(-1, 0, encodeBase64TextChunk('ccv3', base64V3));
+        preferredData = v3Json;
+    } catch {
+        // Ignore errors when adding v3 chunk
+    }
+
+    return {
+        buffer: encode(chunks),
+        preferredData,
+    };
+};
+
+/**
  * Writes Character metadata to a PNG image buffer.
- * Writes only 'chara', 'ccv3' is not supported and removed not to create a mismatch.
  * @param {Buffer} image PNG image buffer
  * @param {string} data Character data to write
  * @returns {Buffer} PNG image buffer with metadata
  */
-export const write = (image, data) => {
-    const chunks = extract(image);
-    const tEXtChunks = chunks.filter(chunk => chunk.name === 'tEXt');
-
-    // Remove existing tEXt chunks
-    for (const tEXtChunk of tEXtChunks) {
-        const keyword = readTextChunkKeyword(tEXtChunk.data).toLowerCase();
-        if (keyword === 'chara' || keyword === 'ccv3') {
-            chunks.splice(chunks.indexOf(tEXtChunk), 1);
-        }
-    }
-
-    // Add new v2 chunk before the IEND chunk
-    const base64EncodedData = Buffer.from(data, 'utf8').toString('base64');
-    chunks.splice(-1, 0, PNGtext.encode('chara', base64EncodedData));
-
-    // Try adding v3 chunk before the IEND chunk
-    try {
-        //change v2 format to v3
-        const v3Data = JSON.parse(data);
-        v3Data.spec = 'chara_card_v3';
-        v3Data.spec_version = '3.0';
-
-        const base64EncodedData = Buffer.from(JSON.stringify(v3Data), 'utf8').toString('base64');
-        chunks.splice(-1, 0, PNGtext.encode('ccv3', base64EncodedData));
-    } catch (error) {
-        // Ignore errors when adding v3 chunk
-    }
-
-    const newBuffer = Buffer.from(encode(chunks));
-    return newBuffer;
-};
+export const write = (image, data) => writeWithMetadata(image, data).buffer;
 
 /**
  * Reads Character metadata from a PNG image buffer.
@@ -130,7 +170,7 @@ export const stripCharacterMetadata = (image) => {
         const keyword = readTextChunkKeyword(chunk.data).toLowerCase();
         return keyword !== 'chara' && keyword !== 'ccv3';
     });
-    return Buffer.from(encode(chunks));
+    return encode(chunks);
 };
 
 /**

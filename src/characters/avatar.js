@@ -4,6 +4,15 @@ import { Buffer } from 'node:buffer';
 import '../fetch-patch.js';
 import { AVATAR_WIDTH, AVATAR_HEIGHT, DEFAULT_AVATAR_PATH } from '../constants.js';
 import { Jimp, JimpMime } from '../jimp.js';
+import { isValidPngBuffer } from '../png/extract.js';
+
+function hasValidCrop(crop) {
+    return Boolean(
+        crop
+        && typeof crop === 'object'
+        && [crop.x, crop.y, crop.width, crop.height].every(x => typeof x === 'number'),
+    );
+}
 
 /**
  * @typedef {Object} Crop
@@ -28,7 +37,7 @@ export async function applyAvatarCropResize(jimp, crop) {
     const image = /** @type {InstanceType<typeof Jimp>} */ (jimp);
     let finalWidth = image.bitmap.width, finalHeight = image.bitmap.height;
 
-    if (crop && typeof crop === 'object' && [crop.x, crop.y, crop.width, crop.height].every(x => typeof x === 'number')) {
+    if (hasValidCrop(crop)) {
         image.crop({ x: crop.x, y: crop.y, w: crop.width, h: crop.height });
         if (crop.want_resize) {
             finalWidth = AVATAR_WIDTH;
@@ -45,11 +54,15 @@ export async function applyAvatarCropResize(jimp, crop) {
 
 /**
  * Parses an image buffer and applies crop/resize if defined.
+ * Valid PNG buffers without crop parameters pass through directly without decode/re-encode.
  * @param {Buffer} buffer Buffer of the image
  * @param {Crop|undefined} [crop] Crop parameters
  * @returns {Promise<Buffer>} PNG image buffer
  */
 export async function parseImageBuffer(buffer, crop) {
+    if (!hasValidCrop(crop) && isValidPngBuffer(buffer)) {
+        return buffer;
+    }
     const image = await Jimp.fromBuffer(buffer);
     return await applyAvatarCropResize(image, crop);
 }
@@ -61,11 +74,27 @@ function isMissingInputPath(inputFile) {
 /**
  * Reads an image file and applies crop/resize if defined, falling back to raw
  * file bytes when an existing file uses a format Jimp cannot decode (such as APNG).
+ * Valid PNG files without crop parameters pass through directly without decode/re-encode.
  * @param {string} imgPath Path to the image file
  * @param {Crop|undefined} [crop] Crop parameters
  * @returns {Promise<Buffer>} Image buffer
  */
 export async function tryReadImage(imgPath, crop) {
+    if (!hasValidCrop(crop) && typeof imgPath === 'string') {
+        const rawBuffer = await fs.promises.readFile(imgPath);
+        if (isValidPngBuffer(rawBuffer)) {
+            return rawBuffer;
+        }
+        try {
+            const rawImg = await Jimp.fromBuffer(rawBuffer);
+            return await applyAvatarCropResize(rawImg, crop);
+        } catch (error) {
+            // Unsupported formats cannot be decoded by Jimp; preserve raw file bytes.
+            console.error(`Failed to read image: ${imgPath}`, error);
+            return rawBuffer;
+        }
+    }
+
     try {
         const rawImg = await Jimp.read(imgPath);
         return await applyAvatarCropResize(rawImg, crop);

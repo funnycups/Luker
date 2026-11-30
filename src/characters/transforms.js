@@ -434,26 +434,41 @@ export function getCharaCardV2(jsonObject, hoistDate = true) {
 }
 
 /**
+ * Normalizes a serialized character card JSON string into canonical stored Spec V2 JSON
+ * and returns the parsed object alongside the serialized payload so callers avoid reparsing.
+ * Non-string or non-object JSON payloads are returned untouched.
+ * @param {string} data Serialized character card JSON
+ * @returns {{ payload: string, parsed: any }}
+ */
+export function normalizeCharacterCardForStorageWithParsed(data) {
+    if (typeof data !== 'string' || data.length === 0) {
+        return { payload: data, parsed: undefined };
+    }
+
+    const parsed = tryParse(data);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { payload: data, parsed };
+    }
+
+    const character = parsed.spec === undefined
+        ? convertToV2(parsed)
+        : parsed;
+    const stored = toStoredV2Character(character);
+
+    return {
+        payload: JSON.stringify(stored),
+        parsed: stored,
+    };
+}
+
+/**
  * Normalizes a serialized character card JSON string into canonical stored Spec V2 JSON.
  * Non-string or non-object JSON payloads are returned untouched.
  * @param {string} data Serialized character card JSON
  * @returns {string} Normalized JSON string (or original input if not a JSON object)
  */
 export function normalizeCharacterCardForStorage(data) {
-    if (typeof data !== 'string' || data.length === 0) {
-        return data;
-    }
-
-    const parsed = tryParse(data);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return data;
-    }
-
-    const character = parsed.spec === undefined
-        ? convertToV2(parsed)
-        : parsed;
-
-    return JSON.stringify(toStoredV2Character(character));
+    return normalizeCharacterCardForStorageWithParsed(data).payload;
 }
 
 /**
