@@ -620,7 +620,7 @@ class RegexPresetManager {
                 [SCRIPT_TYPES.SCOPED]: preset.scoped,
                 [SCRIPT_TYPES.PRESET]: preset.preset,
             }[scriptType];
-            const targetList = getScriptsByType(scriptType);
+            const targetList = getScriptsByType(scriptType, { clone: true });
             if (!Array.isArray(targetList) || targetList.length === 0) {
                 continue;
             }
@@ -1032,11 +1032,7 @@ async function saveRegexScript(regexScript, existingScriptIndex, scriptType, sav
     const target = options?.target || captureRegexTarget(scriptType);
     const scriptTypeLabel = REGEX_SCRIPT_TYPE_LABELS[scriptType] || String(scriptType);
 
-    // Assign a UUID if it doesn't exist
     const hadPersistedId = Boolean(regexScript.id);
-    if (!regexScript.id) {
-        regexScript.id = uuidv4();
-    }
 
     // Is the script name undefined or empty?
     if (!regexScript.scriptName) {
@@ -1045,6 +1041,9 @@ async function saveRegexScript(regexScript, existingScriptIndex, scriptType, sav
     }
 
     const scriptToSave = structuredClone(regexScript);
+    if (!scriptToSave.id) {
+        scriptToSave.id = uuidv4();
+    }
     if (!Array.isArray(scriptToSave.placement)) {
         scriptToSave.placement = [];
     }
@@ -1052,7 +1051,7 @@ async function saveRegexScript(regexScript, existingScriptIndex, scriptType, sav
     const existingId = options?.existingId !== undefined
         ? options.existingId
         : (existingScriptIndex !== -1 && hadPersistedId ? scriptToSave.id : null);
-    const currentPreviewScripts = getScriptsByType(scriptType, { target });
+    const currentPreviewScripts = getScriptsByType(scriptType, { target, clone: true });
     const previewNext = applyRegexScriptUpsert(currentPreviewScripts, scriptToSave, existingId, existingScriptIndex);
 
     console.info('[Regex] saveRegexScript prepared', {
@@ -1072,11 +1071,11 @@ async function saveRegexScript(regexScript, existingScriptIndex, scriptType, sav
         );
         allowScopedScripts(result.character);
     } else if (scriptType === SCRIPT_TYPES.PRESET) {
-        const nextPresetScripts = applyRegexScriptUpsert(getScriptsByType(SCRIPT_TYPES.PRESET, { target }), scriptToSave, existingId, existingScriptIndex);
+        const nextPresetScripts = applyRegexScriptUpsert(getScriptsByType(SCRIPT_TYPES.PRESET, { target, clone: true }), scriptToSave, existingId, existingScriptIndex);
         await saveScriptsByType(nextPresetScripts, SCRIPT_TYPES.PRESET, { target });
         allowPresetScripts(target?.presetApiId ?? getCurrentPresetAPI(), target?.presetName ?? getCurrentPresetName());
     } else if (scriptType === SCRIPT_TYPES.GLOBAL) {
-        const nextGlobalScripts = applyRegexScriptUpsert(getScriptsByType(SCRIPT_TYPES.GLOBAL), scriptToSave, existingId, existingScriptIndex);
+        const nextGlobalScripts = applyRegexScriptUpsert(getScriptsByType(SCRIPT_TYPES.GLOBAL, { clone: true }), scriptToSave, existingId, existingScriptIndex);
         await saveScriptsByType(nextGlobalScripts, SCRIPT_TYPES.GLOBAL, {
             persistGlobal: options?.persistGlobalImmediately ? () => saveSettingsNow() : null,
         });
@@ -1136,7 +1135,7 @@ async function deleteRegexScript(id, scriptType, saveSettingsFlag = true, option
 
     switch (scriptType) {
         case SCRIPT_TYPES.GLOBAL: {
-            const current = getScriptsByType(SCRIPT_TYPES.GLOBAL);
+            const current = getScriptsByType(SCRIPT_TYPES.GLOBAL, { clone: true });
             const next = removeMatching(current);
             if (next.length === current.length) {
                 return false;
@@ -1156,7 +1155,7 @@ async function deleteRegexScript(id, scriptType, saveSettingsFlag = true, option
             break;
         }
         case SCRIPT_TYPES.PRESET: {
-            const current = getScriptsByType(SCRIPT_TYPES.PRESET, { target });
+            const current = getScriptsByType(SCRIPT_TYPES.PRESET, { target, clone: true });
             const next = removeMatching(current);
             if (next.length === current.length) {
                 return false;
@@ -1323,12 +1322,9 @@ async function loadRegexScripts() {
         const scriptHtml = scriptTemplate.clone();
         const renderedTarget = readOnly ? null : captureRegexTarget(scriptType);
         const persistedId = script.id ? String(script.id) : null;
+        const domId = persistedId || uuidv4();
 
-        if (!script.id) {
-            script.id = uuidv4();
-        }
-
-        scriptHtml.attr('id', script.id);
+        scriptHtml.attr('id', domId);
         scriptHtml.attr('data-script-index', String(index));
         scriptHtml.attr('data-script-type', String(scriptType));
         if (persistedId) {
@@ -1362,7 +1358,7 @@ async function loadRegexScripts() {
 
         scriptHtml.find('.disable_regex').on('input', async function () {
             const checkbox = $(this);
-            const latestScript = findLiveScript(getScriptsByType(scriptType, { target: renderedTarget })) || script;
+            const latestScript = findLiveScript(getScriptsByType(scriptType, { target: renderedTarget, clone: true })) || script;
             const previousDisabled = Boolean(latestScript.disabled);
             const nextDisabled = !!checkbox.prop('checked');
             const updatedScript = { ...structuredClone(latestScript), disabled: nextDisabled };
@@ -1378,7 +1374,7 @@ async function loadRegexScripts() {
                 }
             } catch (error) {
                 console.error('[Regex] Failed to save regex script toggle state', {
-                    scriptId: persistedId || script.id,
+                    scriptId: persistedId || domId,
                     scriptType: REGEX_SCRIPT_TYPE_LABELS[scriptType] || String(scriptType),
                     error,
                 });
@@ -1404,7 +1400,7 @@ async function loadRegexScripts() {
             if (!confirm) {
                 return;
             }
-            const latestScript = findLiveScript(getScriptsByType(scriptType, { target: renderedTarget })) || script;
+            const latestScript = findLiveScript(getScriptsByType(scriptType, { target: renderedTarget, clone: true })) || script;
             await moveRegexScript(latestScript, SCRIPT_TYPES.GLOBAL, scriptType, true, {
                 fromTarget: renderedTarget,
                 sourceIndex: index,
@@ -1424,7 +1420,7 @@ async function loadRegexScripts() {
             if (!confirm) {
                 return;
             }
-            const latestScript = findLiveScript(getScriptsByType(scriptType, { target: renderedTarget })) || script;
+            const latestScript = findLiveScript(getScriptsByType(scriptType, { target: renderedTarget, clone: true })) || script;
             await moveRegexScript(latestScript, SCRIPT_TYPES.SCOPED, scriptType, true, {
                 fromTarget: renderedTarget,
                 sourceIndex: index,
@@ -1439,7 +1435,7 @@ async function loadRegexScripts() {
             if (!confirm) {
                 return;
             }
-            const latestScript = findLiveScript(getScriptsByType(scriptType, { target: renderedTarget })) || script;
+            const latestScript = findLiveScript(getScriptsByType(scriptType, { target: renderedTarget, clone: true })) || script;
             await moveRegexScript(latestScript, SCRIPT_TYPES.PRESET, scriptType, true, {
                 fromTarget: renderedTarget,
                 sourceIndex: index,
@@ -1467,7 +1463,7 @@ async function loadRegexScripts() {
                 }
             } catch (error) {
                 console.error('[Regex] Failed to delete regex script', {
-                    scriptId: persistedId || script.id,
+                    scriptId: persistedId || domId,
                     scriptType: REGEX_SCRIPT_TYPE_LABELS[scriptType] || String(scriptType),
                     error,
                 });
@@ -1514,17 +1510,17 @@ async function loadRegexScripts() {
         renderIssues.add(getInvalidRegexScriptsToastMessage(scriptType, { readOnly }));
     };
     const globalScripts = sanitizeRegexScriptsForEditor(
-        getScriptsByType(SCRIPT_TYPES.GLOBAL, { onInvalid: recordInvalid(SCRIPT_TYPES.GLOBAL) }),
+        getScriptsByType(SCRIPT_TYPES.GLOBAL, { clone: true, onInvalid: recordInvalid(SCRIPT_TYPES.GLOBAL) }),
         SCRIPT_TYPES.GLOBAL,
         { issues: renderIssues },
     );
     const scopedScripts = sanitizeRegexScriptsForEditor(
-        getScriptsByType(SCRIPT_TYPES.SCOPED, { onInvalid: recordInvalid(SCRIPT_TYPES.SCOPED) }),
+        getScriptsByType(SCRIPT_TYPES.SCOPED, { clone: true, onInvalid: recordInvalid(SCRIPT_TYPES.SCOPED) }),
         SCRIPT_TYPES.SCOPED,
         { issues: renderIssues },
     );
     const presetScripts = sanitizeRegexScriptsForEditor(
-        getScriptsByType(SCRIPT_TYPES.PRESET, { onInvalid: recordInvalid(SCRIPT_TYPES.PRESET) }),
+        getScriptsByType(SCRIPT_TYPES.PRESET, { clone: true, onInvalid: recordInvalid(SCRIPT_TYPES.PRESET) }),
         SCRIPT_TYPES.PRESET,
         { issues: renderIssues },
     );
@@ -1776,7 +1772,7 @@ export async function onReadonlyRegexViewOpenClick(script, displayName = '') {
 export async function onRegexEditorOpenClick(existingId, scriptType, { existingIndex = -1, draftOverride = null, openAiFix = false } = {}) {
     const capturedTarget = captureRegexTarget(scriptType);
     const editorHtml = $(await renderExtensionTemplateAsync('regex', 'editor'));
-    const array = getScriptsByType(scriptType, { target: capturedTarget });
+    const array = getScriptsByType(scriptType, { target: capturedTarget, clone: true });
     const scriptTypeLabel = REGEX_SCRIPT_TYPE_LABELS[scriptType] || String(scriptType);
     const existingScriptId = existingId ? String(existingId) : null;
     const draftScriptId = existingScriptId || uuidv4();
@@ -2563,7 +2559,7 @@ async function onRegexImportObjectChange(regexScript, scriptType, options = {}) 
     try {
         switch (scriptType) {
             case SCRIPT_TYPES.GLOBAL: {
-                const nextGlobal = [...getScriptsByType(SCRIPT_TYPES.GLOBAL), importedScript];
+                const nextGlobal = [...getScriptsByType(SCRIPT_TYPES.GLOBAL, { clone: true }), importedScript];
                 await saveScriptsByType(nextGlobal, SCRIPT_TYPES.GLOBAL);
                 break;
             }
@@ -2571,7 +2567,7 @@ async function onRegexImportObjectChange(regexScript, scriptType, options = {}) 
                 await updateScopedRegexScripts(currentScripts => [...currentScripts, importedScript], target);
                 break;
             case SCRIPT_TYPES.PRESET: {
-                const nextPreset = [...getScriptsByType(SCRIPT_TYPES.PRESET, { target }), importedScript];
+                const nextPreset = [...getScriptsByType(SCRIPT_TYPES.PRESET, { target, clone: true }), importedScript];
                 await saveScriptsByType(nextPreset, SCRIPT_TYPES.PRESET, { target });
                 break;
             }
@@ -2661,9 +2657,9 @@ function getEditableRegexScripts() {
 function getSelectedScriptRefs() {
     const selector = '#regex_container .regex-script-label:has(.regex_bulk_checkbox:checked)';
     const listsByType = new Map([
-        [SCRIPT_TYPES.GLOBAL, getScriptsByType(SCRIPT_TYPES.GLOBAL)],
-        [SCRIPT_TYPES.SCOPED, getScriptsByType(SCRIPT_TYPES.SCOPED)],
-        [SCRIPT_TYPES.PRESET, getScriptsByType(SCRIPT_TYPES.PRESET)],
+        [SCRIPT_TYPES.GLOBAL, getScriptsByType(SCRIPT_TYPES.GLOBAL, { clone: true })],
+        [SCRIPT_TYPES.SCOPED, getScriptsByType(SCRIPT_TYPES.SCOPED, { clone: true })],
+        [SCRIPT_TYPES.PRESET, getScriptsByType(SCRIPT_TYPES.PRESET, { clone: true })],
     ]);
     const refs = [];
     for (const el of document.querySelectorAll(selector)) {
@@ -3235,7 +3231,7 @@ function setupRegexSortable() {
                     if (scriptType === SCRIPT_TYPES.SCOPED) {
                         await updateScopedRegexScripts(reorderList, target);
                     } else {
-                        const oldScripts = getScriptsByType(scriptType, { target });
+                        const oldScripts = getScriptsByType(scriptType, { target, clone: true });
                         await saveScriptsByType(reorderList(oldScripts), scriptType, { target });
                     }
                     saveSettingsDebounced();
@@ -3471,7 +3467,7 @@ export async function init() {
                         currentScripts.map((script, idx) => matchesRefSet(script, idx, scopeRefs) ? { ...script, disabled: !newState } : script),
                     target);
                 } else {
-                    const nextScripts = getScriptsByType(scriptType, { target })
+                    const nextScripts = getScriptsByType(scriptType, { target, clone: true })
                         .map((script, idx) => matchesRefSet(script, idx, scopeRefs) ? { ...script, disabled: !newState } : script);
                     await saveScriptsByType(nextScripts, scriptType, { target });
                 }
@@ -3629,7 +3625,7 @@ export async function init() {
                         anySucceeded = true;
                     }
                 } else {
-                    const current = getScriptsByType(scriptType, { target });
+                    const current = getScriptsByType(scriptType, { target, clone: true });
                     const next = current.filter((script, idx) => !shouldDeleteScript(script, idx, scopeRefs));
                     if (next.length !== current.length) {
                         await saveScriptsByType(next, scriptType, { target });
