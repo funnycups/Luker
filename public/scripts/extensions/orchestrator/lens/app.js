@@ -676,11 +676,30 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         const nextLiveKey = `${liveState()}|${Boolean(run?.status === 'running' && !run.quiet)}`;
         if (nextLiveKey !== lastLiveBarKey) renderTopbar();
     };
+    let visible = true;
+    let ticker = null;
+    const syncTicker = () => {
+        const shouldTick = !destroyed && visible && rec.isRunning();
+        if (shouldTick && ticker === null) {
+            ticker = setInterval(() => {
+                if (destroyed || !visible || !rec.isRunning()) {
+                    syncTicker();
+                    return;
+                }
+                renderLive();
+            }, 1000);
+        } else if (!shouldTick && ticker !== null) {
+            clearInterval(ticker);
+            ticker = null;
+        }
+    };
+
     const unsubscribeRecorder = rec.subscribe((kind) => {
         if (kind === 'start' && !store.get().pinnedRunId) store.set({ selectedSegment: '' });
-        renderLive();
+        syncTicker();
+        if (visible) renderLive();
     });
-    const ticker = setInterval(() => { if (rec.isRunning()) renderLive(); }, 1000);
+    syncTicker();
 
     store.subscribe((state, changed) => {
         if (changed.has('view') && state.compact && state.sheet) store.set({ sheet: false });
@@ -776,7 +795,10 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         scheduleReload.cancel();
         onResize.cancel?.();
         resizeObserver?.disconnect();
-        clearInterval(ticker);
+        if (ticker !== null) {
+            clearInterval(ticker);
+            ticker = null;
+        }
         unsubscribeSource();
         unsubscribeRecorder();
         compactMql?.removeEventListener?.('change', syncCompact);
@@ -788,11 +810,17 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
 
     return {
         show(showOpts) {
+            visible = true;
             applyOpts(showOpts);
             syncCompact();
+            syncTicker();
+            if (rec.isRunning()) renderLive();
             flowView.onShow?.();
         },
-        hide() {},
+        hide() {
+            visible = false;
+            syncTicker();
+        },
         update(nextOpts) {
             applyOpts(nextOpts);
         },

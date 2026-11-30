@@ -335,7 +335,7 @@ export function createCharactersView(app) {
                             },
                         },
                         thumb
-                            ? h('img', { class: 'sdlens-char-thumb', src: thumb, alt: profile.name })
+                            ? h('img', { class: 'sdlens-char-thumb', src: thumb, alt: profile.name, loading: 'lazy', decoding: 'async' })
                             : h('div', { class: 'sdlens-char-thumb' }),
                         h('div', { class: 'sdlens-char-meta' },
                             h('div', { class: 'sdlens-char-name', text: profile.name }),
@@ -412,7 +412,7 @@ export function createCharactersView(app) {
                         dataset: { sdRole: 'ref-item', refPath: ref.path },
                     },
                     h('div', { class: 'sdlens-ref-thumb' },
-                        h('img', { src: ref.path, alt: ref.label || draftProfile.name }),
+                        h('img', { src: ref.path, alt: ref.label || draftProfile.name, loading: 'lazy', decoding: 'async' }),
                         removeBtn),
                     h('div', { class: 'sdlens-ref-body' }, labelInput));
                 }));

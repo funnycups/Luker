@@ -1351,6 +1351,9 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
             if (closed) return;
             closed = true;
             clearTimers();
+            cachedList = [];
+            cachedDetail = null;
+            pendingImageRegistry.clear();
             if (eventSource) {
                 try { eventSource.close(); } catch { /* ignore */ }
                 eventSource = null;
@@ -1539,6 +1542,7 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
             clearTimers();
             currentDetailSearch = '';
             cachedDetail = null;
+            pendingImageRegistry.clear();
             const listResult = await fetchList(currentSearch);
             if (closed) return;
             renderListResult(content, listResult);

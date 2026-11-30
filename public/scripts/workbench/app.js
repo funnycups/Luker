@@ -95,6 +95,7 @@ export function mountWorkbench({
     let destroyed = false;
     let toastTimer = 0;
     let shown = !startCollapsed;
+    let dirtyWhileCollapsed = startCollapsed;
     let current = null;
     let lastRailSignature = '';
     let lastScrolledActiveTab = '';
@@ -128,14 +129,21 @@ export function mountWorkbench({
         startCollapsed,
         pillVisible: () => settings.pill !== false,
         onExpand: () => {
-            if (!shown) { shown = true; showPage(); }
+            if (!shown) {
+                shown = true;
+                showPage();
+            } else {
+                current?.show?.();
+            }
             paintRail({ scrollActive: true });
+            dirtyWhileCollapsed = false;
             load();
         },
         onLayout: (info) => {
             current?.onLayout?.(info);
         },
         onCollapse: () => {
+            current?.hide?.();
             for (const p of Object.values(corePages)) p.onCollapse?.();
             const dirtyList = dirtyWorkspaces();
             if (dirtyList.length > 0) {
@@ -463,7 +471,14 @@ export function mountWorkbench({
         for (const w of workspaceViews.values()) w.onSnapshot?.();
     }
 
-    const scheduleLoad = debounce(() => load(), 400);
+    const scheduleLoad = debounce(() => {
+        if (destroyed) return;
+        if (win.isCollapsed()) {
+            dirtyWhileCollapsed = true;
+            return;
+        }
+        void load();
+    }, 400);
     const unsubscribeSource = activeSource.subscribe?.(() => scheduleLoad()) || (() => {});
 
     const unsubscribeRegistry = registry.subscribe(() => {
@@ -518,7 +533,12 @@ export function mountWorkbench({
         showPage();
         win.focus();
     }
-    load();
+    if (!win.isCollapsed()) {
+        dirtyWhileCollapsed = false;
+        load();
+    } else if (!dirtyWhileCollapsed) {
+        dirtyWhileCollapsed = true;
+    }
 
     return {
         close,

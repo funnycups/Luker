@@ -1109,6 +1109,8 @@ export function createStudioView(app) {
                     ? h('img', {
                         src: selected.imageUrl,
                         alt: selected.prompt,
+                        loading: 'lazy',
+                        decoding: 'async',
                         style: { width: '100%', borderRadius: 'var(--lw-r)', border: '1px solid var(--lw-border-strong)' },
                     })
                     : h('div', { class: 'sdlens-pre', text: selected.error || i18n('Failed') }),
@@ -1152,7 +1154,7 @@ export function createStudioView(app) {
                     },
                 },
                 img.status === 'ready' && img.imageUrl
-                    ? h('img', { src: img.imageUrl, alt: img.prompt })
+                    ? h('img', { src: img.imageUrl, alt: img.prompt, loading: 'lazy', decoding: 'async' })
                     : h('div', { style: { padding: '8px', fontSize: '11px', color: 'var(--lw-danger)' }, text: img.error || i18n('Failed') })))));
     }
 
