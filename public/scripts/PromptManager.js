@@ -14,6 +14,7 @@ import { t } from './i18n.js';
 import { showUndoToast } from './undo-toast.js';
 import { estimateTotalTokensFromCache } from './util/prompt-token-estimate.js';
 import { INJECTION_POSITION, getPromptInjectionPosition } from './prompt-injections.js';
+import { createSingleFlightCoalescer } from './lib/prompt-dry-run-coalescer.js';
 
 function debouncePromise(func, delay) {
     let timeoutId;
@@ -518,6 +519,9 @@ class PromptManager {
         this.renderRequestId = 0;
         this._listItemsPopulatedInShellRender = false;
         this.deferredTryGenerateRequestId = 0;
+        this._pendingDryRunOnVisible = false;
+        this._visibilityObserver = null;
+        this._tryGenerateCoalescer = createSingleFlightCoalescer(() => this.tryGenerate());
         /**
          * Schedules the dry-run Generate that powers token-count display.
          *
@@ -573,6 +577,7 @@ class PromptManager {
         this.tokenHandler = this.tokenHandler || new TokenHandler(() => { throw new Error('Token handler not set'); });
         this.serviceSettings = serviceSettings;
         this.containerElement = document.getElementById(this.configuration.containerIdentifier);
+        this.#observeContainerVisibility();
 
         if ('global' === this.configuration.promptOrder.strategy) this.activeCharacter = { id: this.configuration.promptOrder.dummyId };
 
@@ -1527,16 +1532,50 @@ class PromptManager {
         });
     }
 
+    #isContainerHidden() {
+        return typeof ResizeObserver === 'function'
+            && this.containerElement instanceof HTMLElement
+            && this.containerElement.isConnected
+            && this.containerElement.offsetParent === null;
+    }
+
+    #observeContainerVisibility() {
+        if (this._visibilityObserver) {
+            this._visibilityObserver.disconnect();
+            this._visibilityObserver = null;
+        }
+        if (typeof ResizeObserver !== 'function' || !(this.containerElement instanceof HTMLElement)) {
+            return;
+        }
+        this._visibilityObserver = new ResizeObserver((entries) => {
+            if (!this._pendingDryRunOnVisible) {
+                return;
+            }
+            const isVisible = entries.some((entry) => entry.contentRect.width > 0 && entry.contentRect.height > 0);
+            if (!isVisible) {
+                return;
+            }
+            this._pendingDryRunOnVisible = false;
+            this.scheduleDeferredTryGenerate(this.renderRequestId);
+        });
+        this._visibilityObserver.observe(this.containerElement);
+    }
+
     async runDeferredTryGenerate(requestId) {
         if (requestId !== this.renderRequestId) {
             return;
         }
+        if (this.#isContainerHidden()) {
+            this._pendingDryRunOnVisible = true;
+            return;
+        }
+        this._pendingDryRunOnVisible = false;
 
         const dryRunRequestId = ++this.deferredTryGenerateRequestId;
         const fillingProfileId = `prompt-manager-filling-context-${dryRunRequestId}`;
         this.profileStart(fillingProfileId);
         try {
-            await this.tryGenerate();
+            await this._tryGenerateCoalescer.trigger();
         } finally {
             this.profileEnd(fillingProfileId);
         }
@@ -1559,10 +1598,15 @@ class PromptManager {
     async scheduleTokenUpdate() {
         if (main_api !== 'openai') return;
         if ('character' === this.configuration.promptOrder.strategy && null === this.activeCharacter) return;
+        if (this.#isContainerHidden()) {
+            this._pendingDryRunOnVisible = true;
+            return;
+        }
+        this._pendingDryRunOnVisible = false;
 
         const tokenUpdateId = ++this.deferredTryGenerateRequestId;
         try {
-            await this.tryGenerate();
+            await this._tryGenerateCoalescer.trigger();
         } catch {
             // Ignore errors from dry run
         }
