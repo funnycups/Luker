@@ -20,42 +20,75 @@ const SETTLED_META_RETENTION_MS = 60_000;
 const responseMetaStore = new WeakMap();
 
 /**
- * Header-keyed fallback index (`requestId -> metaSlot`) used when an outer
- * `window.fetch` wrapper returns a newly constructed `Response` preserving the
- * `x-luker-request-id` / `x-luker-generation-id` headers.
+ * Request-ID index (`requestId -> metaSlot`) used when an outer `window.fetch`
+ * wrapper returns a newly constructed `Response` (either preserving the
+ * `x-luker-request-id` / `x-luker-generation-id` headers, or correlated via
+ * `bindLukerResponseMeta` / explicit `requestId`).
  * @type {Map<string, { latest: object | null, listeners: Set<(meta: object) => void> }>}
  */
 const responseMetaByRequestId = new Map();
 
-function resolveResponseMetaSlot(response) {
-    if (!response || (typeof response !== 'object' && typeof response !== 'function')) return null;
-    const direct = responseMetaStore.get(response);
-    if (direct) return direct;
-    const headers = response.headers;
-    if (headers && typeof headers.get === 'function') {
-        const reqId = String(
-            headers.get(RESPONSE_META_REQUEST_ID_HEADER)
-            || headers.get(RESPONSE_META_GENERATION_ID_HEADER)
-            || '',
-        ).trim();
-        if (reqId) {
-            const byId = responseMetaByRequestId.get(reqId);
-            if (byId) {
-                responseMetaStore.set(response, byId);
-                return byId;
+function resolveResponseMetaSlot(response, requestId = '') {
+    const isObjectResponse = Boolean(response && (typeof response === 'object' || typeof response === 'function'));
+    if (isObjectResponse) {
+        const direct = responseMetaStore.get(response);
+        if (direct) return direct;
+        const headers = response.headers;
+        if (headers && typeof headers.get === 'function') {
+            const reqId = String(
+                headers.get(RESPONSE_META_REQUEST_ID_HEADER)
+                || headers.get(RESPONSE_META_GENERATION_ID_HEADER)
+                || '',
+            ).trim();
+            if (reqId) {
+                const byId = responseMetaByRequestId.get(reqId);
+                if (byId) {
+                    responseMetaStore.set(response, byId);
+                    return byId;
+                }
             }
+        }
+    }
+    const explicitId = String(requestId || '').trim();
+    if (explicitId) {
+        const byExplicitId = responseMetaByRequestId.get(explicitId);
+        if (byExplicitId) {
+            if (isObjectResponse) {
+                responseMetaStore.set(response, byExplicitId);
+            }
+            return byExplicitId;
         }
     }
     return null;
 }
 
 /**
+ * Bind an externally constructed `Response` (e.g., returned by an outer
+ * `window.fetch` wrapper that stripped custom headers) to an active or
+ * recently settled WS metadata slot using its request correlation ID.
+ * Returns `false` when no matching metadata slot exists.
+ * @param {Response|null|undefined} response
+ * @param {string} requestId
+ * @returns {boolean}
+ */
+export function bindLukerResponseMeta(response, requestId) {
+    if (!response || (typeof response !== 'object' && typeof response !== 'function')) return false;
+    const normalizedId = String(requestId || '').trim();
+    if (!normalizedId) return false;
+    const slot = responseMetaByRequestId.get(normalizedId);
+    if (!slot) return false;
+    responseMetaStore.set(response, slot);
+    return true;
+}
+
+/**
  * Read the latest out-of-band Luker metadata received for a proxied Response.
  * @param {Response|null|undefined} response
+ * @param {string} [requestId] Optional correlation request ID fallback when custom headers were stripped
  * @returns {object|null}
  */
-export function getLukerResponseMeta(response) {
-    const slot = resolveResponseMetaSlot(response);
+export function getLukerResponseMeta(response, requestId = '') {
+    const slot = resolveResponseMetaSlot(response, requestId);
     return slot?.latest ? { ...slot.latest } : null;
 }
 
@@ -64,11 +97,12 @@ export function getLukerResponseMeta(response) {
  * Response. Invokes `listener` immediately when metadata has already arrived.
  * @param {Response|null|undefined} response
  * @param {(meta: object) => void} listener
+ * @param {string} [requestId] Optional correlation request ID fallback when custom headers were stripped
  * @returns {() => void} Disposer
  */
-export function onLukerResponseMeta(response, listener) {
-    if (!response || typeof listener !== 'function') return () => {};
-    const slot = resolveResponseMetaSlot(response);
+export function onLukerResponseMeta(response, listener, requestId = '') {
+    if ((!response && !requestId) || typeof listener !== 'function') return () => {};
+    const slot = resolveResponseMetaSlot(response, requestId);
     if (!slot) return () => {};
     if (slot.latest) {
         try {
@@ -81,15 +115,20 @@ export function onLukerResponseMeta(response, listener) {
     return () => { slot.listeners.delete(listener); };
 }
 
-function readTransientSessionHeader(headers) {
+function readHeaderCaseInsensitive(headers, targetName) {
     if (!headers || typeof headers !== 'object') return undefined;
+    const targetLower = String(targetName || '').toLowerCase();
     for (const [key, value] of Object.entries(headers)) {
-        if (String(key).toLowerCase() === TRANSIENT_SESSION_HEADER.toLowerCase()) {
+        if (String(key).toLowerCase() === targetLower) {
             const normalized = String(value ?? '').trim();
             return normalized || undefined;
         }
     }
     return undefined;
+}
+
+function readTransientSessionHeader(headers) {
+    return readHeaderCaseInsensitive(headers, TRANSIENT_SESSION_HEADER);
 }
 // Client-side stale-connection detector. The server pings on a fixed cadence
 // (see src/ws-delivery.js WS_SERVER_PING_INTERVAL_MS = 30_000). If we haven't
@@ -774,13 +813,16 @@ export function installFetchProxy(delivery, options = {}) {
         const callerHeaders = init?.headers;
         const normalizedHeaders = callerHeaders instanceof Headers
             ? Object.fromEntries(callerHeaders.entries())
-            : (callerHeaders || {});
+            : Array.isArray(callerHeaders)
+                ? Object.fromEntries(callerHeaders)
+                : (callerHeaders || {});
         const transientSessionId = readTransientSessionHeader(normalizedHeaders);
+        const callerHeaderRequestId = readHeaderCaseInsensitive(normalizedHeaders, RESPONSE_META_REQUEST_ID_HEADER);
         // Client-provided request id: reuse body.luker_generation.job_id when
-        // caller pre-generated one (openai.js:4201 does this so it can poll
-        // /jobs/status?id= with the same uuid). Otherwise mint a fresh one
-        // and let the server echo it via x-luker-generation-id.
-        let requestId = uuidv4();
+        // caller pre-generated one, else caller's x-luker-request-id header,
+        // else mint a fresh uuid and let the server echo it via
+        // x-luker-generation-id.
+        let bodyJobId = '';
         let requestTimeoutMs = 0;
         let isStreamRequest = false;
         try {
@@ -788,15 +830,22 @@ export function installFetchProxy(delivery, options = {}) {
             if (typeof b === 'string') {
                 const parsed = JSON.parse(b);
                 isStreamRequest = Boolean(parsed?.stream || parsed?.streaming);
-                const bodyId = String(parsed?.luker_generation?.job_id || '').trim();
-                if (bodyId) requestId = bodyId;
+                bodyJobId = String(parsed?.luker_generation?.job_id || '').trim();
                 const bodyTimeout = Number(parsed?.luker_generation?.request_timeout_ms);
                 if (!transientSessionId && Number.isFinite(bodyTimeout) && bodyTimeout > 0) {
                     requestTimeoutMs = Math.floor(bodyTimeout);
                 }
             }
-        } catch { /* body not JSON or unparseable — keep the minted uuid */ }
-        const headers = { ...normalizedHeaders, 'x-luker-request-id': requestId };
+        } catch { /* body not JSON or unparseable — keep caller header or minted uuid */ }
+        const clientCorrelationId = bodyJobId || callerHeaderRequestId || '';
+        let requestId = clientCorrelationId || uuidv4();
+        const sanitizedHeaders = {};
+        for (const [key, value] of Object.entries(normalizedHeaders)) {
+            if (String(key).toLowerCase() !== RESPONSE_META_REQUEST_ID_HEADER) {
+                sanitizedHeaders[key] = value;
+            }
+        }
+        const headers = { ...sanitizedHeaders, [RESPONSE_META_REQUEST_ID_HEADER]: requestId };
         const httpResp = await originalFetch(url, { ...(init || {}), headers });
         if (!httpResp.ok) return httpResp;
         try { await httpResp.clone().json(); } catch { /* body may be empty */ }
@@ -814,18 +863,26 @@ export function installFetchProxy(delivery, options = {}) {
             latest: null,
             listeners: new Set(),
         };
+        const metaKeys = new Set([requestId]);
+        if (clientCorrelationId && clientCorrelationId !== requestId) {
+            metaKeys.add(clientCorrelationId);
+        }
         let metaCleanupTimer = null;
         const scheduleMetaCleanup = () => {
             if (metaCleanupTimer) return;
             metaCleanupTimer = setTimeout(() => {
                 metaCleanupTimer = null;
-                if (responseMetaByRequestId.get(requestId) === metaSlot) {
-                    responseMetaByRequestId.delete(requestId);
+                for (const key of metaKeys) {
+                    if (responseMetaByRequestId.get(key) === metaSlot) {
+                        responseMetaByRequestId.delete(key);
+                    }
                 }
             }, SETTLED_META_RETENTION_MS);
             if (typeof metaCleanupTimer?.unref === 'function') metaCleanupTimer.unref();
         };
-        responseMetaByRequestId.set(requestId, metaSlot);
+        for (const key of metaKeys) {
+            responseMetaByRequestId.set(key, metaSlot);
+        }
         const { stream, headPromise } = delivery.subscribe(requestId, initialHeaders, {
             transientSessionId,
             timeoutMs: requestTimeoutMs,

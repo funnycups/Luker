@@ -64,7 +64,7 @@ import { getNetworkProxy } from './extensions/connection-manager/network-proxy.j
 import { withProfileRetry } from './extensions/connection-manager/profile-retry.js';
 
 import { getEventSourceStream } from './sse-stream.js';
-import { getLukerResponseMeta, onLukerResponseMeta } from './ws-delivery.js';
+import { bindLukerResponseMeta, getLukerResponseMeta, onLukerResponseMeta } from './ws-delivery.js';
 import { createGenerationMetaTracker } from './lib/response-meta-subscription.js';
 import { chat_completion_sources, extractStreamingReply } from './lib/openai-streaming-reply.js';
 export { chat_completion_sources };
@@ -4241,6 +4241,8 @@ export function isChatCompletionResponseEmpty(data, chatCompletionSource = null)
  *   installed by third-party scripts (non-streaming tool-call consumption
  *   hooks, etc.) transform the payload. The empty-response peek inside
  *   the fetcher parses a clone and must never feed the caller.
+ * @property {string} requestId Correlation ID sent in the request payload and
+ *   header so WS metadata lookup survives header-stripping fetch wrappers.
  */
 
 /**
@@ -4280,17 +4282,35 @@ async function postChatCompletionGenerateRequest(requestBody, signal, {
         ? { ...requestBodyWithTimeout, network_proxy: networkProxy }
         : requestBodyWithTimeout;
 
+    let activeRequestId = '';
     const response = await withProfileRetry(async () => {
         const preparedPayload = unescapeMacroBracesInRequestData(requestBodyWithProxy);
         if (typeof onPreparedRequest === 'function') {
             onPreparedRequest({ requestApi: 'openai', payload: JSON.parse(JSON.stringify(preparedPayload)) });
         }
+        const existingJobId = String(preparedPayload?.luker_generation?.job_id || '').trim();
+        const correlationRequestId = existingJobId || uuidv4();
+        activeRequestId = correlationRequestId;
+        const outboundPayload = existingJobId
+            ? preparedPayload
+            : {
+                ...preparedPayload,
+                luker_generation: {
+                    ...(preparedPayload?.luker_generation || {}),
+                    job_id: correlationRequestId,
+                },
+            };
         const r = await fetch('/api/backends/chat-completions/generate', {
             method: 'POST',
-            body: JSON.stringify(preparedPayload),
-            headers: { ...getRequestHeaders(), ...sessionHeaders },
+            body: JSON.stringify(outboundPayload),
+            headers: {
+                ...getRequestHeaders(),
+                ...sessionHeaders,
+                'x-luker-request-id': correlationRequestId,
+            },
             signal,
         });
+        bindLukerResponseMeta(r, correlationRequestId);
         if (!shouldDetectEmpty || !r.ok) return r;
 
         // Clone and await body completion FIRST so the WS `meta` frame (emitted
@@ -4308,7 +4328,7 @@ async function postChatCompletionGenerateRequest(requestBody, signal, {
         // its authoritative out-of-band WS meta instead of inspecting Attempt 1's
         // raw HTTP body (which may have been repaired by a backend retry or
         // explicitly rejected with a parse/abort/network error).
-        const ptMeta = getLukerResponseMeta(r)?.plain_text_function_call;
+        const ptMeta = getLukerResponseMeta(r, correlationRequestId)?.plain_text_function_call;
         if (ptMeta?.enabled) {
             if (ptMeta.status === 'parsed'
                 || ptMeta.status === 'parse_failed'
@@ -4358,7 +4378,7 @@ async function postChatCompletionGenerateRequest(requestBody, signal, {
         throw err;
     }
 
-    return { response };
+    return { response, requestId: activeRequestId };
 }
 
 /**
@@ -4549,7 +4569,7 @@ async function sendOpenAIRequest(type, messages, signal, {
             });
         }
     }
-    const { response } = await postChatCompletionGenerateRequest(requestBody, signal, {
+    const { response, requestId: responseRequestId } = await postChatCompletionGenerateRequest(requestBody, signal, {
         apiPresetName,
         transientSessionId,
         onPreparedRequest,
@@ -4598,7 +4618,7 @@ async function sendOpenAIRequest(type, messages, signal, {
                     }
                 }
                 if (plainTextActive) {
-                    const ptMeta = getLukerResponseMeta(response)?.plain_text_function_call || null;
+                    const ptMeta = getLukerResponseMeta(response, responseRequestId)?.plain_text_function_call || null;
                     try {
                         data = applyBackendPlainTextResultToNonStreamData(data, ptMeta);
                         if (ptMeta?.enabled && (ptMeta.status === 'parsed' || (ptMeta.replacedTurn && typeof ptMeta.replacedTurn === 'object'))) {
@@ -4749,7 +4769,7 @@ async function sendOpenAIRequest(type, messages, signal, {
             // flashes into the chat bubble while streaming. Parsing, validation,
             // and retries run exclusively on the backend.
             let streamDisplayMask = null;
-            let latestPlainTextMeta = getLukerResponseMeta(response)?.plain_text_function_call || null;
+            let latestPlainTextMeta = getLukerResponseMeta(response, responseRequestId)?.plain_text_function_call || null;
             const ensureDisplayMask = (ptMeta) => {
                 if (ptMeta && typeof ptMeta === 'object') {
                     latestPlainTextMeta = ptMeta;
@@ -4766,7 +4786,7 @@ async function sendOpenAIRequest(type, messages, signal, {
                     if (meta?.plain_text_function_call) {
                         ensureDisplayMask(meta.plain_text_function_call);
                     }
-                })
+                }, responseRequestId)
                 : () => {};
 
             let plainTextToolCallFinalized = false;
@@ -4775,7 +4795,7 @@ async function sendOpenAIRequest(type, messages, signal, {
                     return false;
                 }
                 plainTextToolCallFinalized = true;
-                const ptMeta = getLukerResponseMeta(response)?.plain_text_function_call || latestPlainTextMeta;
+                const ptMeta = getLukerResponseMeta(response, responseRequestId)?.plain_text_function_call || latestPlainTextMeta;
                 if (!ptMeta?.enabled || ptMeta.status === 'pending') {
                     throw new Error('Plain-text function call evaluation metadata was missing or incomplete.');
                 }
@@ -5001,7 +5021,7 @@ async function sendOpenAIRequest(type, messages, signal, {
             }
 
             if (plainTextActive) {
-                const ptMeta = getLukerResponseMeta(response)?.plain_text_function_call || null;
+                const ptMeta = getLukerResponseMeta(response, responseRequestId)?.plain_text_function_call || null;
                 try {
                     data = applyBackendPlainTextResultToNonStreamData(data, ptMeta);
                 } catch (err) {
