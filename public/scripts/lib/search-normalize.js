@@ -1,8 +1,4 @@
-import { normalizeLookupText } from '../util/lookup-name.js';
-
-// Characters guaranteed unchanged by NFC + variation-selector strip + NFD + [\u0300-\u036f] strip:
-// ASCII, CJK punctuation (excluding U+302A..U+302F combining tone marks), CJK Unified Ideographs, Fullwidth forms.
-const NEEDS_UNICODE_FOLD_RE = /[^\x00-\x7f\u3000-\u3029\u3030-\u303f\u4e00-\u9fff\uff00-\uffef]/;
+const VARIATION_SELECTORS_RE = /[\uFE0E\uFE0F\u{E0100}-\u{E01EF}]/gu;
 const COMBINING_DIACRITICS_RE = /[\u0300-\u036f]/g;
 
 /**
@@ -13,8 +9,9 @@ export const SELECT2_AJAX_PAGE_SIZE = 50;
 
 /**
  * Normalizes text for case-insensitive and accent-insensitive matching.
- * Takes a zero-NFD fast path for ASCII/CJK strings while remaining identical
- * to full Unicode NFC/NFD folding for accented Latin, Kana, Hangul, and emoji.
+ * Directly decomposes with native NFD (skipping the redundant NFC pass since
+ * NFD(NFC(x)) === NFD(x) and variation selectors have combining class 0), then
+ * strips variation selectors and combining diacritical marks before lowercasing.
  *
  * @param {unknown} value
  * @returns {string}
@@ -27,10 +24,11 @@ export function normalizeSearchText(value) {
     if (!text) {
         return '';
     }
-    if (!NEEDS_UNICODE_FOLD_RE.test(text)) {
-        return text.toLowerCase();
-    }
-    return normalizeLookupText(text).normalize('NFD').replace(COMBINING_DIACRITICS_RE, '').toLowerCase();
+    return text
+        .normalize('NFD')
+        .replace(VARIATION_SELECTORS_RE, '')
+        .replace(COMBINING_DIACRITICS_RE, '')
+        .toLowerCase();
 }
 
 /**

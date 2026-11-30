@@ -87,4 +87,31 @@ describe('keywordSearchWorldInfo and FilterHelper.wiSearchFilter', () => {
         expect(helper.getScore(FILTER_TYPES.WORLD_INFO_SEARCH, 0)).toBe(0);
         expect(helper.getScore(FILTER_TYPES.WORLD_INFO_SEARCH, 2)).toBe(5);
     });
+
+    test('keywordSearchWorldInfo caches normalized entry fields across repeat searches and invalidates on in-place mutation', () => {
+        const mutable = [
+            { uid: 10, comment: 'Initial·Title', key: ['alpha'], keysecondary: ['sec'], content: '艾丽丝·Long body mentioning lantern', group: 'g1', position: 0 },
+        ];
+
+        expect(keywordSearchWorldInfo(mutable, 'lantern')).toHaveLength(1);
+        // Warm all scopes with a miss so every field is cached.
+        expect(keywordSearchWorldInfo(mutable, 'missing-first')).toHaveLength(0);
+
+        const toLowerSpy = jest.spyOn(String.prototype, 'toLowerCase');
+        try {
+            // Subsequent search on unchanged entry only normalizes the query, not entry fields.
+            expect(keywordSearchWorldInfo(mutable, 'missing-second')).toHaveLength(0);
+            expect(toLowerSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            toLowerSpy.mockRestore();
+        }
+
+        // In-place scalar and array mutations must immediately reflect in search results.
+        mutable[0].content = 'Updated body mentioning compass';
+        expect(keywordSearchWorldInfo(mutable, 'lantern')).toHaveLength(0);
+        expect(keywordSearchWorldInfo(mutable, 'compass')).toHaveLength(1);
+
+        mutable[0].key.push('beta-trigger');
+        expect(keywordSearchWorldInfo(mutable, 'beta-trigger').map(r => r.score)).toEqual([0]);
+    });
 });

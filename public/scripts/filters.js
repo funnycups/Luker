@@ -246,14 +246,60 @@ function parseWorldInfoKeywordSearch(searchValue, { advancedSyntax = false } = {
     return clauses;
 }
 
+const entrySearchFieldCache = new WeakMap();
+
+function arraysShallowEqual(a, b) {
+    if (a === b) return true;
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
 function createLazyWorldInfoKeywordSearchFields(entry) {
+    if (entry && typeof entry === 'object') {
+        let cached = entrySearchFieldCache.get(entry);
+        if (!cached) {
+            cached = {
+                entry,
+                commentSrc: undefined,
+                keySnapshot: null,
+                keySecondarySnapshot: null,
+                titleCandidates: null,
+                groupSrc: undefined,
+                groupCandidates: null,
+                contentSrc: undefined,
+                contentCandidates: null,
+                uidSrc: undefined,
+                uidCandidates: null,
+                automationIdSrc: undefined,
+                automationIdCandidates: null,
+                positionSrc: undefined,
+                roleSrc: undefined,
+                roleCandidates: null,
+            };
+            entrySearchFieldCache.set(entry, cached);
+        }
+        return cached;
+    }
+
     return {
         entry,
+        commentSrc: undefined,
+        keySnapshot: null,
+        keySecondarySnapshot: null,
         titleCandidates: null,
+        groupSrc: undefined,
         groupCandidates: null,
+        contentSrc: undefined,
         contentCandidates: null,
+        uidSrc: undefined,
         uidCandidates: null,
+        automationIdSrc: undefined,
         automationIdCandidates: null,
+        positionSrc: undefined,
+        roleSrc: undefined,
         roleCandidates: null,
     };
 }
@@ -261,47 +307,74 @@ function createLazyWorldInfoKeywordSearchFields(entry) {
 function getFieldCandidates(fields, scope) {
     const entry = fields.entry;
     switch (scope) {
-        case WORLD_INFO_KEYWORD_SEARCH_SCOPES.TITLE:
-            if (fields.titleCandidates === null) {
-                const raw = [String(entry?.comment || '').trim()];
-                if (Array.isArray(entry?.key)) {
-                    for (let i = 0; i < entry.key.length; i++) raw.push(entry.key[i]);
+        case WORLD_INFO_KEYWORD_SEARCH_SCOPES.TITLE: {
+            const comment = entry?.comment;
+            const key = Array.isArray(entry?.key) ? entry.key : null;
+            const keysecondary = Array.isArray(entry?.keysecondary) ? entry.keysecondary : null;
+            if (fields.titleCandidates === null
+                || fields.commentSrc !== comment
+                || !arraysShallowEqual(fields.keySnapshot, key)
+                || !arraysShallowEqual(fields.keySecondarySnapshot, keysecondary)) {
+                const raw = [String(comment || '').trim()];
+                if (key) {
+                    for (let i = 0; i < key.length; i++) raw.push(key[i]);
                 }
-                if (Array.isArray(entry?.keysecondary)) {
-                    for (let i = 0; i < entry.keysecondary.length; i++) raw.push(entry.keysecondary[i]);
+                if (keysecondary) {
+                    for (let i = 0; i < keysecondary.length; i++) raw.push(keysecondary[i]);
                 }
+                fields.commentSrc = comment;
+                fields.keySnapshot = key ? key.slice() : null;
+                fields.keySecondarySnapshot = keysecondary ? keysecondary.slice() : null;
                 fields.titleCandidates = normalizeWorldInfoKeywordSearchCandidates(raw);
             }
             return fields.titleCandidates;
-        case WORLD_INFO_KEYWORD_SEARCH_SCOPES.GROUP:
-            if (fields.groupCandidates === null) {
-                fields.groupCandidates = normalizeWorldInfoKeywordSearchCandidates(entry?.group);
+        }
+        case WORLD_INFO_KEYWORD_SEARCH_SCOPES.GROUP: {
+            const group = entry?.group;
+            if (fields.groupCandidates === null || fields.groupSrc !== group) {
+                fields.groupSrc = group;
+                fields.groupCandidates = normalizeWorldInfoKeywordSearchCandidates(group);
             }
             return fields.groupCandidates;
-        case WORLD_INFO_KEYWORD_SEARCH_SCOPES.CONTENT:
-            if (fields.contentCandidates === null) {
-                fields.contentCandidates = normalizeWorldInfoKeywordSearchCandidates(entry?.content);
+        }
+        case WORLD_INFO_KEYWORD_SEARCH_SCOPES.CONTENT: {
+            const content = entry?.content;
+            if (fields.contentCandidates === null || fields.contentSrc !== content) {
+                fields.contentSrc = content;
+                fields.contentCandidates = normalizeWorldInfoKeywordSearchCandidates(content);
             }
             return fields.contentCandidates;
-        case WORLD_INFO_KEYWORD_SEARCH_SCOPES.UID:
-            if (fields.uidCandidates === null) {
-                fields.uidCandidates = normalizeWorldInfoKeywordSearchCandidates(entry?.uid);
+        }
+        case WORLD_INFO_KEYWORD_SEARCH_SCOPES.UID: {
+            const uid = entry?.uid;
+            if (fields.uidCandidates === null || fields.uidSrc !== uid) {
+                fields.uidSrc = uid;
+                fields.uidCandidates = normalizeWorldInfoKeywordSearchCandidates(uid);
             }
             return fields.uidCandidates;
-        case WORLD_INFO_KEYWORD_SEARCH_SCOPES.AUTOMATION_ID:
-            if (fields.automationIdCandidates === null) {
-                fields.automationIdCandidates = normalizeWorldInfoKeywordSearchCandidates(entry?.automationId);
+        }
+        case WORLD_INFO_KEYWORD_SEARCH_SCOPES.AUTOMATION_ID: {
+            const automationId = entry?.automationId;
+            if (fields.automationIdCandidates === null || fields.automationIdSrc !== automationId) {
+                fields.automationIdSrc = automationId;
+                fields.automationIdCandidates = normalizeWorldInfoKeywordSearchCandidates(automationId);
             }
             return fields.automationIdCandidates;
-        case WORLD_INFO_KEYWORD_SEARCH_SCOPES.ROLE:
-            if (fields.roleCandidates === null) {
+        }
+        case WORLD_INFO_KEYWORD_SEARCH_SCOPES.ROLE: {
+            const position = entry?.position;
+            const role = entry?.role;
+            if (fields.roleCandidates === null || fields.positionSrc !== position || fields.roleSrc !== role) {
                 // Injection role only carries meaning on @Depth entries; other positions ignore entry.role
                 // entirely, so we expose no candidates for them and let role:* miss cleanly.
-                const isAtDepth = Number(entry?.position) === WI_POSITION_AT_DEPTH;
-                const roleName = isAtDepth ? WI_INJECTION_ROLE_NAMES[Number(entry?.role ?? 0)] : null;
+                const isAtDepth = Number(position) === WI_POSITION_AT_DEPTH;
+                const roleName = isAtDepth ? WI_INJECTION_ROLE_NAMES[Number(role ?? 0)] : null;
+                fields.positionSrc = position;
+                fields.roleSrc = role;
                 fields.roleCandidates = roleName ? [roleName] : [];
             }
             return fields.roleCandidates;
+        }
         default:
             return [];
     }
