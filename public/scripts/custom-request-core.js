@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { ProtocolParseError, createProtocolStreamParser, isParsedTurnEmpty, parseCompatChatCompletionResponse, resolveWireProtocol } from './lib/protocol-parser/index.js';
+import { reconcileGeminiStickyToggles } from './lib/capabilities/index.js';
 import { unescapeMacroBracesInRequestData } from './macros/util/escape.js';
 import EventSourceStream from './lib/event-source-stream.js';
 import {
@@ -596,7 +597,12 @@ export function createCompletionServices({
             const data = await createGenerationParameters(settings, overridePayload.model, 'quiet', overridePayload.messages);
             const payload = data.generate_data;
 
-            return this.createRequestData({ ...payload, ...overridePayload });
+            const merged = this.createRequestData({ ...payload, ...overridePayload });
+            reconcileGeminiStickyToggles(merged, {
+                reconcileRequestImages: !Object.hasOwn(overridePayload, 'request_images'),
+                reconcileWebSearch: !Object.hasOwn(overridePayload, 'enable_web_search'),
+            });
+            return merged;
         }
     }
 

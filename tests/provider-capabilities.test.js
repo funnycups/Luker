@@ -11,6 +11,7 @@ import {
     resolveReasoningEffort,
     validateChatRequest,
 } from '../public/scripts/lib/provider-capabilities.js';
+import { reconcileGeminiStickyToggles } from '../public/scripts/lib/capabilities/gemini.js';
 import { normalizeResponse } from '../public/scripts/generate-task.js';
 import { requestToolCallWithRetry, requestToolCallsWithRetry } from '../public/scripts/lib/iter-tool-calling.js';
 
@@ -163,6 +164,66 @@ describe('provider-capabilities (unified declarative schema & normalizer)', () =
                 hasFunctionTools: true,
                 enableWebSearch: true,
             })).toBeNull();
+        });
+
+        test('reconcileGeminiStickyToggles clears incompatible sticky toggles after hook tool injection or model switch without stripping tools', () => {
+            // Hook injects function tools on Gemini 2.5 with sticky enable_web_search
+            const injectedToolsBody = {
+                chat_completion_source: 'makersuite',
+                model: 'gemini-2.5-flash',
+                enable_web_search: true,
+                tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
+            };
+            reconcileGeminiStickyToggles(injectedToolsBody);
+            expect(injectedToolsBody.enable_web_search).toBe(false);
+            expect(injectedToolsBody.tools).toHaveLength(1);
+            expect(validateChatRequest({
+                source: 'makersuite',
+                model: injectedToolsBody.model,
+                enableWebSearch: injectedToolsBody.enable_web_search,
+                hasFunctionTools: true,
+            })).toBeNull();
+
+            // Hook overrides model from image-capable to text-only while request_images was sticky
+            const switchedModelBody = {
+                chat_completion_source: 'vertexai',
+                model: 'gemini-3.7-flash',
+                request_images: true,
+                enable_web_search: true,
+            };
+            reconcileGeminiStickyToggles(switchedModelBody);
+            expect(switchedModelBody.request_images).toBe(false);
+            expect(switchedModelBody.enable_web_search).toBe(true);
+
+            // Hook switches to model lacking web search while enable_web_search was sticky
+            const noSearchBody = {
+                chat_completion_source: 'makersuite',
+                model: 'gemini-3.1-flash-lite-image',
+                request_images: true,
+                enable_web_search: true,
+            };
+            reconcileGeminiStickyToggles(noSearchBody);
+            expect(noSearchBody.request_images).toBe(true);
+            expect(noSearchBody.enable_web_search).toBe(false);
+
+            // Plain-text tools do not conflict with native Google Search
+            const plainTextBody = {
+                chat_completion_source: 'makersuite',
+                model: 'gemini-2.5-flash',
+                enable_web_search: true,
+                tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
+            };
+            reconcileGeminiStickyToggles(plainTextBody, { plainTextTools: true });
+            expect(plainTextBody.enable_web_search).toBe(true);
+
+            // Explicit non-sticky override is preserved for backend validation
+            const explicitOverrideBody = {
+                chat_completion_source: 'makersuite',
+                model: 'gemini-2.5-flash',
+                request_images: true,
+            };
+            reconcileGeminiStickyToggles(explicitOverrideBody, { reconcileRequestImages: false });
+            expect(explicitOverrideBody.request_images).toBe(true);
         });
     });
 

@@ -477,3 +477,42 @@ export function validateGeminiRequest({
 
     return null;
 }
+
+/**
+ * Reconcile sticky UI feature toggles (`request_images`, `enable_web_search`)
+ * on Gemini / Vertex AI request payloads when model switches, hook overrides,
+ * or injected native function tools make a sticky checkbox incompatible with
+ * the active model. Never strips `tools` or explicit non-toggle fields.
+ *
+ * @param {Record<string, any>} requestBody Mutated in place
+ * @param {object} [options]
+ * @param {boolean} [options.plainTextTools=false]
+ * @param {boolean} [options.reconcileRequestImages=true]
+ * @param {boolean} [options.reconcileWebSearch=true]
+ * @returns {Record<string, any>}
+ */
+export function reconcileGeminiStickyToggles(requestBody, {
+    plainTextTools = false,
+    reconcileRequestImages = true,
+    reconcileWebSearch = true,
+} = {}) {
+    if (!requestBody || typeof requestBody !== 'object') return requestBody;
+    const source = String(requestBody.chat_completion_source || '').toLowerCase();
+    if (source !== 'makersuite' && source !== 'vertexai' && source !== 'gemini') {
+        return requestBody;
+    }
+    const caps = resolveGeminiCapabilities(requestBody.model);
+    if (reconcileRequestImages && requestBody.request_images && caps.media.imageOutput === 'unsupported') {
+        requestBody.request_images = false;
+    }
+    const hasNativeFunctionTools = !plainTextTools
+        && Array.isArray(requestBody.tools)
+        && requestBody.tools.some(tool => tool?.type === 'function');
+    if (reconcileWebSearch && requestBody.enable_web_search) {
+        if (caps.tools.webSearch === 'unsupported'
+            || (hasNativeFunctionTools && caps.tools.combineBuiltinAndFunction === 'unsupported')) {
+            requestBody.enable_web_search = false;
+        }
+    }
+    return requestBody;
+}

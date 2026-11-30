@@ -20,7 +20,7 @@ import {
     isParamAllowed,
     resolveReasoningEffort,
 } from './normalizer.js';
-import { resolveGeminiCapabilities, validateGeminiRequest } from './gemini.js';
+import { reconcileGeminiStickyToggles, resolveGeminiCapabilities, validateGeminiRequest } from './gemini.js';
 import { isClaudeForcedToolChoice, resolveClaudeCapabilities, validateClaudeRequest } from './claude.js';
 import { resolveOpenAICapabilities, validateOpenAIChatRequest } from './openai.js';
 import { resolveXaiCapabilities } from './xai.js';
@@ -42,6 +42,7 @@ export {
     isParamAllowed,
     normalizeCanonicalReasoningToken,
     normalizeModelBaseId,
+    reconcileGeminiStickyToggles,
     resolveReasoningEffort,
 };
 

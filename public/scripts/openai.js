@@ -74,6 +74,7 @@ import {
     resolveModelCapabilities,
     resolveModelContextWindow,
 } from './lib/provider-capabilities.js';
+import { reconcileGeminiStickyToggles } from './lib/capabilities/index.js';
 import {
     ProtocolParseError,
     createProtocolStreamParser,
@@ -4025,20 +4026,7 @@ export async function createGenerationParameters(settings, model, type, messages
     // "Request inline images" or "Web search" checked across model switches does not
     // trigger a protocol conflict error. Wire-parameter stripping & clamping run
     // authoritatively on the backend via `normalizeChatRequest`.
-    if ([chat_completion_sources.MAKERSUITE, chat_completion_sources.VERTEXAI].includes(settings.chat_completion_source)) {
-        if (generate_data.request_images && modelCaps.media.imageOutput === 'unsupported') {
-            generate_data.request_images = false;
-        }
-        const hasNativeFunctionTools = !isPlainTextTools
-            && Array.isArray(generate_data.tools)
-            && generate_data.tools.some(tool => tool?.type === 'function');
-        if (generate_data.enable_web_search) {
-            if (modelCaps.tools.webSearch === 'unsupported'
-                || (hasNativeFunctionTools && modelCaps.tools.combineBuiltinAndFunction === 'unsupported')) {
-                generate_data.enable_web_search = false;
-            }
-        }
-    }
+    reconcileGeminiStickyToggles(generate_data, { plainTextTools: isPlainTextTools });
 
     if (jsonSchema) {
         generate_data.json_schema = jsonSchema;
@@ -4454,6 +4442,8 @@ async function sendOpenAIRequest(type, messages, signal, {
         promptNames,
         plainTextFunctionCalling: usePromptXmlFunctionCalls,
     });
+    const stickyRequestImages = Boolean(generate_data.request_images);
+    const stickyWebSearch = Boolean(generate_data.enable_web_search);
     const shouldRunChatCompletionHooks = requestScope !== 'extension_internal';
     if (shouldRunChatCompletionHooks) {
         await eventSource.emit(event_types.CHAT_COMPLETION_SETTINGS_READY, generate_data);
@@ -4465,6 +4455,13 @@ async function sendOpenAIRequest(type, messages, signal, {
     // configured format-correction retries) entirely to the backend runner via
     // the internal `luker_plain_text_tools` envelope (stripped before upstream).
     const plainTextActive = usePromptXmlFunctionCalls && Array.isArray(requestBody.tools) && requestBody.tools.length > 0;
+    // Re-reconcile sticky UI toggles after CHAT_COMPLETION_SETTINGS_READY hooks
+    // in case a hook injected native function tools or overrode the model/source.
+    reconcileGeminiStickyToggles(requestBody, {
+        plainTextTools: plainTextActive,
+        reconcileRequestImages: stickyRequestImages,
+        reconcileWebSearch: stickyWebSearch,
+    });
     const replyPreview = resolveStreamingToolReplyTarget({
         requestBody,
         requestSettings,
