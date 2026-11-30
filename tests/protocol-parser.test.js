@@ -1131,4 +1131,41 @@ describe('Strict protocol mismatch, malformed JSON, tool correlation, and premat
             stage: 'protocol_mismatch',
         }));
     });
+
+    test('Gemini parser preserves snake_case thought_signature boundaries and extracts snake_case inline_data images', () => {
+        const stream = createProtocolStreamParser('makersuite');
+        stream.feedFrame(JSON.stringify({
+            candidates: [{
+                content: {
+                    role: 'model',
+                    parts: [
+                        { text: 'Signed ', thought_signature: 'sig-snake-1' },
+                        { text: 'after' },
+                    ],
+                },
+            }],
+        }));
+        const imgDelta = stream.feedFrame(JSON.stringify({
+            candidates: [{
+                content: {
+                    role: 'model',
+                    parts: [
+                        { inline_data: { mime_type: 'image/png', data: 'AQID' } },
+                    ],
+                },
+                finishReason: 'STOP',
+            }],
+        }));
+        expect(imgDelta.imagesDelta).toEqual(['data:image/png;base64,AQID']);
+        const turn = stream.finish();
+        expect(turn.text).toBe('Signed after');
+        expect(turn.signature).toBe('sig-snake-1');
+        expect(turn.images).toEqual(['data:image/png;base64,AQID']);
+        expect(turn.nativeParts).toEqual([
+            { text: 'Signed ', thought_signature: 'sig-snake-1' },
+            { text: 'after' },
+            { inline_data: { mime_type: 'image/png', data: 'AQID' } },
+        ]);
+        expect(turn.parts).toContainEqual({ type: 'image', mime: 'image/png', data: 'AQID' });
+    });
 });

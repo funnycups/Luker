@@ -126,14 +126,14 @@ function createAccumulator() {
             // boundaries or non-text parts.
             const prevNative = nativeParts[nativeParts.length - 1];
             const isMergeableText = typeof part.text === 'string'
-                && !part.functionCall && !part.function_call && !part.inlineData
-                && !part.thoughtSignature;
+                && !part.functionCall && !part.function_call && !part.inlineData && !part.inline_data
+                && !part.thoughtSignature && !part.thought_signature;
             if (reserved) {
                 nativeParts[reserved.native] = part;
             } else if (isMergeableText && prevNative && typeof prevNative.text === 'string'
                 && Boolean(prevNative.thought) === Boolean(part.thought)
-                && !prevNative.functionCall && !prevNative.function_call && !prevNative.inlineData
-                && !prevNative.thoughtSignature) {
+                && !prevNative.functionCall && !prevNative.function_call && !prevNative.inlineData && !prevNative.inline_data
+                && !prevNative.thoughtSignature && !prevNative.thought_signature) {
                 prevNative.text += part.text;
             } else {
                 nativeParts.push(cloneValue(part));
@@ -183,9 +183,12 @@ function createAccumulator() {
                 };
             }
 
-            if (part.inlineData && typeof part.inlineData === 'object' && !part.thought) {
-                const mime = String(part.inlineData.mimeType || '');
-                const data = String(part.inlineData.data || '');
+            const inline = (part.inlineData && typeof part.inlineData === 'object')
+                ? part.inlineData
+                : ((part.inline_data && typeof part.inline_data === 'object') ? part.inline_data : null);
+            if (inline && !part.thought) {
+                const mime = String(inline.mimeType || inline.mime_type || '');
+                const data = String(inline.data || '');
                 if (mime && data) {
                     const dataUrl = `data:${mime};base64,${data}`;
                     images.push(dataUrl);
