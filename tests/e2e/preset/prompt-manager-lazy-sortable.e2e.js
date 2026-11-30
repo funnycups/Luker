@@ -229,3 +229,106 @@ test('opening the drawer skips Sortable size reads for collapsed prompts', async
     expect(reads.visible).toBeGreaterThan(0);
     expect(reads.hidden).toBe(0);
 });
+
+test('drags rows revealed by in-place group expand without a prior Sortable refresh', async ({ page }) => {
+    await awaitMainUI(page, server.baseURL);
+    await page.evaluate(() => document.querySelector('#leftNavDrawerIcon.openIcon')?.click());
+    const list = page.locator('#completion_prompt_manager_list');
+    await expect(list).toBeHidden();
+
+    const { groupId, firstId, secondId } = await page.evaluate(async () => {
+        const { promptManager: pm } = await import('/scripts/openai.js');
+        const order = pm.getPromptOrderForCharacter(pm.activeCharacter);
+        const midIdx = Math.floor(order.length / 2);
+        const identifiers = [order[midIdx].identifier, order[midIdx + 1].identifier];
+        pm.ensurePromptGroups().length = 0;
+        const group = pm.createPromptGroup('In-place drag group', identifiers);
+        if (!group) throw new Error('createPromptGroup returned null');
+        await pm.renderPromptManagerListItems();
+        pm.makeDraggable();
+        return {
+            groupId: group.id,
+            firstId: identifiers[0],
+            secondId: identifiers[1],
+        };
+    });
+
+    await ensureOaiDrawerOpen(page);
+    await expect.poll(() => list.evaluate(el => Boolean(window.jQuery(el).sortable('instance')))).toBe(true);
+
+    await page.evaluate(async () => {
+        const panel = document.getElementById('left-nav-panel');
+        if (!panel || typeof panel.getAnimations !== 'function') return;
+        await Promise.all(panel.getAnimations({ subtree: false }).map(animation => animation.finished.catch(() => {})));
+    });
+
+    const groupHeader = list.locator(`.prompt-manager-group[data-pm-group-id="${groupId}"]`);
+    const firstRow = list.locator(`li[data-pm-identifier="${firstId}"]`).first();
+    const secondRow = list.locator(`li[data-pm-identifier="${secondId}"]`).first();
+    await expect(firstRow).toBeHidden();
+    await expect(secondRow).toBeHidden();
+
+    const skippedBeforeExpand = await list.evaluate((el, ids) => {
+        const sortable = window.jQuery(el).sortable('instance');
+        const refresh = sortable.refresh;
+        sortable.refresh = function (...args) {
+            el.dataset.testSortableRefreshed = 'true';
+            return refresh.apply(this, args);
+        };
+        return ids.every(id => !sortable.items.some(item => item.item[0].getAttribute('data-pm-identifier') === id));
+    }, [firstId, secondId]);
+    expect(skippedBeforeExpand).toBe(true);
+
+    await groupHeader.locator('.prompt-manager-group-name').click();
+    await expect(firstRow).toBeVisible();
+    await expect(secondRow).toBeVisible();
+    await expect(list).not.toHaveAttribute('data-test-sortable-refreshed', 'true');
+
+    const sourceHandle = firstRow.locator('.prompt-manager-marker-handle').first();
+    await sourceHandle.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    await sourceHandle.hover();
+
+    const sourceBox = await sourceHandle.boundingBox();
+    expect(sourceBox).not.toBeNull();
+    const startX = sourceBox.x + sourceBox.width / 2;
+    const startY = sourceBox.y + sourceBox.height / 2;
+
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.waitForTimeout(200);
+    await page.mouse.move(startX + 3, startY + 3);
+    await page.waitForTimeout(20);
+    await page.mouse.move(startX + 8, startY + 4);
+    await page.waitForTimeout(20);
+
+    // No collapsed groups remain, so start did not call sortable('refresh').
+    await expect(list).not.toHaveAttribute('data-test-sortable-refreshed', 'true');
+
+    const targetBox = await secondRow.boundingBox();
+    expect(targetBox).not.toBeNull();
+    const endX = targetBox.x + targetBox.width / 2;
+    const endY = targetBox.y + targetBox.height - 8;
+
+    for (let step = 1; step <= 25; step += 1) {
+        const ratio = step / 25;
+        await page.mouse.move(
+            startX + (endX - startX) * ratio,
+            startY + (endY - startY) * ratio,
+            { steps: 1 },
+        );
+        await page.waitForTimeout(10);
+    }
+    await page.waitForTimeout(100);
+    await page.mouse.up();
+
+    await expect.poll(() => page.evaluate((gid) => {
+        const pm = window.SillyTavern?.getContext?.().openai?.promptManager;
+        const g = pm?.getPromptGroups().find(x => x.id === gid);
+        return g ? [...g.identifiers] : null;
+    }, groupId), { timeout: 5_000 }).toEqual([secondId, firstId]);
+
+    await expect.poll(() => list.evaluate((el, gid) =>
+        Array.from(el.querySelectorAll(`li[data-pm-group-id="${gid}"].completion_prompt_manager_prompt_draggable`))
+            .map(row => row.getAttribute('data-pm-identifier')),
+    groupId), { timeout: 5_000 }).toEqual([secondId, firstId]);
+});
