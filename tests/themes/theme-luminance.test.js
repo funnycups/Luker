@@ -10,6 +10,10 @@ import {
     computeRelativeLuminance,
     parseCssRgbColor,
 } from '../../public/scripts/theme-luminance.js';
+import {
+    bindSiteFaviconThemeSync,
+    syncSiteFavicon,
+} from '../../public/scripts/favicon-theme.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -70,18 +74,82 @@ describe('theme luminance classification', () => {
         }
     });
 
-    test('wires initial luminance, adaptive SVG favicon, whitelist, CSS, and PWA manifest', () => {
+    test('syncs site SVG and PNG favicons to OS prefers-color-scheme and detaches on dispose', () => {
+        const makeLink = (href) => ({
+            href,
+            setAttribute(name, val) {
+                if (name === 'href') this.href = val;
+            },
+        });
+        const svgLink = makeLink('favicon.svg');
+        const pngLink = makeLink('favicon.png');
+        const fakeDoc = {
+            querySelector(sel) {
+                if (sel === 'link.js-site-favicon[type="image/svg+xml"]') return svgLink;
+                if (sel === 'link.js-site-favicon[type="image/png"]') return pngLink;
+                return null;
+            },
+        };
+
+        const listeners = new Set();
+        const fakeMediaQuery = {
+            matches: true,
+            addEventListener(type, fn) {
+                if (type === 'change') listeners.add(fn);
+            },
+            removeEventListener(type, fn) {
+                if (type === 'change') listeners.delete(fn);
+            },
+        };
+        const fakeWin = {
+            matchMedia(query) {
+                expect(query).toBe('(prefers-color-scheme: dark)');
+                return fakeMediaQuery;
+            },
+        };
+
+        const dispose = bindSiteFaviconThemeSync({ doc: fakeDoc, win: fakeWin });
+        expect(svgLink.href).toBe('favicon-dark.svg');
+        expect(pngLink.href).toBe('favicon-dark.png');
+        expect(listeners.size).toBe(1);
+
+        // Live toggle to light chrome
+        for (const fn of listeners) fn({ matches: false });
+        expect(svgLink.href).toBe('favicon.svg');
+        expect(pngLink.href).toBe('favicon.png');
+
+        // Live toggle back to dark chrome
+        for (const fn of listeners) fn({ matches: true });
+        expect(svgLink.href).toBe('favicon-dark.svg');
+        expect(pngLink.href).toBe('favicon-dark.png');
+
+        // Direct call works and dispose is idempotent
+        syncSiteFavicon(fakeDoc, false);
+        expect(svgLink.href).toBe('favicon.svg');
+        expect(pngLink.href).toBe('favicon.png');
+        dispose();
+        dispose();
+        expect(listeners.size).toBe(0);
+    });
+
+    test('wires initial luminance, cutout favicon links, theme sync script, whitelist, CSS, and PWA manifest', () => {
         for (const rel of ['public/index.html', 'public/login.html']) {
             const html = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
             expect(html).toContain('<html data-theme-luminance="dark">');
-            const svgIdx = html.indexOf('<link rel="icon" type="image/svg+xml" href="favicon.svg">');
-            const icoIdx = html.indexOf('favicon.ico');
-            expect(svgIdx).toBeGreaterThan(-1);
-            expect(icoIdx).toBeGreaterThan(svgIdx);
+            const maskIdx = html.indexOf('<link rel="mask-icon" href="favicon.svg" color="#000000">');
+            const pngIdx = html.indexOf('<link rel="alternate icon" class="js-site-favicon" type="image/png" href="favicon.png">');
+            const svgIdx = html.indexOf('<link rel="icon" class="js-site-favicon" type="image/svg+xml" href="favicon.svg">');
+            const scriptIdx = html.indexOf('<script type="module" src="scripts/favicon-theme.js"></script>');
+            expect(maskIdx).toBeGreaterThan(-1);
+            expect(pngIdx).toBeGreaterThan(maskIdx);
+            expect(svgIdx).toBeGreaterThan(pngIdx);
+            expect(scriptIdx).toBeGreaterThan(svgIdx);
         }
 
         const whitelistSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/middleware/whitelist.js'), 'utf8');
-        expect(whitelistSrc).toContain('\'/favicon.svg\'');
+        for (const favPath of ['/favicon.ico', '/favicon.svg', '/favicon-dark.svg', '/favicon.png', '/favicon-dark.png']) {
+            expect(whitelistSrc).toContain(`'${favPath}'`);
+        }
 
         const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'public/manifest.json'), 'utf8'));
         expect(manifest.background_color.toUpperCase()).toBe('#15171A');

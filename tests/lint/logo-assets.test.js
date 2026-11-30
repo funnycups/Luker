@@ -158,7 +158,7 @@ describe('cross-platform adaptive Luker logo assets', () => {
         expect({ width: mask.width, height: mask.height }).toEqual({ width: 1024, height: 1024 });
     });
 
-    test('ships crisp dark and light 512x512 web logos with solid opaque interiors', () => {
+    test('ships crisp dark and light 512x512 monochrome cutout web logos', () => {
         const defaultLogoBuf = fs.readFileSync(path.join(REPO_ROOT, 'public/img/logo.png'));
         const darkBuf = fs.readFileSync(path.join(REPO_ROOT, 'public/img/logo-dark.png'));
         expect(defaultLogoBuf.equals(darkBuf)).toBe(true);
@@ -168,19 +168,13 @@ describe('cross-platform adaptive Luker logo assets', () => {
         expect({ width: darkImg.width, height: darkImg.height }).toEqual({ width: 512, height: 512 });
         expect({ width: lightImg.width, height: lightImg.height }).toEqual({ width: 512, height: 512 });
 
-        // Transparent corners outside the circle
+        // Transparent corners outside the circle and transparent interior silhouette
         expect(pixelAt(darkImg, 0, 0).a).toBe(0);
         expect(pixelAt(lightImg, 0, 0).a).toBe(0);
+        expect(pixelAt(darkImg, 256, 256).a).toBe(0);
+        expect(pixelAt(lightImg, 256, 256).a).toBe(0);
 
-        // Opaque silhouette center: dark silhouette in dark variant, bright silhouette in light variant
-        const darkCenter = pixelAt(darkImg, 256, 256);
-        const lightCenter = pixelAt(lightImg, 256, 256);
-        expect(darkCenter.a).toBe(255);
-        expect(darkCenter.r).toBeLessThanOrEqual(20);
-        expect(lightCenter.a).toBe(255);
-        expect(lightCenter.r).toBeGreaterThanOrEqual(235);
-
-        // Opaque left circular ring: bright ring in dark variant, dark ring in light variant
+        // Opaque outer ring: white in dark variant, black in light variant
         const darkRing = pixelAt(darkImg, 64, 256);
         const lightRing = pixelAt(lightImg, 64, 256);
         expect(darkRing.a).toBe(255);
@@ -188,28 +182,46 @@ describe('cross-platform adaptive Luker logo assets', () => {
         expect(lightRing.a).toBe(255);
         expect(lightRing.r).toBeLessThanOrEqual(20);
 
-        // Both variants carry substantial opaque bright and dark areas (no transparent-cutout regression)
         const darkStats = summarizePixels(darkImg);
         const lightStats = summarizePixels(lightImg);
-        expect(darkStats.brightRatio).toBeGreaterThanOrEqual(0.2);
-        expect(darkStats.darkRatio).toBeGreaterThanOrEqual(0.2);
-        expect(lightStats.brightRatio).toBeGreaterThanOrEqual(0.2);
-        expect(lightStats.darkRatio).toBeGreaterThanOrEqual(0.2);
+        expect(darkStats.brightRatio).toBeGreaterThanOrEqual(0.3);
+        expect(darkStats.darkRatio).toBe(0);
+        expect(lightStats.darkRatio).toBeGreaterThanOrEqual(0.3);
+        expect(lightStats.brightRatio).toBe(0);
     });
 
-    test('ships prefers-color-scheme adaptive SVGs for favicon and img/logo.svg', () => {
-        for (const relPath of ['public/favicon.svg', 'public/img/logo.svg']) {
-            const content = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+    test('ships single-path cutout SVGs and 32x32 PNG favicons for light and dark browser chrome', () => {
+        const favLightSvg = fs.readFileSync(path.join(REPO_ROOT, 'public/favicon.svg'), 'utf8');
+        const favDarkSvg = fs.readFileSync(path.join(REPO_ROOT, 'public/favicon-dark.svg'), 'utf8');
+        const adaptiveLogoSvg = fs.readFileSync(path.join(REPO_ROOT, 'public/img/logo.svg'), 'utf8');
+
+        for (const content of [favLightSvg, favDarkSvg, adaptiveLogoSvg]) {
             expect(content).toContain('<svg');
             expect(content).toContain('viewBox="0 0 1024 1024"');
-            expect(content).toContain('@media (prefers-color-scheme: dark)');
             expect(content).toContain('<circle');
-            expect(content).toContain('<path');
-            expect(Buffer.byteLength(content, 'utf8')).toBeLessThan(25_000);
+            expect(content.match(/<path\b/g)).toHaveLength(1);
+            expect(Buffer.byteLength(content, 'utf8')).toBeLessThan(12_000);
         }
+
+        expect(favLightSvg).toContain('fill="#000000"');
+        expect(favDarkSvg).toContain('fill="#ffffff"');
+        expect(adaptiveLogoSvg).toContain('@media (prefers-color-scheme: dark)');
+
+        const favLightPng = decodePng('public/favicon.png');
+        const favDarkPng = decodePng('public/favicon-dark.png');
+        expect({ width: favLightPng.width, height: favLightPng.height }).toEqual({ width: 32, height: 32 });
+        expect({ width: favDarkPng.width, height: favDarkPng.height }).toEqual({ width: 32, height: 32 });
+        expect(pixelAt(favLightPng, 0, 0).a).toBe(0);
+        expect(pixelAt(favLightPng, 16, 16).a).toBe(0);
+        expect(pixelAt(favDarkPng, 0, 0).a).toBe(0);
+        expect(pixelAt(favDarkPng, 16, 16).a).toBe(0);
+        expect(pixelAt(favLightPng, 4, 16).a).toBeGreaterThanOrEqual(240);
+        expect(pixelAt(favLightPng, 4, 16).r).toBeLessThanOrEqual(20);
+        expect(pixelAt(favDarkPng, 4, 16).a).toBeGreaterThanOrEqual(240);
+        expect(pixelAt(favDarkPng, 4, 16).r).toBeGreaterThanOrEqual(235);
     });
 
-    test('ships identical multi-resolution fallback ICOs with dark-safe bright ring and solid center', () => {
+    test('ships identical multi-resolution cutout fallback ICOs without opaque white backdrop', () => {
         const favBuf = fs.readFileSync(path.join(REPO_ROOT, 'public/favicon.ico'));
         const stBuf = fs.readFileSync(path.join(REPO_ROOT, 'public/st.ico'));
         const launcherBuf = fs.readFileSync(path.join(REPO_ROOT, 'public/st-launcher.ico'));
@@ -223,8 +235,11 @@ describe('cross-platform adaptive Luker logo assets', () => {
 
         const largest = entries.find(e => e.width === 256 && e.height === 256);
         const png = decodePngBuffer(largest.payload, 'public/favicon.ico[256x256]');
-        expect(pixelAt(png, 128, 128).a).toBe(255);
-        expect(summarizePixels(png).brightRatio).toBeGreaterThanOrEqual(0.2);
+        expect(pixelAt(png, 0, 0).a).toBe(0);
+        expect(pixelAt(png, 128, 128).a).toBe(0);
+        expect(pixelAt(png, 32, 128).a).toBe(255);
+        expect(pixelAt(png, 32, 128).r).toBeLessThanOrEqual(20);
+        expect(summarizePixels(png).brightRatio).toBe(0);
     });
 
     test('ships fully opaque dark-plate PWA apple-touch-icons at every declared size', () => {
@@ -240,7 +255,7 @@ describe('cross-platform adaptive Luker logo assets', () => {
         }
     });
 
-    test('ships Light, Dark (transparent backdrop with solid emblem), and Tinted 1024x1024 iOS icons', () => {
+    test('ships Light, Dark (transparent cutout foreground), and Tinted 1024x1024 iOS icons', () => {
         const light = decodePng('ios-app/Luker/Assets.xcassets/AppIcon.appiconset/AppIcon.png');
         expect({ width: light.width, height: light.height }).toEqual({ width: 1024, height: 1024 });
         expect(light.hasAlphaChannel).toBe(false);
@@ -260,47 +275,41 @@ describe('cross-platform adaptive Luker logo assets', () => {
         expect(pixelAt(dark, 0, 1023).a).toBe(0);
         expect(pixelAt(dark, 1023, 1023).a).toBe(0);
 
-        const darkCenter = pixelAt(dark, 512, 512);
-        expect(darkCenter.a).toBe(255);
-        expect(darkCenter.r).toBeLessThanOrEqual(20);
+        // Transparent silhouette cutout lets iOS's native dark gradient shine through
+        expect(pixelAt(dark, 512, 512).a).toBe(0);
         const darkRing = pixelAt(dark, 172, 512);
         expect(darkRing.a).toBe(255);
         expect(darkRing.r).toBeGreaterThanOrEqual(235);
-
-        // Zero interior transparent holes inside the centered 80% circle (radius 390 < 409)
-        let interiorHoles = 0;
-        for (let y = 512 - 390; y <= 512 + 390; y += 2) {
-            for (let x = 512 - 390; x <= 512 + 390; x += 2) {
-                const dx = x - 512;
-                const dy = y - 512;
-                if (dx * dx + dy * dy <= 390 * 390 && pixelAt(dark, x, y).a < 250) {
-                    interiorHoles++;
-                }
-            }
-        }
-        expect(interiorHoles).toBe(0);
+        expect(summarizePixels(dark).darkRatio).toBe(0);
     });
 
-    test('ships dark-friendly desktop build icon and light/dark Windows tray icons', () => {
+    test('ships dark-plate rounded desktop build icon and light/dark cutout Windows tray icons', () => {
         const buildIcon = decodePng('desktop-app/build/icon.png');
         expect({ width: buildIcon.width, height: buildIcon.height }).toEqual({ width: 512, height: 512 });
         expect(pixelAt(buildIcon, 0, 0).a).toBe(0);
-        expect(pixelAt(buildIcon, 256, 256).a).toBe(255);
+        const buildCenter = pixelAt(buildIcon, 256, 256);
+        expect(buildCenter.a).toBe(255);
+        expect(Math.max(buildCenter.r, buildCenter.g, buildCenter.b)).toBeLessThanOrEqual(40);
+        const buildRing = pixelAt(buildIcon, 118, 256);
+        expect(buildRing.a).toBe(255);
+        expect(buildRing.r).toBeGreaterThanOrEqual(235);
         const buildStats = summarizePixels(buildIcon);
-        expect(buildStats.brightRatio).toBeGreaterThanOrEqual(0.2);
-        expect(buildStats.darkRatio).toBeGreaterThanOrEqual(0.2);
+        expect(buildStats.brightRatio).toBeGreaterThanOrEqual(0.15);
+        expect(buildStats.darkRatio).toBeGreaterThanOrEqual(0.35);
 
         const trayLight = decodePng('desktop-app/tray-icon.png');
         const trayDark = decodePng('desktop-app/tray-icon-dark.png');
         expect({ width: trayLight.width, height: trayLight.height }).toEqual({ width: 64, height: 64 });
         expect({ width: trayDark.width, height: trayDark.height }).toEqual({ width: 64, height: 64 });
-        expect(pixelAt(trayLight, 32, 32).r).toBeGreaterThanOrEqual(220);
+        expect(pixelAt(trayLight, 32, 32).a).toBe(0);
+        expect(pixelAt(trayDark, 32, 32).a).toBe(0);
+        expect(pixelAt(trayLight, 8, 32).a).toBeGreaterThanOrEqual(240);
         expect(pixelAt(trayLight, 8, 32).r).toBeLessThanOrEqual(35);
-        expect(pixelAt(trayDark, 32, 32).r).toBeLessThanOrEqual(35);
+        expect(pixelAt(trayDark, 8, 32).a).toBeGreaterThanOrEqual(240);
         expect(pixelAt(trayDark, 8, 32).r).toBeGreaterThanOrEqual(220);
     });
 
-    test('ships Android 432x432 safe-zone adaptive foreground, monochrome, and 512x512 fallback bitmaps', () => {
+    test('ships Android 432x432 safe-zone adaptive cutout foreground, monochrome, and 512x512 fallback bitmaps', () => {
         const fg = decodePng('android-app/app/src/main/res/drawable-nodpi/luker_logo_foreground.png');
         const mono = decodePng('android-app/app/src/main/res/drawable-nodpi/luker_logo_monochrome.png');
         const fallback = decodePng('android-app/app/src/main/res/drawable-nodpi/luker_logo.png');
@@ -326,11 +335,9 @@ describe('cross-platform adaptive Luker logo assets', () => {
         expect(countOutsideSafeZone(fg)).toBe(0);
         expect(countOutsideSafeZone(mono)).toBe(0);
 
-        // Foreground has solid dark silhouette center & solid bright ring
-        const fgCenter = pixelAt(fg, 216, 216);
+        // Foreground has transparent silhouette cutout & solid white ring
+        expect(pixelAt(fg, 216, 216).a).toBe(0);
         const fgRing = pixelAt(fg, 132, 216);
-        expect(fgCenter.a).toBe(255);
-        expect(fgCenter.r).toBeLessThanOrEqual(20);
         expect(fgRing.a).toBe(255);
         expect(fgRing.r).toBeGreaterThanOrEqual(235);
 
@@ -338,12 +345,14 @@ describe('cross-platform adaptive Luker logo assets', () => {
         expect(pixelAt(mono, 216, 216).a).toBe(0);
         expect(pixelAt(mono, 142, 216).a).toBeGreaterThanOrEqual(240);
 
-        // Legacy fallback bitmap stays opaque and dark-friendly
+        // Legacy fallback bitmap is a rounded dark-plate badge matching desktop icon
+        expect(pixelAt(fallback, 0, 0).a).toBe(0);
         expect(pixelAt(fallback, 256, 256).a).toBe(255);
-        expect(summarizePixels(fallback).brightRatio).toBeGreaterThanOrEqual(0.2);
+        expect(Math.max(pixelAt(fallback, 256, 256).r, pixelAt(fallback, 256, 256).g, pixelAt(fallback, 256, 256).b)).toBeLessThanOrEqual(40);
+        expect(summarizePixels(fallback).brightRatio).toBeGreaterThanOrEqual(0.15);
     });
 
-    test('ships opaque dark-plate HarmonyOS app icon and transparent-corner dark start window icon', () => {
+    test('ships opaque dark-plate HarmonyOS app icon and white cutout start window icon', () => {
         const appIcon = decodePng('harmony-app/entry/src/main/resources/base/media/app_icon.png');
         expect({ width: appIcon.width, height: appIcon.height }).toEqual({ width: 512, height: 512 });
         expect(appIcon.hasAlphaChannel).toBe(false);
@@ -354,8 +363,8 @@ describe('cross-platform adaptive Luker logo assets', () => {
         const splash = decodePng('harmony-app/entry/src/main/resources/base/media/start_window_icon.png');
         expect({ width: splash.width, height: splash.height }).toEqual({ width: 512, height: 512 });
         expect(pixelAt(splash, 0, 0).a).toBe(0);
-        expect(pixelAt(splash, 256, 256).a).toBe(255);
-        expect(pixelAt(splash, 256, 256).r).toBeLessThanOrEqual(20);
+        expect(pixelAt(splash, 256, 256).a).toBe(0);
+        expect(pixelAt(splash, 64, 256).a).toBe(255);
         expect(pixelAt(splash, 64, 256).r).toBeGreaterThanOrEqual(235);
     });
 
