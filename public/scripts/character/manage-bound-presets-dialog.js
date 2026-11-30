@@ -44,6 +44,7 @@ import {
 } from './presets.js';
 import { getCurrentPresetBodyForBinding, maybeApplyCharacterBoundPreset } from '/scripts/openai.js';
 import { decodeCardBoundOptionValue } from '../lib/preset-ref-codec.js';
+import { lookupPresetInRawList } from '../util/preset-hydration.js';
 
 const DIALOG_ID = 'luker_manage_bound_presets_dialog';
 const CLEAR_DIALOG_ID = 'luker_clear_bound_presets_dialog';
@@ -72,9 +73,11 @@ function getLocalPresetNames() {
     return names;
 }
 
-/** Get local preset stored body by name. */
+/** Get local preset stored body by name, bypassing active card-bound ghost synthesis. */
 function getLocalPresetBody(name) {
-    return getContext().getPresetManager?.('openai')?.getStoredPreset?.(name) || null;
+    const raw = getContext().getPresetManager?.('openai')?.getPresetListRaw?.('openai');
+    const body = lookupPresetInRawList(raw, name);
+    return body && typeof body === 'object' ? structuredClone(body) : null;
 }
 
 function escapeHtml(s) {

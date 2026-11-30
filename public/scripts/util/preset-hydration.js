@@ -1,4 +1,5 @@
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from './concurrent-map.js';
+import { findCanonicalNameInList } from './lookup-name.js';
 
 const presetApplicationPromises = new Map();
 
@@ -298,4 +299,31 @@ export function synthesizeCardBoundPresetList(raw, ghost) {
         preset_names: { ...raw.preset_names, [ghost.name]: synthIndex },
         settings: raw.settings,
     };
+}
+
+/**
+ * Looks up a preset body directly in a raw `{ presets, preset_names }` store,
+ * bypassing active card-bound ghost synthesis.
+ *
+ * @param {{ presets?: any[], preset_names?: string[] | Record<string, number> } | null | undefined} raw
+ * @param {string} name
+ * @returns {any | null}
+ */
+export function lookupPresetInRawList(raw, name) {
+    const trimmed = String(name ?? '').trim();
+    if (!trimmed || !raw || !Array.isArray(raw.presets) || !raw.preset_names) {
+        return null;
+    }
+
+    if (Array.isArray(raw.preset_names)) {
+        const canonical = findCanonicalNameInList(raw.preset_names, trimmed) || trimmed;
+        const index = raw.preset_names.indexOf(canonical);
+        return index !== -1 ? (raw.presets[index] ?? null) : null;
+    }
+
+    const canonical = findCanonicalNameInList(Object.keys(raw.preset_names), trimmed) || trimmed;
+    const index = Object.prototype.hasOwnProperty.call(raw.preset_names, canonical)
+        ? raw.preset_names[canonical]
+        : undefined;
+    return Number.isInteger(index) ? (raw.presets[index] ?? null) : null;
 }
