@@ -2596,4 +2596,172 @@ describe('workbench iterate page (scopes, controls, preview, runId isolation)', 
             if (savedLuker !== undefined) globalThis.Luker = savedLuker;
         }
     });
+
+    test('apply() and discard() refresh later pending draft.target in memory and persisted turns during rebase', async () => {
+        const savedLuker = globalThis.Luker;
+        delete globalThis.Luker;
+        try {
+            let disk = { a: 'a0', b: 'b0', c: 'c0' };
+            let hasOverride = false;
+            const committedTargets = [];
+            const clone = (v) => JSON.parse(JSON.stringify(v));
+            const target = {
+                id: 'orch',
+                label: 'Orchestrator',
+                tone: 'orch',
+                scopes: async () => ({ global: true, character: true }),
+                load: async () => ({
+                    live: clone(disk),
+                    target: {
+                        scope: 'character',
+                        avatar: 'alice.png',
+                        hasOverride,
+                        presetId: hasOverride ? 'default' : 'global-1',
+                    },
+                    title: 'Alice',
+                }),
+                targetKey: (t) => `${t?.scope}:${t?.avatar}`,
+                prompt: async () => 'sys',
+                tools: async () => [{ type: 'function', function: { name: 'set_field' } }],
+                isRead: () => false,
+                runRead: async () => ({}),
+                runEdit: async (call, live) => ({ ...live, [call.args.k]: call.args.v }),
+                units: (live) => new Map(Object.entries(live || {}).map(([k, v]) => [k, { key: k, label: k, group: 'Fields', text: String(v), raw: v }])),
+                rebuild: (base, ai, keys) => {
+                    const out = clone(base);
+                    for (const k of keys) out[k] = ai[k];
+                    return out;
+                },
+                commit: async (targetRef, _base, next, keys) => {
+                    committedTargets.push(clone(targetRef));
+                    const prev = clone(disk);
+                    const prevOverride = hasOverride;
+                    for (const k of keys) disk[k] = next[k];
+                    hasOverride = true;
+                    return {
+                        applied: keys,
+                        skipped: [],
+                        failure: '',
+                        undo: async () => {
+                            disk = prev;
+                            hasOverride = prevOverride;
+                        },
+                    };
+                },
+            };
+
+            const sessions = createMemorySessionStore();
+            const scriptedEdits = [
+                { k: 'a', v: 'a1' },
+                { k: 'b', v: 'b1' },
+                { k: 'c', v: 'c1' },
+            ];
+            let reqIdx = 0;
+            let editPhase = true;
+            const page = createIteratePage({
+                sessions,
+                layer: document.body,
+                iterateTargets: () => [target],
+                snapshot: () => ({
+                    card: { avatar: 'alice.png', name: 'Alice' },
+                    chat: { character: { avatar: 'alice.png', name: 'Alice' } },
+                }),
+                settings: () => ({ builtinPrompt: false, reviewChanges: true }),
+                history: { record: () => 'h_1', canUndo: () => false, undo: async () => {} },
+                toast: jest.fn(),
+                reload: jest.fn(),
+                refreshBadges: jest.fn(),
+                source: {
+                    aiRequest: jest.fn(async () => {
+                        if (editPhase) {
+                            editPhase = false;
+                            const e = scriptedEdits[reqIdx++];
+                            return { text: '', calls: [{ id: `c_${reqIdx}`, name: 'set_field', args: e }] };
+                        }
+                        editPhase = true;
+                        return { text: `Done ${reqIdx}`, calls: [] };
+                    }),
+                },
+            });
+            document.body.appendChild(page.el);
+            await page.show({ ws: 'orch', scope: 'character' });
+            await flushMicrotasks();
+
+            const sendMsg = async (msg) => {
+                const ta = page.el.querySelector('textarea.wb-input');
+                ta.value = msg;
+                page.el.querySelector('button.wb-send').click();
+                await flushMicrotasks();
+                await flushMicrotasks();
+            };
+
+            // Stack 3 pending turns while hasOverride is false
+            await sendMsg('edit a');
+            await sendMsg('edit b');
+            await sendMsg('edit c');
+
+            // Apply Turn 1 -> creates override (hasOverride: true, presetId: 'default')
+            const cardsInitial = [...page.el.querySelectorAll('.wb-chg')];
+            expect(cardsInitial).toHaveLength(3);
+            cardsInitial[0].querySelector('.wb-chg-foot button.is-primary').click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            const sOpts = { scope: 'character', avatar: 'alice.png' };
+            const sessId = (await sessions.list('iterate', sOpts))[0].id;
+            const afterApply1 = await sessions.get(sessId, sOpts);
+            expect(afterApply1.turns[3].draft.target).toEqual({
+                scope: 'character',
+                avatar: 'alice.png',
+                hasOverride: true,
+                presetId: 'default',
+            });
+            expect(afterApply1.turns[5].draft.target).toEqual({
+                scope: 'character',
+                avatar: 'alice.png',
+                hasOverride: true,
+                presetId: 'default',
+            });
+
+            // Now simulate target metadata changing again before discarding Turn 2 -> Turn 3 must refresh too
+            hasOverride = false;
+            const cardsAfterApply1 = [...page.el.querySelectorAll('.wb-chg')];
+            cardsAfterApply1[1].querySelector('.wb-chg-foot button.is-ghost').click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            const afterDiscard2 = await sessions.get(sessId, sOpts);
+            expect(afterDiscard2.turns[5].draft.target).toEqual({
+                scope: 'character',
+                avatar: 'alice.png',
+                hasOverride: false,
+                presetId: 'global-1',
+            });
+
+            // Re-enable override and verify in-memory target passed to commit() after rebase
+            hasOverride = true;
+            // Apply Turn 3 now — in-memory draft.target should match the last rebase (hasOverride: false, presetId: 'global-1')
+            // First test fresh apply rebase -> commit targetRef directly by adding a 4th turn and applying Turn 3
+            scriptedEdits.push({ k: 'b', v: 'b2' });
+            await sendMsg('edit b again');
+            const cardsBeforeApply3 = [...page.el.querySelectorAll('.wb-chg')];
+            // Apply Turn 3 (which sets hasOverride = true on commit and rebases Turn 4)
+            cardsBeforeApply3[2].querySelector('.wb-chg-foot button.is-primary').click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            // Apply Turn 4 -> in-memory draft.target passed to commit() must have refreshed target
+            const cardsBeforeApply4 = [...page.el.querySelectorAll('.wb-chg')];
+            cardsBeforeApply4[3].querySelector('.wb-chg-foot button.is-primary').click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            expect(committedTargets[0]).toMatchObject({ hasOverride: false, presetId: 'global-1' });
+            expect(committedTargets[1]).toMatchObject({ hasOverride: false, presetId: 'global-1' });
+            expect(committedTargets[2]).toMatchObject({ hasOverride: true, presetId: 'default' });
+            page.destroy();
+        } finally {
+            if (savedLuker !== undefined) globalThis.Luker = savedLuker;
+        }
+    });
 });

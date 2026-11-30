@@ -1862,15 +1862,19 @@ export function createIteratePage(app) {
         if (!hasLaterPending) return rebasedDrafts;
 
         let savedBase;
+        let savedTarget;
         if (typeof sessionTarget.load === 'function') {
             const loaded = await sessionTarget.load(owner.scope, getCtx());
             if (owner.targetId && targetIdFor(loaded.target, sessionTarget) !== owner.targetId) {
                 throw new Error(i18nFormat('This chat was editing something else (${0}). Start a new conversation to edit the current selection.', owner.scopeName || targetName(owner.ws)));
             }
             savedBase = loaded.live;
+            savedTarget = loaded.target;
             work.set(draft.workKey, { base: loaded.live, target: loaded.target, title: loaded.title });
         } else {
-            savedBase = work.get(draft.workKey)?.base ?? draft.base;
+            const cachedWork = work.get(draft.workKey);
+            savedBase = cachedWork?.base ?? draft.base;
+            savedTarget = cachedWork?.target;
         }
         let runningBase = clone(savedBase);
         for (let i = 0; i < index; i++) {
@@ -1882,7 +1886,12 @@ export function createIteratePage(app) {
                 sessionTarget.units(earlierDraft.ai, earlierDraft.target),
             ).map(change => change.key);
             if (earlierKeys.length) {
-                runningBase = sessionTarget.rebuild(runningBase, earlierDraft.ai, earlierKeys, earlierDraft.target);
+                runningBase = sessionTarget.rebuild(
+                    runningBase,
+                    earlierDraft.ai,
+                    earlierKeys,
+                    savedTarget !== undefined ? savedTarget : earlierDraft.target,
+                );
             }
         }
         for (let i = index + 1; i < owner.turns.length; i++) {
@@ -1890,13 +1899,14 @@ export function createIteratePage(app) {
             if (laterTurn?.state !== 'pending') continue;
             const laterDraft = draftOf(id, i);
             if (!laterDraft) continue;
+            const nextTarget = savedTarget !== undefined ? clone(savedTarget) : laterDraft.target;
             const ownKeys = diffUnits(
                 sessionTarget.units(laterDraft.base, laterDraft.target),
                 sessionTarget.units(laterDraft.ai, laterDraft.target),
             ).map(change => change.key);
             const nextBase = clone(runningBase);
             const nextAi = ownKeys.length
-                ? sessionTarget.rebuild(clone(nextBase), laterDraft.ai, ownKeys, laterDraft.target)
+                ? sessionTarget.rebuild(clone(nextBase), laterDraft.ai, ownKeys, nextTarget)
                 : clone(nextBase);
             const nextChanges = buildTurnChanges({
                 base: nextBase,
@@ -1905,10 +1915,11 @@ export function createIteratePage(app) {
                 bus: bus ?? laterDraft.bus,
                 proposalIds: laterTurn.proposalIds || laterDraft.proposalIds || [],
                 kindAdapters: sessionTarget.proposalKinds,
-                targetRef: laterDraft.target,
+                targetRef: nextTarget,
             });
             rebasedDrafts.set(i, {
                 draft: laterDraft,
+                target: nextTarget,
                 base: nextBase,
                 ai: nextAi,
                 changes: nextChanges,
@@ -1921,6 +1932,7 @@ export function createIteratePage(app) {
     function applyLaterPendingRebaseToMemory(id, rebasedDrafts) {
         for (const [laterIdx, rebased] of rebasedDrafts.entries()) {
             if (rebased.changes.length) {
+                rebased.draft.target = rebased.target;
                 rebased.draft.base = rebased.base;
                 rebased.draft.ai = rebased.ai;
                 rebased.draft.changes = rebased.changes;
@@ -2014,7 +2026,7 @@ export function createIteratePage(app) {
                 if (i === index) return { ...x, state, historyId, requiresUndo, draft: null };
                 const rebased = rebasedDrafts.get(i);
                 if (rebased) {
-                    const updatedDraft = { ...rebased.draft, base: rebased.base, ai: rebased.ai, changes: rebased.changes };
+                    const updatedDraft = { ...rebased.draft, target: rebased.target, base: rebased.base, ai: rebased.ai, changes: rebased.changes };
                     return rebased.changes.length
                         ? { ...x, changes: rebased.changes, draft: serializeIterationDraft(updatedDraft) }
                         : { ...x, changes: [], state: 'discarded', draft: null };
@@ -2104,7 +2116,7 @@ export function createIteratePage(app) {
                 if (i === index) return { ...x, state: 'discarded', draft: null };
                 const rebased = rebasedDrafts.get(i);
                 if (rebased) {
-                    const updatedDraft = { ...rebased.draft, base: rebased.base, ai: rebased.ai, changes: rebased.changes };
+                    const updatedDraft = { ...rebased.draft, target: rebased.target, base: rebased.base, ai: rebased.ai, changes: rebased.changes };
                     return rebased.changes.length
                         ? { ...x, changes: rebased.changes, draft: serializeIterationDraft(updatedDraft) }
                         : { ...x, changes: [], state: 'discarded', draft: null };
