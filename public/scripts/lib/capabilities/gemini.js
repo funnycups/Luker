@@ -215,7 +215,11 @@ const GEMINI_TABLE = {
                         }
                         : { mode: 'none', canDisable: false },
                     tools: { functionCalling: 'unknown', chatCompletions: 'unknown', streamArguments: 'unsupported', webSearch: 'unknown', combineBuiltinAndFunction: 'unknown' },
-                    media: { imageOutput: 'supported', imageSize: isGemini3Plus || !/^gemini-2/i.test(lower) },
+                    media: {
+                        imageOutput: 'supported',
+                        imageSize: isGemini3Plus || !/^gemini-2/i.test(lower),
+                        systemInstructionInImageMode: !/^gemini-2\.0/i.test(lower),
+                    },
                 };
             },
         },
@@ -382,6 +386,13 @@ const GEMINI_TABLE = {
             contextWindow: 1000000,
             tools: { functionCalling: 'supported', chatCompletions: 'supported', streamArguments: 'unsupported', webSearch: 'unsupported', combineBuiltinAndFunction: 'unsupported' },
             media: { imageOutput: 'unsupported', imageSize: false },
+        },
+        {
+            match: /^gemini-2\.0-flash-exp$/i,
+            family: 'gemini-2.0',
+            contextWindow: 1000000,
+            tools: { functionCalling: 'supported', chatCompletions: 'supported', streamArguments: 'unsupported', webSearch: 'supported', combineBuiltinAndFunction: 'unsupported' },
+            media: { imageOutput: 'supported', imageSize: false, systemInstructionInImageMode: false },
         },
         {
             match: /^gemini-2\.0/i,

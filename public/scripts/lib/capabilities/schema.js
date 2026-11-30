@@ -151,6 +151,7 @@ export const DEFAULT_CAPABILITIES = Object.freeze({
     media: Object.freeze({
         imageOutput: /** @type {'supported'|'unsupported'|'unknown'} */ ('unknown'),
         imageSize: false,
+        systemInstructionInImageMode: true,
         mediaResolution: false,
         thoughtSignature: false,
         requiresToolThoughtSignature: false,

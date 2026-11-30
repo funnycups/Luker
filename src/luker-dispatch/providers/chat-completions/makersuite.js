@@ -230,7 +230,9 @@ export async function dispatchMakerSuite(ctx) {
             }
         }
 
-        const useSystemPrompt = caps.systemMessage !== 'unsupported' && Boolean(body.use_sysprompt);
+        const useSystemPrompt = caps.systemMessage !== 'unsupported'
+            && (!enableImageModality || caps.media.systemInstructionInImageMode !== false)
+            && Boolean(body.use_sysprompt);
 
         const tools = [];
         const prompt = convertGooglePrompt(body.messages, model, useSystemPrompt, getPromptNames({ body }));

@@ -717,6 +717,38 @@ describe('dispatchMakerSuite', () => {
             expect(sent.systemInstruction?.parts?.[0]?.text).toBe('you are helpful');
         });
 
+        test('gemini-2.0-flash-exp and Gemini 2.0 image models allow image output and omit systemInstruction only in image mode', async () => {
+            for (const model of ['gemini-2.0-flash-exp', 'gemini-2.0-flash-exp-image-generation', 'gemini-2.0-flash-preview-image-generation']) {
+                const ctx = fakeCtx({
+                    body: {
+                        model,
+                        request_images: true,
+                        use_sysprompt: true,
+                    },
+                });
+                await dispatchMakerSuite(ctx);
+                expect(ctx.fetch).toHaveBeenCalledTimes(1);
+                const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+                expect(sent.generationConfig.responseModalities).toEqual(['text', 'image']);
+                expect(sent.systemInstruction).toBeUndefined();
+                expect(sent.contents[0].role).toBe('user');
+                expect(sent.contents[0].parts[0].text).toBe('you are helpful');
+            }
+
+            // Text mode on gemini-2.0-flash-exp keeps systemInstruction
+            const textCtx = fakeCtx({
+                body: {
+                    model: 'gemini-2.0-flash-exp',
+                    request_images: false,
+                    use_sysprompt: true,
+                },
+            });
+            await dispatchMakerSuite(textCtx);
+            expect(textCtx.fetch).toHaveBeenCalledTimes(1);
+            const textSent = JSON.parse(textCtx.fetch.mock.calls[0][1].body);
+            expect(textSent.systemInstruction?.parts?.[0]?.text).toBe('you are helpful');
+        });
+
         test('unknown future model honors explicit request_images without requiring allowlist update', async () => {
             const ctx = fakeCtx({
                 body: {

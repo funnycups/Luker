@@ -60,9 +60,19 @@ describe('provider-capabilities (unified declarative schema & normalizer)', () =
             const caps = resolveModelCapabilities('gemini-2.5-flash-image', { source: 'makersuite' });
             expect(caps.media.imageOutput).toBe('supported');
             expect(caps.media.imageSize).toBe(false);
+            expect(caps.media.systemInstructionInImageMode).toBe(true);
             expect(caps.tools.webSearch).toBe('unsupported');
             expect(caps.tools.functionCalling).toBe('unsupported');
             expect(caps.reasoning.mode).toBe('none');
+        });
+
+        test('gemini-2.0-flash-exp and Gemini 2.0 image models support image output without imageSize or systemInstruction in image mode', () => {
+            for (const model of ['gemini-2.0-flash-exp', 'gemini-2.0-flash-exp-image-generation', 'gemini-2.0-flash-preview-image-generation']) {
+                const caps = resolveModelCapabilities(model, { source: 'makersuite' });
+                expect(caps.media.imageOutput).toBe('supported');
+                expect(caps.media.imageSize).toBe(false);
+                expect(caps.media.systemInstructionInImageMode).toBe(false);
+            }
         });
 
         test('Gemini 3/4 text models support combining built-in and function tools; 2.5 does not', () => {
