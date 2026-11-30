@@ -3,7 +3,6 @@ import fs from 'node:fs';
 
 import express from 'express';
 import * as isomorphicGit from 'isomorphic-git';
-import http from 'isomorphic-git/http/node';
 import sanitize from 'sanitize-filename';
 import { CheckRepoActions, default as simpleGit } from 'simple-git';
 
@@ -17,6 +16,13 @@ import {
     isGitUnavailableError,
     shouldUseSystemGit,
 } from '../git/client.js';
+import {
+    buildCloneUrlCandidates,
+    gitHttpClient as http,
+    normalizeRepoUrl,
+    shouldRetryWithoutDepth,
+    shouldTryNextRemoteCandidate,
+} from '../git/http-client.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { makeStagingPath, swapDirectoryInto, fingerprintDirectory, isStagingEntryName } from '../sync/staging.js';
 
@@ -54,69 +60,14 @@ async function getIsomorphicGitAuthor(extensionPath) {
 function getInstallDirectoryNameFromUrl(url) {
     const raw = String(url || '').trim();
     try {
-        const parsed = new URL(raw);
+        const normalized = normalizeRepoUrl(raw);
+        const parsed = new URL(normalized);
         const segments = parsed.pathname.split('/').filter(Boolean);
         const lastSegment = segments.at(-1) || '';
         return sanitize(lastSegment.replace(/\.git$/i, ''));
     } catch {
         return sanitize(path.basename(raw, '.git'));
     }
-}
-
-function normalizeRepoUrl(url) {
-    const raw = String(url || '').trim();
-    const parsed = new URL(raw);
-    const normalized = new URL(parsed.toString());
-    normalized.search = '';
-    normalized.hash = '';
-
-    const segments = normalized.pathname.split('/').filter(Boolean);
-    const markerIndex = segments.findIndex(segment =>
-        ['-', 'tree', 'blob', 'commit', 'releases', 'tags', 'branches', 'compare', 'merge_requests'].includes(segment));
-    const keepSegments = markerIndex >= 0 ? segments.slice(0, markerIndex) : segments;
-    normalized.pathname = `/${keepSegments.join('/')}`.replace(/\/{2,}/g, '/');
-    normalized.pathname = normalized.pathname.replace(/\/+$/, '');
-
-    return normalized.toString();
-}
-
-function buildCloneUrlCandidates(url) {
-    const raw = String(url || '').trim();
-    const candidates = [];
-    const pushCandidate = (candidate) => {
-        if (candidate && !candidates.includes(candidate)) {
-            candidates.push(candidate);
-        }
-    };
-
-    pushCandidate(raw);
-
-    try {
-        const normalized = normalizeRepoUrl(raw);
-        pushCandidate(normalized);
-
-        const normalizedUrl = new URL(normalized);
-        if (!normalizedUrl.pathname.toLowerCase().endsWith('.git')) {
-            const withGit = new URL(normalizedUrl.toString());
-            withGit.pathname = `${normalizedUrl.pathname}.git`;
-            pushCandidate(withGit.toString());
-        }
-    } catch {
-        if (!raw.toLowerCase().endsWith('.git')) {
-            pushCandidate(`${raw.replace(/\/+$/, '')}.git`);
-        }
-    }
-
-    return candidates;
-}
-
-function isUnprocessableHttpError(error) {
-    const code = String(error?.code || error?.data?.statusCode || '');
-    if (code === '422') {
-        return true;
-    }
-    const message = String(error?.message || error || '').toLowerCase();
-    return message.includes('422') || message.includes('unprocessable entity');
 }
 
 function createExtensionUpdateConflictError(message, code = 'UPDATE_CONFLICT') {
@@ -206,10 +157,14 @@ async function cloneWithIsomorphicRetry({ url, extensionPath, branch }) {
                 return candidate;
             } catch (error) {
                 lastError = error;
-                if (attempt.depth === 1 && !isUnprocessableHttpError(error)) {
+                if (attempt.depth === 1 && !shouldRetryWithoutDepth(error)) {
                     break;
                 }
             }
+        }
+
+        if (!shouldTryNextRemoteCandidate(lastError)) {
+            break;
         }
     }
 
@@ -230,7 +185,7 @@ async function listServerRefsWithCandidates({ remoteUrl, prefix }) {
             return { refs, resolvedUrl: candidate };
         } catch (error) {
             lastError = error;
-            if (!isUnprocessableHttpError(error)) {
+            if (!shouldTryNextRemoteCandidate(error)) {
                 break;
             }
         }
@@ -257,7 +212,7 @@ async function fetchWithIsomorphicCandidates(extensionPath, options) {
             return candidate;
         } catch (error) {
             lastError = error;
-            if (!isUnprocessableHttpError(error)) {
+            if (!shouldTryNextRemoteCandidate(error)) {
                 break;
             }
         }

@@ -3,9 +3,9 @@ import path from 'node:path';
 
 import { sync as commandExistsSync } from 'command-exists';
 import git from 'isomorphic-git';
-import http from 'isomorphic-git/http/node';
 import simpleGit from 'simple-git';
 
+import { gitHttpClient as http } from './http-client.js';
 import { IS_MOBILE_RUNTIME } from '../runtime-capabilities.js';
 import { isGitMetadataSegment } from '../util.js';
 

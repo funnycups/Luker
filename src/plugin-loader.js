@@ -4,9 +4,14 @@ import url from 'node:url';
 
 import express from 'express';
 import * as isomorphicGit from 'isomorphic-git';
-import http from 'isomorphic-git/http/node';
 import { default as git, CheckRepoActions } from 'simple-git';
 import { canFallbackToBuiltinGit, shouldUseSystemGit } from './git/client.js';
+import {
+    buildCloneUrlCandidates,
+    gitHttpClient as http,
+    shouldRetryWithoutDepth,
+    shouldTryNextRemoteCandidate,
+} from './git/http-client.js';
 import { createHostDescriptor, createPluginContext } from './plugin-context.js';
 import { getConfigValue, color } from './util.js';
 
@@ -65,63 +70,6 @@ export function resolveServerPluginPath(pluginsPath, folderName) {
     return target;
 }
 
-function isUnprocessableHttpError(error) {
-    const code = String(error?.code || error?.data?.statusCode || '');
-    if (code === '422') {
-        return true;
-    }
-
-    const message = String(error?.message || error || '').toLowerCase();
-    return message.includes('422') || message.includes('unprocessable entity');
-}
-
-function normalizeRepoUrl(remoteUrl) {
-    const raw = String(remoteUrl || '').trim();
-    const parsed = new URL(raw);
-    const normalized = new URL(parsed.toString());
-    normalized.search = '';
-    normalized.hash = '';
-
-    const segments = normalized.pathname.split('/').filter(Boolean);
-    const markerIndex = segments.findIndex(segment =>
-        ['-', 'tree', 'blob', 'commit', 'releases', 'tags', 'branches', 'compare', 'merge_requests'].includes(segment));
-    const keepSegments = markerIndex >= 0 ? segments.slice(0, markerIndex) : segments;
-    normalized.pathname = `/${keepSegments.join('/')}`.replace(/\/{2,}/g, '/');
-    normalized.pathname = normalized.pathname.replace(/\/+$/, '');
-
-    return normalized.toString();
-}
-
-function buildCloneUrlCandidates(remoteUrl) {
-    const raw = String(remoteUrl || '').trim();
-    const candidates = [];
-    const pushCandidate = (candidate) => {
-        if (candidate && !candidates.includes(candidate)) {
-            candidates.push(candidate);
-        }
-    };
-
-    pushCandidate(raw);
-
-    try {
-        const normalized = normalizeRepoUrl(raw);
-        pushCandidate(normalized);
-
-        const normalizedUrl = new URL(normalized);
-        if (!normalizedUrl.pathname.toLowerCase().endsWith('.git')) {
-            const withGit = new URL(normalizedUrl.toString());
-            withGit.pathname = `${normalizedUrl.pathname}.git`;
-            pushCandidate(withGit.toString());
-        }
-    } catch {
-        if (!raw.toLowerCase().endsWith('.git')) {
-            pushCandidate(`${raw.replace(/\/+$/, '')}.git`);
-        }
-    }
-
-    return candidates;
-}
-
 async function getIsomorphicGitAuthor(pluginPath) {
     const configuredName = await isomorphicGit.getConfig({
         fs,
@@ -175,10 +123,14 @@ async function cloneWithIsomorphic({ pluginUrl, pluginPath }) {
                 return candidate;
             } catch (error) {
                 lastError = error;
-                if (attempt.depth === 1 && !isUnprocessableHttpError(error)) {
+                if (attempt.depth === 1 && !shouldRetryWithoutDepth(error)) {
                     break;
                 }
             }
+        }
+
+        if (!shouldTryNextRemoteCandidate(lastError)) {
+            break;
         }
     }
 
@@ -199,7 +151,7 @@ async function listServerRefsWithCandidates({ remoteUrl, prefix }) {
             return { refs, resolvedUrl: candidate };
         } catch (error) {
             lastError = error;
-            if (!isUnprocessableHttpError(error)) {
+            if (!shouldTryNextRemoteCandidate(error)) {
                 break;
             }
         }
