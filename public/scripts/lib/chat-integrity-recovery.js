@@ -303,6 +303,7 @@ export function createChatIntegrityStore({ getActiveTarget, getLiveChatMetadata,
     const metadataSnapshots = new Map();
     const messageSnapshots = new Map();
     const pendingForceOverwriteTargets = new Map();
+    const pendingForceOverwriteSnapshotKeys = new Map();
 
     function isActiveTarget(target) {
         const active = getActiveTarget();
@@ -314,6 +315,10 @@ export function createChatIntegrityStore({ getActiveTarget, getLiveChatMetadata,
         const key = getChatStateTargetKey(target);
         if (!key) return;
         pendingForceOverwriteTargets.set(key, String(reason || 'unknown'));
+        const snapshotKey = getChatMetadataSnapshotKey(target);
+        if (snapshotKey) {
+            pendingForceOverwriteSnapshotKeys.set(key, snapshotKey);
+        }
     }
 
     function consumePendingForceOverwrite(target) {
@@ -322,6 +327,7 @@ export function createChatIntegrityStore({ getActiveTarget, getLiveChatMetadata,
         const reason = pendingForceOverwriteTargets.get(key);
         if (reason !== undefined) {
             pendingForceOverwriteTargets.delete(key);
+            pendingForceOverwriteSnapshotKeys.delete(key);
             return reason;
         }
         return null;
@@ -377,6 +383,32 @@ export function createChatIntegrityStore({ getActiveTarget, getLiveChatMetadata,
         if (!key) return;
         messageSnapshots.delete(key);
         metadataSnapshots.delete(key);
+    }
+
+    function pruneInactiveSnapshots({ keepTargets = [] } = {}) {
+        const retainedKeys = new Set(pendingForceOverwriteSnapshotKeys.values());
+        const activeKey = getChatMetadataSnapshotKey(getActiveTarget());
+        if (activeKey) {
+            retainedKeys.add(activeKey);
+        }
+        if (Array.isArray(keepTargets)) {
+            for (const target of keepTargets) {
+                const key = getChatMetadataSnapshotKey(target);
+                if (key) {
+                    retainedKeys.add(key);
+                }
+            }
+        }
+        for (const key of messageSnapshots.keys()) {
+            if (!retainedKeys.has(key)) {
+                messageSnapshots.delete(key);
+            }
+        }
+        for (const key of metadataSnapshots.keys()) {
+            if (!retainedKeys.has(key)) {
+                metadataSnapshots.delete(key);
+            }
+        }
     }
 
     function syncCurrentChatIntegrityFromMetadata(metadata = null) {
@@ -499,6 +531,7 @@ export function createChatIntegrityStore({ getActiveTarget, getLiveChatMetadata,
         getMessageSnapshot,
         getRawMessageSnapshot,
         invalidateWriteSnapshot,
+        pruneInactiveSnapshots,
         syncCurrentChatIntegrityFromMetadata,
         applyIntegrityFromWritePayloadToTarget,
         refreshSnapshotIntegrityFromActiveLive,

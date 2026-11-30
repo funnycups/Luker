@@ -20665,6 +20665,7 @@ jQuery(async function () {
 
     initCharacterSearch();
     eventSource.on(event_types.CHAT_CHANGED, () => {
+        chatIntegrityStore.pruneInactiveSnapshots();
         void startLukerGenerationRecovery();
     });
     eventSource.on(event_types.GENERATION_STARTED, (type, _params, isDryRun) => {
