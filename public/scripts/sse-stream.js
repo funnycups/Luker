@@ -33,81 +33,158 @@ function getDelay(s) {
 /**
  * Parses the stream data and returns the parsed data and the chunk to be sent.
  * @param {object} json The JSON data.
- * @returns {AsyncGenerator<{data: object, chunk: string, reasoning?: boolean}>} The parsed data and the chunk to be sent.
+ * @returns {AsyncGenerator<{data: object, chunk: string, reasoning?: boolean, passthrough?: boolean}>} The parsed data and the chunk to be sent.
  */
 async function* parseStreamData(json) {
-    if (typeof json.delta === 'object' && typeof json.delta.message === 'object' && json.type === 'content-delta') {
+    if (json.delta && typeof json.delta === 'object' && json.delta.message && typeof json.delta.message === 'object' && json.type === 'content-delta') {
         // Cohere
-        const text = json?.delta?.message?.content?.text ?? '';
-        for (let i = 0; i < text.length; i++) {
-            const str = json.delta.message.content.text[i];
-            yield {
-                data: { ...json, delta: { message: { content: { text: str } } } },
-                chunk: str,
-            };
+        const content = json.delta.message.content;
+        if (content && typeof content === 'object') {
+            if (typeof content.text === 'string' && content.text.length > 0) {
+                for (const str of content.text) {
+                    yield {
+                        data: {
+                            ...json,
+                            delta: {
+                                ...json.delta,
+                                message: {
+                                    ...json.delta.message,
+                                    content: { ...content, text: str },
+                                },
+                            },
+                        },
+                        chunk: str,
+                    };
+                }
+                return;
+            }
+            if (typeof content.thinking === 'string' && content.thinking.length > 0) {
+                for (const str of content.thinking) {
+                    yield {
+                        data: {
+                            ...json,
+                            delta: {
+                                ...json.delta,
+                                message: {
+                                    ...json.delta.message,
+                                    content: { ...content, thinking: str },
+                                },
+                            },
+                        },
+                        chunk: str,
+                        reasoning: true,
+                    };
+                }
+                return;
+            }
         }
+        yield { data: json, chunk: '', passthrough: true };
         return;
-    } else if (typeof json.delta === 'object' && typeof json.delta.text === 'string') {
+    } else if (json.delta && typeof json.delta === 'object' && typeof json.delta.text === 'string') {
         // Claude
         if (json.delta.text.length > 0) {
-            for (let i = 0; i < json.delta.text.length; i++) {
-                const str = json.delta.text[i];
+            for (const str of json.delta.text) {
                 yield {
-                    data: { ...json, delta: { text: str } },
+                    data: { ...json, delta: { ...json.delta, text: str } },
                     chunk: str,
                 };
             }
+        } else {
+            yield { data: json, chunk: '', passthrough: true };
         }
         return;
-    } else if (typeof json.delta === 'object' && typeof json.delta.thinking === 'string') {
+    } else if (json.delta && typeof json.delta === 'object' && typeof json.delta.thinking === 'string') {
         // Claude (reasoning content)
         if (json.delta.thinking.length > 0) {
-            for (let i = 0; i < json.delta.thinking.length; i++) {
-                const str = json.delta.thinking[i];
+            for (const str of json.delta.thinking) {
                 yield {
-                    data: { ...json, delta: { thinking: str } },
+                    data: { ...json, delta: { ...json.delta, thinking: str } },
                     chunk: str,
                     reasoning: true,
                 };
             }
+        } else {
+            yield { data: json, chunk: '', passthrough: true };
         }
         return;
     } else if (Array.isArray(json.candidates)) {
         // Google VertexAI / AI Studio
-        for (let i = 0; i < json.candidates.length; i++) {
-            const isNotPrimary = json.candidates?.[0]?.index > 0;
-            const hasToolCalls = json?.candidates?.[0]?.content?.parts?.some(p => p?.functionCall);
-            const hasInlineData = json?.candidates?.[0]?.content?.parts?.some(p => p?.inlineData);
-            if (isNotPrimary || json.candidates.length === 0) {
-                return null;
+        if (json.candidates.length !== 1 || json.candidates[0]?.index > 0) {
+            yield { data: json, chunk: '', passthrough: true };
+            return;
+        }
+        const candidate = json.candidates[0];
+        const parts = candidate?.content?.parts;
+        if (!candidate || typeof candidate !== 'object' || !Array.isArray(parts) || parts.length === 0) {
+            yield { data: json, chunk: '', passthrough: true };
+            return;
+        }
+        const hasNonTextPart = parts.some(p => !p
+            || typeof p !== 'object'
+            || p.functionCall
+            || p.function_call
+            || p.inlineData
+            || p.inline_data
+            || typeof p.text !== 'string');
+        if (hasNonTextPart) {
+            yield { data: json, chunk: '', passthrough: true };
+            return;
+        }
+
+        const emissions = [];
+        for (const part of parts) {
+            const chars = Array.from(part.text);
+            const reasoning = Boolean(part.thought);
+            if (chars.length === 0) {
+                emissions.push({
+                    part: structuredClone(part),
+                    chunk: '',
+                    reasoning,
+                    passthrough: true,
+                });
+                continue;
             }
-            if (hasToolCalls || hasInlineData) {
-                yield { data: json, chunk: '' };
-                return;
-            }
-            if (typeof json.candidates[0].content === 'object' && Array.isArray(json.candidates[i].content.parts)) {
-                for (let j = 0; j < json.candidates[i].content.parts.length; j++) {
-                    if (typeof json.candidates[i].content.parts[j].text === 'string') {
-                        for (let k = 0; k < json.candidates[i].content.parts[j].text.length; k++) {
-                            const moreThanOnePart = json.candidates[i].content.parts.length > 1;
-                            const isNotLastPart = j !== json.candidates[i].content.parts.length - 1;
-                            const isLastSymbol = k === json.candidates[i].content.parts[j].text.length - 1;
-                            const addNewline = moreThanOnePart && isNotLastPart && isLastSymbol;
-                            const str = json.candidates[i].content.parts[j].text[k] + (addNewline ? '\n\n' : '');
-                            const candidateClone = structuredClone(json.candidates[0]);
-                            candidateClone.content.parts[j].text = str;
-                            candidateClone.content.parts = [candidateClone.content.parts[j]];
-                            const candidates = [candidateClone];
-                            const reasoning = json.candidates[i].content.parts[j].thought ?? false;
-                            yield {
-                                data: { ...json, candidates },
-                                chunk: str,
-                                reasoning,
-                            };
-                        }
-                    }
+            for (let k = 0; k < chars.length; k++) {
+                const partClone = structuredClone(part);
+                partClone.text = chars[k];
+                if (k < chars.length - 1) {
+                    delete partClone.thoughtSignature;
+                    delete partClone.thought_signature;
                 }
+                emissions.push({
+                    part: partClone,
+                    chunk: chars[k],
+                    reasoning,
+                    passthrough: false,
+                });
             }
+        }
+
+        if (emissions.length === 0) {
+            yield { data: json, chunk: '', passthrough: true };
+            return;
+        }
+
+        for (let idx = 0; idx < emissions.length; idx++) {
+            const item = emissions[idx];
+            const isLastEmission = idx === emissions.length - 1;
+            const candidateClone = structuredClone(candidate);
+            candidateClone.content.parts = [item.part];
+            if (!isLastEmission) {
+                delete candidateClone.finishReason;
+                delete candidateClone.groundingMetadata;
+            }
+            const frameData = { ...json, candidates: [candidateClone] };
+            if (!isLastEmission) {
+                delete frameData.usageMetadata;
+                delete frameData.promptFeedback;
+            }
+            yield {
+                data: frameData,
+                chunk: item.chunk,
+                reasoning: item.reasoning,
+                ...(item.passthrough ? { passthrough: true } : {}),
+            };
         }
         return;
     } else if (typeof json.token === 'string' && json.token.length > 0) {
@@ -271,7 +348,7 @@ export class SmoothEventSourceStream extends EventSourceStream {
                 const event = chunk;
                 const data = event.data;
                 try {
-                    const hasFocus = document.hasFocus();
+                    const hasFocus = typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? document.hasFocus() : false;
 
                     if (data === '[DONE]') {
                         lastStr = '';
@@ -286,8 +363,8 @@ export class SmoothEventSourceStream extends EventSourceStream {
                     }
 
                     for await (const parsed of parseStreamData(json)) {
-                        !(power_user.smooth_streaming_no_think && parsed.reasoning) && hasFocus && await delay(getDelay(lastStr));
-                        controller.enqueue(new MessageEvent(event.type, { data: JSON.stringify(parsed.data) }));
+                        !(power_user.smooth_streaming_no_think && parsed.reasoning) && !parsed.passthrough && hasFocus && await delay(getDelay(lastStr));
+                        controller.enqueue(new MessageEvent(event.type, { data: JSON.stringify(parsed.data), lastEventId: event.lastEventId }));
                         lastStr = parsed.chunk;
                     }
                 } catch (error) {
