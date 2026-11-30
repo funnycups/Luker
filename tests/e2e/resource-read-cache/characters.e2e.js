@@ -3,7 +3,7 @@ import { startServer } from '../../harness/server.js';
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
+import { awaitMainUI, reloadAndAwait, selectCharacterByName } from '../_lib/page.js';
 import { editSelectedCharacterFields, importCharacterFile } from '../_lib/ui-character.js';
 import { write as writePngCard, read as readPngCard } from '../../../src/character-card-parser.js';
 
@@ -58,9 +58,29 @@ test.beforeAll(async () => {
     writeFileSync(pngPath, writePngCard(seed, JSON.stringify(payload)));
 });
 
-test('loads a complete character from source fields and projection', async ({ page }) => {
+test('loads a complete character from source fields and runtime meta', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
     await importCharacterFile(page, { filePath: pngPath, expectedName: NAME });
+
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Network.enable');
+    const cdpRequestHeaders = new Map();
+    const cdpWireStatusByRequestId = new Map();
+    const cdpResponses = [];
+    cdp.on('Network.requestWillBeSentExtraInfo', event => {
+        cdpRequestHeaders.set(event.requestId, event.headers || {});
+    });
+    cdp.on('Network.responseReceivedExtraInfo', event => {
+        cdpWireStatusByRequestId.set(event.requestId, event.statusCode);
+    });
+    cdp.on('Network.responseReceived', event => {
+        cdpResponses.push({
+            requestId: event.requestId,
+            pathname: new URL(event.response.url).pathname,
+            status: event.response.status,
+            fromDiskCache: event.response.fromDiskCache,
+        });
+    });
 
     const requests = [];
     page.on('request', request => requests.push(new URL(request.url())));
@@ -100,7 +120,7 @@ test('loads a complete character from source fields and projection', async ({ pa
 
     expect(requests.some(url => url.pathname === '/api/characters/fields')).toBe(true);
     expect(requests.some(url => url.pathname === '/api/characters/field')).toBe(true);
-    expect(requests.some(url => url.pathname === '/api/characters/projection')).toBe(true);
+    expect(requests.some(url => url.pathname === '/api/characters/meta')).toBe(true);
     expect(requests.some(url => url.pathname === '/api/characters/get')).toBe(false);
 
     await page.waitForFunction(() => window.Luker.getContext().chat.length > 0);
@@ -147,4 +167,51 @@ test('loads a complete character from source fields and projection', async ({ pa
         const context = window.Luker.getContext();
         return context.characters[context.characterId].data.description;
     })).toBe('Round trip A');
+
+    // Sending a user message saves the chat and advances `date_last_chat` without touching the card PNG.
+    // After reload, /fields and every /field must revalidate with HTTP 304 while only /meta returns 200.
+    const previousDateLastChat = await page.evaluate(() => {
+        const context = window.Luker.getContext();
+        return context.characters[context.characterId].date_last_chat;
+    });
+    await page.waitForTimeout(20);
+    const chatWriteResponse = page.waitForResponse(response => {
+        const pathname = new URL(response.url()).pathname;
+        return (pathname === '/api/chats/append' || pathname === '/api/chats/save' || pathname === '/api/chats/patch')
+            && response.request().method() === 'POST';
+    });
+    await page.locator('#send_textarea').fill('/sendas name="Visitor" Checking cache stability after chat save.');
+    await page.locator('#send_but').click();
+    expect((await chatWriteResponse).ok()).toBe(true);
+
+    const responseMarker = cdpResponses.length;
+    await reloadAndAwait(page, server.baseURL);
+    await selectCharacterByName(page, NAME);
+    await page.waitForFunction(() => {
+        const context = window.Luker.getContext();
+        return Boolean(context.characters[context.characterId]?.json_data);
+    }, { timeout: 20_000 });
+
+    const reloadResponses = cdpResponses.slice(responseMarker).map(entry => ({
+        ...entry,
+        wireStatus: cdpWireStatusByRequestId.get(entry.requestId) ?? entry.status,
+        ifNoneMatch: cdpRequestHeaders.get(entry.requestId)?.['If-None-Match']
+            || cdpRequestHeaders.get(entry.requestId)?.['if-none-match']
+            || null,
+    }));
+    const fieldsEntries = reloadResponses.filter(entry => entry.pathname === '/api/characters/fields');
+    const fieldEntries = reloadResponses.filter(entry => entry.pathname === '/api/characters/field');
+    const metaEntries = reloadResponses.filter(entry => entry.pathname === '/api/characters/meta');
+    expect(fieldsEntries.length).toBeGreaterThan(0);
+    expect(fieldsEntries.every(entry => entry.wireStatus === 304 || entry.fromDiskCache)).toBe(true);
+    expect(fieldEntries.length).toBeGreaterThan(0);
+    expect(fieldEntries.every(entry => entry.wireStatus === 304 || entry.fromDiskCache)).toBe(true);
+    expect(metaEntries.length).toBeGreaterThan(0);
+    expect(metaEntries.some(entry => entry.wireStatus === 200)).toBe(true);
+
+    const updatedDateLastChat = await page.evaluate(() => {
+        const context = window.Luker.getContext();
+        return context.characters[context.characterId].date_last_chat;
+    });
+    expect(updatedDateLastChat).toBeGreaterThan(previousDateLastChat);
 });
