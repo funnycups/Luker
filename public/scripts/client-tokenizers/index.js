@@ -39,6 +39,35 @@ export async function clientCountTokens(model, messages) {
     }
 }
 
+export async function clientCountTokensBatch(model, messages) {
+    const { adapter, model: normalized } = pick(model);
+    if (!adapter || !Array.isArray(messages)) return null;
+    try {
+        if (typeof adapter.countBatch === 'function') {
+            return await adapter.countBatch(normalized, messages);
+        }
+        return await Promise.all(messages.map(m => adapter.countMessages(normalized, [m])));
+    } catch (e) {
+        console.warn(`[client-tokenizers] ${model} batch count failed, will fall back`, e);
+        return null;
+    }
+}
+
+export async function clientCountText(model, text) {
+    const { adapter, model: normalized } = pick(model);
+    if (!adapter) return null;
+    try {
+        if (typeof adapter.countText === 'function') {
+            return await adapter.countText(normalized, text);
+        }
+        const ids = await adapter.encode(normalized, text);
+        return Array.isArray(ids) ? ids.length : null;
+    } catch (e) {
+        console.warn(`[client-tokenizers] ${model} raw text count failed, will fall back`, e);
+        return null;
+    }
+}
+
 export async function clientEncode(model, text) {
     const { adapter, model: normalized } = pick(model);
     if (!adapter) return null;

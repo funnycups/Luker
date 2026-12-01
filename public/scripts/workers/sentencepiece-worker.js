@@ -63,6 +63,14 @@ async function handleCountMessages(model, messages) {
     return sp.encodeIds(String(text ?? '')).length;
 }
 
+async function handleCountBatch(model, messages) {
+    const sp = await getInstance(model);
+    return messages.map((msg) => {
+        const text = Object.values(msg).join('\n\n');
+        return sp.encodeIds(String(text ?? '')).length;
+    });
+}
+
 async function handleEncode(model, text) {
     const sp = await getInstance(model);
     return Array.from(sp.encodeIds(String(text ?? '')));
@@ -83,6 +91,9 @@ self.addEventListener('message', async (event) => {
         switch (data?.op) {
             case 'countMessages':
                 result = await handleCountMessages(data.model, data.messages || []);
+                break;
+            case 'countBatch':
+                result = await handleCountBatch(data.model, data.messages || []);
                 break;
             case 'encode':
                 result = await handleEncode(data.model, data.text);

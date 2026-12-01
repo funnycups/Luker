@@ -101,6 +101,10 @@ export function countMessages(model, messages) {
     return callWorker('countMessages', { model, messages });
 }
 
+export function countBatch(model, messages) {
+    return callWorker('countBatch', { model, messages });
+}
+
 export function encode(model, text) {
     return callWorker('encode', { model, text });
 }

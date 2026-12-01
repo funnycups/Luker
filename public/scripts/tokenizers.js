@@ -7,7 +7,7 @@ import { getStringHash } from './utils.js';
 import { kai_flags, kai_settings } from './kai-settings.js';
 import { textgen_types, textgenerationwebui_settings as textgen_settings, getTextGenServer, getTextGenModel } from './textgen-settings.js';
 import { getCurrentDreamGenModelTokenizer, getCurrentOpenRouterModelTokenizer, openRouterModels } from './textgen-models.js';
-import { clientCountTokens, hasClientTokenizer } from './client-tokenizers/index.js';
+import { clientCountText, clientCountTokens, clientCountTokensBatch, hasClientTokenizer } from './client-tokenizers/index.js';
 import { t } from './i18n.js';
 export { BYTES_PER_TOKEN as CHARACTERS_PER_TOKEN_RATIO };
 
@@ -582,6 +582,12 @@ const TOKENIZER_TYPE_TO_CLIENT_MODEL = {
     [tokenizers.NERD2]: 'nerdstash_v2',
 };
 
+// Raw-text local tokenizers whose server endpoints (/encode) return pure BPE token counts without chat framing.
+const TOKENIZER_TYPE_TO_RAW_CLIENT_MODEL = {
+    [tokenizers.OPENAI]: 'gpt-3.5-turbo',
+    [tokenizers.GPT2]: 'gpt2',
+};
+
 function callTokenizerAsync(type, str) {
     return new Promise(resolve => {
         if (type === tokenizers.NONE) {
@@ -590,6 +596,17 @@ function callTokenizerAsync(type, str) {
 
         if (power_user.fast_token_preview) {
             return resolve(guesstimate(str));
+        }
+
+        const rawClientModel = TOKENIZER_TYPE_TO_RAW_CLIENT_MODEL[type];
+        if (rawClientModel && hasClientTokenizer(rawClientModel)) {
+            clientCountText(rawClientModel, str).then(count => {
+                if (typeof count === 'number' && Number.isFinite(count)) {
+                    return resolve(count);
+                }
+                callServerTokenizer(type, str, resolve);
+            });
+            return;
         }
 
         const clientModel = TOKENIZER_TYPE_TO_CLIENT_MODEL[type];
@@ -1136,8 +1153,9 @@ async function getOpenAITokenCountsRawAsync(messages, model) {
 
         let handled = false;
         if (hasClientTokenizer(model)) {
-            const counts = await Promise.all(uncachedMessages.map(m => clientCountTokens(model, [m])));
-            if (counts.every(c => typeof c === 'number' && Number.isFinite(c))) {
+            const counts = await clientCountTokensBatch(model, uncachedMessages);
+            if (Array.isArray(counts) && counts.length === uncachedMessages.length
+                && counts.every(c => typeof c === 'number' && Number.isFinite(c))) {
                 fillFromCounts(counts);
                 handled = true;
             }
