@@ -56,18 +56,16 @@ beforeEach(async () => {
         getStorageEngine: () => ({ kind: 'fs', close: async () => {} }),
         initStorage: async () => {},
         getWorldInfoRepo: () => ({}),
+        getNamedDocRepo: () => ({}),
+        getSettingsRepo: () => ({}),
+        getPresetRepo: () => ({}),
+        getStatsRepo: () => ({}),
+        isStorageInitialized: () => true,
+        setReadOnly: () => {},
+        isReadOnly: () => false,
+        withReadOnlyBypass: (fn) => fn(),
         getPersonaRepo: () => ({}),
         getCharacterRepo: () => ({}),
-    }));
-    jest.unstable_mockModule('../../src/storage/errors.js', () => ({
-        ConflictError: class ConflictError extends Error { constructor(...a) { super(...a); this.code = 'ConflictError'; } },
-        NotFoundError: class NotFoundError extends Error {},
-        InvalidArgumentError: class InvalidArgumentError extends Error { constructor(m) { super(m); this.code = 'invalid_argument'; } },
-        StorageReadOnlyError: class StorageReadOnlyError extends Error {},
-        UnreadableResourceError: class UnreadableResourceError extends Error {},
-    }));
-    jest.unstable_mockModule('../../src/middleware/validateFileName.js', () => ({
-        default: (req, res, next) => next(),
     }));
 
     // jest.setup.js only runs once at the jest process start. jest.resetModules()
@@ -199,7 +197,7 @@ describe('POST /api/chats/split', () => {
 
         const { StorageReadOnlyError } = await import('../../src/storage/errors.js');
         saveHook = () => {
-            throw new StorageReadOnlyError('Storage is read-only');
+            throw new StorageReadOnlyError();
         };
         const readOnlyRes = await request(app).post('/api/chats/split').send({
             avatar_url: 'Aqua.png',
@@ -208,7 +206,7 @@ describe('POST /api/chats/split', () => {
             target_names: ['ro1', 'ro2'],
         });
         expect(readOnlyRes.status).toBe(503);
-        expect(readOnlyRes.body).toEqual({ error: 'storage_read_only', message: 'Storage is read-only' });
+        expect(readOnlyRes.body).toEqual({ error: 'storage_read_only', message: 'storage is read-only: a migration is in progress' });
 
         // Segment 1 succeeds and segment 2 fails -> 500 with non-empty partial_writes.
         saveHook = null;
