@@ -1949,6 +1949,27 @@ function buildGenerateTaskSenders() {
     };
 }
 
+function buildOpenAIContextNamespace() {
+    const namespace = {
+        get proxies() { return proxies; },
+        ZAI_ENDPOINT,
+        stripPresetConnectionFields: stripOpenAIConnectionFieldsFromPreset,
+        savePreset: saveOpenAIPreset,
+        applyByName: applyPresetByName,
+        hasUnsavedChanges: hasUnsavedOpenAIPresetChanges,
+        get settingNames() { return openai_setting_names; },
+        get promptManager() { return promptManager; },
+    };
+    // Keep `settings` non-enumerable so generic context enumeration or
+    // serialization does not walk lazy-hydrated OpenAI preset slots.
+    Object.defineProperty(namespace, 'settings', {
+        get() { return openai_settings; },
+        enumerable: false,
+        configurable: true,
+    });
+    return namespace;
+}
+
 export function getContext() {
     return {
         accountStorage,
@@ -2436,17 +2457,7 @@ export function getContext() {
             const mod = await import('./request-inspector.js');
             return mod.openRequestInspector(requestId);
         },
-        openai: {
-            get proxies() { return proxies; },
-            ZAI_ENDPOINT,
-            stripPresetConnectionFields: stripOpenAIConnectionFieldsFromPreset,
-            savePreset: saveOpenAIPreset,
-            applyByName: applyPresetByName,
-            hasUnsavedChanges: hasUnsavedOpenAIPresetChanges,
-            get settings() { return openai_settings; },
-            get settingNames() { return openai_setting_names; },
-            get promptManager() { return promptManager; },
-        },
+        openai: buildOpenAIContextNamespace(),
         textCompletion: {
             types: textgen_types,
         },
