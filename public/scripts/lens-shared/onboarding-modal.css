@@ -1,0 +1,307 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ * Shared onboarding modals built on lens-shared tokens (.lw-dialog).
+ *
+ * Selectors qualify `.lw-dialog-backdrop.lw-onb-backdrop` (specificity >= 0,3,0)
+ * so modal layout stays authoritative even when Workbench / lens stylesheets
+ * `@import` lens-shared/tokens.css later in document order.
+ */
+
+body > .lw-dialog-backdrop.lw-surface.lw-onb-backdrop {
+    z-index: 2147482000;
+    align-items: center;
+    align-items: safe center;
+    padding:
+        max(20px, env(safe-area-inset-top, 0px))
+        max(16px, env(safe-area-inset-right, 0px))
+        max(20px, env(safe-area-inset-bottom, 0px))
+        max(16px, env(safe-area-inset-left, 0px));
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-dialog {
+    width: min(540px, 100%);
+    max-height: min(100%, 84vh, 760px);
+    max-height: min(100%, 84dvh, 760px);
+}
+
+/* ---- Header ---- */
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head {
+    flex: none;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+    padding: 14px 14px 14px 18px;
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head-badge {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: var(--lw-accent-soft);
+    color: var(--lw-accent);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head-badge.is-warn {
+    background: var(--lw-amber-soft);
+    color: var(--lw-amber);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head-badge.is-danger {
+    background: var(--lw-danger-soft);
+    color: var(--lw-danger);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head-badge.is-info {
+    background: var(--lw-blue-soft);
+    color: var(--lw-blue);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    flex: 1 1 180px;
+    min-width: 0;
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-title {
+    flex: 0 1 auto;
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.3;
+    color: var(--lw-text);
+}
+
+/* ---- Body ---- */
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px 18px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-intro {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--lw-muted);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-note {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--lw-muted);
+}
+
+/* ---- Radio Cards ---- */
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-radio-group {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    width: 100%;
+    padding: 13px 15px;
+    border: 1px solid var(--lw-border);
+    border-radius: var(--lw-r);
+    background: var(--lw-surface-2);
+    color: var(--lw-text);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color var(--lw-dur), background var(--lw-dur);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card:hover:not(:disabled) {
+    border-color: var(--lw-border-strong);
+    background: var(--lw-hover);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card[aria-checked="true"] {
+    border-color: var(--lw-accent);
+    background: var(--lw-accent-soft);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card-dot {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1.5px solid var(--lw-border-strong);
+    background: var(--lw-surface);
+    position: relative;
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card[aria-checked="true"] .lw-onb-card-dot {
+    border-color: var(--lw-accent);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card[aria-checked="true"] .lw-onb-card-dot::after {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    border-radius: 50%;
+    background: var(--lw-accent);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--lw-text);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card-desc {
+    margin: 0;
+    padding-left: 25px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--lw-muted);
+}
+
+/* ---- Callouts ---- */
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 11px 13px;
+    border-radius: var(--lw-r);
+    border: 1px solid var(--lw-border);
+    background: var(--lw-surface-2);
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--lw-text);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout.is-info {
+    border-color: var(--lw-blue);
+    background: var(--lw-blue-soft);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout.is-danger {
+    border-color: var(--lw-danger);
+    background: var(--lw-danger-soft);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout-icon {
+    flex: none;
+    display: inline-flex;
+    margin-top: 1px;
+    color: var(--lw-muted);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout.is-danger .lw-onb-callout-icon {
+    color: var(--lw-danger);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout.is-info .lw-onb-callout-icon {
+    color: var(--lw-blue);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout-content {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout-title {
+    font-weight: 600;
+    color: var(--lw-text);
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout-msg {
+    color: var(--lw-muted);
+    overflow-wrap: anywhere;
+}
+
+/* ---- Footer ---- */
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-foot {
+    flex: none;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+    padding: 12px 18px 14px;
+}
+
+.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-foot-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+}
+
+/* ---- Mobile safe-area & touch targets ---- */
+
+@media (max-width: 720px) {
+    body > .lw-dialog-backdrop.lw-surface.lw-onb-backdrop {
+        padding:
+            calc(12px + env(safe-area-inset-top, 0px))
+            calc(12px + env(safe-area-inset-right, 0px))
+            calc(12px + env(safe-area-inset-bottom, 0px))
+            calc(12px + env(safe-area-inset-left, 0px));
+    }
+
+    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-dialog {
+        max-height: 100%;
+    }
+
+    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head {
+        padding: 12px 10px 12px 14px;
+    }
+
+    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head .lw-ibtn {
+        width: 36px;
+        height: 36px;
+    }
+
+    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-body {
+        padding: 12px 14px;
+    }
+
+    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card {
+        padding: 12px 13px;
+    }
+
+    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-foot {
+        padding: 10px 14px 12px;
+    }
+
+    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-foot .lw-btn {
+        height: 36px;
+        padding: 0 16px;
+        font-size: 13px;
+    }
+}

@@ -6,13 +6,12 @@
 
 import { copyText, formatTime, h } from './lens-shared/util.js';
 import { button, iconButton, selectInput, sharedIcon } from './lens-shared/ui.js';
-import { fitToViewport } from './lens-shared/viewport.js';
+import { createDialogLifecycle, showChoiceOnboardingModal } from './lens-shared/onboarding-modal.js';
 import { ensureWhatsNewStyles, renderChangelogMarkdown, resolveWhatsNewTheme } from './whats-new.js';
 import { formatCompactVersion } from './util/version-display.js';
 
 const UPDATE_CENTER_CSS_ID = 'lw-update-center-css';
 const VALID_RINGS = new Set(['release', 'prerelease', 'dev']);
-const FOCUSABLE_SELECTOR = 'button:not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"]):not([disabled])';
 const ACTIONABLE_STATUSES = new Set(['update_available', 'can_switch_target', 'revision_unknown']);
 
 const defaultDelay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -158,109 +157,6 @@ async function copyTextWithWindow(text, win) {
         // Fall through to shared clipboard helper.
     }
     return await copyText(str);
-}
-
-function createDialogLifecycle({
-    doc,
-    host,
-    backdrop,
-    panel,
-    styleLinks,
-    canDismiss = () => true,
-    onCleanup = null,
-}) {
-    const returnFocus = doc.activeElement;
-    let settled = false;
-    let viewportFit = null;
-    const pendingStyleCleanups = [];
-
-    const cleanup = () => {
-        if (settled) return false;
-        settled = true;
-        for (const fn of pendingStyleCleanups) fn();
-        pendingStyleCleanups.length = 0;
-        viewportFit?.destroy();
-        viewportFit = null;
-        doc.removeEventListener('keydown', onDocumentKeydown, true);
-        onCleanup?.();
-        backdrop.remove();
-        if (returnFocus?.isConnected && typeof returnFocus.focus === 'function') {
-            returnFocus.focus({ preventScroll: true });
-        }
-        return true;
-    };
-
-    const onDocumentKeydown = (event) => {
-        if (event.key === 'Escape') {
-            if (!canDismiss()) {
-                event.preventDefault();
-                event.stopPropagation();
-                return;
-            }
-            event.preventDefault();
-            event.stopPropagation();
-            onEscape?.();
-            return;
-        }
-        if (event.key === 'Tab') {
-            const focusables = Array.from(panel.querySelectorAll(FOCUSABLE_SELECTOR));
-            if (focusables.length === 0) {
-                event.preventDefault();
-                panel.focus({ preventScroll: true });
-                return;
-            }
-            const first = focusables[0];
-            const last = focusables[focusables.length - 1];
-            const active = doc.activeElement;
-            if (event.shiftKey) {
-                if (active === first || !panel.contains(active) || active === panel) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    /** @type {HTMLElement} */ (last).focus({ preventScroll: true });
-                }
-            } else if (active === last || !panel.contains(active) || active === panel) {
-                event.preventDefault();
-                event.stopPropagation();
-                /** @type {HTMLElement} */ (first).focus({ preventScroll: true });
-            }
-        }
-    };
-
-    let onEscape = null;
-
-    backdrop.addEventListener('mousedown', (event) => {
-        if (event.target === backdrop && canDismiss()) {
-            onEscape?.();
-        }
-    });
-
-    const mount = (escapeHandler) => {
-        onEscape = escapeHandler;
-        doc.addEventListener('keydown', onDocumentKeydown, true);
-        host.appendChild(backdrop);
-        if (host === doc.body) {
-            backdrop.style.position = 'fixed';
-            viewportFit = fitToViewport(backdrop, { resetAnimation: false });
-            for (const link of styleLinks) {
-                if (!link.sheet) {
-                    const onLoad = () => viewportFit?.refresh();
-                    link.addEventListener('load', onLoad, { once: true });
-                    pendingStyleCleanups.push(() => link.removeEventListener('load', onLoad));
-                }
-            }
-        }
-        globalThis.requestAnimationFrame?.(() => {
-            if (!settled && !panel.contains(doc.activeElement)) {
-                panel.focus({ preventScroll: true });
-            }
-        });
-    };
-
-    return {
-        mount,
-        cleanup,
-        isSettled: () => settled,
-    };
 }
 
 /**
@@ -436,147 +332,29 @@ export function showRingOnboardingModal({
         },
     ];
 
-    let selectedRing = normalizeRing(initialRing) || 'prerelease';
-    let busy = false;
-
-    const titleText = tr('Choose Update Channel');
-    const errorSlot = h('div', { class: 'uc-onboarding-error' });
-    const cardButtons = [];
-
-    const updateSelection = (nextRing, focusCard = false) => {
-        selectedRing = nextRing;
-        for (const card of cardButtons) {
-            const isSelected = card.dataset.ring === selectedRing;
-            card.setAttribute('aria-checked', String(isSelected));
-            card.tabIndex = isSelected ? 0 : -1;
-            if (focusCard && isSelected) {
-                card.focus({ preventScroll: true });
-            }
-        }
-    };
-
-    const radioGroup = h('div', {
-        class: 'uc-radio-group',
-        role: 'radiogroup',
-        'aria-label': titleText,
-    }, options.map((opt) => {
-        const isSelected = opt.value === selectedRing;
-        const card = h('button', {
-            type: 'button',
-            class: 'uc-ring-card',
-            role: 'radio',
-            'aria-checked': String(isSelected),
-            tabIndex: isSelected ? 0 : -1,
-            dataset: { ring: opt.value },
-            onClick: () => {
-                if (busy) return;
-                updateSelection(opt.value, false);
-            },
-            onKeydown: (event) => {
-                if (busy) return;
-                const currentIdx = options.findIndex((item) => item.value === opt.value);
-                let nextIdx = -1;
-                if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
-                    nextIdx = (currentIdx + 1) % options.length;
-                } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
-                    nextIdx = (currentIdx - 1 + options.length) % options.length;
-                } else if (event.key === 'Home') {
-                    nextIdx = 0;
-                } else if (event.key === 'End') {
-                    nextIdx = options.length - 1;
-                }
-                if (nextIdx !== -1) {
-                    event.preventDefault();
-                    updateSelection(options[nextIdx].value, true);
-                }
-            },
-        },
-        h('div', { class: 'uc-ring-card-head' },
-            h('span', { class: 'uc-ring-card-dot', 'aria-hidden': 'true' }),
-            h('span', { class: 'uc-ring-card-title', text: opt.title }),
-            opt.recommended ? h('span', { class: 'lw-pilltag is-ok', text: tr('Recommended') }) : null),
-        h('p', { class: 'uc-ring-card-desc', text: opt.description }));
-        cardButtons.push(card);
-        return card;
-    }));
-
-    return new Promise((resolve) => {
-        const setBusy = (nextBusy) => {
-            busy = nextBusy;
-            closeBtn.disabled = nextBusy;
-            laterBtn.disabled = nextBusy;
-            confirmBtn.disabled = nextBusy;
-            for (const card of cardButtons) {
-                card.disabled = nextBusy;
-            }
-        };
-
-        const dismiss = () => {
-            if (busy) return;
-            if (lifecycle.cleanup()) {
-                resolve('dismissed');
-            }
-        };
-
-        const confirm = async () => {
-            if (busy || lifecycle.isSettled()) return;
-            while (errorSlot.firstChild) errorSlot.removeChild(errorSlot.firstChild);
-            setBusy(true);
-            try {
-                await onConfirm?.(selectedRing);
-                if (lifecycle.cleanup()) {
-                    resolve('confirmed');
-                }
-            } catch (error) {
-                setBusy(false);
-                errorSlot.appendChild(h('div', { class: 'uc-callout is-danger' },
-                    h('span', { class: 'uc-callout-icon', 'aria-hidden': 'true' }, sharedIcon('alert', { size: 16 })),
-                    h('div', { class: 'uc-callout-content' },
-                        h('div', { class: 'uc-callout-title', text: tr('Failed to save update channel.') }),
-                        h('div', { class: 'uc-callout-msg', text: String(error?.message || error || tr('Unknown error')) }))));
-            }
-        };
-
-        const closeBtn = iconButton('x', tr('Close'), dismiss);
-        const laterBtn = button(tr('Decide later'), dismiss, { ghost: true });
-        const confirmBtn = button(tr('Confirm and check for updates'), () => { void confirm(); }, { primary: true });
-
-        const panel = h('div', {
-            class: 'lw-dialog uc-dialog uc-onboarding-dialog',
-            role: 'dialog',
-            'aria-modal': 'true',
-            'aria-label': titleText,
-            tabIndex: -1,
-        },
-        h('header', { class: 'lw-dialog-head uc-head' },
-            h('span', { class: 'uc-head-badge', 'aria-hidden': 'true' }, sharedIcon('arrowUp', { size: 15 })),
-            h('div', { class: 'uc-head-main' },
-                h('h3', { class: 'lw-dialog-title uc-title', text: titleText })),
-            closeBtn),
-        h('div', { class: 'lw-dialog-body uc-body' },
-            h('p', {
-                class: 'uc-onboarding-intro',
-                text: tr('Select the channel used to check and install Luker updates.'),
-            }),
-            radioGroup,
-            errorSlot),
-        h('footer', { class: 'lw-dialog-foot uc-foot' },
-            h('div', { class: 'uc-foot-actions' }, laterBtn, confirmBtn)));
-
-        const backdrop = h('div', {
-            class: 'lw-dialog-backdrop lw-surface uc-backdrop uc-onboarding-backdrop',
-            dataset: { theme: resolveWhatsNewTheme() },
-        }, panel);
-
-        const lifecycle = createDialogLifecycle({
-            doc,
-            host: targetHost,
-            backdrop,
-            panel,
-            styleLinks,
-            canDismiss: () => !busy,
-        });
-        lifecycle.mount(dismiss);
+    return showChoiceOnboardingModal({
+        title: tr('Choose Update Channel'),
+        intro: tr('Select the channel used to check and install Luker updates.'),
+        iconName: 'arrowUp',
+        options,
+        initialValue: normalizeRing(initialRing) || 'prerelease',
+        confirmLabel: tr('Confirm and check for updates'),
+        laterLabel: tr('Decide later'),
+        errorTitle: tr('Failed to save update channel.'),
+        onConfirm: onConfirm ? (ring) => onConfirm(/** @type {'release' | 'prerelease' | 'dev'} */ (ring)) : null,
+        host: targetHost,
+        translate,
+        win,
+        styleLinks,
+        backdropClass: 'uc-backdrop uc-onboarding-backdrop',
+        dialogClass: 'uc-dialog uc-onboarding-dialog',
+        headClass: 'uc-head',
+        titleClass: 'uc-title',
+        bodyClass: 'uc-body',
+        footClass: 'uc-foot',
+        cardClass: 'uc-ring-card',
+        calloutClass: 'uc-callout',
+        cardDataAttr: 'ring',
     });
 }
 
