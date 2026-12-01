@@ -73,11 +73,12 @@ function makeZipWithPng(pngBuffer) {
     return Buffer.concat([localHeader, pngBuffer, centralHeader, eocd]);
 }
 
-function makeDispatchCtx({ directories, body }) {
+function makeDispatchCtx({ directories, body, controllers }) {
     const chunks = [];
     const errors = [];
     const heads = [];
     const controller = new AbortController();
+    controllers?.add(controller);
     return {
         body,
         user: { handle: 'default-user', directories, profile: { handle: 'default-user' } },
@@ -113,6 +114,7 @@ describe('NovelAI V4/V4.5 director references, vibe caching, and char_captions',
     let generateCalls;
     let samplePng;
     let sampleZip;
+    let activeControllers;
 
     beforeAll(async () => {
         encodeVibeCalls = [];
@@ -154,6 +156,7 @@ describe('NovelAI V4/V4.5 director references, vibe caching, and char_captions',
     beforeEach(async () => {
         encodeVibeCalls.length = 0;
         generateCalls.length = 0;
+        activeControllers = new Set();
         tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-nai-v45-'));
         directories = {
             root: tmpRoot,
@@ -167,18 +170,26 @@ describe('NovelAI V4/V4.5 director references, vibe caching, and char_captions',
     });
 
     afterEach(() => {
+        for (const controller of activeControllers) {
+            controller.abort();
+        }
+        activeControllers.clear();
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     });
 
     test.each([
-        ['portrait', 200, 300, 1024, 1536],
-        ['square', 200, 200, 1472, 1472],
-        ['landscape', 300, 200, 1536, 1024],
-    ])('padImageForNovelDirectorRef pads %s image (%dx%d) into %dx%d', async (_label, inW, inH, outW, outH) => {
-        const inputBuf = await makeSolidPngBuffer(inW, inH);
+        ['portrait', 200, 300, 1024, 1536, 0x3366ccff],
+        ['square', 200, 200, 1472, 1472, 0x3366ccff],
+        ['landscape', 300, 200, 1536, 1024, 0x3366ccff],
+        ['wide letterboxed', 200, 100, 1536, 1024, 0x000000ff],
+    ])('padImageForNovelDirectorRef pads %s image (%dx%d) into %dx%d', async (_label, inW, inH, outW, outH, expectedCornerColor) => {
+        const inputColor = 0x3366ccff;
+        const inputBuf = await makeSolidPngBuffer(inW, inH, inputColor);
         const paddedB64 = await padImageForNovelDirectorRef(inputBuf);
         const paddedOut = await Jimp.read(Buffer.from(paddedB64, 'base64'));
         expect([paddedOut.bitmap.width, paddedOut.bitmap.height]).toEqual([outW, outH]);
+        expect(paddedOut.getPixelColor(Math.floor(outW / 2), Math.floor(outH / 2))).toBe(inputColor);
+        expect(paddedOut.getPixelColor(0, 0)).toBe(expectedCornerColor);
     });
 
     test('dispatchSdNovelImage supports non-exclusive V4.5 character ref + cached style vibe + char_captions and disables sm/sm_dyn', async () => {
@@ -226,7 +237,7 @@ describe('NovelAI V4/V4.5 director references, vibe caching, and char_captions',
             ],
         };
 
-        const ctx1 = makeDispatchCtx({ directories, body: requestBody });
+        const ctx1 = makeDispatchCtx({ directories, body: requestBody, controllers: activeControllers });
         await dispatchSdNovelImage(ctx1);
         expect(ctx1.errors).toHaveLength(0);
         expect(ctx1.readTextOutput()).toBe(samplePng.toString('base64'));
@@ -267,7 +278,7 @@ describe('NovelAI V4/V4.5 director references, vibe caching, and char_captions',
         const cacheFiles = fs.readdirSync(path.join(directories.root, 'thumbnails', '_nai_vibes'));
         expect(cacheFiles).toHaveLength(1);
         expect(cacheFiles[0]).toMatch(/^[a-f0-9]{64}_nai-diffusion-4-5-full\.json$/);
-        const ctx2 = makeDispatchCtx({ directories, body: requestBody });
+        const ctx2 = makeDispatchCtx({ directories, body: requestBody, controllers: activeControllers });
         await dispatchSdNovelImage(ctx2);
         expect(ctx2.errors).toHaveLength(0);
         expect(encodeVibeCalls).toHaveLength(1);
@@ -302,6 +313,7 @@ describe('NovelAI V4/V4.5 director references, vibe caching, and char_captions',
 
         const ctx = makeDispatchCtx({
             directories,
+            controllers: activeControllers,
             body: {
                 model: 'nai-diffusion-4-5-full',
                 novel_url: upstreamUrl,
