@@ -42,6 +42,18 @@ async function createRealSkillsAdapter({ deleteOverride } = {}) {
             return repo.delete(name, scope);
         }),
         deleteScope: jest.fn((scope) => repo.deleteScope(scope)),
+        renameScope: jest.fn(async (scope, newName) => {
+            try {
+                return await repo.renameScope(scope, newName);
+            } catch (err) {
+                if (/not found/i.test(String(err?.message || ''))) {
+                    const notFound = new Error(err.message);
+                    notFound.status = 404;
+                    throw notFound;
+                }
+                throw err;
+            }
+        }),
         previewExtractEmbed: jest.fn(async ({ payload, targetScope }) => {
             const items = await parseEmbedPayload(payload);
             const existing = await repo.list({ scope: targetScope });
@@ -126,15 +138,16 @@ function makeContext({
                 if (!this._listeners.has(event)) this._listeners.set(event, []);
                 this._listeners.get(event).push(handler);
             },
-            emit(event, payload) {
+            emit(event, ...args) {
                 const list = this._listeners.get(event) || [];
-                return Promise.all(list.map(h => h(payload)));
+                return Promise.all(list.map(h => h(...args)));
             },
         },
         eventTypes: {
             CHAT_CHANGED: 'chat_id_changed',
             OAI_PRESET_IMPORT_READY: 'oai_preset_import_ready',
             CHARACTER_DELETED: 'characterDeleted',
+            CHARACTER_RENAMED: 'character_renamed',
             PRESET_DELETED: 'preset_deleted',
         },
     };
@@ -529,5 +542,33 @@ describe('embed-lifecycle — registerSkillEmbedLifecycle', () => {
         await ctx.eventSource.emit('characterDeleted', { id: 0, character: { avatar: 'B.png' } });
         await waitUntil(async () => (await repo.list({ scope })).length === 0);
         expect(await repo.list({ scope })).toEqual([]);
+    });
+
+    test('CHARACTER_RENAMED migrates AlertSkills flag and renames character-scope skills directory', async () => {
+        const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
+        const { repo, api, seed } = await createRealSkillsAdapter();
+        const oldScope = { kind: 'character', characterFile: 'Ash v1.png' };
+        const newScope = { kind: 'character', characterFile: 'Ash v2.png' };
+        await seed(oldScope, ['tide-rule']);
+        const ctx = makeContext({ skills: api });
+        ctx.accountStorage.setItem('AlertSkills_Ash v1.png', 'true');
+        mod.registerSkillEmbedLifecycle({ context: ctx });
+        await ctx.eventSource.emit('character_renamed', 'Ash v1.png', 'Ash v2.png');
+        await waitUntil(async () => (await repo.list({ scope: newScope })).length === 1);
+        expect(ctx.accountStorage.getItem('AlertSkills_Ash v1.png')).toBeNull();
+        expect(ctx.accountStorage.getItem('AlertSkills_Ash v2.png')).toBe('true');
+        expect((await repo.list({ scope: oldScope }))).toEqual([]);
+        expect((await repo.list({ scope: newScope })).map(s => s.name)).toEqual(['tide-rule']);
+    });
+
+    test('CHARACTER_RENAMED migrates AlertSkills flag cleanly when character has no installed skills', async () => {
+        const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
+        const { api } = await createRealSkillsAdapter();
+        const ctx = makeContext({ skills: api });
+        ctx.accountStorage.setItem('AlertSkills_Plain v1.png', 'true');
+        mod.registerSkillEmbedLifecycle({ context: ctx });
+        await ctx.eventSource.emit('character_renamed', 'Plain v1.png', 'Plain v2.png');
+        expect(ctx.accountStorage.getItem('AlertSkills_Plain v1.png')).toBeNull();
+        expect(ctx.accountStorage.getItem('AlertSkills_Plain v2.png')).toBe('true');
     });
 });

@@ -3195,9 +3195,10 @@ export function setupScrollToTop({ scrollContainerId, buttonId, drawerId, visibi
  * @param {Object} [options={}] Options object.
  * @param {string|null} [options.preserveFileName=null] Optional file name to use for the imported content.
  * @param {string|null} [options.preserveChat=null] Optional chat pointer to keep on the stored card when replacing.
- * @returns {Promise<void>} A promise that resolves when the import is complete.
+ * @param {boolean} [options.replaceMode=false] Skip fresh-import UI side effects when called from Replace / Update.
+ * @returns {Promise<string|null|void>} Imported character avatar filename in replaceMode, or void.
  */
-export async function importFromExternalUrl(url, { preserveFileName = null, preserveChat = null } = {}) {
+export async function importFromExternalUrl(url, { preserveFileName = null, preserveChat = null, replaceMode = false } = {}) {
     let request;
 
     if (isValidUrl(url)) {
@@ -3219,7 +3220,7 @@ export async function importFromExternalUrl(url, { preserveFileName = null, pres
     if (!request.ok) {
         toastr.info(request.statusText, 'Custom content import failed');
         console.error('Custom content import failed', request.status, request.statusText);
-        return;
+        return null;
     }
 
     const data = await request.blob();
@@ -3234,16 +3235,17 @@ export async function importFromExternalUrl(url, { preserveFileName = null, pres
     }
 
     switch (customContentType) {
-        case 'character':
-            await processDroppedFiles([file], extraData, { preserveChat });
-            break;
+        case 'character': {
+            const imported = await processDroppedFiles([file], extraData, { preserveChat, replaceMode });
+            return Array.isArray(imported) ? (imported[0] || null) : null;
+        }
         case 'lorebook':
             await importWorldInfo(file);
-            break;
+            return null;
         default:
             toastr.warning('Unknown content type');
             console.error('Unknown content type', customContentType);
-            break;
+            return null;
     }
 }
 

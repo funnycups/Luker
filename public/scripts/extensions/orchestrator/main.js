@@ -512,7 +512,7 @@ function wirePresetLibraryMigrationPersist() {
  * No-op when the imported card has no orchestrator data or no embedded
  * tools — the popup is only shown when there is something to review.
  */
-async function reviewImportedCardCustomTools(avatar) {
+async function reviewImportedCardCustomTools(avatar, { previousExt = null } = {}) {
     const target = String(avatar || '').trim();
     if (!target) return;
     const ctx = getContext();
@@ -522,6 +522,12 @@ async function reviewImportedCardCustomTools(avatar) {
     if (!ext || typeof ext !== 'object') return;
     const { tools } = collectCustomToolsFromCardExtension(ext);
     if (tools.length === 0) return;
+    if (previousExt && typeof previousExt === 'object') {
+        const previousTools = collectCustomToolsFromCardExtension(previousExt).tools;
+        if (JSON.stringify(tools) === JSON.stringify(previousTools)) {
+            return;
+        }
+    }
 
     const decision = await reviewIncomingCustomTools({ tools, t: i18n });
     const plan = planImportedCardCustomToolsReview(ext, decision);
@@ -4458,6 +4464,17 @@ jQuery(() => {
                 await reviewImportedCardCustomTools(payload?.avatar);
             } catch (err) {
                 console.warn(`[${MODULE_NAME}] CHARACTER_IMPORTED review failed:`, err);
+            }
+        });
+    }
+    if (context.eventTypes?.CHARACTER_REPLACED) {
+        context.eventSource.on(context.eventTypes.CHARACTER_REPLACED, async (payload) => {
+            try {
+                const avatar = payload?.detail?.character?.avatar;
+                const previousExt = payload?.detail?.previousCharacter?.data?.extensions?.[MODULE_NAME] ?? null;
+                await reviewImportedCardCustomTools(avatar, { previousExt });
+            } catch (err) {
+                console.warn(`[${MODULE_NAME}] CHARACTER_REPLACED review failed:`, err);
             }
         });
     }
