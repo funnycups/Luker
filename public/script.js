@@ -15660,7 +15660,7 @@ async function getChatResult(isCurrent = () => true) {
     // The display lane resolves preset-scoped regex rules while printing, so
     // the card-bound preset has to be in effect before this render. The
     // CHAT_CHANGED handler that applies it runs after printMessages.
-    await maybeApplyCharacterBoundPreset();
+    await maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext: true });
     if (!isCurrent()) return;
     await printMessages();
     if (!isCurrent()) return;
