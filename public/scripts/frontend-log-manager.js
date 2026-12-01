@@ -1,3 +1,5 @@
+import { getLazyPresetSlotName } from './util/lazy-preset-slots.js';
+
 const FRONTEND_LOG_LIMIT = 3000;
 // Soft byte budget for the in-memory frontend log ring buffer.
 // Mobile WebView and browser renderer tabs face OOM kills around 512 MB–1 GB,
@@ -59,6 +61,95 @@ function formatErrorForLog(value) {
     return message ? `${name}: ${message}` : name;
 }
 
+function toLogSerializable(value, ancestors) {
+    if (value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
+        return value;
+    }
+
+    if (typeof value === 'bigint') {
+        return `${value}n`;
+    }
+
+    if (typeof value === 'undefined' || typeof value === 'function' || typeof value === 'symbol') {
+        return undefined;
+    }
+
+    if (isErrorLikeObject(value)) {
+        return formatErrorForLog(value);
+    }
+
+    const tag = Object.prototype.toString.call(value);
+    if (tag === '[object Date]') {
+        const timestamp = Date.prototype.getTime.call(value);
+        return Number.isNaN(timestamp) ? null : Date.prototype.toISOString.call(value);
+    }
+    if (tag === '[object RegExp]') {
+        return RegExp.prototype.toString.call(value);
+    }
+    if (tag === '[object String]' || tag === '[object Number]' || tag === '[object Boolean]') {
+        return value.valueOf();
+    }
+
+    if (ancestors.has(value)) {
+        return '[Circular]';
+    }
+
+    ancestors.add(value);
+    try {
+        if (Array.isArray(value)) {
+            const out = new Array(value.length);
+            for (let index = 0; index < value.length; index += 1) {
+                const lazyPresetName = getLazyPresetSlotName(value, index);
+                if (lazyPresetName !== null) {
+                    out[index] = `[UnhydratedPreset: ${lazyPresetName}]`;
+                    continue;
+                }
+                const descriptor = Object.getOwnPropertyDescriptor(value, index);
+                if (!descriptor) {
+                    out[index] = null;
+                    continue;
+                }
+                if (typeof descriptor.get === 'function') {
+                    out[index] = '[Getter]';
+                    continue;
+                }
+                const serializedItem = toLogSerializable(descriptor.value, ancestors);
+                out[index] = serializedItem === undefined ? null : serializedItem;
+            }
+            return out;
+        }
+
+        const out = {};
+        for (const key of Object.keys(value)) {
+            const descriptor = Object.getOwnPropertyDescriptor(value, key);
+            if (!descriptor) {
+                continue;
+            }
+            if (typeof descriptor.get === 'function') {
+                Object.defineProperty(out, key, {
+                    value: '[Getter]',
+                    enumerable: true,
+                    writable: true,
+                    configurable: true,
+                });
+                continue;
+            }
+            const serializedValue = toLogSerializable(descriptor.value, ancestors);
+            if (serializedValue !== undefined) {
+                Object.defineProperty(out, key, {
+                    value: serializedValue,
+                    enumerable: true,
+                    writable: true,
+                    configurable: true,
+                });
+            }
+        }
+        return out;
+    } finally {
+        ancestors.delete(value);
+    }
+}
+
 function serializeFrontendLogValue(value) {
     if (isErrorLikeObject(value)) {
         return formatErrorForLog(value);
@@ -80,16 +171,16 @@ function serializeFrontendLogValue(value) {
         return `[Function ${value.name || 'anonymous'}]`;
     }
 
+    if (typeof value === 'symbol') {
+        return String(value);
+    }
+
+    if (typeof value === 'bigint') {
+        return `${value}n`;
+    }
+
     try {
-        return JSON.stringify(value, (_, nestedValue) => {
-            if (isErrorLikeObject(nestedValue)) {
-                return formatErrorForLog(nestedValue);
-            }
-            if (typeof nestedValue === 'bigint') {
-                return `${nestedValue}n`;
-            }
-            return nestedValue;
-        });
+        return JSON.stringify(toLogSerializable(value, new Set()));
     } catch {
         return String(value);
     }
