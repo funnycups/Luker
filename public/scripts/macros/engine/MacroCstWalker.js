@@ -837,8 +837,12 @@ class MacroCstWalker {
             return '';
         }
 
-        const startOffset = Math.min(...allRanges.map(r => r.startOffset));
-        const endOffset = Math.max(...allRanges.map(r => r.endOffset));
+        let startOffset = allRanges[0].startOffset;
+        let endOffset = allRanges[0].endOffset;
+        for (let i = 1; i < allRanges.length; i++) {
+            if (allRanges[i].startOffset < startOffset) startOffset = allRanges[i].startOffset;
+            if (allRanges[i].endOffset > endOffset) endOffset = allRanges[i].endOffset;
+        }
 
         // If no nested macros, return the raw text (trimmed)
         if (nestedMacros.length === 0) {
