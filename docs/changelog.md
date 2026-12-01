@@ -48,6 +48,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Multi-Agent Orchestrator
 
 - Fixed applying character-override edits overwriting prior overrides or leaving newly created overrides inactive when an invalid preset reference exists, and fixed the English Injection position help tooltip showing placeholder text.
+- Fixed previous orchestration results failing to load when prompt regexes rewrite messages or earlier turns are hidden and historical snapshots overwriting each other, migrating existing orchestration records to stable message positions.
 
 ### Memory Graph
 
@@ -56,6 +57,11 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed duplicate node fields and Memory Graph's own world book entries being included in recall and extraction requests.
 - Fixed the English Injection position help tooltip showing placeholder text.
 - Fixed Memory Graph loading snapshots while disabled and retaining inactive chat caches in memory after switching chats.
+- Fixed hiding earlier chat turns causing recall cache drift, swipe retries losing cached recall state, and inaccurate affected-range calculation on message deletion.
+
+### Search Tools
+
+- Fixed hiding earlier chat turns causing search-agent bindings to drift, manual entry edits to fail to save, and cached reuse checks to miss.
 
 ### Character Cards
 
