@@ -7,14 +7,20 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 class LukerCdpTraceTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun begin_requests_report_events_and_writes_json_header() {
@@ -131,5 +137,30 @@ class LukerCdpTraceTest {
         worker.join(2_000)
         assertFalse(session.isOpen)
         assertFalse(session.isActiveRecording)
+    }
+
+    @Test
+    fun prune_old_traces_keeps_room_for_new_trace_within_retained_limit() {
+        val dir = tempFolder.newFolder("cdp-prune")
+        val heap = File(dir, "luker-heap-20261130-000001.heapsnapshot").apply { writeText("{}") }
+        val oldest = File(dir, "luker-trace-20261130-000001.json").apply {
+            writeText("""{"traceEvents":[]}""")
+            setLastModified(1_000L)
+        }
+        val middle = File(dir, "luker-trace-20261130-000002.json").apply {
+            writeText("""{"traceEvents":[]}""")
+            setLastModified(2_000L)
+        }
+        val newest = File(dir, "luker-trace-20261130-000003.json").apply {
+            writeText("""{"traceEvents":[]}""")
+            setLastModified(3_000L)
+        }
+
+        LukerCdpCapture.pruneOldTraces(dir, keepCount = RETAINED_TRACE_LIMIT - 1)
+
+        assertFalse(oldest.exists())
+        assertFalse(middle.exists())
+        assertTrue(newest.exists())
+        assertTrue(heap.exists())
     }
 }

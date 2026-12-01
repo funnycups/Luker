@@ -81,7 +81,7 @@ internal const val TRACE_CATEGORIES =
 
 private const val TRACE_HEADER = """{"traceEvents":["""
 private const val TRACE_FOOTER = "]}\n"
-private const val RETAINED_TRACE_LIMIT = 2
+internal const val RETAINED_TRACE_LIMIT = 2
 private const val FINALIZE_WAIT_TIMEOUT_MS = 2_000L
 
 /**
@@ -388,7 +388,7 @@ object LukerCdpCapture {
 
         target.parentFile?.let { dir ->
             dir.mkdirs()
-            pruneOldTraces(dir)
+            pruneOldTraces(dir, keepCount = RETAINED_TRACE_LIMIT - 1)
         }
 
         val out = BufferedOutputStream(FileOutputStream(target))
@@ -541,13 +541,13 @@ object LukerCdpCapture {
 
     fun abortTrace(): Boolean = finalizeTrace() != null
 
-    private fun pruneOldTraces(dir: File) {
+    internal fun pruneOldTraces(dir: File, keepCount: Int = RETAINED_TRACE_LIMIT) {
         val traces = dir.listFiles { f ->
             f.isFile && f.name.startsWith("luker-trace-") && f.name.endsWith(".json")
         }?.sortedWith(
             compareByDescending<File> { it.lastModified() }.thenByDescending { it.name },
         ) ?: return
-        for (i in RETAINED_TRACE_LIMIT until traces.size) {
+        for (i in keepCount.coerceAtLeast(0) until traces.size) {
             traces[i].delete()
         }
     }
