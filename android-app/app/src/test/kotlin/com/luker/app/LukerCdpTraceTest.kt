@@ -6,6 +6,7 @@ package com.luker.app
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -137,6 +138,47 @@ class LukerCdpTraceTest {
         worker.join(2_000)
         assertFalse(session.isOpen)
         assertFalse(session.isActiveRecording)
+    }
+
+    @Test
+    fun raw_byte_slicing_handles_escapes_utf8_reordered_keys_and_empty_batches() {
+        val batch1 = """{"sessionId":"s1","params":{"value":[ {"name":"ev\"1]","args":{"path":"C:\\\\","text":"中文]内容","nested":[1,{"k":"v"}]}}, {"name":"ev2","ph":"I","ts":2} ]},"method":"Tracing.dataCollected"}"""
+        val emptyBatch = """{"method":"Tracing.dataCollected","params":{"value":[]}}"""
+        val batch2 = """{"method":"Tracing.dataCollected","params":{"value":[{"name":"ev3","ph":"X","ts":3,"dur":1}]}}"""
+
+        val channel = FakeChannel(
+            listOf(
+                """{"id":1,"result":{}}""",
+                batch1,
+                emptyBatch,
+                batch2,
+                """{"method":"Tracing.tracingComplete","params":{}}""",
+            ),
+        )
+        val sink = ByteArrayOutputStream()
+        val session = TraceSession(channel, sink)
+        session.begin()
+
+        val written = session.finish()
+        val text = sink.toString("UTF-8")
+        assertEquals(sink.size().toLong(), written)
+        assertEquals(3L, session.collectedEventCount)
+
+        val events = JSONObject(text).getJSONArray("traceEvents")
+        assertEquals(3, events.length())
+        assertEquals("""ev"1]""", events.getJSONObject(0).getString("name"))
+        assertEquals("""C:\\""", events.getJSONObject(0).getJSONObject("args").getString("path"))
+        assertEquals("中文]内容", events.getJSONObject(0).getJSONObject("args").getString("text"))
+        assertEquals("ev2", events.getJSONObject(1).getString("name"))
+        assertEquals("ev3", events.getJSONObject(2).getString("name"))
+    }
+
+    @Test
+    fun extract_slice_returns_null_for_non_data_messages_and_malformed_json() {
+        assertNull(extractDataCollectedEventsSlice("""{"method":"Tracing.tracingComplete","params":{}}""".toByteArray()))
+        assertNull(extractDataCollectedEventsSlice("""{"id":2,"result":{}}""".toByteArray()))
+        assertNull(extractDataCollectedEventsSlice("""{"method":"Tracing.dataCollected","params":{"value":[{"a":1},]}}""".toByteArray()))
+        assertNull(extractDataCollectedEventsSlice("""{"method":"Tracing.dataCollected","params":{"value":[{"a":"unterminated""".toByteArray()))
     }
 
     @Test
