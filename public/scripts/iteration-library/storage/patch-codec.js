@@ -53,9 +53,10 @@ export function decodeBackward(currentState, inversePatch, ctx = {}) {
             reason: 'inverse patch must be an array',
         });
     }
+    let nextState = applyPatch(currentState, [], false, false).newDocument;
     for (let i = 0; i < inversePatch.length; i++) {
         const op = inversePatch[i];
-        if (op && (op.op === 'remove' || op.op === 'replace') && !jsonPointerExists(currentState, op.path)) {
+        if (op && (op.op === 'remove' || op.op === 'replace') && !jsonPointerExists(nextState, op.path)) {
             throw new PatchConflictError({
                 targetType: ctx.targetType || 'unknown',
                 targetName: ctx.targetName || null,
@@ -65,8 +66,8 @@ export function decodeBackward(currentState, inversePatch, ctx = {}) {
             });
         }
         try {
-            const result = applyPatch(currentState, [op], true, false);
-            currentState = result.newDocument;
+            const result = applyPatch(nextState, [op], true, true);
+            nextState = result.newDocument;
         } catch (err) {
             throw new PatchConflictError({
                 targetType: ctx.targetType || 'unknown',
@@ -77,7 +78,7 @@ export function decodeBackward(currentState, inversePatch, ctx = {}) {
             });
         }
     }
-    return currentState;
+    return nextState;
 }
 export function deriveForward(before, after) {
     return compare(before, after);

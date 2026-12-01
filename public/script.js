@@ -12956,15 +12956,34 @@ function extractTopMessageIndexFromPath(path) {
 }
 
 function attachChatMessagePatchTests(previousMessages, operations) {
-    const baseMessages = Array.isArray(previousMessages) ? cloneAsJsonWire(previousMessages) : null;
     const sourceOperations = Array.isArray(operations)
         ? operations.filter(op => op && typeof op === 'object')
         : [];
-    if (!Array.isArray(baseMessages) || sourceOperations.length === 0) {
+    if (!Array.isArray(previousMessages) || sourceOperations.length === 0) {
         return sourceOperations;
     }
 
-    let workingMessages = baseMessages;
+    // Shallow-copy the message array and lazily clone only touched message
+    // entries before mutating in place (WeakSet tracks cloned object identities
+    // so array shifts from add/remove never confuse ownership). Passing
+    // mutateDocument=true on single-op applyJsonPatch avoids O(messages * ops)
+    // full-chat deep cloning on large chats.
+    let workingMessages = previousMessages.slice();
+    const clonedMessages = new WeakSet();
+    const ensureMessageCloned = (idx) => {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= workingMessages.length) {
+            return;
+        }
+        const entry = workingMessages[idx];
+        if (entry && typeof entry === 'object' && !clonedMessages.has(entry)) {
+            const cloned = cloneAsJsonWire(entry);
+            workingMessages[idx] = cloned;
+            if (cloned && typeof cloned === 'object') {
+                clonedMessages.add(cloned);
+            }
+        }
+    };
+
     let lastTestedIndex = null;
     /** @type {object[]} */
     const guardedOperations = [];
@@ -12988,6 +13007,7 @@ function attachChatMessagePatchTests(previousMessages, operations) {
             && index !== lastTestedIndex;
 
         if (shouldAddTest) {
+            ensureMessageCloned(index);
             guardedOperations.push({
                 op: 'test',
                 path: `/${index}`,
@@ -13003,8 +13023,16 @@ function attachChatMessagePatchTests(previousMessages, operations) {
 
         guardedOperations.push(operation);
 
+        if (Number.isInteger(index)) {
+            ensureMessageCloned(index);
+        } else if (opName !== 'add' || operation.path !== '/-') {
+            for (let i = 0; i < workingMessages.length; i++) {
+                ensureMessageCloned(i);
+            }
+        }
+
         try {
-            const patchResult = applyJsonPatch(workingMessages, [operation], true, false);
+            const patchResult = applyJsonPatch(workingMessages, [operation], true, true);
             if (Array.isArray(patchResult?.newDocument)) {
                 workingMessages = patchResult.newDocument;
             }
