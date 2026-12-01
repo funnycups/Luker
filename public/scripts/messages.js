@@ -293,6 +293,7 @@ export async function deleteMessages(index, options = {}) {
 
             await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
                 kind: 'delete',
+                deletedFromIndex: minIdx,
                 deletedPlayableSeqFrom,
                 deletedPlayableSeqTo,
                 deletedAssistantSeqFrom,

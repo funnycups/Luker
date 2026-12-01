@@ -25,10 +25,12 @@ import './_mocks/main-module-stack.js';
 
 describe('findAffectedAssistantSeqFromMessageIndex', () => {
     let findAffectedAssistantSeqFromMessageIndex;
+    let findFirstAffectedAssistantSeqAfterDeletion;
 
     beforeAll(async () => {
         const main = await import('../../public/scripts/extensions/memory-graph/main.js');
         findAffectedAssistantSeqFromMessageIndex = main.findAffectedAssistantSeqFromMessageIndex;
+        findFirstAffectedAssistantSeqAfterDeletion = main.findFirstAffectedAssistantSeqAfterDeletion;
     });
 
     test('counts extractable assistants up to and including the target (existing behavior)', () => {
@@ -98,5 +100,28 @@ describe('findAffectedAssistantSeqFromMessageIndex', () => {
         // index 1, but the role-based fallback must count the wiped slot
         // itself: role assistants up to index 1 inclusive = 1.
         expect(findAffectedAssistantSeqFromMessageIndex(context, 1)).toBe(1);
+    });
+
+    test('wiped assistant slot counts hidden earlier assistant turns so /hide does not drift seq', () => {
+        const context = { chat: [
+            { is_user: true, is_system: true, mes: 'u1 (hidden)' },
+            { is_user: false, is_system: true, mes: 'a1 (hidden)' },
+            { is_user: true, is_system: false, mes: 'u2' },
+            { is_user: false, is_system: false, mes: '' }, // wiped swiped slot at index 3
+        ] };
+        // a1 is extractable seq 1 despite is_system: true; wiped slot at index 3 must be seq 2.
+        expect(findAffectedAssistantSeqFromMessageIndex(context, 3)).toBe(2);
+    });
+
+    test('findFirstAffectedAssistantSeqAfterDeletion counts hidden earlier assistants in post-delete chat', () => {
+        // Post-delete chat after deleting index 2 (a1): a0 (hidden) survives at index 0.
+        const context = { chat: [
+            { is_user: false, is_system: true, mes: 'a0 (hidden)' },
+            { is_user: true, is_system: true, mes: 'u1 (hidden)' },
+            { is_user: true, is_system: false, mes: 'u2' },
+        ] };
+        expect(findFirstAffectedAssistantSeqAfterDeletion(context, 2)).toBe(2);
+        expect(findFirstAffectedAssistantSeqAfterDeletion(context, 0)).toBe(1);
+        expect(findFirstAffectedAssistantSeqAfterDeletion(context, -1)).toBe(null);
     });
 });
