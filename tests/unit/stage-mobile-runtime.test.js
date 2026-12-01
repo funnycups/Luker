@@ -74,6 +74,24 @@ describe('stage-mobile-runtime', () => {
         expect(shouldPruneNodeModulesEntry('foo/LICENSE.md', false)).toBe(false);
         expect(shouldPruneNodeModulesEntry('foo/NOTICE.txt', false)).toBe(false);
         expect(shouldPruneNodeModulesEntry('foo/lib', true)).toBe(false);
+
+        // Redundant tiktoken / js-tiktoken bundles pruned while lite WASM + JSON encoders + js-tiktoken/lite stay
+        expect(shouldPruneNodeModulesEntry('tiktoken/tiktoken_bg.wasm', false)).toBe(true);
+        expect(shouldPruneNodeModulesEntry('tiktoken/tiktoken.cjs', false)).toBe(true);
+        expect(shouldPruneNodeModulesEntry('tiktoken/encoders/cl100k_base.js', false)).toBe(true);
+        expect(shouldPruneNodeModulesEntry('tiktoken/encoders/o200k_base.cjs', false)).toBe(true);
+        expect(shouldPruneNodeModulesEntry('js-tiktoken/dist/index.cjs', false)).toBe(true);
+        expect(shouldPruneNodeModulesEntry('js-tiktoken/dist/index.js', false)).toBe(true);
+        expect(shouldPruneNodeModulesEntry('js-tiktoken/dist/ranks', true)).toBe(true);
+        expect(shouldPruneNodeModulesEntry('js-tiktoken/dist/ranks/cl100k_base.js', false)).toBe(true);
+
+        expect(shouldPruneNodeModulesEntry('tiktoken/lite/tiktoken_bg.wasm', false)).toBe(false);
+        expect(shouldPruneNodeModulesEntry('tiktoken/lite/tiktoken_bg.js', false)).toBe(false);
+        expect(shouldPruneNodeModulesEntry('tiktoken/lite/tiktoken.cjs', false)).toBe(false);
+        expect(shouldPruneNodeModulesEntry('tiktoken/encoders/cl100k_base.json', false)).toBe(false);
+        expect(shouldPruneNodeModulesEntry('tiktoken/model_to_encoding.json', false)).toBe(false);
+        expect(shouldPruneNodeModulesEntry('js-tiktoken/dist/lite.cjs', false)).toBe(false);
+        expect(shouldPruneNodeModulesEntry('js-tiktoken/dist/chunk-VL2OQCWN.js', false)).toBe(false);
     });
 
     test('stageMobileRuntime stages shippable files, excludes devDependencies, prunes node_modules, and writes .runtime-tree-version', () => {
