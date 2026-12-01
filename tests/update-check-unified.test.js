@@ -199,7 +199,6 @@ describe('unified upstream update check engine', () => {
                 tag: null,
                 deploymentKind: 'git',
                 gitManageable: true,
-                gitBlockedReason: null,
                 packageName: '@funnycups/luker',
             },
             target: null,
@@ -923,26 +922,25 @@ describe('unified upstream update check engine', () => {
             url: 'https://github.com/funnycups/Luker/commits/release',
         });
 
-        // Custom git branch (gitManageable: false) suppresses auto-prompt and populates gitBlockedReason
+        // Non-default git branch names and untagged detached HEAD remain manageable for self-update
         const customBranchRelease = await checkForUpdates({
             ring: 'release',
             updateCheckDisabled: false,
             versionInfo: makeGitVersion({
                 lukerVersion: '2.9.0',
-                gitBranch: 'feat/custom',
-                gitManageable: false,
+                gitBranch: 'luker',
             }),
             apiBase: stub.baseUrl,
         });
         expect(customBranchRelease.status).toBe('update_available');
-        expect(customBranchRelease.autoPromptSuppressed).toBe(true);
-        expect(customBranchRelease.current.gitBlockedReason).toContain('feat/custom');
+        expect(customBranchRelease.autoPromptSuppressed).toBe(false);
+        expect(customBranchRelease.current.gitManageable).toBe(true);
         expect(customBranchRelease.action).toEqual({
-            kind: 'external-release',
+            kind: 'self-update-git',
             url: 'https://github.com/funnycups/Luker/releases/tag/v2.10.0',
         });
 
-        const customBranchDev = await checkForUpdates({
+        const untaggedDetachedDev = await checkForUpdates({
             ring: 'dev',
             updateCheckDisabled: false,
             versionInfo: makeGitVersion({
@@ -950,32 +948,29 @@ describe('unified upstream update check engine', () => {
                 gitRevision: 'oldrev123',
                 gitBranch: 'HEAD',
                 gitTag: null,
-                gitManageable: false,
             }),
             apiBase: stub.baseUrl,
         });
-        expect(customBranchDev.autoPromptSuppressed).toBe(true);
-        expect(customBranchDev.current.gitBlockedReason).toMatch(/untagged detached HEAD/i);
-        expect(customBranchDev.action).toEqual({
-            kind: 'external-repo',
-            url: 'https://github.com/funnycups/Luker/commits/release',
+        expect(untaggedDetachedDev.autoPromptSuppressed).toBe(false);
+        expect(untaggedDetachedDev.current.gitManageable).toBe(true);
+        expect(untaggedDetachedDev.action).toEqual({
+            kind: 'self-update-git',
+            url: 'https://github.com/funnycups/Luker/compare/oldrev123...release',
         });
 
-        // Desktop running from a non-default git branch updates via desktop installer, not git pull
+        // Desktop running from a git checkout updates via desktop installer, not git pull
         const desktopOnCustomBranch = await checkForUpdates({
             ring: 'release',
             updateCheckDisabled: false,
             client: { shell: 'desktop', isLocalBackend: true, desktop: { platform: 'darwin', arch: 'arm64' } },
             versionInfo: makeGitVersion({
                 lukerVersion: '2.9.0',
-                gitBranch: 'feat/custom',
-                gitManageable: false,
+                gitBranch: 'luker',
             }),
             apiBase: stub.baseUrl,
         });
         expect(desktopOnCustomBranch.status).toBe('update_available');
         expect(desktopOnCustomBranch.autoPromptSuppressed).toBe(false);
-        expect(desktopOnCustomBranch.current.gitBlockedReason).toBeNull();
         expect(desktopOnCustomBranch.action).toMatchObject({
             kind: 'desktop-install',
             asset: { name: 'Luker-v2.10.0-mac-arm64.dmg' },

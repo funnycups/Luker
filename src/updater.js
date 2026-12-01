@@ -59,7 +59,7 @@ function parseGitHubRepository(repositoryField) {
         return null;
     }
 
-    const normalized = raw.replace(/^git\+/, '').replace(/\.git$/i, '');
+    const normalized = raw.replace(/^git\+/, '').replace(/\/+$/, '').replace(/\.git$/i, '');
     const regexMatch = normalized.match(/github\.com[:/]([^/]+)\/([^/]+)$/i);
     if (regexMatch) {
         return { owner: regexMatch[1], repo: regexMatch[2] };
@@ -374,14 +374,132 @@ async function resolveUpdateRingForExecution(ring) {
     return savedRing;
 }
 
-async function resolveDefaultBranch(repo) {
+async function resolveCurrentBranch(repo) {
     try {
-        const rawSymRef = await repo.raw(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
-        const stripped = String(rawSymRef || '').trim().replace(/^origin\//, '');
-        return stripped || 'release';
+        const ref = (await repo.raw(['symbolic-ref', 'HEAD'])).trim();
+        if (ref.startsWith('refs/heads/')) {
+            return ref.slice('refs/heads/'.length) || 'HEAD';
+        }
+        return ref || 'HEAD';
     } catch {
-        return 'release';
+        return 'HEAD';
     }
+}
+
+async function getBranchRemote(repo, branchName) {
+    if (!branchName || branchName === 'HEAD') {
+        return '';
+    }
+    try {
+        return (await repo.raw(['config', '--get', `branch.${branchName}.remote`])).trim();
+    } catch {
+        return '';
+    }
+}
+
+function remoteMatchesRepository(remote, rawUrl, repository) {
+    if (!repository) {
+        return false;
+    }
+    const candidates = [rawUrl, remote?.refs?.fetch, remote?.refs?.push].filter(Boolean);
+    return candidates.some((url) => {
+        const parsed = parseGitHubRepository(url);
+        return Boolean(
+            parsed
+            && parsed.owner.toLowerCase() === repository.owner.toLowerCase()
+            && parsed.repo.toLowerCase() === repository.repo.toLowerCase(),
+        );
+    });
+}
+
+async function getRawRemoteUrls(repo) {
+    const map = new Map();
+    try {
+        const raw = await repo.raw(['config', '--get-regexp', '^remote\\..*\\.url$']);
+        for (const line of String(raw || '').split(/\r?\n/)) {
+            const match = line.match(/^remote\.(.+)\.url\s+(.+)$/);
+            if (match) {
+                map.set(match[1], match[2].trim());
+            }
+        }
+    } catch {
+        // No remotes configured.
+    }
+    return map;
+}
+
+async function gitRefExists(repo, refPath) {
+    try {
+        const out = await repo.raw(['show-ref', '--verify', refPath]);
+        return Boolean(String(out || '').trim());
+    } catch {
+        return false;
+    }
+}
+
+async function resolveUpdateRemote(repo, { currentBranch = null, repository = githubRepository } = {}) {
+    let remotes = [];
+    try {
+        remotes = await repo.getRemotes(true);
+    } catch {
+        remotes = [];
+    }
+    const rawUrls = await getRawRemoteUrls(repo);
+    const remoteNames = new Set(remotes.map(r => r.name));
+    const branchRemote = await getBranchRemote(repo, currentBranch);
+
+    if (branchRemote && remoteNames.has(branchRemote)) {
+        const entry = remotes.find(r => r.name === branchRemote);
+        if (remoteMatchesRepository(entry, rawUrls.get(branchRemote), repository)) {
+            return branchRemote;
+        }
+    }
+
+    const repoMatches = remotes.filter(r => remoteMatchesRepository(r, rawUrls.get(r.name), repository));
+    if (repoMatches.length > 0) {
+        const originMatch = repoMatches.find(r => r.name === 'origin');
+        return originMatch ? originMatch.name : repoMatches[0].name;
+    }
+
+    if (branchRemote && remoteNames.has(branchRemote)) {
+        return branchRemote;
+    }
+    if (remoteNames.has('origin')) {
+        return 'origin';
+    }
+    if (remotes.length > 0) {
+        return remotes[0].name;
+    }
+    return 'origin';
+}
+
+async function resolveDefaultBranch(repo, remoteName = 'origin') {
+    try {
+        const rawSymRef = await repo.raw(['symbolic-ref', `refs/remotes/${remoteName}/HEAD`]);
+        const prefix = `refs/remotes/${remoteName}/`;
+        const trimmed = String(rawSymRef || '').trim();
+        const candidate = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
+        if (candidate && await gitRefExists(repo, `refs/remotes/${remoteName}/${candidate}`)) {
+            return candidate;
+        }
+    } catch {
+        // Remote HEAD symref unset; fall back to 'release'.
+    }
+    return 'release';
+}
+
+/**
+ * Resolves the target git remote and its default branch for a local checkout.
+ * @param {import('simple-git').SimpleGit} repo
+ * @param {{ currentBranch?: string | null, repositoryField?: unknown }} [options]
+ * @returns {Promise<{ remoteName: string, defaultBranch: string }>}
+ */
+export async function resolveGitRemoteAndDefaultBranch(repo, { currentBranch = null, repositoryField = undefined } = {}) {
+    const repository = parseGitHubRepository(repositoryField) ?? githubRepository;
+    const effectiveBranch = currentBranch ?? await resolveCurrentBranch(repo);
+    const remoteName = await resolveUpdateRemote(repo, { currentBranch: effectiveBranch, repository });
+    const defaultBranch = await resolveDefaultBranch(repo, remoteName);
+    return { remoteName, defaultBranch };
 }
 
 async function getTopStashSha(repo) {
@@ -475,47 +593,87 @@ async function restoreStashedChanges(repo, expectedStashSha, onLog) {
     }
 }
 
-async function ensureLocalTagRef(repo, targetTag, onLog) {
+async function ensureLocalTagRef(repo, remoteName, targetTag, onLog) {
     const tagRef = `refs/tags/${targetTag}`;
-    let tagExists = false;
-    try {
-        await repo.raw(['show-ref', '--verify', '--quiet', tagRef]);
-        tagExists = true;
-    } catch {
-        tagExists = false;
-    }
-    if (!tagExists) {
-        emitLogLines(onLog, 'info', `Fetching tag ${targetTag} from origin...`);
-        await repo.raw(['fetch', 'origin', 'tag', targetTag, '--no-tags']);
+    if (!await gitRefExists(repo, tagRef)) {
+        emitLogLines(onLog, 'info', `Fetching tag ${targetTag} from ${remoteName}...`);
+        await repo.raw(['fetch', remoteName, 'tag', targetTag, '--no-tags']);
     }
     return tagRef;
 }
 
-async function ensureRemoteBranchRef(repo, defaultBranch, onLog) {
-    const remoteTrackingRef = `origin/${defaultBranch}`;
+async function ensureRemoteBranchRef(repo, remoteName, defaultBranch, onLog) {
+    const remoteTrackingRef = `${remoteName}/${defaultBranch}`;
     const remoteRefPath = `refs/remotes/${remoteTrackingRef}`;
-    let hasRemoteRef = false;
-    try {
-        await repo.raw(['show-ref', '--verify', '--quiet', remoteRefPath]);
-        hasRemoteRef = true;
-    } catch {
-        hasRemoteRef = false;
-    }
-    if (!hasRemoteRef) {
-        emitLogLines(onLog, 'info', `Fetching branch ${defaultBranch} from origin...`);
-        await repo.raw(['fetch', 'origin', `+refs/heads/${defaultBranch}:${remoteRefPath}`]);
+    if (!await gitRefExists(repo, remoteRefPath)) {
+        emitLogLines(onLog, 'info', `Fetching branch ${defaultBranch} from ${remoteName}...`);
+        await repo.raw(['fetch', remoteName, `+refs/heads/${defaultBranch}:${remoteRefPath}`]);
     }
     return remoteTrackingRef;
 }
 
-async function ensureBranchUpstream(repo, defaultBranch, remoteTrackingRef) {
+async function ensureBranchUpstream(repo, branchName, remoteName, remoteTrackingRef) {
+    let currentUpstreamRef = '';
     try {
-        const upstream = (await repo.revparse(['--abbrev-ref', '@{u}'])).trim();
-        return upstream || remoteTrackingRef;
+        currentUpstreamRef = (await repo.revparse(['--symbolic-full-name', '@{u}'])).trim();
     } catch {
-        await repo.raw(['branch', '--set-upstream-to', remoteTrackingRef, defaultBranch]);
-        return remoteTrackingRef;
+        currentUpstreamRef = '';
     }
+    if (currentUpstreamRef) {
+        const upstreamRemote = await getBranchRemote(repo, branchName);
+        if (upstreamRemote === remoteName && await gitRefExists(repo, currentUpstreamRef)) {
+            return remoteTrackingRef;
+        }
+    }
+    await repo.raw(['branch', '--set-upstream-to', remoteTrackingRef, branchName]);
+    return remoteTrackingRef;
+}
+
+async function resolveDevReattachBranch(repo, remoteName, defaultBranch, remoteTrackingRef) {
+    let localEntries = [];
+    try {
+        const raw = await repo.raw(['for-each-ref', '--format=%(refname:lstrip=2)\t%(upstream:lstrip=2)', 'refs/heads']);
+        localEntries = String(raw || '')
+            .split(/\r?\n/)
+            .map(line => line.trimEnd())
+            .filter(Boolean)
+            .map((line) => {
+                const tabIndex = line.indexOf('\t');
+                return tabIndex >= 0
+                    ? { branch: line.slice(0, tabIndex), upstream: line.slice(tabIndex + 1) }
+                    : { branch: line, upstream: '' };
+            });
+    } catch {
+        localEntries = [];
+    }
+
+    const trackingMatches = localEntries.filter(entry => entry.upstream === remoteTrackingRef);
+    if (trackingMatches.length > 0) {
+        const exact = trackingMatches.find(entry => entry.branch === defaultBranch);
+        return { branch: exact ? exact.branch : trackingMatches[0].branch, exists: true };
+    }
+
+    if (!await gitRefExists(repo, `refs/heads/${defaultBranch}`)) {
+        return { branch: defaultBranch, exists: false };
+    }
+
+    const defaultBranchRemote = await getBranchRemote(repo, defaultBranch);
+    if (!defaultBranchRemote || defaultBranchRemote === remoteName) {
+        return { branch: defaultBranch, exists: true };
+    }
+
+    const candidates = [remoteName, `${remoteName}-${defaultBranch}`];
+    for (const candidate of candidates) {
+        if (!await gitRefExists(repo, `refs/heads/${candidate}`)) {
+            return { branch: candidate, exists: false };
+        }
+        const candidateRemote = await getBranchRemote(repo, candidate);
+        if (!candidateRemote || candidateRemote === remoteName) {
+            return { branch: candidate, exists: true };
+        }
+    }
+
+    return { branch: `${remoteName}-${defaultBranch}`, exists: false };
 }
 
 async function getAheadBehindCounts(repo, targetRef) {
@@ -676,9 +834,11 @@ async function executeGitUpdate({
         }
     }
 
-    const defaultBranch = await resolveDefaultBranch(repo);
-    const currentBranch = (await repo.revparse(['--abbrev-ref', 'HEAD'])).trim();
+    const manifest = readPackageManifest(repoDir);
+    const repository = parseGitHubRepository(manifest?.repository) ?? githubRepository;
+    const currentBranch = await resolveCurrentBranch(repo);
     const previousHead = (await repo.revparse(['HEAD'])).trim();
+    const remoteName = await resolveUpdateRemote(repo, { currentBranch, repository });
 
     let currentTag = null;
     if (currentBranch === 'HEAD') {
@@ -690,20 +850,8 @@ async function executeGitUpdate({
         }
     }
 
-    const isAllowedState = currentBranch === defaultBranch
-        || (currentBranch === 'HEAD' && currentTag !== null);
-    if (!isAllowedState) {
-        if (currentBranch === 'HEAD') {
-            throw new Error(
-                `Automatic update only runs on the '${defaultBranch}' branch or a release tag. Currently on an untagged detached HEAD (${previousHead.slice(0, SHORT_REVISION_LENGTH)}).`,
-            );
-        }
-        throw new Error(
-            `Automatic update only runs on the '${defaultBranch}' branch or a release tag. Currently on branch '${currentBranch}'.`,
-        );
-    }
-
     emitLogLines(onLog, 'info', `Ring: ${ring}`);
+    emitLogLines(onLog, 'info', `Remote: ${remoteName}`);
     emitLogLines(onLog, 'info', currentTag ? `Branch: ${currentBranch} (${currentTag})` : `Branch: ${currentBranch}`);
     emitLogLines(onLog, 'info', `Current commit: ${previousHead.slice(0, 12)}`);
 
@@ -733,8 +881,8 @@ async function executeGitUpdate({
     let resolvedTargetTag = null;
 
     try {
-        emitLogLines(onLog, 'info', 'Fetching remote updates...');
-        await repo.raw(['fetch', 'origin', '--tags', '--prune']);
+        emitLogLines(onLog, 'info', `Fetching remote updates from ${remoteName}...`);
+        await repo.raw(['fetch', remoteName, '--tags', '--prune']);
 
         if (ring === 'release' || ring === 'prerelease') {
             if (explicitTargetTag) {
@@ -755,7 +903,7 @@ async function executeGitUpdate({
                 }
             }
 
-            const tagRef = await ensureLocalTagRef(repo, resolvedTargetTag, onLog);
+            const tagRef = await ensureLocalTagRef(repo, remoteName, resolvedTargetTag, onLog);
             const targetCommit = (await repo.revparse([`${tagRef}^{commit}`])).trim();
             emitLogLines(onLog, 'info', `Target tag: ${resolvedTargetTag} (${targetCommit.slice(0, 12)})`);
 
@@ -767,30 +915,24 @@ async function executeGitUpdate({
                 await repo.raw(['checkout', '--detach', tagRef]);
             }
         } else {
-            const remoteTrackingRef = await ensureRemoteBranchRef(repo, defaultBranch, onLog);
+            const defaultBranch = await resolveDefaultBranch(repo, remoteName);
+            const remoteTrackingRef = await ensureRemoteBranchRef(repo, remoteName, defaultBranch, onLog);
 
             if (currentBranch === 'HEAD') {
-                let hasLocalBranch = false;
-                try {
-                    await repo.raw(['show-ref', '--verify', '--quiet', `refs/heads/${defaultBranch}`]);
-                    hasLocalBranch = true;
-                } catch {
-                    hasLocalBranch = false;
-                }
-
+                const target = await resolveDevReattachBranch(repo, remoteName, defaultBranch, remoteTrackingRef);
                 treeMutated = true;
-                if (hasLocalBranch) {
-                    emitLogLines(onLog, 'info', `Switching to branch ${defaultBranch}...`);
-                    await repo.raw(['checkout', defaultBranch]);
-                    await ensureBranchUpstream(repo, defaultBranch, remoteTrackingRef);
-                    await syncBranchWithUpstream(repo, defaultBranch, remoteTrackingRef, { onLog });
+                if (target.exists) {
+                    emitLogLines(onLog, 'info', `Switching to branch ${target.branch}...`);
+                    await repo.raw(['checkout', target.branch]);
+                    await ensureBranchUpstream(repo, target.branch, remoteName, remoteTrackingRef);
+                    await syncBranchWithUpstream(repo, target.branch, remoteTrackingRef, { onLog });
                 } else {
-                    emitLogLines(onLog, 'info', `Creating branch ${defaultBranch} from ${remoteTrackingRef}...`);
-                    await repo.raw(['checkout', '-B', defaultBranch, remoteTrackingRef]);
+                    emitLogLines(onLog, 'info', `Creating branch ${target.branch} from ${remoteTrackingRef}...`);
+                    await repo.raw(['checkout', '-B', target.branch, remoteTrackingRef]);
                 }
             } else {
-                const trackingBranch = await ensureBranchUpstream(repo, defaultBranch, remoteTrackingRef);
-                const moved = await syncBranchWithUpstream(repo, defaultBranch, trackingBranch, {
+                const trackingBranch = await ensureBranchUpstream(repo, currentBranch, remoteName, remoteTrackingRef);
+                const moved = await syncBranchWithUpstream(repo, currentBranch, trackingBranch, {
                     onLog,
                     onMutate: () => {
                         treeMutated = true;
@@ -825,7 +967,7 @@ async function executeGitUpdate({
     }
 
     const currentHead = (await repo.revparse(['HEAD'])).trim();
-    const finalBranch = (await repo.revparse(['--abbrev-ref', 'HEAD'])).trim();
+    const finalBranch = await resolveCurrentBranch(repo);
     const headChanged = previousHead !== currentHead;
 
     if (headChanged) {
@@ -1411,7 +1553,10 @@ async function resolveLocalMergeBase(repoDir, targetBranch) {
     }
     try {
         const repo = simpleGit({ baseDir: repoDir });
-        const raw = await repo.raw(['merge-base', 'HEAD', `origin/${targetBranch}`]);
+        const manifest = readPackageManifest(repoDir);
+        const repository = parseGitHubRepository(manifest?.repository) ?? githubRepository;
+        const remoteName = await resolveUpdateRemote(repo, { repository });
+        const raw = await repo.raw(['merge-base', 'HEAD', `${remoteName}/${targetBranch}`]);
         const sha = String(raw || '').trim();
         return sha || null;
     } catch {
@@ -1656,15 +1801,9 @@ export function resolveUpdateAction({
     }
 
     if (deploymentKind === 'git') {
-        if (current?.gitManageable) {
-            return {
-                kind: 'self-update-git',
-                url: ring === 'dev' ? (target?.compareUrl || commitsUrl) : releaseUrl,
-            };
-        }
         return {
-            kind: ring === 'dev' ? 'external-repo' : 'external-release',
-            url: ring === 'dev' ? commitsUrl : releaseUrl,
+            kind: 'self-update-git',
+            url: ring === 'dev' ? (target?.compareUrl || commitsUrl) : releaseUrl,
         };
     }
 
@@ -1681,7 +1820,7 @@ export function resolveUpdateAction({
     };
 }
 
-function buildCurrentIdentity(versionInfo, effectiveShell = 'web') {
+function buildCurrentIdentity(versionInfo) {
     const deploymentKind = versionInfo?.deploymentKind || (
         versionInfo?.isDocker
             ? 'docker'
@@ -1691,23 +1830,10 @@ function buildCurrentIdentity(versionInfo, effectiveShell = 'web') {
                     ? 'npm'
                     : 'packaged'
     );
-    const gitManageable = Boolean(versionInfo?.gitManageable);
+    const gitManageable = deploymentKind === 'git';
     const gitBranch = versionInfo?.gitBranch ?? null;
     const gitRevision = versionInfo?.gitRevision ?? null;
     const gitTag = versionInfo?.gitTag ?? null;
-    const defaultBranch = versionInfo?.defaultBranch ?? null;
-
-    let gitBlockedReason = null;
-    if (effectiveShell === 'web' && deploymentKind === 'git' && !gitManageable) {
-        const expectedBranch = defaultBranch || 'release';
-        if (gitBranch === 'HEAD') {
-            gitBlockedReason = `Automatic update only runs on the '${expectedBranch}' branch or a release tag. Currently on an untagged detached HEAD${gitRevision ? ` (${gitRevision})` : ''}.`;
-        } else if (gitBranch) {
-            gitBlockedReason = `Automatic update only runs on the '${expectedBranch}' branch or a release tag. Currently on branch '${gitBranch}'.`;
-        } else {
-            gitBlockedReason = `Automatic update only runs on the '${expectedBranch}' branch or a release tag.`;
-        }
-    }
 
     return {
         version: String(versionInfo?.lukerVersion || 'UNKNOWN'),
@@ -1716,7 +1842,6 @@ function buildCurrentIdentity(versionInfo, effectiveShell = 'web') {
         tag: gitTag,
         deploymentKind,
         gitManageable,
-        gitBlockedReason,
         packageName: versionInfo?.packageName ?? null,
     };
 }
@@ -1767,7 +1892,7 @@ async function evaluateReleaseRingCheck({ activeRing, current, effectiveShell, a
 
     const cmp = compareSemver(current.version, release.tagName);
     const isSelfUpdatingServer = effectiveShell === 'web'
-        && ((current.deploymentKind === 'git' && current.gitManageable) || current.deploymentKind === 'npm');
+        && (current.deploymentKind === 'git' || current.deploymentKind === 'npm');
 
     if (cmp < 0) {
         return { status: 'update_available', reason: 'upgrade', isLatest: false, target, releaseAssets: release.assets };
@@ -1777,7 +1902,6 @@ async function evaluateReleaseRingCheck({ activeRing, current, effectiveShell, a
         cmp === 0
         && effectiveShell === 'web'
         && current.deploymentKind === 'git'
-        && current.gitManageable
         && (!current.tag || normalizeTagName(current.tag) !== normalizeTagName(release.tagName))
     ) {
         return { status: 'can_switch_target', reason: 'align_to_tag', isLatest: true, target, releaseAssets: release.assets };
@@ -1871,7 +1995,6 @@ async function evaluateBranchDevRingCheck({ current, effectiveShell, defaultBran
         if (
             effectiveShell === 'web'
             && current.deploymentKind === 'git'
-            && current.gitManageable
             && current.branch === 'HEAD'
         ) {
             return { status: 'can_switch_target', reason: 'reattach_branch', isLatest: true, target, releaseAssets: [] };
@@ -1943,7 +2066,7 @@ export async function checkForUpdates({
 
     const resolvedVersionInfo = versionInfo ?? await (await getUtil()).getVersion();
     const effectiveShell = resolveEffectiveShell(client);
-    const current = buildCurrentIdentity(resolvedVersionInfo, effectiveShell);
+    const current = buildCurrentIdentity(resolvedVersionInfo);
     const defaultBranch = resolvedVersionInfo?.defaultBranch || 'release';
     const effectiveRepoDir = repoDir ?? resolvedVersionInfo?.repoDir ?? serverDirectory;
 
@@ -1972,7 +2095,6 @@ export async function checkForUpdates({
     }
 
     const repository = getGitHubRepository();
-    const gitBlocked = effectiveShell === 'web' && current.deploymentKind === 'git' && !current.gitManageable;
 
     try {
         let evaluation;
@@ -2017,7 +2139,7 @@ export async function checkForUpdates({
             ringConfigured: true,
             ring: activeRing,
             isLatest: evaluation.isLatest,
-            autoPromptSuppressed: gitBlocked,
+            autoPromptSuppressed: false,
             status: evaluation.status,
             reason: evaluation.reason,
             current,

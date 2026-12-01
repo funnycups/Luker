@@ -8623,7 +8623,6 @@
     "An update task is already running. Attaching to the current task…": "已有更新任務正在執行，正在連線至目前任務…",
     "Android": "Android",
     "Application file replaced. Restart Luker to use the new version.": "應用程式檔案已替換，重啟 Luker 後即可使用新版本。",
-    "Automatic git update is unavailable": "無法自動執行 Git 更新",
     "Check for Updates": "檢查更新",
     "Checking for Updates": "正在檢查更新",
     "Checking for updates…": "正在檢查更新…",

@@ -349,7 +349,7 @@ describe('update ring and update center HTTP endpoints', () => {
         expect(checkSaved.body.target.tagName).toBe('v99.0.0');
     });
 
-    test('runStartupUpdateCheck skips non-manageable git states and uses savedRing or DEFAULT_ONBOARDING_RING', async () => {
+    test('runStartupUpdateCheck skips non-git deployments and runs on custom git branches using savedRing or DEFAULT_ONBOARDING_RING', async () => {
         const stub = await startHttpStub((_req, res, url) => {
             if (url.pathname.endsWith('/releases')) {
                 res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -376,15 +376,15 @@ describe('update ring and update center HTTP endpoints', () => {
 
         const skipped = await runStartupUpdateCheck({
             lukerVersion: '2.9.0',
-            gitRevision: 'abc123456',
-            gitBranch: 'feat/custom',
+            gitRevision: null,
+            gitBranch: null,
             gitTag: null,
-            defaultBranch: 'release',
+            defaultBranch: null,
             gitManageable: false,
-            deploymentKind: 'git',
+            deploymentKind: 'packaged',
             isDocker: false,
             isNpmPackage: false,
-            isGitRepo: true,
+            isGitRepo: false,
         });
         expect(skipped).toBeNull();
         expect(stub.requests).toHaveLength(0);
@@ -392,7 +392,7 @@ describe('update ring and update center HTTP endpoints', () => {
         const result = await runStartupUpdateCheck({
             lukerVersion: '2.9.0',
             gitRevision: 'abc123456',
-            gitBranch: 'release',
+            gitBranch: 'luker',
             gitTag: null,
             defaultBranch: 'release',
             gitManageable: true,

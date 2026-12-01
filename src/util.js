@@ -22,7 +22,7 @@ import { LOG_LEVELS, CHAT_COMPLETION_SOURCES, MEDIA_REQUEST_TYPE } from './const
 import { serverDirectory } from './server-directory.js';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import { isFirefox } from './express-common.js';
-import { checkForUpdates, detectNpmGlobalPrefix } from './updater.js';
+import { checkForUpdates, detectNpmGlobalPrefix, resolveGitRemoteAndDefaultBranch } from './updater.js';
 import { compareSemver } from './semver.js';
 import { parseNpmDevVersion } from '../public/scripts/util/version-display.js';
 
@@ -288,7 +288,14 @@ export async function getVersion({ baseDir = serverDirectory, env = process.env,
             if (isGitRepo) {
                 try {
                     gitRevision = (await git.revparse(['--short', 'HEAD'])).trim() || null;
-                    gitBranch = (await git.revparse(['--abbrev-ref', 'HEAD'])).trim() || null;
+                    try {
+                        const headRef = (await git.raw(['symbolic-ref', 'HEAD'])).trim();
+                        gitBranch = headRef.startsWith('refs/heads/')
+                            ? (headRef.slice('refs/heads/'.length) || 'HEAD')
+                            : (headRef || 'HEAD');
+                    } catch {
+                        gitBranch = gitRevision ? 'HEAD' : null;
+                    }
                     commitDate = gitRevision ? await git.show(['-s', '--format=%ci', gitRevision]) : null;
                 } catch {
                     // Unborn HEAD or missing commit metadata. Continue with partial git identity.
@@ -302,9 +309,11 @@ export async function getVersion({ baseDir = serverDirectory, env = process.env,
                 }
 
                 try {
-                    const rawSymRef = await git.raw(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
-                    const stripped = String(rawSymRef || '').trim().replace(/^origin\//, '');
-                    defaultBranch = stripped || 'release';
+                    const resolvedGit = await resolveGitRemoteAndDefaultBranch(git, {
+                        currentBranch: gitBranch,
+                        repositoryField: pkgJson?.repository,
+                    });
+                    defaultBranch = resolvedGit.defaultBranch;
                 } catch {
                     defaultBranch = 'release';
                 }
@@ -340,7 +349,7 @@ export async function getVersion({ baseDir = serverDirectory, env = process.env,
     const isNpmPackage = !isDockerRuntime
         && !isGitRepo
         && (Boolean(detectNpmGlobalPrefix(baseDir, packageName)) || globalThis.FORCE_GLOBAL_MODE === true);
-    const gitManageable = isGitRepo && (gitBranch === defaultBranch || (gitBranch === 'HEAD' && gitTag !== null));
+    const gitManageable = !isDockerRuntime && isGitRepo;
     const deploymentKind = isDockerRuntime
         ? 'docker'
         : isGitRepo

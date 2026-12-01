@@ -55,7 +55,6 @@ function makeResult(overrides = {}) {
             tag: 'v2.9.0',
             deploymentKind: 'git',
             gitManageable: true,
-            gitBlockedReason: null,
             packageName: '@funnycups/luker',
             ...(currentOverride || {}),
         },
@@ -358,7 +357,7 @@ describe('showUpdateCenterModal', () => {
         await harmonyDevPromise;
     });
 
-    test('renders can_switch_target variants, revision_unknown, gitBlockedReason, and error Retry', async () => {
+    test('renders can_switch_target variants, revision_unknown, and error Retry', async () => {
         const alignPromise = showUpdateCenterModal({
             initialResult: makeResult({
                 ring: 'release',
@@ -405,24 +404,6 @@ describe('showUpdateCenterModal', () => {
         expect(document.querySelector('.uc-dialog')?.textContent).toContain('commit tracking metadata');
         /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
         await unknownPromise;
-
-        const blockedPromise = showUpdateCenterModal({
-            initialResult: makeResult({
-                ring: 'release',
-                status: 'update_available',
-                current: {
-                    version: '2.9.0',
-                    branch: 'feat/custom',
-                    deploymentKind: 'git',
-                    gitManageable: false,
-                    gitBlockedReason: 'Automatic update only runs on the \'release\' branch or a release tag. Currently on branch \'feat/custom\'.',
-                },
-                action: { kind: 'external-release', url: 'https://github.com/funnycups/Luker/releases/tag/v2.10.0' },
-            }),
-        });
-        expect(document.querySelector('.uc-dialog')?.textContent).toContain('Currently on branch \'feat/custom\'');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
-        await blockedPromise;
 
         const onRetryCheck = jest.fn(async () => makeResult({
             status: 'up_to_date',
@@ -563,8 +544,8 @@ describe('showUpdateCenterModal', () => {
                         runId: 1,
                         running: false,
                         status: 'failed',
-                        lastError: 'Automatic update only runs on release.',
-                        logs: [{ id: 2, timestamp: Date.now(), level: 'error', message: 'Automatic update only runs on release.' }],
+                        lastError: 'Failed to fetch remote updates.',
+                        logs: [{ id: 2, timestamp: Date.now(), level: 'error', message: 'Failed to fetch remote updates.' }],
                         latestLogId: 2,
                     },
                 };
@@ -593,7 +574,7 @@ describe('showUpdateCenterModal', () => {
         /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary')).click();
         await waitForSelector('.uc-callout.is-danger');
         expect(document.querySelector('.uc-log-viewer')?.textContent).toContain('Fetching remote updates...');
-        expect(document.querySelector('.uc-log-viewer')?.textContent).toContain('Automatic update only runs on release.');
+        expect(document.querySelector('.uc-log-viewer')?.textContent).toContain('Failed to fetch remote updates.');
 
         // Retry succeeds with restart banner & Copy Logs works
         const retryBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary'));

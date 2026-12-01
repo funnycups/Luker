@@ -988,15 +988,6 @@ export function showUpdateCenterModal({
         const target = result.target || {};
         const action = result.action || { kind: 'none' };
 
-        if (result.current?.gitBlockedReason) {
-            bodyEl.appendChild(buildCallout(
-                'warn',
-                'info',
-                tr('Automatic git update is unavailable'),
-                result.current.gitBlockedReason,
-            ));
-        }
-
         if (reason === 'align_to_tag') {
             bodyEl.appendChild(buildCallout(
                 'info',
@@ -1111,7 +1102,7 @@ export function showUpdateCenterModal({
                     null,
                     tr('HarmonyOS development builds must be compiled from source using the latest repository commits.'),
                 ));
-            } else if (!result.current?.gitBlockedReason) {
+            } else {
                 bodyEl.appendChild(buildCallout(
                     'info',
                     'info',
@@ -1768,7 +1759,6 @@ export function createUpdateCenterController({
                     tag: versionData.gitTag ?? null,
                     deploymentKind: versionData.deploymentKind || 'packaged',
                     gitManageable: Boolean(versionData.gitManageable),
-                    gitBlockedReason: null,
                     packageName: versionData.packageName ?? null,
                 } : null,
                 target: null,

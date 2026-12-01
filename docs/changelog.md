@@ -2,6 +2,12 @@
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
+## Unreleased
+
+### Platform
+
+- Removed the branch restriction on Git updates and resolved the target remote and local branch dynamically.
+
 ## v2.10.0 (2026-12-01)
 
 ### Documentation

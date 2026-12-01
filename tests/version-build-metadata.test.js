@@ -208,6 +208,41 @@ describe('build commit metadata and extended version identity', () => {
             deploymentKind: 'git',
         });
 
+        // Custom branch name (even when colliding with a remote name) and untagged detached HEAD are both gitManageable.
+        execFileSync('git', ['remote', 'add', 'luker', 'https://github.com/funnycups/Luker.git'], { cwd: gitDir });
+        execFileSync('git', ['checkout', '-q', '-b', 'luker'], { cwd: gitDir });
+        fs.writeFileSync(path.join(gitDir, 'untagged.txt'), 'dev\n');
+        execFileSync('git', ['add', 'untagged.txt'], { cwd: gitDir });
+        execFileSync('git', ['commit', '-q', '-m', 'untagged commit'], { cwd: gitDir });
+        const onCustomBranch = await getVersion({ baseDir: gitDir, env: {}, isDockerRuntime: false });
+        expect(onCustomBranch).toMatchObject({
+            isGitRepo: true,
+            gitBranch: 'luker',
+            gitTag: null,
+            defaultBranch: 'release',
+            gitManageable: true,
+            deploymentKind: 'git',
+        });
+
+        execFileSync('git', ['checkout', '-q', '--detach', 'HEAD'], { cwd: gitDir });
+        const onUntaggedDetached = await getVersion({ baseDir: gitDir, env: {}, isDockerRuntime: false });
+        expect(onUntaggedDetached).toMatchObject({
+            isGitRepo: true,
+            gitBranch: 'HEAD',
+            gitTag: null,
+            defaultBranch: 'release',
+            gitManageable: true,
+            deploymentKind: 'git',
+        });
+
+        const dockerWithGit = await getVersion({ baseDir: gitDir, env: {}, isDockerRuntime: true });
+        expect(dockerWithGit).toMatchObject({
+            isDocker: true,
+            isGitRepo: true,
+            gitManageable: false,
+            deploymentKind: 'docker',
+        });
+
         // 2. Packaged build without .git using .luker-build-meta.json
         const packagedDir = makeTempDir('luker-packaged-meta-');
         fs.writeFileSync(path.join(packagedDir, 'package.json'), JSON.stringify({ name: '@funnycups/luker', version: '2.9.0' }));
