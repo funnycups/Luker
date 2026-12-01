@@ -2,7 +2,7 @@
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
-## Unreleased
+## v2.10.0 (2026-12-01)
 
 ### Documentation
 
@@ -152,6 +152,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Optimized settings saves, extension field writes, long chat patch generation, and Workbench undo by hashing large patch test values and avoiding redundant full-document clones and serializations.
 - Optimized macro lexing by coalescing consecutive non-delimiter text runs and fixed stack overflows when evaluating very long macro variable values.
 - Replaced inline-style CSS parent selectors with explicit state hooks to reduce interface style recalculation overhead.
+
+**Full Changelog**: https://github.com/funnycups/Luker/compare/v2.9.0...v2.10.0
 
 ## v2.9.0 (2026-11-28)
 
