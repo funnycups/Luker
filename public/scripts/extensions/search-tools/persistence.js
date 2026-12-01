@@ -34,8 +34,8 @@
  */
 
 import {
-    getPlayableMessageAt,
-    normalizeAnchorPlayableFloor,
+    getAnchorMessageAt,
+    normalizeAnchorChatIndex,
 } from './anchors.js';
 import { STATE_ERROR_REASONS, makeStateError } from '../../lib/state-errors.js';
 
@@ -169,24 +169,24 @@ export async function loadManagedEntries(context) {
  *
  * Returns a state envelope — `{ ok: false, reason, hint }` when the anchor
  * cannot be resolved against the current chat (the user message at that
- * playable floor is missing / no longer is_user), otherwise the envelope
+ * chat index is missing / no longer is_user), otherwise the envelope
  * returned by `fs.update` / `fs.patch`.
  *
  * @param {object} context — getContext() result
- * @param {{ playableFloor: number }} anchor
+ * @param {{ chatIndex: number }} anchor
  * @param {object[]} entries — normalized managed entries (`entryId` present)
  * @returns {Promise<{ ok: boolean, updated?: boolean, reason?: string, hint?: string }>}
  */
 export async function commitManagedEntries(context, anchor, entries) {
-    const playableFloor = normalizeAnchorPlayableFloor(anchor?.playableFloor);
-    if (!playableFloor) {
-        return makeStateError(STATE_ERROR_REASONS.VALIDATION_ARGS, 'invalid anchor playableFloor');
+    const chatIndex = normalizeAnchorChatIndex(anchor?.chatIndex);
+    if (chatIndex < 0) {
+        return makeStateError(STATE_ERROR_REASONS.VALIDATION_ARGS, 'invalid anchor chatIndex');
     }
 
     const messages = Array.isArray(context?.chat) ? context.chat : [];
-    const target = getPlayableMessageAt(messages, playableFloor);
+    const target = getAnchorMessageAt(messages, chatIndex);
     if (!target?.message || !target.message.is_user) {
-        return makeStateError(STATE_ERROR_REASONS.VALIDATION_TARGET, 'anchored user message no longer present at playable floor');
+        return makeStateError(STATE_ERROR_REASONS.VALIDATION_TARGET, 'anchored user message no longer present at chat index');
     }
 
     const nextEntries = toEntriesMap(entries);

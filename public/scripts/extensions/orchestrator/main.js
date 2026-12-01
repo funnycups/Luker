@@ -563,7 +563,8 @@ function buildOrchestratorResultEventPayload(context, payload, status, options =
         generationType,
         chatKey,
         at: new Date().toISOString(),
-        anchorPlayableFloor: Number(entry?.anchorPlayableFloor || 0),
+        anchorChatIndex: entry ? entry.anchorChatIndex : -1,
+        anchorFloor: Number(entry?.anchorFloor || 0),
         anchorHash: String(sameChatSnapshot?.anchorHash || ''),
         capsuleText: String(entry?.injectedText || ''),
         stageOutputs: sameChatSnapshot && Array.isArray(sameChatSnapshot.stageOutputs)
@@ -1242,8 +1243,8 @@ function notifyError(message) {
 function buildLatestOrchestrationStateSummary(context) {
     const entry = getLatestOrchestrationEntry(context);
     const anchorCount = getLoadedOrchestrationHistoryAnchors(context).length;
-    if (entry?.anchorPlayableFloor) {
-        return i18nFormat('Last run state: user turn ${0} · stored anchors ${1}', entry.anchorPlayableFloor, anchorCount);
+    if (entry?.anchorFloor) {
+        return i18nFormat('Last run state: user turn ${0} · stored anchors ${1}', entry.anchorFloor, anchorCount);
     }
     if (anchorCount > 0) {
         return i18nFormat('Last run state: none · stored anchors ${0}', anchorCount);

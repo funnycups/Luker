@@ -4,33 +4,31 @@
  * An "anchor" identifies the user turn that an orchestration result is
  * bound to. Three pieces of information together describe one anchor:
  *
- *   - playableFloor — 1-based ordinal of the user message inside the
- *     "playable" sequence of the chat (the chat with system messages
- *     skipped). Stable when system messages are inserted/removed; this
- *     is the user-facing identifier and the key under which snapshots
- *     are stored in the floor-state data namespace.
- *   - chatIndex — 0-based position of the same message in the raw chat
- *     array. Required by the floor-state commit log because floor-state
- *     filters / truncates / renumbers commits by chat index.
+ *   - chatIndex — 0-based position of the user message in the live
+ *     `chat[]` array. This is both the floor-state commit floor and the
+ *     key under which snapshots are stored in the floor-state data
+ *     namespace. Deliberately independent of `is_system` so `/hide`
+ *     toggling never shifts keys or invalidates stored anchors.
+ *   - swipeId — active swipe index on the anchored user message.
  *   - hash — content hash of the user message text. The orchestration
  *     result is content-bound: editing the anchored message invalidates
  *     the snapshot even when its position has not changed.
  *
  * This module is pure: no I/O, no chat-state interaction, no event
  * subscriptions. Persistence and event wiring live in
- * `persistence.js` and `main.js`. Playable-floor primitives come from
- * public/scripts/lib/playable-anchor.js.
+ * `persistence.js` and `main.js`. Shared chat-index anchor primitives
+ * come from public/scripts/lib/playable-anchor.js.
  */
 
 import {
     computeLastUserAnchorCore,
-    isPlayableAnchorHashValid,
+    isChatAnchorHashValid,
 } from '../../lib/playable-anchor.js';
 
 export {
     extractLastUserMessage,
-    getPlayableMessageAt,
-    normalizeAnchorPlayableFloor,
+    getAnchorMessageAt,
+    normalizeAnchorChatIndex,
 } from '../../lib/playable-anchor.js';
 
 /**
@@ -79,14 +77,14 @@ export function getRecentMessages(messages, assistantTurns) {
 }
 
 /**
- * Build the full anchor record from a chat array. Includes both the
- * playable ordinal (data-namespace key) and the raw chat index + swipeId
- * (floor-state commit tag) so callers don't have to re-derive them.
+ * Build the full anchor record from a chat array. Carries the raw 0-based
+ * `chatIndex`, `swipeId`, and content `hash` so persistence and cache
+ * layers share a single hide-immune coordinate system.
  *
  * Returns `null` when there is no user message yet.
  *
  * @param {Array} messages
- * @returns {{ playableFloor: number, chatIndex: number, swipeId: number, hash: string } | null}
+ * @returns {{ chatIndex: number, swipeId: number, hash: string } | null}
  */
 export function buildLastUserAnchorFromMessages(messages) {
     const core = computeLastUserAnchorCore(messages);
@@ -97,7 +95,6 @@ export function buildLastUserAnchorFromMessages(messages) {
     const swipeId = Number.isInteger(swipeIdRaw) && swipeIdRaw >= 0 ? swipeIdRaw : 0;
     return {
         chatIndex: core.index,
-        playableFloor: core.playableFloor,
         swipeId,
         hash: core.hash,
     };
@@ -105,13 +102,13 @@ export function buildLastUserAnchorFromMessages(messages) {
 
 /**
  * Prefer the live `context.chat` over the payload's snapshot when both
- * are present — the payload's `coreChat` may be a stale slice from the
- * generation pipeline. Falls back to the payload when no context chat
- * is available (e.g. very early in the bootstrap).
+ * are present — the payload's `coreChat` may be regex-transformed or a
+ * filtered slice from the generation pipeline. Falls back to the payload
+ * when no context chat is available (e.g. very early in the bootstrap).
  *
  * @param {object} context
  * @param {Array} payloadMessages
- * @returns {{ playableFloor: number, chatIndex: number, swipeId: number, hash: string } | null}
+ * @returns {{ chatIndex: number, swipeId: number, hash: string } | null}
  */
 export function buildLastUserAnchor(context, payloadMessages) {
     const contextMessages = Array.isArray(context?.chat) ? context.chat : [];
@@ -148,20 +145,21 @@ export function normalizeOrchestrationSnapshot(raw) {
 
 /**
  * Decide whether a stored snapshot is still safe to reuse for the current
- * chat array: the playable ordinal must still point at a user message,
- * and that message's content hash must match the stored hash.
+ * chat array: `anchorChatIndex` must still point at a user message and
+ * that message's content hash must match the stored hash. Ignores
+ * `is_system` so `/hide` does not invalidate stored orchestration history.
  *
- * @param {number} anchorPlayableFloor
+ * @param {number} anchorChatIndex
  * @param {*} snapshot
  * @param {Array} messages
  * @returns {boolean}
  */
-export function isStoredOrchestrationSnapshotValidForMessages(anchorPlayableFloor, snapshot, messages) {
+export function isStoredOrchestrationSnapshotValidForMessages(anchorChatIndex, snapshot, messages) {
     const normalizedSnapshot = normalizeOrchestrationSnapshot(snapshot);
     if (!normalizedSnapshot) {
         return false;
     }
-    return isPlayableAnchorHashValid(messages, anchorPlayableFloor, normalizedSnapshot.anchorHash);
+    return isChatAnchorHashValid(messages, anchorChatIndex, normalizedSnapshot.anchorHash);
 }
 
 /**

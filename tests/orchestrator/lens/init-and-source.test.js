@@ -155,6 +155,29 @@ describe('orchestrator/lens/index.js & source-luker.js', () => {
         await expect(failingAnchorSource.load()).rejects.toThrow('anchor storage broken');
     });
 
+    test('source-luker load() maps chatIndex-keyed anchors to exact mesids even when earlier messages are hidden', async () => {
+        const harness = makeContext({
+            chat: [
+                { is_user: false, is_system: true, mes: 'Greeting (hidden)' },
+                { is_user: true, is_system: true, mes: 'Turn 1 (hidden)' },
+                { is_user: false, is_system: false, mes: 'Reply 1' },
+                { is_user: true, is_system: false, mes: 'Turn 2' },
+            ],
+        });
+        const source = createLukerSource({
+            getContext: () => harness.ctx,
+            getLoadedAnchorMap: () => ({
+                1: { anchorHash: 'h1', capsuleText: 'cap 1', stageOutputs: [] },
+                3: { anchorHash: 'h2', capsuleText: 'cap 2', stageOutputs: [] },
+            }),
+        });
+        const state = await source.load();
+        expect(state.anchors.map(a => ({ floor: a.floor, capsuleText: a.capsuleText }))).toEqual([
+            { floor: 3, capsuleText: 'cap 2' },
+            { floor: 1, capsuleText: 'cap 1' },
+        ]);
+    });
+
     test('AskProvider and SuggestRuleProvider build snapshot and surface failed/slow run suggestions', async () => {
         const harness = makeContext();
         const ask = createOrchAskProvider(() => harness.ctx, { getSettings: () => harness.ctx.extensionSettings.orchestrator });
