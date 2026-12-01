@@ -418,9 +418,8 @@ export function createToastEngine() {
         return elHeight;
     }
 
-    function measureAvailableDeckSpace(positionClass, fanDirection) {
+    function measureAvailableDeckSpace(positionClass, fanDirection, topSafeInset = getTopSafeInset()) {
         const viewport = getViewportSize();
-        const topSafeInset = getTopSafeInset();
         const isBottom = String(positionClass || '').includes('toast-bottom');
         const rect = containerEl?.getBoundingClientRect?.();
         const hasRealRect = Boolean(rect && rect.width > 0);
@@ -547,14 +546,17 @@ export function createToastEngine() {
             clearTimeout(entry.hideTimer);
             entry.hideTimer = null;
         }
-        if (entry.progressInterval) {
-            clearInterval(entry.progressInterval);
-            entry.progressInterval = null;
-        }
         if (entry.exitTimer) {
             clearTimeout(entry.exitTimer);
             entry.exitTimer = null;
         }
+    }
+
+    function setProgressBarPaused(entry, ratio) {
+        if (!entry.progressEl) return;
+        const clamped = Math.max(0, Math.min(1, Number(ratio) || 0));
+        entry.progressEl.style.setProperty('--luker-toast-progress-from', String(clamped));
+        entry.progressEl.dataset.progressState = 'paused';
     }
 
     function startEntryTimer(entry, durationMs, { totalDurationMs = durationMs } = {}) {
@@ -570,21 +572,17 @@ export function createToastEngine() {
         entry.maxHideTime = total;
         entry.hideTimer = setTimeout(() => {
             entry.remainingTimeMs = 0;
-            if (entry.progressEl) {
-                entry.progressEl.style.width = '0%';
-            }
+            setProgressBarPaused(entry, 0);
             hideEntry(entry, { forced: false });
         }, ms);
 
         if (entry.progressEl) {
-            const initialPct = total > 0 ? (ms / total) * 100 : 100;
-            entry.progressEl.style.width = `${initialPct}%`;
-            entry.progressInterval = setInterval(() => {
-                if (!entry.progressEl || entry.exiting) return;
-                const remaining = Math.min(entry.maxHideTime, Math.max(0, entry.hideEta - Date.now()));
-                const pct = entry.maxHideTime > 0 ? (remaining / entry.maxHideTime) * 100 : 0;
-                entry.progressEl.style.width = `${pct}%`;
-            }, 30);
+            const initialRatio = total > 0 ? Math.max(0, Math.min(1, ms / total)) : 1;
+            entry.progressGen = entry.progressGen === 'a' ? 'b' : 'a';
+            entry.progressEl.style.setProperty('--luker-toast-progress-from', String(initialRatio));
+            entry.progressEl.style.setProperty('--luker-toast-progress-dur', `${ms}ms`);
+            entry.progressEl.dataset.progressGen = entry.progressGen;
+            entry.progressEl.dataset.progressState = 'running';
         }
     }
 
@@ -596,9 +594,11 @@ export function createToastEngine() {
             clearTimeout(entry.hideTimer);
             entry.hideTimer = null;
         }
-        if (entry.progressInterval) {
-            clearInterval(entry.progressInterval);
-            entry.progressInterval = null;
+        if (entry.progressEl) {
+            const ratio = entry.totalDurationMs > 0
+                ? entry.remainingTimeMs / entry.totalDurationMs
+                : 1;
+            setProgressBarPaused(entry, ratio);
         }
     }
 
@@ -810,12 +810,9 @@ export function createToastEngine() {
 
         const expanded = isDeckExpanded();
         const fanDirection = resolveDeckFanDirection(positionClass);
-        containerEl.setAttribute('data-deck-expanded', String(expanded));
-        containerEl.setAttribute('data-docked-count', String(docked.length));
-        containerEl.setAttribute('data-fan-dir', fanDirection);
-        containerEl.style.setProperty('--luker-toast-top-offset', `${getTopSafeInset()}px`);
 
-        // Clear clipping on cards that must be measured at natural height (front card or all expanded cards).
+        // Clear clipping on cards that must be measured at natural height (front card or all expanded cards)
+        // before entering the read pass so we never interleave reads and writes inside the layout loop.
         if (docked.length > 0) {
             const unclipTargets = expanded ? docked : [docked[0]];
             for (const target of unclipTargets) {
@@ -826,70 +823,27 @@ export function createToastEngine() {
             }
         }
 
-        const { availableHorizontalSpace, availableVerticalSpace } = measureAvailableDeckSpace(positionClass, fanDirection);
-        const deckItems = docked.map(entry => ({
-            id: entry.id,
-            height: measureDockedHeight(entry),
-        }));
-        const deckLayout = computeDeckLayout({
-            items: deckItems,
-            expanded,
-            positionClass,
-            availableHorizontalSpace,
-            availableVerticalSpace,
-        });
-        const layoutById = new Map(deckLayout.map(item => [item.id, item]));
-
-        let deckSpanHeight = 0;
-        const isBottom = String(positionClass).includes('toast-bottom');
-        for (const entry of docked) {
-            const spec = layoutById.get(entry.id);
-            if (!spec) continue;
-            const el = entry.el;
-            el.setAttribute('data-toast-state', 'docked');
-            el.setAttribute('data-stack-index', String(spec.index));
-            if (!expanded && spec.index > 0) {
-                el.setAttribute('data-toast-behind', 'true');
-            } else {
-                el.removeAttribute('data-toast-behind');
-            }
-            el.style.left = '';
-            el.style.top = '';
-            el.style.zIndex = String(spec.zIndex);
-            el.style.opacity = String(spec.opacity);
-            el.style.pointerEvents = spec.pointerEvents;
-            if (spec.opacity === 0) {
-                el.setAttribute('data-stack-hidden', 'true');
-            } else {
-                el.removeAttribute('data-stack-hidden');
-            }
-            el.style.setProperty('--toast-index', String(spec.index));
-            el.style.setProperty('--toast-offset-x', `${spec.offsetX}px`);
-            el.style.setProperty('--toast-offset-y', `${spec.offsetY}px`);
-            el.style.setProperty('--toast-scale', String(spec.scale));
-            if (spec.clipHeight !== null) {
-                el.style.setProperty('--toast-clip-height', `${spec.clipHeight}px`);
-                el.classList.add('luker-toast-deck-clipped');
-            } else {
-                el.style.removeProperty('--toast-clip-height');
-                el.classList.remove('luker-toast-deck-clipped');
-            }
-            const h = measureDockedHeight(entry);
-            const extent = Math.abs(spec.offsetY) + (spec.clipHeight !== null ? spec.clipHeight : h);
-            if (spec.opacity > 0 && extent > deckSpanHeight) {
-                deckSpanHeight = extent;
-            }
+        // Read pass: batch all layout reads before mutating container or card styles.
+        const topSafeInset = getTopSafeInset();
+        const heightById = new Map();
+        let layoutById = null;
+        if (docked.length > 0) {
+            const { availableHorizontalSpace, availableVerticalSpace } = measureAvailableDeckSpace(positionClass, fanDirection, topSafeInset);
+            const deckItems = docked.map(entry => {
+                const height = measureDockedHeight(entry);
+                heightById.set(entry.id, height);
+                return { id: entry.id, height };
+            });
+            const deckLayout = computeDeckLayout({
+                items: deckItems,
+                expanded,
+                positionClass,
+                availableHorizontalSpace,
+                availableVerticalSpace,
+            });
+            layoutById = new Map(deckLayout.map(item => [item.id, item]));
         }
 
-        ensureStackBadge(containerEl, docked, expanded, positionClass);
-        if (stackBadgeEl) {
-            const badgeOffset = deckSpanHeight + 7;
-            stackBadgeEl.style.setProperty('--deck-badge-offset-y', `${isBottom ? -badgeOffset : badgeOffset}px`);
-        }
-
-        syncDockedTimers(docked, expanded);
-
-        // Layout parked dock-origin minimized capsules without colliding with custom floating ones.
         const parkedCapsules = [];
         const occupiedRects = [];
         for (const entry of entries.values()) {
@@ -907,15 +861,82 @@ export function createToastEngine() {
                 });
             }
         }
+        const parkedViewport = parkedCapsules.length > 0 ? getViewportSize() : null;
 
-        if (parkedCapsules.length > 0) {
-            const viewport = getViewportSize();
-            const topSafeInset = getTopSafeInset();
+        // Write pass: batch all DOM and style writes.
+        const expandedStr = String(expanded);
+        const dockedCountStr = String(docked.length);
+        const topOffsetVal = `${topSafeInset}px`;
+        if (containerEl.getAttribute('data-deck-expanded') !== expandedStr) {
+            containerEl.setAttribute('data-deck-expanded', expandedStr);
+        }
+        if (containerEl.getAttribute('data-docked-count') !== dockedCountStr) {
+            containerEl.setAttribute('data-docked-count', dockedCountStr);
+        }
+        if (containerEl.getAttribute('data-fan-dir') !== fanDirection) {
+            containerEl.setAttribute('data-fan-dir', fanDirection);
+        }
+        if (containerEl.style.getPropertyValue('--luker-toast-top-offset') !== topOffsetVal) {
+            containerEl.style.setProperty('--luker-toast-top-offset', topOffsetVal);
+        }
+
+        let deckSpanHeight = 0;
+        const isBottom = String(positionClass).includes('toast-bottom');
+        if (layoutById) {
+            for (const entry of docked) {
+                const spec = layoutById.get(entry.id);
+                if (!spec) continue;
+                const el = entry.el;
+                el.setAttribute('data-toast-state', 'docked');
+                el.setAttribute('data-stack-index', String(spec.index));
+                if (!expanded && spec.index > 0) {
+                    el.setAttribute('data-toast-behind', 'true');
+                } else {
+                    el.removeAttribute('data-toast-behind');
+                }
+                el.style.left = '';
+                el.style.top = '';
+                el.style.zIndex = String(spec.zIndex);
+                el.style.opacity = String(spec.opacity);
+                el.style.pointerEvents = spec.pointerEvents;
+                if (spec.opacity === 0) {
+                    el.setAttribute('data-stack-hidden', 'true');
+                } else {
+                    el.removeAttribute('data-stack-hidden');
+                }
+                el.style.setProperty('--toast-index', String(spec.index));
+                el.style.setProperty('--toast-offset-x', `${spec.offsetX}px`);
+                el.style.setProperty('--toast-offset-y', `${spec.offsetY}px`);
+                el.style.setProperty('--toast-scale', String(spec.scale));
+                if (spec.clipHeight !== null) {
+                    el.style.setProperty('--toast-clip-height', `${spec.clipHeight}px`);
+                    el.classList.add('luker-toast-deck-clipped');
+                } else {
+                    el.style.removeProperty('--toast-clip-height');
+                    el.classList.remove('luker-toast-deck-clipped');
+                }
+                const h = heightById.get(entry.id) ?? 0;
+                const extent = Math.abs(spec.offsetY) + (spec.clipHeight !== null ? spec.clipHeight : h);
+                if (spec.opacity > 0 && extent > deckSpanHeight) {
+                    deckSpanHeight = extent;
+                }
+            }
+        }
+
+        ensureStackBadge(containerEl, docked, expanded, positionClass);
+        if (stackBadgeEl) {
+            const badgeOffset = deckSpanHeight + 7;
+            stackBadgeEl.style.setProperty('--deck-badge-offset-y', `${isBottom ? -badgeOffset : badgeOffset}px`);
+        }
+
+        syncDockedTimers(docked, expanded);
+
+        if (parkedCapsules.length > 0 && parkedViewport) {
             const placed = computeParkedCapsulePositions({
                 capsules: parkedCapsules.map(({ id, width, height }) => ({ id, width, height })),
                 positionClass,
-                viewportWidth: viewport.width,
-                viewportHeight: viewport.height,
+                viewportWidth: parkedViewport.width,
+                viewportHeight: parkedViewport.height,
                 topSafeInset,
                 occupiedRects,
             });
@@ -1638,7 +1659,8 @@ export function createToastEngine() {
         if (options.progressBar && !policy.isPersistent) {
             progressEl = document.createElement('div');
             progressEl.className = options.progressClass || 'toast-progress';
-            progressEl.style.width = '100%';
+            progressEl.dataset.progressState = 'paused';
+            progressEl.style.setProperty('--luker-toast-progress-from', '1');
             surfaceEl.appendChild(progressEl);
         }
 
@@ -1704,7 +1726,7 @@ export function createToastEngine() {
             exiting: false,
             finalized: false,
             hideTimer: null,
-            progressInterval: null,
+            progressGen: 'a',
             exitTimer: null,
             hideEta: 0,
             maxHideTime: 0,

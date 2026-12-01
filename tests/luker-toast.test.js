@@ -779,7 +779,7 @@ describe('final review regression fixes', () => {
         expect(badgeOffset).toBeGreaterThanOrEqual(152);
     });
 
-    test('enables progressBar by default on timed toasts, preserves 100% initial width when queued behind, decays on front, and skips persistent or opted-out toasts', () => {
+    test('enables composited CSS progressBar by default on timed toasts, pauses when queued behind or hovered, resumes on front, and skips persistent or opted-out toasts', () => {
         jest.useFakeTimers();
         const fresh = createToastEngine();
         try {
@@ -798,22 +798,39 @@ describe('final review regression fixes', () => {
             const secondBar = $second[0].querySelector('.toast-progress');
             expect(firstBar).not.toBeNull();
             expect(secondBar).not.toBeNull();
-            expect(secondBar.style.width).toBe('100%');
             expect($persistent[0].querySelector('.toast-progress')).toBeNull();
             expect($optedOut[0].querySelector('.toast-progress')).toBeNull();
 
-            // Front card drains over time while queued behind card stays full at 100%
-            jest.advanceTimersByTime(1000);
-            expect(parseFloat(firstBar.style.width)).toBeLessThan(60);
-            expect(parseFloat(firstBar.style.width)).toBeGreaterThan(30);
-            expect(secondBar.style.width).toBe('100%');
+            // Front card runs a composited CSS animation for its full duration without width-polling timers;
+            // queued behind card stays paused at full scale (1).
+            expect(firstBar.dataset.progressState).toBe('running');
+            expect(firstBar.style.getPropertyValue('--luker-toast-progress-from')).toBe('1');
+            expect(firstBar.style.getPropertyValue('--luker-toast-progress-dur')).toBe('2000ms');
+            expect(firstBar.style.width).toBe('');
+            expect(secondBar.dataset.progressState).toBe('paused');
+            expect(secondBar.style.getPropertyValue('--luker-toast-progress-from')).toBe('1');
 
-            // Once front dismisses, queued behind card promotes and begins draining
-            jest.advanceTimersByTime(1050);
+            // Once front dismisses, queued behind card promotes and begins running from 1 over 3000ms.
+            jest.advanceTimersByTime(2050);
             expect(document.body.contains($first[0])).toBe(false);
+            expect(secondBar.dataset.progressState).toBe('running');
+            expect(secondBar.style.getPropertyValue('--luker-toast-progress-from')).toBe('1');
+            expect(secondBar.style.getPropertyValue('--luker-toast-progress-dur')).toBe('3000ms');
+
+            // Hovering promoted card mid-way pauses the progress bar at its remaining fraction.
             jest.advanceTimersByTime(1500);
-            expect(parseFloat(secondBar.style.width)).toBeLessThan(60);
-            expect(parseFloat(secondBar.style.width)).toBeGreaterThan(30);
+            $second[0].dispatchEvent(new Event('mouseenter'));
+            expect(secondBar.dataset.progressState).toBe('paused');
+            const pausedRatio = parseFloat(secondBar.style.getPropertyValue('--luker-toast-progress-from'));
+            expect(pausedRatio).toBeCloseTo(0.5, 1);
+
+            // Leaving restarts the countdown cleanly with a toggled animation generation.
+            const prevGen = secondBar.dataset.progressGen;
+            $second[0].dispatchEvent(new Event('mouseleave'));
+            jest.advanceTimersByTime(250);
+            expect(secondBar.dataset.progressState).toBe('running');
+            expect(secondBar.dataset.progressGen).not.toBe(prevGen);
+            expect(secondBar.style.getPropertyValue('--luker-toast-progress-dur')).toBe('1000ms');
         } finally {
             fresh.reset();
         }
