@@ -16848,6 +16848,7 @@ function openMessageDelete(fromSlashCommand, deleteToolCalls = true) {
     if (fromSlashCommand || (!is_send_press) || (selected_group && !is_group_generating)) {
         $('#dialogue_del_mes').css('display', 'block');
         $('#send_form').css('display', 'none');
+        chatElement.addClass('delete_mode');
         $('.del_checkbox').each(function () {
             $(this).css('display', 'grid');
             $(this).parent().children('.for_checkbox').css('display', 'none');
@@ -22145,6 +22146,7 @@ jQuery(async function () {
     $('#dialogue_del_mes_cancel').on('click', function () {
         $('#dialogue_del_mes').css('display', 'none');
         $('#send_form').css('display', css_send_form_display);
+        chatElement.removeClass('delete_mode');
         $('.del_checkbox').each(function () {
             $(this).css('display', 'none');
             $(this).parent().children('.for_checkbox').css('display', 'block');
@@ -22160,6 +22162,7 @@ jQuery(async function () {
     $('#dialogue_del_mes_ok').on('click', async function () {
         $('#dialogue_del_mes').css('display', 'none');
         $('#send_form').css('display', css_send_form_display);
+        chatElement.removeClass('delete_mode');
         $('.del_checkbox').each(function () {
             $(this).css('display', 'none');
             $(this).parent().children('.for_checkbox').css('display', 'block');

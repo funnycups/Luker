@@ -6762,7 +6762,7 @@ body:not(.movingUI) .drawer-content.maximized {
     gap: 5px;
 }
 
-.mes_text div[data-type="assistant_note"]:has(.assistant_note_export)>div {
+.mes_text div[data-type="assistant_note"]:has(.assistant_note_export)>.assistant_note_title {
     flex: 1;
     text-align: left;
 }
