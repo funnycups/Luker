@@ -874,4 +874,76 @@ describe('Memory Graph multi-turn extraction continuation', () => {
         expect(events).toHaveLength(1);
         expect(events[0].fields.summary).toContain('Outer retry succeeded cleanly.');
     });
+
+    test('per-call schema validation keeps valid sibling calls and feeds schema error back via role:tool in continuation', async () => {
+        extensionSettingsMock.memory_graph = makeSettings({
+            extractMaxContinuations: 3,
+            toolCallRetryMax: 0,
+        });
+        const store = createEmptyStore();
+        const capturedRounds = [];
+        let round = 0;
+
+        const context = makeChatContext(async (opts) => {
+            capturedRounds.push(opts.taskMessages.map(m => structuredClone(m)));
+            const currentRound = round++;
+            if (currentRound === 0) {
+                return {
+                    assistantText: '',
+                    toolCalls: [
+                        {
+                            id: 'char_ok',
+                            name: 'luker_rpg_extract_character_sheet_create',
+                            args: { ref: 'c1', title: 'Elena', identity: 'Scout' },
+                        },
+                        {
+                            id: 'ev_bad',
+                            name: 'luker_rpg_extract_event_create',
+                            args: { summary: null, links: [], no_link_reason: 'none' },
+                        },
+                        {
+                            id: 'done_early',
+                            name: 'luker_rpg_extract_done',
+                            args: {},
+                        },
+                    ],
+                };
+            }
+            return {
+                assistantText: '',
+                toolCalls: [
+                    {
+                        id: 'ev_fixed',
+                        name: 'luker_rpg_extract_event_create',
+                        args: {
+                            summary: '时间: Day 1 10:00\n地点: Gate\n\nElena arrived.',
+                            links: [{ target_ref: 'c1', relation: 'involves' }],
+                        },
+                    },
+                    {
+                        id: 'done_ok',
+                        name: 'luker_rpg_extract_done',
+                        args: {},
+                    },
+                ],
+            };
+        });
+
+        const extracted = await runExtractionForStore(context, store, { force: true });
+
+        expect(extracted).toBe(true);
+        // Completed inside continuation (toolCallRetryMax is 0, so outer semantic retry could NOT have rescued it).
+        expect(context.generateTask).toHaveBeenCalledTimes(2);
+        const r2ToolMsgs = capturedRounds[1].filter(m => m.role === 'tool');
+        const charMsg = r2ToolMsgs.find(m => m.tool_call_id === 'char_ok');
+        const badEvMsg = r2ToolMsgs.find(m => m.tool_call_id === 'ev_bad');
+        expect(charMsg?.content).toContain('Recorded create character_sheet');
+        expect(badEvMsg?.content).toContain('expected type \'string\', got \'null\'');
+        // Valid sibling from round 1 persisted alongside fixed event from round 2.
+        const chars = Object.values(store.nodes).filter(n => n.type === 'character_sheet' && !n.archived);
+        const events = Object.values(store.nodes).filter(n => n.type === 'event' && !n.archived);
+        expect(chars).toHaveLength(1);
+        expect(chars[0].title).toBe('Elena');
+        expect(events).toHaveLength(1);
+    });
 });

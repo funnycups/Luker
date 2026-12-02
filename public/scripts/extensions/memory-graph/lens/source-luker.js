@@ -2,7 +2,8 @@
 //
 // Data source backed by the memory-graph extension.
 
-import { requestToolCallsWithRetry } from '../../../iteration-library/runner.js';
+import { executeToolTurn, requestToolTurn } from '../../../iteration-library/runner.js';
+import { normalizeToolCallRetryMax } from '../../../lib/iter-tool-calling.js';
 import { isExtractableAssistantMessage } from '../primitives.js';
 import { getEffectiveNodeTypeSchema, getEffectiveSettings } from '../character-overrides.js';
 import { buildSchemaExportPayload, getSchemaExportFileName, parseSchemaImportPayload } from '../import-export.js';
@@ -227,19 +228,69 @@ function createFilterAiAccess(resolveApi) {
             const wbAi = ctx.extensionSettings?.workbench?.ai;
             const apiPresetName = String(wbAi?.memory?.connection || settings?.requestApiPresetName || wbAi?.default?.connection || '').trim();
             const llmPresetName = String(wbAi?.memory?.preset || settings?.requestLlmPresetName || wbAi?.default?.preset || '').trim();
-            const result = await requestToolCallsWithRetry(ctx, { toolCallRetryMax: settings?.toolCallRetryMax, rpmLimit: settings?.rpmLimit }, {
-                taskMessages: [{ role: 'system', content: diagnoseSystemPrompt() }, { role: 'user', content: diagnoseUserPrompt(sample) }],
-                runtimeWorldInfo: null,
-                apiPresetName,
-                llmPresetName,
-                tools: [SUBMIT_FILTER],
-                allowedNames: ['submit_filter'],
-                includeAssistantText: true,
-                allowNoToolCalls: true,
-            });
-            const call = (result?.toolCalls || []).find(c => c?.name === 'submit_filter');
-            if (!call) throw new SourceError('ai-empty', i18n('The AI gave no plan'));
-            return readDiagnosis(call.args, sample);
+            const maxRetries = normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0);
+            const activeMessages = [
+                { role: 'system', content: diagnoseSystemPrompt() },
+                { role: 'user', content: diagnoseUserPrompt(sample) },
+            ];
+            const usedToolCallIds = new Set();
+            const runnerSettings = { toolCallRetryMax: settings?.toolCallRetryMax, rpmLimit: settings?.rpmLimit };
+            for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+                let turn;
+                try {
+                    turn = await requestToolTurn(ctx, runnerSettings, {
+                        taskMessages: activeMessages,
+                        runtimeWorldInfo: null,
+                        apiPresetName,
+                        llmPresetName,
+                        tools: [SUBMIT_FILTER],
+                        toolChoice: { type: 'function', function: { name: 'submit_filter' } },
+                        requiredFunctionName: 'submit_filter',
+                        retriesOverride: 0,
+                        reservedToolCallIds: usedToolCallIds,
+                    });
+                } catch (err) {
+                    const nonRetryable = err?.name === 'AbortError'
+                        || err?.code === 'aborted'
+                        || err?.nonRetryable === true
+                        || err?.code === 'capability_conflict'
+                        || err?.cause?.nonRetryable === true
+                        || err?.cause?.code === 'capability_conflict';
+                    if (nonRetryable || attempt >= maxRetries) {
+                        throw err;
+                    }
+                    continue;
+                }
+                const calls = Array.isArray(turn?.toolCalls) ? turn.toolCalls : [];
+                if (calls.length === 0) {
+                    if (attempt >= maxRetries) {
+                        throw new SourceError('ai-empty', i18n('The AI gave no plan'));
+                    }
+                    continue;
+                }
+                let plan = null;
+                const { assistantMessage, toolMessages, outcomes } = await executeToolTurn(turn, {
+                    tools: [SUBMIT_FILTER],
+                    allowedNames: ['submit_filter'],
+                    execute: (call) => {
+                        if (call.name === 'submit_filter' && plan === null) {
+                            plan = readDiagnosis(call.args, sample);
+                        }
+                        return { ok: true };
+                    },
+                });
+                if (plan !== null) {
+                    return plan;
+                }
+                if (attempt >= maxRetries) {
+                    throw new SourceError('ai-empty', outcomes.find(o => !o.ok)?.error || i18n('The AI gave no plan'));
+                }
+                for (const outcome of outcomes) {
+                    if (outcome.id) usedToolCallIds.add(outcome.id);
+                }
+                activeMessages.push(assistantMessage, ...toolMessages);
+            }
+            throw new SourceError('ai-empty', i18n('The AI gave no plan'));
         },
     };
 }
