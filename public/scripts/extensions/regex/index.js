@@ -29,6 +29,8 @@ const REGEX_SCRIPT_TYPE_LABELS = Object.freeze({
     [SCRIPT_TYPE_UNKNOWN]: 'runtime',
 });
 const PRESET_EMBEDDED_REGEX_SOURCE_PATH = 'luker.embedded_regex_scripts_source';
+const PRESET_REGEX_PROMPT_RESOLVED = 'resolved';
+const presetRegexOffers = new Set();
 
 const REGEX_SCOPE_DOC_BASE = 'https://luker.cups.moe';
 
@@ -3074,56 +3076,59 @@ async function checkPresetEmbeddedRegexScripts(event = {}) {
     }
 
     const scripts = getScriptsByType(SCRIPT_TYPES.PRESET);
-
-    if (Array.isArray(scripts) && scripts.length > 0) {
-        if (!isPresetScriptsAllowed(apiId, name)) {
-            const checkKey = `AlertRegex_${apiId}_${name}`;
-
-            if (!accountStorage.getItem(checkKey)) {
-                accountStorage.setItem(checkKey, 'true');
-                const presetManager = getPresetManager(apiId);
-                if (!presetManager) {
-                    return;
-                }
-
-                // Use the in-memory scripts directly for the popup to avoid blocking on a
-                // preset+settings roundtrip before showing the UI. The persistent source
-                // snapshot (used by the "reimport" button) is written after the popup closes.
-                const sourceScripts = clonePresetEmbeddedRegexScripts(scripts);
-                const selectedScripts = await showPresetEmbeddedRegexImportPopup(sourceScripts, name, {
-                    defaultSelected: true,
-                    okButton: t`Import Selected`,
-                    cancelButton: t`Cancel`,
-                });
-
-                // Persist the immutable source snapshot regardless of the popup outcome
-                // (including cancel) so the reimport button can offer the original bundle
-                // later. Skip the write if a snapshot is already stored to avoid churn.
-                const storedSource = presetManager.readPresetExtensionField({ name, path: PRESET_EMBEDDED_REGEX_SOURCE_PATH });
-                if ((!Array.isArray(storedSource) || storedSource.length === 0) && sourceScripts.length > 0) {
-                    await presetManager.writePresetExtensionField({
-                        name,
-                        path: PRESET_EMBEDDED_REGEX_SOURCE_PATH,
-                        value: sourceScripts,
-                    });
-                }
-
-                if (selectedScripts) {
-                    await presetManager.writePresetExtensionField({ name, path: 'regex_scripts', value: selectedScripts });
-                    allowPresetScripts(apiId, name);
-                    if (getCurrentChatId()) {
-                        await requestRegexChatReload();
-                    }
-                } else {
-                    await presetManager.writePresetExtensionField({ name, path: 'regex_scripts', value: [] });
-                }
-            }
-        } else if (getCurrentChatId() && scripts.filter(script => !script.disabled).length > 0) {
+    if (isPresetScriptsAllowed(apiId, name)) {
+        if (getCurrentChatId() && scripts.some(script => !script.disabled)) {
             notifyReloadCurrentChat(name);
         }
+    } else {
+        await offerPresetEmbeddedRegexScripts(apiId, name, scripts);
     }
 
     await loadRegexScripts();
+}
+
+async function offerPresetEmbeddedRegexScripts(apiId, name, scripts) {
+    if (!apiId || !name) return;
+
+    const checkKey = `AlertRegex_${apiId}_${name}`;
+    const reviewState = accountStorage.getItem(checkKey);
+    // Older versions used the same flag for approval and cancellation. A
+    // cancelled preset kept the source snapshot but cleared its active list.
+    if (presetRegexOffers.has(checkKey) || reviewState === PRESET_REGEX_PROMPT_RESOLVED || (reviewState && scripts.length > 0)) return;
+
+    const presetManager = getPresetManager(apiId);
+    if (!presetManager) return;
+
+    const storedSource = presetManager.readPresetExtensionField({ name, path: PRESET_EMBEDDED_REGEX_SOURCE_PATH });
+    const sourceScripts = clonePresetEmbeddedRegexScripts(scripts.length > 0 ? scripts : storedSource);
+    if (sourceScripts.length === 0) return;
+
+    presetRegexOffers.add(checkKey);
+    try {
+        const selectedScripts = await showPresetEmbeddedRegexImportPopup(sourceScripts, name, {
+            defaultSelected: true,
+            okButton: t`Import Selected`,
+            cancelButton: t`Cancel`,
+        });
+        // Keep the source available for both the next visit and manual reimport.
+        await getPresetEmbeddedRegexSourceScripts(presetManager, name, sourceScripts);
+
+        if (!selectedScripts) {
+            if (scripts.length > 0) {
+                await presetManager.writePresetExtensionField({ name, path: 'regex_scripts', value: [] });
+            }
+            return;
+        }
+
+        await presetManager.writePresetExtensionField({ name, path: 'regex_scripts', value: selectedScripts });
+        allowPresetScripts(apiId, name);
+        accountStorage.setItem(checkKey, PRESET_REGEX_PROMPT_RESOLVED);
+        if (getCurrentChatId()) {
+            await requestRegexChatReload();
+        }
+    } finally {
+        presetRegexOffers.delete(checkKey);
+    }
 }
 
 async function onMainApiChanged({ apiId }) {
@@ -3753,11 +3758,15 @@ export async function init() {
     $('#regex_preset_toggle').on('input', function () {
         const isEnable = !!$(this).prop('checked');
         const name = getCurrentPresetName();
+        const apiId = getCurrentPresetAPI();
 
         if (isEnable) {
-            allowPresetScripts(getCurrentPresetAPI(), name);
+            allowPresetScripts(apiId, name);
         } else {
-            disallowPresetScripts(getCurrentPresetAPI(), name);
+            disallowPresetScripts(apiId, name);
+            if (apiId && name) {
+                accountStorage.setItem(`AlertRegex_${apiId}_${name}`, PRESET_REGEX_PROMPT_RESOLVED);
+            }
         }
 
         saveSettingsDebounced();

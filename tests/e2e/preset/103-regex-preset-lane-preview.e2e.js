@@ -20,6 +20,8 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
 });
 
 const PRESET_NAME = 'LanePreview';
+const DEFERRED_PRESET = 'DeferRegexImport';
+const LEGACY_PRESET = 'PreviouslyDeferredRegexImport';
 
 const REQUEST_SCRIPT = {
     id: 'lane-preview-request',
@@ -72,8 +74,20 @@ test.beforeAll(async () => {
         },
     }, null, 4));
 
+    for (const [name, legacy] of [[DEFERRED_PRESET, false], [LEGACY_PRESET, true]]) {
+        writeFileSync(resolve(presetsDir, `${name}.json`), JSON.stringify({
+            temperature: 0.7,
+            chat_completion_source: 'openai',
+            extensions: legacy
+                ? { regex_scripts: [], luker: { embedded_regex_scripts_source: [REQUEST_SCRIPT] } }
+                : { regex_scripts: [REQUEST_SCRIPT] },
+        }));
+    }
+
     const settingsPath = resolve(server.dataRoot, 'default-user', 'settings.json');
     const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    settings.accountStorage ??= {};
+    settings.accountStorage[`AlertRegex_openai_${LEGACY_PRESET}`] = 'true';
     settings.extension_settings = settings.extension_settings || {};
     settings.extension_settings.preset_allowed_regex = { openai: [PRESET_NAME] };
     writeFileSync(settingsPath, JSON.stringify(settings, null, 4));
@@ -105,4 +119,33 @@ test.describe('#103 — preset regex import preview', () => {
 
         await page.locator('.popup:visible .popup-button-cancel').last().click();
     });
+
+    for (const name of [DEFERRED_PRESET, LEGACY_PRESET]) {
+        test(`offers preset regex again after cancel for ${name}`, async ({ page }) => {
+            await awaitMainUI(page, server.baseURL);
+            const popup = page.locator('.popup:visible').filter({ has: page.locator('.regex-preset-embedded-preview') });
+            const isAllowed = () => page.evaluate(async (id) => {
+                const { getScriptsByType, SCRIPT_TYPES } = await import('/scripts/extensions/regex/engine.js');
+                return getScriptsByType(SCRIPT_TYPES.PRESET, { allowedOnly: true }).some(script => script.id === id);
+            }, REQUEST_SCRIPT.id);
+
+            await selectPresetByName(page, name);
+            await expect(popup).toContainText(name, { timeout: 10_000 });
+            await popup.locator('.popup-button-cancel').click();
+            await expect(popup).toBeHidden();
+            expect(await isAllowed()).toBe(false);
+
+            await selectPresetByName(page, 'Default');
+            await selectPresetByName(page, name);
+            await expect(popup).toContainText('Request lane', { timeout: 10_000 });
+            expect(await isAllowed()).toBe(false);
+            await popup.locator('.popup-button-ok').click();
+            await expect.poll(isAllowed).toBe(true);
+
+            await selectPresetByName(page, 'Default');
+            await selectPresetByName(page, name);
+            await expect(popup).toBeHidden();
+            expect(await isAllowed()).toBe(true);
+        });
+    }
 });
