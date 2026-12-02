@@ -8763,5 +8763,10 @@
     "View built-in agent-director": "查看内置 agent-director",
     "Derive from an existing preset": "从现有预设派生",
     "Notification settings saved.": "通知设置已保存。",
-    "Background keep-alive settings saved.": "后台保活设置已保存。"
+    "Background keep-alive settings saved.": "后台保活设置已保存。",
+    "Impersonate settings": "AI 帮答设置",
+    "Impersonate requires a Chat Completion API. Switch to Chat Completion or select a connection profile in Impersonate settings.": "AI 帮答仅支持聊天补全 API。请切换至聊天补全，或在 AI 帮答设置中选择连接配置。",
+    "Impersonate connection profile \"${0}\" not found. Select another profile in Impersonate settings.": "未找到 AI 帮答连接配置“${0}”。请在 AI 帮答设置中重新选择。",
+    "Impersonate preset \"${0}\" not found. Select another preset in Impersonate settings.": "未找到 AI 帮答预设“${0}”。请在 AI 帮答设置中重新选择。",
+    "Impersonate configuration is invalid.": "AI 帮答配置无效。"
 }

@@ -866,20 +866,6 @@
                                     <div class="inline-drawer-content">
                                         <div class="range-block m-t-1">
                                             <div class="range-block-title openai_restorable">
-                                                <span data-i18n="Impersonation prompt">Impersonation prompt</span>
-                                                <div id="impersonation_prompt_restore" data-i18n="[title]Restore default prompt" title="Restore default prompt" class="right_menu_button">
-                                                    <div class="fa-solid fa-clock-rotate-left"></div>
-                                                </div>
-                                            </div>
-                                            <div class="toggle-description justifyLeft" data-i18n="Prompt that is used for Impersonation function">
-                                                Prompt that is used for Impersonation function
-                                            </div>
-                                            <div class="wide100p">
-                                                <textarea id="impersonation_prompt_textarea" class="text_pole textarea_compact autoSetHeight" name="impersonation_prompt" rows="3" placeholder="&mdash;"></textarea>
-                                            </div>
-                                        </div>
-                                        <div class="range-block m-t-1">
-                                            <div class="range-block-title openai_restorable">
                                                 <span data-i18n="World Info Format Template">World Info format template</span>
                                                 <div id="wi_format_restore" data-i18n="[title]Restore default format" title="Restore default format" class="right_menu_button">
                                                     <div class="fa-solid fa-clock-rotate-left"></div>
@@ -2222,11 +2208,6 @@
                                                 <i class="editor_maximize fa-solid fa-maximize right_menu_button" data-for="claude_assistant_prefill" title="Expand the editor" data-i18n="[title]Expand the editor"></i>
                                             </div>
                                             <textarea id="claude_assistant_prefill" class="text_pole textarea_compact autoSetHeight" name="assistant_prefill" rows="2" data-i18n="[placeholder]Start Claude's answer with..." placeholder="Start Claude's answer with..."></textarea>
-                                            <div class="flex-container alignItemsCenter">
-                                                <span id="claude_assistant_impersonation_text" data-i18n="Assistant Impersonation Prefill">Assistant Impersonation Prefill</span>
-                                                <i class="editor_maximize fa-solid fa-maximize right_menu_button" data-for="claude_assistant_impersonation" title="Expand the editor" data-i18n="[title]Expand the editor"></i>
-                                            </div>
-                                            <textarea id="claude_assistant_impersonation" class="text_pole textarea_compact autoSetHeight" name="assistant_impersonation" rows="2" data-i18n="[placeholder]Start Claude's answer with..." placeholder="Start Claude's answer with..."></textarea>
                                         </div>
                                         <div id="claude_function_prefill_warning">
                                             <i class="fa-solid fa-circle-info"></i>
@@ -5757,12 +5738,52 @@
                                         Quick "Continue" button
                                     </small>
                                 </label>
-                                <label class="checkbox_label" for="quick_impersonate" title="Show a button in the input area to ask the AI to impersonate your character for a single message." data-i18n="[title]Show a button in the input area to ask the AI to impersonate your character for a single message">
-                                    <input id="quick_impersonate" type="checkbox" />
-                                    <small data-i18n="Quick 'Impersonate' button">
-                                        Quick "Impersonate" button
-                                    </small>
-                                </label>
+                                <div id="impersonate_settings_block" class="inline-drawer wide100p flexFlowColumn">
+                                    <div class="inline-drawer-toggle inline-drawer-header userSettingsInnerExpandable" title="Impersonate settings" data-i18n="[title]Impersonate settings">
+                                        <b><span data-i18n="Impersonate">Impersonate</span></b>
+                                        <div class="fa-solid fa-circle-chevron-down inline-drawer-icon down"></div>
+                                    </div>
+                                    <div class="inline-drawer-content">
+                                        <div class="impersonate_settings_form flex-container flexFlowColumn">
+                                            <label class="checkbox_label" for="quick_impersonate" title="Show a button in the input area to ask the AI to impersonate your character for a single message." data-i18n="[title]Show a button in the input area to ask the AI to impersonate your character for a single message">
+                                                <input id="quick_impersonate" type="checkbox" />
+                                                <small data-i18n="Quick 'Impersonate' button">
+                                                    Quick "Impersonate" button
+                                                </small>
+                                            </label>
+                                            <div class="impersonate_settings_field flex-container flexFlowColumn">
+                                                <label for="impersonate_api_preset">
+                                                    <small data-i18n="Connection profile">Connection profile</small>
+                                                </label>
+                                                <select id="impersonate_api_preset" class="text_pole"></select>
+                                            </div>
+                                            <div class="impersonate_settings_field flex-container flexFlowColumn">
+                                                <label for="impersonate_llm_preset">
+                                                    <small data-i18n="Chat completion preset">Chat completion preset</small>
+                                                </label>
+                                                <select id="impersonate_llm_preset" class="text_pole"></select>
+                                                <div class="impersonate_settings_actions flex-container">
+                                                    <button type="button" id="impersonate_view_builtin_preset" class="menu_button menu_button_small" data-i18n="View built-in plugin-only">View built-in plugin-only</button>
+                                                    <button type="button" id="impersonate_derive_preset" class="menu_button menu_button_small" data-i18n="Derive from an existing preset">Derive from an existing preset</button>
+                                                </div>
+                                            </div>
+                                            <div class="impersonate_settings_field flex-container flexFlowColumn">
+                                                <div class="range-block-title openai_restorable">
+                                                    <label for="impersonate_prompt">
+                                                        <small data-i18n="Impersonation prompt">Impersonation prompt</small>
+                                                    </label>
+                                                    <div id="impersonate_prompt_restore" data-i18n="[title]Restore default prompt" title="Restore default prompt" class="right_menu_button" role="button" tabindex="0">
+                                                        <div class="fa-solid fa-clock-rotate-left"></div>
+                                                    </div>
+                                                </div>
+                                                <div class="toggle-description justifyLeft" data-i18n="Prompt that is used for Impersonation function">
+                                                    Prompt that is used for Impersonation function
+                                                </div>
+                                                <textarea id="impersonate_prompt" class="text_pole textarea_compact" rows="4" placeholder="&mdash;"></textarea>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
                                 <div class="checkbox-container flex-container">
                                     <label class="checkbox_label" for="swipes-checkbox" title="Show arrow buttons on the last in-chat message to generate alternative AI responses. Both PC and mobile." data-i18n="[title]Show arrow buttons on the last in-chat message to generate alternative AI responses. Both PC and mobile">
                                         <input id="swipes-checkbox" type="checkbox" />
@@ -8723,10 +8744,15 @@
                 <i class="fa-lg fa-solid fa-repeat"></i>
                 <span data-i18n="Regenerate">Regenerate</span>
             </a>
-            <a id="option_impersonate" title="Ask AI to write your message for you" data-i18n="[title]Ask AI to write your message for you">
-                <i class="fa-lg fa-solid fa-user-secret"></i>
-                <span data-i18n="Impersonate">Impersonate</span>
-            </a>
+            <div class="option-impersonate-row">
+                <a id="option_impersonate" title="Ask AI to write your message for you" data-i18n="[title]Ask AI to write your message for you">
+                    <i class="fa-lg fa-solid fa-user-secret"></i>
+                    <span data-i18n="Impersonate">Impersonate</span>
+                </a>
+                <button type="button" id="option_impersonate_settings" class="option-impersonate-settings" title="Impersonate settings" data-i18n="[title]Impersonate settings">
+                    <i class="fa-solid fa-gear"></i>
+                </button>
+            </div>
             <a id="option_continue" title="Continue the last message" data-i18n="[title]Continue the last message">
                 <i class="fa-lg fa-solid fa-arrow-right"></i>
                 <span data-i18n="Continue">Continue</span>

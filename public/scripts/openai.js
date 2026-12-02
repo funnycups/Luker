@@ -1895,10 +1895,6 @@ async function populateChatCompletion(prompts, chatCompletion, { bias, quietProm
     chatCompletion.setOverriddenPrompts(prompts.overriddenPrompts);
     const controlPrompts = new MessageCollection('controlPrompts');
 
-    const impersonatePrompt = getRelativePromptById(prompts, 'impersonate');
-    const impersonateMessage = impersonatePrompt ? await Message.fromPromptAsync(impersonatePrompt) : null;
-    if (type === 'impersonate' && impersonateMessage) controlPrompts.add(impersonateMessage);
-
     // Add quiet prompt to control prompts
     // This should always be last, even in control prompts. Add all further control prompts BEFORE this prompt
     const quietPromptEntry = getRelativePromptById(prompts, 'quietPrompt');
@@ -2076,7 +2072,6 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
     const scenarioText = scenario && oai_settings.scenario_format ? substituteParams(oai_settings.scenario_format) : (scenario || '');
     const charPersonalityText = charPersonality && oai_settings.personality_format ? substituteParams(oai_settings.personality_format) : (charPersonality || '');
     const groupNudge = substituteParams(oai_settings.group_nudge_prompt);
-    const impersonationPrompt = oai_settings.impersonation_prompt ? substituteParams(oai_settings.impersonation_prompt) : '';
 
     // Create entries for system prompts
     const systemPrompts = [
@@ -2087,7 +2082,6 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
         { role: 'system', content: charPersonalityText, identifier: 'charPersonality' },
         { role: 'system', content: scenarioText, identifier: 'scenario' },
         // Unordered prompts without marker
-        { role: 'system', content: impersonationPrompt, identifier: 'impersonate' },
         { role: 'system', content: quietPrompt, identifier: 'quietPrompt' },
         { role: 'system', content: groupNudge, identifier: 'groupNudge' },
         { role: 'assistant', content: bias, identifier: 'bias' },
@@ -3897,9 +3891,7 @@ export async function createGenerationParameters(settings, model, type, messages
         }
         // Don't add a prefill on quiet gens (summarization), continue prefill, or pause_turn continuation.
         if (type !== 'quiet' && !isClaudePauseTurnResume && !(type === 'continue' && settings.continue_prefill)) {
-            generate_data.assistant_prefill = type === 'impersonate'
-                ? substituteParams(settings.assistant_impersonation)
-                : substituteParams(settings.assistant_prefill);
+            generate_data.assistant_prefill = substituteParams(settings.assistant_prefill);
         }
         generate_data.claude_enable_system_prompt_cache = Boolean(settings.claude_enable_system_prompt_cache);
         generate_data.claude_extended_ttl = Boolean(settings.claude_extended_ttl);
@@ -6598,7 +6590,6 @@ async function syncOpenAIPresetUiAfterApply() {
     if (!CSS.supports('field-sizing', 'content')) {
         const autoHeightSelectors = [
             '#send_if_empty_textarea',
-            '#impersonation_prompt_textarea',
             '#newchat_prompt_textarea',
             '#newgroupchat_prompt_textarea',
             '#newexamplechat_prompt_textarea',
@@ -6608,7 +6599,6 @@ async function syncOpenAIPresetUiAfterApply() {
             '#personality_format_textarea',
             '#group_nudge_prompt_textarea',
             '#claude_assistant_prefill',
-            '#claude_assistant_impersonation',
             '#kimi_partial_content',
             '#continue_postifx',
         ];
@@ -10545,11 +10535,6 @@ export function initOpenAI() {
         saveSettingsDebounced();
     });
 
-    $('#impersonation_prompt_textarea').on('input', function () {
-        oai_settings.impersonation_prompt = String($('#impersonation_prompt_textarea').val());
-        saveSettingsDebounced();
-    });
-
     $('#newchat_prompt_textarea').on('input', function () {
         oai_settings.new_chat_prompt = String($('#newchat_prompt_textarea').val());
         saveSettingsDebounced();
@@ -10605,12 +10590,6 @@ export function initOpenAI() {
         await saveOpenAIPreset(name, oai_settings, false);
         saveSettingsDebounced(0, { directSave: true });
         toastr.success(t`Preset updated`);
-    });
-
-    $('#impersonation_prompt_restore').on('click', function () {
-        oai_settings.impersonation_prompt = default_impersonation_prompt;
-        $('#impersonation_prompt_textarea').val(oai_settings.impersonation_prompt);
-        saveSettingsDebounced();
     });
 
     $('#newchat_prompt_restore').on('click', function () {
@@ -10731,11 +10710,6 @@ export function initOpenAI() {
 
     $('#claude_assistant_prefill').on('input', function () {
         oai_settings.assistant_prefill = String($(this).val());
-        saveSettingsDebounced();
-    });
-
-    $('#claude_assistant_impersonation').on('input', function () {
-        oai_settings.assistant_impersonation = String($(this).val());
         saveSettingsDebounced();
     });
 

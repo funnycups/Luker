@@ -46,6 +46,8 @@ import {
     NOTIFICATION_PERMISSION_STORAGE_KEY,
 } from './lib/settings-onboarding-state.js';
 import { getPipViewStatus, updatePipView } from './luker-pip-view.js';
+import { DEFAULT_IMPERSONATE_SETTINGS, normalizeImpersonateSettings } from './impersonate-core.js';
+import { initImpersonateSettingsUi, syncImpersonateSettingsUi } from './impersonate.js';
 import { isMobile, initMovingUI, favsToHotswap, shouldSendOnEnter, autoFitSendTextAreaDebounced } from './RossAscends-mods.js';
 import {
     getActiveKeepAliveMode,
@@ -265,6 +267,7 @@ export const power_user = {
     prefer_character_jailbreak: true,
     quick_continue: false,
     quick_impersonate: false,
+    impersonate: { ...DEFAULT_IMPERSONATE_SETTINGS },
     continue_on_send: false,
     trim_spaces: true,
     relaxed_api_urls: false,
@@ -2729,6 +2732,7 @@ export async function loadPowerUserSettings(settings, data) {
     }
     power_user.message_complete_notification_detail_mode = normalizeMessageNotificationDetailMode(power_user.message_complete_notification_detail_mode);
     power_user.luker_onboarding_completed = normalizeOnboardingCompleted(power_user.luker_onboarding_completed);
+    power_user.impersonate = normalizeImpersonateSettings(power_user.impersonate);
 
     if (power_user.stscript === undefined) {
         power_user.stscript = defaultStscript;
@@ -2820,9 +2824,13 @@ export async function loadPowerUserSettings(settings, data) {
     $('#trim_spaces').prop('checked', power_user.trim_spaces);
     $('#continue_on_send').prop('checked', power_user.continue_on_send);
     $('#quick_continue').prop('checked', power_user.quick_continue);
-    $('#quick_impersonate').prop('checked', power_user.quick_continue);
+    $('#quick_impersonate').prop('checked', power_user.quick_impersonate);
     $('#mes_continue').css('display', power_user.quick_continue ? '' : 'none');
     $('#mes_impersonate').css('display', power_user.quick_impersonate ? '' : 'none');
+    syncImpersonateSettingsUi({
+        context: globalThis.Luker?.getContext?.() ?? null,
+        powerUser: power_user,
+    });
     $('#gestures-checkbox').prop('checked', power_user.gestures);
     $('#gestures-checkbox').closest('label.checkbox_label').toggle(isMobile());
     $('#arrow-key-swipes').prop('checked', power_user.arrow_key_swipes);
@@ -5339,11 +5347,12 @@ jQuery(() => {
         saveSettingsDebounced();
     });
 
-    $('#quick_impersonate').on('input', function () {
-        const value = !!$(this).prop('checked');
-        power_user.quick_impersonate = value;
-        $('#mes_impersonate').css('display', value ? '' : 'none');
-        saveSettingsDebounced();
+    initImpersonateSettingsUi({
+        getContextFn: () => globalThis.Luker?.getContext?.() ?? null,
+        powerUser: power_user,
+        saveSettingsDebounced,
+        eventSource,
+        eventTypes: event_types,
     });
 
     $('#trim_spaces').on('input', function () {

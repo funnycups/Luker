@@ -1305,6 +1305,59 @@ body .panelControlBar {
     vertical-align: middle;
 }
 
+.option-impersonate-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.option-impersonate-row #option_impersonate {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+#option_impersonate_settings {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 6px;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    color: var(--SmartThemeBodyColor);
+    opacity: 0.5;
+    cursor: pointer;
+    border-radius: 6px;
+}
+
+#option_impersonate_settings:hover,
+#option_impersonate_settings:focus-visible {
+    opacity: 1;
+}
+
+.impersonate_settings_form {
+    gap: 8px;
+    margin-top: 4px;
+}
+
+.impersonate_settings_field {
+    gap: 4px;
+    width: 100%;
+}
+
+.impersonate_settings_actions {
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+}
+
+.impersonate_settings_popup {
+    gap: 10px;
+    min-width: min(440px, 85vw);
+    text-align: left;
+}
+
 .auto_hide {
     content-visibility: auto;
 }

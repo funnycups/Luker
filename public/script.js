@@ -316,7 +316,7 @@ import {
     resolveCharacterFormEditTarget,
 } from './scripts/lib/character-form-edit.js';
 import { normalizeGenerateRawArgs } from './scripts/lib/request-activity-lease.js';
-import { getFriendlyTokenizerName, getTokenCount, getTokenCountAsync, initTokenizers, saveTokenCacheDebounced, flushTokenCacheSave } from './scripts/tokenizers.js';
+import { getFriendlyTokenizerName, getTokenCount, getTokenCountAsync, getTokenCountsAsync, initTokenizers, saveTokenCacheDebounced, flushTokenCacheSave } from './scripts/tokenizers.js';
 import { consumeLastUsage } from './scripts/last-usage.js';
 import {
     user_avatar,
@@ -374,6 +374,7 @@ import { initServerHistory } from './scripts/server-history.js';
 import { initSettingsSearch } from './scripts/setting-search.js';
 import { initBulkEdit } from './scripts/bulk-edit.js';
 import { getContext } from './scripts/st-context.js';
+import { openImpersonateSettingsPopup, runIsolatedImpersonate } from './scripts/impersonate.js';
 // Publish `globalThis.lukerContext = getContext()` for third-party plugins
 // that consume ctx off the global.  Must import AFTER st-context.js so
 // getContext() returns a fully-populated object (character.presets et al).
@@ -6512,7 +6513,7 @@ function showStopButton(generationType = '') {
 function hideStopButton() {
     // prevent NOOP, because hideStopButton() gets called multiple times
     if ($('#mes_stop').css('display') !== 'none') {
-        if (activeGenerationTypeForStopButton && activeGenerationTypeForStopButton !== 'quiet') {
+        if (activeGenerationTypeForStopButton && activeGenerationTypeForStopButton !== 'quiet' && activeGenerationTypeForStopButton !== 'impersonate') {
             consumeEphemeralScriptInjectsForMainGeneration();
         }
         activeGenerationTypeForStopButton = '';
@@ -6657,21 +6658,16 @@ class StreamingProcessor {
 
         let messageId = -1;
 
-        if (this.type == 'impersonate') {
-            this.sendTextarea.value = '';
-            this.sendTextarea.dispatchEvent(new Event('input', { bubbles: true }));
-        } else {
-            await saveReply({ type: this.type, getMessage: text, fromStreaming: true });
-            if (this.isStaleEpoch()) {
-                return -1;
-            }
-            messageId = chat.length - 1;
-            await this.#checkDomElements(messageId, continueOnReasoning);
-            if (this.isStaleEpoch()) {
-                return -1;
-            }
-            this.markUIGenStarted();
+        await saveReply({ type: this.type, getMessage: text, fromStreaming: true });
+        if (this.isStaleEpoch()) {
+            return -1;
         }
+        messageId = chat.length - 1;
+        await this.#checkDomElements(messageId, continueOnReasoning);
+        if (this.isStaleEpoch()) {
+            return -1;
+        }
+        this.markUIGenStarted();
         hideSwipeButtons({ hideCounters: true });
         scrollChatToBottom({ waitForFrame: true });
         return messageId;
@@ -6681,10 +6677,9 @@ class StreamingProcessor {
         if (this.isStaleEpoch()) {
             return;
         }
-        const isImpersonate = this.type == 'impersonate';
         const isContinue = this.type == 'continue';
 
-        if (!isImpersonate && !isContinue && Array.isArray(this.swipes) && this.swipes.length > 0) {
+        if (!isContinue && Array.isArray(this.swipes) && this.swipes.length > 0) {
             for (let i = 0; i < this.swipes.length; i++) {
                 this.swipes[i] = cleanUpMessage({
                     getMessage: this.swipes[i],
@@ -6698,7 +6693,7 @@ class StreamingProcessor {
 
         let processedText = cleanUpMessage({
             getMessage: text,
-            isImpersonate: isImpersonate,
+            isImpersonate: false,
             isContinue: isContinue,
             displayIncompleteSentences: !isFinal,
             stoppingStrings: this.stoppingStrings,
@@ -6712,86 +6707,78 @@ class StreamingProcessor {
             }
         }
 
-        if (isImpersonate) {
-            if (this.isStaleEpoch()) {
-                return;
-            }
-            this.sendTextarea.value = processedText;
-            this.sendTextarea.dispatchEvent(new Event('input', { bubbles: true }));
-        } else {
-            if (!chat[messageId]) {
-                return;
-            }
-            const mesChanged = chat[messageId].mes !== processedText;
-            await this.#checkDomElements(messageId);
-            if (this.isStaleEpoch() || !chat[messageId]) {
-                return;
-            }
-            this.#updateMessageBlockVisibility();
-            const currentTime = new Date();
-            chat[messageId].mes = processedText;
-            chat[messageId].gen_started = this.timeStarted;
-            chat[messageId].gen_finished = currentTime;
-            if (!chat[messageId].extra) {
-                chat[messageId].extra = {};
-            }
-            chat[messageId].extra.time_to_first_token = this.timeToFirstToken;
-
-            // Update reasoning
-            await this.reasoningHandler.process(messageId, mesChanged, this.promptReasoning);
-            if (this.isStaleEpoch() || !chat[messageId]) {
-                return;
-            }
-            processedText = chat[messageId].mes;
-
-            // Token count update.
-            const tokenCountText = this.reasoningHandler.reasoning + processedText;
-            const currentTokenCount = isFinal && power_user.message_token_count_enabled ? await resolveAssistantTokenCount(tokenCountText) : 0;
-            if (this.isStaleEpoch() || !chat[messageId]) {
-                return;
-            }
-            if (currentTokenCount) {
-                chat[messageId].extra.token_count = currentTokenCount;
-                if (this.messageTokenCounterDom instanceof HTMLElement) {
-                    this.messageTokenCounterDom.textContent = `${currentTokenCount}t`;
-                }
-            }
-
-            if ((this.type == 'swipe' || this.type === 'continue') && Array.isArray(chat[messageId].swipes)) {
-                chat[messageId].swipes[chat[messageId].swipe_id] = processedText;
-                chat[messageId].swipe_info[chat[messageId].swipe_id] = {
-                    'send_date': chat[messageId].send_date,
-                    'gen_started': chat[messageId].gen_started,
-                    'gen_finished': chat[messageId].gen_finished,
-                    'extra': structuredClone(chat[messageId].extra),
-                };
-            }
-
-            const formattedText = messageFormatting(
-                processedText,
-                chat[messageId].name,
-                chat[messageId].is_system,
-                chat[messageId].is_user,
-                messageId,
-                {},
-                false,
-            );
-            if (this.messageTextDom instanceof HTMLElement) {
-                if (power_user.stream_fade_in) {
-                    applyStreamFadeIn(this.messageTextDom, formattedText);
-                } else {
-                    this.messageTextDom.innerHTML = formattedText;
-                }
-            }
-
-            const timePassed = formatGenerationTimer(this.timeStarted, currentTime, currentTokenCount, this.reasoningHandler.getDuration(), this.timeToFirstToken);
-            if (this.messageTimerDom instanceof HTMLElement) {
-                this.messageTimerDom.textContent = timePassed.timerValue;
-                this.messageTimerDom.title = timePassed.timerTitle;
-            }
-
-            this.setFirstSwipe(messageId);
+        if (!chat[messageId]) {
+            return;
         }
+        const mesChanged = chat[messageId].mes !== processedText;
+        await this.#checkDomElements(messageId);
+        if (this.isStaleEpoch() || !chat[messageId]) {
+            return;
+        }
+        this.#updateMessageBlockVisibility();
+        const currentTime = new Date();
+        chat[messageId].mes = processedText;
+        chat[messageId].gen_started = this.timeStarted;
+        chat[messageId].gen_finished = currentTime;
+        if (!chat[messageId].extra) {
+            chat[messageId].extra = {};
+        }
+        chat[messageId].extra.time_to_first_token = this.timeToFirstToken;
+
+        // Update reasoning
+        await this.reasoningHandler.process(messageId, mesChanged, this.promptReasoning);
+        if (this.isStaleEpoch() || !chat[messageId]) {
+            return;
+        }
+        processedText = chat[messageId].mes;
+
+        // Token count update.
+        const tokenCountText = this.reasoningHandler.reasoning + processedText;
+        const currentTokenCount = isFinal && power_user.message_token_count_enabled ? await resolveAssistantTokenCount(tokenCountText) : 0;
+        if (this.isStaleEpoch() || !chat[messageId]) {
+            return;
+        }
+        if (currentTokenCount) {
+            chat[messageId].extra.token_count = currentTokenCount;
+            if (this.messageTokenCounterDom instanceof HTMLElement) {
+                this.messageTokenCounterDom.textContent = `${currentTokenCount}t`;
+            }
+        }
+
+        if ((this.type == 'swipe' || this.type === 'continue') && Array.isArray(chat[messageId].swipes)) {
+            chat[messageId].swipes[chat[messageId].swipe_id] = processedText;
+            chat[messageId].swipe_info[chat[messageId].swipe_id] = {
+                'send_date': chat[messageId].send_date,
+                'gen_started': chat[messageId].gen_started,
+                'gen_finished': chat[messageId].gen_finished,
+                'extra': structuredClone(chat[messageId].extra),
+            };
+        }
+
+        const formattedText = messageFormatting(
+            processedText,
+            chat[messageId].name,
+            chat[messageId].is_system,
+            chat[messageId].is_user,
+            messageId,
+            {},
+            false,
+        );
+        if (this.messageTextDom instanceof HTMLElement) {
+            if (power_user.stream_fade_in) {
+                applyStreamFadeIn(this.messageTextDom, formattedText);
+            } else {
+                this.messageTextDom.innerHTML = formattedText;
+            }
+        }
+
+        const timePassed = formatGenerationTimer(this.timeStarted, currentTime, currentTokenCount, this.reasoningHandler.getDuration(), this.timeToFirstToken);
+        if (this.messageTimerDom instanceof HTMLElement) {
+            this.messageTimerDom.textContent = timePassed.timerValue;
+            this.messageTimerDom.title = timePassed.timerTitle;
+        }
+
+        this.setFirstSwipe(messageId);
 
         if (!scrollLock && !this.isStaleEpoch()) {
             scrollChatToBottom({ waitForFrame: true });
@@ -6935,27 +6922,23 @@ class StreamingProcessor {
             this.markUIGenStopped();
         }
 
-        if (this.type !== 'impersonate') {
-            extractMessageById(this.messageId);
-            // deferEmit lets the streaming-finish path persist BEFORE notifying
-            // extensions, so a MESSAGE_RECEIVED listener calling saveChatConditional
-            // doesn't double-write the same message and produce a snapshot phantom
-            // via BE content-dedup. The tool-call caller at line 8532 doesn't
-            // defer because its emit ordering interacts with shouldStopGeneration
-            // — the snapshot self-heal in commit 6c99b32d0 covers that path.
-            //
-            // suppressEmit hard-skips these emits entirely; used by the
-            // auto-continue-on-truncated chain to hide intermediate rounds
-            // from extensions (they only see the merged final message).
-            if (!deferEmit && !suppressEmit) {
-                await eventSource.emit(event_types.MESSAGE_RECEIVED, this.messageId, this.type);
-                if (this.isStaleEpoch()) {
-                    return;
-                }
-                await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, this.messageId, this.type);
+        extractMessageById(this.messageId);
+        // deferEmit lets the streaming-finish path persist BEFORE notifying
+        // extensions, so a MESSAGE_RECEIVED listener calling saveChatConditional
+        // doesn't double-write the same message and produce a snapshot phantom
+        // via BE content-dedup. The tool-call caller at line 8532 doesn't
+        // defer because its emit ordering interacts with shouldStopGeneration
+        // — the snapshot self-heal in commit 6c99b32d0 covers that path.
+        //
+        // suppressEmit hard-skips these emits entirely; used by the
+        // auto-continue-on-truncated chain to hide intermediate rounds
+        // from extensions (they only see the merged final message).
+        if (!deferEmit && !suppressEmit) {
+            await eventSource.emit(event_types.MESSAGE_RECEIVED, this.messageId, this.type);
+            if (this.isStaleEpoch()) {
+                return;
             }
-        } else if (!suppressEmit) {
-            await eventSource.emit(event_types.IMPERSONATE_READY, text);
+            await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, this.messageId, this.type);
         }
 
         if (!deferEmit && !this.isStaleEpoch()) {
@@ -7027,13 +7010,11 @@ class StreamingProcessor {
         }
 
         this.markUIGenStopped();
-        if (this.type !== 'impersonate') {
-            await eventSource.emit(event_types.MESSAGE_RECEIVED, this.messageId, this.type);
-            if (this.isStaleEpoch()) {
-                return;
-            }
-            await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, this.messageId, this.type);
+        await eventSource.emit(event_types.MESSAGE_RECEIVED, this.messageId, this.type);
+        if (this.isStaleEpoch()) {
+            return;
         }
+        await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, this.messageId, this.type);
         updateSwipeCounter(this.messageId);
 
         if (!this.isStaleEpoch()) {
@@ -7055,7 +7036,7 @@ class StreamingProcessor {
 
         this.markUIGenStopped();
 
-        const noEmitTypes = ['swipe', 'impersonate', 'continue'];
+        const noEmitTypes = ['swipe', 'continue'];
         if (!noEmitTypes.includes(this.type)) {
             eventSource.emit(event_types.MESSAGE_RECEIVED, this.messageId, this.type);
             eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, this.messageId, this.type);
@@ -7063,7 +7044,7 @@ class StreamingProcessor {
     }
 
     setFirstSwipe(messageId) {
-        if (this.type !== 'swipe' && this.type !== 'impersonate') {
+        if (this.type !== 'swipe') {
             if (Array.isArray(chat[messageId].swipes) && chat[messageId].swipes.length === 1 && chat[messageId].swipe_id === 0) {
                 chat[messageId].swipes[0] = chat[messageId].mes;
                 chat[messageId].swipe_info[0] = {
@@ -7112,9 +7093,8 @@ class StreamingProcessor {
 
         // Stopping strings are expensive to calculate, especially with macros enabled. To remove stopping strings
         // when streaming, we cache the result of getStoppingStrings instead of calling it once per token.
-        const isImpersonate = this.type == 'impersonate';
         const isContinue = this.type == 'continue';
-        this.stoppingStrings = getStoppingStrings(isImpersonate, isContinue, main_api);
+        this.stoppingStrings = getStoppingStrings(false, isContinue, main_api);
 
         try {
             const sw = new Stopwatch(1000 / power_user.streaming_fps);
@@ -7921,6 +7901,74 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
     // Re-sync before every generation so the final request body cannot drift from /inject state.
     processChatSlashCommands();
 
+    if (isImpersonate) {
+        if (dryRun) {
+            return Promise.resolve();
+        }
+
+        const pingResult = await pingServer();
+        if (isStaleEpoch()) {
+            return Promise.resolve();
+        }
+        if (!pingResult) {
+            unblockThisGeneration(type);
+            toastr.error(t`Verify that the server is running and accessible.`, t`ST Server cannot be reached`);
+            notifyMessageFailure(t`Server cannot be reached.`, String(name2 || ''));
+            throw new Error('Server unreachable');
+        }
+
+        const hasExplicitApiPreset = Boolean(String(power_user.impersonate?.api_preset || '').trim());
+        const hasImpersonateConnection = hasExplicitApiPreset
+            || main_api !== 'openai'
+            || online_status !== 'no_connection';
+        if (!hasImpersonateConnection) {
+            unblockThisGeneration(type);
+            return Promise.resolve();
+        }
+
+        if (!sharesInFlightController) {
+            is_send_press = true;
+            hideSwipeButtons();
+            deactivateSendButtons();
+            showStopButton('impersonate');
+        }
+
+        try {
+            return await runIsolatedImpersonate({
+                context: getContext(),
+                quietPrompt: quiet_prompt || '',
+                signal: generationAbortController.signal,
+                genEpoch,
+                getChatTransitionEpoch,
+                mainApi: main_api,
+                oaiSettings: oai_settings,
+                openAiRuntime: {
+                    oai_settings,
+                    openai_settings,
+                    openai_setting_names,
+                },
+                powerUser: power_user,
+                cleanUpMessage,
+                getStoppingStrings,
+                getTokenCountAsync,
+                getTokenCountsAsync,
+                substituteParams,
+                getChatCompletionModel,
+                notifyError: (message) => toastr.error(message),
+                setTextareaValue: (value) => {
+                    $('#send_textarea').val(value)[0]?.dispatchEvent(new Event('input', { bubbles: true }));
+                },
+                emitImpersonateReady: async (text) => {
+                    await eventSource.emit(event_types.IMPERSONATE_READY, text);
+                },
+            });
+        } finally {
+            if (!isStaleEpoch() && (!abortController || abortController === generationAbortController)) {
+                unblockThisGeneration('impersonate');
+            }
+        }
+    }
+
     if (main_api == 'kobold' && kai_settings.streaming_kobold && !kai_flags.can_use_streaming) {
         toastr.error(t`Streaming is enabled, but the version of Kobold used does not support token streaming.`, undefined, { timeOut: 10000, preventDuplicates: true });
         unblockThisGeneration(type);
@@ -8007,7 +8055,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
     const lastMessage = chat[chat.length - 1];
 
     let textareaText;
-    if (type !== 'regenerate' && type !== 'swipe' && type !== 'quiet' && !isImpersonate && !dryRun && !depth) {
+    if (type !== 'regenerate' && type !== 'swipe' && type !== 'quiet' && !dryRun && !depth) {
         is_send_press = true;
         if (typeof pendingUserInputText === 'string') {
             textareaText = pendingUserInputText;
@@ -8020,7 +8068,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         textareaText = '';
         if (chat.length && lastMessage.is_user) {
             //do nothing? why does this check exist?
-        } else if (type !== 'quiet' && type !== 'swipe' && !isImpersonate && !dryRun && !depth && chat.length) {
+        } else if (type !== 'quiet' && type !== 'swipe' && !dryRun && !depth && chat.length) {
             deleteItemizedPromptForMessage(chat.length - 1);
             const deletedMessage = chat[chat.length - 1];
             const deletedPlayableSeq = deletedMessage && !deletedMessage.is_system
@@ -8074,7 +8122,6 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
     const noAttachTypes = [
         'regenerate',
         'swipe',
-        'impersonate',
         'quiet',
         'continue',
     ];
@@ -8346,7 +8393,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         type,
         dryRun,
         isContinue,
-        isImpersonate,
+        isImpersonate: false,
         coreChat,
         maxContext: this_max_context,
     };
@@ -8362,10 +8409,6 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
     if ((promptBias && !isUserPromptBias) || power_user.always_force_name2 || main_api == 'novel') {
         force_name2 = true;
-    }
-
-    if (isImpersonate) {
-        force_name2 = false;
     }
 
     let mesExamplesArray = parseMesExamples(mesExamples, isInstruct);
@@ -8719,7 +8762,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             chat2[i] = formatMessageHistoryItem(coreChat[j], isInstruct, force_output_sequence.FIRST);
         }
 
-        if (lastUserMessageIndex >= 0 && j === lastUserMessageIndex && isInstruct && !isImpersonate) {
+        if (lastUserMessageIndex >= 0 && j === lastUserMessageIndex && isInstruct) {
             // Reformat with the last input sequence (if any)
             chat2[i] = formatMessageHistoryItem(coreChat[j], isInstruct, force_output_sequence.LAST);
         }
@@ -8996,18 +9039,9 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
         // Get instruct mode line
         if (isInstruct && !isContinue) {
-            const name = (quiet_prompt && !quietToLoud && !isImpersonate) ? (quietName ?? 'System') : (isImpersonate ? name1 : name2);
+            const name = (quiet_prompt && !quietToLoud) ? (quietName ?? 'System') : name2;
             const isQuiet = quiet_prompt && type == 'quiet';
-            lastMesString += formatInstructModePrompt(name, isImpersonate, promptBias, name1, name2, isQuiet, quietToLoud);
-        }
-
-        // Get non-instruct impersonation line
-        if (!isInstruct && isImpersonate && !isContinue) {
-            const name = name1;
-            if (!lastMesString.endsWith('\n')) {
-                lastMesString += '\n';
-            }
-            lastMesString += name + ':';
+            lastMesString += formatInstructModePrompt(name, false, promptBias, name1, name2, isQuiet, quietToLoud);
         }
 
         // Add character's name
@@ -9104,7 +9138,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
         // Add prompt bias after everything else
         // Always run with continue
-        if (!isInstruct && !isImpersonate) {
+        if (!isInstruct) {
             if (promptBias.trim().length !== 0) {
                 finalMesSend[finalMesSend.length - 1].message +=
                     /\s/.test(finalMesSend[finalMesSend.length - 1].message.slice(-1))
@@ -9208,14 +9242,14 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             break;
         case 'textgenerationwebui': {
             const cfgValues = useCfgPrompt ? { guidanceScale: cfgGuidanceScale, negativePrompt: await getCombinedPrompt(true) } : null;
-            generate_data = await getTextGenGenerationData(finalPrompt, maxLength, isImpersonate, isContinue, cfgValues, type);
+            generate_data = await getTextGenGenerationData(finalPrompt, maxLength, false, isContinue, cfgValues, type);
             break;
         }
         case 'novel': {
             const cfgValues = useCfgPrompt ? { guidanceScale: cfgGuidanceScale } : null;
             const presetSettings = peekPresetSlot(novelai_settings, novelai_setting_names[nai_settings.preset_settings_novel])
                 || await ensureNovelPresetHydrated(nai_settings.preset_settings_novel);
-            generate_data = getNovelGenerationData(finalPrompt, presetSettings, maxLength, isImpersonate, isContinue, cfgValues, type);
+            generate_data = getNovelGenerationData(finalPrompt, presetSettings, maxLength, false, isContinue, cfgValues, type);
             break;
         }
         case 'openai': {
@@ -9346,7 +9380,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         // (see public/scripts/message-takeover.js); the kernel owns chat
         // mutation, redraw, persistence, and rollback. The plugin only
         // writes text/reasoning into the handle and calls commit/discard.
-        if (type !== 'quiet' && type !== 'impersonate') {
+        if (type !== 'quiet') {
             const dispatchEvent = {
                 type,
                 isContinue,
@@ -9395,7 +9429,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                     type,
                     handle: dispatchEvent.takeoverHandle,
                     isContinue,
-                    isImpersonate,
+                    isImpersonate: false,
                     genEpoch,
                     myAbortController: abortController,
                     getAbortController: () => abortController,
@@ -9456,7 +9490,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                 }
                 let messageChunk = cleanUpMessage({
                     getMessage: getMessage,
-                    isImpersonate: isImpersonate,
+                    isImpersonate: false,
                     isContinue: isContinue,
                     displayIncompleteSentences: false,
                 });
@@ -9528,12 +9562,11 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
                 if (isStreamFinished) {
                     const streamFinishReason = streamProcessor.finishReason ?? null;
-                    const willContinuePausedTurn = !isImpersonate
-                        && streamFinishReason === 'pause_turn'
+                    const willContinuePausedTurn = streamFinishReason === 'pause_turn'
                         && depth < ToolManager.RECURSE_LIMIT
                         && Array.isArray(streamProcessor.nativeContentBlocks)
                         && streamProcessor.nativeContentBlocks.length > 0;
-                    const willAutoContinue = willContinuePausedTurn || (!streamProcessor.showingToolCallPreview && shouldAutoContinueOnTruncated(streamFinishReason, isImpersonate));
+                    const willAutoContinue = willContinuePausedTurn || (!streamProcessor.showingToolCallPreview && shouldAutoContinueOnTruncated(streamFinishReason, false));
                     if (willAutoContinue) {
                         // Middle round of an auto-continue-on-truncated chain.
                         // Finalize DOM / chat[i].mes state locally but do NOT
@@ -9591,7 +9624,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                         });
                     }
                     if (!streamProcessor.showingToolCallPreview) {
-                        triggerAutoContinue(messageChunk, isImpersonate);
+                        triggerAutoContinue(messageChunk, false);
                     }
                     return Object.defineProperties(new String(getMessage), {
                         'messageChunk': { value: messageChunk },
@@ -9672,7 +9705,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
         messageChunk = cleanUpMessage({
             getMessage: getMessage,
-            isImpersonate: isImpersonate,
+            isImpersonate: false,
             isContinue: isContinue,
             displayIncompleteSentences: false,
         });
@@ -9693,18 +9726,12 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         const displayIncomplete = type === 'quiet' && !quietToLoud;
         getMessage = cleanUpMessage({
             getMessage: getMessage,
-            isImpersonate: isImpersonate,
+            isImpersonate: false,
             isContinue: isContinue,
             displayIncompleteSentences: displayIncomplete,
         });
 
-        if (isImpersonate) {
-            if (isStaleEpoch()) {
-                return;
-            }
-            $('#send_textarea').val(getMessage)[0].dispatchEvent(new Event('input', { bubbles: true }));
-            await eventSource.emit(event_types.IMPERSONATE_READY, getMessage);
-        } else if (type == 'quiet') {
+        if (type == 'quiet') {
             if (!isStaleEpoch()) {
                 unblockThisGeneration(type);
             }
@@ -9716,12 +9743,11 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             // observe one MESSAGE_RECEIVED / CHARACTER_MESSAGE_RENDERED for
             // the merged final message, not one per intermediate round.
             const nonStreamFinishReason = data?.choices?.[0]?.finish_reason ?? null;
-            const willContinuePausedTurn = !isImpersonate
-                && nonStreamFinishReason === 'pause_turn'
+            const willContinuePausedTurn = nonStreamFinishReason === 'pause_turn'
                 && depth < ToolManager.RECURSE_LIMIT
                 && Array.isArray(nativeContentBlocks)
                 && nativeContentBlocks.length > 0;
-            const willAutoContinue = willContinuePausedTurn || shouldAutoContinueOnTruncated(nonStreamFinishReason, isImpersonate);
+            const willAutoContinue = willContinuePausedTurn || shouldAutoContinueOnTruncated(nonStreamFinishReason, false);
             // Same contract as the streaming stamp: a tool round with no
             // provider reason must not look like a legacy close.
             const stampedFinishReason = nonStreamFinishReason
@@ -9824,8 +9850,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         // luker_generation_id is a protocol-layer ack/dedup token now — passed
         // as a separate request body field, never glued to chat[i].extra.
         const serverPersistedReply = isLastLukerReplyPersistedByServerForApi();
-        const canUseIncrementalAppend = !isImpersonate
-            && type === 'normal'
+        const canUseIncrementalAppend = type === 'normal'
             && chat.length > 0
             && !chat[chat.length - 1]?.is_user
             && !serverPersistedReply;
@@ -9861,7 +9886,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             // saveReply branch (before persistence) so it can suppress emits +
             // skip persistence for chain-middle rounds. Only the length
             // heuristic runs here on the chain-final round.
-            triggerAutoContinue(messageChunk, isImpersonate);
+            triggerAutoContinue(messageChunk, false);
         }
 
         // Don't break the API chain that expects a single string in return
@@ -22128,6 +22153,14 @@ jQuery(async function () {
                 is_send_press = true;
                 Generate('impersonate', buildOrFillAdditionalArgs());
             }
+        } else if (id == 'option_impersonate_settings') {
+            hideMenu();
+            await openImpersonateSettingsPopup({
+                context: getContext(),
+                powerUser: power_user,
+                saveSettingsDebounced,
+            });
+            return;
         } else if (id == 'option_continue') {
             if (swipeState == SWIPE_STATE.EDITING) {
                 toastr.warning(t`Confirm the edit to start a generation.`, t`You cannot send a message during a swipe-edit.`);

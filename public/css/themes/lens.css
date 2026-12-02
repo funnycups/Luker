@@ -218,6 +218,7 @@ dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader))::before {
 }
 
 #options .options-content a,
+#options .options-content #option_impersonate_settings,
 #extensionsMenu .list-group-item,
 #extensionsMenu > .extension_container > div,
 #extensionsMenu > div:not(.extension_container) {
@@ -226,6 +227,7 @@ dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader))::before {
 }
 
 #options .options-content a:hover,
+#options .options-content #option_impersonate_settings:hover,
 #extensionsMenu .list-group-item:hover,
 #extensionsMenu > .extension_container > div:hover,
 #extensionsMenu > div:not(.extension_container):hover {

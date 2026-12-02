@@ -1331,7 +1331,6 @@ const {
     shouldAutoContinue: (...args) => shouldAutoContinue(...args),
     activateSwipe: (...args) => activateSwipe(...args),
     activateListOrder: (...args) => activateListOrder(...args),
-    activateImpersonate: (...args) => activateImpersonate(...args),
     activateNaturalOrder: (...args) => activateNaturalOrder(...args),
     activatePooledOrder: (...args) => activatePooledOrder(...args),
     shuffle: (...args) => shuffle(...args),
@@ -1363,20 +1362,6 @@ function getLastMessageGenerationId() {
         }
     }
     return generationId;
-}
-
-/**
- * Activate group chat members for 'impersonate' generation type.
- * @param {string[]} members Array of group member avatar ids
- * @returns {number[]} Array of character ids
- */
-function activateImpersonate(members) {
-    const randomIndex = Math.floor(Math.random() * members.length);
-    const activatedMembers = [members[randomIndex]];
-    const memberIds = activatedMembers
-        .map((x) => characters.findIndex((y) => y.avatar === x))
-        .filter((x) => x !== -1);
-    return memberIds;
 }
 
 /**
