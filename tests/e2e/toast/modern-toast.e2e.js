@@ -700,4 +700,150 @@ test.describe('modern toast system', () => {
         await expect(badge.locator('.luker-toast-stack-dot[data-toast-type="error"]')).toHaveCount(1);
         await expect(badge.locator('.luker-toast-stack-dot[data-toast-type="info"]')).toHaveCount(1);
     });
+
+    test('preserves readable card sizing and centering under custom theme container and toast width overrides', async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await awaitMainUI(page, server.baseURL);
+        await selectCharacterByName(page, 'Seraphina');
+
+        // Switch to Dark Lite and derive an editable copy via real User Settings UI.
+        await openUserSettingsDrawer(page);
+        await page.locator('#themes').selectOption('Dark Lite');
+        await expect(page.locator('#themes')).toHaveValue('Dark Lite');
+        await expect(page.locator('#ui_preset_derive_button')).toBeVisible({ timeout: 10_000 });
+        await page.locator('#ui_preset_derive_button').click();
+        const customCssEditor = page.locator('#customCSS');
+        await expectCodeEditorReadOnly(customCssEditor, false, { timeout: 10_000 });
+        const derivedToast = page.locator('#toast-container .toast', { hasText: /Created editable copy/ });
+        await expect(derivedToast).toBeVisible({ timeout: 5_000 });
+        await derivedToast.click();
+        await expect(derivedToast).toHaveCount(0, { timeout: 5_000 });
+
+        // 1. Classic shrink-to-fit container override (width: fit-content) must not collapse cards to a 0px-content vertical strip.
+        await replaceCodeEditorText(page, customCssEditor, `
+            #toast-container.toast-top-center {
+                width: fit-content;
+                top: 10px;
+            }
+        `);
+        await closeUserSettingsDrawerIfOpen(page);
+
+        await sendSlashCommand(
+            page,
+            '/echo severity=error timeout=60000 "Could not get a reply from API. Check your connection settings and try again." | /echo severity=info timeout=60000 "Background beacon synced"',
+        );
+
+        const container = page.locator('#toast-container');
+        const front = container.locator('.toast[data-stack-index="0"]');
+        const behind = container.locator('.toast[data-stack-index="1"]');
+        const badge = container.locator('.luker-toast-stack-badge');
+        await expect(front).toBeVisible({ timeout: 10_000 });
+        await expect(behind).toBeVisible({ timeout: 10_000 });
+
+        await expect.poll(
+            () => front.evaluate(el => Math.abs(el.getBoundingClientRect().width - el.offsetWidth) <= 1),
+            { timeout: 5_000 },
+        ).toBe(true);
+        const fitMetrics = await page.evaluate(() => {
+            const c = document.getElementById('toast-container');
+            const f = c.querySelector('.toast[data-stack-index="0"]');
+            const b = c.querySelector('.toast[data-stack-index="1"]');
+            const fr = f.getBoundingClientRect();
+            const br = b.getBoundingClientRect();
+            return {
+                frontWidth: fr.width,
+                frontHeight: fr.height,
+                frontCenterX: fr.left + fr.width / 2,
+                behindOffsetWidth: b.offsetWidth,
+                behindHeight: br.height,
+            };
+        });
+        expect(fitMetrics.frontWidth).toBeGreaterThanOrEqual(300);
+        expect(fitMetrics.frontWidth).toBeLessThanOrEqual(360);
+        expect(fitMetrics.frontHeight).toBeLessThan(140);
+        expect(Math.abs(fitMetrics.frontCenterX - 640)).toBeLessThan(20);
+        expect(fitMetrics.behindOffsetWidth).toBeGreaterThanOrEqual(300);
+        expect(fitMetrics.behindHeight).toBeLessThan(140);
+
+        // Expand deck and verify cards stay readable without horizontal overflow.
+        await badge.click();
+        await expect(container).toHaveAttribute('data-deck-expanded', 'true');
+        const expandedFit = await page.evaluate(() => {
+            const c = document.getElementById('toast-container');
+            const cards = Array.from(c.querySelectorAll('.toast[data-toast-state="docked"]'));
+            return {
+                widths: cards.map(el => el.getBoundingClientRect().width),
+                overflowX: c.scrollWidth - c.clientWidth,
+            };
+        });
+        for (const w of expandedFit.widths) {
+            expect(w).toBeGreaterThanOrEqual(300);
+            expect(w).toBeLessThanOrEqual(360);
+        }
+        expect(expandedFit.overflowX).toBeLessThanOrEqual(1);
+
+        await front.click();
+        await expect(container.locator('.toast')).toHaveCount(1, { timeout: 5_000 });
+        await container.locator('.toast').first().click();
+        await expect(container.locator('.toast')).toHaveCount(0, { timeout: 5_000 });
+
+        // 2. Classic full-width container + custom card width without !important must honor card width and stay centered.
+        await openUserSettingsDrawer(page);
+        await replaceCodeEditorText(page, customCssEditor, `
+            #toast-container.toast-top-center {
+                width: 100%;
+            }
+            #toast-container > div {
+                width: 300px;
+            }
+        `);
+        await closeUserSettingsDrawerIfOpen(page);
+
+        await sendSlashCommand(
+            page,
+            '/echo timeout=60000 "Older harbor check" | /echo timeout=60000 "Classic width harbor notice"',
+        );
+        await expect(front).toBeVisible({ timeout: 10_000 });
+        await expect(behind).toBeVisible({ timeout: 10_000 });
+
+        await expect.poll(async () => page.evaluate(() => {
+            const c = document.getElementById('toast-container');
+            const f = c?.querySelector('.toast[data-stack-index="0"]');
+            const b = c?.querySelector('.toast[data-stack-index="1"]');
+            if (!f || !b) return false;
+            const fr = f.getBoundingClientRect();
+            return Math.abs(fr.width - 300) <= 2
+                && Math.abs((fr.left + fr.width / 2) - 640) < 20
+                && Math.abs(b.offsetWidth - 300) <= 2;
+        }), { timeout: 5_000 }).toBe(true);
+
+        await front.click();
+        await expect(container.locator('.toast')).toHaveCount(1, { timeout: 5_000 });
+        await container.locator('.toast').first().click();
+        await expect(container.locator('.toast')).toHaveCount(0, { timeout: 5_000 });
+
+        // 3. Plain `.toast { width: 380px }` override without !important must apply and stay centered.
+        await openUserSettingsDrawer(page);
+        await replaceCodeEditorText(page, customCssEditor, `
+            .toast {
+                width: 380px;
+            }
+        `);
+        await closeUserSettingsDrawerIfOpen(page);
+
+        await sendSlashCommand(page, '/echo timeout=60000 "Custom wider card notice"');
+        await expect(front).toBeVisible({ timeout: 10_000 });
+
+        await expect.poll(async () => front.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return Math.abs(r.width - 380) <= 2 && Math.abs((r.left + r.width / 2) - 640) < 20;
+        }), { timeout: 5_000 }).toBe(true);
+
+        await front.click();
+        await expect(container.locator('.toast')).toHaveCount(0, { timeout: 5_000 });
+
+        await openUserSettingsDrawer(page);
+        await page.locator('#themes').selectOption('Lens');
+        await closeUserSettingsDrawerIfOpen(page);
+    });
 });

@@ -6,10 +6,11 @@
  * - Card presentation lives directly on `.toast` (single visual surface) so
  *   third-party SillyTavern themes that target `.toast` / `#toast-container > div`
  *   override the card cleanly without creating a nested double-box.
- * - Default visual skin rules live inside `@layer luker-toast-skin` so any
- *   unlayered theme CSS (built-in or user custom_css, even without `!important`)
- *   wins on appearance, while unlayered structural rules keep positioning, deck
- *   stacking, dragging, and minimized-capsule layout reliable.
+ * - Default visual skin and card width live inside `@layer luker-toast-skin`
+ *   so any unlayered theme CSS (built-in or user custom_css, even without
+ *   `!important`) wins on appearance and card width, while unlayered structural
+ *   rules keep anchor positioning, deck stacking, dragging, and minimized-capsule
+ *   layout reliable even when themes override `#toast-container` sizing.
  * - Background tint uses a single opaque `background-color` (never a full-cover
  *   `background-image` gradient), both to avoid Android WebView mid-scroll alpha
  *   drops and so theme `background-color` overrides are never covered up. */
@@ -29,9 +30,12 @@
  * ============================================================================ */
 
 #toast-container {
+    --luker-toast-width: min(340px, calc(100vw - 24px));
     position: fixed;
     z-index: 999999;
     pointer-events: none;
+    width: fit-content;
+    max-width: 100vw;
     margin: 0;
     padding: 0;
     box-sizing: border-box;
@@ -79,30 +83,27 @@ a:where(#toast-container .toast-message a) {
     left: 0;
     right: 0;
     margin-inline: auto;
-    width: min(340px, calc(100vw - 24px));
     margin-top: 0;
 }
 
 #toast-container.toast-top-full-width {
+    --luker-toast-width: min(560px, calc(100vw - 24px));
     top: calc(var(--topBarBlockSize, 36px) + 8px);
     left: 0;
     right: 0;
     margin-inline: auto;
-    width: min(560px, calc(100vw - 24px));
     margin-top: 0;
 }
 
 #toast-container.toast-top-left {
     top: calc(var(--topBarBlockSize, 36px) + 8px);
     left: var(--luker-toast-edge);
-    width: min(340px, calc(100vw - 24px));
     margin-top: 0;
 }
 
 #toast-container.toast-top-right {
     top: calc(var(--topBarBlockSize, 36px) + 8px);
     right: var(--luker-toast-edge);
-    width: min(340px, calc(100vw - 24px));
     margin-top: 0;
 }
 
@@ -111,27 +112,24 @@ a:where(#toast-container .toast-message a) {
     left: 0;
     right: 0;
     margin-inline: auto;
-    width: min(340px, calc(100vw - 24px));
 }
 
 #toast-container.toast-bottom-full-width {
+    --luker-toast-width: min(560px, calc(100vw - 24px));
     bottom: var(--luker-toast-edge);
     left: 0;
     right: 0;
     margin-inline: auto;
-    width: min(560px, calc(100vw - 24px));
 }
 
 #toast-container.toast-bottom-left {
     bottom: var(--luker-toast-edge);
     left: var(--luker-toast-edge);
-    width: min(340px, calc(100vw - 24px));
 }
 
 #toast-container.toast-bottom-right {
     bottom: var(--luker-toast-edge);
     right: var(--luker-toast-edge);
-    width: min(340px, calc(100vw - 24px));
 }
 
 /* Keep top-anchored toasts clear of the centered activity pill when visible. */
@@ -161,7 +159,7 @@ body.activity-pill-visible #toast-container.toast-top-right {
 #toast-container .luker-toast {
     position: absolute;
     pointer-events: auto;
-    width: min(340px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
     margin: 0;
     overflow: hidden;
     cursor: grab;
@@ -183,16 +181,15 @@ body.activity-pill-visible #toast-container.toast-top-right {
     direction: rtl;
 }
 
-/* Docked deck alignment per container anchor (collapsed deck overlays cards
- * from the container origin with adaptive stepped horizontal fan-out; expanded
- * deck switches to a viewport-bounded scrollable flex column). */
+/* Docked deck alignment per container anchor (collapsed deck keeps the front
+ * card in normal flow so shrink-to-fit containers wrap its intrinsic width,
+ * while behind cards overlay from the anchor origin with adaptive horizontal
+ * fan-out; expanded deck switches to a viewport-bounded scrollable flex column). */
 #toast-container.toast-top-left .luker-toast[data-toast-state="docked"],
 #toast-container.toast-top-right .luker-toast[data-toast-state="docked"],
 #toast-container.toast-top-center .luker-toast[data-toast-state="docked"],
 #toast-container.toast-top-full-width .luker-toast[data-toast-state="docked"] {
     top: 0;
-    left: 0;
-    width: 100%;
     transform-origin: bottom left;
     transform: translate(var(--toast-offset-x, 0px), var(--toast-offset-y, 0px)) scale(var(--toast-scale, 1));
 }
@@ -209,8 +206,6 @@ body.activity-pill-visible #toast-container.toast-top-right {
 #toast-container.toast-bottom-center .luker-toast[data-toast-state="docked"],
 #toast-container.toast-bottom-full-width .luker-toast[data-toast-state="docked"] {
     bottom: 0;
-    left: 0;
-    width: 100%;
     transform-origin: top left;
     transform: translate(var(--toast-offset-x, 0px), var(--toast-offset-y, 0px)) scale(var(--toast-scale, 1));
 }
@@ -222,15 +217,63 @@ body.activity-pill-visible #toast-container.toast-top-right {
     transform-origin: top right;
 }
 
+#toast-container.toast-top-center .luker-toast[data-toast-state="docked"],
+#toast-container.toast-top-full-width .luker-toast[data-toast-state="docked"],
+#toast-container.toast-bottom-center .luker-toast[data-toast-state="docked"],
+#toast-container.toast-bottom-full-width .luker-toast[data-toast-state="docked"] {
+    left: 0;
+    right: 0;
+    margin-inline: auto;
+}
+
+#toast-container.toast-top-left .luker-toast[data-toast-state="docked"],
+#toast-container.toast-bottom-left .luker-toast[data-toast-state="docked"] {
+    left: 0;
+    right: auto;
+    margin-left: 0;
+    margin-right: auto;
+}
+
+#toast-container.toast-top-right .luker-toast[data-toast-state="docked"],
+#toast-container.toast-bottom-right .luker-toast[data-toast-state="docked"] {
+    left: auto;
+    right: 0;
+    margin-left: auto;
+    margin-right: 0;
+}
+
+/* Keep a single docked card in flow in collapsed mode (including the last
+ * leaving front card when data-docked-count hits 0) so shrink-to-fit
+ * containers retain card width without jumping during exit transitions. */
+#toast-container:not([data-deck-expanded="true"]) .luker-toast[data-toast-state="docked"][data-stack-index="0"]:not(.luker-toast-leaving),
+#toast-container[data-docked-count="0"]:not([data-deck-expanded="true"]) .luker-toast[data-toast-state="docked"][data-stack-index="0"].luker-toast-leaving {
+    position: relative;
+}
+
+#toast-container[data-docked-count="0"]:not([data-deck-expanded="true"]) .luker-toast[data-toast-state="docked"][data-stack-index="0"].luker-toast-leaving ~ .luker-toast[data-toast-state="docked"][data-stack-index="0"].luker-toast-leaving {
+    position: absolute;
+}
+
 #toast-container[data-deck-expanded="true"] {
     display: flex;
     flex-direction: column;
+    align-items: center;
     gap: 8px;
     max-height: calc(100dvh - var(--luker-toast-top-offset, 52px) - 24px);
     overflow-y: auto;
     overscroll-behavior: contain;
     pointer-events: auto;
     scrollbar-width: thin;
+}
+
+#toast-container.toast-top-left[data-deck-expanded="true"],
+#toast-container.toast-bottom-left[data-deck-expanded="true"] {
+    align-items: flex-start;
+}
+
+#toast-container.toast-top-right[data-deck-expanded="true"],
+#toast-container.toast-bottom-right[data-deck-expanded="true"] {
+    align-items: flex-end;
 }
 
 #toast-container.toast-bottom-left[data-deck-expanded="true"],
@@ -246,8 +289,9 @@ body.activity-pill-visible #toast-container.toast-top-right {
     bottom: auto;
     left: auto;
     right: auto;
-    width: 100%;
+    max-width: 100%;
     height: auto;
+    margin: 0;
     flex: none;
     order: var(--toast-index, 0);
     transform: none;
@@ -670,20 +714,14 @@ body.activity-pill-visible #toast-container.toast-top-right {
 }
 
 @media (max-width: 480px) {
-    #toast-container.toast-top-center,
-    #toast-container.toast-top-left,
-    #toast-container.toast-top-right,
+    #toast-container,
     #toast-container.toast-top-full-width,
-    #toast-container.toast-bottom-center,
-    #toast-container.toast-bottom-left,
-    #toast-container.toast-bottom-right,
-    #toast-container.toast-bottom-full-width,
-    #toast-container .luker-toast {
-        width: min(320px, calc(100vw - 20px));
+    #toast-container.toast-bottom-full-width {
+        --luker-toast-width: min(320px, calc(100vw - 20px));
     }
 
-    #toast-container .luker-toast[data-toast-state="docked"] {
-        width: 100%;
+    #toast-container .luker-toast {
+        max-width: calc(100vw - 20px);
     }
 
     #toast-container .luker-toast[data-toast-state="minimized"] {
@@ -712,6 +750,7 @@ body.activity-pill-visible #toast-container.toast-top-right {
 @layer luker-toast-skin {
     #toast-container .luker-toast {
         --toast-accent: #3b9ec4;
+        width: var(--luker-toast-width, min(340px, calc(100vw - 24px)));
         padding: 9px 11px 9px 12px;
         border-radius: var(--luker-toast-radius);
         border: 1px solid color-mix(in srgb, var(--toast-accent) 42%, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16)));
