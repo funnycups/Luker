@@ -721,8 +721,11 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
     const wasSelected = removed.some((profile) => profile.id === selectedId);
     const snapshots = structuredClone(removed);
 
+    const removedEntries = [];
     for (let index = extension_settings.connectionManager.profiles.length - 1; index >= 0; index--) {
-        if (requested.has(extension_settings.connectionManager.profiles[index].id)) {
+        const entry = extension_settings.connectionManager.profiles[index];
+        if (requested.has(entry.id)) {
+            removedEntries.push({ index, profile: structuredClone(entry) });
             extension_settings.connectionManager.profiles.splice(index, 1);
         }
     }
@@ -730,11 +733,25 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
         extension_settings.connectionManager.selectedProfile = null;
     }
     const saved = await saveSettings();
+    if (!saved.ok) {
+        const profiles = extension_settings.connectionManager.profiles;
+        for (let i = removedEntries.length - 1; i >= 0; i--) {
+            const { index, profile } = removedEntries[i];
+            if (!profiles.some((existing) => existing.id === profile.id)) {
+                profiles.splice(Math.min(index, profiles.length), 0, profile);
+            }
+        }
+        if (wasSelected && extension_settings.connectionManager.selectedProfile === null) {
+            extension_settings.connectionManager.selectedProfile = selectedId;
+        }
+        await refresh();
+        return;
+    }
 
     await refresh();
 
     showUndoToast({
-        message: saved.ok ? t`Connection profiles deleted.` : t`Settings could not be saved`,
+        message: t`Connection profiles deleted.`,
         onUndo: async () => {
             extension_settings.connectionManager.profiles.push(...snapshots);
             if (wasSelected) {
