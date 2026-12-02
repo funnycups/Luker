@@ -59,7 +59,7 @@ describe('tiktoken encoding deduplication and lazy loading', () => {
         expect(Array.from(gpt4.encode('hello world'))).toEqual(Array.from(gpt35.encode('hello world')));
     });
 
-    test('importing src/tiktoken-adapter.js defers loading tiktoken and js-tiktoken until first use', () => {
+    test('importing src/tiktoken-adapter.js defers loading tiktoken/lite and js-tiktoken/lite until first use', () => {
         const defaultRun = runTrackedSubprocess(`
             const mod = await import(${JSON.stringify(TIKTOKEN_ADAPTER_URL)});
             const beforeUse = [...resolved];
@@ -68,9 +68,13 @@ describe('tiktoken encoding deduplication and lazy loading', () => {
             console.log(JSON.stringify({ beforeUse, afterUse: resolved, tokenCount }));
         `);
         expect(defaultRun.beforeUse).not.toContain('tiktoken');
+        expect(defaultRun.beforeUse).not.toContain('tiktoken/lite');
         expect(defaultRun.beforeUse).not.toContain('js-tiktoken');
-        expect(defaultRun.afterUse).toContain('tiktoken');
+        expect(defaultRun.beforeUse).not.toContain('js-tiktoken/lite');
+        expect(defaultRun.afterUse).toContain('tiktoken/lite');
+        expect(defaultRun.afterUse).not.toContain('tiktoken');
         expect(defaultRun.afterUse).not.toContain('js-tiktoken');
+        expect(defaultRun.afterUse).not.toContain('js-tiktoken/lite');
         expect(defaultRun.tokenCount).toBeGreaterThan(0);
 
         const jitlessRun = runTrackedSubprocess(`
@@ -81,9 +85,13 @@ describe('tiktoken encoding deduplication and lazy loading', () => {
             console.log(JSON.stringify({ beforeUse, afterUse: resolved, tokenCount }));
         `, { env: { LUKER_FORCE_JITLESS: '1' } });
         expect(jitlessRun.beforeUse).not.toContain('tiktoken');
+        expect(jitlessRun.beforeUse).not.toContain('tiktoken/lite');
         expect(jitlessRun.beforeUse).not.toContain('js-tiktoken');
-        expect(jitlessRun.afterUse).toContain('js-tiktoken');
+        expect(jitlessRun.beforeUse).not.toContain('js-tiktoken/lite');
+        expect(jitlessRun.afterUse).toContain('js-tiktoken/lite');
+        expect(jitlessRun.afterUse).not.toContain('js-tiktoken');
         expect(jitlessRun.afterUse).not.toContain('tiktoken');
+        expect(jitlessRun.afterUse).not.toContain('tiktoken/lite');
         expect(jitlessRun.tokenCount).toBeGreaterThan(0);
     });
 });

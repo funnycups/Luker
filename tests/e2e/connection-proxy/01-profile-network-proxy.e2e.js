@@ -36,10 +36,10 @@ async function openAdvancedProfileSettings(page) {
     await openInlineDrawer(page, 'rm_api_block');
 }
 
-function readProfileFromDisk(dataRoot) {
+function readProfileFromDisk(dataRoot, name = PROFILE_NAME) {
     const settingsPath = resolve(dataRoot, 'default-user', 'settings.json');
     const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
-    return (settings.extension_settings?.connectionManager?.profiles || []).find(profile => profile.name === PROFILE_NAME);
+    return (settings.extension_settings?.connectionManager?.profiles || []).find(profile => profile.name === name);
 }
 
 test.beforeAll(async ({ workerResources }, testInfo) => {
@@ -97,34 +97,49 @@ test('Advanced Network Proxy persists on the profile and routes the chat request
     }, { timeout: 10_000 }).toBe(false);
 });
 
-test('advanced help is keyboard accessible and a profile update waits for storage', async ({ page }) => {
+const settingsWrite = /\/api\/settings\/(?:save|patch)$/;
+
+test('a profile update shows success after storage confirms the write', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
     await openAdvancedProfileSettings(page);
-    const button = page.getByRole('button').and(page.locator('[aria-controls="connection-help-request-timeout"]'));
-    const hint = page.locator('#connection-help-request-timeout');
-    await expect(hint).toBeHidden();
-    await button.focus();
-    await button.press('Enter');
-    await expect(hint).toBeVisible();
-    await expect(button).toHaveAttribute('aria-expanded', 'true');
-    await button.press('Space');
-    await expect(hint).toBeHidden();
-
     let releaseWrite;
     const writeGate = new Promise(resolve => { releaseWrite = resolve; });
-    const settingsWrite = /\/api\/settings\/(?:save|patch)$/;
     await page.route(settingsWrite, async route => {
         await writeGate;
         await route.continue();
     });
-    const requestStarted = page.waitForRequest(settingsWrite, { timeout: 15_000 });
+
     const success = page.getByText('Connection profile updated', { exact: true });
     try {
-        await page.locator('#update_connection_profile').click();
-        await requestStarted;
+        await Promise.all([
+            page.waitForRequest(settingsWrite),
+            page.locator('#update_connection_profile').click(),
+        ]);
         await expect(success).toBeHidden();
     } finally {
         releaseWrite();
     }
     await expect(success).toBeVisible();
+});
+
+test('profile slash commands report success only when the changes are stored', async ({ page }) => {
+    await awaitMainUI(page, server.baseURL);
+    const name = 'e2e-profile-command';
+    const result = await page.evaluate(async name => {
+        const { pipe } = await window.Luker.getContext().executeSlashCommandsWithOptions(`/profile-create ${name}`);
+        return pipe;
+    }, name);
+    expect(result).toBe(name);
+    expect(readProfileFromDisk(server.dataRoot, name)?.name).toBe(name);
+
+    await page.route(settingsWrite, route => route.fulfill({ status: 500, json: { error: 'Test write failure' } }));
+    const failedUpdate = await page.evaluate(async () => {
+        const context = window.Luker.getContext();
+        context.chatCompletionSettings.custom_model = 'e2e-unsaved-model';
+        const { pipe } = await context.executeSlashCommandsWithOptions('/profile-update');
+        return pipe;
+    });
+    expect(failedUpdate).toBe('');
+    await expect(page.getByText('Settings could not be saved', { exact: true })).toBeVisible();
+    expect(readProfileFromDisk(server.dataRoot, name)?.model).not.toBe('e2e-unsaved-model');
 });

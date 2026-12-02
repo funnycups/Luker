@@ -349,7 +349,7 @@ body.documentstyle #chat .last_mes .mes_text {
     min-height: 70px;
 }
 
-body.documentstyle #chat .last_mes:has(> .del_checkbox[style*="display: block"]) .mes_text {
+body.documentstyle #chat.delete_mode .last_mes .mes_text {
     margin-left: 0px;
 }
 
@@ -598,7 +598,7 @@ label[for="trim_spaces"]:not(:has(input:checked)) small {
     display: none;
 }
 
-#adaptive_p_block:has([data-tg-samplers="adaptive_target"][style*="display: none"]):has([data-tg-samplers="adaptive_decay"][style*="display: none"]) {
+#adaptive_p_block[data-all-samplers-hidden="true"] {
     display: none;
 }
 

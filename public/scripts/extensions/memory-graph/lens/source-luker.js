@@ -3,6 +3,7 @@
 // Data source backed by the memory-graph extension.
 
 import { requestToolCallsWithRetry } from '../../../iteration-library/runner.js';
+import { isExtractableAssistantMessage } from '../primitives.js';
 import { getEffectiveNodeTypeSchema, getEffectiveSettings } from '../character-overrides.js';
 import { buildSchemaExportPayload, getSchemaExportFileName, parseSchemaImportPayload } from '../import-export.js';
 import {
@@ -253,7 +254,7 @@ function createFilterAccess() {
             const out = [];
             for (let i = chat.length - 1; i >= 0 && out.length < limit; i--) {
                 const m = chat[i];
-                if (!m || m.is_user || m.is_system || !String(m.mes || '').trim()) continue;
+                if (!isExtractableAssistantMessage(m)) continue;
                 out.push({ floor: i, text: String(m.mes) });
             }
             return out;

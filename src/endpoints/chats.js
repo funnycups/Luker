@@ -40,12 +40,14 @@ import {
     patchChatState,
     patchMessages,
     patchMetadata,
+    renameCharacterChats,
     renameChat,
     saveChat,
     searchChats,
     splitChat,
     updateMetadata,
 } from '../chats/service.js';
+import { mergeCharacterAttributes } from '../characters/service.js';
 
 export const router = express.Router();
 
@@ -710,6 +712,54 @@ router.post('/rename', validateAvatarUrlMiddleware, async function (request, res
             return response.status(503).send({ error: 'storage_read_only', message: error.message });
         }
         console.error('Error renaming chat file:', error);
+        return response.status(500).send({ error: 'write_failed', detail: String(error?.message || error || '') });
+    }
+});
+
+router.post('/rename-character', validateAvatarUrlMiddleware, async function (request, response) {
+    try {
+        const avatarUrl = typeof request.body?.avatar_url === 'string' ? request.body.avatar_url.trim() : '';
+        const newName = typeof request.body?.new_name === 'string' ? request.body.new_name : '';
+        if (!avatarUrl || !newName) {
+            return response.status(400).send({ error: 'invalid_request' });
+        }
+
+        const charDir = resolveAvatarDirectoryName(avatarUrl);
+        if (!isCharacterPathSafe(request, charDir)) {
+            return response.status(400).send({ error: 'invalid_request' });
+        }
+
+        const owner = ownerFromRequest(request);
+        const result = await renameCharacterChats(owner, {
+            avatarUrl,
+            newName,
+            previousDisplayName: typeof request.body?.previous_display_name === 'string'
+                ? request.body.previous_display_name
+                : '',
+            renameChatFiles: Boolean(request.body?.rename_chat_files),
+            activeChat: typeof request.body?.active_chat === 'string' ? request.body.active_chat : '',
+            syncGate: false,
+        });
+
+        if (result.renamedActiveChat) {
+            await mergeCharacterAttributes(owner, {
+                update: { avatar: avatarUrl, chat: result.renamedActiveChat },
+                syncGate: false,
+            });
+        }
+
+        return response.send({ ok: true, ...result });
+    } catch (error) {
+        if (error instanceof ChatValidationError) {
+            return response.status(error.status).send({ error: error.code });
+        }
+        if (error instanceof ConflictError) {
+            return response.status(409).send({ error: error.code, details: error.details });
+        }
+        if (error instanceof StorageReadOnlyError) {
+            return response.status(503).send({ error: 'storage_read_only', message: error.message });
+        }
+        console.error('Error updating past chats for renamed character:', error);
         return response.status(500).send({ error: 'write_failed', detail: String(error?.message || error || '') });
     }
 });

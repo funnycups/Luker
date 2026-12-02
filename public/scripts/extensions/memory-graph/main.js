@@ -2001,24 +2001,37 @@ export function findAffectedAssistantSeqFromMessageIndex(context, messageIndex) 
     // Extractable-walk miss on an assistant-role target: the slot's body was
     // wiped before MESSAGE_SWIPED fired (overswipe REGENERATE clears
     // chat[mesId].mes before animateSwipe emits), so the walk above skips it
-    // and would return null — which applyMutationInvalidationImpl feeds to
-    // shouldPreserveLatestRecallSnapshotForAssistantMutation as fromSeq=null,
-    // killing the recall snapshot and forcing a fresh RAG recall on every
-    // swipe retry. Fall back to role-based counting (!is_user && !is_system),
-    // the same coordinate system buildLastUserAnchorFromMessages uses for
-    // anchorAssistantFloor, so the preserve check compares like with like.
+    // and would return null. Count assistant-role messages up to targetIndex
+    // without skipping `is_system` so `/hide` on earlier turns never drifts
+    // the fallback seq relative to extractable seq.
     const target = source[targetIndex];
     if (target && !target.is_user && !target.is_system) {
         let roleAssistantSeq = 0;
         for (let i = 0; i <= targetIndex && i < source.length; i++) {
             const message = source[i];
-            if (message && !message.is_user && !message.is_system) {
+            if (message && !message.is_user) {
                 roleAssistantSeq += 1;
             }
         }
         return roleAssistantSeq;
     }
     return null;
+}
+
+export function findFirstAffectedAssistantSeqAfterDeletion(context, deletedFromIndex) {
+    const idx = Number(deletedFromIndex);
+    if (!Number.isInteger(idx) || idx < 0) {
+        return null;
+    }
+    const source = Array.isArray(context?.chat) ? context.chat : [];
+    const limit = Math.min(idx, source.length);
+    let priorExtractable = 0;
+    for (let i = 0; i < limit; i += 1) {
+        if (isExtractableAssistantMessage(source[i])) {
+            priorExtractable += 1;
+        }
+    }
+    return priorExtractable + 1;
 }
 
 function getNodeTypeSchemaMap(settings, context = null) {
@@ -6285,22 +6298,19 @@ function buildLastUserAnchorFromMessages(messages) {
     }
     for (let i = messages.length - 1; i >= 0; i--) {
         const message = messages[i];
-        if (!message || message.is_system) {
+        if (!message || !message.is_user) {
             continue;
         }
-        if (!message.is_user) {
-            continue;
+        let assistantFloor = 0;
+        for (let j = 0; j <= i; j += 1) {
+            if (isExtractableAssistantMessage(messages[j])) {
+                assistantFloor += 1;
+            }
         }
-        const playableFloor = messages
-            .slice(0, i + 1)
-            .reduce((count, item) => count + (item && !item.is_system ? 1 : 0), 0);
-        const assistantFloor = messages
-            .slice(0, i + 1)
-            .reduce((count, item) => count + (item && !item.is_system && !item.is_user ? 1 : 0), 0);
         const text = String(message.mes ?? '');
         return {
+            chatIndex: i,
             floor: i + 1,
-            playableFloor,
             assistantFloor,
             hash: String(getStringHash(text)),
         };
@@ -6334,22 +6344,25 @@ function canReuseLatestRecallSnapshot(chatKey, anchor) {
     }
     const storedFloor = Number(latestRecallSnapshot.anchorFloor);
     const incomingFloor = Number(anchor.floor);
-    const storedPlayableFloor = Number(latestRecallSnapshot.anchorPlayableFloor);
-    const incomingPlayableFloor = Number(anchor.playableFloor);
-    const floorMatched = Number.isFinite(storedPlayableFloor) && Number.isFinite(incomingPlayableFloor)
-        ? storedPlayableFloor === incomingPlayableFloor
-        : storedFloor === incomingFloor;
-    return floorMatched
+    return Number.isFinite(storedFloor)
+        && storedFloor > 0
+        && storedFloor === incomingFloor
         && String(latestRecallSnapshot.anchorHash || '') === String(anchor.hash || '');
 }
 
-function shouldPreserveLatestRecallSnapshotForAssistantMutation(context, fromSeq) {
+function shouldPreserveLatestRecallSnapshotForAssistantMutation(context, fromSeq, fromChatIndex = null) {
     if (!latestRecallSnapshot || typeof latestRecallSnapshot !== 'object') {
         return false;
     }
     const chatKey = getChatKey(context);
     if (String(latestRecallSnapshot.chatKey || '') !== String(chatKey || '')) {
         return false;
+    }
+    const anchorChatIndex = Number.isInteger(latestRecallSnapshot.anchorChatIndex)
+        ? latestRecallSnapshot.anchorChatIndex
+        : (Number.isInteger(latestRecallSnapshot.anchorFloor) ? latestRecallSnapshot.anchorFloor - 1 : -1);
+    if (Number.isInteger(fromChatIndex) && fromChatIndex >= 0 && anchorChatIndex >= 0) {
+        return fromChatIndex > anchorChatIndex;
     }
     const anchorAssistantFloor = Number(latestRecallSnapshot.anchorAssistantFloor);
     const affectedAssistantSeq = Number(fromSeq);
@@ -8533,8 +8546,8 @@ async function injectMemoryPrompts(context, payload) {
     latestRecallSnapshot = anchor
         ? {
             chatKey,
+            anchorChatIndex: anchor.chatIndex,
             anchorFloor: anchor.floor,
-            anchorPlayableFloor: anchor.playableFloor,
             anchorAssistantFloor: anchor.assistantFloor,
             anchorHash: anchor.hash,
             blocks: structuredClone(blocks),
@@ -10413,7 +10426,7 @@ async function refreshMemoryStoreCacheFromFloorState(runtimeContext, chatKey) {
  * `eventSource.emit`), so `refreshMemoryStoreCacheFromFloorState` replays
  * the post-truncate / post-swipe log.
  */
-async function applyMutationInvalidationImpl(fromSeq = null, { scheduleReplay = false, kind = 'delete' } = {}) {
+async function applyMutationInvalidationImpl(fromSeq = null, { scheduleReplay = false, kind = 'delete', fromChatIndex = null } = {}) {
     const liveContext = getContext();
     const chatKey = getChatKey(liveContext);
     if (!chatKey || chatKey === 'invalid_target') {
@@ -10423,8 +10436,15 @@ async function applyMutationInvalidationImpl(fromSeq = null, { scheduleReplay = 
     const normalizedFromSeq = Number.isFinite(Number(fromSeq)) && Number(fromSeq) > 0
         ? Math.max(1, Math.floor(Number(fromSeq)))
         : null;
+    const normalizedFromChatIndex = Number.isInteger(fromChatIndex) && fromChatIndex >= 0
+        ? fromChatIndex
+        : null;
     const isCurrentChat = getChatKey(liveContext) === chatKey;
-    const preserveLatestRecallSnapshot = shouldPreserveLatestRecallSnapshotForAssistantMutation(liveContext, normalizedFromSeq);
+    const preserveLatestRecallSnapshot = shouldPreserveLatestRecallSnapshotForAssistantMutation(
+        liveContext,
+        normalizedFromSeq,
+        normalizedFromChatIndex,
+    );
     if (!preserveLatestRecallSnapshot) {
         latestRecallSnapshot = null;
     }
@@ -10564,9 +10584,9 @@ function applyMutationInvalidation(fromSeq = null, opts = {}) {
 //   'refresh': fromSeq's content changed in place (swipe / continue /
 //              append / appendfinal). That seq needs to be re-extracted
 //              against the new text, so we also flag a rerun.
-function scheduleMutationInvalidation(fromSeq, kind = 'delete') {
+function scheduleMutationInvalidation(fromSeq, kind = 'delete', fromChatIndex = null) {
     queueMicrotask(() => {
-        applyMutationInvalidation(fromSeq, { scheduleReplay: true, kind })
+        applyMutationInvalidation(fromSeq, { scheduleReplay: true, kind, fromChatIndex })
             .catch(error => {
                 console.error(`[${MODULE_NAME}] applyMutationInvalidation failed`, error);
             });
@@ -10883,12 +10903,20 @@ jQuery(async () => {
     // `pendingMutationInvalidation` — see `_handleWiBeforeScan`.
     context.eventSource.on(context.eventTypes.MESSAGE_DELETED, (_messageCount, mutationMeta) => {
         const runtimeContext = getContext();
-        const assistantFromSeq = Number(mutationMeta?.deletedAssistantSeqFrom || 0);
-        const playableFromSeq = Number(mutationMeta?.deletedPlayableSeqFrom || 0);
-        const fromSeq = Number.isFinite(assistantFromSeq) && assistantFromSeq > 0
-            ? assistantFromSeq
-            : findAssistantSeqFromPlayableSeq(runtimeContext, playableFromSeq);
-        scheduleMutationInvalidation(fromSeq, 'delete');
+        const deletedFromIndex = Number.isInteger(mutationMeta?.deletedFromIndex) && mutationMeta.deletedFromIndex >= 0
+            ? mutationMeta.deletedFromIndex
+            : null;
+        let fromSeq = null;
+        if (deletedFromIndex !== null) {
+            fromSeq = findFirstAffectedAssistantSeqAfterDeletion(runtimeContext, deletedFromIndex);
+        } else {
+            const assistantFromSeq = Number(mutationMeta?.deletedAssistantSeqFrom || 0);
+            const playableFromSeq = Number(mutationMeta?.deletedPlayableSeqFrom || 0);
+            fromSeq = Number.isFinite(assistantFromSeq) && assistantFromSeq > 0
+                ? assistantFromSeq
+                : findAssistantSeqFromPlayableSeq(runtimeContext, playableFromSeq);
+        }
+        scheduleMutationInvalidation(fromSeq, 'delete', deletedFromIndex);
     });
     if (context.eventTypes.MESSAGE_SWIPED) {
         context.eventSource.on(context.eventTypes.MESSAGE_SWIPED, (messageId, _meta) => {
@@ -10898,7 +10926,8 @@ jQuery(async () => {
             // type='first_message' filter in the MESSAGE_RECEIVED branch below.
             if (Number(messageId) === 0) return;
             const fromSeq = findAffectedAssistantSeqFromMessageIndex(getContext(), messageId);
-            scheduleMutationInvalidation(fromSeq, 'refresh');
+            const fromChatIndex = Number.isInteger(Number(messageId)) && Number(messageId) >= 0 ? Number(messageId) : null;
+            scheduleMutationInvalidation(fromSeq, 'refresh', fromChatIndex);
         });
     }
     if (context.eventTypes.MESSAGE_RECEIVED) {
@@ -10908,7 +10937,8 @@ jQuery(async () => {
                 return;
             }
             const fromSeq = findAffectedAssistantSeqFromMessageIndex(getContext(), messageId);
-            scheduleMutationInvalidation(fromSeq, 'refresh');
+            const fromChatIndex = Number.isInteger(Number(messageId)) && Number(messageId) >= 0 ? Number(messageId) : null;
+            scheduleMutationInvalidation(fromSeq, 'refresh', fromChatIndex);
         });
     }
     context.eventSource.on(context.eventTypes.CHAT_CHANGED, async () => {

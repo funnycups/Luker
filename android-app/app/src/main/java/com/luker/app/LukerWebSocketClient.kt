@@ -3,6 +3,7 @@
 
 package com.luker.app
 
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -32,11 +33,13 @@ import kotlin.experimental.xor
  * because a heap-snapshot chunk is a slice of the whole snapshot text.
  */
 class LukerWebSocketClient(
-    private val input: InputStream,
-    private val output: OutputStream,
+    input: InputStream,
+    output: OutputStream,
     private val maxMessageBytes: Int = DEFAULT_MAX_MESSAGE_BYTES,
 ) {
-    private val din = DataInputStream(input)
+    private val bufferedInput: InputStream =
+        if (input is BufferedInputStream) input else BufferedInputStream(input, INPUT_BUFFER_BYTES)
+    private val din = DataInputStream(bufferedInput)
     private val dout = DataOutputStream(output)
     private val random = SecureRandom()
 
@@ -47,6 +50,7 @@ class LukerWebSocketClient(
         private const val OPCODE_CLOSE: Byte = 0x8
         private const val OPCODE_PING: Byte = 0x9
         private const val OPCODE_PONG: Byte = 0xA.toByte()
+        private const val INPUT_BUFFER_BYTES = 64 * 1024
         const val DEFAULT_MAX_MESSAGE_BYTES = 1024 * 1024
     }
 
@@ -84,7 +88,7 @@ class LukerWebSocketClient(
         val buf = ByteArrayOutputStream()
         var prev = -1
         while (true) {
-            val b = input.read()
+            val b = bufferedInput.read()
             if (b == -1) return if (buf.size() == 0) null else buf.toString("ISO-8859-1")
             if (prev == '\r'.code && b == '\n'.code) {
                 val bytes = buf.toByteArray()
@@ -130,11 +134,13 @@ class LukerWebSocketClient(
     }
 
     /**
-     * Reads a complete (possibly fragmented) text message. Handles auto-pong.
+     * Reads a complete (possibly fragmented) text message as raw UTF-8 bytes.
+     * Unfragmented single-frame messages return the frame payload directly
+     * without copying through an intermediate buffer. Handles auto-pong.
      * Throws IOException on close, binary opcode, oversize, or masked server frame.
      */
-    fun readMessage(): String {
-        val assembled = ByteArrayOutputStream()
+    fun readMessageBytes(): ByteArray {
+        var assembled: ByteArrayOutputStream? = null
         var expectedOpcode: Byte = -1
         while (true) {
             val b0 = din.readUnsignedByte()
@@ -155,6 +161,7 @@ class LukerWebSocketClient(
                 OPCODE_CLOSE -> throw IOException("ws-read: close frame received")
                 OPCODE_TEXT -> {
                     if (expectedOpcode.toInt() != -1) throw IOException("ws-read: new data frame during fragmentation")
+                    if (fin) return payload
                     expectedOpcode = OPCODE_TEXT
                 }
                 OPCODE_CONT -> {
@@ -163,11 +170,18 @@ class LukerWebSocketClient(
                 OPCODE_BIN -> throw IOException("ws-read: binary opcode not supported")
                 else -> throw IOException("ws-read: unknown opcode ${opcode.toInt()}")
             }
-            if (assembled.size() + payload.size > maxMessageBytes) {
+            val buf = assembled ?: ByteArrayOutputStream(payload.size * 2).also { assembled = it }
+            if (buf.size() + payload.size > maxMessageBytes) {
                 throw IOException("ws-read: assembled message exceeds $maxMessageBytes bytes")
             }
-            assembled.write(payload)
-            if (fin) return assembled.toString("UTF-8")
+            buf.write(payload)
+            if (fin) return buf.toByteArray()
         }
     }
+
+    /**
+     * Reads a complete (possibly fragmented) text message. Handles auto-pong.
+     * Throws IOException on close, binary opcode, oversize, or masked server frame.
+     */
+    fun readMessage(): String = String(readMessageBytes(), Charsets.UTF_8)
 }

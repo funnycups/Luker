@@ -479,6 +479,30 @@ export interface ServerPluginChatsApi {
             syncGate?: boolean;
         },
     ): Promise<{ sanitizedFileName: string }>;
+    renameCharacterChats(
+        owner: PluginUserOwner,
+        options: {
+            avatarUrl: string;
+            newName: string;
+            previousDisplayName?: string;
+            renameChatFiles?: boolean;
+            activeChat?: string;
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        updatedCount: number;
+        renamedFiles: Array<{
+            oldBase: string;
+            newBase: string;
+            oldFileName: string;
+            newFileName: string;
+        }>;
+        failedFiles: Array<{
+            file_name: string;
+            error: string;
+        }>;
+        renamedActiveChat: string | null;
+    }>;
     deleteChat(
         owner: PluginUserOwner,
         target: PluginChatTarget,

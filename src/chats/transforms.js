@@ -283,38 +283,68 @@ function getTopLevelMessageIndex(pointerPath) {
  * @returns {object[]}
  */
 export function buildIdempotentMessagePatchOperations(currentMessages, operations) {
-    const sourceMessages = Array.isArray(currentMessages) ? _.cloneDeep(currentMessages) : [];
     const normalizedOperations = Array.isArray(operations) ? operations : [];
+    if (normalizedOperations.length === 0) {
+        return [];
+    }
+
+    let workingMessages = Array.isArray(currentMessages) ? currentMessages.slice() : [];
+    const clonedMessages = new WeakSet();
+    const ensureMessageCloned = (idx) => {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= workingMessages.length) {
+            return;
+        }
+        const entry = workingMessages[idx];
+        if (entry && typeof entry === 'object' && !clonedMessages.has(entry)) {
+            const cloned = _.cloneDeep(entry);
+            workingMessages[idx] = cloned;
+            if (cloned && typeof cloned === 'object') {
+                clonedMessages.add(cloned);
+            }
+        }
+    };
 
     /** @type {object[]} */
     const rewritten = [];
-    let workingMessages = sourceMessages;
 
     for (const operation of normalizedOperations) {
         let nextOperation = operation;
+        let opName = '';
+        let topIndex = null;
         if (_.isObjectLike(operation)) {
-            const opName = String(operation.op || '').trim().toLowerCase();
-            const index = getTopLevelMessageIndex(operation.path);
+            opName = String(operation.op || '').trim().toLowerCase();
+            topIndex = getTopLevelMessageIndex(operation.path);
 
             if (opName === 'add'
-                && Number.isInteger(index)
-                && index >= 0
-                && index < workingMessages.length
+                && Number.isInteger(topIndex)
+                && topIndex >= 0
+                && topIndex < workingMessages.length
                 && isChatMessageLike(operation.value)
-                && isChatMessageLike(workingMessages[index])
-                && _.isEqual(workingMessages[index], operation.value)) {
+                && isChatMessageLike(workingMessages[topIndex])
+                && _.isEqual(workingMessages[topIndex], operation.value)) {
                 nextOperation = {
                     op: 'test',
-                    path: `/${index}`,
-                    value: _.cloneDeep(workingMessages[index]),
+                    path: `/${topIndex}`,
+                    value: _.cloneDeep(workingMessages[topIndex]),
                 };
+                opName = 'test';
             }
         }
 
         rewritten.push(nextOperation);
 
+        if (opName !== 'test') {
+            if (Number.isInteger(topIndex)) {
+                ensureMessageCloned(topIndex);
+            } else if (opName !== 'add' || nextOperation?.path !== '/-') {
+                for (let i = 0; i < workingMessages.length; i++) {
+                    ensureMessageCloned(i);
+                }
+            }
+        }
+
         try {
-            const patchResult = applyJsonPatch(workingMessages, [nextOperation], true, false);
+            const patchResult = applyJsonPatch(workingMessages, [nextOperation], true, true);
             if (Array.isArray(patchResult?.newDocument)) {
                 workingMessages = patchResult.newDocument;
             }

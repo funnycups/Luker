@@ -512,7 +512,7 @@ function wirePresetLibraryMigrationPersist() {
  * No-op when the imported card has no orchestrator data or no embedded
  * tools — the popup is only shown when there is something to review.
  */
-async function reviewImportedCardCustomTools(avatar) {
+async function reviewImportedCardCustomTools(avatar, { previousExt = null } = {}) {
     const target = String(avatar || '').trim();
     if (!target) return;
     const ctx = getContext();
@@ -522,6 +522,12 @@ async function reviewImportedCardCustomTools(avatar) {
     if (!ext || typeof ext !== 'object') return;
     const { tools } = collectCustomToolsFromCardExtension(ext);
     if (tools.length === 0) return;
+    if (previousExt && typeof previousExt === 'object') {
+        const previousTools = collectCustomToolsFromCardExtension(previousExt).tools;
+        if (JSON.stringify(tools) === JSON.stringify(previousTools)) {
+            return;
+        }
+    }
 
     const decision = await reviewIncomingCustomTools({ tools, t: i18n });
     const plan = planImportedCardCustomToolsReview(ext, decision);
@@ -557,7 +563,8 @@ function buildOrchestratorResultEventPayload(context, payload, status, options =
         generationType,
         chatKey,
         at: new Date().toISOString(),
-        anchorPlayableFloor: Number(entry?.anchorPlayableFloor || 0),
+        anchorChatIndex: entry ? entry.anchorChatIndex : -1,
+        anchorFloor: Number(entry?.anchorFloor || 0),
         anchorHash: String(sameChatSnapshot?.anchorHash || ''),
         capsuleText: String(entry?.injectedText || ''),
         stageOutputs: sameChatSnapshot && Array.isArray(sameChatSnapshot.stageOutputs)
@@ -1236,8 +1243,8 @@ function notifyError(message) {
 function buildLatestOrchestrationStateSummary(context) {
     const entry = getLatestOrchestrationEntry(context);
     const anchorCount = getLoadedOrchestrationHistoryAnchors(context).length;
-    if (entry?.anchorPlayableFloor) {
-        return i18nFormat('Last run state: user turn ${0} · stored anchors ${1}', entry.anchorPlayableFloor, anchorCount);
+    if (entry?.anchorFloor) {
+        return i18nFormat('Last run state: user turn ${0} · stored anchors ${1}', entry.anchorFloor, anchorCount);
     }
     if (anchorCount > 0) {
         return i18nFormat('Last run state: none · stored anchors ${0}', anchorCount);
@@ -4458,6 +4465,17 @@ jQuery(() => {
                 await reviewImportedCardCustomTools(payload?.avatar);
             } catch (err) {
                 console.warn(`[${MODULE_NAME}] CHARACTER_IMPORTED review failed:`, err);
+            }
+        });
+    }
+    if (context.eventTypes?.CHARACTER_REPLACED) {
+        context.eventSource.on(context.eventTypes.CHARACTER_REPLACED, async (payload) => {
+            try {
+                const avatar = payload?.detail?.character?.avatar;
+                const previousExt = payload?.detail?.previousCharacter?.data?.extensions?.[MODULE_NAME] ?? null;
+                await reviewImportedCardCustomTools(avatar, { previousExt });
+            } catch (err) {
+                console.warn(`[${MODULE_NAME}] CHARACTER_REPLACED review failed:`, err);
             }
         });
     }

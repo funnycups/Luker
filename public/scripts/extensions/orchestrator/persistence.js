@@ -5,11 +5,14 @@
  * `luker_orchestrator_state` listing anchor playable floors, plus one
  * sidecar namespace `luker_orchestrator_anchor_<N>` per anchor) with a
  * single floor-state-managed data namespace `luker_orchestrator_anchors`
- * whose contents are `{ [playableFloor]: snapshot }`.
+ * whose contents are `{ [chatIndex]: snapshot }`.
  *
  * Each commit tags itself at `(userMessageChatIndex, userMessageSwipeId)`
- * and applies one `add /<playableFloor>` patch op. This shape means:
+ * and applies one `add /<chatIndex>` patch op. Keying by 0-based
+ * `chatIndex` matches `floor-state`'s own `commit.floor` invariant:
  *
+ *   - `/hide` toggling `is_system` on earlier messages does NOT shift
+ *     `chatIndex`, so prior snapshots remain valid and never collide
  *   - swipe of the anchored user turn → commit filtered out by floor-state's
  *     swipe map → the snapshot disappears, exactly what we want
  *   - tail truncation past the anchored floor → commit filtered out by
@@ -26,16 +29,19 @@
  * overwritten by a new orchestration; it buys ~150 lines of removed range-
  * invalidation code.
  *
- * Legacy upgrade is one-shot per chat: on first load we read the legacy
- * namespaces, replay each anchor as a floor-state commit, and delete the
- * legacy data. A `__schema` sidecar marks the migration complete so the
- * upgrade is idempotent across reloads.
+ * Legacy upgrade is one-shot per chat (schema v0 → v2 and v1 → v2):
+ *   - v0 (pre-floor-state sidecars) replays each legacy anchor directly
+ *     at its resolved 0-based `chatIndex` and deletes the legacy sidecars.
+ *   - v1 (floor-state logs keyed by `/<playableFloor>`) rewrites every
+ *     surviving commit's patch path to `/<commit.floor>` via `fs.reset()`,
+ *     recovering any turns that had collided under sliding-window `/hide`.
+ * A `__schema` sidecar marks `SCHEMA_VERSION` complete so the upgrade is
+ * idempotent across reloads.
  */
 
 import {
-    getPlayableMessageAt,
     isStoredOrchestrationSnapshotValidForMessages,
-    normalizeAnchorPlayableFloor,
+    normalizeAnchorChatIndex,
     normalizeOrchestrationSnapshot,
 } from './anchors.js';
 import { DEFAULT_LOOP_SYSTEM_PROMPT } from './loop-default-prompt.js';
@@ -45,10 +51,11 @@ import { STATE_ERROR_REASONS } from '../../lib/state-errors.js';
 import { sanitizeLorebookFilter } from './lorebook-filter.js';
 
 const STATE_NAMESPACE = 'luker_orchestrator_anchors';
+const FLOOR_LOG_NAMESPACE = `${STATE_NAMESPACE}__floor_log`;
 const SCHEMA_NAMESPACE = `${STATE_NAMESPACE}__schema`;
 const LEGACY_INDEX_NAMESPACE = 'luker_orchestrator_state';
 const LEGACY_ANCHOR_NAMESPACE_PREFIX = 'luker_orchestrator_anchor_';
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 /**
  * Canonical Layer-2 memory tool names. Mirrors the `MEMORY_TOOL_NAMES`
@@ -642,8 +649,35 @@ export function resetFloorStateInstanceForTesting() {
     floorStatePromise = null;
 }
 
+// Legacy v0 sidecars (`luker_orchestrator_anchor_<playableFloor>`) were keyed
+// by 1-based non-system message ordinal. Keep these two helpers scoped strictly
+// to the one-shot v0 migration so live code never reaches for playableFloor.
+function normalizeLegacyPlayableFloor(value) {
+    return Math.max(0, Math.floor(Number(value) || 0));
+}
+
+function getLegacyPlayableMessageAt(messages, playableFloor) {
+    const source = Array.isArray(messages) ? messages : [];
+    const target = normalizeLegacyPlayableFloor(playableFloor);
+    if (!target) {
+        return null;
+    }
+    let playableSeq = 0;
+    for (let index = 0; index < source.length; index += 1) {
+        const message = source[index];
+        if (!message || message.is_system) {
+            continue;
+        }
+        playableSeq += 1;
+        if (playableSeq === target) {
+            return { index, message };
+        }
+    }
+    return null;
+}
+
 function getLegacyAnchorNamespace(playableFloor) {
-    const normalized = normalizeAnchorPlayableFloor(playableFloor);
+    const normalized = normalizeLegacyPlayableFloor(playableFloor);
     if (!normalized) return '';
     return `${LEGACY_ANCHOR_NAMESPACE_PREFIX}${normalized}`;
 }
@@ -694,7 +728,7 @@ async function readLegacyOrchestratorState(context) {
     const rawAnchors = Array.isArray(indexPayload.anchors) ? indexPayload.anchors : [];
     const anchors = [];
     for (const raw of rawAnchors) {
-        const normalized = normalizeAnchorPlayableFloor(raw);
+        const normalized = normalizeLegacyPlayableFloor(raw);
         if (normalized > 0 && !anchors.includes(normalized)) {
             anchors.push(normalized);
         }
@@ -719,7 +753,7 @@ async function readLegacyOrchestratorState(context) {
 
     let legacySnapshot = null;
     if (indexPayload.snapshot && typeof indexPayload.snapshot === 'object') {
-        const playableFloor = normalizeAnchorPlayableFloor(
+        const playableFloor = normalizeLegacyPlayableFloor(
             indexPayload.snapshot.anchorPlayableFloor || indexPayload.snapshot.anchorFloor,
         );
         const normalized = normalizeOrchestrationSnapshot(indexPayload.snapshot);
@@ -760,16 +794,10 @@ async function deleteLegacyOrchestratorState(context, anchors) {
 }
 
 /**
- * Replay each legacy anchor as a floor-state commit tagged at the user
- * message that owns that playable floor. Anchors whose user message
- * cannot be located in the current chat (e.g. truncated since the
- * snapshot was taken) are dropped.
- *
- * Returns `{ committed, skipped }` so callers can log progress. Aborts
- * early (returning the partial counts) when fs.patch reports
- * REPLAY_BROKEN / INSTANCE_DESTROYED / LOG_WRITE_FAILED — those reasons
- * indicate the floor-state instance itself is wedged and continuing
- * would just rack up more failures.
+ * Replay each legacy v0 anchor as a v2 floor-state commit keyed by the
+ * resolved 0-based `chatIndex`. Anchors whose user message cannot be
+ * located in the current chat (e.g. truncated since the snapshot was
+ * taken) are dropped.
  */
 async function replayLegacyAnchorsAsCommits(context, fs, legacy) {
     const messages = Array.isArray(context?.chat) ? context.chat : [];
@@ -778,12 +806,12 @@ async function replayLegacyAnchorsAsCommits(context, fs, legacy) {
     for (const playableFloor of legacy.anchors) {
         const snapshot = legacy.snapshots.get(playableFloor);
         if (!snapshot) continue;
-        const target = getPlayableMessageAt(messages, playableFloor);
+        const target = getLegacyPlayableMessageAt(messages, playableFloor);
         if (!target?.message || !target.message.is_user) continue;
         const swipeIdRaw = target.message.swipe_id;
         const swipeId = Number.isInteger(swipeIdRaw) && swipeIdRaw >= 0 ? swipeIdRaw : 0;
         const result = await fs.patch(
-            [{ op: 'add', path: `/${playableFloor}`, value: snapshot }],
+            [{ op: 'add', path: `/${target.index}`, value: snapshot }],
             { floor: target.index, swipeId },
         );
         if (result.ok) {
@@ -803,16 +831,70 @@ async function replayLegacyAnchorsAsCommits(context, fs, legacy) {
 }
 
 /**
- * One-shot legacy upgrade. Idempotent — when the schema sidecar already
- * records `SCHEMA_VERSION`, returns immediately without I/O on the
- * legacy namespaces. Safe to call from any chat-loaded entry point.
- *
- * Order is "read legacy → write commits → write schema marker → delete
- * legacy". A crash before the schema marker is written means the next
- * startup re-runs the migration; the commit log is overwrite-only at
- * (floor, swipeId) so the replay is benign. A crash before the legacy
- * delete leaves orphan namespaces that the post-migration code never
- * reads; they are reaped on the next successful migration attempt.
+ * Rewrite a schema-v1 floor-state commit log whose patch paths used
+ * `/<playableFloor>` so every surviving commit writes to `/<commit.floor>`
+ * (0-based `chatIndex`). Because each v1 commit already recorded its true
+ * `commit.floor`, this also recovers historical turns whose `/playableFloor`
+ * keys collided under sliding-window `/hide`.
+ */
+async function migrateV1FloorLogToChatIndexKeys(context) {
+    if (typeof context?.getChatState !== 'function') {
+        await writeSchemaVersion(context, SCHEMA_VERSION);
+        return { migrated: false, reason: 'no-legacy-data' };
+    }
+    const logResult = await context.getChatState(FLOOR_LOG_NAMESPACE, {});
+    if (!logResult.ok) {
+        console.warn(`[orchestrator] v1 floor-log read failed (reason=${logResult.reason}, hint=${logResult.hint})`);
+        throw new Error(`[orchestrator] v1 floor-log unreadable: ${logResult.hint}`);
+    }
+    const rawCommits = Array.isArray(logResult.state?.commits) ? logResult.state.commits : [];
+    if (rawCommits.length === 0) {
+        await writeSchemaVersion(context, SCHEMA_VERSION);
+        return { migrated: false, reason: 'no-legacy-data' };
+    }
+
+    const messages = Array.isArray(context?.chat) ? context.chat : [];
+    if (messages.length === 0) {
+        return { migrated: false, reason: 'chat-not-loaded' };
+    }
+
+    const migratedCommits = [];
+    for (const commit of rawCommits) {
+        const floor = Number(commit?.floor);
+        const swipeId = Number(commit?.swipeId);
+        if (!Number.isInteger(floor) || floor < 0 || floor >= messages.length) continue;
+        if (!Number.isInteger(swipeId) || swipeId < 0) continue;
+        if (!Array.isArray(commit?.patches)) continue;
+
+        const rewrittenPatches = [];
+        for (const op of commit.patches) {
+            if (op?.op !== 'add' && op?.op !== 'replace') continue;
+            const normalized = normalizeOrchestrationSnapshot(op.value);
+            if (!normalized) continue;
+            rewrittenPatches.push({ op: 'add', path: `/${floor}`, value: normalized });
+        }
+        if (rewrittenPatches.length > 0) {
+            migratedCommits.push({ floor, swipeId, patches: rewrittenPatches });
+        }
+    }
+
+    const fs = await getFloorStateInstance(context);
+    await fs.ready();
+    const resetResult = await fs.reset(migratedCommits);
+    if (!resetResult.ok) {
+        console.warn(`[orchestrator] v1→v2 floor-log reset failed (reason=${resetResult.reason}, hint=${resetResult.hint})`);
+        throw new Error(`[orchestrator] v1→v2 floor-log reset failed: ${resetResult.hint || resetResult.reason}`);
+    }
+
+    await writeSchemaVersion(context, SCHEMA_VERSION);
+    return { migrated: true, committed: migratedCommits.length };
+}
+
+/**
+ * One-shot legacy upgrade (v0 → v2 and v1 → v2). Idempotent — when the
+ * schema sidecar already records `SCHEMA_VERSION`, returns immediately
+ * without I/O on legacy namespaces. Safe to call from any chat-loaded
+ * entry point.
  */
 export async function migrateLegacyAnchorsIfNeeded(context) {
     const currentVersion = await readSchemaVersion(context);
@@ -820,20 +902,21 @@ export async function migrateLegacyAnchorsIfNeeded(context) {
         return { migrated: false, reason: 'already-migrated' };
     }
 
-    const legacy = await readLegacyOrchestratorState(context);
-    if (!legacy) {
-        await writeSchemaVersion(context, SCHEMA_VERSION);
-        return { migrated: false, reason: 'no-legacy-data' };
+    if (currentVersion < 1) {
+        const legacy = await readLegacyOrchestratorState(context);
+        if (legacy) {
+            const fs = await getFloorStateInstance(context);
+            await fs.ready();
+            const { committed } = await replayLegacyAnchorsAsCommits(context, fs, legacy);
+
+            await writeSchemaVersion(context, SCHEMA_VERSION);
+            await deleteLegacyOrchestratorState(context, legacy.anchors);
+
+            return { migrated: true, committed, anchors: legacy.anchors.slice() };
+        }
     }
 
-    const fs = await getFloorStateInstance(context);
-    await fs.ready();
-    const { committed } = await replayLegacyAnchorsAsCommits(context, fs, legacy);
-
-    await writeSchemaVersion(context, SCHEMA_VERSION);
-    await deleteLegacyOrchestratorState(context, legacy.anchors);
-
-    return { migrated: true, committed, anchors: legacy.anchors.slice() };
+    return migrateV1FloorLogToChatIndexKeys(context);
 }
 
 /**
@@ -853,28 +936,23 @@ export async function loadAnchorMap(context) {
 }
 
 /**
- * Write a freshly-completed orchestration snapshot. The commit's
- * (floor, swipeId) tag is derived from the anchor's owning user message
- * so floor-state's structural-event handlers can correctly invalidate it
- * later.
+ * Write a freshly-completed orchestration snapshot. Both the data map
+ * key (`/${chatIndex}`) and the floor-state commit tag `(floor, swipeId)`
+ * use the anchored user message's 0-based `chatIndex`.
  *
  * Returns a state envelope: `{ ok: false, reason, hint }` when the anchor
- * is incomplete (missing chatIndex / playableFloor) or the snapshot
- * cannot be normalized, otherwise the envelope returned by `fs.patch`
- * (`{ ok: true, updated: boolean }` on success, or
- * `{ ok: false, reason, hint }` on failure). Callers should branch on
- * `result.ok` and surface non-ok envelopes to the UI as soft errors.
+ * is incomplete (missing / negative chatIndex) or the snapshot cannot be
+ * normalized, otherwise the envelope returned by `fs.patch`.
  *
  * @param {object} context
- * @param {{ playableFloor: number, chatIndex: number, swipeId: number, hash: string }} anchor
+ * @param {{ chatIndex: number, swipeId: number, hash: string }} anchor
  * @param {{ anchorHash: string, capsuleText: string, stageOutputs: object[] }} snapshot
  * @returns {Promise<{ ok: boolean, updated?: boolean, reason?: string, hint?: string }>}
  */
 export async function commitAnchorSnapshot(context, anchor, snapshot) {
-    const playableFloor = normalizeAnchorPlayableFloor(anchor?.playableFloor);
-    const chatIndex = Number(anchor?.chatIndex);
+    const chatIndex = normalizeAnchorChatIndex(anchor?.chatIndex);
     const swipeId = Number(anchor?.swipeId);
-    if (!playableFloor || !Number.isInteger(chatIndex) || chatIndex < 0) {
+    if (chatIndex < 0) {
         return { ok: false, reason: 'VALIDATION_ARGS', hint: 'invalid anchor coordinates' };
     }
     const normalizedSnapshot = normalizeOrchestrationSnapshot(snapshot);
@@ -883,34 +961,33 @@ export async function commitAnchorSnapshot(context, anchor, snapshot) {
     }
     const fs = await getFloorStateInstance(context);
     return fs.patch(
-        [{ op: 'add', path: `/${playableFloor}`, value: normalizedSnapshot }],
+        [{ op: 'add', path: `/${chatIndex}`, value: normalizedSnapshot }],
         { floor: chatIndex, swipeId: Number.isInteger(swipeId) && swipeId >= 0 ? swipeId : 0 },
     );
 }
 
 /**
  * Convenience: pick the latest still-valid snapshot from the data map
- * given the current chat. "Valid" = stored playable floor still points
- * at a user message AND the stored anchorHash matches the live message
- * text. Used to populate the in-memory cache that drives capsule
- * injection and UI rendering.
+ * given the current chat. "Valid" = stored 0-based `chatIndex` still
+ * points at a user message AND the stored `anchorHash` matches the live
+ * message text (independent of `is_system`).
  *
  * @param {object} context
  * @param {Object<number, object>} anchorMap
- * @returns {{ playableFloor: number, snapshot: object } | null}
+ * @returns {{ chatIndex: number, snapshot: object } | null}
  */
 export function pickLatestValidSnapshot(context, anchorMap) {
     if (!anchorMap || typeof anchorMap !== 'object') return null;
     const messages = Array.isArray(context?.chat) ? context.chat : [];
-    const sortedFloors = Object.keys(anchorMap)
-        .map(Number)
-        .filter(Number.isInteger)
+    const sortedIndices = Object.keys(anchorMap)
+        .map(normalizeAnchorChatIndex)
+        .filter((index) => index >= 0)
         .sort((a, b) => b - a);
-    for (const playableFloor of sortedFloors) {
-        const snapshot = normalizeOrchestrationSnapshot(anchorMap[playableFloor]);
+    for (const chatIndex of sortedIndices) {
+        const snapshot = normalizeOrchestrationSnapshot(anchorMap[chatIndex]);
         if (!snapshot) continue;
-        if (isStoredOrchestrationSnapshotValidForMessages(playableFloor, snapshot, messages)) {
-            return { playableFloor, snapshot };
+        if (isStoredOrchestrationSnapshotValidForMessages(chatIndex, snapshot, messages)) {
+            return { chatIndex, snapshot };
         }
     }
     return null;
@@ -918,6 +995,7 @@ export function pickLatestValidSnapshot(context, anchorMap) {
 
 export const constants = Object.freeze({
     STATE_NAMESPACE,
+    FLOOR_LOG_NAMESPACE,
     SCHEMA_NAMESPACE,
     LEGACY_INDEX_NAMESPACE,
     LEGACY_ANCHOR_NAMESPACE_PREFIX,

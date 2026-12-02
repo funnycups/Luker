@@ -1401,6 +1401,168 @@ export async function renameChat(
 }
 
 /**
+ * Updates character message names across all chats of a character and optionally
+ * renames auto-generated chat files carrying the previous display-name prefix.
+ * Runs server-side against ChatRepo so large chat histories do not round-trip
+ * through the browser.
+ *
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {{
+ *   avatarUrl: string,
+ *   newName: string,
+ *   previousDisplayName?: string,
+ *   renameChatFiles?: boolean,
+ *   activeChat?: string,
+ *   syncGate?: boolean,
+ * }} options
+ * @returns {Promise<{
+ *   updatedCount: number,
+ *   renamedFiles: Array<{ oldBase: string, newBase: string, oldFileName: string, newFileName: string }>,
+ *   failedFiles: Array<{ file_name: string, error: string }>,
+ *   renamedActiveChat: string | null,
+ * }>}
+ */
+export async function renameCharacterChats(
+    owner,
+    {
+        avatarUrl,
+        newName,
+        previousDisplayName = '',
+        renameChatFiles = false,
+        activeChat = '',
+        syncGate = true,
+    } = {},
+) {
+    const handle = resolveHandle(owner);
+    const charDir = resolveCharDirectory('', avatarUrl);
+    const targetName = typeof newName === 'string' ? newName : '';
+    if (!charDir || !targetName) {
+        throw new ChatValidationError('invalid_request', 400);
+    }
+
+    const oldPrefix = renameChatFiles && typeof previousDisplayName === 'string' && previousDisplayName
+        ? `${previousDisplayName} - `
+        : '';
+    const activeChatBase = stripJsonlExt(String(activeChat ?? '').trim());
+
+    return withOptionalSyncGate(owner, syncGate, async () => {
+        const repo = getChatRepo();
+        const entries = await repo.listForCharacter(handle, charDir, { orderBy: 'name' });
+        let updatedCount = 0;
+        const renamedFiles = [];
+        const failedFiles = [];
+        let renamedActiveChat = null;
+
+        for (const entry of entries) {
+            const chatName = entry?.key?.name;
+            if (!chatName) {
+                continue;
+            }
+
+            try {
+                const existing = await repo.get(handle, charDir, chatName, { isGroup: false });
+                if (!existing || !Array.isArray(existing.body)) {
+                    continue;
+                }
+
+                let changed = false;
+                const nextBody = existing.body.map((message) => {
+                    if (!message || typeof message !== 'object') {
+                        return message;
+                    }
+                    if (message.is_user || message.is_system || message.extra?.type === 'narrator') {
+                        return message;
+                    }
+                    if (message.name === undefined || message.name === targetName) {
+                        return message;
+                    }
+                    changed = true;
+                    return { ...message, name: targetName };
+                });
+
+                const shouldRenameFile = Boolean(oldPrefix && chatName.startsWith(oldPrefix));
+                const renamedBase = shouldRenameFile
+                    ? `${targetName} - ${chatName.slice(oldPrefix.length)}`
+                    : '';
+                const willRenameFile = Boolean(shouldRenameFile && renamedBase && renamedBase !== chatName);
+                let savedIntegrity = existing.integrity ?? '';
+
+                if (changed) {
+                    const saved = await repo.save(
+                        handle,
+                        charDir,
+                        chatName,
+                        existing.header,
+                        nextBody,
+                        existing.integrity ?? null,
+                        { isGroup: false },
+                    );
+                    savedIntegrity = saved.integrity;
+                    updatedCount += 1;
+                }
+
+                const refreshUnrenamedIndex = async () => {
+                    if (!changed) return;
+                    const targetMeta = resolveChatTarget(owner, {
+                        isGroup: false,
+                        charDir,
+                        avatarUrl,
+                        fileName: chatName,
+                    });
+                    await afterChatWrite(owner, targetMeta, {
+                        header: existing.header,
+                        body: nextBody,
+                        integrity: savedIntegrity,
+                        contextLabel: 'rename-character',
+                        skipBackup: true,
+                    });
+                };
+
+                if (willRenameFile) {
+                    try {
+                        const { sanitizedFileName } = await renameChat(owner, {
+                            isGroup: false,
+                            charDir,
+                            originalName: chatName,
+                            renamedName: renamedBase,
+                            avatar: avatarUrl,
+                            syncGate: false,
+                        });
+                        renamedFiles.push({
+                            oldBase: chatName,
+                            newBase: sanitizedFileName,
+                            oldFileName: `${chatName}.jsonl`,
+                            newFileName: `${sanitizedFileName}.jsonl`,
+                        });
+                        if (activeChatBase && chatName === activeChatBase) {
+                            renamedActiveChat = sanitizedFileName;
+                        }
+                    } catch (renameError) {
+                        await refreshUnrenamedIndex();
+                        throw renameError;
+                    }
+                } else {
+                    await refreshUnrenamedIndex();
+                }
+            } catch (error) {
+                console.error(`Failed to update past chat '${chatName}' for renamed character '${avatarUrl}':`, error);
+                failedFiles.push({
+                    file_name: `${chatName}.jsonl`,
+                    error: String(error?.message || error || ''),
+                });
+            }
+        }
+
+        return {
+            updatedCount,
+            renamedFiles,
+            failedFiles,
+            renamedActiveChat,
+        };
+    });
+}
+
+/**
  * Deletes a chat (and its cascaded state via ChatRepo) and removes it from the recent-chat index.
  * @param {{ handle: string, directories?: object }} owner
  * @param {object} target

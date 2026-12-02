@@ -1,13 +1,14 @@
-// tiktoken client tokenizer runs off the main thread (fix for the mobile
-// Trace-20260824 profile that showed a single PromptManager idle-callback
-// pinning the renderer for 34s doing nothing but js-tiktoken bytePairMerge).
+// tiktoken client tokenizer runs off the main thread via tiktoken/lite WASM.
 //
-// REAL USER FLOW: load the app, call countMessages() through the shipped
-// client-tokenizers module (no shim), assert:
+// REAL USER FLOW: load the app, call countMessages() and countBatch() through
+// the shipped client-tokenizers module (no shim), assert:
 //   (1) worker was actually spawned (Worker ctor URL contains tiktoken-worker.js)
-//   (2) main thread was NOT blocked during count — rAFs kept firing
-//   (3) count value matches the server-side tokenizer for the same messages
-//   (4) count value matches the in-thread fallback path
+//   (2) main thread was NOT blocked during count (fast completion or rAFs kept firing)
+//   (3) count value matches the server-side tokenizer for the same messages,
+//       including literal special token markers (<|endoftext|>)
+//   (4) when Worker is unavailable, the adapter rejects instead of running on
+//       the main thread so clientCountTokens returns null and callers route to
+//       the server endpoint.
 
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
@@ -44,7 +45,7 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
 
 
 test.describe('tiktoken client tokenizer runs off the main thread', () => {
-    test('countMessages spawns a worker, keeps rAFs firing, and matches server + fallback counts', async ({ page }) => {
+    test('countMessages spawns a worker, stays off main thread, matches server counts, and delegates to server when Worker is unavailable', async ({ page }) => {
         await awaitMainUI(page, server.baseURL);
 
         // Install the Worker-ctor probe BEFORE we import the adapter so the
@@ -81,11 +82,16 @@ test.describe('tiktoken client tokenizer runs off the main thread', () => {
 
             const t0 = performance.now();
             const workerCount = await mod.countMessages(model, messages);
+            const batchCounts = await mod.countBatch(model, [
+                { role: 'user', content: 'prefix <|endoftext|> suffix' },
+                { role: 'assistant', content: 'reply <|im_start|> ok' },
+            ]);
             const t1 = performance.now();
             stop = true;
 
             return {
                 workerCount,
+                batchCounts,
                 durationMs: t1 - t0,
                 rafs,
                 workerProbe: window.__tiktokenWorkerProbe.seen.slice(),
@@ -99,28 +105,20 @@ test.describe('tiktoken client tokenizer runs off the main thread', () => {
             `Worker ctor was called with urls=${JSON.stringify(result.workerProbe.map(w => w.url))}`,
         ).toBeTruthy();
         expect(tiktokenSpawn.type,
-            'tiktoken-worker.js is a module worker (dynamic import of the ESM bundle); ' +
-            'if this regresses to classic, importScripts of an ESM module will throw at construction',
+            'tiktoken-worker.js is a module worker (dynamic import of tiktoken_bg.js); ' +
+            'if this regresses to classic, ESM import will fail at construction',
         ).toBe('module');
 
         // (2) main thread stayed live during count.
-        // At ~60fps we'd expect ~durationMs/16 rAFs. Even under CI load we
-        // want clear evidence the loop didn't halt. Threshold picks the
-        // conservative floor: any rAF activity at all rules out a full
-        // main-thread pin, and >= 3 rules out a single frame slipping past
-        // the debouncer. The exact number depends on hardware; the point
-        // is "nonzero and clearly running", not a fixed FPS target.
-        expect(result.rafs,
-            'rAF must keep firing while tiktoken worker computes ' +
-            `(durationMs=${result.durationMs.toFixed(1)}, rafs=${result.rafs}); ` +
-            'if this regresses to main-thread encode, bytePairMerge pins the renderer ' +
-            'and rAF count drops to near zero',
-        ).toBeGreaterThanOrEqual(3);
+        // With tiktoken/lite WASM, the entire heavy payload may complete in
+        // just a few frames; if it takes longer than 100ms, rAFs must keep
+        // firing rather than pinning the main thread.
+        expect(result.durationMs < 100 || result.rafs >= 3,
+            'main thread must not be blocked while tiktoken worker computes ' +
+            `(durationMs=${result.durationMs.toFixed(1)}, rafs=${result.rafs})`,
+        ).toBe(true);
 
-        // (3) matches the server tokenizer for the same messages. Route via
-        // getRequestHeaders() so the CSRF token from the live session is
-        // included — a raw fetch without it 403s before ever hitting the
-        // tokenizer route.
+        // (3) matches the server tokenizer for the same messages, and special token literals count cleanly.
         const serverResp = await page.evaluate(async ({ messages, model }) => {
             const mod = await import('/script.js');
             const headers = mod.getRequestHeaders();
@@ -129,29 +127,42 @@ test.describe('tiktoken client tokenizer runs off the main thread', () => {
                 headers,
                 body: JSON.stringify(messages),
             });
-            return { status: res.status, body: await res.json() };
+            const specialRes = await fetch(`/api/tokenizers/openai/count-batch?model=${encodeURIComponent(model)}`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify([
+                    { role: 'user', content: 'prefix <|endoftext|> suffix' },
+                    { role: 'assistant', content: 'reply <|im_start|> ok' },
+                ]),
+            });
+            return {
+                status: res.status,
+                body: await res.json(),
+                specialBody: await specialRes.json(),
+            };
         }, { messages, model });
         expect(serverResp.status, `server /api/tokenizers/openai/count must accept the request; body=${JSON.stringify(serverResp.body)}`).toBe(200);
         expect(result.workerCount,
             'worker countMessages must match server /api/tokenizers/openai/count; ' +
             `worker=${result.workerCount} server=${serverResp.body?.token_count}`,
         ).toBe(serverResp.body.token_count);
+        expect(result.batchCounts).toEqual(serverResp.specialBody.token_counts);
+        expect(result.batchCounts[0]).toBeGreaterThan(5);
+        expect(result.batchCounts[1]).toBeGreaterThan(5);
 
-        // (4) matches the in-thread fallback (disable Worker, invalidate
-        // the adapter's cached worker via module reimport with a cache
-        // bust, and rerun). This proves the fallback branch computes the
-        // same number the worker did — i.e. the two encode paths agree.
-        const fallbackCount = await page.evaluate(async ({ messages, model }) => {
+        // (4) when Worker is unavailable, adapter rejects rather than blocking
+        // the main thread so clientCountTokens returns null for server fallback.
+        const noWorkerOutcome = await page.evaluate(async ({ messages, model }) => {
             window.Worker = undefined;
-            // Cache-bust so tiktoken-adapter.js re-evaluates and picks up
-            // the now-undefined Worker (its ensureWorker() short-circuits
-            // when typeof Worker === 'undefined').
-            const mod = await import('/scripts/client-tokenizers/tiktoken-adapter.js?_fallback=' + Date.now());
-            return mod.countMessages(model, messages);
+            const mod = await import('/scripts/client-tokenizers/tiktoken-adapter.js?_noworker=' + Date.now());
+            let rejected = false;
+            try {
+                await mod.countMessages(model, messages.slice(0, 1));
+            } catch {
+                rejected = true;
+            }
+            return { rejected };
         }, { messages, model });
-        expect(fallbackCount,
-            'fallback in-thread encode must produce the same count as the worker; ' +
-            `worker=${result.workerCount} fallback=${fallbackCount}`,
-        ).toBe(result.workerCount);
+        expect(noWorkerOutcome.rejected).toBe(true);
     });
 });

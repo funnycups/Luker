@@ -665,7 +665,7 @@ async function createConnectionProfile(forceName = null) {
 
 /**
  * Deletes the selected connection profile.
- * @returns {Promise<void>}
+ * @returns {Promise<boolean>}
  */
 async function deleteConnectionProfile(profileId = extension_settings.connectionManager.selectedProfile) {
     const selectedProfile = String(profileId || '');
@@ -673,16 +673,17 @@ async function deleteConnectionProfile(profileId = extension_settings.connection
         return false;
     }
 
-    const index = extension_settings.connectionManager.profiles.findIndex(p => p.id === selectedProfile);
-    if (index === -1) {
+    const profiles = extension_settings.connectionManager.profiles;
+    const profile = profiles.find(p => p.id === selectedProfile);
+    if (!profile) {
         return false;
     }
 
-    const profile = extension_settings.connectionManager.profiles[index];
     const name = profile.name;
     const confirm = await Popup.show.confirm(t`Are you sure you want to delete the selected profile?`, name);
 
-    if (!confirm) {
+    const index = extension_settings.connectionManager.profiles.indexOf(profile);
+    if (!confirm || index === -1) {
         return false;
     }
 
@@ -690,7 +691,7 @@ async function deleteConnectionProfile(profileId = extension_settings.connection
     if (extension_settings.connectionManager.selectedProfile === selectedProfile) {
         extension_settings.connectionManager.selectedProfile = null;
     }
-    saveSettingsDebounced();
+    await saveSettings();
 
     await eventSource.emit(event_types.CONNECTION_PROFILE_DELETED, profile);
     return true;
@@ -728,18 +729,18 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
     if (wasSelected) {
         extension_settings.connectionManager.selectedProfile = null;
     }
-    saveSettingsDebounced();
+    const saved = await saveSettings();
 
     await refresh();
 
     showUndoToast({
-        message: t`Connection profiles deleted.`,
+        message: saved.ok ? t`Connection profiles deleted.` : t`Settings could not be saved`,
         onUndo: async () => {
             extension_settings.connectionManager.profiles.push(...snapshots);
             if (wasSelected) {
                 extension_settings.connectionManager.selectedProfile = selectedId;
             }
-            saveSettingsDebounced();
+            await saveSettings();
             await refresh();
 
             if (wasSelected) {
@@ -1330,14 +1331,6 @@ export async function init() {
         saveSettingsDebounced();
     }
     const container = document.getElementById('rm_api_block');
-    container.addEventListener('click', event => {
-        const button = event.target.closest('.connection_profile_help_toggle');
-        if (!button) return;
-        const panel = document.getElementById(button.getAttribute('aria-controls'));
-        panel.hidden = !panel.hidden;
-        button.setAttribute('aria-expanded', String(!panel.hidden));
-    });
-
     const settings = await renderExtensionTemplateAsync(MODULE_NAME, 'settings');
     container.insertAdjacentHTML('afterbegin', settings);
 
@@ -2171,12 +2164,14 @@ export async function init() {
         }
         const oldProfile = structuredClone(profile);
         await updateConnectionProfile(profile);
-        await renderDetailsContent(detailsContent);
         const saved = await saveSettings();
+        await renderDetailsContent(detailsContent);
         toggleProfileSpecificButtons();
         await eventSource.emit(event_types.CONNECTION_PROFILE_UPDATED, oldProfile, profile);
         await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, profile.name);
-        if (saved.ok) toastr.success('Connection profile updated', '', { timeOut: 1500 });
+        if (saved.ok) {
+            toastr.success('Connection profile updated', '', { timeOut: 1500 });
+        }
     });
 
     const deleteButton = document.getElementById('delete_connection_profile');
@@ -2249,9 +2244,6 @@ export async function init() {
             for (const command of newExcludeList) {
                 delete profile[command];
             }
-            if (!saveChanges) {
-                toastr.info('Press "Update" to record them into the profile.', 'Included settings list updated');
-            }
         }
         // "Save and Update" must always re-snapshot from live oai_settings,
         // even when the exclude list is unchanged. Otherwise fields that
@@ -2267,7 +2259,12 @@ export async function init() {
         const renamed = profile.name !== newName;
         profile.name = newName;
         const saved = await saveSettings();
-        if (renamed && saved.ok) toastr.success('Connection profile renamed.');
+        if (renamed && saved.ok) {
+            toastr.success('Connection profile renamed.');
+        }
+        if (excludeListChanged && !saveChanges && saved.ok) {
+            toastr.info('Press "Update" to record them into the profile.', 'Included settings list updated');
+        }
         await eventSource.emit(event_types.CONNECTION_PROFILE_UPDATED, oldProfile, profile);
         renderConnectionProfiles(profiles);
         await renderDetailsContent(detailsContent);
@@ -2504,11 +2501,11 @@ export async function init() {
             }
             extension_settings.connectionManager.profiles.push(profile);
             extension_settings.connectionManager.selectedProfile = profile.id;
-            saveSettingsDebounced();
+            const saved = await saveSettings();
             renderConnectionProfiles(profiles);
             await renderDetailsContent(detailsContent);
             await eventSource.emit(event_types.CONNECTION_PROFILE_CREATED, profile);
-            return profile.name;
+            return saved.ok ? profile.name : '';
         },
     }));
 
@@ -2524,10 +2521,10 @@ export async function init() {
             }
             const oldProfile = structuredClone(profile);
             await updateConnectionProfile(profile);
+            const saved = await saveSettings();
             await renderDetailsContent(detailsContent);
-            saveSettingsDebounced();
             await eventSource.emit(event_types.CONNECTION_PROFILE_UPDATED, oldProfile, profile);
-            return profile.name;
+            return saved.ok ? profile.name : '';
         },
     }));
 

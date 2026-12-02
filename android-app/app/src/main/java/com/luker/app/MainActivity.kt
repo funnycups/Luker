@@ -1175,7 +1175,7 @@ class MainActivity : AppCompatActivity() {
             startCaptureThread("luker-trace-stop") {
                 try {
                     val file = LukerCdpCapture.stopTrace()
-                    enqueueLocalFileRequest(file, file.name, "application/json")
+                    enqueueLocalFileRequest(file, file.name, "application/json", deleteOnSuccess = false)
                     notifyDebugCapture("onCaptureReady", "trace")
                 } catch (t: Throwable) {
                     LukerDebugTrail.append("native", "cdp-capture state=trace-stop-fail err=${t.message ?: t.javaClass.simpleName}")
@@ -2010,7 +2010,12 @@ class MainActivity : AppCompatActivity() {
      * for same-origin: the bytes are already local. Callable from any thread —
      * the picker must be launched on the UI thread.
      */
-    private fun enqueueLocalFileRequest(file: File, fileName: String, mimeType: String) {
+    private fun enqueueLocalFileRequest(
+        file: File,
+        fileName: String,
+        mimeType: String,
+        deleteOnSuccess: Boolean = true,
+    ) {
         val req = StreamRequest(
             id = UUID.randomUUID().toString(),
             url = null,
@@ -2020,6 +2025,7 @@ class MainActivity : AppCompatActivity() {
             fileName = sanitizeFileName(fileName),
             mimeType = mimeType.ifBlank { "application/octet-stream" },
             localFile = file,
+            deleteLocalFileOnSuccess = deleteOnSuccess,
         )
         runOnUiThread {
             synchronized(streamQueueLock) { streamRequestQueue.add(req) }
@@ -2028,9 +2034,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Copies an on-device artifact to the user's chosen location. The source
-     * file is deleted only after the success notification, so a failed save
-     * leaves it on disk rather than half-delivered.
+     * Copies an on-device artifact to the user's chosen location. When
+     * [StreamRequest.deleteLocalFileOnSuccess] is true, the source file is
+     * deleted only after the success notification, so a failed save leaves it
+     * on disk rather than half-delivered.
      */
     private fun performLocalFileDownload(req: StreamRequest, file: File, targetUri: Uri) {
         if (!file.isFile) {
@@ -2057,7 +2064,9 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 Toast.makeText(this, getString(R.string.download_saved, req.fileName), Toast.LENGTH_SHORT).show()
             }
-            file.delete()
+            if (req.deleteLocalFileOnSuccess) {
+                file.delete()
+            }
         } catch (t: Throwable) {
             Log.e(tag, "Local file download failed for ${req.fileName}", t)
             val reason = "${t.javaClass.simpleName}: ${t.message ?: "no message"}"
@@ -3204,6 +3213,12 @@ class MainActivity : AppCompatActivity() {
          * through a local HTTP endpoint would only add a hop.
          */
         val localFile: File? = null,
+        /**
+         * Whether to remove [localFile] once SAF copy succeeds. Performance
+         * traces stay in the capture directory (pruned by [LukerCdpCapture])
+         * so a follow-up diagnostics bundle still includes the latest trace.
+         */
+        val deleteLocalFileOnSuccess: Boolean = true,
     )
 }
 

@@ -220,4 +220,16 @@ class LukerWebSocketClientTest {
         val (client, _) = clientOver(bytes)
         assertEquals(String(payload), client.readMessage())
     }
+
+    @Test
+    fun handshakeFollowedImmediatelyByFramePreservesBufferedBytes() {
+        val stream = ByteArrayOutputStream()
+        stream.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+        val payload = """{"method":"Tracing.dataCollected","params":{"value":[{"name":"即时帧"}]}}""".toByteArray(Charsets.UTF_8)
+        stream.write(frame(fin = true, opcode = 0x1, payload = payload))
+
+        val (client, _) = clientOver(stream.toByteArray())
+        client.handshake("/devtools/browser/test")
+        assertArrayEquals(payload, client.readMessageBytes())
+    }
 }

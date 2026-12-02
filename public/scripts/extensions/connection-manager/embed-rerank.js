@@ -9,7 +9,7 @@
 // "applied" globally: consumer plugins (vectors, memory-graph) look them up by id
 // and hand them to the EmbeddingService.
 
-import { event_types, eventSource, getRequestHeaders, saveSettingsDebounced } from '../../../script.js';
+import { event_types, eventSource, getRequestHeaders, saveSettings, saveSettingsDebounced } from '../../../script.js';
 import { extension_settings } from '../../extensions.js';
 import { EmbeddingService } from '../../embedding-service.js';
 import { Popup } from '../../popup.js';
@@ -599,15 +599,15 @@ export function createRerankProfileStub() {
  * @returns {Promise<boolean>}
  */
 async function deleteProfile(mode, profileId) {
-    const list = ensureProfilesArray();
-    const idx = list.findIndex(p => p && p.id === profileId && String(p.mode || '') === mode);
-    if (idx < 0) return false;
-    const profile = list[idx];
+    const profile = ensureProfilesArray().find(p => p && p.id === profileId && String(p.mode || '') === mode);
+    if (!profile) return false;
     const confirmed = await Popup.show.confirm(t`Delete profile "${profile.name}"?`, '');
-    if (!confirmed) return false;
+    const list = ensureProfilesArray();
+    const idx = list.indexOf(profile);
+    if (!confirmed || idx < 0) return false;
 
     list.splice(idx, 1);
-    saveSettingsDebounced();
+    await saveSettings();
     await eventSource.emit(event_types.CONNECTION_PROFILE_DELETED, profile);
     return true;
 }

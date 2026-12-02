@@ -5,8 +5,6 @@ import { registerSqlChatMove } from './chat-move.js';
 import { toSqlJsonPath } from './json-field-path.js';
 import { randomUUID } from 'node:crypto';
 import { findNameMatch } from '../../util.js';
-import { HAS_WASM } from '../../runtime-capabilities.js';
-import { ByteBoundedLruMap, createTrackedDerivedMap, estimateHeapBytes } from '../../util/byte-budget.js';
 
 export class SqliteTransaction {
     constructor({ db, handle, directoriesByHandle }) {
@@ -401,49 +399,22 @@ export function registerPresetHandler(tx) {
     tx.listPresetStateRecords = ({ handle, dirKey }) => db.prepare('SELECT name, namespace FROM preset_states WHERE handle=? AND dir_key=? ORDER BY name, namespace').all(handle, dirKey);
 }
 
-// Embedded mobile Node runtimes (Android / jitless iOS) run under ~300-500 MB
-// process ceilings, whereas desktop/server Node has a ~4 GB default old-space.
-// Bounding parsed SQLite world documents + derived HTTP representations keeps
-// multi-world accounts from growing the per-DB cache without limit.
-const IS_TIGHT_MEMORY_RUNTIME = process.platform === 'android' || !HAS_WASM;
-const SQLITE_WORLD_CACHE_BYTES = IS_TIGHT_MEMORY_RUNTIME
-    ? 8 * 1024 * 1024
-    : 32 * 1024 * 1024;
-
-function estimateSqliteWorldCacheEntryBytes(entry) {
-    const derivedBytes = entry.readCacheEntry?.derived
-        ? estimateHeapBytes(entry.readCacheEntry.derived)
-        : 0;
-    return entry._metaBytes + entry._readBaseBytes + derivedBytes;
-}
-
-const sqliteWorldCacheByDb = new WeakMap();
-
-function getSqliteWorldCache(db) {
-    let map = sqliteWorldCacheByDb.get(db);
-    if (!map) {
-        map = new ByteBoundedLruMap(SQLITE_WORLD_CACHE_BYTES, {
-            sizeOf: estimateSqliteWorldCacheEntryBytes,
-        });
-        sqliteWorldCacheByDb.set(db, map);
-    }
-    return map;
-}
-
 export function registerWorldInfoHandler(tx) {
     const db = tx._db;
-    const worldCache = getSqliteWorldCache(db);
-    const cacheKeyOf = (handle, name) => `${handle}\0${name}`;
     const stmt = {
         get: db.prepare('SELECT doc FROM worlds WHERE handle=? AND name=?'),
-        getMeta: db.prepare('SELECT revision, updated_at, length(doc) AS doc_len FROM worlds WHERE handle=? AND name=?'),
         upsert: db.prepare(`INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)
                             ON CONFLICT(handle, name) DO UPDATE SET doc = excluded.doc, updated_at = excluded.updated_at, revision = excluded.revision`),
         del: db.prepare('DELETE FROM worlds WHERE handle=? AND name=?'),
         delIfMatch: db.prepare('DELETE FROM worlds WHERE handle=? AND name=? AND revision=?'),
         version: db.prepare('SELECT revision FROM worlds WHERE handle=? AND name=?'),
         listNames: db.prepare('SELECT name FROM worlds WHERE handle=? ORDER BY name ASC'),
-        listMeta: db.prepare('SELECT name, revision, updated_at, length(doc) AS doc_len FROM worlds WHERE handle=? ORDER BY name ASC'),
+        list: db.prepare(`SELECT name,
+                                 CASE WHEN json_valid(doc) THEN CASE WHEN json_type(doc) = 'object' AND json_type(doc, '$.name') = 'text'
+                                      THEN json_extract(doc, '$.name') END END AS display_name,
+                                 CASE WHEN json_valid(doc) THEN CASE WHEN json_type(doc) = 'object' AND json_type(doc, '$.extensions') = 'object'
+                                      THEN json_extract(doc, '$.extensions') END END AS extensions
+                          FROM worlds WHERE handle=? ORDER BY name ASC`),
     };
 
     function resolveCanonical(handle, requested, catalog = stmt.listNames.all(handle).map(row => row.name)) {
@@ -465,22 +436,6 @@ export function registerWorldInfoHandler(tx) {
         read(key) {
             const canonical = resolveCanonical(key.handle, key.name);
             if (canonical == null) return { exists: false };
-            const metaRow = stmt.getMeta.get(key.handle, canonical);
-            if (!metaRow) return { exists: false };
-            const ck = cacheKeyOf(key.handle, canonical);
-            const fp = metaRow.revision != null
-                ? `${metaRow.revision}:${metaRow.updated_at}:${metaRow.doc_len}`
-                : null;
-            const cached = fp ? worldCache.get(ck) : null;
-            if (fp && cached?.fingerprint === fp && cached.readCacheEntry) {
-                return {
-                    exists: true,
-                    valid: true,
-                    canonical,
-                    value: cached.readCacheEntry.value,
-                    cacheEntry: cached.readCacheEntry,
-                };
-            }
             const row = stmt.get.get(key.handle, canonical);
             if (!row) return { exists: false };
             let parsed;
@@ -492,33 +447,7 @@ export function registerWorldInfoHandler(tx) {
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
                 return { exists: true, valid: false, canonical };
             }
-            const displayName = typeof parsed.name === 'string' && parsed.name ? parsed.name : canonical;
-            const extensions = parsed.extensions && typeof parsed.extensions === 'object' && !Array.isArray(parsed.extensions)
-                ? parsed.extensions
-                : {};
-            let readCacheEntry = null;
-            if (fp) {
-                const meta = { name: displayName, extensions };
-                let cacheRecord;
-                readCacheEntry = {
-                    fingerprint: fp,
-                    value: parsed,
-                    derived: createTrackedDerivedMap(() => {
-                        if (worldCache.peek(ck) === cacheRecord) {
-                            worldCache.updateSize(ck);
-                        }
-                    }),
-                };
-                cacheRecord = {
-                    fingerprint: fp,
-                    meta,
-                    readCacheEntry,
-                    _metaBytes: estimateHeapBytes(meta) + 128,
-                    _readBaseBytes: estimateHeapBytes(parsed),
-                };
-                worldCache.set(ck, cacheRecord);
-            }
-            return { exists: true, valid: true, canonical, value: parsed, cacheEntry: readCacheEntry };
+            return { exists: true, valid: true, canonical, value: parsed, cacheEntry: null };
         },
         put(key, record) {
             assertSafeRepoNameShape(key.name, { field: 'world.name' });
@@ -528,7 +457,6 @@ export function registerWorldInfoHandler(tx) {
             if (!targetName) throw new Error(`world put: invalid name ${key.name}`);
             const revision = randomUUID();
             stmt.upsert.run(key.handle, targetName, JSON.stringify(record.doc), Date.now(), revision);
-            worldCache.delete(cacheKeyOf(key.handle, targetName));
             return revision;
         },
         delete(key, { expectedVersion, resolvedTarget } = {}) {
@@ -541,51 +469,22 @@ export function registerWorldInfoHandler(tx) {
                 ? stmt.del.run(key.handle, canonical)
                 : stmt.delIfMatch.run(key.handle, canonical, expectedVersion);
             if (expectedVersion !== undefined && !result.changes) throw new ConflictError('world_changed');
-            worldCache.delete(cacheKeyOf(key.handle, canonical));
             return result.changes > 0;
         },
         list(filter) {
-            const rows = stmt.listMeta.all(filter.handle);
+            const rows = stmt.list.all(filter.handle);
             return rows.map((row) => {
-                const ck = cacheKeyOf(filter.handle, row.name);
-                const fp = row.revision != null
-                    ? `${row.revision}:${row.updated_at}:${row.doc_len}`
-                    : null;
-                const cached = fp ? worldCache.peek(ck) : null;
-                if (fp && cached?.fingerprint === fp && cached.meta) {
-                    return {
-                        key: { kind: 'world', handle: filter.handle, name: row.name },
-                        name: cached.meta.name || row.name,
-                        extensions: structuredClone(cached.meta.extensions),
-                    };
-                }
-                const docRow = stmt.get.get(filter.handle, row.name);
-                let parsed = {};
-                try {
-                    const candidate = docRow ? JSON.parse(docRow.doc) : null;
-                    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
-                        parsed = candidate;
+                let extensions = {};
+                if (row.extensions != null) {
+                    const candidateExt = JSON.parse(row.extensions);
+                    if (candidateExt && typeof candidateExt === 'object' && !Array.isArray(candidateExt)) {
+                        extensions = candidateExt;
                     }
-                } catch { /* swallow */ }
-                const displayName = typeof parsed.name === 'string' && parsed.name ? parsed.name : row.name;
-                const extensions = parsed.extensions && typeof parsed.extensions === 'object' && !Array.isArray(parsed.extensions)
-                    ? parsed.extensions
-                    : {};
-                if (fp) {
-                    const meta = { name: displayName, extensions };
-                    const reuseRead = cached?.fingerprint === fp ? cached.readCacheEntry : null;
-                    worldCache.set(ck, {
-                        fingerprint: fp,
-                        meta,
-                        readCacheEntry: reuseRead,
-                        _metaBytes: estimateHeapBytes(meta) + 128,
-                        _readBaseBytes: reuseRead ? (cached?._readBaseBytes ?? 0) : 0,
-                    });
                 }
                 return {
                     key: { kind: 'world', handle: filter.handle, name: row.name },
-                    name: displayName,
-                    extensions: structuredClone(extensions),
+                    name: row.display_name || row.name,
+                    extensions,
                 };
             });
         },

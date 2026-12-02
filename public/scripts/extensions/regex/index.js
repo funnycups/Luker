@@ -3137,6 +3137,25 @@ async function onMainApiChanged({ apiId }) {
     await loadRegexScripts();
 }
 
+function onCharacterRenamed(oldAvatar, newAvatar) {
+    const from = String(oldAvatar || '').trim();
+    const to = String(newAvatar || '').trim();
+    if (!from || !to || from === to) {
+        return;
+    }
+    const oldCheckKey = `AlertRegex_${from}`;
+    const checkKey = `AlertRegex_${to}`;
+    const value = accountStorage.getItem(oldCheckKey);
+    if (value) {
+        accountStorage.setItem(checkKey, value);
+        accountStorage.removeItem(oldCheckKey);
+    }
+    if (isScopedScriptsAllowed({ avatar: from })) {
+        disallowScopedScripts({ avatar: from });
+        allowScopedScripts({ avatar: to });
+    }
+}
+
 function onPresetRenamed({ apiId, oldName, newName }) {
     const oldCheckKey = `AlertRegex_${apiId}_${oldName}`;
     const checkKey = `AlertRegex_${apiId}_${newName}`;
@@ -4098,6 +4117,7 @@ export async function init() {
     eventSource.on(event_types.MAIN_API_CHANGED, onMainApiChanged);
     eventSource.on(event_types.CHAT_CHANGED, checkCharEmbeddedRegexScripts);
     eventSource.on(event_types.CHARACTER_DELETED, purgeEmbeddedRegexScripts);
+    eventSource.on(event_types.CHARACTER_RENAMED, onCharacterRenamed);
     eventSource.on(event_types.PRESET_RENAMED_BEFORE, onPresetRenamed);
     eventSource.on(event_types.PRESET_CHANGED, checkPresetEmbeddedRegexScripts);
     eventSource.on(event_types.PRESET_DELETED, purgePresetEmbeddedRegexScripts);

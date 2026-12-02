@@ -459,17 +459,52 @@ body.activity-pill-visible #toast-container.toast-top-right {
     stroke-linejoin: round;
 }
 
-/* Progress bar (positioned against .toast border-box) */
+@keyframes luker-toast-progress-decay-a {
+    from {
+        transform: scaleX(var(--luker-toast-progress-from, 1));
+    }
+    to {
+        transform: scaleX(0);
+    }
+}
+
+@keyframes luker-toast-progress-decay-b {
+    from {
+        transform: scaleX(var(--luker-toast-progress-from, 1));
+    }
+    to {
+        transform: scaleX(0);
+    }
+}
+
+/* Progress bar (positioned against .toast border-box; composited via scaleX) */
 #toast-container .toast-progress {
     position: absolute;
     left: 0;
+    right: 0;
     bottom: 0;
+    width: 100%;
     pointer-events: none;
+    transform-origin: left center;
+    transform: scaleX(var(--luker-toast-progress-from, 1));
+    will-change: transform;
 }
 
 #toast-container .luker-toast.rtl .toast-progress {
-    left: auto;
-    right: 0;
+    transform-origin: right center;
+}
+
+#toast-container .toast-progress[data-progress-state="running"][data-progress-gen="a"] {
+    animation: luker-toast-progress-decay-a var(--luker-toast-progress-dur, 0ms) linear forwards;
+}
+
+#toast-container .toast-progress[data-progress-state="running"][data-progress-gen="b"] {
+    animation: luker-toast-progress-decay-b var(--luker-toast-progress-dur, 0ms) linear forwards;
+}
+
+#toast-container .toast-progress[data-progress-state="paused"] {
+    animation: none;
+    transform: scaleX(var(--luker-toast-progress-from, 1));
 }
 
 /* Minimized capsule inner layout (visual surface lives on .toast.luker-toast-minimized) */

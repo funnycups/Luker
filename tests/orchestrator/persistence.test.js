@@ -201,11 +201,11 @@ beforeEach(() => {
 // --- commit semantics ---
 
 describe('commitAnchorSnapshot', () => {
-    test('writes a single floor-state commit at the anchor user message and lands the snapshot under its playable floor key', async () => {
+    test('writes a single floor-state commit at the anchor user message and lands the snapshot under its 0-based chatIndex key', async () => {
         const chatRef = { value: [userMsg('hi')] };
         const { context } = makeContext(chatRef);
         const anchor = buildAnchorAt(chatRef.value, 0);
-        expect(anchor).toMatchObject({ playableFloor: 1, chatIndex: 0, swipeId: 0 });
+        expect(anchor).toMatchObject({ chatIndex: 0, swipeId: 0 });
 
         const result = await commitAnchorSnapshot(context, anchor, {
             anchorHash: anchor.hash,
@@ -215,7 +215,7 @@ describe('commitAnchorSnapshot', () => {
         expect(result.ok).toBe(true);
 
         const map = await loadAnchorMap(context);
-        expect(map[1]).toMatchObject({
+        expect(map[0]).toMatchObject({
             anchorHash: anchor.hash,
             capsuleText: 'capsule v1',
         });
@@ -231,11 +231,11 @@ describe('commitAnchorSnapshot', () => {
         expect(map).toEqual({});
     });
 
-    test('rejects anchors with missing playableFloor / chatIndex', async () => {
+    test('rejects anchors with missing / negative chatIndex', async () => {
         const chatRef = { value: [userMsg('hi')] };
         const { context } = makeContext(chatRef);
-        expect((await commitAnchorSnapshot(context, { playableFloor: 0, chatIndex: 0 }, { capsuleText: 'x' })).ok).toBe(false);
-        expect((await commitAnchorSnapshot(context, { playableFloor: 1, chatIndex: -1 }, { capsuleText: 'x' })).ok).toBe(false);
+        expect((await commitAnchorSnapshot(context, { chatIndex: null }, { capsuleText: 'x' })).ok).toBe(false);
+        expect((await commitAnchorSnapshot(context, { chatIndex: -1 }, { capsuleText: 'x' })).ok).toBe(false);
     });
 
     test('a second commit at the same anchor replaces the snapshot', async () => {
@@ -247,7 +247,7 @@ describe('commitAnchorSnapshot', () => {
         await commitAnchorSnapshot(context, anchor, { anchorHash: anchor.hash, capsuleText: 'second', stageOutputs: [] });
 
         const map = await loadAnchorMap(context);
-        expect(map[1]).toMatchObject({ capsuleText: 'second' });
+        expect(map[0]).toMatchObject({ capsuleText: 'second' });
     });
 
     test('returns false when chatIndex is past the end of the chat', async () => {
@@ -258,7 +258,7 @@ describe('commitAnchorSnapshot', () => {
         const { context } = makeContext(chatRef);
         const result = await commitAnchorSnapshot(
             context,
-            { playableFloor: 5, chatIndex: 99, swipeId: 0, hash: 'x' },
+            { chatIndex: 99, swipeId: 0, hash: 'x' },
             { anchorHash: 'x', capsuleText: 'cap', stageOutputs: [] },
         );
         expect(result.ok).toBe(false);
@@ -374,15 +374,15 @@ describe('floor-state events on orchestrator commits', () => {
         };
         const { eventSource, context } = makeContext(chatRef);
 
-        // Anchor at user 1 (chatIndex 0, playableFloor 1).
+        // Anchor at user 1 (chatIndex 0).
         const anchorOne = buildAnchorAt(chatRef.value, 0);
         await commitAnchorSnapshot(context, anchorOne, { anchorHash: anchorOne.hash, capsuleText: 'cap-1', stageOutputs: [] });
-        // Anchor at user 2 (chatIndex 2, playableFloor 3).
+        // Anchor at user 2 (chatIndex 2).
         const anchorTwo = buildAnchorAt(chatRef.value, 2);
         await commitAnchorSnapshot(context, anchorTwo, { anchorHash: anchorTwo.hash, capsuleText: 'cap-2', stageOutputs: [] });
 
         let map = await loadAnchorMap(context);
-        expect(Object.keys(map).map(Number).sort()).toEqual([1, 3]);
+        expect(Object.keys(map).map(Number).sort()).toEqual([0, 2]);
 
         // Delete the second user + its assistant; new chat length = 2.
         chatRef.value = chatRef.value.slice(0, 2);
@@ -390,8 +390,8 @@ describe('floor-state events on orchestrator commits', () => {
         await flush();
 
         map = await loadAnchorMap(context);
-        expect(Object.keys(map).map(Number).sort()).toEqual([1]);
-        expect(map[1]).toMatchObject({ capsuleText: 'cap-1' });
+        expect(Object.keys(map).map(Number).sort()).toEqual([0]);
+        expect(map[0]).toMatchObject({ capsuleText: 'cap-1' });
     });
 
     test('MESSAGE_SWIPED on the anchored user message filters the commit out', async () => {
@@ -405,7 +405,7 @@ describe('floor-state events on orchestrator commits', () => {
 
         const anchor = buildAnchorAt(chatRef.value, 0);
         await commitAnchorSnapshot(context, anchor, { anchorHash: anchor.hash, capsuleText: 'cap-v0', stageOutputs: [] });
-        expect((await loadAnchorMap(context))[1]).toMatchObject({ capsuleText: 'cap-v0' });
+        expect((await loadAnchorMap(context))[0]).toMatchObject({ capsuleText: 'cap-v0' });
 
         // User swipes their own message → swipe_id changes; no commit at the new swipe yet.
         chatRef.value[0] = userMsg('u1-alt', { swipe_id: 1 });
@@ -434,7 +434,7 @@ describe('floor-state events on orchestrator commits', () => {
         await flush();
 
         const map = await loadAnchorMap(context);
-        expect(map[1]).toMatchObject({ capsuleText: 'cap' });
+        expect(map[0]).toMatchObject({ capsuleText: 'cap' });
     });
 });
 
@@ -456,7 +456,7 @@ describe('pickLatestValidSnapshot', () => {
 
         const map = await loadAnchorMap(context);
         const pick = pickLatestValidSnapshot(context, map);
-        expect(pick?.playableFloor).toBe(3);
+        expect(pick?.chatIndex).toBe(2);
         expect(pick?.snapshot.capsuleText).toBe('cap2');
     });
 
@@ -473,7 +473,7 @@ describe('pickLatestValidSnapshot', () => {
         const map = await loadAnchorMap(context);
         const pick = pickLatestValidSnapshot(context, map);
         // Falls back to the first user, whose text is unchanged.
-        expect(pick?.playableFloor).toBe(1);
+        expect(pick?.chatIndex).toBe(0);
         expect(pick?.snapshot.capsuleText).toBe('cap1');
     });
 
@@ -488,7 +488,7 @@ describe('pickLatestValidSnapshot', () => {
 // --- legacy migration ---
 
 describe('migrateLegacyAnchorsIfNeeded', () => {
-    test('migrates an index + per-anchor sidecars into floor-state commits and deletes legacy data', async () => {
+    test('migrates an index + per-anchor sidecars into floor-state commits keyed by chatIndex and deletes legacy data', async () => {
         const chatRef = {
             value: [
                 userMsg('u1'), asstMsg('a1'),
@@ -497,19 +497,19 @@ describe('migrateLegacyAnchorsIfNeeded', () => {
         };
         const { store, context } = makeContext(chatRef);
 
-        // Hand-write the legacy state shape into the raw store.
+        // Hand-write the legacy v0 state shape (keyed by 1-based playableFloor) into the raw store.
         const a1 = buildAnchorAt(chatRef.value, 0);
         const a2 = buildAnchorAt(chatRef.value, 2);
         store._raw.set(bindingConstants.LEGACY_INDEX_NAMESPACE, {
             version: 2,
-            anchors: [a1.playableFloor, a2.playableFloor],
+            anchors: [1, 3],
         });
-        store._raw.set(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}${a1.playableFloor}`, {
+        store._raw.set(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}1`, {
             anchorHash: a1.hash,
             capsuleText: 'legacy cap 1',
             stageOutputs: [],
         });
-        store._raw.set(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}${a2.playableFloor}`, {
+        store._raw.set(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}3`, {
             anchorHash: a2.hash,
             capsuleText: 'legacy cap 2',
             stageOutputs: [],
@@ -520,24 +520,24 @@ describe('migrateLegacyAnchorsIfNeeded', () => {
 
         // Legacy namespaces gone.
         expect(store._raw.has(bindingConstants.LEGACY_INDEX_NAMESPACE)).toBe(false);
-        expect(store._raw.has(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}${a1.playableFloor}`)).toBe(false);
-        expect(store._raw.has(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}${a2.playableFloor}`)).toBe(false);
+        expect(store._raw.has(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}1`)).toBe(false);
+        expect(store._raw.has(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}3`)).toBe(false);
 
         // Schema marker stamped.
         expect(store._raw.get(bindingConstants.SCHEMA_NAMESPACE)).toEqual({ version: bindingConstants.SCHEMA_VERSION });
 
-        // Both snapshots reachable through the floor-state instance.
+        // Both snapshots reachable through the floor-state instance under 0-based chatIndex keys.
         const map = await loadAnchorMap(context);
-        expect(map[a1.playableFloor]).toMatchObject({ capsuleText: 'legacy cap 1' });
-        expect(map[a2.playableFloor]).toMatchObject({ capsuleText: 'legacy cap 2' });
+        expect(map[0]).toMatchObject({ capsuleText: 'legacy cap 1' });
+        expect(map[2]).toMatchObject({ capsuleText: 'legacy cap 2' });
     });
 
     test('a second call after migration is a no-op', async () => {
         const chatRef = { value: [userMsg('u1')] };
         const { store, context } = makeContext(chatRef);
         const a1 = buildAnchorAt(chatRef.value, 0);
-        store._raw.set(bindingConstants.LEGACY_INDEX_NAMESPACE, { version: 2, anchors: [a1.playableFloor] });
-        store._raw.set(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}${a1.playableFloor}`, {
+        store._raw.set(bindingConstants.LEGACY_INDEX_NAMESPACE, { version: 2, anchors: [1] });
+        store._raw.set(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}1`, {
             anchorHash: a1.hash,
             capsuleText: 'cap',
             stageOutputs: [],
@@ -580,7 +580,7 @@ describe('migrateLegacyAnchorsIfNeeded', () => {
         expect(map).toEqual({});
     });
 
-    test('promotes a legacy `snapshot` field into a floor-state commit', async () => {
+    test('promotes a legacy `snapshot` field into a floor-state commit keyed by chatIndex', async () => {
         const chatRef = { value: [userMsg('u1')] };
         const { store, context } = makeContext(chatRef);
 
@@ -589,7 +589,7 @@ describe('migrateLegacyAnchorsIfNeeded', () => {
             version: 1,
             anchors: [],
             snapshot: {
-                anchorPlayableFloor: a1.playableFloor,
+                anchorPlayableFloor: 1,
                 anchorHash: a1.hash,
                 capsuleText: 'pre-anchor-list',
                 stageOutputs: [],
@@ -599,6 +599,6 @@ describe('migrateLegacyAnchorsIfNeeded', () => {
         const result = await migrateLegacyAnchorsIfNeeded(context);
         expect(result.migrated).toBe(true);
         const map = await loadAnchorMap(context);
-        expect(map[a1.playableFloor]).toMatchObject({ capsuleText: 'pre-anchor-list' });
+        expect(map[0]).toMatchObject({ capsuleText: 'pre-anchor-list' });
     });
 });

@@ -14,7 +14,7 @@ import { initializePromptDefaults, requireStoredPrompt } from '../../lib/prompt-
 import { createSearchRunPanel } from './run-panel.js';
 import {
     buildLastUserAnchor,
-    normalizeAnchorPlayableFloor,
+    normalizeAnchorChatIndex,
 } from './anchors.js';
 import {
     commitManagedEntries,
@@ -297,16 +297,16 @@ function normalizeStoredManagedEntries(raw) {
  * persisted: the stored entry set is never invalidated by editing a message,
  * and reuse is only meaningful within the session that produced it.
  */
-function materializeSearchAgentSnapshot(chatKey, anchorPlayableFloor, { anchorHash, mutationCount } = {}) {
+function materializeSearchAgentSnapshot(chatKey, anchorChatIndex, { anchorHash, mutationCount } = {}) {
     const normalizedChatKey = String(chatKey || '').trim();
-    const normalizedAnchor = normalizeAnchorPlayableFloor(anchorPlayableFloor);
+    const normalizedAnchor = normalizeAnchorChatIndex(anchorChatIndex);
     const normalizedHash = String(anchorHash || '').trim();
-    if (!normalizedChatKey || !normalizedAnchor || !normalizedHash) {
+    if (!normalizedChatKey || normalizedAnchor < 0 || !normalizedHash) {
         return null;
     }
     return {
         chatKey: normalizedChatKey,
-        anchorPlayableFloor: normalizedAnchor,
+        anchorChatIndex: normalizedAnchor,
         anchorHash: normalizedHash,
         mutationCount: Math.max(0, Math.floor(Number(mutationCount || 0))),
     };
@@ -1418,7 +1418,10 @@ function canReuseLatestSearchAgentSnapshot(chatKey, anchor) {
         return false;
     }
 
-    return Number(latestSearchAgentSnapshot.anchorPlayableFloor) === Number(anchor.playableFloor)
+    const storedIndex = normalizeAnchorChatIndex(latestSearchAgentSnapshot.anchorChatIndex);
+    const candidateIndex = normalizeAnchorChatIndex(anchor.chatIndex);
+    return storedIndex >= 0
+        && storedIndex === candidateIndex
         && String(latestSearchAgentSnapshot.anchorHash || '') === String(anchor.hash || '');
 }
 
@@ -1437,17 +1440,17 @@ function buildSearchAgentStatusText(result, { reused = false } = {}) {
 
 async function storeCompletedSearchAgentSnapshot(context, anchor, result) {
     const chatKey = getChatKey(context);
-    const anchorPlayableFloor = normalizeAnchorPlayableFloor(anchor?.playableFloor);
+    const anchorChatIndex = normalizeAnchorChatIndex(anchor?.chatIndex);
     const anchorHash = String(anchor?.hash || '').trim();
     const managedEntries = normalizeStoredManagedEntries(result?.managedEntries);
-    if (!chatKey || !anchorPlayableFloor || !anchorHash) {
+    if (!chatKey || anchorChatIndex < 0 || !anchorHash) {
         latestSearchAgentSnapshot = null;
         latestManagedEntries = managedEntries;
         return null;
     }
 
     const mutationCount = Math.max(0, Math.floor(Number(result?.mutationCount || 0)));
-    const commitResult = await commitManagedEntries(context, { playableFloor: anchorPlayableFloor }, managedEntries);
+    const commitResult = await commitManagedEntries(context, { chatIndex: anchorChatIndex }, managedEntries);
     if (!commitResult.ok) {
         console.warn(`[search-tools] floor-state commit failed (reason=${commitResult.reason}, hint=${commitResult.hint})`);
         // Anchor lost mid-write (the user message was deleted or is no longer
@@ -1466,7 +1469,7 @@ async function storeCompletedSearchAgentSnapshot(context, anchor, result) {
         throw new Error(msg);
     }
 
-    latestSearchAgentSnapshot = materializeSearchAgentSnapshot(chatKey, anchorPlayableFloor, { anchorHash, mutationCount });
+    latestSearchAgentSnapshot = materializeSearchAgentSnapshot(chatKey, anchorChatIndex, { anchorHash, mutationCount });
     latestManagedEntries = managedEntries;
     return latestSearchAgentSnapshot;
 }
@@ -1481,7 +1484,7 @@ async function applyManualManagedEntriesUpdate(context, nextEntries) {
         // Manual edits live in the same store as agent results. Without an
         // in-memory run anchor, attribute them to the current last user turn.
         const anchor = latestSearchAgentSnapshot && typeof latestSearchAgentSnapshot === 'object'
-            ? { playableFloor: latestSearchAgentSnapshot.anchorPlayableFloor }
+            ? { chatIndex: latestSearchAgentSnapshot.anchorChatIndex }
             : buildLastUserAnchor(context, []);
         if (anchor) {
             const commitResult = await commitManagedEntries(context, anchor, normalized);
@@ -1745,16 +1748,16 @@ function updatePayloadWorldInfoFromResolution(payload, resolution) {
 }
 
 async function commitSearchAgentEntries(context, anchor, lorebookData) {
-    const playableFloor = normalizeAnchorPlayableFloor(anchor?.playableFloor);
+    const chatIndex = normalizeAnchorChatIndex(anchor?.chatIndex);
     const entries = normalizeStoredManagedEntries(listManagedEntries(lorebookData));
     // Keep the in-memory projection aligned with the live world book even if
     // the floor-state write fails; the next sync should not treat entries
     // that were already written as absent.
     latestManagedEntries = entries;
-    if (!playableFloor) {
+    if (chatIndex < 0) {
         return null;
     }
-    const commitResult = await commitManagedEntries(context, { playableFloor }, entries);
+    const commitResult = await commitManagedEntries(context, { chatIndex }, entries);
     if (!commitResult?.ok) {
         console.warn(`[search-tools] partial floor-state commit failed (reason=${commitResult?.reason}, hint=${commitResult?.hint})`);
     }

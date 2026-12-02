@@ -85,13 +85,22 @@ function convertClaudePromptForCount(messages) {
     }).join('');
 }
 
-async function handleCountMessages(model, messages) {
-    const tok = await getInstance(model);
+function countSingleMessageList(tok, messages) {
     const copy = messages.map(m => ({ ...m }));
     const prompt = convertClaudePromptForCount(copy);
     const out = tok.encode(prompt);
     if (typeof out?.length === 'number') return out.length;
     return out?.ids?.length ?? 0;
+}
+
+async function handleCountMessages(model, messages) {
+    const tok = await getInstance(model);
+    return countSingleMessageList(tok, messages);
+}
+
+async function handleCountBatch(model, messages) {
+    const tok = await getInstance(model);
+    return messages.map(m => countSingleMessageList(tok, [m]));
 }
 
 async function handleEncode(model, text) {
@@ -116,6 +125,9 @@ self.addEventListener('message', async (event) => {
         switch (data?.op) {
             case 'countMessages':
                 result = await handleCountMessages(data.model, data.messages || []);
+                break;
+            case 'countBatch':
+                result = await handleCountBatch(data.model, data.messages || []);
                 break;
             case 'encode':
                 result = await handleEncode(data.model, data.text);

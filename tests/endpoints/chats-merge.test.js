@@ -49,18 +49,16 @@ beforeEach(async () => {
         getStorageEngine: () => ({ kind: 'fs', close: async () => {} }),
         initStorage: async () => {},
         getWorldInfoRepo: () => ({}),
+        getNamedDocRepo: () => ({}),
+        getSettingsRepo: () => ({}),
+        getPresetRepo: () => ({}),
+        getStatsRepo: () => ({}),
+        isStorageInitialized: () => true,
+        setReadOnly: () => {},
+        isReadOnly: () => false,
+        withReadOnlyBypass: (fn) => fn(),
         getPersonaRepo: () => ({}),
         getCharacterRepo: () => ({}),
-    }));
-    jest.unstable_mockModule('../../src/storage/errors.js', () => ({
-        ConflictError: class ConflictError extends Error { constructor(...a) { super(...a); this.code = 'ConflictError'; } },
-        NotFoundError: class NotFoundError extends Error {},
-        InvalidArgumentError: class InvalidArgumentError extends Error { constructor(m) { super(m); this.code = 'invalid_argument'; } },
-        StorageReadOnlyError: class StorageReadOnlyError extends Error {},
-        UnreadableResourceError: class UnreadableResourceError extends Error {},
-    }));
-    jest.unstable_mockModule('../../src/middleware/validateFileName.js', () => ({
-        default: (req, res, next) => next(),
     }));
 
     // jest.setup.js only runs once at the jest process start. jest.resetModules()

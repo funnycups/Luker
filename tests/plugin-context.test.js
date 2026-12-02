@@ -6,8 +6,10 @@ import path from 'node:path';
 import request from 'supertest';
 
 import { diskCache, invalidateAllCharacterCaches } from '../src/characters/cache.js';
+import * as characterService from '../src/characters/service.js';
 import { flushChatBackups } from '../src/chats/backups.js';
 import { invalidateRecentChatIndex } from '../src/chats/recent-index.js';
+import * as chatService from '../src/chats/service.js';
 import { USER_DIRECTORY_TEMPLATE } from '../src/constants.js';
 import { SECRET_KEYS, SECRETS_FILE } from '../src/endpoints/secrets.js';
 import { createHostDescriptor, createPluginContext, SERVER_PLUGIN_API_VERSION } from '../src/plugin-context.js';
@@ -36,6 +38,7 @@ const EXPECTED_CHAT_METHODS = [
     'mergeChats',
     'splitChat',
     'renameChat',
+    'renameCharacterChats',
     'deleteChat',
     'importCharacterChats',
     'importGroupChat',
@@ -483,12 +486,14 @@ describe.each([
         for (const fnName of EXPECTED_CHAT_METHODS) {
             expect(typeof context.chats[fnName]).toBe('function');
         }
+        expect(Object.keys(context.chats).filter(k => k !== 'errors').sort()).toEqual(Object.keys(chatService).sort());
         for (const errName of EXPECTED_CHAT_ERRORS) {
             expect(typeof context.chats.errors[errName]).toBe('function');
         }
         for (const fnName of EXPECTED_CHARACTER_METHODS) {
             expect(typeof context.characters[fnName]).toBe('function');
         }
+        expect(Object.keys(context.characters).filter(k => k !== 'errors').sort()).toEqual(Object.keys(characterService).sort());
         for (const errName of EXPECTED_CHARACTER_ERRORS) {
             expect(typeof context.characters.errors[errName]).toBe('function');
         }
@@ -528,6 +533,18 @@ describe.each([
         });
         expect(await context.chats.getChatState(owner, target, 'demo_chat_state')).toEqual({ turn: 1 });
         expect(dirtyEvents.length).toBeGreaterThanOrEqual(4);
+
+        const bulkRename = await context.chats.renameCharacterChats(owner, {
+            avatarUrl: 'Lyra.png',
+            newName: 'Lyra Prime',
+        });
+        expect(bulkRename).toEqual({
+            updatedCount: 1,
+            renamedFiles: [],
+            failedFiles: [],
+            renamedActiveChat: null,
+        });
+        expect((await context.chats.getChat(owner, target)).body[0].name).toBe('Lyra Prime');
 
         await context.chats.deleteChat(owner, target);
         await context.characters.deleteCharacter(owner, { avatarUrl: 'Lyra.png', deleteChats: true });

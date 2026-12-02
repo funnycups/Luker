@@ -20,11 +20,13 @@ import org.json.JSONObject
 internal interface CdpChannel {
     fun sendText(text: String)
     fun readMessage(): String
+    fun readMessageBytes(): ByteArray = readMessage().toByteArray(Charsets.UTF_8)
 }
 
 internal class LukerWebSocketChannel(private val ws: LukerWebSocketClient) : CdpChannel {
     override fun sendText(text: String) = ws.sendText(text)
     override fun readMessage(): String = ws.readMessage()
+    override fun readMessageBytes(): ByteArray = ws.readMessageBytes()
 }
 
 /**
@@ -81,8 +83,267 @@ internal const val TRACE_CATEGORIES =
 
 private const val TRACE_HEADER = """{"traceEvents":["""
 private const val TRACE_FOOTER = "]}\n"
-private const val RETAINED_TRACE_LIMIT = 2
+internal const val RETAINED_TRACE_LIMIT = 2
 private const val FINALIZE_WAIT_TIMEOUT_MS = 2_000L
+private const val IO_BUFFER_BYTES = 64 * 1024
+
+internal data class DataCollectedSlice(
+    val startOffset: Int,
+    val length: Int,
+    val eventCount: Int,
+)
+
+private class ParamsValueScan(
+    val hasValueArray: Boolean,
+    val sliceStart: Int,
+    val sliceLength: Int,
+    val eventCount: Int,
+    val endIndex: Int,
+)
+
+private fun isJsonWs(b: Int): Boolean = b == ' '.code || b == '\t'.code || b == '\r'.code || b == '\n'.code
+
+private fun skipJsonWs(bytes: ByteArray, start: Int): Int {
+    var i = start
+    while (i < bytes.size && isJsonWs(bytes[i].toInt() and 0xFF)) {
+        i++
+    }
+    return i
+}
+
+private fun skipJsonString(bytes: ByteArray, quotePos: Int): Int {
+    var i = quotePos + 1
+    while (i < bytes.size) {
+        when (bytes[i].toInt() and 0xFF) {
+            '\\'.code -> i += 2
+            '"'.code -> return i + 1
+            else -> i++
+        }
+    }
+    return -1
+}
+
+private fun jsonStringEqualsAscii(bytes: ByteArray, quoteStart: Int, quoteEnd: Int, expected: String): Boolean {
+    val contentLen = (quoteEnd - 1) - (quoteStart + 1)
+    if (contentLen != expected.length) return false
+    var k = 0
+    while (k < contentLen) {
+        if ((bytes[quoteStart + 1 + k].toInt() and 0xFF) != expected[k].code) return false
+        k++
+    }
+    return true
+}
+
+private fun skipJsonValue(bytes: ByteArray, start: Int): Int {
+    if (start >= bytes.size) return -1
+    return when (bytes[start].toInt() and 0xFF) {
+        '"'.code -> skipJsonString(bytes, start)
+        '{'.code, '['.code -> {
+            var depth = 1
+            var i = start + 1
+            while (i < bytes.size) {
+                when (bytes[i].toInt() and 0xFF) {
+                    '"'.code -> {
+                        i = skipJsonString(bytes, i)
+                        if (i < 0) return -1
+                    }
+                    '{'.code, '['.code -> {
+                        depth++
+                        i++
+                    }
+                    '}'.code, ']'.code -> {
+                        depth--
+                        i++
+                        if (depth == 0) return i
+                    }
+                    else -> i++
+                }
+            }
+            -1
+        }
+        else -> {
+            var i = start
+            while (i < bytes.size) {
+                val c = bytes[i].toInt() and 0xFF
+                if (c == ','.code || c == '}'.code || c == ']'.code || isJsonWs(c)) break
+                if (c == '"'.code || c == '{'.code || c == '['.code || c == ':'.code) return -1
+                i++
+            }
+            if (i == start) -1 else i
+        }
+    }
+}
+
+private fun scanJsonValueArray(bytes: ByteArray, arrayStart: Int): ParamsValueScan? {
+    var i = arrayStart + 1
+    var sliceStart = 0
+    var sliceEnd = 0
+    var count = 0
+    var expectingElement = true
+    while (true) {
+        i = skipJsonWs(bytes, i)
+        if (i >= bytes.size) return null
+        val c = bytes[i].toInt() and 0xFF
+        if (c == ']'.code) {
+            if (count > 0 && expectingElement) return null
+            return ParamsValueScan(
+                hasValueArray = true,
+                sliceStart = sliceStart,
+                sliceLength = sliceEnd - sliceStart,
+                eventCount = count,
+                endIndex = i + 1,
+            )
+        }
+        if (!expectingElement) {
+            if (c != ','.code) return null
+            expectingElement = true
+            i++
+            continue
+        }
+        if (count == 0) sliceStart = i
+        val elemEnd = skipJsonValue(bytes, i)
+        if (elemEnd < 0) return null
+        sliceEnd = elemEnd
+        count++
+        expectingElement = false
+        i = elemEnd
+    }
+}
+
+private fun scanParamsForValueArray(bytes: ByteArray, objStart: Int): ParamsValueScan? {
+    var i = objStart + 1
+    var firstField = true
+    var hasValueArray = false
+    var sliceStart = 0
+    var sliceLength = 0
+    var eventCount = 0
+
+    while (true) {
+        i = skipJsonWs(bytes, i)
+        if (i >= bytes.size) return null
+        if ((bytes[i].toInt() and 0xFF) == '}'.code) {
+            if (!firstField) return null
+            i++
+            break
+        }
+        firstField = false
+        if ((bytes[i].toInt() and 0xFF) != '"'.code) return null
+        val keyStart = i
+        val keyEnd = skipJsonString(bytes, i)
+        if (keyEnd < 0) return null
+        i = skipJsonWs(bytes, keyEnd)
+        if (i >= bytes.size || (bytes[i].toInt() and 0xFF) != ':'.code) return null
+        i = skipJsonWs(bytes, i + 1)
+        if (i >= bytes.size) return null
+
+        if (jsonStringEqualsAscii(bytes, keyStart, keyEnd, "value") && (bytes[i].toInt() and 0xFF) == '['.code) {
+            val arr = scanJsonValueArray(bytes, i) ?: return null
+            hasValueArray = true
+            sliceStart = arr.sliceStart
+            sliceLength = arr.sliceLength
+            eventCount = arr.eventCount
+            i = arr.endIndex
+        } else {
+            val valEnd = skipJsonValue(bytes, i)
+            if (valEnd < 0) return null
+            i = valEnd
+        }
+
+        i = skipJsonWs(bytes, i)
+        if (i >= bytes.size) return null
+        when (bytes[i].toInt() and 0xFF) {
+            ','.code -> i++
+            '}'.code -> {
+                i++
+                break
+            }
+            else -> return null
+        }
+    }
+
+    return ParamsValueScan(hasValueArray, sliceStart, sliceLength, eventCount, i)
+}
+
+/**
+ * Single-pass UTF-8 byte scanner for CDP `Tracing.dataCollected` messages.
+ * Locates the raw JSON slice inside `params.value` and counts its top-level
+ * elements without parsing events into `JSONObject` trees, so high-rate trace
+ * streams pass straight from the WebSocket payload into the file buffer.
+ *
+ * Returns null when [bytes] is not a `Tracing.dataCollected` notification
+ * or is structurally malformed (caller then handles control messages or surfaces
+ * parse errors via `JSONObject`).
+ */
+internal fun extractDataCollectedEventsSlice(bytes: ByteArray): DataCollectedSlice? {
+    var i = skipJsonWs(bytes, 0)
+    if (i >= bytes.size || (bytes[i].toInt() and 0xFF) != '{'.code) return null
+    i++
+
+    var firstField = true
+    var isDataCollected = false
+    var sliceStart = 0
+    var sliceLength = 0
+    var eventCount = 0
+
+    while (true) {
+        i = skipJsonWs(bytes, i)
+        if (i >= bytes.size) return null
+        if ((bytes[i].toInt() and 0xFF) == '}'.code) {
+            if (!firstField) return null
+            i++
+            break
+        }
+        firstField = false
+        if ((bytes[i].toInt() and 0xFF) != '"'.code) return null
+        val keyStart = i
+        val keyEnd = skipJsonString(bytes, i)
+        if (keyEnd < 0) return null
+        i = skipJsonWs(bytes, keyEnd)
+        if (i >= bytes.size || (bytes[i].toInt() and 0xFF) != ':'.code) return null
+        i = skipJsonWs(bytes, i + 1)
+        if (i >= bytes.size) return null
+
+        when {
+            jsonStringEqualsAscii(bytes, keyStart, keyEnd, "method") -> {
+                if ((bytes[i].toInt() and 0xFF) != '"'.code) return null
+                val valEnd = skipJsonString(bytes, i)
+                if (valEnd < 0) return null
+                if (!jsonStringEqualsAscii(bytes, i, valEnd, "Tracing.dataCollected")) return null
+                isDataCollected = true
+                i = valEnd
+            }
+            jsonStringEqualsAscii(bytes, keyStart, keyEnd, "params") && (bytes[i].toInt() and 0xFF) == '{'.code -> {
+                val parsed = scanParamsForValueArray(bytes, i) ?: return null
+                if (parsed.hasValueArray) {
+                    sliceStart = parsed.sliceStart
+                    sliceLength = parsed.sliceLength
+                    eventCount = parsed.eventCount
+                }
+                i = parsed.endIndex
+            }
+            else -> {
+                val valEnd = skipJsonValue(bytes, i)
+                if (valEnd < 0) return null
+                i = valEnd
+            }
+        }
+
+        i = skipJsonWs(bytes, i)
+        if (i >= bytes.size) return null
+        when (bytes[i].toInt() and 0xFF) {
+            ','.code -> i++
+            '}'.code -> {
+                i++
+                break
+            }
+            else -> return null
+        }
+    }
+
+    if (skipJsonWs(bytes, i) != bytes.size) return null
+    if (!isDataCollected) return null
+    return DataCollectedSlice(sliceStart, sliceLength, eventCount)
+}
 
 /**
  * One performance recording, spanning `Tracing.start` … `Tracing.end` using
@@ -179,8 +440,8 @@ internal class TraceSession(
         readerActive = true
         try {
             while (open && !tracingComplete) {
-                val raw = channel.readMessage()
-                if (processIncomingMessage(raw)) {
+                val rawBytes = channel.readMessageBytes()
+                if (processIncomingMessage(rawBytes)) {
                     break
                 }
             }
@@ -220,8 +481,8 @@ internal class TraceSession(
             endCommandError?.let { throw it }
         } else {
             while (!tracingComplete) {
-                val raw = channel.readMessage()
-                if (processIncomingMessage(raw)) {
+                val rawBytes = channel.readMessageBytes()
+                if (processIncomingMessage(rawBytes)) {
                     break
                 }
             }
@@ -247,8 +508,16 @@ internal class TraceSession(
         bytesWritten
     }
 
-    private fun processIncomingMessage(raw: String): Boolean {
-        val obj = JSONObject(raw)
+    private fun processIncomingMessage(rawBytes: ByteArray): Boolean {
+        val slice = extractDataCollectedEventsSlice(rawBytes)
+        if (slice != null) {
+            if (slice.eventCount > 0) {
+                appendRawEventsSlice(rawBytes, slice)
+            }
+            return false
+        }
+
+        val obj = JSONObject(String(rawBytes, Charsets.UTF_8))
         if (endId > 0 && obj.optInt("id", -1) == endId) {
             val error = obj.optJSONObject("error")
             if (error != null) {
@@ -262,12 +531,6 @@ internal class TraceSession(
         }
 
         when (obj.optString("method")) {
-            "Tracing.dataCollected" -> {
-                val events = obj.optJSONObject("params")?.optJSONArray("value")
-                if (events != null && events.length() > 0) {
-                    appendEvents(events)
-                }
-            }
             "Tracing.tracingComplete" -> {
                 synchronized(completionLock) {
                     tracingComplete = true
@@ -285,19 +548,15 @@ internal class TraceSession(
         return false
     }
 
-    private fun appendEvents(events: org.json.JSONArray) = synchronized(sinkLock) {
-        if (sealed || !headerWritten) return@synchronized
-        val sb = StringBuilder()
-        for (i in 0 until events.length()) {
-            if (eventCount > 0L) sb.append(',')
-            val item = events.get(i)
-            sb.append(if (item is String) JSONObject.quote(item) else item.toString())
-            eventCount++
+    private fun appendRawEventsSlice(bytes: ByteArray, slice: DataCollectedSlice) = synchronized(sinkLock) {
+        if (sealed || !headerWritten || slice.eventCount <= 0 || slice.length <= 0) return@synchronized
+        if (eventCount > 0L) {
+            sink.write(','.code)
+            bytesWritten += 1L
         }
-        val bytes = sb.toString().toByteArray(Charsets.UTF_8)
-        sink.write(bytes)
-        sink.flush()
-        bytesWritten += bytes.size
+        sink.write(bytes, slice.startOffset, slice.length)
+        eventCount += slice.eventCount.toLong()
+        bytesWritten += slice.length.toLong()
     }
 
     private fun failOnError(obj: JSONObject, what: String) {
@@ -360,7 +619,7 @@ object LukerCdpCapture {
                 sock.connect(LocalSocketAddress(LukerCdpTarget.socketName(pid), LocalSocketAddress.Namespace.ABSTRACT))
                 val ws = LukerWebSocketClient(sock.inputStream, sock.outputStream, CAPTURE_MAX_MESSAGE_BYTES)
                 ws.handshake(wsPath)
-                BufferedOutputStream(FileOutputStream(target)).use { out ->
+                BufferedOutputStream(FileOutputStream(target), IO_BUFFER_BYTES).use { out ->
                     writeHeapSnapshot(LukerWebSocketChannel(ws), out)
                 }
             }
@@ -388,10 +647,10 @@ object LukerCdpCapture {
 
         target.parentFile?.let { dir ->
             dir.mkdirs()
-            pruneOldTraces(dir)
+            pruneOldTraces(dir, keepCount = RETAINED_TRACE_LIMIT - 1)
         }
 
-        val out = BufferedOutputStream(FileOutputStream(target))
+        val out = BufferedOutputStream(FileOutputStream(target), IO_BUFFER_BYTES)
         var activeSock: LocalSocket? = null
 
         fun connectEndpoint(wsPath: String, discoverTargets: Boolean): Pair<LocalSocket, TraceSession> {
@@ -541,13 +800,13 @@ object LukerCdpCapture {
 
     fun abortTrace(): Boolean = finalizeTrace() != null
 
-    private fun pruneOldTraces(dir: File) {
+    internal fun pruneOldTraces(dir: File, keepCount: Int = RETAINED_TRACE_LIMIT) {
         val traces = dir.listFiles { f ->
             f.isFile && f.name.startsWith("luker-trace-") && f.name.endsWith(".json")
         }?.sortedWith(
             compareByDescending<File> { it.lastModified() }.thenByDescending { it.name },
         ) ?: return
-        for (i in RETAINED_TRACE_LIMIT until traces.size) {
+        for (i in keepCount.coerceAtLeast(0) until traces.size) {
             traces[i].delete()
         }
     }

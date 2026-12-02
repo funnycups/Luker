@@ -2648,7 +2648,7 @@ export async function getOneCharacter(avatarUrl, { preserveChat = false } = {}) 
         // every caller treats this as a best-effort in-place refresh, and a
         // later full getCharacters() reload heals the slot.
         console.warn(`Failed to refresh character ${avatarUrl}; keeping current data`, error);
-        return;
+        return false;
     }
 
     getData.name = DOMPurify.sanitize(getCharacterName(getData));
@@ -2673,8 +2673,10 @@ export async function getOneCharacter(avatarUrl, { preserveChat = false } = {}) 
             getData.chat = existingChat;
         }
         characters[indexOf] = getData;
+        return true;
     } else {
         console.warn(`Character ${avatarUrl} not found in the list; skip in-place refresh.`);
+        return false;
     }
 }
 
@@ -2730,7 +2732,7 @@ function sanitizeDefaultChatPrefix(rawName) {
     return cleaned || neutralCharacterName;
 }
 
-export async function getCharacters() {
+export async function getCharacters({ selectActiveCharacter = true } = {}) {
     const primedCharacterPayload = primedCharacters;
     primedCharacters = null;
 
@@ -2794,7 +2796,9 @@ export async function getCharacters() {
             const newCharacterId = characters.findIndex(x => x.avatar === previousAvatar);
             if (newCharacterId >= 0) {
                 setCharacterId(newCharacterId);
-                await selectCharacterById(newCharacterId, { switchMenu: false });
+                if (selectActiveCharacter) {
+                    await selectCharacterById(newCharacterId, { switchMenu: false });
+                }
             } else {
                 await Popup.show.text(t`ERROR: The active character is no longer available.`, t`The page will be refreshed to prevent data loss. Press "OK" to continue.`);
                 return location.reload();
@@ -3493,6 +3497,7 @@ export async function deleteLastMessage() {
     await settleMessageDeleted(chat.length);
     await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
         kind: 'delete',
+        deletedFromIndex: chat.length,
         deletedPlayableSeqFrom: deletedPlayableSeq,
         deletedPlayableSeqTo: deletedPlayableSeq,
         deletedAssistantSeqFrom: deletedAssistantSeq,
@@ -3866,6 +3871,7 @@ export async function deleteMessage(id, swipeDeletionIndex = undefined, askConfi
     await settleMessageDeleted(firstMessageId);
     await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
         kind: 'delete',
+        deletedFromIndex: firstMessageId,
         deletedPlayableSeqFrom: deletedPlayableCount > 0 ? deletedPlayablePrefix + 1 : null,
         deletedPlayableSeqTo: deletedPlayableCount > 0 ? deletedPlayablePrefix + deletedPlayableCount : null,
         deletedAssistantSeqFrom: deletedAssistantCount > 0 ? deletedAssistantPrefix + 1 : null,
@@ -7989,6 +7995,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             await settleMessageDeleted(chat.length);
             await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
                 kind: 'delete',
+                deletedFromIndex: chat.length,
                 deletedPlayableSeqFrom: deletedPlayableSeq,
                 deletedPlayableSeqTo: deletedPlayableSeq,
                 deletedAssistantSeqFrom: deletedAssistantSeq,
@@ -12192,16 +12199,18 @@ export async function renameCharacter(name = null, { silent = false, renameChats
  * the Replace / Update flow.
  *
  * @param {number|string} characterId Character array index.
- * @param {string} newValue New display name.
+ * @param {string} newValue Display name.
  * @param {object} [options]
- * @param {boolean} [options.silent=false] Suppress prompts.
+ * @param {boolean} [options.silent=false] Suppress prompts and toasts.
  * @param {boolean?} [options.renameChats=null] Rename past chats; null prompts when not silent.
  * @param {string} [options.previousDisplayName=''] Old display name, used to match auto-generated chat file names.
  * @param {boolean} [options.renameChatFiles=false] Rename auto-generated chat files to the new name.
+ * @param {boolean} [options.deferSelection=false] Skip selecting/reloading the renamed character when the caller opens the chat itself.
  * @returns {Promise<string>} New avatar file name.
  */
-async function performCharacterRename(characterId, newValue, { silent = false, renameChats = null, previousDisplayName = '', renameChatFiles = false } = {}) {
+async function performCharacterRename(characterId, newValue, { silent = false, renameChats = null, previousDisplayName = '', renameChatFiles = false, deferSelection = false } = {}) {
     const oldAvatar = characters[characterId].avatar;
+    const previousChatPointer = String(characters[characterId]?.chat || '');
     const body = JSON.stringify({ avatar_url: oldAvatar, new_name: newValue });
     const response = await fetch('/api/characters/rename', {
         method: 'POST',
@@ -12243,12 +12252,27 @@ async function performCharacterRename(characterId, newValue, { silent = false, r
         saveSettingsDebounced();
     }
 
+    // Migrate per-character alert flags keyed by avatar filename so renaming
+    // or replacing with a new name does not re-trigger first-open alerts.
+    if (oldAvatar && newAvatar && oldAvatar !== newAvatar) {
+        for (const [oldKey, newKey] of [
+            [`AlertWI_${oldAvatar}`, `AlertWI_${newAvatar}`],
+            [`mediaWarningShown:${oldAvatar}`, `mediaWarningShown:${newAvatar}`],
+        ]) {
+            const existing = accountStorage.getItem(oldKey);
+            if (existing !== null) {
+                accountStorage.setItem(newKey, existing);
+                accountStorage.removeItem(oldKey);
+            }
+        }
+    }
+
     await eventSource.emit(event_types.CHARACTER_RENAMED, oldAvatar, newAvatar);
 
-    // Unload current character
+    // Unload current character and reload the characters list without firing
+    // an intermediate chat load before past chats and bindings settle.
     setCharacterId(undefined);
-    // Reload characters list
-    await getCharacters();
+    await getCharacters({ selectActiveCharacter: false });
 
     // Find newly renamed character
     const newChId = characters.findIndex(c => c.avatar == newAvatar);
@@ -12257,15 +12281,11 @@ async function performCharacterRename(characterId, newValue, { silent = false, r
         throw new Error('Newly renamed character was lost?');
     }
 
-    // Select the character after the renaming
-    await selectCharacterById(newChId, { skipSwitchGuard: true });
-
-    // Async delay to update UI
-    await delay(1);
-
-    if (this_chid === undefined) {
-        throw new Error('New character not selected');
+    if (previousChatPointer && !characters[newChId].chat) {
+        characters[newChId].chat = previousChatPointer;
     }
+
+    setCharacterId(newChId);
 
     // Also rename as a group member
     await renameGroupMember(oldAvatar, newAvatar, newValue.toString());
@@ -12281,10 +12301,26 @@ async function performCharacterRename(characterId, newValue, { silent = false, r
 
     if (renamePastChatsConfirm) {
         await renamePastChats(oldAvatar, newAvatar, newValue, previousDisplayName, { renameChatFiles });
-        await reloadCurrentChat();
-        toastr.success(t`Character renamed and past chats updated!`, t`Rename Character`);
-    } else {
-        toastr.success(t`Character renamed!`, t`Rename Character`);
+    }
+
+    if (!deferSelection) {
+        // Clear this_chid briefly so selectCharacterById loads the renamed
+        // character's chat cleanly once.
+        setCharacterId(undefined);
+        await selectCharacterById(newChId, { skipSwitchGuard: true });
+        await delay(1);
+
+        if (this_chid === undefined) {
+            throw new Error('New character not selected');
+        }
+    }
+
+    if (!silent) {
+        if (renamePastChatsConfirm) {
+            toastr.success(t`Character renamed and past chats updated!`, t`Rename Character`);
+        } else {
+            toastr.success(t`Character renamed!`, t`Rename Character`);
+        }
     }
 
     return newAvatar;
@@ -12313,6 +12349,7 @@ async function renameReplacedCharacter(oldAvatar, newValue, previousDisplayName)
             renameChats: true,
             previousDisplayName,
             renameChatFiles: true,
+            deferSelection: true,
         });
     } catch (error) {
         console.error('Renaming replaced character error:', error);
@@ -12322,117 +12359,52 @@ async function renameReplacedCharacter(oldAvatar, newValue, previousDisplayName)
 }
 
 async function renamePastChats(oldAvatar, newAvatar, newName, previousDisplayName = '', { renameChatFiles = false } = {}) {
-    const pastChats = await getPastCharacterChats();
-    const oldPrefix = renameChatFiles && previousDisplayName ? `${previousDisplayName} - ` : '';
+    const activeChatBefore = String(characters[this_chid]?.chat || '').replace(/\.jsonl$/i, '');
+    const response = await fetch('/api/chats/rename-character', {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({
+            avatar_url: newAvatar,
+            new_name: newName,
+            previous_display_name: previousDisplayName,
+            rename_chat_files: Boolean(renameChatFiles),
+            active_chat: activeChatBefore,
+        }),
+        cache: 'no-cache',
+    });
 
-    for (const { file_name } of pastChats) {
-        try {
-            const fileNameWithoutExtension = file_name.replace(/\.jsonl$/i, '');
-            const getChatResponse = await fetch('/api/chats/get', {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({
-                    ch_name: newName,
-                    file_name: fileNameWithoutExtension,
-                    avatar_url: newAvatar,
-                }),
-                cache: 'no-cache',
-            });
+    if (!response.ok) {
+        throw new Error('Could not update past chats for renamed character');
+    }
 
-            if (!getChatResponse.ok) {
-                continue;
-            }
-
-            const currentChat = await getChatResponse.json();
-            if (!Array.isArray(currentChat) || currentChat.length === 0) {
-                continue;
-            }
-
-            const previousMessages = currentChat.slice(1).map(message => cloneAsJsonWire(message));
-            for (let lineIndex = 1; lineIndex < currentChat.length; lineIndex++) {
-                const message = currentChat[lineIndex];
-                if (message?.is_user || message?.is_system || message?.extra?.type == system_message_types.NARRATOR) {
-                    continue;
-                }
-                if (message?.name === undefined) {
-                    continue;
-                }
-
-                const nextMessage = { ...message, name: newName };
-                currentChat[lineIndex] = nextMessage;
-            }
-
-            const operations = await buildChatMessagePatchOperations(previousMessages, currentChat.slice(1));
-
-            if (operations.length > 0) {
-                await eventSource.emit(event_types.CHARACTER_RENAMED_IN_PAST_CHAT, currentChat, oldAvatar, newAvatar);
-
-                const patchResponse = await fetch('/api/chats/patch', {
-                    method: 'POST',
-                    headers: getRequestHeaders(),
-                    body: JSON.stringify({
-                        ch_name: newName,
-                        file_name: fileNameWithoutExtension,
-                        avatar_url: newAvatar,
-                        operations,
-                        chat_metadata: currentChat?.[0]?.chat_metadata || {},
-                        integrity: currentChat?.[0]?.chat_metadata?.integrity,
-                    }),
-                    cache: 'no-cache',
-                });
-
-                if (!patchResponse.ok) {
-                    throw new Error('Could not patch chat');
-                }
-            }
-
-            // Auto-generated chat files carry the character name as their
-            // prefix. Rename only those; user-named chat files stay put.
-            if (!oldPrefix || !fileNameWithoutExtension.startsWith(oldPrefix)) {
-                continue;
-            }
-
-            const renamedBase = `${newName} - ${fileNameWithoutExtension.slice(oldPrefix.length)}`;
-            if (renamedBase === fileNameWithoutExtension) {
-                continue;
-            }
-
-            const renameResponse = await fetch('/api/chats/rename', {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({
-                    avatar_url: newAvatar,
-                    original_file: `${fileNameWithoutExtension}.jsonl`,
-                    renamed_file: `${renamedBase}.jsonl`,
-                }),
-                cache: 'no-cache',
-            });
-
-            if (!renameResponse.ok) {
-                throw new Error('Could not rename chat file');
-            }
-
-            const renameData = await renameResponse.json();
-            const finalBase = renameData?.sanitizedFileName
-                ? String(renameData.sanitizedFileName).replace(/\.jsonl$/i, '')
-                : renamedBase;
-
-            if (String(characters[this_chid]?.chat || '').replace(/\.jsonl$/i, '') === fileNameWithoutExtension) {
-                characters[this_chid].chat = finalBase;
-                $('#selected_chat_pole').val(finalBase);
-                await updateRemoteChatName(this_chid, finalBase);
-            }
-
-            await eventSource.emit(event_types.CHAT_RENAMED, {
-                avatarId: newAvatar,
-                groupId: null,
-                oldFileName: `${fileNameWithoutExtension}.jsonl`,
-                newFileName: `${finalBase}.jsonl`,
-            });
-        } catch (error) {
-            toastr.error(t`Past chat could not be updated: ${file_name}`);
-            console.error(error);
+    const payload = await response.json();
+    const failedFiles = Array.isArray(payload?.failedFiles) ? payload.failedFiles : [];
+    for (const failed of failedFiles) {
+        const fileName = String(failed?.file_name || '');
+        if (fileName) {
+            toastr.error(t`Past chat could not be updated: ${fileName}`);
         }
+    }
+
+    const renamedFiles = Array.isArray(payload?.renamedFiles) ? payload.renamedFiles : [];
+    for (const entry of renamedFiles) {
+        const oldBase = String(entry?.oldBase || '').replace(/\.jsonl$/i, '');
+        const newBase = String(entry?.newBase || '').replace(/\.jsonl$/i, '');
+        if (!oldBase || !newBase) {
+            continue;
+        }
+
+        if (String(characters[this_chid]?.chat || '').replace(/\.jsonl$/i, '') === oldBase) {
+            characters[this_chid].chat = newBase;
+            $('#selected_chat_pole').val(newBase);
+        }
+
+        await eventSource.emit(event_types.CHAT_RENAMED, {
+            avatarId: newAvatar,
+            groupId: null,
+            oldFileName: `${oldBase}.jsonl`,
+            newFileName: `${newBase}.jsonl`,
+        });
     }
 }
 
@@ -12956,15 +12928,34 @@ function extractTopMessageIndexFromPath(path) {
 }
 
 function attachChatMessagePatchTests(previousMessages, operations) {
-    const baseMessages = Array.isArray(previousMessages) ? cloneAsJsonWire(previousMessages) : null;
     const sourceOperations = Array.isArray(operations)
         ? operations.filter(op => op && typeof op === 'object')
         : [];
-    if (!Array.isArray(baseMessages) || sourceOperations.length === 0) {
+    if (!Array.isArray(previousMessages) || sourceOperations.length === 0) {
         return sourceOperations;
     }
 
-    let workingMessages = baseMessages;
+    // Shallow-copy the message array and lazily clone only touched message
+    // entries before mutating in place (WeakSet tracks cloned object identities
+    // so array shifts from add/remove never confuse ownership). Passing
+    // mutateDocument=true on single-op applyJsonPatch avoids O(messages * ops)
+    // full-chat deep cloning on large chats.
+    let workingMessages = previousMessages.slice();
+    const clonedMessages = new WeakSet();
+    const ensureMessageCloned = (idx) => {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= workingMessages.length) {
+            return;
+        }
+        const entry = workingMessages[idx];
+        if (entry && typeof entry === 'object' && !clonedMessages.has(entry)) {
+            const cloned = cloneAsJsonWire(entry);
+            workingMessages[idx] = cloned;
+            if (cloned && typeof cloned === 'object') {
+                clonedMessages.add(cloned);
+            }
+        }
+    };
+
     let lastTestedIndex = null;
     /** @type {object[]} */
     const guardedOperations = [];
@@ -12988,6 +12979,7 @@ function attachChatMessagePatchTests(previousMessages, operations) {
             && index !== lastTestedIndex;
 
         if (shouldAddTest) {
+            ensureMessageCloned(index);
             guardedOperations.push({
                 op: 'test',
                 path: `/${index}`,
@@ -13003,8 +12995,16 @@ function attachChatMessagePatchTests(previousMessages, operations) {
 
         guardedOperations.push(operation);
 
+        if (Number.isInteger(index)) {
+            ensureMessageCloned(index);
+        } else if (opName !== 'add' || operation.path !== '/-') {
+            for (let i = 0; i < workingMessages.length; i++) {
+                ensureMessageCloned(i);
+            }
+        }
+
         try {
-            const patchResult = applyJsonPatch(workingMessages, [operation], true, false);
+            const patchResult = applyJsonPatch(workingMessages, [operation], true, true);
             if (Array.isArray(patchResult?.newDocument)) {
                 workingMessages = patchResult.newDocument;
             }
@@ -16848,6 +16848,7 @@ function openMessageDelete(fromSlashCommand, deleteToolCalls = true) {
     if (fromSlashCommand || (!is_send_press) || (selected_group && !is_group_generating)) {
         $('#dialogue_del_mes').css('display', 'block');
         $('#send_form').css('display', 'none');
+        chatElement.addClass('delete_mode');
         $('.del_checkbox').each(function () {
             $(this).css('display', 'grid');
             $(this).parent().children('.for_checkbox').css('display', 'none');
@@ -19636,9 +19637,10 @@ export async function swipe_right(event = null, { source, repeated, message } = 
  * @param {Map<File, string>} [data] Extra data to pass to the import function
  * @param {object} [options] Additional import options
  * @param {string} [options.preserveChat] Chat pointer of the card being replaced, kept on the stored card
- * @returns {Promise<void>}
+ * @param {boolean} [options.replaceMode=false] Skip fresh-import UI/event side effects when invoked from Replace / Update
+ * @returns {Promise<string[]>} Imported character avatar filenames
  */
-export async function processDroppedFiles(files, data = new Map(), { preserveChat = '' } = {}) {
+export async function processDroppedFiles(files, data = new Map(), { preserveChat = '', replaceMode = false } = {}) {
     const allowedMimeTypes = [
         'application/json',
         'image/png',
@@ -19667,13 +19669,15 @@ export async function processDroppedFiles(files, data = new Map(), { preserveCha
         }
     }
 
-    if (avatarFileNames.length > 0) {
+    if (!replaceMode && avatarFileNames.length > 0) {
         await importCharactersTags(avatarFileNames);
         selectImportedChar(avatarFileNames[avatarFileNames.length - 1]);
         for (const avatarFileName of avatarFileNames) {
             await eventSource.emit(event_types.CHARACTER_IMPORTED, { avatar: avatarFileName });
         }
     }
+
+    return avatarFileNames;
 }
 
 /**
@@ -22145,6 +22149,7 @@ jQuery(async function () {
     $('#dialogue_del_mes_cancel').on('click', function () {
         $('#dialogue_del_mes').css('display', 'none');
         $('#send_form').css('display', css_send_form_display);
+        chatElement.removeClass('delete_mode');
         $('.del_checkbox').each(function () {
             $(this).css('display', 'none');
             $(this).parent().children('.for_checkbox').css('display', 'block');
@@ -22160,6 +22165,7 @@ jQuery(async function () {
     $('#dialogue_del_mes_ok').on('click', async function () {
         $('#dialogue_del_mes').css('display', 'none');
         $('#send_form').css('display', css_send_form_display);
+        chatElement.removeClass('delete_mode');
         $('.del_checkbox').each(function () {
             $(this).css('display', 'none');
             $(this).parent().children('.for_checkbox').css('display', 'block');
@@ -22189,6 +22195,7 @@ jQuery(async function () {
             await settleMessageDeleted(chat.length);
             await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
                 kind: 'delete',
+                deletedFromIndex: chat.length,
                 deletedPlayableSeqFrom: deletedPlayableCount > 0 ? deletedPlayablePrefix + 1 : null,
                 deletedPlayableSeqTo: deletedPlayableCount > 0 ? deletedPlayablePrefix + deletedPlayableCount : null,
                 deletedAssistantSeqFrom: deletedAssistantCount > 0 ? deletedAssistantPrefix + 1 : null,
@@ -22875,92 +22882,188 @@ jQuery(async function () {
             } break;
             case 'replace_update': {
                 let onlineUrl = getCharacterSource(this_chid);
-                const previousCharacter = (characters[this_chid] && typeof characters[this_chid] === 'object')
+                const cloneCharacterSnapshot = (character) => (character && typeof character === 'object')
                     ? (typeof structuredClone === 'function'
-                        ? structuredClone(characters[this_chid])
-                        : JSON.parse(JSON.stringify(characters[this_chid])))
+                        ? structuredClone(character)
+                        : JSON.parse(JSON.stringify(character)))
                     : null;
-                const previousAvatar = String(previousCharacter?.avatar || characters[this_chid]?.avatar || '').trim();
-                const previousBookName = String(previousCharacter?.data?.extensions?.world || '').trim();
-                let previousLorebookSnapshot = null;
-                if (previousBookName) {
-                    try {
-                        const response = await fetch('/api/worldinfo/get', {
-                            method: 'POST',
-                            headers: getRequestHeaders(),
-                            body: JSON.stringify({ name: previousBookName }),
-                            cache: 'no-cache',
-                        });
-                        if (response.ok) {
-                            const payload = await response.json();
-                            const entries = payload && typeof payload === 'object' && payload.entries && typeof payload.entries === 'object'
-                                ? payload.entries
-                                : {};
-                            previousLorebookSnapshot = {
-                                avatar: previousAvatar,
-                                characterName: String(getCharacterName(previousCharacter) || ''),
-                                bookName: previousBookName,
-                                entries,
-                                capturedAt: Date.now(),
-                            };
+
+                async function captureReplaceContext(character) {
+                    const snapshot = cloneCharacterSnapshot(character);
+                    const avatar = String(snapshot?.avatar || character?.avatar || '').trim();
+                    const bookName = String(snapshot?.data?.extensions?.world || '').trim();
+                    let lorebookSnapshot = null;
+                    if (bookName) {
+                        try {
+                            const response = await fetch('/api/worldinfo/get', {
+                                method: 'POST',
+                                headers: getRequestHeaders(),
+                                body: JSON.stringify({ name: bookName }),
+                                cache: 'no-cache',
+                            });
+                            if (response.ok) {
+                                const payload = await response.json();
+                                const entries = payload && typeof payload === 'object' && payload.entries && typeof payload.entries === 'object'
+                                    ? payload.entries
+                                    : {};
+                                lorebookSnapshot = {
+                                    avatar,
+                                    characterName: String(getCharacterName(snapshot) || ''),
+                                    bookName,
+                                    entries,
+                                    capturedAt: Date.now(),
+                                };
+                            }
+                        } catch (error) {
+                            console.warn('Failed to capture previous lorebook snapshot before replace', error);
                         }
-                    } catch (error) {
-                        console.warn('Failed to capture previous lorebook snapshot before replace', error);
                     }
+                    return {
+                        previousCharacter: snapshot,
+                        previousAvatar: avatar,
+                        previousDisplayName: getCharacterName(snapshot),
+                        previousBookName: bookName,
+                        previousLorebookSnapshot: lorebookSnapshot,
+                        currentChatFile: String(character?.chat || ''),
+                    };
                 }
 
-                async function emitCharacterReplacedEvent(replacedAvatar = previousAvatar) {
-                    try {
-                        const finalAvatar = String(replacedAvatar || previousAvatar || '').trim();
-                        const replacedIndex = finalAvatar
+                const initialReplaceContext = await captureReplaceContext(characters[this_chid]);
+
+                async function finishCharacterReplacement(importedAvatar, replaceContext) {
+                    const targetAvatar = String(importedAvatar || '').trim();
+                    if (!targetAvatar) {
+                        return;
+                    }
+                    const {
+                        previousCharacter,
+                        previousDisplayName,
+                        previousLorebookSnapshot,
+                        currentChatFile,
+                    } = replaceContext;
+
+                    // Suppress ST's legacy embedded-world alert upfront before
+                    // any character refresh or selection runs; core's post-replace
+                    // world book action registry owns this decision for replacements.
+                    accountStorage.setItem(`AlertWI_${targetAvatar}`, 'true');
+
+                    // Refresh the replaced card without invoking selectCharacterById
+                    // or jumping the right drawer to the character list.
+                    const refreshed = await getOneCharacter(targetAvatar, { preserveChat: true });
+                    if (!refreshed) {
+                        await getCharacters({ selectActiveCharacter: false });
+                    }
+
+                    const importedIndex = characters.findIndex(character => String(character?.avatar || '') === targetAvatar);
+                    if (importedIndex >= 0) {
+                        setCharacterId(importedIndex);
+                        if (currentChatFile && !characters[importedIndex].chat) {
+                            characters[importedIndex].chat = currentChatFile;
+                        }
+                    }
+
+                    // The import keeps the old avatar filename so chats survive.
+                    // When the incoming card carries a different display name,
+                    // move the whole identity to that name before binding
+                    // reconciliation and the single chat reload run.
+                    let finalAvatar = targetAvatar;
+                    const importedCharacter = characters[this_chid]
+                        || characters.find(character => String(character?.avatar || '') === targetAvatar);
+                    if (importedCharacter) {
+                        const incomingDisplayName = getCharacterName(importedCharacter);
+                        if (incomingDisplayName && incomingDisplayName !== previousDisplayName) {
+                            const renamedAvatar = await renameReplacedCharacter(targetAvatar, incomingDisplayName, previousDisplayName);
+                            finalAvatar = renamedAvatar || importedCharacter.avatar;
+                        } else if (refreshed) {
+                            await printCharacters(false);
+                        }
+                    }
+
+                    accountStorage.setItem(`AlertWI_${finalAvatar}`, 'true');
+
+                    let replacedIndex = finalAvatar
+                        ? characters.findIndex(item => String(item?.avatar || '').trim() === finalAvatar)
+                        : this_chid;
+                    if (replacedIndex >= 0) {
+                        setCharacterId(replacedIndex);
+                    }
+
+                    // Fetch complete card fields before binding preservation so
+                    // shallow entries under lazyLoadCharacters carry full
+                    // extensions & character_book, while surviving a dropped
+                    // /api/characters/get response.
+                    let replacedCharacter = null;
+                    if (finalAvatar) {
+                        try {
+                            const response = await fetch('/api/characters/get', {
+                                method: 'POST',
+                                headers: getRequestHeaders(),
+                                body: JSON.stringify({ avatar_url: finalAvatar }),
+                                cache: 'no-cache',
+                            });
+                            if (response.ok) {
+                                replacedCharacter = await response.json();
+                                replacedCharacter.name = DOMPurify.sanitize(getCharacterName(replacedCharacter));
+                                if (replacedIndex >= 0 && characters[replacedIndex]) {
+                                    const liveChat = String(characters[replacedIndex]?.chat || currentChatFile || '');
+                                    replacedCharacter.chat = liveChat || String(replacedCharacter.chat ?? '');
+                                    characters[replacedIndex] = replacedCharacter;
+                                }
+                            }
+                        } catch (error) {
+                            console.warn(`Failed to refresh character ${finalAvatar} for the replaced event; falling back to current data`, error);
+                        }
+                    }
+                    if (!replacedCharacter) {
+                        if (finalAvatar) {
+                            await getOneCharacter(finalAvatar, { preserveChat: true });
+                        }
+                        replacedIndex = finalAvatar
                             ? characters.findIndex(item => String(item?.avatar || '').trim() === finalAvatar)
                             : this_chid;
-                        let replacedCharacter = null;
-                        if (finalAvatar) {
-                            try {
-                                const response = await fetch('/api/characters/get', {
-                                    method: 'POST',
-                                    headers: getRequestHeaders(),
-                                    body: JSON.stringify({ avatar_url: finalAvatar }),
-                                    cache: 'no-cache',
-                                });
-                                if (response.ok) {
-                                    replacedCharacter = await response.json();
-                                }
-                            } catch (error) {
-                                // A dropped connection or unreadable body must not
-                                // skip the post-replace event: the !replacedCharacter
-                                // fallback below emits with the in-memory character.
-                                console.warn(`Failed to refresh character ${finalAvatar} for the replaced event; falling back to current data`, error);
-                            }
-                        }
-                        if (!replacedCharacter) {
-                            if (finalAvatar) {
-                                await getOneCharacter(finalAvatar, { preserveChat: true });
-                            }
-                            replacedCharacter = replacedIndex >= 0
-                                ? characters[replacedIndex]
-                                : characters[this_chid];
-                        }
-                        if (!replacedCharacter) {
-                            return;
-                        }
-                        const replacedIndexFinal = replacedIndex >= 0 ? replacedIndex : this_chid;
+                        replacedCharacter = replacedIndex >= 0
+                            ? characters[replacedIndex]
+                            : characters[this_chid];
+                    }
+
+                    const replacedIndexFinal = replacedIndex >= 0 ? replacedIndex : this_chid;
+                    const reconciledCharacter = (replacedIndexFinal >= 0 ? characters[replacedIndexFinal] : null) || replacedCharacter;
+
+                    if (power_user.tag_import_setting !== tag_import_setting.NONE && reconciledCharacter) {
+                        await importTags(reconciledCharacter);
+                    }
+
+                    if (reconciledCharacter && replacedIndexFinal >= 0) {
                         await handlePostReplaceBindings({
                             characterId: replacedIndexFinal,
                             previousCharacter,
-                            newCharacter: characters[replacedIndexFinal] || replacedCharacter,
+                            newCharacter: reconciledCharacter,
                         });
+                    }
+
+                    const chatFile = String(characters[this_chid]?.chat || currentChatFile || '');
+                    await openCharacterChat(chatFile, { skipSwitchGuard: true });
+
+                    if (!reconciledCharacter) {
+                        return;
+                    }
+
+                    try {
+                        const finalIndex = finalAvatar
+                            ? characters.findIndex(item => String(item?.avatar || '').trim() === finalAvatar)
+                            : replacedIndexFinal;
+                        const targetIndex = finalIndex >= 0 ? finalIndex : replacedIndexFinal;
+                        const liveCharacter = (targetIndex >= 0 ? characters[targetIndex] : null) || reconciledCharacter;
                         await handlePostReplaceWorldBook({
-                            characterId: replacedIndexFinal,
+                            characterId: targetIndex,
                             previousCharacter,
-                            newCharacter: characters[replacedIndexFinal] || replacedCharacter,
+                            newCharacter: liveCharacter,
                             previousLorebookSnapshot,
                         });
                         await eventSource.emit(event_types.CHARACTER_REPLACED, {
                             detail: {
-                                id: replacedIndexFinal,
-                                character: characters[replacedIndexFinal] || replacedCharacter,
+                                id: targetIndex,
+                                character: (targetIndex >= 0 ? characters[targetIndex] : null) || liveCharacter,
                                 previousCharacter,
                                 previousLorebookSnapshot,
                                 source: 'replace_update',
@@ -22990,32 +23093,6 @@ jQuery(async function () {
                         defaultResult: onlineUrl ? POPUP_RESULT_URL : POPUP_RESULT_FILE,
                     });
 
-                // Remember the chat currently selected, so we can reload it after the replacement
-                const currentChatFile = characters[this_chid].chat;
-                async function postReplace() {
-                    const chatFile = String(characters[this_chid]?.chat || currentChatFile || '');
-                    await openCharacterChat(chatFile, { skipSwitchGuard: true });
-                }
-
-                // The import keeps the old avatar filename so chats survive.
-                // When the incoming card carries a different display name,
-                // move the whole identity to that name before the
-                // post-replace binding/world-book handlers run.
-                async function renameReplacementIfNeeded() {
-                    const importedCharacter = characters[this_chid]
-                        || characters.find(character => String(character?.avatar || '') === previousAvatar);
-                    if (!importedCharacter) {
-                        return previousAvatar;
-                    }
-                    const previousDisplayName = getCharacterName(previousCharacter);
-                    const incomingDisplayName = getCharacterName(importedCharacter);
-                    if (!incomingDisplayName || incomingDisplayName === previousDisplayName) {
-                        return importedCharacter.avatar;
-                    }
-                    const renamedAvatar = await renameReplacedCharacter(previousAvatar, incomingDisplayName, previousDisplayName);
-                    return renamedAvatar || importedCharacter.avatar;
-                }
-
                 switch (result) {
                     case POPUP_RESULT_FILE: {
                         async function uploadReplacementCard(e) {
@@ -23028,12 +23105,17 @@ jQuery(async function () {
                             }
 
                             try {
+                                const liveCharacter = characters[this_chid];
+                                const replaceContext = (liveCharacter && String(liveCharacter.avatar || '').trim() === initialReplaceContext.previousAvatar)
+                                    ? initialReplaceContext
+                                    : await captureReplaceContext(liveCharacter);
                                 const data = new Map();
-                                data.set(file, characters[this_chid].avatar);
-                                await processDroppedFiles([file], data, { preserveChat: currentChatFile });
-                                const replacedAvatar = await renameReplacementIfNeeded();
-                                await postReplace();
-                                await emitCharacterReplacedEvent(replacedAvatar);
+                                data.set(file, replaceContext.previousAvatar);
+                                const importedAvatars = await processDroppedFiles([file], data, {
+                                    preserveChat: replaceContext.currentChatFile,
+                                    replaceMode: true,
+                                });
+                                await finishCharacterReplacement(importedAvatars?.[0] || '', replaceContext);
                             } catch (error) {
                                 console.error('Failed to replace the character card', error);
                                 toastr.error('Failed to replace the character card.', 'Something went wrong');
@@ -23051,10 +23133,12 @@ jQuery(async function () {
                             break;
                         }
                         onlineUrl = inputUrl;
-                        await importFromExternalUrl(onlineUrl, { preserveFileName: characters[this_chid].avatar, preserveChat: currentChatFile });
-                        const replacedAvatar = await renameReplacementIfNeeded();
-                        await postReplace();
-                        await emitCharacterReplacedEvent(replacedAvatar);
+                        const importedAvatar = await importFromExternalUrl(onlineUrl, {
+                            preserveFileName: initialReplaceContext.previousAvatar,
+                            preserveChat: initialReplaceContext.currentChatFile,
+                            replaceMode: true,
+                        });
+                        await finishCharacterReplacement(importedAvatar || '', initialReplaceContext);
                         break;
                     }
                 }

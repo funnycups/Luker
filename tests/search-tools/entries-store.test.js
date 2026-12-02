@@ -170,13 +170,13 @@ describe('managed-entry store', () => {
         const { store, context } = makeContext(chatRef);
         const body = 'B'.repeat(400);
 
-        const first = await commitManagedEntries(context, { playableFloor: 3 }, [
+        const first = await commitManagedEntries(context, { chatIndex: 2 }, [
             entry('e1', `A: ${body}`),
             entry('e2', `B: ${body}`),
         ]);
         expect(first.ok).toBe(true);
 
-        const second = await commitManagedEntries(context, { playableFloor: 3 }, [
+        const second = await commitManagedEntries(context, { chatIndex: 2 }, [
             entry('e1', `A: ${body}`),
             entry('e2', `B: ${body}`),
             entry('e3', `C: ${body}`),
@@ -198,7 +198,7 @@ describe('managed-entry store', () => {
         const chatRef = { value: [userMsg('q1'), asstMsg('a1'), userMsg('q2'), asstMsg('a2')] };
         const { context } = makeContext(chatRef);
 
-        await commitManagedEntries(context, { playableFloor: 3 }, [
+        await commitManagedEntries(context, { chatIndex: 2 }, [
             entry('e1', 'A'),
             entry('e2', 'B'),
         ]);
@@ -212,8 +212,8 @@ describe('managed-entry store', () => {
         const chatRef = { value: [userMsg('q1'), asstMsg('a1'), userMsg('q2'), asstMsg('a2')] };
         const { context } = makeContext(chatRef);
 
-        await commitManagedEntries(context, { playableFloor: 3 }, [entry('e1', 'A'), entry('e2', 'B')]);
-        await commitManagedEntries(context, { playableFloor: 3 }, [entry('e2', 'B'), entry('e3', 'C')]);
+        await commitManagedEntries(context, { chatIndex: 2 }, [entry('e1', 'A'), entry('e2', 'B')]);
+        await commitManagedEntries(context, { chatIndex: 2 }, [entry('e2', 'B'), entry('e3', 'C')]);
 
         const entries = await loadManagedEntries(context);
         expect(Object.keys(entries).sort()).toEqual(['e2', 'e3']);
@@ -247,7 +247,7 @@ describe('managed-entry store', () => {
         const legacyEntries = await loadManagedEntries(context);
         expect(Object.keys(legacyEntries).sort()).toEqual(['e1', 'e2']);
 
-        const result = await commitManagedEntries(context, { playableFloor: 3 }, [entry('e2', 'B'), entry('e3', 'C')]);
+        const result = await commitManagedEntries(context, { chatIndex: 2 }, [entry('e2', 'B'), entry('e3', 'C')]);
         expect(result.ok).toBe(true);
 
         const log = await readLog(store);
@@ -264,16 +264,17 @@ describe('managed-entry store', () => {
         expect(Object.keys(replayed.entries).sort()).toEqual(['e2', 'e3']);
     });
 
-    test('rejects an anchor with no playableFloor', async () => {
+    test('rejects an anchor with invalid chatIndex', async () => {
         const chatRef = { value: [userMsg('q1')] };
         const { context } = makeContext(chatRef);
-        expect((await commitManagedEntries(context, { playableFloor: 0 }, [entry('e1', 'A')])).ok).toBe(false);
+        expect((await commitManagedEntries(context, { chatIndex: -1 }, [entry('e1', 'A')])).ok).toBe(false);
+        expect((await commitManagedEntries(context, {}, [entry('e1', 'A')])).ok).toBe(false);
     });
 
-    test('rejects an anchor whose playable floor is not a user message', async () => {
+    test('rejects an anchor whose chat index is not a user message', async () => {
         const chatRef = { value: [asstMsg('a1')] };
         const { context } = makeContext(chatRef);
-        const result = await commitManagedEntries(context, { playableFloor: 1 }, [entry('e1', 'A')]);
+        const result = await commitManagedEntries(context, { chatIndex: 0 }, [entry('e1', 'A')]);
         expect(result.ok).toBe(false);
         expect(await loadManagedEntries(context)).toEqual({});
     });
@@ -281,7 +282,7 @@ describe('managed-entry store', () => {
     test('swiping the owning user turn drops its entries', async () => {
         const chatRef = { value: [userMsg('q1', { swipe_id: 0 }), asstMsg('a1')] };
         const { eventSource, context } = makeContext(chatRef);
-        await commitManagedEntries(context, { playableFloor: 1 }, [entry('e1', 'A')]);
+        await commitManagedEntries(context, { chatIndex: 0 }, [entry('e1', 'A')]);
         expect(Object.keys(await loadManagedEntries(context))).toEqual(['e1']);
 
         chatRef.value[0] = userMsg('q1-alt', { swipe_id: 1 });
@@ -293,11 +294,34 @@ describe('managed-entry store', () => {
     test('swiping a message other than the owning turn keeps the entries', async () => {
         const chatRef = { value: [userMsg('q1', { swipe_id: 0 }), asstMsg('a1', { swipe_id: 0 })] };
         const { eventSource, context } = makeContext(chatRef);
-        await commitManagedEntries(context, { playableFloor: 1 }, [entry('e1', 'A')]);
+        await commitManagedEntries(context, { chatIndex: 0 }, [entry('e1', 'A')]);
 
         chatRef.value[1] = asstMsg('a1-alt', { swipe_id: 1 });
         await eventSource.emit(EVENT_TYPES.MESSAGE_SWIPED, 1);
 
         expect(Object.keys(await loadManagedEntries(context))).toEqual(['e1']);
+    });
+
+    test('commits by chatIndex stay bound even when earlier messages or the anchored user turn are hidden via is_system', async () => {
+        const chatRef = {
+            value: [
+                { is_user: true, is_system: true, mes: 'q1 (hidden)', swipe_id: 0 },
+                { is_user: false, is_system: true, mes: 'a1 (hidden)', swipe_id: 0 },
+                { is_user: true, is_system: false, mes: 'q2', swipe_id: 0 },
+                { is_user: false, is_system: false, mes: 'a2', swipe_id: 0 },
+            ],
+        };
+        const { store, context } = makeContext(chatRef);
+
+        const first = await commitManagedEntries(context, { chatIndex: 2 }, [entry('e1', 'A')]);
+        expect(first.ok).toBe(true);
+        const log = await readLog(store);
+        expect(log.commits[0].floor).toBe(2);
+
+        // Even hiding the anchored user turn itself must not break subsequent updates on that anchor.
+        chatRef.value[2].is_system = true;
+        const second = await commitManagedEntries(context, { chatIndex: 2 }, [entry('e1', 'A'), entry('e2', 'B')]);
+        expect(second.ok).toBe(true);
+        expect(Object.keys(await loadManagedEntries(context)).sort()).toEqual(['e1', 'e2']);
     });
 });

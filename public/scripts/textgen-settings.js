@@ -1204,37 +1204,59 @@ export function initTextGenSettings() {
     });
 }
 
+function syncAdaptivePBlockVisibility() {
+    const block = document.getElementById('adaptive_p_block');
+    if (!block) return;
+
+    const target = block.querySelector('[data-tg-samplers="adaptive_target"]');
+    const decay = block.querySelector('[data-tg-samplers="adaptive_decay"]');
+    const allHidden = Boolean(
+        target && decay
+        && target.style.display === 'none'
+        && decay.style.display === 'none',
+    );
+    if (allHidden) {
+        block.setAttribute('data-all-samplers-hidden', 'true');
+    } else {
+        block.removeAttribute('data-all-samplers-hidden');
+    }
+}
+
 /**
  * Hides and shows preset samplers from the left panel.
  * @param {string?} apiType API Type selected in API Connections - Currently selected one by default
  * @returns void
  */
 function showSamplerControls(apiType = null) {
-    $('#textgenerationwebui_api-settings [data-tg-samplers], #textgenerationwebui_api [data-tg-samplers]').each(function (idx, elem) {
-        const typeSpecificControlled = $(elem).data('tg-type') !== undefined;
+    try {
+        $('#textgenerationwebui_api-settings [data-tg-samplers], #textgenerationwebui_api [data-tg-samplers]').each(function (idx, elem) {
+            const typeSpecificControlled = $(elem).data('tg-type') !== undefined;
 
-        if (!typeSpecificControlled) $(this).show();
-    });
+            if (!typeSpecificControlled) $(this).show();
+        });
 
-    showTypeSpecificControls(apiType ?? textgenerationwebui_settings.type);
+        showTypeSpecificControls(apiType ?? textgenerationwebui_settings.type);
 
-    const prioritizeManualSamplerSelect = isSamplerManualPriorityEnabled(apiType ?? textgenerationwebui_settings.type);
-    const samplersActivatedManually = getActiveManualApiSamplers(apiType ?? textgenerationwebui_settings.type);
+        const prioritizeManualSamplerSelect = isSamplerManualPriorityEnabled(apiType ?? textgenerationwebui_settings.type);
+        const samplersActivatedManually = getActiveManualApiSamplers(apiType ?? textgenerationwebui_settings.type);
 
-    if (!samplersActivatedManually?.length || !prioritizeManualSamplerSelect) return;
+        if (!samplersActivatedManually?.length || !prioritizeManualSamplerSelect) return;
 
-    $('#textgenerationwebui_api-settings [data-tg-samplers], #textgenerationwebui_api [data-tg-samplers]').each(function () {
-        const tgSamplers = $(this).attr('data-tg-samplers').split(',').map(x => x.trim()).filter(str => str !== '');
+        $('#textgenerationwebui_api-settings [data-tg-samplers], #textgenerationwebui_api [data-tg-samplers]').each(function () {
+            const tgSamplers = $(this).attr('data-tg-samplers').split(',').map(x => x.trim()).filter(str => str !== '');
 
-        for (const tgSampler of tgSamplers) {
-            if (samplersActivatedManually.includes(tgSampler)) {
-                $(this).show();
-                return;
-            } else {
-                $(this).hide();
+            for (const tgSampler of tgSamplers) {
+                if (samplersActivatedManually.includes(tgSampler)) {
+                    $(this).show();
+                    return;
+                } else {
+                    $(this).hide();
+                }
             }
-        }
-    });
+        });
+    } finally {
+        syncAdaptivePBlockVisibility();
+    }
 }
 
 function showTypeSpecificControls(apiType) {
