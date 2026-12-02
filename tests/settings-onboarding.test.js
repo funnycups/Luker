@@ -66,7 +66,12 @@ function makeHarness(overrides = {}) {
         ...(overrides.win || {}),
     };
 
-    const applyMessageNotificationPreference = overrides.applyMessageNotificationPreference || jest.fn(async ({ enabled, detailMode, markCompleted = true }) => {
+    const applyMessageNotificationPreference = overrides.applyMessageNotificationPreference || jest.fn(async ({
+        enabled,
+        detailMode,
+        markCompleted = true,
+        onPersistSuccess = null,
+    }) => {
         powerUser.message_complete_notification = Boolean(enabled);
         if (detailMode !== undefined) {
             powerUser.message_complete_notification_detail_mode = detailMode;
@@ -74,9 +79,18 @@ function makeHarness(overrides = {}) {
         if (markCompleted) {
             markOnboardingCompleted(powerUser, SETTINGS_ONBOARDING_IDS.MESSAGE_NOTIFICATION);
         }
+        const savePromise = Promise.resolve().then(() => {
+            onPersistSuccess?.();
+        });
+        return { savePromise };
     });
 
-    const applyMobileKeepAliveChoice = overrides.applyMobileKeepAliveChoice || jest.fn(async ({ platform, choice, markCompleted = true }) => {
+    const applyMobileKeepAliveChoice = overrides.applyMobileKeepAliveChoice || jest.fn(async ({
+        platform,
+        choice,
+        markCompleted = true,
+        onPersistSuccess = null,
+    }) => {
         if (platform === 'android') powerUser.luker_mobile_keep_alive_android_enabled = choice === 'android';
         if (platform === 'ios') powerUser.luker_mobile_keep_alive_ios_enabled = choice === 'ios';
         if (platform === 'harmony') powerUser.luker_mobile_keep_alive_harmony_enabled = choice === 'harmony';
@@ -87,7 +101,10 @@ function makeHarness(overrides = {}) {
         if (markCompleted) {
             markOnboardingCompleted(powerUser, SETTINGS_ONBOARDING_IDS.mobileKeepAliveId(platform));
         }
-        return { pipFallbackToast: false };
+        const savePromise = Promise.resolve().then(() => {
+            onPersistSuccess?.();
+        });
+        return { pipFallbackToast: false, savePromise };
     });
 
     const ensureMessageNotificationPermission = overrides.ensureMessageNotificationPermission || jest.fn(async () => {
@@ -158,22 +175,41 @@ describe('Prompt 1: message_notification', () => {
         /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-primary')).click();
 
         const result = await runPromise;
+        await flushMicrotasks();
         expect(result.shown).toEqual(['message_notification']);
         expect(h.ensureMessageNotificationPermission).toHaveBeenCalledTimes(1);
-        expect(h.applyMessageNotificationPreference).toHaveBeenCalledWith({
+        expect(h.applyMessageNotificationPreference).toHaveBeenCalledWith(expect.objectContaining({
             enabled: true,
             detailMode: 'status',
             markCompleted: true,
-            persistMode: 'direct',
-        });
+            persistMode: 'background',
+            onPersistSuccess: expect.any(Function),
+            onPersistError: expect.any(Function),
+        }));
         expect(h.powerUser.message_complete_notification).toBe(true);
         expect(h.powerUser.message_complete_notification_detail_mode).toBe('status');
         expect(h.powerUser.luker_onboarding_completed).toContain('message_notification');
         expect(document.querySelector('.lw-onb-backdrop')).toBeNull();
+        expect(h.toastr.success).toHaveBeenCalledWith('Notification settings saved.');
     });
 
-    test('confirming off saves disabled without requesting permission', async () => {
-        const h = makeHarness();
+    test('confirming off closes modal immediately, saves in background without requesting permission, and toasts on save', async () => {
+        let completeSave;
+        const h = makeHarness({
+            applyMessageNotificationPreference: jest.fn(async ({ enabled, markCompleted, onPersistSuccess }) => {
+                h.powerUser.message_complete_notification = Boolean(enabled);
+                if (markCompleted) {
+                    markOnboardingCompleted(h.powerUser, SETTINGS_ONBOARDING_IDS.MESSAGE_NOTIFICATION);
+                }
+                const savePromise = new Promise((resolve) => {
+                    completeSave = () => {
+                        onPersistSuccess?.();
+                        resolve();
+                    };
+                });
+                return { savePromise };
+            }),
+        });
         const runPromise = h.controller.runStartupOnboarding();
 
         const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
@@ -182,13 +218,21 @@ describe('Prompt 1: message_notification', () => {
 
         const result = await runPromise;
         expect(result.shown).toEqual(['message_notification']);
+        expect(document.querySelector('.lw-onb-backdrop')).toBeNull();
         expect(h.ensureMessageNotificationPermission).not.toHaveBeenCalled();
-        expect(h.applyMessageNotificationPreference).toHaveBeenCalledWith({
+        expect(h.applyMessageNotificationPreference).toHaveBeenCalledWith(expect.objectContaining({
             enabled: false,
             markCompleted: true,
-            persistMode: 'direct',
-        });
+            persistMode: 'background',
+            onPersistSuccess: expect.any(Function),
+            onPersistError: expect.any(Function),
+        }));
         expect(h.powerUser.luker_onboarding_completed).toContain('message_notification');
+        expect(h.toastr.success).not.toHaveBeenCalled();
+
+        completeSave();
+        await flushMicrotasks();
+        expect(h.toastr.success).toHaveBeenCalledWith('Notification settings saved.');
     });
 
     test('Decide later does not mark completed so next boot prompts again', async () => {
@@ -209,12 +253,15 @@ describe('Prompt 1: message_notification', () => {
         await p2;
     });
 
-    test('keeps modal open with inline callout when permission is denied or save fails (Review Focus #2)', async () => {
+    test('keeps modal open with inline callout when permission is denied, and toasts error when background save fails', async () => {
         let allowPermission = false;
         const h = makeHarness({
             ensureMessageNotificationPermission: jest.fn(async () => allowPermission),
-            applyMessageNotificationPreference: jest.fn(async () => {
-                throw new Error('HTTP 500 write failed');
+            applyMessageNotificationPreference: jest.fn(async ({ onPersistError }) => {
+                const savePromise = Promise.resolve().then(() => {
+                    onPersistError?.(new Error('HTTP 500 write failed'));
+                });
+                return { savePromise };
             }),
         });
         const runPromise = h.controller.runStartupOnboarding();
@@ -222,21 +269,20 @@ describe('Prompt 1: message_notification', () => {
         const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
         const confirmBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-primary'));
 
-        // First attempt: permission denied -> does not call applyMessageNotificationPreference
+        // First attempt: permission denied -> stays open in modal with inline callout
         confirmBtn.click();
         await flushMicrotasks();
         expect(h.applyMessageNotificationPreference).not.toHaveBeenCalled();
         expect(dialog.querySelector('.lw-onb-callout.is-danger')?.textContent).toContain('permission');
 
-        // Second attempt: permission granted, but save fails -> modal stays open with save error
+        // Second attempt: permission granted -> modal closes immediately, background save failure surfaces via error toast
         allowPermission = true;
         confirmBtn.click();
+        await runPromise;
         await flushMicrotasks();
         expect(h.applyMessageNotificationPreference).toHaveBeenCalledTimes(1);
-        expect(dialog.querySelector('.lw-onb-callout.is-danger')?.textContent).toContain('HTTP 500 write failed');
-
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-ghost')).click();
-        await runPromise;
+        expect(document.querySelector('.lw-onb-backdrop')).toBeNull();
+        expect(h.toastr.error).toHaveBeenCalledWith('HTTP 500 write failed', 'Failed to update notification settings.');
     });
 
     test('auto-skips when already completed, already enabled, unsupported (HarmonyOS/HTTP), or browser denied (Review Focus #4)', async () => {
@@ -438,10 +484,20 @@ describe('Prompt 3: mobile_keep_alive', () => {
         expect(radios[0].getAttribute('aria-checked')).toBe('true');
         /** @type {HTMLButtonElement} */ (dIos.querySelector('button.lw-btn.is-primary')).click();
         const rIos = await pIos;
+        await flushMicrotasks();
 
         expect(rIos.shown).toEqual(['mobile_keep_alive:ios']);
         expect(hIos.powerUser.luker_mobile_keep_alive_ios_enabled).toBe(true);
         expect(hIos.powerUser.luker_onboarding_completed).toContain('mobile_keep_alive:ios');
+        expect(hIos.applyMobileKeepAliveChoice).toHaveBeenCalledWith(expect.objectContaining({
+            platform: 'ios',
+            choice: 'ios',
+            markCompleted: true,
+            persistMode: 'background',
+            onPersistSuccess: expect.any(Function),
+            onPersistError: expect.any(Function),
+        }));
+        expect(hIos.toastr.success).toHaveBeenCalledWith('Background keep-alive settings saved.');
 
         // Already enabled HarmonyOS auto-skips even if ID is absent from luker_onboarding_completed
         const hHarmony = makeHarness({
@@ -550,6 +606,31 @@ describe('Prompt 3: mobile_keep_alive', () => {
         expect(dialog.querySelector('.lw-onb-callout.is-danger')?.textContent).toContain('Failed to enable Android background keep-alive.');
         /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-ghost')).click();
         await runPromise;
+    });
+
+    test('toasts error when mobile keep-alive background save fails after modal closes', async () => {
+        const h = makeHarness({
+            powerUser: { luker_onboarding_completed: ['message_notification'] },
+            notificationEnv: { supported: false, kind: 'unsupported', browserPermission: null },
+            isMobile: true,
+            hasNativeKeepAliveBridge: true,
+            keepAlivePlatform: 'harmony',
+            applyMobileKeepAliveChoice: jest.fn(async ({ onPersistError }) => {
+                const savePromise = Promise.resolve().then(() => {
+                    onPersistError?.(new Error('HTTP 502 gateway'));
+                });
+                return { pipFallbackToast: false, savePromise };
+            }),
+        });
+
+        const runPromise = h.controller.runStartupOnboarding();
+        const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-primary')).click();
+        await runPromise;
+        await flushMicrotasks();
+
+        expect(document.querySelector('.lw-onb-backdrop')).toBeNull();
+        expect(h.toastr.error).toHaveBeenCalledWith('HTTP 502 gateway', 'Failed to update background keep-alive.');
     });
 });
 

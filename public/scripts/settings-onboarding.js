@@ -131,8 +131,8 @@ function buildKeepAliveOptions(platform, availableWebModes, tr) {
  *   getPowerUser: () => Record<string, any>,
  *   getNotificationEnvironment: () => { supported: boolean, kind: 'ios' | 'android' | 'browser' | 'unsupported', browserPermission: 'default' | 'granted' | 'denied' | null },
  *   ensureMessageNotificationPermission: () => Promise<boolean>,
- *   applyMessageNotificationPreference: (opts: { enabled: boolean, detailMode?: string, markCompleted?: boolean, persistMode?: 'direct' | 'debounced' }) => Promise<void>,
- *   applyMobileKeepAliveChoice: (opts: { platform: string, choice: string, pipAttempt?: Promise<any> | null, markCompleted?: boolean, persistMode?: 'direct' | 'debounced' }) => Promise<any>,
+ *   applyMessageNotificationPreference: (opts: { enabled: boolean, detailMode?: string, markCompleted?: boolean, persistMode?: 'direct' | 'background' | 'debounced', onPersistSuccess?: Function, onPersistError?: Function }) => Promise<any>,
+ *   applyMobileKeepAliveChoice: (opts: { platform: string, choice: string, pipAttempt?: Promise<any> | null, markCompleted?: boolean, persistMode?: 'direct' | 'background' | 'debounced', onPersistSuccess?: Function, onPersistError?: Function }) => Promise<any>,
  *   isMobile: () => boolean,
  *   hasNativeKeepAliveBridge: () => boolean,
  *   isKeepAliveSupported: () => boolean,
@@ -217,11 +217,24 @@ export function createSettingsOnboardingController({
                     laterLabel: tr('Decide later'),
                     errorTitle: tr('Failed to update notification settings.'),
                     onConfirm: async (choice) => {
+                        const persistHandlers = {
+                            persistMode: 'background',
+                            onPersistSuccess: () => {
+                                win?.toastr?.success?.(tr('Notification settings saved.'));
+                            },
+                            onPersistError: (error) => {
+                                win?.toastr?.error?.(
+                                    String(error?.message || error || tr('Unknown error')),
+                                    tr('Failed to update notification settings.'),
+                                );
+                            },
+                        };
+
                         if (choice === 'off') {
                             await applyMessageNotificationPreference({
                                 enabled: false,
                                 markCompleted: true,
-                                persistMode: 'direct',
+                                ...persistHandlers,
                             });
                             return;
                         }
@@ -242,7 +255,7 @@ export function createSettingsOnboardingController({
                             enabled: true,
                             detailMode: choice,
                             markCompleted: true,
-                            persistMode: 'direct',
+                            ...persistHandlers,
                         });
                     },
                     host: getHost(),
@@ -372,7 +385,16 @@ export function createSettingsOnboardingController({
                             choice,
                             pipAttempt,
                             markCompleted: true,
-                            persistMode: 'direct',
+                            persistMode: 'background',
+                            onPersistSuccess: () => {
+                                win?.toastr?.success?.(tr('Background keep-alive settings saved.'));
+                            },
+                            onPersistError: (error) => {
+                                win?.toastr?.error?.(
+                                    String(error?.message || error || tr('Unknown error')),
+                                    tr('Failed to update background keep-alive.'),
+                                );
+                            },
                         });
                     },
                     onDismiss: () => {

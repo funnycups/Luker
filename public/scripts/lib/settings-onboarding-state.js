@@ -74,6 +74,13 @@ export function markOnboardingCompleted(powerUser, id) {
     return true;
 }
 
+function unmarkOnboardingCompleted(powerUser, id) {
+    const trimmed = typeof id === 'string' ? id.trim() : '';
+    if (!trimmed || !powerUser) return;
+    powerUser.luker_onboarding_completed = normalizeOnboardingCompleted(powerUser.luker_onboarding_completed)
+        .filter((item) => item !== trimmed);
+}
+
 /**
  * Resolves notification capabilities for the current runtime window.
  * @param {Window | any} [win]
@@ -137,8 +144,33 @@ export function getNotificationEnvironment(win = globalThis.window) {
     };
 }
 
+async function runSaveWithRollback({ rollback, syncUi, saveSettings }) {
+    let persisted = false;
+    try {
+        const outcome = await saveSettings(0, {
+            onSaved: () => {
+                persisted = true;
+            },
+        });
+        if (!outcome?.ok && outcome?.status !== 'deferred') {
+            const reason = outcome?.error || outcome?.message || outcome?.status || 'Save failed';
+            throw new Error(String(reason));
+        }
+        return { persisted: persisted || Boolean(outcome?.ok), outcome };
+    } catch (error) {
+        if (!persisted) {
+            await rollback();
+            syncUi?.();
+            throw error;
+        }
+        console.error('[settings-onboarding] Post-save settings listener failed:', error);
+        return { persisted: true, outcome: { ok: true, status: 'saved' } };
+    }
+}
+
 /**
- * Applies a `power_user` mutation and persists it directly via `saveSettings`.
+ * Applies a `power_user` mutation and persists it immediately via `saveSettings`
+ * (using incremental `/api/settings/patch` whenever a settings snapshot baseline exists).
  * Awaits rollback and re-syncs UI if persistence fails before the server acknowledges the write.
  * @param {{
  *   powerUser?: Record<string, any>,
@@ -148,7 +180,7 @@ export function getNotificationEnvironment(win = globalThis.window) {
  *   syncUi?: (() => void) | null,
  *   saveSettings: (loopCounter: number, options: object) => Promise<any>,
  * }} params
- * @returns {Promise<void>}
+ * @returns {Promise<{ persisted: boolean, outcome: any }>}
  */
 export async function persistPowerUserMutation({
     mutate,
@@ -157,31 +189,53 @@ export async function persistPowerUserMutation({
     syncUi = null,
     saveSettings,
 }) {
-    let persisted = false;
     mutate();
     try {
         if (typeof beforeSave === 'function') {
             await beforeSave();
         }
         syncUi?.();
-        const outcome = await saveSettings(0, {
-            directSave: true,
-            onSaved: () => {
-                persisted = true;
-            },
-        });
-        if (!outcome?.ok && outcome?.status !== 'deferred') {
-            const reason = outcome?.error || outcome?.message || outcome?.status || 'Save failed';
-            throw new Error(String(reason));
-        }
     } catch (error) {
-        if (!persisted) {
-            await rollback();
-            syncUi?.();
-            throw error;
-        }
-        console.error('[settings-onboarding] Post-save settings listener failed:', error);
+        await rollback();
+        syncUi?.();
+        throw error;
     }
+    return await runSaveWithRollback({ rollback, syncUi, saveSettings });
+}
+
+async function startBackgroundPowerUserPersistence({
+    mutate,
+    beforeSave = null,
+    rollback,
+    syncUi = null,
+    saveSettings,
+    onPersistSuccess = null,
+    onPersistError = null,
+}) {
+    mutate();
+    try {
+        if (typeof beforeSave === 'function') {
+            await beforeSave();
+        }
+        syncUi?.();
+    } catch (error) {
+        await rollback();
+        syncUi?.();
+        throw error;
+    }
+    const savePromise = runSaveWithRollback({ rollback, syncUi, saveSettings }).then(
+        (result) => {
+            if (result.persisted) {
+                onPersistSuccess?.(result);
+            }
+            return result;
+        },
+        (error) => {
+            onPersistError?.(error);
+            return { persisted: false, error };
+        },
+    );
+    return { savePromise };
 }
 
 /**
@@ -223,11 +277,13 @@ export function createSettingsPreferenceAppliers({
         detailMode = undefined,
         markCompleted = true,
         persistMode = 'direct',
+        onPersistSuccess = null,
+        onPersistError = null,
     }) {
         const powerUser = getPowerUser();
         const prevEnabled = !!powerUser.message_complete_notification;
         const prevDetailMode = powerUser.message_complete_notification_detail_mode;
-        const prevCompleted = normalizeOnboardingCompleted(powerUser.luker_onboarding_completed);
+        const wasCompleted = isOnboardingCompleted(powerUser, SETTINGS_ONBOARDING_IDS.MESSAGE_NOTIFICATION);
 
         const mutate = () => {
             powerUser.message_complete_notification = Boolean(enabled);
@@ -242,18 +298,30 @@ export function createSettingsPreferenceAppliers({
         const rollback = () => {
             powerUser.message_complete_notification = prevEnabled;
             powerUser.message_complete_notification_detail_mode = prevDetailMode;
-            powerUser.luker_onboarding_completed = [...prevCompleted];
+            if (markCompleted && !wasCompleted) {
+                unmarkOnboardingCompleted(powerUser, SETTINGS_ONBOARDING_IDS.MESSAGE_NOTIFICATION);
+            }
         };
 
+        if (persistMode === 'background') {
+            return await startBackgroundPowerUserPersistence({
+                mutate,
+                rollback,
+                syncUi: syncMessageNotificationUi,
+                saveSettings,
+                onPersistSuccess,
+                onPersistError,
+            });
+        }
+
         if (persistMode === 'direct') {
-            await persistPowerUserMutation({
+            return await persistPowerUserMutation({
                 powerUser,
                 mutate,
                 rollback,
                 syncUi: syncMessageNotificationUi,
                 saveSettings,
             });
-            return;
         }
 
         mutate();
@@ -267,15 +335,20 @@ export function createSettingsPreferenceAppliers({
         pipAttempt = null,
         markCompleted = true,
         persistMode = 'direct',
+        onPersistSuccess = null,
+        onPersistError = null,
     }) {
         const powerUser = getPowerUser();
+        const keepAlivePromptId = (platform === 'android' || platform === 'harmony' || platform === 'ios' || platform === 'web')
+            ? SETTINGS_ONBOARDING_IDS.mobileKeepAliveId(platform)
+            : '';
+        const wasCompleted = keepAlivePromptId ? isOnboardingCompleted(powerUser, keepAlivePromptId) : false;
         const prevState = {
             android: !!powerUser.luker_mobile_keep_alive_android_enabled,
             harmony: !!powerUser.luker_mobile_keep_alive_harmony_enabled,
             ios: !!powerUser.luker_mobile_keep_alive_ios_enabled,
             webAudio: !!powerUser.luker_mobile_keep_alive_web_audio_enabled,
             webPip: !!powerUser.luker_mobile_keep_alive_web_pip_enabled,
-            completed: normalizeOnboardingCompleted(powerUser.luker_onboarding_completed),
         };
 
         let pipFallbackToast = false;
@@ -308,8 +381,8 @@ export function createSettingsPreferenceAppliers({
                 powerUser.luker_mobile_keep_alive_web_pip_enabled = choice === 'pip';
                 powerUser.luker_mobile_keep_alive_web_audio_enabled = choice === 'audio';
             }
-            if (markCompleted && (platform === 'android' || platform === 'harmony' || platform === 'ios' || platform === 'web')) {
-                markOnboardingCompleted(powerUser, SETTINGS_ONBOARDING_IDS.mobileKeepAliveId(platform));
+            if (markCompleted && keepAlivePromptId) {
+                markOnboardingCompleted(powerUser, keepAlivePromptId);
             }
         };
 
@@ -331,12 +404,19 @@ export function createSettingsPreferenceAppliers({
             : null;
 
         const rollback = async () => {
-            powerUser.luker_mobile_keep_alive_android_enabled = prevState.android;
-            powerUser.luker_mobile_keep_alive_harmony_enabled = prevState.harmony;
-            powerUser.luker_mobile_keep_alive_ios_enabled = prevState.ios;
-            powerUser.luker_mobile_keep_alive_web_audio_enabled = prevState.webAudio;
-            powerUser.luker_mobile_keep_alive_web_pip_enabled = prevState.webPip;
-            powerUser.luker_onboarding_completed = [...prevState.completed];
+            if (platform === 'android') {
+                powerUser.luker_mobile_keep_alive_android_enabled = prevState.android;
+            } else if (platform === 'harmony') {
+                powerUser.luker_mobile_keep_alive_harmony_enabled = prevState.harmony;
+            } else if (platform === 'ios') {
+                powerUser.luker_mobile_keep_alive_ios_enabled = prevState.ios;
+            } else if (platform === 'web') {
+                powerUser.luker_mobile_keep_alive_web_audio_enabled = prevState.webAudio;
+                powerUser.luker_mobile_keep_alive_web_pip_enabled = prevState.webPip;
+            }
+            if (markCompleted && keepAlivePromptId && !wasCompleted) {
+                unmarkOnboardingCompleted(powerUser, keepAlivePromptId);
+            }
             if (choice === 'android' || choice === 'pip') {
                 setPipPrimingEnabled(prevState.webPip);
                 try {
@@ -347,7 +427,18 @@ export function createSettingsPreferenceAppliers({
             }
         };
 
-        if (persistMode === 'direct') {
+        let savePromise = null;
+        if (persistMode === 'background') {
+            ({ savePromise } = await startBackgroundPowerUserPersistence({
+                mutate,
+                beforeSave: teardownOff,
+                rollback,
+                syncUi: syncMobileKeepAliveUiControls,
+                saveSettings,
+                onPersistSuccess,
+                onPersistError,
+            }));
+        } else if (persistMode === 'direct') {
             await persistPowerUserMutation({
                 powerUser,
                 mutate,
@@ -369,7 +460,7 @@ export function createSettingsPreferenceAppliers({
             notifyWarning?.(tr('Picture-in-Picture did not open. Send a message or tap the restore button to try again.'));
         }
 
-        return { pipFallbackToast };
+        return savePromise ? { pipFallbackToast, savePromise } : { pipFallbackToast };
     }
 
     return {

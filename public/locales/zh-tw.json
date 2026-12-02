@@ -8761,5 +8761,7 @@
     "Follow parent preset": "跟隨上級預設",
     "View built-in plugin-only": "檢視內建 plugin-only",
     "View built-in agent-director": "檢視內建 agent-director",
-    "Derive from an existing preset": "從現有預設派生"
+    "Derive from an existing preset": "從現有預設派生",
+    "Notification settings saved.": "通知設定已儲存。",
+    "Background keep-alive settings saved.": "後台保活設定已儲存。"
 }

@@ -97,7 +97,7 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
 });
 
 test.describe.serial('independent settings onboarding prompts', () => {
-    test('first desktop boot prompts notification onboarding, persists to disk, syncs User Settings, and does not re-prompt', async ({ browser }) => {
+    test('first desktop boot prompts notification onboarding, persists incrementally via patch with toast, syncs User Settings, and does not re-prompt', async ({ browser }) => {
         const context = await browser.newContext();
         await installBrowserNotificationStub(context, { initialPermission: 'default', nextPermission: 'granted' });
         const page = await context.newPage();
@@ -109,15 +109,39 @@ test.describe.serial('independent settings onboarding prompts', () => {
             await expect(dialog).toBeVisible({ timeout: 20_000 });
             await expect(keepAliveDialog(page)).toHaveCount(0);
 
+            const settingsSaveRequests = [];
+            page.on('request', (req) => {
+                const pathname = new URL(req.url()).pathname;
+                if (pathname === '/api/settings/patch' || pathname === '/api/settings/save') {
+                    settingsSaveRequests.push(pathname);
+                }
+            });
+            const patchResponse = page.waitForResponse(
+                res => new URL(res.url()).pathname === '/api/settings/patch' && res.status() === 200,
+                { timeout: 10_000 },
+            );
+
             await dialog.locator('[data-value="status"]').click();
             await expect(dialog.locator('[data-value="status"]')).toHaveAttribute('aria-checked', 'true');
             await dialog.locator('button.lw-btn.is-primary').click();
             await expect(dialog).toHaveCount(0, { timeout: 10_000 });
+            await patchResponse;
+            await expect(page.locator('#toast-container .toast-success')).toContainText('Notification settings saved.', { timeout: 10_000 });
+            expect(settingsSaveRequests).toContain('/api/settings/patch');
+            expect(settingsSaveRequests).not.toContain('/api/settings/save');
 
-            const persisted = readUserSettings();
-            expect(persisted.power_user.message_complete_notification).toBe(true);
-            expect(persisted.power_user.message_complete_notification_detail_mode).toBe('status');
-            expect(persisted.power_user.luker_onboarding_completed).toContain('message_notification');
+            await expect.poll(() => {
+                const persisted = readUserSettings();
+                return {
+                    enabled: persisted.power_user.message_complete_notification,
+                    mode: persisted.power_user.message_complete_notification_detail_mode,
+                    completed: persisted.power_user.luker_onboarding_completed,
+                };
+            }).toMatchObject({
+                enabled: true,
+                mode: 'status',
+                completed: expect.arrayContaining(['message_notification']),
+            });
 
             await openUserSettingsDrawer(page);
             await expect(page.locator('#message_complete_notification')).toBeChecked();
@@ -149,12 +173,29 @@ test.describe.serial('independent settings onboarding prompts', () => {
             await expect(notificationDialog(harmonyPage)).toHaveCount(0);
             await expect(permissionDialog(harmonyPage)).toHaveCount(0);
 
+            const harmonySaveRequests = [];
+            harmonyPage.on('request', (req) => {
+                const pathname = new URL(req.url()).pathname;
+                if (pathname === '/api/settings/patch' || pathname === '/api/settings/save') {
+                    harmonySaveRequests.push(pathname);
+                }
+            });
+            const harmonyPatch = harmonyPage.waitForResponse(
+                res => new URL(res.url()).pathname === '/api/settings/patch' && res.status() === 200,
+                { timeout: 10_000 },
+            );
+
             await dialog.locator('button.lw-btn.is-primary').click();
             await expect(dialog).toHaveCount(0, { timeout: 10_000 });
+            await harmonyPatch;
+            await expect(harmonyPage.locator('#toast-container .toast-success')).toContainText('Background keep-alive settings saved.', { timeout: 10_000 });
+            expect(harmonySaveRequests).toContain('/api/settings/patch');
+            expect(harmonySaveRequests).not.toContain('/api/settings/save');
 
-            const persisted = readUserSettings();
-            expect(persisted.power_user.luker_mobile_keep_alive_harmony_enabled).toBe(true);
-            expect(persisted.power_user.luker_onboarding_completed).toContain('mobile_keep_alive:harmony');
+            await expect.poll(() => readUserSettings().power_user).toMatchObject({
+                luker_mobile_keep_alive_harmony_enabled: true,
+                luker_onboarding_completed: expect.arrayContaining(['mobile_keep_alive:harmony']),
+            });
 
             await openUserSettingsDrawer(harmonyPage);
             await expect(harmonyPage.locator('#luker_mobile_keep_alive')).toBeChecked();
@@ -182,13 +223,18 @@ test.describe.serial('independent settings onboarding prompts', () => {
             await expect(notificationDialog(androidPage)).toHaveCount(0);
             await expect(permissionDialog(androidPage)).toHaveCount(0);
 
+            const androidPatch = androidPage.waitForResponse(
+                res => new URL(res.url()).pathname === '/api/settings/patch' && res.status() === 200,
+                { timeout: 10_000 },
+            );
             await dialog.locator('button.lw-btn.is-primary').click();
             await expect(dialog).toHaveCount(0, { timeout: 10_000 });
+            await androidPatch;
 
-            const persisted = readUserSettings();
-            expect(persisted.power_user.luker_mobile_keep_alive_android_enabled).toBe(true);
-            expect(persisted.power_user.luker_onboarding_completed).toContain('mobile_keep_alive:android');
-            expect(persisted.power_user.luker_onboarding_completed).toContain('mobile_keep_alive:harmony');
+            await expect.poll(() => readUserSettings().power_user).toMatchObject({
+                luker_mobile_keep_alive_android_enabled: true,
+                luker_onboarding_completed: expect.arrayContaining(['mobile_keep_alive:android', 'mobile_keep_alive:harmony']),
+            });
         } finally {
             await androidContext.close();
         }
@@ -206,13 +252,19 @@ test.describe.serial('independent settings onboarding prompts', () => {
             await expect(notificationDialog(mobileWebPage)).toHaveCount(0);
             await expect(permissionDialog(mobileWebPage)).toHaveCount(0);
 
+            const mobilePatch = mobileWebPage.waitForResponse(
+                res => new URL(res.url()).pathname === '/api/settings/patch' && res.status() === 200,
+                { timeout: 10_000 },
+            );
             await dialog.locator('[data-value="audio"]').click();
             await dialog.locator('button.lw-btn.is-primary').click();
             await expect(dialog).toHaveCount(0, { timeout: 10_000 });
+            await mobilePatch;
 
-            const persisted = readUserSettings();
-            expect(persisted.power_user.luker_mobile_keep_alive_web_audio_enabled).toBe(true);
-            expect(persisted.power_user.luker_onboarding_completed).toContain('mobile_keep_alive:web');
+            await expect.poll(() => readUserSettings().power_user).toMatchObject({
+                luker_mobile_keep_alive_web_audio_enabled: true,
+                luker_onboarding_completed: expect.arrayContaining(['mobile_keep_alive:web']),
+            });
 
             await reloadAndAwaitStartupOnboardingSettled(mobileWebPage);
             await expect(anySettingsOnboardingDialog(mobileWebPage)).toHaveCount(0);

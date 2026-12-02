@@ -132,7 +132,8 @@ describe('persistPowerUserMutation', () => {
         expect(powerUser.message_complete_notification).toBe(true);
         expect(powerUser.luker_onboarding_completed).toEqual(['message_notification']);
         expect(syncUi).toHaveBeenCalledTimes(1);
-        expect(saveSettings).toHaveBeenCalledWith(0, expect.objectContaining({ directSave: true }));
+        expect(saveSettings).toHaveBeenCalledWith(0, expect.objectContaining({ onSaved: expect.any(Function) }));
+        expect(saveSettings.mock.calls[0][1].directSave).not.toBe(true);
     });
 
     test('keeps mutation when save is deferred without rolling back', async () => {
@@ -207,7 +208,7 @@ describe('persistPowerUserMutation', () => {
             mutate: () => { powerUser.message_complete_notification = true; },
             rollback,
             saveSettings,
-        })).resolves.toBeUndefined();
+        })).resolves.toMatchObject({ persisted: true });
 
         expect(rollback).not.toHaveBeenCalled();
         expect(powerUser.message_complete_notification).toBe(true);
@@ -395,5 +396,131 @@ describe('createSettingsPreferenceAppliers', () => {
         expect(h.powerUser.luker_onboarding_completed).toContain('message_notification');
         expect(h.syncMessageNotificationUi).toHaveBeenCalledTimes(1);
         expect(h.saveSettingsDebounced).toHaveBeenCalledTimes(1);
+    });
+
+    test('background persistMode resolves before save settles, saves incrementally, and fires onPersistSuccess only after persistence', async () => {
+        let resolveSave;
+        const saveSettings = jest.fn((_loop, options) => new Promise((resolve) => {
+            resolveSave = () => {
+                options?.onSaved?.();
+                resolve({ ok: true, status: 'saved' });
+            };
+        }));
+        const h = makeAppliers({ saveSettings });
+        const onPersistSuccess = jest.fn();
+        const onPersistError = jest.fn();
+
+        const result = await h.appliers.applyMessageNotificationPreference({
+            enabled: false,
+            markCompleted: true,
+            persistMode: 'background',
+            onPersistSuccess,
+            onPersistError,
+        });
+
+        // Returned immediately while network save is still in flight; local state and UI already updated.
+        expect(h.powerUser.message_complete_notification).toBe(false);
+        expect(h.powerUser.luker_onboarding_completed).toEqual(['message_notification']);
+        expect(h.syncMessageNotificationUi).toHaveBeenCalledTimes(1);
+        expect(saveSettings).toHaveBeenCalledTimes(1);
+        expect(saveSettings.mock.calls[0][1].directSave).not.toBe(true);
+        expect(onPersistSuccess).not.toHaveBeenCalled();
+        expect(onPersistError).not.toHaveBeenCalled();
+
+        resolveSave();
+        await result.savePromise;
+
+        expect(onPersistSuccess).toHaveBeenCalledTimes(1);
+        expect(onPersistError).not.toHaveBeenCalled();
+    });
+
+    test('background persistMode rolls back only this prompt ID without clobbering sibling onboarding completions and fires onPersistError', async () => {
+        let failFirstSave;
+        const saveSettings = jest.fn(() => new Promise((resolve) => {
+            failFirstSave = () => resolve({ ok: false, status: 'failed', error: 'HTTP 503' });
+        }));
+        const h = makeAppliers({ saveSettings });
+        const onPersistSuccess = jest.fn();
+        const onPersistError = jest.fn();
+
+        const first = await h.appliers.applyMessageNotificationPreference({
+            enabled: true,
+            detailMode: 'status',
+            markCompleted: true,
+            persistMode: 'background',
+            onPersistSuccess,
+            onPersistError,
+        });
+
+        // Simulate second onboarding modal completing concurrently while first save is still in flight.
+        markOnboardingCompleted(h.powerUser, 'mobile_keep_alive:android');
+
+        failFirstSave();
+        await first.savePromise;
+
+        expect(h.powerUser.message_complete_notification).toBe(false);
+        expect(h.powerUser.message_complete_notification_detail_mode).toBe('content');
+        expect(h.powerUser.luker_onboarding_completed).toEqual(['mobile_keep_alive:android']);
+        expect(h.syncMessageNotificationUi).toHaveBeenCalledTimes(2);
+        expect(onPersistSuccess).not.toHaveBeenCalled();
+        expect(onPersistError).toHaveBeenCalledTimes(1);
+        expect(String(onPersistError.mock.calls[0][0]?.message)).toContain('HTTP 503');
+    });
+
+    test('mobile keep-alive background persistMode awaits local activation then resolves before save settles and rolls back on save failure', async () => {
+        let resolveSave;
+        const saveSettings = jest.fn(() => new Promise((resolve) => {
+            resolveSave = resolve;
+        }));
+        const h = makeAppliers({ saveSettings });
+        const onPersistSuccess = jest.fn();
+        const onPersistError = jest.fn();
+
+        const result = await h.appliers.applyMobileKeepAliveChoice({
+            platform: 'android',
+            choice: 'android',
+            markCompleted: true,
+            persistMode: 'background',
+            onPersistSuccess,
+            onPersistError,
+        });
+
+        expect(h.getActiveMode()).toBe('android');
+        expect(h.powerUser.luker_mobile_keep_alive_android_enabled).toBe(true);
+        expect(h.powerUser.luker_onboarding_completed).toEqual(['mobile_keep_alive:android']);
+        expect(saveSettings).toHaveBeenCalledTimes(1);
+        expect(saveSettings.mock.calls[0][1].directSave).not.toBe(true);
+        expect(onPersistSuccess).not.toHaveBeenCalled();
+
+        resolveSave({ ok: false, status: 'failed', error: 'disk full' });
+        await result.savePromise;
+
+        expect(h.powerUser.luker_mobile_keep_alive_android_enabled).toBe(false);
+        expect(h.powerUser.luker_onboarding_completed).toEqual([]);
+        expect(h.getActiveMode()).toBe('off');
+        expect(onPersistSuccess).not.toHaveBeenCalled();
+        expect(onPersistError).toHaveBeenCalledTimes(1);
+        expect(String(onPersistError.mock.calls[0][0]?.message)).toContain('disk full');
+    });
+
+    test('background persistMode does not fire onPersistSuccess when save is deferred', async () => {
+        const h = makeAppliers({
+            saveSettings: jest.fn(async () => ({ ok: false, status: 'deferred', reason: 'not_ready' })),
+        });
+        const onPersistSuccess = jest.fn();
+        const onPersistError = jest.fn();
+
+        const result = await h.appliers.applyMessageNotificationPreference({
+            enabled: false,
+            markCompleted: true,
+            persistMode: 'background',
+            onPersistSuccess,
+            onPersistError,
+        });
+        await result.savePromise;
+
+        expect(h.powerUser.luker_onboarding_completed).toEqual(['message_notification']);
+        expect(onPersistSuccess).not.toHaveBeenCalled();
+        expect(onPersistError).not.toHaveBeenCalled();
     });
 });
