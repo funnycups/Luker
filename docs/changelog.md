@@ -29,6 +29,11 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Storage & Sync
 
+- Added a demand-driven, protocol-only managed LAN listener for pairing, LAN sync, and one-time LAN migration when LAN web listening is off, surfacing active endpoints in the interface and shutting down automatically when no paired LAN device, pairing link, or migration link remains.
+- Fixed LAN pairing acceptance treating retryable network, firewall, IP whitelist, and self-loopback failures as expired pairing codes and clearing the pasted link.
+- Fixed LAN interface candidate selection ranking virtual tunnel, VPN, proxy, and cellular interfaces ahead of physical LAN and hotspot interfaces.
+- Fixed HTTP 403 IP whitelist rejections during LAN pairing health checks and reverse callbacks being misreported as an outdated peer protocol version.
+- Fixed LAN migration offers omitting reachable LAN interface candidates and fixed archive downloads routing through global HTTP proxies, rejecting carrier-grade NAT overlay addresses, or leaving incomplete archive streams open on client disconnect.
 - Fixed overwrite-mode backup restore failing on bind-mounted, read-only-parent, or symlinked target directories.
 
 ### Notifications
