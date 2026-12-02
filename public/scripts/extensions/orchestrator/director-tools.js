@@ -43,7 +43,7 @@ import {
 } from './editor-ops.js';
 import { gatherGrepMatches } from './grep-tool.js';
 import { createAbortError, isAbortError, isAbortSignalLike, raceAbortSignal, throwIfAborted } from './abort-utils.js';
-import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
+import { normalizeToolCallRetryMax, validateToolCall } from '../../lib/iter-tool-calling.js';
 import { canonicalStringifyArgs } from './canonical-stringify.js';
 import {
     appendRound, appendToSection, ensureSection, setRoundStatus, setSectionStatus, addTokenUsage,
@@ -1291,7 +1291,10 @@ export function createSubagentDispatcher({
                         );
                         panelAppendToSection(roundId, toolCallSectionId, stringifyForSection(args));
                         let toolResult;
-                        if (name === 'get_draft') {
+                        const validationError = validateToolCall({ name, args }, subToolSchemas);
+                        if (validationError) {
+                            toolResult = { ok: false, code: 'INVALID_ARGS', error: validationError };
+                        } else if (name === 'get_draft') {
                             toolResult = await executeGetDraftTool(handle);
                         } else if (name === 'draft_search') {
                             toolResult = await executeDraftSearchTool(handle, args);

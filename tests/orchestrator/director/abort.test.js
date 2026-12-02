@@ -68,7 +68,20 @@ describe('director abort discipline — main-agent tool loop', () => {
         try {
             await runMainAgentLoop({
                 handle,
-                profile: { mode: 'director', mainAgent: {}, subAgents: [], maxRounds: 5, tools: {} },
+                profile: {
+                    mode: 'director',
+                    mainAgent: {},
+                    subAgents: [],
+                    maxRounds: 5,
+                    tools: {},
+                    customTools: ['mark_a', 'mark_b', 'mark_c', 'mark_only', 'hang_forever'].map(name => ({
+                        name,
+                        description: name,
+                        mode: 'read',
+                        parameters: { type: 'object', properties: {} },
+                        body: 'return { ok: true };',
+                    })),
+                },
                 eventData: ev,
                 deps: {
                     generateTaskStreamForMainAgent: fakeStream,
@@ -117,7 +130,20 @@ describe('director abort discipline — main-agent tool loop', () => {
         try {
             await runMainAgentLoop({
                 handle,
-                profile: { mode: 'director', mainAgent: {}, subAgents: [], maxRounds: 5, tools: {} },
+                profile: {
+                    mode: 'director',
+                    mainAgent: {},
+                    subAgents: [],
+                    maxRounds: 5,
+                    tools: {},
+                    customTools: ['mark_a', 'mark_b', 'mark_c', 'mark_only', 'hang_forever'].map(name => ({
+                        name,
+                        description: name,
+                        mode: 'read',
+                        parameters: { type: 'object', properties: {} },
+                        body: 'return { ok: true };',
+                    })),
+                },
                 eventData: ev,
                 deps: {
                     generateTaskStreamForMainAgent: fakeStream,
@@ -171,7 +197,20 @@ describe('director abort discipline — long-running tools race the signal', () 
         try {
             await runMainAgentLoop({
                 handle,
-                profile: { mode: 'director', mainAgent: {}, subAgents: [], maxRounds: 5, tools: {} },
+                profile: {
+                    mode: 'director',
+                    mainAgent: {},
+                    subAgents: [],
+                    maxRounds: 5,
+                    tools: {},
+                    customTools: ['mark_a', 'mark_b', 'mark_c', 'mark_only', 'hang_forever'].map(name => ({
+                        name,
+                        description: name,
+                        mode: 'read',
+                        parameters: { type: 'object', properties: {} },
+                        body: 'return { ok: true };',
+                    })),
+                },
                 eventData: ev,
                 deps: {
                     generateTaskStreamForMainAgent: fakeStream,
@@ -227,6 +266,19 @@ describe('director abort discipline — sub-agent tool loop', () => {
             return new Promise(() => { /* never resolves */ });
         });
 
+        const customToolRegistry = new Map([[
+            'hang_forever',
+            {
+                schema: {
+                    type: 'function',
+                    function: {
+                        name: 'hang_forever',
+                        description: 'hang',
+                        parameters: { type: 'object', properties: {} },
+                    },
+                },
+            },
+        ]]);
         const dispatcher = createSubagentDispatcher({
             subAgents: [{ id: 'slowpoke', description: 'd', systemPrompt: 's' }],
             directorProfile: { subAgents: [{ id: 'slowpoke' }], skills: {} },
@@ -242,7 +294,7 @@ describe('director abort discipline — sub-agent tool loop', () => {
             executeLoopTool,
             chat: [],
             contextForNotes: null,
-            customToolRegistry: null,
+            customToolRegistry,
         });
 
         // Fire abort once the sub-agent has plausibly entered its

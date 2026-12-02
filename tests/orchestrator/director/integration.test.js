@@ -191,7 +191,7 @@ describe('director integration — scripted main agent', () => {
 
         await runMainAgentLoop({
             handle,
-            profile: { mode: 'director',  mainAgent: {}, subAgents: [], maxRounds: 5, tools: {}  },
+            profile: { mode: 'director', mainAgent: {}, subAgents: [], maxRounds: 5, tools: { message: { write_message: true, apply_message_patches: true } } },
             eventData: ev,
             deps: {
                 generateTaskStreamForMainAgent: fakeStream,
@@ -244,7 +244,7 @@ describe('director integration — scripted main agent', () => {
                 maxRounds: 10,
                 maxConcurrentSubagents: 2,
                 maxTotalSubagentRuns: 5,
-                tools: {},
+                tools: { message: { write_message: true, apply_message_patches: true } },
             },
             eventData: ev,
             deps: {
@@ -481,7 +481,7 @@ describe('director integration — scripted main agent', () => {
 
         await runMainAgentLoop({
             handle,
-            profile: { mode: 'director',  mainAgent: {}, subAgents: [], maxRounds: 5, tools: {}  },
+            profile: { mode: 'director', mainAgent: {}, subAgents: [], maxRounds: 5, tools: { message: { write_message: true } } },
             eventData: ev,
             deps: {
                 generateTaskStreamForMainAgent: fakeStream,
@@ -537,7 +537,7 @@ describe('director integration — scripted main agent', () => {
 
         await runMainAgentLoop({
             handle,
-            profile: { mode: 'director',  mainAgent: {}, subAgents: [], maxRounds: 10, tools: {}  },
+            profile: { mode: 'director', mainAgent: {}, subAgents: [], maxRounds: 10, tools: { message: { write_message: true } } },
             eventData: ev,
             deps: {
                 generateTaskStreamForMainAgent: fakeStream,
@@ -630,7 +630,7 @@ describe('director integration — scripted main agent', () => {
 
         await runMainAgentLoop({
             handle,
-            profile: { mode: 'director',  mainAgent: {}, subAgents: [], maxRounds: 4, tools: {}  },
+            profile: { mode: 'director', mainAgent: {}, subAgents: [], maxRounds: 4, tools: { message: { write_message: true } } },
             eventData: ev,
             deps: {
                 generateTaskStreamForMainAgent: fakeStream,
@@ -770,7 +770,7 @@ describe('director integration — scripted main agent', () => {
 
         await runMainAgentLoop({
             handle,
-            profile: { mode: 'director',  mainAgent: {}, subAgents: [], maxRounds: 5, tools: {}  },
+            profile: { mode: 'director', mainAgent: {}, subAgents: [], maxRounds: 5, tools: { message: { write_message: true, apply_message_patches: true } } },
             eventData: ev,
             deps: {
                 generateTaskStreamForMainAgent: fakeStream,
@@ -1329,7 +1329,20 @@ describe('director integration — scripted main agent', () => {
         handle.setText('placeholder');
         await runMainAgentLoop({
             handle,
-            profile: { mode: 'director',  mainAgent: {}, subAgents: [], maxRounds: 3, tools: { custom: { memory_keyword_search: true } }  },
+            profile: {
+                mode: 'director',
+                mainAgent: {},
+                subAgents: [],
+                maxRounds: 3,
+                tools: { custom: { memory_keyword_search: true } },
+                customTools: [{
+                    name: 'memory_keyword_search',
+                    description: 'search memory',
+                    mode: 'read',
+                    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+                    body: 'return { ok: true };',
+                }],
+            },
             eventData: ev,
             deps: {
                 generateTaskStreamForMainAgent: fakeStream,
@@ -1413,6 +1426,61 @@ describe('director integration — scripted main agent', () => {
         const parsedResult = JSON.parse(toolResultSection.body);
         expect(parsedResult.ok).toBe(true);
         expect(parsedResult.result).toEqual({ ok: true, lines: ['line0'] });
+    });
+
+    test('main agent rejects schema-invalid tool call with INVALID_ARGS feedback and self-corrects on next round', async () => {
+        const { chat, handle } = makeHandle();
+        const ev = {
+            type: 'normal',
+            placeholderMessageId: 0,
+            finalPrompt: '',
+            generateData: {},
+            takeoverHandle: handle,
+            abortSignal: new AbortController().signal,
+        };
+
+        const rounds = [
+            [{ id: 'w_bad', name: 'write_message', args: { text: null, mode: 'append' } }],
+            [
+                { id: 'w_ok', name: 'write_message', args: { text: 'Recovered draft.', mode: 'append' } },
+                { id: 'f_ok', name: 'finalize', args: {} },
+            ],
+        ];
+        let i = 0;
+        const fakeStream = jest.fn(async () => ({
+            assistantText: '',
+            toolCalls: rounds[i++] || [],
+            reasoning: null,
+            finishReason: 'tool_calls',
+            usage: null,
+            raw: null,
+        }));
+
+        await runMainAgentLoop({
+            handle,
+            profile: {
+                mode: 'director',
+                mainAgent: {},
+                subAgents: [],
+                maxRounds: 4,
+                tools: { message: { write_message: true } },
+            },
+            eventData: ev,
+            deps: {
+                generateTaskStreamForMainAgent: fakeStream,
+                generateTask: jest.fn(),
+                chat,
+            },
+        });
+
+        expect(chat[0].mes).toBe('Recovered draft.');
+        const round2Messages = fakeStream.mock.calls[1][0].taskMessages;
+        const errMsg = round2Messages.find(m => m.role === 'tool' && m.tool_call_id === 'w_bad');
+        expect(errMsg).toBeDefined();
+        const parsed = JSON.parse(errMsg.content);
+        expect(parsed.ok).toBe(false);
+        expect(parsed.code).toBe('INVALID_ARGS');
+        expect(parsed.error).toContain('expected type \'string\', got \'null\'');
     });
 });
 

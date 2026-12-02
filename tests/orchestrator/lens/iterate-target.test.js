@@ -15,6 +15,7 @@ import {
 import { diffUnits } from '../../../public/scripts/workbench/model/units.js';
 import { LOREBOOK_READ_TOOL_NAMES } from '../../../public/scripts/iteration-library/tools/lorebook-reads.js';
 import { LOREBOOK_WRITE_TOOL_NAMES } from '../../../public/scripts/iteration-library/tools/lorebook-writes.js';
+import { CUSTOM_TOOL_ITER_STUDIO_TOOL_DEFS } from '../../../public/scripts/extensions/orchestrator/custom-tool-iter-studio.js';
 import {
     createOrchIterateTarget,
     orchUnits,
@@ -237,6 +238,7 @@ function makeHarness({
                 { type: 'function', function: { name: 'luker_orch_set_preset', description: 'set preset', parameters: { type: 'object', properties: { preset_id: { type: 'string' }, systemPrompt: { type: 'string' } }, required: ['preset_id'] } } },
                 { type: 'function', function: { name: 'luker_orch_set_loop_profile', description: 'set loop', parameters: { type: 'object', properties: { system_prompt: { type: 'string' }, max_rounds: { type: 'integer' } } } } },
                 { type: 'function', function: { name: 'luker_orch_simulate', description: 'simulate', parameters: { type: 'object', properties: {} } } },
+                ...CUSTOM_TOOL_ITER_STUDIO_TOOL_DEFS,
             ];
         },
         buildAiIterationSystemPrompt: (_s, session) => `System for ${session?.mode || mode}`,

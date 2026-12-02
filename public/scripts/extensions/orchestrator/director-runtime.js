@@ -30,7 +30,7 @@
 
 import { ORCH_EXECUTION_MODE_DIRECTOR } from './director-defaults.js';
 import { isAbortError, isAbortSignalLike, raceAbortSignal, throwIfAborted } from './abort-utils.js';
-import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
+import { normalizeToolCallRetryMax, validateToolCall } from '../../lib/iter-tool-calling.js';
 import { resolveAgentToolFlags } from './persistence.js';
 // Resolved lazily inside `handleDirectorDispatch` so test environments
 // can import this module without first installing a SillyTavern global —
@@ -796,7 +796,10 @@ export async function runMainAgentLoop({ handle, profile, eventData, deps }) {
                 } catch (_) { /* store may have been cleared */ }
             }
             let toolResult;
-            if (name === 'dispatch_subagent') {
+            const validationError = validateToolCall({ name, args }, toolSchemas);
+            if (validationError) {
+                toolResult = { ok: false, code: 'INVALID_ARGS', error: validationError };
+            } else if (name === 'dispatch_subagent') {
                 const h = await raceAbortSignal(
                     dispatcher.dispatch({ ...(args || {}), __parentMessages: parentMessagesForRound }),
                     eventData?.abortSignal,

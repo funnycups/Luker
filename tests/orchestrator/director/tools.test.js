@@ -808,12 +808,26 @@ describe('subagent dispatcher', () => {
             updateStatusById: async () => ({ ok: true }),
         };
 
+        const customToolRegistry = new Map([[
+            'memory_keyword_search',
+            {
+                schema: {
+                    type: 'function',
+                    function: {
+                        name: 'memory_keyword_search',
+                        description: 'search memory',
+                        parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+                    },
+                },
+            },
+        ]]);
         const dispatcher = createSubagentDispatcher({
             subAgents: [{ id: 's', description: '', systemPrompt: 's' }],
             limits: { maxTotalSubagentRuns: 5 },
             generateTask: fakeGenerate,
             abortSignal: new AbortController().signal,
             tools: { custom: { memory_keyword_search: true } },
+            customToolRegistry,
             executeLoopTool,
             chat: [],
             contextForNotes: notesCtx,
@@ -822,6 +836,41 @@ describe('subagent dispatcher', () => {
         await dispatcher.awaitAll([h]);
 
         expect(seenToolCtx[0].updateChatState).toBe(updateChatState);
+    });
+
+    test('sub-agent validates tool call args via validateToolCall and feeds back INVALID_ARGS', async () => {
+        const seenMessages = [];
+        const calls = [
+            { assistantText: '', toolCalls: [{ id: 'bad1', name: 'note_open', args: { text: null } }], reasoning: null, finishReason: 'tool_calls' },
+            { assistantText: 'adjusted report', toolCalls: [], reasoning: null, finishReason: 'stop' },
+        ];
+        let i = 0;
+        const fakeGenerate = jest.fn(async (opts) => {
+            seenMessages.push(structuredClone(opts.taskMessages));
+            return calls[i++] || { assistantText: '', toolCalls: [], reasoning: null, finishReason: 'stop' };
+        });
+        const executeLoopTool = jest.fn(async () => ({ ok: true }));
+
+        const dispatcher = createSubagentDispatcher({
+            subAgents: [{ id: 's', description: '', systemPrompt: 's' }],
+            limits: { maxTotalSubagentRuns: 5 },
+            generateTask: fakeGenerate,
+            abortSignal: new AbortController().signal,
+            tools: { note: { open: true } },
+            executeLoopTool,
+            chat: [],
+        });
+        const h = await dispatcher.dispatch({ subagentId: 's', task: 't' });
+        const [res] = await dispatcher.awaitAll([h]);
+
+        expect(res.outputText).toBe('adjusted report');
+        expect(executeLoopTool).not.toHaveBeenCalled();
+        const errMsg = seenMessages[1].find(m => m.role === 'tool' && m.tool_call_id === 'bad1');
+        expect(errMsg).toBeDefined();
+        const parsed = JSON.parse(errMsg.content);
+        expect(parsed.ok).toBe(false);
+        expect(parsed.code).toBe('INVALID_ARGS');
+        expect(parsed.error).toContain('expected type \'string\', got \'null\'');
     });
 
     test('sub-agent with tools override gets its own schemas; sub-agent without override inherits profile defaults', async () => {

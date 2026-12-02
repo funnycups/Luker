@@ -88,22 +88,24 @@ jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/pro
 // Everything else runs the real product modules.
 const plannerResponses = [];
 const agentResponses = [];
+const realToolCalling = await import('../../public/scripts/lib/iter-tool-calling.js');
 jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/tool-calling.js', () => ({
-    appendStandardToolRoundMessages: () => {},
-    requestToolCallsWithRetry: async () => {
+    ...realToolCalling,
+    requestToolTurn: async (_ctx, _settings, opts) => {
+        if (opts?.requiredFunctionName) {
+            if (plannerResponses.length === 0) {
+                throw new Error('Planner LLM stub exhausted');
+            }
+            const next = plannerResponses.shift();
+            return Array.isArray(next?.toolCalls)
+                ? next
+                : { assistantText: '', reasoning: '', toolCalls: [{ id: 'tc_plan', name: opts.requiredFunctionName, args: next }] };
+        }
         if (agentResponses.length === 0) {
             throw new Error('Agent LLM stub exhausted');
         }
         return agentResponses.shift();
     },
-    requestToolCallWithRetry: async () => {
-        if (plannerResponses.length === 0) {
-            throw new Error('Planner LLM stub exhausted');
-        }
-        return plannerResponses.shift();
-    },
-    serializeToolResultContent: (r) => JSON.stringify(r),
-    makeRuntimeToolCallId: () => `tc_${Math.random().toString(36).slice(2, 10)}`,
 }));
 
 let runAgendaOrchestration;

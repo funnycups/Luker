@@ -93,23 +93,28 @@ jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/pro
 const plannerResponses = [];
 const agentResponses = [];
 const specLlmResponses = [];
+const realToolCalling = await import('../../public/scripts/lib/iter-tool-calling.js');
 jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/tool-calling.js', () => ({
-    appendStandardToolRoundMessages: () => {},
-    requestToolCallsWithRetry: async () => {
-        // Spec runtime uses this exclusively; agenda's `runAgendaTextAgent`
-        // routes here when the worker has any loop tool enabled.
+    ...realToolCalling,
+    requestToolTurn: async (_ctx, _settings, opts) => {
+        if (opts?.requiredFunctionName === 'luker_orch_planner_step') {
+            if (plannerResponses.length === 0) throw new Error('planner stub exhausted');
+            const next = plannerResponses.shift();
+            return Array.isArray(next?.toolCalls)
+                ? next
+                : { assistantText: '', reasoning: '', toolCalls: [{ id: 'tc_plan', name: opts.requiredFunctionName, args: next }] };
+        }
+        if (opts?.requiredFunctionName) {
+            if (agentResponses.length === 0) throw new Error('agent stub exhausted');
+            const next = agentResponses.shift();
+            return Array.isArray(next?.toolCalls)
+                ? next
+                : { assistantText: '', reasoning: '', toolCalls: [{ id: 'tc_agent', name: opts.requiredFunctionName, args: next }] };
+        }
         if (specLlmResponses.length > 0) return specLlmResponses.shift();
         if (agentResponses.length > 0) return agentResponses.shift();
-        throw new Error('requestToolCallsWithRetry stub exhausted');
+        throw new Error('requestToolTurn stub exhausted');
     },
-    requestToolCallWithRetry: async () => {
-        // Agenda planner + agenda text-agent single-shot path both route here.
-        if (plannerResponses.length > 0) return plannerResponses.shift();
-        if (agentResponses.length > 0) return agentResponses.shift();
-        throw new Error('requestToolCallWithRetry stub exhausted');
-    },
-    serializeToolResultContent: (r) => JSON.stringify(r),
-    makeRuntimeToolCallId: () => `tc_${Math.random().toString(36).slice(2, 10)}`,
 }));
 
 // ─── Spy on skill-resolution.js so we can inspect buildSkillRuntimeContext
@@ -199,9 +204,9 @@ describe('runtime plumbing — deps.activeOrchPresetName threads to buildSkillRu
         });
         // Planner round 2: finalize.
         plannerResponses.push({ finalize: 'done.' });
-        // Writer single-shot result — no loop tools enabled so the single
-        // path is taken. `requestToolCallWithRetry` returns the tool args
-        // object directly; agenda-runtime reads `result.text`.
+        // Writer single-shot result — no loop tools enabled so the single-turn
+        // path is taken. The stub wraps raw args as a `luker_orch_submit_result`
+        // turn; agenda-runtime reads `result.text`.
         agentResponses.push({ text: 'writer output' });
         // Finalize dispatch — one more agent call.
         agentResponses.push({ text: 'final composed output' });

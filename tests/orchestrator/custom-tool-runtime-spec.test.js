@@ -73,17 +73,15 @@ jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/pro
 // mock surface (LLM is slow / non-deterministic). Everything else runs
 // the real product modules.
 const llmResponses = [];
+const realToolCalling = await import('../../public/scripts/lib/iter-tool-calling.js');
 jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/tool-calling.js', () => ({
-    appendStandardToolRoundMessages: () => {},
-    requestToolCallsWithRetry: async () => {
+    ...realToolCalling,
+    requestToolTurn: async () => {
         if (llmResponses.length === 0) {
             throw new Error('LLM stub exhausted');
         }
         return llmResponses.shift();
     },
-    requestToolCallWithRetry: async () => ({}),
-    serializeToolResultContent: (r) => JSON.stringify(r),
-    makeRuntimeToolCallId: () => `tc_${Math.random().toString(36).slice(2, 10)}`,
 }));
 
 let runSpecOrchestration;
