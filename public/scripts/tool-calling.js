@@ -12,6 +12,7 @@ import { SlashCommandParser } from './slash-commands/SlashCommandParser.js';
 import { slashCommandReturnHelper } from './slash-commands/SlashCommandReturnHelper.js';
 import { isTrueBoolean } from './utils.js';
 import { resolveModelCapabilities } from './lib/provider-capabilities.js';
+import { validateToolCall } from './lib/tool-call-validation.js';
 
 /**
  * @typedef {object} ToolInvocation
@@ -380,6 +381,14 @@ export class ToolManager {
 
             const invokeParameters = this.#parseParameters(parameters);
             const tool = this.#tools.get(name);
+            const openAiTool = tool.toFunctionOpenAI();
+            const schema = openAiTool?.function?.parameters;
+            if (schema && typeof schema === 'object' && Object.keys(schema).length > 0) {
+                const validationError = validateToolCall({ name, args: invokeParameters }, [openAiTool]);
+                if (validationError) {
+                    throw new Error(validationError);
+                }
+            }
             const result = await tool.invoke(invokeParameters);
             return typeof result === 'string' ? result : JSON.stringify(result);
         } catch (error) {

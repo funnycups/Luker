@@ -170,7 +170,7 @@ describe('Plain-text tool-calling pure contract', () => {
         })).toThrow(/triggerSignal/);
     });
 
-    test('evaluatePlainTextToolCallTurn distinguishes normal prose, parsed success, and strict syntax/schema failures', () => {
+    test('evaluatePlainTextToolCallTurn distinguishes normal prose, parsed success (deferring schema checks to consumers), and strict syntax failures', () => {
         const trigger = '<Function_Ev01_Start/>';
         const baseConfig = {
             mode: 'prompt_xml',
@@ -223,12 +223,28 @@ describe('Plain-text tool-calling pure contract', () => {
         expect(failed.callRegionRaw).toBe(rawBroken.slice(rawBroken.indexOf(trigger)));
         expect(failed.error).toContain('not valid JSON');
 
-        // 5. Schema violation (unexpected extra property) -> parse_failed.
+        // 5. Valid XML + JSON with business schema mismatch (extra property or null optional bool) -> parsed (validated per-call by consumer).
         const rawSchemaBad = `${trigger}\n<function_calls><function_call><tool>get_weather</tool><args_json><![CDATA[{"city":"Lisbon","extra":1}]]></args_json></function_call></function_calls>`;
-        const schemaFailed = evaluatePlainTextToolCallTurn({ text: rawSchemaBad }, baseConfig);
-        expect(schemaFailed.status).toBe('parse_failed');
-        expect(schemaFailed.error).toContain('unexpected property');
-        expect(schemaFailed.toolCalls).toEqual([]);
+        const schemaDeferred = evaluatePlainTextToolCallTurn({ text: rawSchemaBad }, baseConfig);
+        expect(schemaDeferred.status).toBe('parsed');
+        expect(schemaDeferred.calls).toHaveLength(1);
+        expect(schemaDeferred.calls[0].args).toEqual({ city: 'Lisbon', extra: 1 });
+        expect(schemaDeferred.toolCalls).toHaveLength(1);
+
+        // 6. Wrong requiredFunctionName or toolChoice='none' still fails at protocol layer.
+        const wrongRequired = evaluatePlainTextToolCallTurn(
+            { text: rawSuccess },
+            { ...baseConfig, requiredFunctionName: 'other_tool' },
+        );
+        expect(wrongRequired.status).toBe('parse_failed');
+        expect(wrongRequired.error).toContain('Required tool \'other_tool\'');
+
+        const forbiddenNone = evaluatePlainTextToolCallTurn(
+            { text: rawSuccess },
+            { ...baseConfig, toolChoice: 'none' },
+        );
+        expect(forbiddenNone.status).toBe('parse_failed');
+        expect(forbiddenNone.error).toContain('forbids calling any tool');
     });
 
     test('applyPlainTextResultToResponseParts preserves preceding reasoning and text in original order', () => {
