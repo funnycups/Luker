@@ -1,8 +1,10 @@
+import { UnreadableResourceError } from '../errors.js';
+
 export function parseChatJson(raw, location) {
     try {
-        return JSON.parse(raw);
+        return JSON.parse(String(raw).replace(/^\uFEFF/, ''));
     } catch {
-        throw new Error(`Unreadable chat data at ${location}: invalid JSON`);
+        throw new UnreadableResourceError('chat', `Unreadable chat data at ${location}: invalid JSON`);
     }
 }
 
@@ -17,7 +19,7 @@ export function parseChatDocument(raw, key) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
         || !parsed.header || typeof parsed.header !== 'object' || Array.isArray(parsed.header)
         || !Array.isArray(parsed.body)) {
-        throw new Error(`Unreadable chat document at ${location}: expected an object header and message array`);
+        throw new UnreadableResourceError('chat', `Unreadable chat document at ${location}: expected an object header and message array`);
     }
     return parsed;
 }

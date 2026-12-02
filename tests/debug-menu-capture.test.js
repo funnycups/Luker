@@ -8,6 +8,7 @@ const MENU_DOM = `
     <div id="debug-menu-list">
         <div class="debug-menu-item" data-debug-action="export-bundle"></div>
         <div class="debug-menu-item" data-debug-action="capture-heap" hidden></div>
+        <div class="debug-menu-item" data-debug-action="capture-node-heap" hidden></div>
         <div class="debug-menu-item" data-debug-action="toggle-perf-recording" hidden></div>
     </div>`;
 
@@ -30,6 +31,7 @@ describe('diagnostics menu capture entries', () => {
         client = {
             readCaptureStatus: jest.fn(),
             requestHeapSnapshot: jest.fn(),
+            requestNodeHeapSnapshot: jest.fn(),
             requestTraceStart: jest.fn(),
             requestTraceStop: jest.fn(),
             downloadArtifact: jest.fn(),
@@ -336,5 +338,48 @@ describe('diagnostics menu capture entries', () => {
         actions.get('toggle-perf-recording')();
 
         expect(document.getElementById('debug-recording-indicator')).toBeNull();
+    });
+
+    test('backend node heap capture appears when nodeHeapAvailable is true without setting luker-native-client', async () => {
+        client.readCaptureStatus.mockResolvedValue({
+            available: false,
+            recording: false,
+            reason: 'no socket',
+            nodeHeapAvailable: true,
+        });
+        client.requestNodeHeapSnapshot.mockResolvedValue({ name: 'luker-node-heap-1.heapsnapshot', bytes: 42 });
+
+        const mod = await loadModule();
+        mod.initDebugMenuCapture();
+        await flush();
+
+        expect(item('capture-heap').hidden).toBe(true);
+        expect(item('capture-node-heap').hidden).toBe(false);
+        expect(document.documentElement.classList.contains('luker-native-client')).toBe(false);
+
+        actions.get('capture-node-heap')();
+        await flush();
+
+        expect(client.requestNodeHeapSnapshot).toHaveBeenCalledTimes(1);
+        expect(client.downloadArtifact).toHaveBeenCalledWith('luker-node-heap-1.heapsnapshot');
+        expect(toastr.success).toHaveBeenCalledTimes(1);
+    });
+
+    test('backend node heap capture also appears alongside the Android bridge', async () => {
+        window.LukerAndroid = { captureHeapSnapshot: jest.fn(() => true) };
+        client.readCaptureStatus.mockResolvedValue({
+            available: false,
+            recording: false,
+            reason: 'no socket',
+            nodeHeapAvailable: true,
+        });
+
+        const mod = await loadModule();
+        mod.initDebugMenuCapture();
+        await flush();
+
+        expect(item('capture-heap').hidden).toBe(false);
+        expect(item('capture-node-heap').hidden).toBe(false);
+        expect(actions.has('capture-node-heap')).toBe(true);
     });
 });

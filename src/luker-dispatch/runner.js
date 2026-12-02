@@ -30,6 +30,7 @@ import {
 } from '../../public/scripts/lib/protocol-parser/index.js';
 import { normalizeStreamingToolReplyConfig } from '../../public/scripts/lib/streaming-tool-reply.js';
 import { createDispatchContext } from './context.js';
+import { redactError, redactText } from '../util/redact.js';
 import {
     applyPlainTextResultToResponseParts,
     buildClientPlainTextMeta,
@@ -166,12 +167,14 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
     }
 
     const persistTarget = request.body?.luker_generation?.persist_target || null;
+    const isImageEndpoint = String(endpoint || '').startsWith('sd/');
     let job;
     try {
         job = createGenerationJob(request, {
             job_id: requestId,
             persist_target: persistTarget,
             streaming_tool_reply: streamingToolReply,
+            endpoint,
         });
     } catch (error) {
         response.status(error.status || 500).json({ error: error.message, code: error.code });
@@ -418,11 +421,15 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                     // Chunk-only side channels:
                     //   - accumulate job.text so /jobs/status recovery
                     //     shows live text (frontend `handleStatus` reads
-                    //     `payload.text`).
+                    //     `payload.text`). Image (`sd/*`) endpoints never
+                    //     produce chat recovery text and would otherwise
+                    //     double-buffer multi-MB base64 payloads.
                     //   - decode + SSE-frame into `inspectionEvents` for
                     //     completeInspectionFromStream at dispatch tail.
                     const bytes = event.data;
-                    accumulateChunkTextIntoJob(job, bytes);
+                    if (!isImageEndpoint) {
+                        accumulateChunkTextIntoJob(job, bytes);
+                    }
                     // Live backend detection of entering plain-text call syntax
                     // during streaming keeps Request Inspector in `parsing`
                     // state until terminal completion or interruption.
@@ -454,7 +461,9 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                     // Throttled status push so a reconnecting client's
                     // recovery preview streams live instead of freezing at
                     // its subscribe-time snapshot until awaiting_ack.
-                    notifyJobTextProgress(job);
+                    if (!isImageEndpoint) {
+                        notifyJobTextProgress(job);
+                    }
                     let text = '';
                     if (bytes && typeof bytes === 'string') {
                         text = bytes;
@@ -795,13 +804,14 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                 }
             }
         } catch (err) {
+            const safeErr = redactError(err);
             if (plainTextSession.active) {
-                const isAbort = err?.name === 'AbortError' || abortController.signal.aborted;
+                const isAbort = safeErr?.name === 'AbortError' || abortController.signal.aborted;
                 try {
                     updateInspectionPlainTextState(request, {
                         status: isAbort ? 'aborted' : 'network_error',
                         failureReason: isAbort ? 'aborted' : 'network',
-                        error: err?.message || String(err || ''),
+                        error: redactText(safeErr?.message || String(safeErr || '')),
                     });
                 } catch (updateErr) {
                     console.error('[Runner] Failed to update plain-text inspection state:', updateErr);
@@ -818,15 +828,15 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
             // try/catch: any one throwing must not prevent the others (a
             // failInspection throw was previously swallowing the
             // failGenerationJob call above the fix).
-            try { ctx.emit.error(err); } catch (e) { console.warn('[Runner] emit.error threw:', e); }
-            try { failGenerationJob(job, err?.message || String(err)); } catch (e) { console.warn('[Runner] failGenerationJob threw:', e); }
+            try { ctx.emit.error(safeErr); } catch (e) { console.warn('[Runner] emit.error threw:', e); }
+            try { failGenerationJob(job, safeErr?.message || String(safeErr)); } catch (e) { console.warn('[Runner] failGenerationJob threw:', e); }
             try {
                 const entry = findEntry(request);
                 if (entry && entry.status === 'running') {
-                    if (err?.name === 'AbortError' || abortController.signal.aborted) {
+                    if (safeErr?.name === 'AbortError' || abortController.signal.aborted) {
                         ctx.inspection.abort();
                     } else if (entry.type === 'image') {
-                        ctx.inspection.failImage(err, 500);
+                        ctx.inspection.failImage(safeErr, 500);
                     } else {
                         // Explicit 500: an unhandled dispatch throw is not an
                         // upstream 4xx (those go through the dispatch's own
@@ -834,7 +844,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                         // upstream code). Route through ctx.inspection.fail so
                         // dispatches that override the inspection facade (tests)
                         // see the same call site.
-                        ctx.inspection.fail(err, 500);
+                        ctx.inspection.fail(safeErr, 500);
                     }
                 }
             } catch (e) { console.warn('[Runner] inspection.fail threw:', e); }

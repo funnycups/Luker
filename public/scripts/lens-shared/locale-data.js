@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Locale data for the helpers in lens-shared (util.js, image-attachments.js,
-// preset-pack-modal.js). Keys already provided by public/locales/{zh-cn,zh-tw}.json
-// or workbench/locale-data.js are intentionally omitted to prevent duplicate conflicts.
+// Locale data for lens-shared helpers (util.js, image-attachments.js,
+// preset-examples.js, builtin-preset-viewer.js, preset-pack-modal.js). Keys already
+// provided by public/locales/{zh-cn,zh-tw}.json or workbench/locale-data.js are
+// intentionally omitted to prevent duplicate conflicts.
 
 const ZH_CN = {
     'yesterday ${0}': '昨天 ${0}',
@@ -25,7 +26,7 @@ const ZH_CN = {
     'Author (optional)': '作者署名（可选）',
     'One sentence on what kind of stories this fits': '一句话说明适合什么题材或玩法',
     'Description (optional)': '适用说明（可选）',
-    'e.g. long story, mystery (comma separated)': '例如：长篇, 悬疑, 省流（逗号分隔）',
+    'e.g. long story, mystery (comma separated)': '例如：长篇、悬疑、省流（逗号分隔）',
     'Tags (optional)': '标签（可选）',
     'Please enter a preset name first.': '请先填写预设名称。',
     'Please select at least one module to export.': '请至少勾选 1 个要导出的模块。',
@@ -71,6 +72,33 @@ const ZH_CN = {
     'Re-apply': '重新套用',
     'Apply preset': '立即套用',
     'Export .json to share': '导出 .json 分享',
+    'Overwrite existing preset?': '覆盖已有预设？',
+    'A preset named "${0}" already exists. Overwriting it will replace its current settings.': '名为「${0}」的预设已存在。覆盖后会替换它当前的设置。',
+    'Built-in preset: plugin-only (read-only)': '内置预设：plugin-only（只读）',
+    'Built-in preset: agent-director (read-only)': '内置预设：agent-director（只读）',
+    'Read-only preset managed by Luker. Selecting it in a plugin never changes your active main preset.': '由 Luker 维护的只读预设。在插件中选择它不会改变当前主预设。',
+    'Sampling & generation parameters': '采样与生成参数',
+    'Disabled slots (${0})': '已停用条目（${0}）',
+    'Runtime slot: chat messages or task conversation history': '运行时占位：聊天消息或任务对话历史',
+    'Runtime slot: world info entries injected before definitions': '运行时占位：角色定义之前注入的世界书条目',
+    'Runtime slot: world info entries injected after definitions': '运行时占位：角色定义之后注入的世界书条目',
+    'Runtime slot: active character description': '运行时占位：当前角色描述',
+    'Runtime slot: active character personality': '运行时占位：当前角色性格',
+    'Runtime slot: active scenario': '运行时占位：当前场景设定',
+    'Runtime slot: active user persona description': '运行时占位：当前用户设定描述',
+    'Runtime slot: character example dialogue': '运行时占位：角色示例对话',
+    'Runtime placeholder slot': '运行时占位条目',
+    'Open as reference in Preset Workbench': '在预设工作台作为参考打开',
+    'Copy to my presets (editable)': '复制到我的预设库（可编辑）',
+    'Copy built-in preset': '复制内置预设',
+    'Enter a name for your editable copy. Your active main preset will not change.': '为可编辑副本输入名称。当前主预设保持不变。',
+    'Preset name cannot be empty.': '预设名称不能为空。',
+    'Copied built-in preset to "${0}".': '已复制内置预设为「${0}」。',
+    '${0} (custom)': '${0}（自定义）',
+    '${0} (custom ${1})': '${0}（自定义 ${1}）',
+    'Search presets...': '搜索预设…',
+    'Clear search': '清除搜索',
+    'No matching presets': '没有匹配的预设',
 };
 
 const ZH_TW = {
@@ -94,7 +122,7 @@ const ZH_TW = {
     'Author (optional)': '作者署名（可選）',
     'One sentence on what kind of stories this fits': '一句話說明適合什麼題材或玩法',
     'Description (optional)': '適用說明（可選）',
-    'e.g. long story, mystery (comma separated)': '例如：長篇, 懸疑, 省流（逗號分隔）',
+    'e.g. long story, mystery (comma separated)': '例如：長篇、懸疑、省流（逗號分隔）',
     'Tags (optional)': '標籤（可選）',
     'Please enter a preset name first.': '請先填寫預設名稱。',
     'Please select at least one module to export.': '請至少勾選 1 個要匯出的模組。',
@@ -140,6 +168,33 @@ const ZH_TW = {
     'Re-apply': '重新套用',
     'Apply preset': '立即套用',
     'Export .json to share': '匯出 .json 分享',
+    'Overwrite existing preset?': '覆蓋現有預設？',
+    'A preset named "${0}" already exists. Overwriting it will replace its current settings.': '名為「${0}」的預設已存在。覆蓋後會取代它目前的設定。',
+    'Built-in preset: plugin-only (read-only)': '內建預設：plugin-only（唯讀）',
+    'Built-in preset: agent-director (read-only)': '內建預設：agent-director（唯讀）',
+    'Read-only preset managed by Luker. Selecting it in a plugin never changes your active main preset.': '由 Luker 維護的唯讀預設。在擴充套件中選擇它不會改變目前主預設。',
+    'Sampling & generation parameters': '取樣與生成參數',
+    'Disabled slots (${0})': '已停用條目（${0}）',
+    'Runtime slot: chat messages or task conversation history': '執行期佔位：聊天訊息或任務對話歷史',
+    'Runtime slot: world info entries injected before definitions': '執行期佔位：角色定義之前注入的世界書條目',
+    'Runtime slot: world info entries injected after definitions': '執行期佔位：角色定義之後注入的世界書條目',
+    'Runtime slot: active character description': '執行期佔位：目前角色描述',
+    'Runtime slot: active character personality': '執行期佔位：目前角色性格',
+    'Runtime slot: active scenario': '執行期佔位：目前場景設定',
+    'Runtime slot: active user persona description': '執行期佔位：目前使用者設定描述',
+    'Runtime slot: character example dialogue': '執行期佔位：角色範例對話',
+    'Runtime placeholder slot': '執行期佔位條目',
+    'Open as reference in Preset Workbench': '在預設工作台作為參考開啟',
+    'Copy to my presets (editable)': '複製到我的預設庫（可編輯）',
+    'Copy built-in preset': '複製內建預設',
+    'Enter a name for your editable copy. Your active main preset will not change.': '為可編輯副本輸入名稱。目前主預設保持不變。',
+    'Preset name cannot be empty.': '預設名稱不能為空。',
+    'Copied built-in preset to "${0}".': '已複製內建預設為「${0}」。',
+    '${0} (custom)': '${0}（自訂）',
+    '${0} (custom ${1})': '${0}（自訂 ${1}）',
+    'Search presets...': '搜尋預設…',
+    'Clear search': '清除搜尋',
+    'No matching presets': '沒有符合的預設',
 };
 
 export function registerLensSharedLocaleData(addLocaleData) {

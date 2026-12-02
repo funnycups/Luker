@@ -148,31 +148,65 @@ export function createSkillRepository(dataRoot) {
         return out;
     }
 
-    async function readSkillEntry(scope, name) {
+    async function inspectSkillEntry(scope, name) {
         const dir = join(skillsRoot, encodeScopePath(scope), name);
         const stat = await statIfExists(dir);
-        if (!stat || !stat.isDirectory()) return null;
+        if (!stat || !stat.isDirectory()) {
+            return { status: 'missing', entry: null };
+        }
 
         const skillMdPath = join(dir, SKILL_MD);
-        const skillMdText = await fs.readFile(skillMdPath, 'utf8');
-        const front = parseSkillFrontmatter(skillMdText);
+        let skillMdText;
+        try {
+            skillMdText = await fs.readFile(skillMdPath, 'utf8');
+        } catch (err) {
+            if (err?.code === 'ENOENT' || err?.code === 'EISDIR') {
+                return {
+                    status: 'corrupt',
+                    entry: null,
+                    reason: err.code === 'ENOENT'
+                        ? `missing ${SKILL_MD} in ${scopeLabel(scope)}:${name}`
+                        : `${SKILL_MD} is a directory in ${scopeLabel(scope)}:${name}`,
+                };
+            }
+            throw err;
+        }
+
+        let front;
+        try {
+            front = parseSkillFrontmatter(skillMdText);
+        } catch (err) {
+            return {
+                status: 'corrupt',
+                entry: null,
+                reason: err.message,
+            };
+        }
+
         if (front.name !== name) {
-            throw new Error(`name mismatch in ${scopeLabel(scope)}:${name} — frontmatter says ${front.name}`);
+            return {
+                status: 'corrupt',
+                entry: null,
+                reason: `name mismatch in ${scopeLabel(scope)}:${name} — frontmatter says ${front.name}`,
+            };
         }
 
         const files = await walkSkillFiles(dir);
         return {
-            scope,
-            name: front.name,
-            description: front.description,
-            license: front.license,
-            metadata: front.metadata,
-            installedHash: hashFiles(files),
-            fileCount: files.length,
-            totalBytes: files.reduce((s, f) => s + f.sizeBytes, 0),
-            hasScripts: files.some(f => f.relPath.startsWith('scripts/')),
-            hasBinary: files.some(f => f.isBinary),
-            installedAt: stat.mtime.toISOString(),
+            status: 'valid',
+            entry: {
+                scope,
+                name: front.name,
+                description: front.description,
+                license: front.license,
+                metadata: front.metadata,
+                installedHash: hashFiles(files),
+                fileCount: files.length,
+                totalBytes: files.reduce((s, f) => s + f.sizeBytes, 0),
+                hasScripts: files.some(f => f.relPath.startsWith('scripts/')),
+                hasBinary: files.some(f => f.isBinary),
+                installedAt: stat.mtime.toISOString(),
+            },
         };
     }
 
@@ -183,11 +217,12 @@ export function createSkillRepository(dataRoot) {
         for (const name of names) {
             // Skip transient staging directories from in-flight installs.
             if (name.startsWith('.staging-')) continue;
-            const entry = await readSkillEntry(scope, name).catch((e) => {
-                console.warn(`skill skip ${scopeLabel(scope)}:${name}: ${e.message}`);
-                return null;
-            });
-            if (entry) entries.push(entry);
+            const inspected = await inspectSkillEntry(scope, name);
+            if (inspected.status === 'corrupt') {
+                console.warn(`skill skip ${scopeLabel(scope)}:${name}: ${inspected.reason}`);
+                continue;
+            }
+            if (inspected.entry) entries.push(inspected.entry);
         }
         return entries;
     }
@@ -229,9 +264,14 @@ export function createSkillRepository(dataRoot) {
         return listScope(scope);
     }
 
-    async function get(name, scope) {
+    async function inspect(name, scope) {
         assertSafeSkillName(name);
-        return await readSkillEntry(scope, name);
+        return await inspectSkillEntry(scope, name);
+    }
+
+    async function get(name, scope) {
+        const inspected = await inspect(name, scope);
+        return inspected.entry;
     }
 
     // ──────────────────────────── install / preview ────────────────────────────
@@ -284,17 +324,18 @@ export function createSkillRepository(dataRoot) {
         const front = parseSkillFrontmatter(skillMd._buffer.toString('utf8'));
         const incomingHash = computePayloadHash(files);
 
-        const existing = await readSkillEntry(scope, front.name);
+        const existing = await inspectSkillEntry(scope, front.name);
         let conflict;
-        if (!existing) conflict = 'new';
-        else if (existing.installedHash === incomingHash) conflict = 'same';
+        if (existing.status === 'missing') conflict = 'new';
+        else if (existing.status === 'corrupt') conflict = 'different';
+        else if (existing.entry.installedHash === incomingHash) conflict = 'same';
         else conflict = 'different';
 
         return {
             name: front.name,
             conflict,
             incomingHash,
-            existingHash: existing ? existing.installedHash : null,
+            existingHash: existing.entry ? existing.entry.installedHash : null,
         };
     }
 
@@ -706,6 +747,7 @@ export function createSkillRepository(dataRoot) {
 
     return {
         list,
+        inspect,
         get,
         previewInstall,
         install,

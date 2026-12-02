@@ -10,7 +10,15 @@ import { createBehaviorSummary } from '../../../../lens-shared/behavior-summary.
 import { i18n } from '../i18n.js';
 import { button, checkRow, sectionTitle, emptyState } from '../ui/components.js';
 import { formRow, isEditing, selectInput, textArea, textInput } from './setup-view.js';
-import { importPresetExample, openPresetDerivation, exampleNameForMode, PRESET_EXAMPLES } from '../../../../lens-shared/preset-examples.js';
+import { openBuiltinPresetViewer, openPresetDerivation, builtinIdForMode, builtinRefForMode } from '../../../../lens-shared/preset-examples.js';
+import { buildPluginGroupedPresetModel } from '../../../../lens-shared/preset-selectors.js';
+import { createGroupedPresetSelect } from '../../../../lens-shared/grouped-preset-select.js';
+import {
+    BUILTIN_PRESET_IDS,
+    BUILTIN_PRESET_REFS,
+    isAnyBuiltinPresetRefSyntax,
+    isCurrentPresetSentinel,
+} from '../../../../lib/builtin-presets.js';
 import {
     buildOrchDefaultModelSummary,
     buildOrchRuntimeLimitsSummary,
@@ -106,6 +114,8 @@ export function createSettingsView(app) {
         }
         const values = access.values();
         const opts = app.modelOptions();
+        const connections = opts?.connections || [];
+        const presets = opts?.presets || [];
         const defaults = access.promptDefaults();
         const profile = snapshot.profile || {};
         const target = snapshot.target;
@@ -115,10 +125,16 @@ export function createSettingsView(app) {
         const roleOptions = [{ value: '0', label: i18n('System') }, { value: '1', label: i18n('User') }, { value: '2', label: i18n('Assistant') }];
         const atDepth = Number(values.capsuleInjectPosition) === Number(P.atDepth);
 
+        const optionsLoaded = typeof app.hasModelOptions === 'function' ? app.hasModelOptions() : true;
         liveMode = snapshot.mode;
         liveValues = { ...values };
         liveProfile = JSON.parse(JSON.stringify(profile));
-        liveOptions = opts || { connections: [], presets: [] };
+        liveOptions = opts
+            ? {
+                connections: optionsLoaded ? connections : null,
+                presets: optionsLoaded ? presets : null,
+            }
+            : { connections: null, presets: null };
         livePositionLabels = Object.fromEntries(positions.map(p => [p.value, p.label]));
         liveRoleLabels = Object.fromEntries(roleOptions.map(r => [r.value, r.label]));
         liveAtDepthValue = String(P.atDepth);
@@ -130,7 +146,35 @@ export function createSettingsView(app) {
             access.set(key, value);
             summary?.update();
         };
-        const options = (names, value) => [{ value: '', label: i18n('Current') }, ...[...new Set([...names, value].filter(Boolean))].map(name => ({ value: name, label: name }))];
+        const connectionOptions = (names, value) => [{ value: '', label: i18n('Current') }, ...[...new Set([...names, value].filter(Boolean))].map(name => ({ value: name, label: name }))];
+        const groupedPresetInput = (value, defaultBuiltin, onChange, ariaLabel) => createGroupedPresetSelect({
+            resolveModel: (val) => {
+                const liveOpts = app.modelOptions();
+                const liveLoaded = typeof app.hasModelOptions === 'function' ? app.hasModelOptions() : true;
+                const livePresets = liveOpts?.presets || [];
+                const selected = String(val ?? '').trim();
+                const sourcePresets = liveLoaded
+                    ? livePresets
+                    : (selected && !isAnyBuiltinPresetRefSyntax(selected) && !isCurrentPresetSentinel(selected) ? [selected] : []);
+                return buildPluginGroupedPresetModel(
+                    globalThis.Luker?.getContext?.() ?? null,
+                    sourcePresets,
+                    {
+                        selectedName: val,
+                        mode: 'root',
+                        defaultBuiltin,
+                        missingLabel: i18n('(missing)'),
+                        translate: i18n,
+                    },
+                );
+            },
+            value,
+            onChange,
+            ariaLabel,
+            className: 'ol-select',
+            selectClassName: '',
+            translate: i18n,
+        });
         const number = (label, key, summary = null) => fieldWrap(key, formRow(i18n(label), textInput(values[key], set(key, summary), {
             type: 'number',
             onInput: summary
@@ -149,23 +193,31 @@ export function createSettingsView(app) {
             render();
         }, { className: 'ol-btn-sm ol-btn-ghost' });
 
-        const presetActions = ({ key, name, deriveMode }) => {
-            const installed = opts.presets.includes(name);
+        const presetActions = ({ key, builtinId, builtinRef, deriveMode }) => {
+            const viewLabel = builtinId === BUILTIN_PRESET_IDS.agentDirector
+                ? i18n('View built-in agent-director')
+                : i18n('View built-in plugin-only');
             return h('div', { class: 'ol-preset-actions' },
-                button(installed ? i18n('Re-import example') : i18n('Import example'), async () => {
+                button(viewLabel, async () => {
                     try {
-                        const ok = await importPresetExample(name);
-                        if (!ok) return;
-                        access.set(key, name);
-                        await app.reloadModelOptions();
-                        render();
+                        await openBuiltinPresetViewer(builtinRef, {
+                            deriveMode,
+                            translate: i18n,
+                            onCopied: async (savedName) => {
+                                liveValues[key] = savedName;
+                                access.set(key, savedName);
+                                if (key === 'llmNodePresetName') defaultModelSummary.update();
+                                await app.reloadModelOptions();
+                                render();
+                            },
+                        });
                     } catch (err) {
                         app.notify(String(err?.message || err), { error: true });
                     }
                 }, { className: 'ol-btn-sm ol-btn-ghost' }),
                 button(i18n('Derive from an existing preset'), async () => {
                     try {
-                        await openPresetDerivation(deriveMode);
+                        await openPresetDerivation(deriveMode, { referencePreset: builtinRef });
                     } catch (err) {
                         app.notify(String(err?.message || err), { error: true });
                     }
@@ -229,17 +281,19 @@ export function createSettingsView(app) {
             })));
             put(row.firstElementChild, renderFieldHelpButtonElement({
                 title: i18n('About injection position'),
-                bodyHtml: escapeHtml(i18n('Injection position help body')),
+                bodyHtml: escapeHtml(i18n('Controls where the final orchestration guidance is inserted into the chat prompt. Earlier positions carry stronger instruction weight.')),
             }));
             return row;
         };
         const runPanelApi = Luker.getContext()?.runPanel;
         const dockPrefs = runPanelApi?.getRunDockPrefs?.() || { autoOpen: true, defaultSize: 'small' };
 
+        const modeBuiltinId = builtinIdForMode(snapshot.mode);
+        const modeBuiltinRef = builtinRefForMode(snapshot.mode);
         const defaultModelSec = summarizedSection('Default API and prompt preset', defaultModelSummary,
-            fieldWrap('llmNodeApiPresetName', formRow(i18n('Connection profile'), selectInput(options(opts.connections, values.llmNodeApiPresetName), values.llmNodeApiPresetName, set('llmNodeApiPresetName', defaultModelSummary)))),
-            fieldWrap('llmNodePresetName', formRow(i18n('Generation preset'), selectInput(options(opts.presets, values.llmNodePresetName), values.llmNodePresetName, set('llmNodePresetName', defaultModelSummary)))),
-            presetActions({ key: 'llmNodePresetName', name: exampleNameForMode(snapshot.mode), deriveMode: 'orchestrator-optimize' }),
+            fieldWrap('llmNodeApiPresetName', formRow(i18n('Connection profile'), selectInput(connectionOptions(connections, values.llmNodeApiPresetName), values.llmNodeApiPresetName, set('llmNodeApiPresetName', defaultModelSummary)))),
+            fieldWrap('llmNodePresetName', formRow(i18n('Generation preset'), groupedPresetInput(values.llmNodePresetName, modeBuiltinId, set('llmNodePresetName', defaultModelSummary), i18n('Generation preset')))),
+            presetActions({ key: 'llmNodePresetName', builtinId: modeBuiltinId, builtinRef: modeBuiltinRef, deriveMode: 'orchestrator-optimize' }),
             fieldWrap('includeWorldInfoWithPreset', checkRow({ checked: values.includeWorldInfoWithPreset, label: i18n('Include world info in agent prompts'), onChange: set('includeWorldInfoWithPreset', defaultModelSummary) })));
 
         const runPanelSec = section('Run panel',
@@ -284,9 +338,9 @@ export function createSettingsView(app) {
             app.source.editLastResult ? section('Latest Orchestration Result',
                 button(i18n('Edit latest orchestration result text.'), async () => { if (await app.source.editLastResult()) await app.reload(); }, { iconName: 'pen' })) : null,
             section('AI Iteration Studio configuration',
-                formRow(i18n('Connection profile'), selectInput(options(opts.connections, values.requestApiPresetName), values.requestApiPresetName, set('requestApiPresetName'))),
-                formRow(i18n('Generation preset'), selectInput(options(opts.presets, values.requestLlmPresetName), values.requestLlmPresetName, set('requestLlmPresetName'))),
-                presetActions({ key: 'requestLlmPresetName', name: PRESET_EXAMPLES.pluginOnly, deriveMode: 'jailbreak-only' }),
+                formRow(i18n('Connection profile'), selectInput(connectionOptions(connections, values.requestApiPresetName), values.requestApiPresetName, set('requestApiPresetName'))),
+                formRow(i18n('Generation preset'), groupedPresetInput(values.requestLlmPresetName, BUILTIN_PRESET_IDS.pluginOnly, set('requestLlmPresetName'), i18n('Generation preset'))),
+                presetActions({ key: 'requestLlmPresetName', builtinId: BUILTIN_PRESET_IDS.pluginOnly, builtinRef: BUILTIN_PRESET_REFS.pluginOnly, deriveMode: 'jailbreak-only' }),
                 formRow(i18n('Iteration AI base system prompt'), textArea(values.requestSystemPrompt, set('requestSystemPrompt'), { rows: 6 })),
                 reset('requestSystemPrompt', defaults.request),
                 PROMPTS.map(([key, label, id]) => [formRow(i18n(label), textArea(values[key], set(key), { rows: 6 })), reset(key, defaults[id])])));

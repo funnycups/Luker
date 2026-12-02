@@ -188,6 +188,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         editBlockedReason,
         fieldsOf: (id) => (draftsActive() ? agentFields(snapshot.target.mode, drafts.profile(), id) : []),
         modelOptions: () => modelOptions,
+        hasModelOptions: () => modelOptionsLoaded,
         reloadModelOptions: () => reloadModelOptions(),
         openAi: (text = '') => openWorkbenchAi(text),
         diagnose(key, step = 0) {
@@ -698,7 +699,10 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
                 drafts.setBase(next.target, next.profile);
             }
             rebuildFlow();
-            void ensureModelOptions().then(() => { if (store.get().selectedAgent) inspector.render(); });
+            void ensureModelOptions().then(() => {
+                if (store.get().selectedAgent) inspector.render();
+                if (store.get().view === 'settings') views.settings.render();
+            });
             const patch = { status: 'ready', error: null };
             if (chatChanged) Object.assign(patch, { pinnedRunId: '', selectedSegment: '' });
             if (store.get().selectedAgent && !flow.agents[store.get().selectedAgent] && !app.run()?.lanes.some(l => l.agentId === store.get().selectedAgent)) patch.selectedAgent = '';
@@ -742,7 +746,17 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         flowView.onRunUpdate?.();
         if (store.get().view === 'setup') setupView.onDraftChange();
     });
-    const unsubscribeSource = source.subscribe?.(() => scheduleReload()) || (() => {});
+    const unsubscribeSource = source.subscribe?.((kind) => {
+        if (kind === 'presets') {
+            void reloadModelOptions().then(() => {
+                if (destroyed) return;
+                if (store.get().selectedAgent) inspector.render();
+                if (store.get().view === 'settings') views.settings.render();
+            });
+            return;
+        }
+        scheduleReload();
+    }) || (() => {});
 
     // 实时感知工作台「奶人版 / 高级版」模式切换，即时调整页签与视图
     const syncUiMode = () => {
@@ -776,11 +790,30 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         const nextLiveKey = `${liveState()}|${Boolean(run?.status === 'running' && !run.quiet)}`;
         if (nextLiveKey !== lastLiveBarKey) renderTopbar();
     };
+    let visible = true;
+    let ticker = null;
+    const syncTicker = () => {
+        const shouldTick = !destroyed && visible && rec.isRunning();
+        if (shouldTick && ticker === null) {
+            ticker = setInterval(() => {
+                if (destroyed || !visible || !rec.isRunning()) {
+                    syncTicker();
+                    return;
+                }
+                renderLive();
+            }, 1000);
+        } else if (!shouldTick && ticker !== null) {
+            clearInterval(ticker);
+            ticker = null;
+        }
+    };
+
     const unsubscribeRecorder = rec.subscribe((kind) => {
         if (kind === 'start' && !store.get().pinnedRunId) store.set({ selectedSegment: '' });
-        renderLive();
+        syncTicker();
+        if (visible) renderLive();
     });
-    const ticker = setInterval(() => { if (rec.isRunning()) renderLive(); }, 1000);
+    syncTicker();
 
     store.subscribe((state, changed) => {
         if (changed.has('view') && state.compact && state.sheet) store.set({ sheet: false });
@@ -895,7 +928,10 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         scheduleReload.cancel();
         onResize.cancel?.();
         resizeObserver?.disconnect();
-        clearInterval(ticker);
+        if (ticker !== null) {
+            clearInterval(ticker);
+            ticker = null;
+        }
         unsubscribeSource();
         unsubscribeUiMode();
         unsubscribeWorkbench();
@@ -909,12 +945,18 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
 
     return {
         show(showOpts) {
+            visible = true;
             syncUiMode();
             applyOpts(showOpts);
             syncCompact();
+            syncTicker();
+            if (rec.isRunning()) renderLive();
             flowView.onShow?.();
         },
-        hide() {},
+        hide() {
+            visible = false;
+            syncTicker();
+        },
         update(nextOpts) {
             applyOpts(nextOpts);
         },

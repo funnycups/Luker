@@ -6,7 +6,6 @@ import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import sanitize from 'sanitize-filename';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
-import { ResizeStrategy } from '@jimp/plugin-resize';
 
 import '../../../fetch-patch.js';
 import { SECRET_KEYS } from '../../../endpoints/secrets.js';
@@ -104,6 +103,69 @@ function writeCachedVibeEncoding(directories, fileSha256, model, encoding) {
     }), 'utf8');
 }
 
+function blitBilinearRgba(srcData, srcW, srcH, dstData, dstW, offsetX, offsetY, targetW, targetH) {
+    if (srcW === targetW && srcH === targetH) {
+        const rowBytes = srcW * 4;
+        for (let y = 0; y < targetH; y++) {
+            const srcStart = y * rowBytes;
+            const dstStart = ((offsetY + y) * dstW + offsetX) * 4;
+            dstData.set(srcData.subarray(srcStart, srcStart + rowBytes), dstStart);
+        }
+        return;
+    }
+
+    const { floor, ceil, min, round } = Math;
+    const maxSrcX = srcW - 1;
+    const maxSrcY = srcH - 1;
+
+    const x0Arr = new Int32Array(targetW);
+    const x1Arr = new Int32Array(targetW);
+    const wxArr = new Float64Array(targetW);
+    for (let j = 0; j < targetW; j++) {
+        const sx = (j * srcW) / targetW;
+        const x0 = floor(sx);
+        const x1 = min(ceil(sx), maxSrcX);
+        x0Arr[j] = x0 * 4;
+        x1Arr[j] = x1 * 4;
+        wxArr[j] = x0 === x1 ? 0 : sx - x0;
+    }
+
+    const srcRowStride = srcW * 4;
+    for (let i = 0; i < targetH; i++) {
+        const sy = (i * srcH) / targetH;
+        const y0 = floor(sy);
+        const y1 = min(ceil(sy), maxSrcY);
+        const wy = y0 === y1 ? 0 : sy - y0;
+        const invWy = 1 - wy;
+        const row0 = y0 * srcRowStride;
+        const row1 = y1 * srcRowStride;
+        let dstPos = ((offsetY + i) * dstW + offsetX) * 4;
+
+        for (let j = 0; j < targetW; j++) {
+            const c0 = x0Arr[j];
+            const c1 = x1Arr[j];
+            const wx = wxArr[j];
+            const invWx = 1 - wx;
+
+            const p00 = row0 + c0;
+            const p10 = row0 + c1;
+            const p01 = row1 + c0;
+            const p11 = row1 + c1;
+
+            const w00 = invWx * invWy;
+            const w10 = wx * invWy;
+            const w01 = invWx * wy;
+            const w11 = wx * wy;
+
+            dstData[dstPos] = round(srcData[p00] * w00 + srcData[p10] * w10 + srcData[p01] * w01 + srcData[p11] * w11);
+            dstData[dstPos + 1] = round(srcData[p00 + 1] * w00 + srcData[p10 + 1] * w10 + srcData[p01 + 1] * w01 + srcData[p11 + 1] * w11);
+            dstData[dstPos + 2] = round(srcData[p00 + 2] * w00 + srcData[p10 + 2] * w10 + srcData[p01 + 2] * w01 + srcData[p11 + 2] * w11);
+            dstData[dstPos + 3] = round(srcData[p00 + 3] * w00 + srcData[p10 + 3] * w10 + srcData[p01 + 3] * w01 + srcData[p11 + 3] * w11);
+            dstPos += 4;
+        }
+    }
+}
+
 export async function padImageForNovelDirectorRef(buffer) {
     const image = await Jimp.read(Buffer.from(buffer));
     const origW = Math.max(1, image.bitmap.width);
@@ -123,12 +185,21 @@ export async function padImageForNovelDirectorRef(buffer) {
     const scale = Math.min(bestBucket.width / origW, bestBucket.height / origH);
     const scaledW = Math.max(1, Math.round(origW * scale));
     const scaledH = Math.max(1, Math.round(origH * scale));
-    const resized = image.clone().resize({ w: scaledW, h: scaledH, mode: ResizeStrategy.BILINEAR });
 
     const canvas = new Jimp({ width: bestBucket.width, height: bestBucket.height, color: 0x000000ff });
     const offsetX = Math.floor((bestBucket.width - scaledW) / 2);
     const offsetY = Math.floor((bestBucket.height - scaledH) / 2);
-    canvas.blit({ src: resized, x: offsetX, y: offsetY });
+    blitBilinearRgba(
+        image.bitmap.data,
+        origW,
+        origH,
+        canvas.bitmap.data,
+        bestBucket.width,
+        offsetX,
+        offsetY,
+        scaledW,
+        scaledH,
+    );
 
     const pngBuf = await canvas.getBuffer(JimpMime.png);
     return Buffer.from(pngBuf).toString('base64');

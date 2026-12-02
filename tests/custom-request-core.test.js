@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { afterEach, describe, expect, jest, test } from '@jest/globals';
+import { createCompletionServices } from '../public/scripts/custom-request-core.js';
+
+function createServices({ tryParseStreamingError = jest.fn(), createGenerationParameters = async () => ({ generate_data: {} }) } = {}) {
+    return createCompletionServices({
+        getPresetManager: () => null,
+        extractJsonFromData: (json) => json?.choices?.[0]?.message?.content ?? '{}',
+        extractMessageFromData: (json) => json?.choices?.[0]?.message?.content ?? '',
+        getGenerateUrl: (type) => `/api/generate/${type}`,
+        getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+        getName1: () => 'User',
+        getName2: () => 'Char',
+        getTextGenServer: () => 'http://127.0.0.1:5000',
+        createTextGenGenerationData: (_s, model, prompt, maxTokens) => ({ prompt, model, max_tokens: maxTokens }),
+        getTextGenSettingNames: () => [],
+        getTextGenSettings: () => ({}),
+        extractReasoningFromData: () => '',
+        formatInstructModeChat: (_n, content) => content,
+        formatInstructModePrompt: () => '',
+        getInstructStoppingSequences: () => [],
+        tryParseStreamingError,
+        createGenerationParameters,
+        isOpenAIConnectionPresetField: () => false,
+        getOpenAISettingsToUpdate: () => ({}),
+        getOpenAISettings: () => ({}),
+    });
+}
+
+function makeRawSseResponse(sseText, headers = { 'content-type': 'text/event-stream' }) {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream({
+        start(controller) {
+            controller.enqueue(encoder.encode(sseText));
+            controller.close();
+        },
+    });
+    return new Response(body, { status: 200, headers });
+}
+
+describe('ChatCompletionService SSE and error handling', () => {
+    const origFetch = globalThis.fetch;
+
+    afterEach(() => {
+        globalThis.fetch = origFetch;
+    });
+
+    test('passes MessageEvent.type (named SSE event) to streamParser.feedFrame', async () => {
+        const { ChatCompletionService } = createServices();
+        // Cohere v2 frames whose event type is carried ONLY in the SSE `event:` header
+        const sse = [
+            'event: message-start\ndata: {"delta":{"message":{"role":"assistant"}}}\n\n',
+            'event: content-delta\ndata: {"delta":{"message":{"content":{"text":"Hello from SSE type"}}}}\n\n',
+            'event: message-end\ndata: {"delta":{"finish_reason":"COMPLETE"}}\n\n',
+        ].join('');
+        globalThis.fetch = jest.fn(async () => makeRawSseResponse(sse));
+
+        const genFactory = await ChatCompletionService.sendRequest({
+            stream: true,
+            chat_completion_source: 'cohere',
+            model: 'command-a-03-2025',
+            messages: [{ role: 'user', content: 'hi' }],
+        });
+
+        const chunks = [];
+        for await (const chunk of genFactory()) {
+            chunks.push(chunk);
+        }
+        const last = chunks[chunks.length - 1];
+        expect(last.text).toBe('Hello from SSE type');
+        expect(last.state.finishReason).toBe('stop');
+    });
+
+    test('non-streaming extractData=false rejects HTTP 200 quota_error, moderation, and detail bodies while allowing valid choices with moderation metadata', async () => {
+        const { ChatCompletionService } = createServices();
+
+        const errorPayloads = [
+            [{ quota_error: true }, /Quota error/i],
+            [{ quota_error: 'Daily quota exceeded' }, /Daily quota exceeded/],
+            [{ moderation: { message: 'Flagged by moderation' } }, /Flagged by moderation/],
+            [{ detail: 'Rate limit exceeded' }, /Rate limit exceeded/],
+        ];
+        for (const [payload, expectedRegex] of errorPayloads) {
+            globalThis.fetch = jest.fn(async () => new Response(JSON.stringify(payload), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+            }));
+            await expect(ChatCompletionService.sendRequest({
+                stream: false,
+                chat_completion_source: 'openai',
+                model: 'gpt-4o',
+                messages: [{ role: 'user', content: 'hi' }],
+            }, false)).rejects.toThrow(expectedRegex);
+        }
+
+        const validPayload = {
+            choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+            error: false,
+            quota_error: false,
+            moderation: false,
+            detail: '',
+        };
+        globalThis.fetch = jest.fn(async () => new Response(JSON.stringify(validPayload), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+        }));
+        const raw = await ChatCompletionService.sendRequest({
+            stream: false,
+            chat_completion_source: 'openai',
+            model: 'gpt-4o',
+            messages: [{ role: 'user', content: 'hi' }],
+        }, false);
+        expect(raw).toEqual(validPayload);
+
+        // Falsy `error: false` must not shadow a truthy `detail` error
+        globalThis.fetch = jest.fn(async () => new Response(JSON.stringify({
+            error: false,
+            detail: 'Backend detail failure',
+        }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+        }));
+        await expect(ChatCompletionService.sendRequest({
+            stream: false,
+            chat_completion_source: 'openai',
+            model: 'gpt-4o',
+            messages: [{ role: 'user', content: 'hi' }],
+        }, false)).rejects.toThrow(/Backend detail failure/);
+
+        // Cohere v2 object `message` envelope counts as a known success envelope
+        const cohereValid = {
+            id: 'cohere-1',
+            message: { role: 'assistant', content: [{ type: 'text', text: 'cohere ok' }] },
+            moderation: { flagged: false },
+        };
+        globalThis.fetch = jest.fn(async () => new Response(JSON.stringify(cohereValid), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+        }));
+        const cohereRaw = await ChatCompletionService.sendRequest({
+            stream: false,
+            chat_completion_source: 'cohere',
+            model: 'command-a-03-2025',
+            messages: [{ role: 'user', content: 'hi' }],
+        }, false);
+        expect(cohereRaw).toEqual(cohereValid);
+
+        // Streaming JSON fallback also surfaces HTTP 200 JSON error bodies before protocol parsing
+        for (const [payload, expectedRegex] of [
+            [{ quota_error: true }, /Quota error/i],
+            [{ error: false, detail: 'Rate limit exceeded' }, /Rate limit exceeded/],
+        ]) {
+            globalThis.fetch = jest.fn(async () => new Response(JSON.stringify(payload), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+            }));
+            const genFactory = await ChatCompletionService.sendRequest({
+                stream: true,
+                chat_completion_source: 'openai',
+                model: 'gpt-4o',
+                messages: [{ role: 'user', content: 'hi' }],
+            });
+            await expect((async () => {
+                for await (const chunk of genFactory()) {
+                    expect(chunk).toBeDefined();
+                }
+            })()).rejects.toThrow(expectedRegex);
+        }
+    });
+
+    test('streaming exposes toolSignatures on state and invokes tryParseStreamingError with quiet:true on frames', async () => {
+        const tryParseStreamingError = jest.fn((_resp, rawData) => {
+            const parsed = JSON.parse(rawData);
+            if (parsed.quota_error) {
+                throw new Error('Quota error');
+            }
+        });
+        const { ChatCompletionService } = createServices({ tryParseStreamingError });
+
+        // Normal OpenRouter stream with encrypted tool signature
+        const okSse = [
+            `data: ${JSON.stringify({
+                choices: [{
+                    index: 0,
+                    delta: {
+                        content: 'ok',
+                        reasoning_details: [{ type: 'reasoning.encrypted', id: 'call_9', data: 'enc-sig-9' }],
+                    },
+                }],
+            })}\n\n`,
+            `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`,
+            'data: [DONE]\n\n',
+        ].join('');
+        globalThis.fetch = jest.fn(async () => makeRawSseResponse(okSse));
+
+        const genFactory = await ChatCompletionService.sendRequest({
+            stream: true,
+            chat_completion_source: 'openrouter',
+            model: 'anthropic/claude-opus-4-6',
+            messages: [{ role: 'user', content: 'hi' }],
+        });
+        const chunks = [];
+        for await (const chunk of genFactory()) {
+            chunks.push(chunk);
+        }
+        expect(tryParseStreamingError).toHaveBeenCalledWith(expect.any(Response), expect.any(String), { quiet: true });
+        expect(chunks[chunks.length - 1].state.toolSignatures).toEqual({ call_9: 'enc-sig-9' });
+
+        // Streaming error frame intercepted via tryParseStreamingError
+        const quotaSse = 'data: {"quota_error":true}\n\n';
+        globalThis.fetch = jest.fn(async () => makeRawSseResponse(quotaSse));
+        const errGenFactory = await ChatCompletionService.sendRequest({
+            stream: true,
+            chat_completion_source: 'claude',
+            model: 'claude-sonnet-4-5',
+            messages: [{ role: 'user', content: 'hi' }],
+        });
+        await expect((async () => {
+            for await (const chunk of errGenFactory()) {
+                expect(chunk).toBeDefined();
+            }
+        })()).rejects.toThrow('Quota error');
+    });
+
+    test('presetToGeneratePayload reconciles inherited sticky Gemini toggles when overridePayload injects tools or switches model', async () => {
+        const { ChatCompletionService } = createServices({
+            createGenerationParameters: async (settings, model) => ({
+                generate_data: {
+                    model: model || 'gemini-2.5-flash',
+                    chat_completion_source: settings.chat_completion_source || 'makersuite',
+                    enable_web_search: true,
+                    request_images: true,
+                },
+            }),
+        });
+        const result = await ChatCompletionService.presetToGeneratePayload(
+            {},
+            {},
+            {
+                chat_completion_source: 'makersuite',
+                model: 'gemini-2.5-flash',
+                messages: [{ role: 'user', content: 'hi' }],
+                tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
+            },
+        );
+        expect(result.request_images).toBe(false);
+        expect(result.enable_web_search).toBe(false);
+        expect(result.tools).toHaveLength(1);
+    });
+});

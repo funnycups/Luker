@@ -5,6 +5,8 @@ import {
     createObjectPatchWorkerState,
     handleObjectPatchWorkerMessage,
 } from '../public/scripts/workers/object-patch-worker.js';
+import { fingerprintJsonValue } from '../public/scripts/lib/json-fingerprint.js';
+import { applyJsonPatch } from '../src/storage/repositories/json-patch.js';
 
 describe('object-patch-worker stateful serialized snapshot protocol', () => {
     test('retains committed snapshot across saves without resending previousState and rolls back on discard', () => {
@@ -136,5 +138,43 @@ describe('object-patch-worker stateful serialized snapshot protocol', () => {
                 { op: 'replace', path: '/a', value: 2 },
             ],
         });
+    });
+
+    test('emits compact hashed test ops for large replaced strings and removed objects instead of duplicating old payloads', () => {
+        const workerState = createObjectPatchWorkerState();
+        const hugeOld = 'const data = "' + 'a'.repeat(100_000) + '";';
+        const hugeNew = hugeOld + '//1';
+        const removedEntry = { id: 'entry-1', body: 'b'.repeat(50_000) };
+        const initial = {
+            extension_settings: {
+                scripts: [{ id: 's1', content: hugeOld }, removedEntry],
+            },
+        };
+        const next = {
+            extension_settings: {
+                scripts: [{ id: 's1', content: hugeNew }],
+            },
+        };
+
+        const reply = handleObjectPatchWorkerMessage(workerState, {
+            id: 1,
+            action: 'diffSerializedSnapshot',
+            snapshotKey: 'settings',
+            previousSerialized: JSON.stringify(initial),
+            nextSerialized: JSON.stringify(next),
+            maxOperations: 4000,
+            attachTests: true,
+        });
+
+        expect(reply.ok).toBe(true);
+        const testOps = reply.operations.filter(op => op.op === 'test');
+        expect(testOps).toEqual([
+            { op: 'test', path: '/extension_settings/scripts/0/content', hash: fingerprintJsonValue(hugeOld) },
+            { op: 'test', path: '/extension_settings/scripts/1', hash: fingerprintJsonValue(removedEntry) },
+        ]);
+        // Wire payload carries the new script once, not twice.
+        expect(JSON.stringify(reply.operations).length).toBeLessThan(hugeNew.length + 1000);
+        // Server-side applyJsonPatch verifies and applies the worker's operations end-to-end.
+        expect(applyJsonPatch(initial, reply.operations)).toEqual(next);
     });
 });

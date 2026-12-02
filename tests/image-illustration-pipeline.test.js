@@ -291,7 +291,8 @@ test('rejected prompts fail the round and surface the rejection reason', async (
 
     await pipeline.runForMessage({ messageId: 0, source: 'manual' });
 
-    expect(calls.generateTask).toBe(1);
+    // 1 initial attempt + MAX_VALIDATION_SELF_HEAL_RETRIES (2) self-heal turns
+    expect(calls.generateTask).toBe(3);
     expect(message.mes).toBe('alpha beta');
     expect(activityJob.calls.sections).toEqual([]);
     expect(activityJob.calls.finished).toEqual(['failed']);
@@ -407,7 +408,7 @@ test('a prompt naming an unavailable LoRA fails the round with the helper messag
 
     expect(activityJob.calls.finished).toEqual(['failed']);
     expect(errors).toEqual([
-        'Illustration failed: No image prompts could be used: unknown LoRA \'b.safetensors\' ×1.',
+        'Illustration failed: No image prompts could be used: Tool \'add_image_prompt\': schema validation failed: add_image_prompt.loras[0].name: expected one of ["a.safetensors"], got "b.safetensors" ×1.',
     ]);
 });
 

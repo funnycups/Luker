@@ -1,40 +1,65 @@
-// The desktop update path, driven the way a user hits it: the backend
-// compares the running version against a release served by a real HTTP
-// stub, the prompt appears in the shell, and confirming hands the asset to
-// the preload bridge, which downloads it into the data root.
+// The desktop update path, driven the way a user hits it: on first boot,
+// Ring Onboarding persists the selected channel, the backend compares the
+// running version against a release served by a real HTTP stub, and the
+// Update Center `.lw-dialog` hands the asset to the preload bridge, which
+// downloads it into the userData updates staging folder.
 //
 // The stub stands in for the release host (an external service), never for
-// the code under test: the endpoint, the prompt and the bridge all run for
-// real. `LUKER_DESKTOP_SKIP_OPEN_INSTALLER` keeps the download from actually
-// handing a file to the OS installer.
+// the code under test: the endpoints, the Update Center modals, and the IPC
+// bridge all run for real. `LUKER_DESKTOP_SKIP_OPEN_INSTALLER` keeps the
+// download from actually handing a file to the OS installer.
 
 import { test, expect } from '../../harness/playwright.js';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startReleaseStub } from '../_lib/releaseStub.js';
 import { launchLukerDesktop } from '../_lib/desktop.js';
 import { awaitMainUI } from '../_lib/page.js';
 import { markOnboarded } from '../_lib/fixtures.js';
 
-// Cases 1 and 2 share one shell on purpose: the prompt is consumed the moment
-// it is confirmed, so the assertion that it is offered and the assertion that
-// confirming downloads the file have to run against the same window in order.
+// Cases 1–4 share one desktop instance in sequence: onboarding sets the ring
+// and opens Update Center, confirming downloads the installer, and relaunching
+// proves both staged installer cleanup and persisted-ring direct prompt.
 test.describe.configure({ mode: 'serial' });
 
-const ASSET_NAME = `Luker-9.9.9-mac-${process.arch}.dmg`;
+const DESKTOP_OS = process.platform === 'win32' ? 'win' : 'mac';
+const DESKTOP_EXT = process.platform === 'win32' ? '.exe' : '.dmg';
+const ASSET_NAME = `Luker-9.9.9-${DESKTOP_OS}-${process.arch}${DESKTOP_EXT}`;
 const ASSET_BYTES = 'luker-desktop-update-payload';
+const RELEASE_NOTES_HEADING = 'Desktop Highlights';
+const RELEASE_NOTES_ITEM = 'In-place installer progress in Update Center';
 
 let stub;
 let desktop;
 
-function updatePrompt(page) {
-    return page.locator('dialog.popup[open]', { hasText: 'A Luker update is available.' });
+function onboardingDialog(page) {
+    return page.locator('.lw-dialog.uc-dialog.uc-onboarding-dialog');
+}
+
+function updateCenterDialog(page) {
+    return page.locator('.lw-dialog.uc-dialog:not(.uc-onboarding-dialog)');
+}
+
+async function awaitDesktopUI(app) {
+    // Pin English locale like the language selector so asserted labels remain
+    // deterministic regardless of the host OS locale.
+    await app.page.addInitScript(() => { localStorage.setItem('language', 'en'); });
+    await awaitMainUI(app.page, app.baseURL);
+}
+
+async function confirmRingOnboarding(page) {
+    const onboarding = onboardingDialog(page);
+    await expect(onboarding).toBeVisible({ timeout: 30_000 });
+    await expect(onboarding.locator('[data-ring="prerelease"]')).toHaveAttribute('aria-checked', 'true');
+    await onboarding.locator('button.lw-btn.is-primary').click();
+    await expect(onboarding).toHaveCount(0, { timeout: 10_000 });
 }
 
 test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
     stub = await startReleaseStub({
         tag: '9.9.9',
+        body: `## ${RELEASE_NOTES_HEADING}\n- ${RELEASE_NOTES_ITEM}`,
         assets: [{ name: ASSET_NAME, url: `/download/${ASSET_NAME}`, size: Buffer.byteLength(ASSET_BYTES) }],
         assetBody: ASSET_BYTES,
     });
@@ -46,12 +71,8 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
             LUKER_DESKTOP_SKIP_OPEN_INSTALLER: '1',
         },
     });
-    // The shell follows the host locale for its UI. Pin English the same way
-    // the language dropdown does — write the stored preference — so the
-    // prompt's user-visible strings are the ones asserted here.
-    await desktop.page.addInitScript(() => { localStorage.setItem('language', 'en'); });
     markOnboarded({ dataRoot: desktop.dataRoot });
-    await awaitMainUI(desktop.page, desktop.baseURL);
+    await awaitDesktopUI(desktop);
 });
 
 test.afterAll(async () => {
@@ -59,34 +80,58 @@ test.afterAll(async () => {
     await stub?.stop();
 });
 
-test('the update prompt offers the desktop download', async () => {
-    const dialog = updatePrompt(desktop.page);
+test('first launch confirms ring onboarding and shows Desktop Update Center with release notes', async () => {
+    await confirmRingOnboarding(desktop.page);
+
+    const dialog = updateCenterDialog(desktop.page);
     await expect(dialog).toBeVisible({ timeout: 30_000 });
-    await expect(dialog).toContainText('running inside the desktop app');
-    await expect(dialog).toContainText('Current source');
-    await expect(dialog.locator('.popup-button-ok')).toHaveText('Download Update');
+    await expect(dialog.locator('.uc-title')).toHaveText('Update Available');
+    await expect(dialog.locator('.uc-env-shell')).toHaveText('Desktop');
+    await expect(dialog.locator('.uc-callout.is-warn')).toHaveCount(0);
+    await expect(dialog.locator('.uc-range-pill')).toContainText('→ v9.9.9');
+    await expect(dialog.locator('.uc-release-card')).toContainText(RELEASE_NOTES_HEADING);
+    await expect(dialog.locator('.uc-release-card')).toContainText(RELEASE_NOTES_ITEM);
+    await expect(dialog.locator('.uc-asset-row')).toContainText(ASSET_NAME);
+    await expect(dialog.locator('.lw-dialog-foot button.lw-btn.is-primary')).toHaveText('Download and Install');
 });
 
-test('confirming downloads the installer into the data root', async () => {
-    await updatePrompt(desktop.page).locator('.popup-button-ok').click();
+test('clicking Download and Install downloads the installer and shows in-place completion state', async () => {
+    const dialog = updateCenterDialog(desktop.page);
+    await dialog.locator('.lw-dialog-foot button.lw-btn.is-primary').click();
+
     const destination = join(desktop.userData, 'updates', ASSET_NAME);
     await expect.poll(() => existsSync(destination), { timeout: 30_000 }).toBe(true);
     expect(readFileSync(destination)).toEqual(Buffer.from(ASSET_BYTES));
+
+    await expect(dialog.locator('.uc-title')).toHaveText('Update Complete');
+    await expect(dialog.locator('[role="progressbar"]')).toHaveAttribute('aria-valuenow', '100');
+    await expect(dialog.locator('.uc-callout.is-ok')).toContainText('Installer downloaded and opened.');
 });
 
-test('a relaunch clears the installer an earlier run downloaded', async () => {
+test('relaunch clears the staged installer and opens Update Center directly without onboarding', async () => {
     const destination = join(desktop.userData, 'updates', ASSET_NAME);
     expect(existsSync(destination)).toBe(true);
 
-    // The OS owns the installer once it has been handed over, so the copy under
-    // the data root is only staging: the next launch drops whatever is left.
+    // The OS owns the installer once handed over, so userData/updates is staging
+    // only and the next launch drops leftover files while keeping the saved ring.
     await desktop.relaunch();
-    await awaitMainUI(desktop.page, desktop.baseURL);
+    await awaitDesktopUI(desktop);
 
     expect(existsSync(destination)).toBe(false);
+    await expect(onboardingDialog(desktop.page)).toHaveCount(0);
+
+    const dialog = updateCenterDialog(desktop.page);
+    await expect(dialog).toBeVisible({ timeout: 30_000 });
+    await expect(dialog.locator('.uc-title')).toHaveText('Update Available');
+    await expect(dialog.locator('select.uc-ring-select')).toHaveValue('prerelease');
+    await expect(dialog.locator('.lw-dialog-foot button.lw-btn.is-primary')).toHaveText('Download and Install');
 });
 
-test('a failing asset download is reported, not swallowed', async ({ resources }) => {
+test('the shell reports how it was installed', async () => {
+    expect(await desktop.page.evaluate(() => window.LukerDesktop.installFlavour)).toBe('');
+});
+
+test('a failing asset download surfaces error in-place with Retry and leaves zero partial files', async ({ resources }) => {
     stub.setAssetStatus(404);
     const failing = await launchLukerDesktop({
         scope: resources,
@@ -96,30 +141,36 @@ test('a failing asset download is reported, not swallowed', async ({ resources }
             LUKER_DESKTOP_SKIP_OPEN_INSTALLER: '1',
         },
     });
-    await failing.page.addInitScript(() => { localStorage.setItem('language', 'en'); });
-    markOnboarded({ dataRoot: failing.dataRoot });
-    await awaitMainUI(failing.page, failing.baseURL);
-    await updatePrompt(failing.page).locator('.popup-button-ok').click();
-    const progress = failing.page.locator('dialog.popup[open]', { hasText: 'Update failed.' });
-    await expect(progress).toBeVisible({ timeout: 30_000 });
-    await expect(progress.locator('.lukerUpdateStatus')).toHaveText('Update failed.');
-    await expect(progress.locator('.lukerUpdateLogs')).toHaveValue(/404/);
-    await expect.poll(() => existsSync(join(failing.userData, 'updates', ASSET_NAME))).toBe(false);
+    try {
+        markOnboarded({ dataRoot: failing.dataRoot });
+        await awaitDesktopUI(failing);
+        await confirmRingOnboarding(failing.page);
 
-    await failing.close();
+        const dialog = updateCenterDialog(failing.page);
+        await expect(dialog).toBeVisible({ timeout: 30_000 });
+        await dialog.locator('.lw-dialog-foot button.lw-btn.is-primary').click();
+
+        await expect(dialog.locator('.uc-title')).toHaveText('Update Failed', { timeout: 30_000 });
+        await expect(dialog.locator('.uc-callout.is-danger')).toContainText('Update Failed');
+        await expect(dialog.locator('.uc-callout.is-danger')).toContainText(/404/);
+        await expect(dialog.locator('.lw-dialog-foot button.lw-btn.is-primary')).toHaveText('Retry');
+
+        const updatesDir = join(failing.userData, 'updates');
+        expect(existsSync(join(updatesDir, ASSET_NAME))).toBe(false);
+        expect(existsSync(updatesDir) ? readdirSync(updatesDir) : []).toEqual([]);
+
+        // Restoring the stub and clicking Retry recovers in the same Update Center dialog.
+        stub.setAssetStatus(200);
+        await dialog.locator('.lw-dialog-foot button.lw-btn.is-primary').click();
+        await expect(dialog.locator('.uc-title')).toHaveText('Update Complete', { timeout: 30_000 });
+        await expect(dialog.locator('.uc-callout.is-ok')).toContainText('Installer downloaded and opened.');
+        expect(readFileSync(join(updatesDir, ASSET_NAME))).toEqual(Buffer.from(ASSET_BYTES));
+    } finally {
+        await failing.close();
+    }
 });
 
-test('the shell reports how it was installed', async () => {
-    // This run is a checkout on macOS, so it is neither a self-contained
-    // Linux bundle nor a Linux package: the shell must report no flavour.
-    expect(await desktop.page.evaluate(() => window.LukerDesktop.installFlavour)).toBe('');
-});
-
-test('a release with no asset for this install opens the release page', async ({ resources }) => {
-    // The stub is swapped to serve only a build for another platform, so the
-    // endpoint reports no matching asset. Downloads are restored to 200, so an
-    // attempt to fetch one would leave a file behind and the assertions below
-    // would see it.
+test('a release with no asset for this platform offers Open Release Page and opens the release URL', async ({ resources }) => {
     stub.setAssets([{
         name: 'Luker-9.9.9-linux-x86_64.AppImage',
         url: '/download/Luker-9.9.9-linux-x86_64.AppImage',
@@ -136,25 +187,29 @@ test('a release with no asset for this install opens the release page', async ({
             LUKER_DESKTOP_SKIP_OPEN_EXTERNAL: '1',
         },
     });
-    await noAsset.page.addInitScript(() => { localStorage.setItem('language', 'en'); });
-    markOnboarded({ dataRoot: noAsset.dataRoot });
-    await awaitMainUI(noAsset.page, noAsset.baseURL);
-    await updatePrompt(noAsset.page).locator('.popup-button-ok').click();
+    try {
+        markOnboarded({ dataRoot: noAsset.dataRoot });
+        await awaitDesktopUI(noAsset);
+        await confirmRingOnboarding(noAsset.page);
 
-    const releasePageUrl = `${stub.baseURL}/releases/tag/9.9.9`;
-    await expect.poll(() => noAsset.electronApp.evaluate(() => globalThis.__lukerExternalOpens ?? []))
-        .toEqual([releasePageUrl]);
-    expect(existsSync(join(noAsset.userData, 'updates', ASSET_NAME))).toBe(false);
+        const dialog = updateCenterDialog(noAsset.page);
+        await expect(dialog).toBeVisible({ timeout: 30_000 });
+        await expect(dialog.locator('.uc-asset-row')).toHaveCount(0);
 
-    await noAsset.close();
+        const primaryBtn = dialog.locator('.lw-dialog-foot button.lw-btn.is-primary');
+        await expect(primaryBtn).toHaveText('Open Release Page');
+        await primaryBtn.click();
+
+        const releasePageUrl = `${stub.baseURL}/releases/tag/9.9.9`;
+        await expect.poll(() => noAsset.electronApp.evaluate(() => globalThis.__lukerExternalOpens ?? []))
+            .toEqual([releasePageUrl]);
+        expect(existsSync(join(noAsset.userData, 'updates', ASSET_NAME))).toBe(false);
+    } finally {
+        await noAsset.close();
+    }
 });
 
-test('replacing a running bundle in place asks the user to restart', async ({ resources }) => {
-    // A self-contained Linux bundle names its own path through the
-    // environment, so pointing that at a scratch file drives the replace-in-
-    // place branch on any platform: the download is renamed over the file the
-    // process was started from, and the running process keeps the old one
-    // until the user restarts.
+test('replacing a running bundle in place shows the restart completion message', async ({ resources }) => {
     stub.setAssets([{ name: ASSET_NAME, url: `/download/${ASSET_NAME}`, size: Buffer.byteLength(ASSET_BYTES) }]);
     stub.setAssetStatus(200);
 
@@ -171,15 +226,20 @@ test('replacing a running bundle in place asks the user to restart', async ({ re
             APPIMAGE: bundlePath,
         },
     });
-    await appimage.page.addInitScript(() => { localStorage.setItem('language', 'en'); });
-    markOnboarded({ dataRoot: appimage.dataRoot });
-    await awaitMainUI(appimage.page, appimage.baseURL);
-    await updatePrompt(appimage.page).locator('.popup-button-ok').click();
+    try {
+        markOnboarded({ dataRoot: appimage.dataRoot });
+        await awaitDesktopUI(appimage);
+        await confirmRingOnboarding(appimage.page);
 
-    const progress = appimage.page.locator('dialog.popup[open]', { has: appimage.page.locator('.lukerUpdateStatus') });
-    await expect(progress.locator('.lukerUpdateStatus'))
-        .toHaveText('Replaced in place. Restart Luker to run the new version.', { timeout: 30_000 });
-    expect(readFileSync(bundlePath)).toEqual(Buffer.from(ASSET_BYTES));
+        const dialog = updateCenterDialog(appimage.page);
+        await expect(dialog).toBeVisible({ timeout: 30_000 });
+        await dialog.locator('.lw-dialog-foot button.lw-btn.is-primary').click();
 
-    await appimage.close();
+        await expect(dialog.locator('.uc-title')).toHaveText('Update Complete', { timeout: 30_000 });
+        await expect(dialog.locator('.uc-callout.is-ok'))
+            .toHaveText('Application file replaced. Restart Luker to use the new version.');
+        expect(readFileSync(bundlePath)).toEqual(Buffer.from(ASSET_BYTES));
+    } finally {
+        await appimage.close();
+    }
 });

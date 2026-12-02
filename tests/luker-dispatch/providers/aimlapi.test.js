@@ -194,5 +194,28 @@ describe('dispatchAimlapi', () => {
             await dispatchAimlapi(ctx);
             expect(wireBody(ctx).reasoning_effort).toBeUndefined();
         });
+
+        test('strips unsupported model-intrinsic params across xAI Grok, Claude noSampling, and OpenAI GPT-6', async () => {
+            const grokCtx = fakeCtx({
+                body: { model: 'x-ai/grok-4.7', presence_penalty: 0, frequency_penalty: 0, stop: ['END'], logprobs: 3 },
+            });
+            await dispatchAimlapi(grokCtx);
+            const grokSent = wireBody(grokCtx);
+            expect('presence_penalty' in grokSent).toBe(false);
+            expect('frequency_penalty' in grokSent).toBe(false);
+            expect('stop' in grokSent).toBe(false);
+            expect('logprobs' in grokSent).toBe(false);
+
+            const gpt6Ctx = fakeCtx({
+                body: { model: 'openai/gpt-6-astra', temperature: 0.7, top_p: 0.9, presence_penalty: 0, stop: ['END'], logprobs: 3 },
+            });
+            await dispatchAimlapi(gpt6Ctx);
+            const gpt6Sent = wireBody(gpt6Ctx);
+            expect('temperature' in gpt6Sent).toBe(false);
+            expect('top_p' in gpt6Sent).toBe(false);
+            expect('presence_penalty' in gpt6Sent).toBe(false);
+            expect('stop' in gpt6Sent).toBe(false);
+            expect('logprobs' in gpt6Sent).toBe(false);
+        });
     });
 });

@@ -192,6 +192,19 @@ export async function countMessages(model, messages) {
     }
 }
 
+export async function countBatch(model, messages) {
+    try {
+        return await callWorker('countBatch', { model, messages });
+    } catch (error) {
+        console.warn(`[web-tokenizer-adapter] worker countBatch failed for ${model}, falling back`, error);
+        const results = [];
+        for (const msg of messages) {
+            results.push(await countMessagesFallback(model, [msg]));
+        }
+        return results;
+    }
+}
+
 export async function encode(model, text) {
     try {
         return await callWorker('encode', { model, text });

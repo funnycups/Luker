@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import express from 'express';
+import http from 'node:http';
 import request from 'supertest';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -52,7 +53,9 @@ describe('renderer capture endpoints', () => {
 
         for (const call of [
             request(app).get('/api/debug/capture/status'),
+            request(app).get('/api/debug/capture/memory'),
             request(app).post('/api/debug/capture/heap'),
+            request(app).post('/api/debug/capture/node-heap'),
             request(app).post('/api/debug/capture/trace/start'),
             request(app).post('/api/debug/capture/trace/stop'),
         ]) {
@@ -67,8 +70,72 @@ describe('renderer capture endpoints', () => {
         const response = await request(adminApp).get('/api/debug/capture/status');
 
         expect(response.status).toBe(200);
-        expect(response.body).toEqual({ available: false, recording: false, reason: expect.any(String) });
+        expect(response.body).toEqual({
+            available: false,
+            recording: false,
+            reason: expect.any(String),
+            nodeHeapAvailable: true,
+        });
     });
+
+    test('returns Node memory telemetry for admin callers', async () => {
+        const response = await request(adminApp).get('/api/debug/capture/memory');
+
+        expect(response.status).toBe(200);
+        expect(response.body.memoryUsage.rss).toBeGreaterThan(0);
+        expect(response.body.heapStatistics.heap_size_limit).toBeGreaterThan(0);
+        expect(response.body.pid).toBe(process.pid);
+    });
+
+    test('captures a backend Node heap snapshot artifact and deletes it after download', async () => {
+        const captured = await request(adminApp).post('/api/debug/capture/node-heap');
+
+        expect(captured.status).toBe(200);
+        expect(captured.body.name).toMatch(/^luker-node-heap-.*\.heapsnapshot$/);
+        expect(captured.body.bytes).toBeGreaterThan(0);
+        expect(existsSync(capture.artifactPath(captured.body.name))).toBe(true);
+
+        // Stream the download over real HTTP instead of buffering via supertest,
+        // because a long-lived Jest worker's heap snapshot can exceed superagent's
+        // 200 MB default response-size cap.
+        const httpServer = http.createServer(adminApp);
+        await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+        try {
+            const { port } = /** @type {import('node:net').AddressInfo} */ (httpServer.address());
+            const downloaded = await new Promise((resolve, reject) => {
+                const req = http.get(
+                    `http://127.0.0.1:${port}/api/debug/capture/artifact/${encodeURIComponent(captured.body.name)}`,
+                    (res) => {
+                        let totalBytes = 0;
+                        let prefix = '';
+                        res.on('data', (chunk) => {
+                            totalBytes += chunk.length;
+                            if (prefix.length < 16) {
+                                prefix += chunk.toString('utf8', 0, Math.min(chunk.length, 16 - prefix.length));
+                            }
+                        });
+                        res.on('end', () => resolve({
+                            status: res.statusCode,
+                            headers: res.headers,
+                            totalBytes,
+                            prefix,
+                        }));
+                        res.on('error', reject);
+                    },
+                );
+                req.on('error', reject);
+            });
+            expect(downloaded.status).toBe(200);
+            expect(downloaded.headers['content-disposition']).toContain('attachment');
+            expect(downloaded.totalBytes).toBe(captured.body.bytes);
+            expect(downloaded.prefix.startsWith('{')).toBe(true);
+            // Wait a tick for Express res.download's post-send unlink callback to finish.
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(existsSync(capture.artifactPath(captured.body.name))).toBe(false);
+        } finally {
+            await new Promise((resolve) => httpServer.close(resolve));
+        }
+    }, 30000);
 
     test('captures a heap snapshot and names the artifact', async () => {
         server = await startFakeDevtools({ heapChunks: ['{"snapshot":', '{}}'] });

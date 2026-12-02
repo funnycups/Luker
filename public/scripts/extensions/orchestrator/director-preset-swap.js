@@ -2,92 +2,97 @@
 // Copyright (C) 2026 FunnyCups
 
 /**
- * 导演模式（Director）临时预设切换模块。
+ * Director-mode preset swap.
  *
- * 导演模式在 ST 拼装供抓取的 `prompt` 数组期间，需要一份不含用户自定义预设内容
- * （如破限词、越狱段、自定义 prompt_order 等）的纯净 Chat-Completion 预设。
+ * Director-mode generation needs a clean Chat-Completion preset while
+ * ST composes the captured `prompt` array so it carries no user
+ * preset-level content (NSFW prompt, jailbreak, custom prompt_order,
+ * etc.). This module owns that swap.
  *
- * 本模块通过 `lib/builtin-virtual-presets.js` 将 `orchestrator:director-pure`
- * 注册为纯内存只读虚拟预设，不再向 `openai_settings[]`、`openai_setting_names`
- * 或 `#settings_preset_openai` DOM 下拉框注入任何选项。
+ * The swap routes through a registered synthetic preset
+ * (`orchestrator:director-pure`), not in-place key replacement on
+ * oai_settings. Apply and restore both delegate to
+ * `ctx.openai.applyByName(name)` so the swap goes through the same
+ * `onSettingsPresetChange` code path that runs when the user manually
+ * picks a preset from the dropdown — that path only touches keys listed
+ * in `settingsToUpdate`, leaving settings-only state (e.g. the
+ * `bias_presets` dictionary, in-memory UI flags) untouched. The earlier
+ * hand-rolled `delete + Object.assign` restore wiped any key that the
+ * user's preset body did not contain, which destroyed `bias_presets` on
+ * every director turn and produced
+ * `Cannot read properties of undefined (reading 'Default (none)')`
+ * the next time a sub-agent dispatched with
+ * `chat_completion_source: openai`.
  *
- * 切换与恢复采用按 `settingsToUpdate` 非连接字段精确记录/覆写/回滚策略：
- *   - 只触碰纯净预设实际覆盖的非连接字段，绝不删除或破坏 `bias_presets` 等仅存于
- *     `oai_settings` 的运行态字段；
- *   - 不修改 `#settings_preset_openai` DOM，不触发 `saveSettingsDebounced`，因此
- *     即使角色卡绑定了卡内预设，也不会丢失用户的实时编辑；
- *   - 切换前仍保留「全局预设存在未保存修改」时的用户确认守卫（保存/放弃/取消）。
+ * Even if restore leaks, the active preset name during the swap is the
+ * synthetic one, so ST's unsaved-changes detector cannot diff against
+ * the user's original and cannot offer to overwrite it.
+ *
+ * An additional guard at the apply entry: if the active preset has
+ * unsaved changes when director is about to run, prompt the user
+ * (Save / Discard / Cancel director). Cancel throws to abort.
  */
 
 import { DIRECTOR_PURE_PRESET_NAME, DIRECTOR_PURE_PRESET_BODY } from './pure-preset-body.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { decodeCardBoundOptionValue } from '../../lib/preset-ref-codec.js';
-import { settingsToUpdate } from '../../lib/openai-preset-fields.js';
-import {
-    DIRECTOR_PURE_PRESET_ID,
-    registerBuiltinVirtualPreset,
-    getBuiltinVirtualPreset,
-} from '../../lib/builtin-virtual-presets.js';
 
 let pendingPresetSnapshot = null;
-let virtualPresetRegistered = false;
 
-/**
- * 幂等注册导演模式纯净虚拟预设。
- * 仅写入内存虚拟预设表，绝不污染 `openai_settings`、`openai_setting_names`
- * 及 `#settings_preset_openai` 下拉框，也不落盘。
- */
-export function ensureDirectorPureSyntheticPreset(_ctx) {
-    const presetId = DIRECTOR_PURE_PRESET_ID || DIRECTOR_PURE_PRESET_NAME;
-    registerBuiltinVirtualPreset(presetId, DIRECTOR_PURE_PRESET_BODY);
-    virtualPresetRegistered = true;
+function cloneForSettings(value) {
+    try {
+        return structuredClone(value);
+    } catch (_) {
+        return JSON.parse(JSON.stringify(value));
+    }
 }
 
 /**
- * 按 `settingsToUpdate` 非连接字段将纯净预设覆写到 `oaiSettings`，
- * 并逐键保存原始属性存在状态与原值，供 `restoreDirectorPresetSwap` 无损回滚。
+ * Idempotent. Pushes the pure body into `openai_settings`, registers
+ * the name in `openai_setting_names`, and appends an `<option>` to
+ * `#settings_preset_openai`. Never writes to disk.
+ *
+ * Re-registration (same name already present) replaces the cache slot
+ * in place so dropdown order is preserved.
  */
-function applyPureBodyOverlay(oaiSettings, pureBody) {
-    const savedEntries = [];
-    const savedKeys = new Set();
-
-    const recordAndSet = (key, nextValue) => {
-        if (!savedKeys.has(key)) {
-            savedKeys.add(key);
-            savedEntries.push({
-                key,
-                hadOwn: Object.prototype.hasOwnProperty.call(oaiSettings, key),
-                value: oaiSettings[key],
-            });
-        }
-        oaiSettings[key] = nextValue;
-    };
-
-    for (const [presetKey, [, settingsKey, , isConnection]] of Object.entries(settingsToUpdate)) {
-        if (isConnection) continue;
-        if (presetKey === 'extensions') {
-            recordAndSet('extensions', pureBody.extensions || {});
-            continue;
-        }
-        if (Object.prototype.hasOwnProperty.call(pureBody, presetKey) && pureBody[presetKey] !== undefined) {
-            recordAndSet(settingsKey, pureBody[presetKey]);
-            if (presetKey !== settingsKey) {
-                recordAndSet(presetKey, pureBody[presetKey]);
+export function ensureDirectorPureSyntheticPreset(ctx) {
+    const settings = ctx?.openai?.settings;
+    const settingNames = ctx?.openai?.settingNames;
+    if (!Array.isArray(settings) || !settingNames || typeof settingNames !== 'object') {
+        console.warn('[orchestrator] cannot register synthetic preset: openai settings/settingNames missing');
+        return;
+    }
+    const bodyClone = cloneForSettings(DIRECTOR_PURE_PRESET_BODY);
+    const existingIdx = settingNames[DIRECTOR_PURE_PRESET_NAME];
+    if (Number.isInteger(existingIdx) && existingIdx >= 0 && existingIdx < settings.length) {
+        settings[existingIdx] = bodyClone;
+        return;
+    }
+    settings.push(bodyClone);
+    const idx = settings.length - 1;
+    settingNames[DIRECTOR_PURE_PRESET_NAME] = idx;
+    if (typeof document !== 'undefined') {
+        const select = document.getElementById('settings_preset_openai');
+        if (select) {
+            const existing = Array.from(select.options).find(opt => opt.innerText === DIRECTOR_PURE_PRESET_NAME);
+            if (!existing) {
+                const option = document.createElement('option');
+                option.value = String(idx);
+                option.innerText = DIRECTOR_PURE_PRESET_NAME;
+                select.appendChild(option);
+            } else {
+                existing.value = String(idx);
             }
         }
     }
-
-    // 同步纯净预设体里的 reasoning_effort（若存在），确保不漏字段
-    if (Object.prototype.hasOwnProperty.call(pureBody, 'reasoning_effort') && pureBody.reasoning_effort !== undefined) {
-        recordAndSet('reasoning_effort', pureBody.reasoning_effort);
-    }
-
-    return savedEntries;
 }
 
 /**
- * 执行临时切换。因未保存修改确认弹窗为异步，本函数为 async；用户取消时抛错中止生成。
- * 若上一次切换残留未恢复（快照非空），先防御性恢复再执行本次切换。
+ * Apply the swap. Async because the unsaved-changes guard may show a
+ * popup. Throws if the user cancels.
+ *
+ * Defensive entry: if a prior swap leaked (snapshot still set), restore
+ * it first so the guard reads a clean baseline.
  */
 export async function applyDirectorPresetSwap(ctx) {
     if (pendingPresetSnapshot !== null) {
@@ -95,19 +100,24 @@ export async function applyDirectorPresetSwap(ctx) {
     }
 
     const oaiSettings = ctx?.chatCompletionSettings;
-    if (!oaiSettings || typeof oaiSettings !== 'object') {
+    const settingNames = ctx?.openai?.settingNames;
+    const applyByName = ctx?.openai?.applyByName;
+    if (!oaiSettings || !settingNames || typeof applyByName !== 'function') {
         throw new Error('[orchestrator] cannot apply preset swap: openai context missing');
     }
-
-    const presetId = DIRECTOR_PURE_PRESET_ID || DIRECTOR_PURE_PRESET_NAME;
-    const pureBody = virtualPresetRegistered ? getBuiltinVirtualPreset(presetId) : null;
-    if (!pureBody) {
+    if (!Number.isInteger(settingNames[DIRECTOR_PURE_PRESET_NAME])) {
         throw new Error('[orchestrator] synthetic preset not registered; call ensureDirectorPureSyntheticPreset at init');
     }
 
     const activeName = oaiSettings.preset_settings_openai;
 
-    // 读取当前下拉框原始值以区分全局预设与角色卡绑定预设（角色卡绑定由宿主自动同步，跳过未保存确认弹窗）
+    // 捕获当前 <select> 的 raw value(可能是 ghost sentinel `__luker_card__::…`,
+    // 也可能是数字 index / 全局 preset 名映射)。origin 由 decodeCardBoundOptionValue
+    // 判定 —— 命中即 character origin,restore 时需回到同一 ghost <option>;否则
+    // 走全局 fallback,与旧行为等价。
+    //
+    // DOM 读取用原生 document 而非 jQuery,让本捕获段在 node/jest 无 DOM 环境
+    // 也不抛(module-scope import 的 preset-ref-codec 是纯函数,可安全跑)。
     let ghostSelectValue = '';
     let origin = 'global';
     try {
@@ -117,9 +127,13 @@ export async function applyDirectorPresetSwap(ctx) {
                 origin = 'character';
             }
         }
-    } catch (_) { /* 无 DOM 环境兜底为 global */ }
+    } catch (_) { /* DOM unavailable: 兜底 origin='global',ghostSelectValue='' */ }
 
-    let discardUnsaved = false;
+    // Unsaved-changes guard 只在 global origin 有意义。Card-bound 模式下用户编辑
+    // 由 syncCharacterBoundPresetFromSettings 自动写回 card slot,没有 "dirty
+    // global body" 需要用户裁决;而 activeName 是 stale 全局名,直接 savePreset
+    // (activeName, oaiSettings) 会把 card slot body 灌进不相关的全局 preset —
+    // 破坏面比"少弹一次警告"大得多。character origin 一律跳过 popup。
     if (origin === 'global'
         && typeof ctx?.openai?.hasUnsavedChanges === 'function'
         && ctx.openai.hasUnsavedChanges(activeName)) {
@@ -142,64 +156,69 @@ export async function applyDirectorPresetSwap(ctx) {
                 if (typeof toastr !== 'undefined') {
                     toastr.error(i18n('Director cancelled: resolve unsaved preset changes first.'));
                 }
-            } catch (_) { /* toastr 不可用时静默忽略 */ }
+            } catch (_) { /* toastr unavailable */ }
             throw new Error('[orchestrator] director cancelled (unsaved preset changes)');
         }
         if (result === ctx.POPUP_RESULT.AFFIRMATIVE) {
             await ctx.openai.savePreset(activeName, oaiSettings, false);
-        } else {
-            // 用户选择「放弃修改并继续」：待恢复阶段重载磁盘上的干净预设体
-            discardUnsaved = true;
         }
+        // POPUP_RESULT.NEGATIVE → Discard: fall through; the swap below
+        // overwrites the dirty oai_settings via applyByName, and the
+        // cache (clean disk copy) backs the restore later.
     }
 
-    const savedEntries = applyPureBodyOverlay(oaiSettings, pureBody);
-    pendingPresetSnapshot = {
-        activeName,
-        ghostSelectValue,
-        origin,
-        discardUnsaved,
-        oaiSettings,
-        savedEntries,
-    };
+    applyByName(DIRECTOR_PURE_PRESET_NAME, { forceChange: true });
+    pendingPresetSnapshot = { activeName, ghostSelectValue, origin };
 }
 
 /**
- * 无损恢复导演模式切换前的 `oai_settings`。
- * 幂等设计：无挂起快照时直接返回，可安全挂载在多个兜底事件上。
+ * Restore the original preset by delegating to the core's
+ * `applyPresetByName`. Idempotent — no-op when no swap is pending. Safe
+ * to call from multiple unrelated event hooks.
  */
 export function restoreDirectorPresetSwap(ctx) {
     if (pendingPresetSnapshot === null) return;
-    const {
-        activeName,
-        discardUnsaved,
-        oaiSettings: capturedSettings,
-        savedEntries,
-    } = pendingPresetSnapshot;
+    const { activeName, ghostSelectValue, origin } = pendingPresetSnapshot;
     pendingPresetSnapshot = null;
 
-    const targetSettings = ctx?.chatCompletionSettings || capturedSettings;
-    if (targetSettings && typeof targetSettings === 'object' && Array.isArray(savedEntries)) {
-        for (let i = savedEntries.length - 1; i >= 0; i -= 1) {
-            const { key, hadOwn, value } = savedEntries[i];
-            if (hadOwn) {
-                targetSettings[key] = value;
-            } else {
-                delete targetSettings[key];
-            }
-        }
+    const applyByName = ctx?.openai?.applyByName;
+    if (typeof applyByName !== 'function') {
+        console.warn('[orchestrator] cannot restore preset swap: ctx.openai.applyByName missing');
+        return;
     }
 
-    // 仅当用户在切换前明确选择「放弃未保存修改」时，再通过 applyByName 重载全局干净副本
-    if (discardUnsaved && activeName && typeof ctx?.openai?.applyByName === 'function') {
-        ctx.openai.applyByName(activeName, { forceChange: true });
+    // Character origin:优先 restore 到原 ghost <option>,让 onSettingsPresetChange
+    // 走 usingCharacterBoundPreset=true 分支从 characterBoundPresetState.runtimeOptions
+    // 读回正确 body。走 applyByName(activeName) 会落到 stale 全局 option —— live
+    // oai_settings 被 stale 全局 body 覆盖,吞掉用户在 director 运行前的编辑。
+    //
+    // 前置校验:ghost <option> 仍在 DOM(理论上 director 期间不会被移除,
+    // removeCharacterBoundRuntimeOptions 只在 maybeApplyCharacterBoundPreset
+    // 里被调,而 director 不触发角色 / 群聊切换)。缺失就降级到 global 分支,
+    // 落到 stale 全局 —— 与旧行为等价,但显式 warn 留给开发者 debug 痕迹。
+    // **不弹 toast**:真实生产中这条降级路径几乎不会触发,弹 toast 会吓到用户。
+    if (origin === 'character' && ghostSelectValue) {
+        const escaped = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+            ? CSS.escape(ghostSelectValue)
+            : ghostSelectValue.replace(/["\\]/g, '\\$&');
+        const optionExists = (typeof document !== 'undefined')
+            && !!document.querySelector(`#settings_preset_openai option[value="${escaped}"]`);
+        if (optionExists && typeof jQuery === 'function') {
+            jQuery('#settings_preset_openai').val(ghostSelectValue).trigger('change');
+            return;
+        }
+        console.warn(
+            '[director] ghost option missing at restore, falling back to global',
+            { activeName, ghostSelectValue },
+        );
     }
+
+    applyByName(activeName, { forceChange: true });
 }
 
-// 仅供单元测试在用例间重置模块状态
+// Test-only: reset module state between unit tests.
 export function __resetDirectorPresetSwapForTests() {
     pendingPresetSnapshot = null;
-    virtualPresetRegistered = false;
 }
 
 export function __getPendingDirectorPresetSnapshotForTests() {

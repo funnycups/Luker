@@ -33,6 +33,7 @@ import {
 } from './scripts/kai-settings.js';
 
 import {
+    ensureTextGenPresetHydrated,
     hydrateTextGenPresetData,
     textgenerationwebui_settings as textgen_settings,
     textgenerationwebui_presets,
@@ -61,6 +62,7 @@ import {
     charUpdatePrimaryWorld,
     charSetAuxWorlds,
     deleteWorldInfoWithUndo,
+    flushPendingWorldEntries,
 } from './scripts/world-info.js';
 
 import {
@@ -113,6 +115,11 @@ import {
     notifyMessageFailure,
     notifyMessageProgressStart,
     clearMessageProgressNotification,
+    ensureAllContextPresetsHydrated,
+    getNotificationEnvironment,
+    ensureMessageNotificationPermission,
+    applyMessageNotificationPreference,
+    applyMobileKeepAliveChoice,
 } from './scripts/power-user.js';
 
 import {
@@ -123,6 +130,7 @@ import {
     sendOpenAIRequest,
     isLastOpenAIReplyPersistedByServer,
     getLastOpenAIGenerationId,
+    ensureOpenAIPresetHydrated,
     hydrateOpenAIPresetData,
     loadOpenAISettings,
     oai_settings,
@@ -161,6 +169,7 @@ import {
     resolveStreamingFrameDisplay,
     shouldSkipIntermediaryFinalizeForToolPreview,
 } from './scripts/lib/streaming-tool-reply.js';
+import { compactNativePartsWithSavedImages } from './scripts/lib/native-parts-media.js';
 
 import {
     ensureNovelPresetHydrated,
@@ -209,7 +218,7 @@ import {
     PAGINATION_TEMPLATE,
     waitUntilCondition,
     escapeRegex,
-    resetScrollHeight,
+    resetScrollHeights,
     onlyUnique,
     getBase64Async,
     humanFileSize,
@@ -294,6 +303,7 @@ import {
     formatInstructModeExamples,
     formatInstructModeStoryString,
     getInstructStoppingSequences,
+    ensureAllInstructPresetsHydrated,
 } from './scripts/instruct-mode.js';
 import { getCurrentLocale, initLocales, t, translate } from './scripts/i18n.js';
 import { setToastTranslator } from './scripts/luker-toast.js';
@@ -306,7 +316,7 @@ import {
     resolveCharacterFormEditTarget,
 } from './scripts/lib/character-form-edit.js';
 import { normalizeGenerateRawArgs } from './scripts/lib/request-activity-lease.js';
-import { getFriendlyTokenizerName, getTokenCount, getTokenCountAsync, initTokenizers, saveTokenCacheDebounced, flushTokenCacheSave } from './scripts/tokenizers.js';
+import { getFriendlyTokenizerName, getTokenCount, getTokenCountAsync, getTokenCountsAsync, initTokenizers, saveTokenCacheDebounced, flushTokenCacheSave } from './scripts/tokenizers.js';
 import { consumeLastUsage } from './scripts/last-usage.js';
 import {
     user_avatar,
@@ -337,6 +347,8 @@ import { installFrontendLogCapture, setFrontendConsoleDebugLoggingEnabled } from
 import { initDebugExportButton } from './scripts/debug-export.js';
 import { initDebugMenuCapture } from './scripts/debug-menu-capture.js';
 import { initAndroidDebugTrail } from './scripts/luker-android-debug-trail.js';
+import { startupDiagnostics } from './scripts/lib/startup-diagnostics.js';
+import { runStartupTasks } from './scripts/lib/startup-runner.js';
 import { currentUser, getConfigValidationMessage, isAdmin, setUserControls } from './scripts/user.js';
 import './scripts/sync-status.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup, callGenericPopup, fixToastrForDialogs } from './scripts/popup.js';
@@ -349,7 +361,7 @@ import { initDynamicStyles } from './scripts/dynamic-styles.js';
 import { initInputMarkdown } from './scripts/input-md-formatting.js';
 
 import { AbortReason } from './scripts/util/AbortReason.js';
-import { initSystemPrompts } from './scripts/sysprompt.js';
+import { ensureAllSystemPromptsHydrated, initSystemPrompts } from './scripts/sysprompt.js';
 import { registerExtensionSlashCommands as initExtensionSlashCommands } from './scripts/extensions-slashcommands.js';
 import { ToolManager } from './scripts/tool-calling.js';
 import { classifyInvocationSummary, getOpenToolTaskTailStart } from './scripts/tool-invocation-hide.js';
@@ -362,11 +374,12 @@ import { initServerHistory } from './scripts/server-history.js';
 import { initSettingsSearch } from './scripts/setting-search.js';
 import { initBulkEdit } from './scripts/bulk-edit.js';
 import { getContext } from './scripts/st-context.js';
+import { openImpersonateSettingsPopup, runIsolatedImpersonate } from './scripts/impersonate.js';
 // Publish `globalThis.lukerContext = getContext()` for third-party plugins
 // that consume ctx off the global.  Must import AFTER st-context.js so
 // getContext() returns a fully-populated object (character.presets et al).
 import './scripts/lukerContext.js';
-import { extractNativeTurnFromData, extractReasoningBlocksFromData, extractReasoningDetailsFromData, extractReasoningFromData, extractReasoningSignatureFromData, initReasoning, parseReasoningInSwipes, PromptReasoning, ReasoningHandler, ReasoningType, registerReasoningSlashCommands, removeReasoningFromString, updateReasoningUI } from './scripts/reasoning.js';
+import { clearNativeReplayBlocks, ensureAllReasoningTemplatesHydrated, extractNativeTurnFromData, extractReasoningBlocksFromData, extractReasoningDetailsFromData, extractReasoningFromData, extractReasoningSignatureFromData, initReasoning, parseReasoningInSwipes, PromptReasoning, ReasoningHandler, ReasoningType, registerReasoningSlashCommands, removeReasoningFromString, updateReasoningUI } from './scripts/reasoning.js';
 import { extractCitationsFromData, mergeCitations, renderMessageCitations } from './scripts/lib/citations.js';
 import { accountStorage } from './scripts/util/AccountStorage.js';
 import { fetchRecentChatsSnapshot, initWelcomeScreen, openPermanentAssistantChat, openPermanentAssistantCard, getPermanentAssistantAvatar, openWelcomeScreen, primeRecentChatsSnapshotPromise } from './scripts/welcome-screen.js';
@@ -375,7 +388,18 @@ import { clearItemizedPrompts, deleteItemizedPromptForMessage, deleteItemizedPro
 import { getSystemMessageByType, initSystemMessages, SAFETY_CHAT, sendSystemMessage, system_message_types, system_messages } from './scripts/system-messages.js';
 import { initAnnouncements, whenCriticalAnnouncementsDone } from './scripts/announcements.js';
 import { initWhatsNew } from './scripts/whats-new.js';
-import { formatCompactVersion, formatLukerDisplayVersion } from './scripts/util/version-display.js';
+import { createUpdateCenterController } from './scripts/update-center.js';
+import { createSettingsOnboardingController } from './scripts/settings-onboarding.js';
+import {
+    getAvailableWebModes,
+    getKeepAlivePlatform,
+    hasNativeKeepAliveBridge,
+    isKeepAliveSupported,
+    primePipKeepAlive,
+    releasePipKeepAlive,
+    setKeepAliveMode,
+} from './scripts/luker-keep-alive.js';
+import { formatLukerDisplayVersion } from './scripts/util/version-display.js';
 import { event_types, eventSource } from './scripts/events.js';
 import {
     settleChatChanged,
@@ -388,6 +412,7 @@ import { applyStreamFadeIn } from './scripts/util/stream-fadein.js';
 import { initDomHandlers } from './scripts/dom-handlers.js';
 import { SimpleMutex } from './scripts/util/SimpleMutex.js';
 import { applyCommittedSnapshotOperations, applyPatch as applyJsonPatch, compare as compareJsonPatch } from './scripts/util/fast-json-patch.js';
+import { createPatchTestOperation } from './scripts/lib/json-fingerprint.js';
 import { shouldUseSettingsPatch } from './scripts/util/settings-patch-threshold.js';
 import { cloneAsJsonWire } from './scripts/util/json-clone.js';
 import { AudioPlayer } from './scripts/audio-player.js';
@@ -397,15 +422,16 @@ import { MacroEngine } from './scripts/macros/engine/MacroEngine.js';
 import { addChatBackupsBrowser } from './scripts/chat-backups.js';
 import { onboardingExperimentalMacroEngine } from './scripts/macros/engine/MacroDiagnostics.js';
 import { showUndoToast } from './scripts/undo-toast.js';
-import { setRequestCompressionConfig } from './scripts/request-compression.js';
+import { compressRequest, setRequestCompressionConfig } from './scripts/request-compression.js';
 import { canJumpToSwipeForMessage, canOpenSwipePickerForMessage, initSwipePicker } from './scripts/swipe-picker.js';
 import { bootSelfProfilerFromStorage } from './scripts/self-profiler.js';
 import { createLukerDelivery, installFetchProxy, installFetchProxyForAllIframes, installLifecycleHooks, onLukerResponseMeta } from './scripts/ws-delivery.js';
 import { createGenerationMetaTracker } from './scripts/lib/response-meta-subscription.js';
-import { createSettingsSaveCoordinator, persistFirstRunCompletion } from './scripts/lib/settings-save-coordinator.js';
+import { createSettingsSaveCoordinator, createSettingsSnapshotStore, persistFirstRunCompletion } from './scripts/lib/settings-save-coordinator.js';
 import { activePresetApiId, loadSettingsEnvelope } from './scripts/settings-resource-read.js';
 import { PRESET_API_IDS, listPresetDocuments, loadPresetResources, readPresetDocument } from './scripts/named-resource-read.js';
 import { initWorkbench } from './scripts/workbench/index.js';
+import { peekPresetSlot } from './scripts/util/lazy-preset-slots.js';
 import { listHydratedIndexedPresetNames, listHydratedOrderedPresetNames } from './scripts/util/preset-hydration.js';
 
 installFrontendLogCapture();
@@ -486,7 +512,7 @@ setToastTranslator(translate);
 toastr.options = {
     positionClass: 'toast-top-center',
     closeButton: false,
-    progressBar: false,
+    progressBar: true,
     showDuration: 250,
     hideDuration: 250,
     timeOut: 4000,
@@ -1008,6 +1034,11 @@ let chatSaveTimeout;
 let importFlashTimeout;
 export let isChatSaving = false;
 let firstRun = false;
+let firstRunOnboardingPromise = Promise.resolve();
+
+export function whenFirstRunOnboardingDone() {
+    return firstRunOnboardingPromise;
+}
 export let settingsReady = false;
 let currentVersion = '0.0.0';
 export let displayVersion = 'Luker';
@@ -1481,445 +1512,86 @@ export { extension_prompt_types, extension_prompt_roles };
 
 export const MAX_INJECTION_DEPTH = 10000;
 
+let latestClientVersionData = null;
+let userControlsReady = false;
+
+function syncUpdateCenterControls() {
+    const controlsEl = document.getElementById('luker_update_controls');
+    const ringSelect = document.getElementById('luker_update_ring');
+    const show = userControlsReady
+        && Boolean(latestClientVersionData)
+        && latestClientVersionData.updateCheckDisabled !== true
+        && isAdmin();
+    if (controlsEl instanceof HTMLElement) {
+        controlsEl.hidden = !show;
+        $(controlsEl).toggle(show);
+    }
+    if (ringSelect instanceof HTMLSelectElement) {
+        const ringValue = typeof latestClientVersionData?.updateRing === 'string'
+            ? latestClientVersionData.updateRing
+            : '';
+        const placeholderOption = ringSelect.querySelector('option[value=""]');
+        if (placeholderOption instanceof HTMLOptionElement) {
+            placeholderOption.hidden = Boolean(ringValue);
+        }
+        ringSelect.value = ringValue;
+    }
+}
+
+const updateCenter = createUpdateCenterController({
+    getRequestHeaders,
+    isAdmin,
+    getVersionData: async () => latestClientVersionData ?? await getClientVersion(),
+    onRingPersisted: (ring) => {
+        if (latestClientVersionData) {
+            latestClientVersionData.updateRing = ring;
+        }
+        syncUpdateCenterControls();
+    },
+    translate,
+});
+
+const settingsOnboarding = createSettingsOnboardingController({
+    getPowerUser: () => power_user,
+    getNotificationEnvironment,
+    ensureMessageNotificationPermission,
+    applyMessageNotificationPreference,
+    applyMobileKeepAliveChoice,
+    isMobile,
+    hasNativeKeepAliveBridge,
+    isKeepAliveSupported,
+    getKeepAlivePlatform,
+    getAvailableWebModes,
+    primePipKeepAlive,
+    releasePipKeepAlive,
+    setKeepAliveMode,
+    translate,
+});
+
 async function getClientVersion() {
     try {
         const response = await fetch('/version');
         const data = await response.json();
+        latestClientVersionData = data;
         CLIENT_VERSION = data.agent;
         EXTENSIONS_CLIENT_VERSION = data.compatAgent || data.agent || EXTENSIONS_CLIENT_VERSION;
         const lukerVersion = data.lukerVersion || data.pkgVersion;
         displayVersion = formatLukerDisplayVersion(lukerVersion, {
             gitBranch: data.gitBranch,
             gitRevision: data.gitRevision,
+            gitTag: data.gitTag,
         });
         currentVersion = lukerVersion;
 
         const stCompatVersion = data.stCompatVersion || '1.19.1';
         $('#version_display').text(`${displayVersion} · SillyTavern ${stCompatVersion}`);
         $('#version_display_welcome').text(displayVersion);
+        syncUpdateCenterControls();
 
         return data;
     } catch (err) {
         console.error('Couldn\'t get client version', err);
         return null;
-    }
-}
-
-async function doLukerUpdateCheck(versionData) {
-    if (!versionData) {
-        return;
-    }
-
-    if (versionData.updateCheckDisabled === true) {
-        return;
-    }
-
-    try {
-        const response = await fetch('/api/system/update-check', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({
-                includePrerelease: power_user.luker_check_beta_updates !== false,
-            }),
-        });
-        if (!response.ok) return;
-        const updateData = await response.json();
-
-        if (updateData.isLatest !== false) {
-            return;
-        }
-
-        const combinedData = { ...versionData, ...updateData };
-
-        if (combinedData.isDocker === true) {
-            if (lukerUpdatePromptShown) {
-                return;
-            }
-            lukerUpdatePromptShown = true;
-            toastr.info(
-                t`A Luker update is available for this Docker deployment. Pull the ${combinedData.tagName} image and recreate the container to update.`,
-                t`Update Available`,
-                {
-                    timeOut: 0,
-                    extendedTimeOut: 0,
-                    closeButton: true,
-                    preventDuplicates: true,
-                },
-            );
-            return;
-        }
-
-        void showLukerUpdatePrompt(combinedData);
-    } catch (err) {
-        console.error('Failed to check for Luker updates in background', err);
-    }
-}
-
-let lukerUpdatePromptShown = false;
-
-function hasAndroidUpdateBridge() {
-    return typeof window !== 'undefined'
-        && typeof window.LukerAndroid === 'object'
-        && typeof window.LukerAndroid.installApkFromUrl === 'function';
-}
-
-function hasDesktopUpdateBridge() {
-    return typeof window !== 'undefined'
-        && typeof window.LukerDesktop?.installUpdateFromUrl === 'function';
-}
-
-function hasHarmonyUpdateBridge() {
-    return typeof window !== 'undefined'
-        && typeof window.LukerHarmony?.openExternalUrl === 'function';
-}
-
-async function callLukerUpdateApi(path, payload = {}) {
-    const response = await fetch(`/api/users/update/${path}`, {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify(payload),
-    });
-
-    if (!response.ok) {
-        let message = `Request failed (${response.status})`;
-        try {
-            const errorData = await response.json();
-            message = String(errorData?.error || errorData?.message || message);
-        } catch {
-            // Keep fallback message.
-        }
-        throw new Error(message);
-    }
-
-    if (response.status === 204) {
-        return null;
-    }
-
-    return await response.json();
-}
-
-function formatUpdateLogLine(entry) {
-    const timestamp = Number(entry?.timestamp);
-    const time = Number.isFinite(timestamp) ? new Date(timestamp).toLocaleTimeString() : '--:--:--';
-    return `[${time}] ${String(entry?.message || '').trim()}`;
-}
-
-async function showUpdateProgressPopup(title, runner) {
-    const template = $(`
-        <div class="justifyLeft">
-            <div class="menu_button_note lukerUpdateStatus"></div>
-            <textarea class="text_pole lukerUpdateLogs" rows="16" readonly></textarea>
-        </div>
-    `);
-
-    const statusElement = template.find('.lukerUpdateStatus');
-    const logsElement = template.find('.lukerUpdateLogs');
-    const pushLog = (line) => {
-        const text = String(line ?? '').trim();
-        if (!text) {
-            return;
-        }
-        const previous = String(logsElement.val() || '');
-        const next = previous ? `${previous}\n${text}` : text;
-        logsElement.val(next);
-        logsElement.scrollTop(logsElement[0]?.scrollHeight || 0);
-    };
-    const setStatus = (text) => {
-        statusElement.text(String(text || ''));
-    };
-
-    let canClose = false;
-    let flowError = null;
-    const popup = new Popup(template, POPUP_TYPE.TEXT, '', {
-        okButton: t`Close`,
-        cancelButton: false,
-        wide: true,
-        large: true,
-        leftAlign: true,
-        allowVerticalScrolling: true,
-        onOpen: (instance) => {
-            instance.okButton.classList.add('disabled');
-            instance.okButton.style.pointerEvents = 'none';
-        },
-        onClosing: () => canClose,
-    });
-
-    const popupPromise = popup.show();
-    void (async () => {
-        try {
-            await runner({ pushLog, setStatus });
-        } catch (error) {
-            flowError = error;
-            setStatus(t`Update failed.`);
-            pushLog(String(error?.message || error));
-        } finally {
-            canClose = true;
-            popup.okButton.classList.remove('disabled');
-            popup.okButton.style.pointerEvents = '';
-        }
-    })();
-
-    await popupPromise;
-    if (flowError) {
-        throw flowError;
-    }
-}
-
-function getGitUpdateStatusLabel(status, { isNpmPackage = false } = {}) {
-    switch (status) {
-        case 'running':
-            return isNpmPackage ? t`Updating npm package...` : t`Updating repository...`;
-        case 'succeeded':
-            return t`Update completed.`;
-        case 'failed':
-            return t`Update failed.`;
-        default:
-            return t`Preparing update...`;
-    }
-}
-
-async function runServerGitUpdateFlow(versionData = null) {
-    let finalState = null;
-    const isNpmPackage = versionData?.isNpmPackage === true;
-    await showUpdateProgressPopup(t`Luker Update`, async ({ pushLog, setStatus }) => {
-        setStatus(t`Submitting update request...`);
-        try {
-            const payload = {
-                includePrerelease: power_user.luker_check_beta_updates !== false,
-            };
-            if (typeof versionData?.tagName === 'string' && versionData.tagName.trim()) {
-                payload.targetVersion = versionData.tagName.trim();
-            }
-            const startResult = await callLukerUpdateApi('start', payload);
-            if (startResult?.started) {
-                pushLog(t`Update task started.`);
-            }
-        } catch (error) {
-            const conflict = String(error?.message || '').toLowerCase().includes('already_running');
-            if (!conflict) {
-                throw error;
-            }
-            pushLog(t`An update task is already running. Attaching to the current task...`);
-        }
-
-        let sinceId = 0;
-        while (true) {
-            const payload = await callLukerUpdateApi('status', { sinceId, limit: 600 });
-            const gitState = payload?.git;
-            if (!gitState) {
-                throw new Error(t`Update status payload is invalid.`);
-            }
-
-            finalState = gitState;
-            setStatus(getGitUpdateStatusLabel(String(gitState.status || 'idle'), { isNpmPackage }));
-
-            const logs = Array.isArray(gitState.logs) ? gitState.logs : [];
-            for (const entry of logs) {
-                const id = Number(entry?.id);
-                if (Number.isFinite(id)) {
-                    sinceId = Math.max(sinceId, id);
-                }
-                pushLog(formatUpdateLogLine(entry));
-            }
-
-            if (!gitState.running && ['succeeded', 'failed', 'idle'].includes(String(gitState.status || ''))) {
-                break;
-            }
-
-            await delay(1000);
-        }
-
-        if (!finalState || finalState.status === 'failed') {
-            throw new Error(String(finalState?.lastError || t`Update failed.`));
-        }
-    });
-
-    if (!finalState) {
-        throw new Error(t`Update finished without status.`);
-    }
-
-    if (finalState.status === 'succeeded' && finalState.restartRecommended) {
-        await Popup.show.text(
-            t`Manual Restart Required`,
-            t`The update has been applied. Please restart your backend process manually to use the new version.`,
-        );
-        return;
-    }
-
-    if (finalState.status === 'succeeded') {
-        const updated = finalState.updated === true;
-        toastr.success(
-            updated ? t`Luker update completed.` : t`Luker is already up to date.`,
-            t`Luker Update`,
-        );
-    }
-}
-
-function getAndroidSupportedAbis() {
-    if (!isRunningInLukerAndroidApp() || typeof window.LukerAndroid.getSupportedAbis !== 'function') {
-        return [];
-    }
-    const raw = window.LukerAndroid.getSupportedAbis();
-    let parsed;
-    try {
-        parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    } catch (err) {
-        console.error('[LukerUpdate] Failed to parse supported ABIs from Android bridge:', err);
-        throw new Error(`Invalid ABI list from Android bridge: ${err?.message || err}`);
-    }
-    if (!Array.isArray(parsed)) {
-        throw new Error('Invalid ABI list from Android bridge: expected an array.');
-    }
-    return parsed.map(abi => String(abi || '').trim()).filter(Boolean);
-}
-
-async function runAndroidApkUpdateFlow() {
-    if (!hasAndroidUpdateBridge()) {
-        throw new Error(t`Android update bridge is unavailable.`);
-    }
-
-    await showUpdateProgressPopup(t`Luker App Update`, async ({ pushLog, setStatus }) => {
-        setStatus(t`Fetching latest APK release...`);
-        const release = await callLukerUpdateApi('apk-latest', {
-            includePrerelease: power_user.luker_check_beta_updates !== false,
-            abis: getAndroidSupportedAbis(),
-        });
-        const apkName = String(release?.apk?.name || '');
-        const apkUrl = String(release?.apk?.url || '');
-        const tagName = String(release?.tagName || '');
-
-        if (!apkName || !apkUrl) {
-            throw new Error(t`Latest release does not include a valid APK asset.`);
-        }
-
-        pushLog(tagName ? `${t`Release`}: ${tagName}` : t`Release metadata loaded.`);
-        pushLog(`${t`APK`}: ${apkName}`);
-        setStatus(t`Starting APK download...`);
-        window.LukerAndroid.installApkFromUrl(apkUrl, apkName);
-        pushLog(t`APK download started. Android will open the installer when the download finishes.`);
-        setStatus(t`Installer handoff started.`);
-    });
-}
-
-async function runDesktopUpdateFlow() {
-    if (!hasDesktopUpdateBridge()) {
-        throw new Error(t`Desktop update bridge is unavailable.`);
-    }
-
-    const platform = String(window.LukerDesktop?.platform || '');
-    const arch = String(window.LukerDesktop?.arch || '');
-    const flavour = String(window.LukerDesktop?.installFlavour || '');
-
-    await showUpdateProgressPopup(t`Luker App Update`, async ({ pushLog, setStatus }) => {
-        setStatus(t`Fetching the latest desktop release...`);
-        const release = await callLukerUpdateApi('desktop-latest', {
-            platform,
-            arch,
-            flavour,
-            includePrerelease: power_user.luker_check_beta_updates !== false,
-        });
-        const assetName = String(release?.asset?.name || '');
-        const assetUrl = String(release?.asset?.url || '');
-        const tagName = String(release?.tagName || '');
-
-        if (!assetName || !assetUrl) {
-            window.open(String(release?.htmlUrl || ''));
-            setStatus(t`Opening the release page...`);
-            return;
-        }
-
-        pushLog(tagName ? `${t`Release`}: ${tagName}` : t`Release metadata loaded.`);
-        pushLog(`${t`Installer`}: ${assetName}`);
-
-        window.LukerDesktop.onUpdateProgress((progress) => {
-            const received = Number(progress?.received) || 0;
-            const total = Number(progress?.total) || 0;
-            pushLog(`${t`Downloading`}: ${received}/${total}`);
-        });
-
-        setStatus(t`Starting update download...`);
-        const result = await window.LukerDesktop.installUpdateFromUrl(assetUrl, assetName);
-        const savedPath = String(result?.path || '');
-        if (savedPath) {
-            pushLog(`${t`Saved`}: ${savedPath}`);
-        }
-        setStatus(flavour === 'appimage'
-            ? t`Replaced in place. Restart Luker to run the new version.`
-            : t`Installer handoff started.`);
-    });
-}
-
-async function runHarmonyReleasePageFlow(versionData) {
-    if (!hasHarmonyUpdateBridge()) {
-        throw new Error(t`HarmonyOS update bridge is unavailable.`);
-    }
-
-    const htmlUrl = String(versionData?.htmlUrl || '');
-    if (!htmlUrl) {
-        throw new Error(t`Latest release does not include a release page URL.`);
-    }
-
-    window.LukerHarmony.openExternalUrl(htmlUrl);
-}
-
-async function showLukerUpdatePrompt(versionData) {
-    if (lukerUpdatePromptShown) {
-        return;
-    }
-    lukerUpdatePromptShown = true;
-
-    try {
-        const branch = String(versionData.gitBranch || '').trim();
-        const revision = String(versionData.gitRevision || '').trim();
-        const isNpmPackage = versionData.isNpmPackage === true;
-        const environmentText = hasDesktopUpdateBridge()
-            ? t`This instance is running inside the desktop app.`
-            : hasAndroidUpdateBridge()
-                ? t`This instance is running inside the Android app.`
-                : hasHarmonyUpdateBridge()
-                    ? t`This instance is running inside the HarmonyOS app.`
-                    : isNpmPackage
-                        ? t`This instance is running from an npm package.`
-                        : t`This instance is running in Node.js server mode.`;
-        const usesNativeUpdateBridge = hasDesktopUpdateBridge()
-            || hasAndroidUpdateBridge()
-            || hasHarmonyUpdateBridge();
-        const npmSourceText = `${versionData.packageName || '@funnycups/luker'}@${formatCompactVersion(versionData.lukerVersion || '')}${versionData.tagName ? ` → ${versionData.tagName}` : ''}`;
-        const branchText = isNpmPackage
-            ? npmSourceText
-            : (branch ? `${branch}${revision ? ` @ ${revision}` : ''}` : t`unknown branch`);
-        const promptBody = `
-            <div class="justifyLeft">
-                <div>${t`A Luker update is available.`}</div>
-                <div class="menu_button_note">${environmentText}</div>
-                <div class="menu_button_note">${t`Current source`}: ${branchText}</div>
-            </div>
-        `;
-
-        const result = await callGenericPopup(promptBody, POPUP_TYPE.CONFIRM, '', {
-            okButton: usesNativeUpdateBridge ? t`Download Update` : t`Update Now`,
-            cancelButton: t`Later`,
-            wide: true,
-            large: false,
-            leftAlign: true,
-        });
-
-        if (result !== POPUP_RESULT.AFFIRMATIVE) {
-            return;
-        }
-
-        if (hasDesktopUpdateBridge()) {
-            await runDesktopUpdateFlow();
-        } else if (hasAndroidUpdateBridge()) {
-            await runAndroidApkUpdateFlow();
-        } else if (hasHarmonyUpdateBridge()) {
-            await runHarmonyReleasePageFlow(versionData);
-        } else {
-            await runServerGitUpdateFlow(versionData);
-        }
-    } catch (error) {
-        console.error('Luker update flow failed:', error);
-        toastr.error(String(error?.message || error), t`Luker Update`);
     }
 }
 
@@ -2024,7 +1696,7 @@ let this_edit_mes_id = undefined;
 
 //settings
 export let settings;
-let settingsSnapshotCache = null;
+const settingsSnapshotStore = createSettingsSnapshotStore();
 let settingsSaveBlockedForImport = false;
 let forceAsyncDiffForNextSettingsSave = false;
 let forceAsyncDiffForNextSettingsSaveTimer = null;
@@ -2194,6 +1866,8 @@ export async function pingServer() {
 
 //MARK: firstLoadInit
 async function firstLoadInit() {
+    startupDiagnostics.begin();
+    startupDiagnostics.enterStage('csrf-and-ws');
     console.debug('[init] firstLoadInit start');
     performance.mark('[init] start');
     installSettingsGetRequestInterceptor();
@@ -2279,10 +1953,13 @@ async function firstLoadInit() {
         } catch { /* toastr may not be ready yet */ }
     }
 
+    startupDiagnostics.completeStage('csrf-and-ws');
+    startupDiagnostics.enterStage('settings');
     console.debug('[init] csrf-token done, showing loader');
     showLoader();
     const clientVersionPromise = getClientVersion();
     const bootstrapPromise = fetchBootstrapSnapshot();
+    const settingsBootstrapPublication = settingsReadPublication;
     const settingsPayloadPromise = loadSettingsEnvelopeOnFreshSnapshot({ bootstrap: true }).then(
         value => ({ ok: true, value }),
         error => ({ ok: false, error }),
@@ -2295,7 +1972,7 @@ async function firstLoadInit() {
     addDOMPurifyHooks();
     reloadMarkdownProcessor();
     applyBrowserFixes();
-    const clientVersionData = await clientVersionPromise;
+    await clientVersionPromise;
     await initSecrets();
     console.debug('[init] fetching bootstrap snapshot...');
     const bootstrapSnapshot = await bootstrapPromise;
@@ -2330,10 +2007,15 @@ async function firstLoadInit() {
         toastr.error(t`Failed to load settings resources.`, t`Error`, { timeOut: 0, extendedTimeOut: 0, preventDuplicates: true });
         throw error;
     }
-    await getSettings({ bootstrap: true, payload: settingsPayload });
+    await getSettings({
+        bootstrap: true,
+        payload: settingsPayload,
+        snapshotBaseline: settingsBootstrapPublication === settingsReadPublication && !settingsSaveCoordinator.getInFlightPromise(),
+    });
+    userControlsReady = true;
+    syncUpdateCenterControls();
     console.debug('[init] getSettings done');
     performance.mark('[init] getSettings done');
-    setTimeout(() => doLukerUpdateCheck(clientVersionData), 1);
     await checkOpenRouterAuth();
     primeRecentChatsSnapshotPromise(fetchRecentChatsSnapshot());
     initWelcomeScreen();
@@ -2349,6 +2031,11 @@ async function firstLoadInit() {
         console.debug('[init] loader hidden');
         performance.mark('[init] loader hidden');
     }
+    startupDiagnostics.completeStage('settings');
+    const startupTaskFailures = [];
+    const onStartupTaskError = (failure) => startupTaskFailures.push(failure);
+
+    startupDiagnostics.enterStage('batch-1');
     await fixViewport();
     await yieldToBrowser();
     console.debug('[init] initPresetManager start');
@@ -2362,99 +2049,173 @@ async function firstLoadInit() {
     }
 
     console.debug('[init] startup tasks batch 1 start');
-    await runStartupTasks([
-        () => initTags(),
-        () => initBookmarks(),
-        () => initBackgrounds(),
-        () => initAuthorsNote(),
-        () => getUserAvatars(true, user_avatar),
-        () => getCharacters(),
-    ]);
+    await runStartupTasks('batch-1', [
+        { name: 'initTags', run: () => initTags() },
+        { name: 'initBookmarks', run: () => initBookmarks() },
+        { name: 'initBackgrounds', run: () => initBackgrounds() },
+        { name: 'initAuthorsNote', run: () => initAuthorsNote() },
+        { name: 'getUserAvatars', run: () => getUserAvatars(true, user_avatar) },
+        { name: 'getCharacters', run: () => getCharacters() },
+    ], { diagnostics: startupDiagnostics, onTaskError: onStartupTaskError });
     console.debug('[init] startup tasks batch 1 done');
     performance.mark('[init] batch1 done');
+    startupDiagnostics.completeStage('batch-1');
     await yieldToBrowser();
 
     const shouldAutoloadCurrentChat = Boolean(power_user.auto_load_chat && (active_character || active_group));
     if (!shouldAutoloadCurrentChat) {
+        startupDiagnostics.enterStage('welcome-screen');
         console.debug('[init] openWelcomeScreen start');
         await openWelcomeScreen({ force: true });
         console.debug('[init] openWelcomeScreen done');
+        startupDiagnostics.completeStage('welcome-screen');
         await yieldToBrowser();
     }
 
-    console.debug('[init] startup tasks batch 2 start (extensions)');
-    await runStartupTasks([
-        () => initTextGenModelSelects(),
-        () => initSystemMessages(),
-        () => initAnnouncements(),
-        () => {
-            void initWhatsNew({
-                getRequestHeaders,
-                getLocale: getCurrentLocale,
-                translate,
-                waitForAnnouncements: whenCriticalAnnouncementsDone,
-            });
+    // Bind pure-sync, zero-network core UI handlers after first paint and
+    // before third-party extension activation so a slow or broken extension
+    // cannot leave core panels (such as World Info) unresponsive.
+    startupDiagnostics.enterStage('core-ui');
+    console.debug('[init] startup tasks core-ui start');
+    await runStartupTasks('core-ui', [
+        { name: 'initTextGenModelSelects', run: () => initTextGenModelSelects() },
+        { name: 'initWorldInfo', run: () => initWorldInfo() },
+        { name: 'initHorde', run: () => initHorde() },
+        { name: 'initStats', run: () => initStats() },
+        { name: 'initCfg', run: () => initCfg() },
+        { name: 'initLogprobs', run: () => initLogprobs() },
+        { name: 'initInputMarkdown', run: () => initInputMarkdown() },
+        { name: 'initServerHistory', run: () => initServerHistory() },
+        { name: 'initSettingsSearch', run: () => initSettingsSearch() },
+        { name: 'initBulkEdit', run: () => initBulkEdit() },
+        { name: 'initReasoning', run: () => initReasoning() },
+        { name: 'initDataMaid', run: () => initDataMaid() },
+        { name: 'initItemizedPrompts', run: () => initItemizedPrompts() },
+        { name: 'initAccessibility', run: () => initAccessibility() },
+        { name: 'initSwipePicker', run: () => initSwipePicker() },
+        { name: 'initWorkbench', run: () => initWorkbench() },
+        { name: 'addDebugFunctions', run: () => addDebugFunctions() },
+        {
+            name: 'registerSkillEmbedLifecycle',
+            run: () => {
+                // Hook the skills embed lifecycle (import dialogs, preset export
+                // bundling, delete cascades) into the core boot sequence so it
+                // works whether or not the orchestrator extension is enabled.
+                registerSkillEmbedLifecycle({ context: getContext(), t: translate });
+            },
         },
-        () => initExtensions(),
-        () => bootstrapExtensions(),
-        () => initExtensionSlashCommands(),
-        () => ToolManager.initToolSlashCommands(),
-        () => initTokenizers(),
-        () => initPersonas(),
-        () => initSlashCommandAutoComplete(),
-        () => loadMacroAutoCompleteModule().then(({ initMacroAutoComplete }) => initMacroAutoComplete()),
-    ]);
+        {
+            name: 'bindPresetDeleteCacheInvalidation',
+            run: () => {
+                // Drop the batched preset-state read cache for a preset the
+                // moment PRESET_DELETED fires. The server-side PresetRepo.delete
+                // is now atomic (main doc + every sidecar in one transaction),
+                // so this is purely local cleanup so subsequent
+                // getPresetStateBatch calls don't return stale rows for a name
+                // that has just been deleted (or reused for a new preset).
+                eventSource.on(event_types.PRESET_DELETED, async ({ apiId, name } = {}) => {
+                    if (!apiId || !name) return;
+                    await invalidateAllPresetStateRequestCache({ apiId, name });
+                });
+            },
+        },
+    ], { diagnostics: startupDiagnostics, onTaskError: onStartupTaskError });
+    console.debug('[init] startup tasks core-ui done');
+    performance.mark('[init] core-ui done');
+    startupDiagnostics.completeStage('core-ui');
+
+    startupDiagnostics.enterStage('extensions');
+    console.debug('[init] startup tasks batch 2 start (extensions)');
+    await runStartupTasks('extensions', [
+        { name: 'initSystemMessages', run: () => initSystemMessages() },
+        { name: 'initAnnouncements', run: () => initAnnouncements() },
+        {
+            name: 'initWhatsNew',
+            run: () => {
+                const whatsNewPromise = initWhatsNew({
+                    getRequestHeaders,
+                    getLocale: getCurrentLocale,
+                    translate,
+                    waitForAnnouncements: whenCriticalAnnouncementsDone,
+                });
+                const updateCheckPromise = updateCenter.runStartupCheck({
+                    waitForPrerequisites: async () => {
+                        await whenFirstRunOnboardingDone();
+                        await whenCriticalAnnouncementsDone();
+                        await whatsNewPromise;
+                    },
+                });
+                void settingsOnboarding.runStartupOnboarding({
+                    waitForPrerequisites: async () => {
+                        await whenFirstRunOnboardingDone();
+                        await whenCriticalAnnouncementsDone();
+                        await whatsNewPromise;
+                        await updateCheckPromise;
+                    },
+                });
+            },
+        },
+        { name: 'initExtensions', run: () => initExtensions() },
+        { name: 'bootstrapExtensions', run: () => bootstrapExtensions() },
+        { name: 'initExtensionSlashCommands', run: () => initExtensionSlashCommands() },
+        { name: 'ToolManager.initToolSlashCommands', run: () => ToolManager.initToolSlashCommands() },
+        { name: 'initTokenizers', run: () => initTokenizers() },
+        { name: 'initPersonas', run: () => initPersonas() },
+        { name: 'initSlashCommandAutoComplete', run: () => initSlashCommandAutoComplete() },
+        { name: 'initMacroAutoComplete', run: () => loadMacroAutoCompleteModule().then(({ initMacroAutoComplete }) => initMacroAutoComplete()) },
+    ], { diagnostics: startupDiagnostics, onTaskError: onStartupTaskError });
     console.debug('[init] startup tasks batch 2 done');
     performance.mark('[init] batch2 done');
+    startupDiagnostics.completeStage('extensions');
     await yieldToBrowser();
 
+    startupDiagnostics.enterStage('post-extensions');
     console.debug('[init] startup tasks batch 3 start');
-    await runStartupTasks([
-        () => initWorldInfo(),
-        () => initHorde(),
-        () => initRossMods(),
-        () => initStats(),
-        () => initCfg(),
-        () => initLogprobs(),
-        () => initInputMarkdown(),
-        () => initServerHistory(),
-        () => initSettingsSearch(),
-        () => initBulkEdit(),
-        () => initReasoning(),
-        () => initScrapers(),
-        () => initCustomSelectedSamplers(),
-        () => initDataMaid(),
-        () => initItemizedPrompts(),
-        () => initAccessibility(),
-        () => initSwipePicker(),
-        () => initWorkbench(),
-        () => addDebugFunctions(),
-        () => doDailyExtensionUpdatesCheck(),
-        () => {
-            // Hook the skills embed lifecycle (import dialogs, preset export
-            // bundling, delete cascades) into the core boot sequence so it
-            // works whether or not the orchestrator extension is enabled.
-            registerSkillEmbedLifecycle({ context: getContext(), t: translate });
-        },
-        () => {
-            // Drop the batched preset-state read cache for a preset the
-            // moment PRESET_DELETED fires. The server-side PresetRepo.delete
-            // is now atomic (main doc + every sidecar in one transaction),
-            // so this is purely local cleanup so subsequent
-            // getPresetStateBatch calls don't return stale rows for a name
-            // that has just been deleted (or reused for a new preset).
-            eventSource.on(event_types.PRESET_DELETED, async ({ apiId, name } = {}) => {
-                if (!apiId || !name) return;
-                await invalidateAllPresetStateRequestCache({ apiId, name });
-            });
-        },
-    ]);
+    await runStartupTasks('post-extensions', [
+        { name: 'initRossMods', run: () => initRossMods() },
+        { name: 'initScrapers', run: () => initScrapers() },
+        { name: 'initCustomSelectedSamplers', run: () => initCustomSelectedSamplers() },
+        { name: 'doDailyExtensionUpdatesCheck', run: () => doDailyExtensionUpdatesCheck() },
+    ], { diagnostics: startupDiagnostics, onTaskError: onStartupTaskError });
     console.debug('[init] startup tasks batch 3 done');
     performance.mark('[init] batch3 done');
-    await eventSource.emit(event_types.APP_INITIALIZED);
-    await eventSource.emit(event_types.APP_READY);
+    startupDiagnostics.completeStage('post-extensions');
+
+    startupDiagnostics.enterStage('app-ready');
+    await runStartupTasks('app-ready', [
+        {
+            name: 'APP_INITIALIZED',
+            run: async () => {
+                await eventSource.emit(event_types.APP_INITIALIZED);
+                startupDiagnostics.markAppInitialized();
+            },
+        },
+        {
+            name: 'APP_READY',
+            run: async () => {
+                await eventSource.emit(event_types.APP_READY);
+                startupDiagnostics.markAppReady();
+            },
+        },
+    ], { diagnostics: startupDiagnostics, onTaskError: onStartupTaskError });
+    startupDiagnostics.completeStage('app-ready');
+
     initialStartupReady = true;
-    void warmPreloadFullSettings({ apiIds: Array.from(new Set([activePresetApiId({ main_api }), 'openai'])) });
+    startupDiagnostics.complete();
+    if (startupTaskFailures.length > 0) {
+        const failedNames = startupTaskFailures.map((failure) => failure.name).join(', ');
+        try {
+            toastr.error(
+                t`Startup initialization failed for: ${failedNames}`,
+                t`Error`,
+                { timeOut: 0, extendedTimeOut: 0, preventDuplicates: true },
+            );
+        } catch { /* toastr may be unavailable in non-UI environments */ }
+    }
+    void warmPreloadFullSettings({
+        apiIds: [],
+        templateApis: ['reasoning'],
+    });
     console.debug('[init] firstLoadInit complete');
     performance.mark('[init] complete');
     initDebugExportButton();
@@ -2464,13 +2225,6 @@ async function fixViewport() {
     document.body.style.position = 'absolute';
     await delay(1);
     document.body.style.position = '';
-}
-
-function runStartupTasks(tasks) {
-    return tasks.reduce(
-        (chain, task) => chain.then(() => task()),
-        Promise.resolve(),
-    );
 }
 
 async function yieldToBrowser() {
@@ -2939,10 +2693,10 @@ export async function getOneCharacter(avatarUrl, { preserveChat = false } = {}) 
         // every caller treats this as a best-effort in-place refresh, and a
         // later full getCharacters() reload heals the slot.
         console.warn(`Failed to refresh character ${avatarUrl}; keeping current data`, error);
-        return;
+        return false;
     }
 
-    getData.name = DOMPurify.sanitize(getData.name);
+    getData.name = DOMPurify.sanitize(getCharacterName(getData));
     getData.chat = String(getData.chat ?? '');
 
     const indexOf = characters.findIndex(x => x.avatar === avatarUrl);
@@ -2964,8 +2718,10 @@ export async function getOneCharacter(avatarUrl, { preserveChat = false } = {}) 
             getData.chat = existingChat;
         }
         characters[indexOf] = getData;
+        return true;
     } else {
         console.warn(`Character ${avatarUrl} not found in the list; skip in-place refresh.`);
+        return false;
     }
 }
 
@@ -3016,7 +2772,12 @@ export function getCharacterSource(chId = this_chid) {
     return '';
 }
 
-export async function getCharacters() {
+function sanitizeDefaultChatPrefix(rawName) {
+    const cleaned = DOMPurify.sanitize(String(rawName ?? ''), { ALLOWED_TAGS: [] }).trim();
+    return cleaned || neutralCharacterName;
+}
+
+export async function getCharacters({ selectActiveCharacter = true } = {}) {
     const primedCharacterPayload = primedCharacters;
     primedCharacters = null;
 
@@ -3059,11 +2820,11 @@ export async function getCharacters() {
         characters.splice(0, characters.length);
         for (let i = 0; i < getData.length; i++) {
             characters[i] = getData[i];
-            characters[i].name = DOMPurify.sanitize(characters[i].name);
+            characters[i].name = DOMPurify.sanitize(getCharacterName(characters[i]));
 
             // For dropped-in cards
             if (!characters[i].chat) {
-                characters[i].chat = `${characters[i].name} - ${humanizedDateTime()}`;
+                characters[i].chat = `${sanitizeDefaultChatPrefix(getCharacterName(characters[i]))} - ${humanizedDateTime()}`;
             }
 
             // Carry the pre-rebuild pointer across when the client was
@@ -3080,7 +2841,9 @@ export async function getCharacters() {
             const newCharacterId = characters.findIndex(x => x.avatar === previousAvatar);
             if (newCharacterId >= 0) {
                 setCharacterId(newCharacterId);
-                await selectCharacterById(newCharacterId, { switchMenu: false });
+                if (selectActiveCharacter) {
+                    await selectCharacterById(newCharacterId, { switchMenu: false });
+                }
             } else {
                 await Popup.show.text(t`ERROR: The active character is no longer available.`, t`The page will be refreshed to prevent data loss. Press "OK" to continue.`);
                 return location.reload();
@@ -3102,7 +2865,7 @@ async function getReplacementCharacterChatName(character) {
     chats.sort((a, b) => sortMoments(timestampToMoment(a.last_mes), timestampToMoment(b.last_mes)));
     return chats.length && typeof chats[0] === 'object'
         ? chats[0].file_name.replace(/\.jsonl$/i, '')
-        : `${getCharacterName(character)} - ${humanizedDateTime()}`;
+        : `${sanitizeDefaultChatPrefix(getCharacterName(character))} - ${humanizedDateTime()}`;
 }
 
 async function getRawCharacterChatSnapshot(characterId, fileName) {
@@ -3779,6 +3542,7 @@ export async function deleteLastMessage() {
     await settleMessageDeleted(chat.length);
     await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
         kind: 'delete',
+        deletedFromIndex: chat.length,
         deletedPlayableSeqFrom: deletedPlayableSeq,
         deletedPlayableSeqTo: deletedPlayableSeq,
         deletedAssistantSeqFrom: deletedAssistantSeq,
@@ -4152,6 +3916,7 @@ export async function deleteMessage(id, swipeDeletionIndex = undefined, askConfi
     await settleMessageDeleted(firstMessageId);
     await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
         kind: 'delete',
+        deletedFromIndex: firstMessageId,
         deletedPlayableSeqFrom: deletedPlayableCount > 0 ? deletedPlayablePrefix + 1 : null,
         deletedPlayableSeqTo: deletedPlayableCount > 0 ? deletedPlayablePrefix + deletedPlayableCount : null,
         deletedAssistantSeqFrom: deletedAssistantCount > 0 ? deletedAssistantPrefix + 1 : null,
@@ -5906,6 +5671,10 @@ export function substituteParamsLegacy(content, _name1, _name2, _original, _grou
         });
     }
 
+    if (!content.includes('{{') && (!content.includes('<') || !/<(?:USER|BOT|CHAR|GROUP|CHARIFNOTGROUP)>/i.test(content))) {
+        return content;
+    }
+
     // Try to roughly detect experimental macro features to show the onboarding if needed.
     // This does not have to be 100% accurate, only best effort what we can quickly check.
     // Only do this if the warning wasn't shown yet, to prevent needless regex checks.
@@ -6074,6 +5843,10 @@ export function substituteParams(content, options = {}) {
     // Keep the new macro engine behind a feature switch for now
     if (!power_user?.experimental_macro_engine) {
         return substituteParamsLegacy(content, options.name1Override, options.name2Override, options.original, options.groupOverride, options.replaceCharacterCard, options.dynamicMacros, options.postProcessFn);
+    }
+
+    if (MacroEngine.canSkipEvaluation(content)) {
+        return content;
     }
 
     if (options.skipSideEffects) {
@@ -6652,7 +6425,7 @@ export function getCharacterCardFieldsLazy({ chid = undefined, replace = baseCha
         },
         firstMessage: () => {
             if (!character) return '';
-            const firstMes = character.first_mes?.trim() || '';
+            const firstMes = getCharacterFirstMessage(character)?.trim() || '';
             return replace(firstMes);
         },
         alternateGreetings: () => {
@@ -6740,7 +6513,7 @@ function showStopButton(generationType = '') {
 function hideStopButton() {
     // prevent NOOP, because hideStopButton() gets called multiple times
     if ($('#mes_stop').css('display') !== 'none') {
-        if (activeGenerationTypeForStopButton && activeGenerationTypeForStopButton !== 'quiet') {
+        if (activeGenerationTypeForStopButton && activeGenerationTypeForStopButton !== 'quiet' && activeGenerationTypeForStopButton !== 'impersonate') {
             consumeEphemeralScriptInjectsForMainGeneration();
         }
         activeGenerationTypeForStopButton = '';
@@ -6885,21 +6658,16 @@ class StreamingProcessor {
 
         let messageId = -1;
 
-        if (this.type == 'impersonate') {
-            this.sendTextarea.value = '';
-            this.sendTextarea.dispatchEvent(new Event('input', { bubbles: true }));
-        } else {
-            await saveReply({ type: this.type, getMessage: text, fromStreaming: true });
-            if (this.isStaleEpoch()) {
-                return -1;
-            }
-            messageId = chat.length - 1;
-            await this.#checkDomElements(messageId, continueOnReasoning);
-            if (this.isStaleEpoch()) {
-                return -1;
-            }
-            this.markUIGenStarted();
+        await saveReply({ type: this.type, getMessage: text, fromStreaming: true });
+        if (this.isStaleEpoch()) {
+            return -1;
         }
+        messageId = chat.length - 1;
+        await this.#checkDomElements(messageId, continueOnReasoning);
+        if (this.isStaleEpoch()) {
+            return -1;
+        }
+        this.markUIGenStarted();
         hideSwipeButtons({ hideCounters: true });
         scrollChatToBottom({ waitForFrame: true });
         return messageId;
@@ -6909,10 +6677,9 @@ class StreamingProcessor {
         if (this.isStaleEpoch()) {
             return;
         }
-        const isImpersonate = this.type == 'impersonate';
         const isContinue = this.type == 'continue';
 
-        if (!isImpersonate && !isContinue && Array.isArray(this.swipes) && this.swipes.length > 0) {
+        if (!isContinue && Array.isArray(this.swipes) && this.swipes.length > 0) {
             for (let i = 0; i < this.swipes.length; i++) {
                 this.swipes[i] = cleanUpMessage({
                     getMessage: this.swipes[i],
@@ -6926,7 +6693,7 @@ class StreamingProcessor {
 
         let processedText = cleanUpMessage({
             getMessage: text,
-            isImpersonate: isImpersonate,
+            isImpersonate: false,
             isContinue: isContinue,
             displayIncompleteSentences: !isFinal,
             stoppingStrings: this.stoppingStrings,
@@ -6940,86 +6707,78 @@ class StreamingProcessor {
             }
         }
 
-        if (isImpersonate) {
-            if (this.isStaleEpoch()) {
-                return;
-            }
-            this.sendTextarea.value = processedText;
-            this.sendTextarea.dispatchEvent(new Event('input', { bubbles: true }));
-        } else {
-            if (!chat[messageId]) {
-                return;
-            }
-            const mesChanged = chat[messageId].mes !== processedText;
-            await this.#checkDomElements(messageId);
-            if (this.isStaleEpoch() || !chat[messageId]) {
-                return;
-            }
-            this.#updateMessageBlockVisibility();
-            const currentTime = new Date();
-            chat[messageId].mes = processedText;
-            chat[messageId].gen_started = this.timeStarted;
-            chat[messageId].gen_finished = currentTime;
-            if (!chat[messageId].extra) {
-                chat[messageId].extra = {};
-            }
-            chat[messageId].extra.time_to_first_token = this.timeToFirstToken;
-
-            // Update reasoning
-            await this.reasoningHandler.process(messageId, mesChanged, this.promptReasoning);
-            if (this.isStaleEpoch() || !chat[messageId]) {
-                return;
-            }
-            processedText = chat[messageId].mes;
-
-            // Token count update.
-            const tokenCountText = this.reasoningHandler.reasoning + processedText;
-            const currentTokenCount = isFinal && power_user.message_token_count_enabled ? await resolveAssistantTokenCount(tokenCountText) : 0;
-            if (this.isStaleEpoch() || !chat[messageId]) {
-                return;
-            }
-            if (currentTokenCount) {
-                chat[messageId].extra.token_count = currentTokenCount;
-                if (this.messageTokenCounterDom instanceof HTMLElement) {
-                    this.messageTokenCounterDom.textContent = `${currentTokenCount}t`;
-                }
-            }
-
-            if ((this.type == 'swipe' || this.type === 'continue') && Array.isArray(chat[messageId].swipes)) {
-                chat[messageId].swipes[chat[messageId].swipe_id] = processedText;
-                chat[messageId].swipe_info[chat[messageId].swipe_id] = {
-                    'send_date': chat[messageId].send_date,
-                    'gen_started': chat[messageId].gen_started,
-                    'gen_finished': chat[messageId].gen_finished,
-                    'extra': structuredClone(chat[messageId].extra),
-                };
-            }
-
-            const formattedText = messageFormatting(
-                processedText,
-                chat[messageId].name,
-                chat[messageId].is_system,
-                chat[messageId].is_user,
-                messageId,
-                {},
-                false,
-            );
-            if (this.messageTextDom instanceof HTMLElement) {
-                if (power_user.stream_fade_in) {
-                    applyStreamFadeIn(this.messageTextDom, formattedText);
-                } else {
-                    this.messageTextDom.innerHTML = formattedText;
-                }
-            }
-
-            const timePassed = formatGenerationTimer(this.timeStarted, currentTime, currentTokenCount, this.reasoningHandler.getDuration(), this.timeToFirstToken);
-            if (this.messageTimerDom instanceof HTMLElement) {
-                this.messageTimerDom.textContent = timePassed.timerValue;
-                this.messageTimerDom.title = timePassed.timerTitle;
-            }
-
-            this.setFirstSwipe(messageId);
+        if (!chat[messageId]) {
+            return;
         }
+        const mesChanged = chat[messageId].mes !== processedText;
+        await this.#checkDomElements(messageId);
+        if (this.isStaleEpoch() || !chat[messageId]) {
+            return;
+        }
+        this.#updateMessageBlockVisibility();
+        const currentTime = new Date();
+        chat[messageId].mes = processedText;
+        chat[messageId].gen_started = this.timeStarted;
+        chat[messageId].gen_finished = currentTime;
+        if (!chat[messageId].extra) {
+            chat[messageId].extra = {};
+        }
+        chat[messageId].extra.time_to_first_token = this.timeToFirstToken;
+
+        // Update reasoning
+        await this.reasoningHandler.process(messageId, mesChanged, this.promptReasoning);
+        if (this.isStaleEpoch() || !chat[messageId]) {
+            return;
+        }
+        processedText = chat[messageId].mes;
+
+        // Token count update.
+        const tokenCountText = this.reasoningHandler.reasoning + processedText;
+        const currentTokenCount = isFinal && power_user.message_token_count_enabled ? await resolveAssistantTokenCount(tokenCountText) : 0;
+        if (this.isStaleEpoch() || !chat[messageId]) {
+            return;
+        }
+        if (currentTokenCount) {
+            chat[messageId].extra.token_count = currentTokenCount;
+            if (this.messageTokenCounterDom instanceof HTMLElement) {
+                this.messageTokenCounterDom.textContent = `${currentTokenCount}t`;
+            }
+        }
+
+        if ((this.type == 'swipe' || this.type === 'continue') && Array.isArray(chat[messageId].swipes)) {
+            chat[messageId].swipes[chat[messageId].swipe_id] = processedText;
+            chat[messageId].swipe_info[chat[messageId].swipe_id] = {
+                'send_date': chat[messageId].send_date,
+                'gen_started': chat[messageId].gen_started,
+                'gen_finished': chat[messageId].gen_finished,
+                'extra': structuredClone(chat[messageId].extra),
+            };
+        }
+
+        const formattedText = messageFormatting(
+            processedText,
+            chat[messageId].name,
+            chat[messageId].is_system,
+            chat[messageId].is_user,
+            messageId,
+            {},
+            false,
+        );
+        if (this.messageTextDom instanceof HTMLElement) {
+            if (power_user.stream_fade_in) {
+                applyStreamFadeIn(this.messageTextDom, formattedText);
+            } else {
+                this.messageTextDom.innerHTML = formattedText;
+            }
+        }
+
+        const timePassed = formatGenerationTimer(this.timeStarted, currentTime, currentTokenCount, this.reasoningHandler.getDuration(), this.timeToFirstToken);
+        if (this.messageTimerDom instanceof HTMLElement) {
+            this.messageTimerDom.textContent = timePassed.timerValue;
+            this.messageTimerDom.title = timePassed.timerTitle;
+        }
+
+        this.setFirstSwipe(messageId);
 
         if (!scrollLock && !this.isStaleEpoch()) {
             scrollChatToBottom({ waitForFrame: true });
@@ -7163,27 +6922,23 @@ class StreamingProcessor {
             this.markUIGenStopped();
         }
 
-        if (this.type !== 'impersonate') {
-            extractMessageById(this.messageId);
-            // deferEmit lets the streaming-finish path persist BEFORE notifying
-            // extensions, so a MESSAGE_RECEIVED listener calling saveChatConditional
-            // doesn't double-write the same message and produce a snapshot phantom
-            // via BE content-dedup. The tool-call caller at line 8532 doesn't
-            // defer because its emit ordering interacts with shouldStopGeneration
-            // — the snapshot self-heal in commit 6c99b32d0 covers that path.
-            //
-            // suppressEmit hard-skips these emits entirely; used by the
-            // auto-continue-on-truncated chain to hide intermediate rounds
-            // from extensions (they only see the merged final message).
-            if (!deferEmit && !suppressEmit) {
-                await eventSource.emit(event_types.MESSAGE_RECEIVED, this.messageId, this.type);
-                if (this.isStaleEpoch()) {
-                    return;
-                }
-                await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, this.messageId, this.type);
+        extractMessageById(this.messageId);
+        // deferEmit lets the streaming-finish path persist BEFORE notifying
+        // extensions, so a MESSAGE_RECEIVED listener calling saveChatConditional
+        // doesn't double-write the same message and produce a snapshot phantom
+        // via BE content-dedup. The tool-call caller at line 8532 doesn't
+        // defer because its emit ordering interacts with shouldStopGeneration
+        // — the snapshot self-heal in commit 6c99b32d0 covers that path.
+        //
+        // suppressEmit hard-skips these emits entirely; used by the
+        // auto-continue-on-truncated chain to hide intermediate rounds
+        // from extensions (they only see the merged final message).
+        if (!deferEmit && !suppressEmit) {
+            await eventSource.emit(event_types.MESSAGE_RECEIVED, this.messageId, this.type);
+            if (this.isStaleEpoch()) {
+                return;
             }
-        } else if (!suppressEmit) {
-            await eventSource.emit(event_types.IMPERSONATE_READY, text);
+            await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, this.messageId, this.type);
         }
 
         if (!deferEmit && !this.isStaleEpoch()) {
@@ -7255,13 +7010,11 @@ class StreamingProcessor {
         }
 
         this.markUIGenStopped();
-        if (this.type !== 'impersonate') {
-            await eventSource.emit(event_types.MESSAGE_RECEIVED, this.messageId, this.type);
-            if (this.isStaleEpoch()) {
-                return;
-            }
-            await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, this.messageId, this.type);
+        await eventSource.emit(event_types.MESSAGE_RECEIVED, this.messageId, this.type);
+        if (this.isStaleEpoch()) {
+            return;
         }
+        await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, this.messageId, this.type);
         updateSwipeCounter(this.messageId);
 
         if (!this.isStaleEpoch()) {
@@ -7283,7 +7036,7 @@ class StreamingProcessor {
 
         this.markUIGenStopped();
 
-        const noEmitTypes = ['swipe', 'impersonate', 'continue'];
+        const noEmitTypes = ['swipe', 'continue'];
         if (!noEmitTypes.includes(this.type)) {
             eventSource.emit(event_types.MESSAGE_RECEIVED, this.messageId, this.type);
             eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, this.messageId, this.type);
@@ -7291,7 +7044,7 @@ class StreamingProcessor {
     }
 
     setFirstSwipe(messageId) {
-        if (this.type !== 'swipe' && this.type !== 'impersonate') {
+        if (this.type !== 'swipe') {
             if (Array.isArray(chat[messageId].swipes) && chat[messageId].swipes.length === 1 && chat[messageId].swipe_id === 0) {
                 chat[messageId].swipes[0] = chat[messageId].mes;
                 chat[messageId].swipe_info[0] = {
@@ -7340,9 +7093,8 @@ class StreamingProcessor {
 
         // Stopping strings are expensive to calculate, especially with macros enabled. To remove stopping strings
         // when streaming, we cache the result of getStoppingStrings instead of calling it once per token.
-        const isImpersonate = this.type == 'impersonate';
         const isContinue = this.type == 'continue';
-        this.stoppingStrings = getStoppingStrings(isImpersonate, isContinue, main_api);
+        this.stoppingStrings = getStoppingStrings(false, isContinue, main_api);
 
         try {
             const sw = new Stopwatch(1000 / power_user.streaming_fps);
@@ -7514,6 +7266,7 @@ export function createRawPrompt(prompt, api, instructOverride, quietToLoud, syst
  * @prop {string} [apiPresetName] Optional connection profile name; resolved internally to the corresponding connection settings override for this request only.
  * @prop {object} [apiSettingsOverride] Optional OpenAI connection settings override object for this request only.
  * @prop {boolean|object} [activity] Optional activity guard lease overrides or `false` to opt out.
+ * @prop {AbortSignal|null} [signal] Optional external abort signal for cancelling this raw generation request.
  * @param {GenerateRawParams} params Parameters for generating a message
  * @returns {Promise<string>} Generated message
  */
@@ -7554,7 +7307,11 @@ export async function generateRaw(...args) {
  * @param {GenerateRawParams} params Parameters for generating a message
  * @returns {Promise<object | string>} Raw API response data, or a JSON string extracted from the response when `jsonSchema` is provided.
  */
-export async function generateRawData({ prompt = '', api = null, instructOverride = false, quietToLoud = false, systemPrompt = '', responseLength = null, prefill = '', jsonSchema = null, llmPresetName = '', apiPresetName = '', apiSettingsOverride = null, activity = true } = {}) {
+export async function generateRawData({ prompt = '', api = null, instructOverride = false, quietToLoud = false, systemPrompt = '', responseLength = null, prefill = '', jsonSchema = null, llmPresetName = '', apiPresetName = '', apiSettingsOverride = null, activity = true, signal = null } = {}) {
+    if (signal?.aborted) {
+        throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
+
     const run = async () => {
         if (!api) {
             api = main_api;
@@ -7562,23 +7319,32 @@ export async function generateRawData({ prompt = '', api = null, instructOverrid
 
         const abortController = new AbortController();
         const responseLengthCustomized = typeof responseLength === 'number' && responseLength > 0;
-        let eventHook = () => { };
+        const effectiveAmountGen = responseLengthCustomized ? responseLength : amount_gen;
 
         // construct final prompt from the input. Can either be a string or an array of chat-style messages.
         prompt = createRawPrompt(prompt, api, instructOverride, quietToLoud, systemPrompt, prefill);
 
-        // Allow extensions to stop generation before it happens
+        // Allow extensions and external AbortSignal to stop generation before or during the request
         const eventAbortController = new AbortController();
         const abortHook = () => {
             abortController.abort(new Error('Cancelled by stop event'));
             eventAbortController.abort(new Error('Cancelled by extension'));
         };
+        const externalAbortHook = () => {
+            const reason = signal?.reason ?? new DOMException('Aborted', 'AbortError');
+            abortController.abort(reason);
+            eventAbortController.abort(reason);
+        };
         eventSource.on(event_types.GENERATION_STOPPED, abortHook);
+        if (signal) {
+            if (signal.aborted) {
+                externalAbortHook();
+            } else {
+                signal.addEventListener('abort', externalAbortHook, { once: true });
+            }
+        }
 
         try {
-            if (responseLengthCustomized) {
-                TempResponseLength.save(api, responseLength);
-            }
             /** @type {object|any[]} */
             let generateData = {};
 
@@ -7603,29 +7369,25 @@ export async function generateRawData({ prompt = '', api = null, instructOverrid
                 case 'kobold':
                 case 'koboldhorde':
                     if (kai_settings.preset_settings === 'gui') {
-                        generateData = { prompt: prompt, gui_settings: true, max_length: amount_gen, max_context_length: max_context, api_server: kai_settings.api_server };
+                        generateData = { prompt: prompt, gui_settings: true, max_length: effectiveAmountGen, max_context_length: max_context, api_server: kai_settings.api_server };
                     } else {
                         const isHorde = api === 'koboldhorde';
-                        const koboldSettings = koboldai_settings[koboldai_setting_names[kai_settings.preset_settings]]
+                        const koboldSettings = peekPresetSlot(koboldai_settings, koboldai_setting_names[kai_settings.preset_settings])
                             || await ensureKoboldPresetHydrated(kai_settings.preset_settings, { signal: eventAbortController.signal });
-                        generateData = getKoboldGenerationData(prompt.toString(), koboldSettings, amount_gen, max_context, isHorde, 'quiet');
+                        generateData = getKoboldGenerationData(prompt.toString(), koboldSettings, effectiveAmountGen, max_context, isHorde, 'quiet');
                     }
-                    TempResponseLength.restore(api);
                     break;
                 case 'novel': {
-                    const novelSettings = novelai_settings[novelai_setting_names[nai_settings.preset_settings_novel]]
+                    const novelSettings = peekPresetSlot(novelai_settings, novelai_setting_names[nai_settings.preset_settings_novel])
                         || await ensureNovelPresetHydrated(nai_settings.preset_settings_novel, { signal: eventAbortController.signal });
-                    generateData = getNovelGenerationData(prompt, novelSettings, amount_gen, false, false, null, 'quiet');
-                    TempResponseLength.restore(api);
+                    generateData = getNovelGenerationData(prompt, novelSettings, effectiveAmountGen, false, false, null, 'quiet');
                     break;
                 }
                 case 'textgenerationwebui':
-                    generateData = await getTextGenGenerationData(prompt, amount_gen, false, false, null, 'quiet');
-                    TempResponseLength.restore(api);
+                    generateData = await getTextGenGenerationData(prompt, effectiveAmountGen, false, false, null, 'quiet');
                     break;
                 case 'openai': {
                     generateData = prompt;  // generateData is just the chat message object
-                    eventHook = TempResponseLength.setupEventHook(api);
                 } break;
             }
 
@@ -7636,6 +7398,7 @@ export async function generateRawData({ prompt = '', api = null, instructOverrid
             } else if (api === 'openai') {
                 data = await sendOpenAIRequest('quiet', generateData, abortController.signal, {
                     jsonSchema,
+                    responseLength: responseLengthCustomized ? responseLength : null,
                     llmPresetName: String(llmPresetName || '').trim(),
                     apiPresetName: String(apiPresetName || '').trim(),
                     apiSettingsOverride: apiSettingsOverride && typeof apiSettingsOverride === 'object' ? apiSettingsOverride : null,
@@ -7671,9 +7434,8 @@ export async function generateRawData({ prompt = '', api = null, instructOverrid
             return data;
         } finally {
             eventSource.removeListener(event_types.GENERATION_STOPPED, abortHook);
-            if (responseLengthCustomized && TempResponseLength.isCustomized()) {
-                TempResponseLength.restore(api);
-                TempResponseLength.removeEventHook(api, eventHook);
+            if (signal) {
+                signal.removeEventListener('abort', externalAbortHook);
             }
         }
     };
@@ -8139,6 +7901,74 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
     // Re-sync before every generation so the final request body cannot drift from /inject state.
     processChatSlashCommands();
 
+    if (isImpersonate) {
+        if (dryRun) {
+            return Promise.resolve();
+        }
+
+        const pingResult = await pingServer();
+        if (isStaleEpoch()) {
+            return Promise.resolve();
+        }
+        if (!pingResult) {
+            unblockThisGeneration(type);
+            toastr.error(t`Verify that the server is running and accessible.`, t`ST Server cannot be reached`);
+            notifyMessageFailure(t`Server cannot be reached.`, String(name2 || ''));
+            throw new Error('Server unreachable');
+        }
+
+        const hasExplicitApiPreset = Boolean(String(power_user.impersonate?.api_preset || '').trim());
+        const hasImpersonateConnection = hasExplicitApiPreset
+            || main_api !== 'openai'
+            || online_status !== 'no_connection';
+        if (!hasImpersonateConnection) {
+            unblockThisGeneration(type);
+            return Promise.resolve();
+        }
+
+        if (!sharesInFlightController) {
+            is_send_press = true;
+            hideSwipeButtons();
+            deactivateSendButtons();
+            showStopButton('impersonate');
+        }
+
+        try {
+            return await runIsolatedImpersonate({
+                context: getContext(),
+                quietPrompt: quiet_prompt || '',
+                signal: generationAbortController.signal,
+                genEpoch,
+                getChatTransitionEpoch,
+                mainApi: main_api,
+                oaiSettings: oai_settings,
+                openAiRuntime: {
+                    oai_settings,
+                    openai_settings,
+                    openai_setting_names,
+                },
+                powerUser: power_user,
+                cleanUpMessage,
+                getStoppingStrings,
+                getTokenCountAsync,
+                getTokenCountsAsync,
+                substituteParams,
+                getChatCompletionModel,
+                notifyError: (message) => toastr.error(message),
+                setTextareaValue: (value) => {
+                    $('#send_textarea').val(value)[0]?.dispatchEvent(new Event('input', { bubbles: true }));
+                },
+                emitImpersonateReady: async (text) => {
+                    await eventSource.emit(event_types.IMPERSONATE_READY, text);
+                },
+            });
+        } finally {
+            if (!isStaleEpoch() && (!abortController || abortController === generationAbortController)) {
+                unblockThisGeneration('impersonate');
+            }
+        }
+    }
+
     if (main_api == 'kobold' && kai_settings.streaming_kobold && !kai_flags.can_use_streaming) {
         toastr.error(t`Streaming is enabled, but the version of Kobold used does not support token streaming.`, undefined, { timeOut: 10000, preventDuplicates: true });
         unblockThisGeneration(type);
@@ -8225,7 +8055,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
     const lastMessage = chat[chat.length - 1];
 
     let textareaText;
-    if (type !== 'regenerate' && type !== 'swipe' && type !== 'quiet' && !isImpersonate && !dryRun && !depth) {
+    if (type !== 'regenerate' && type !== 'swipe' && type !== 'quiet' && !dryRun && !depth) {
         is_send_press = true;
         if (typeof pendingUserInputText === 'string') {
             textareaText = pendingUserInputText;
@@ -8238,7 +8068,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         textareaText = '';
         if (chat.length && lastMessage.is_user) {
             //do nothing? why does this check exist?
-        } else if (type !== 'quiet' && type !== 'swipe' && !isImpersonate && !dryRun && !depth && chat.length) {
+        } else if (type !== 'quiet' && type !== 'swipe' && !dryRun && !depth && chat.length) {
             deleteItemizedPromptForMessage(chat.length - 1);
             const deletedMessage = chat[chat.length - 1];
             const deletedPlayableSeq = deletedMessage && !deletedMessage.is_system
@@ -8257,6 +8087,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             await settleMessageDeleted(chat.length);
             await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
                 kind: 'delete',
+                deletedFromIndex: chat.length,
                 deletedPlayableSeqFrom: deletedPlayableSeq,
                 deletedPlayableSeqTo: deletedPlayableSeq,
                 deletedAssistantSeqFrom: deletedAssistantSeq,
@@ -8291,7 +8122,6 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
     const noAttachTypes = [
         'regenerate',
         'swipe',
-        'impersonate',
         'quiet',
         'continue',
     ];
@@ -8563,7 +8393,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         type,
         dryRun,
         isContinue,
-        isImpersonate,
+        isImpersonate: false,
         coreChat,
         maxContext: this_max_context,
     };
@@ -8579,10 +8409,6 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
     if ((promptBias && !isUserPromptBias) || power_user.always_force_name2 || main_api == 'novel') {
         force_name2 = true;
-    }
-
-    if (isImpersonate) {
-        force_name2 = false;
     }
 
     let mesExamplesArray = parseMesExamples(mesExamples, isInstruct);
@@ -8936,7 +8762,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             chat2[i] = formatMessageHistoryItem(coreChat[j], isInstruct, force_output_sequence.FIRST);
         }
 
-        if (lastUserMessageIndex >= 0 && j === lastUserMessageIndex && isInstruct && !isImpersonate) {
+        if (lastUserMessageIndex >= 0 && j === lastUserMessageIndex && isInstruct) {
             // Reformat with the last input sequence (if any)
             chat2[i] = formatMessageHistoryItem(coreChat[j], isInstruct, force_output_sequence.LAST);
         }
@@ -9213,18 +9039,9 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
         // Get instruct mode line
         if (isInstruct && !isContinue) {
-            const name = (quiet_prompt && !quietToLoud && !isImpersonate) ? (quietName ?? 'System') : (isImpersonate ? name1 : name2);
+            const name = (quiet_prompt && !quietToLoud) ? (quietName ?? 'System') : name2;
             const isQuiet = quiet_prompt && type == 'quiet';
-            lastMesString += formatInstructModePrompt(name, isImpersonate, promptBias, name1, name2, isQuiet, quietToLoud);
-        }
-
-        // Get non-instruct impersonation line
-        if (!isInstruct && isImpersonate && !isContinue) {
-            const name = name1;
-            if (!lastMesString.endsWith('\n')) {
-                lastMesString += '\n';
-            }
-            lastMesString += name + ':';
+            lastMesString += formatInstructModePrompt(name, false, promptBias, name1, name2, isQuiet, quietToLoud);
         }
 
         // Add character's name
@@ -9321,7 +9138,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
         // Add prompt bias after everything else
         // Always run with continue
-        if (!isInstruct && !isImpersonate) {
+        if (!isInstruct) {
             if (promptBias.trim().length !== 0) {
                 finalMesSend[finalMesSend.length - 1].message +=
                     /\s/.test(finalMesSend[finalMesSend.length - 1].message.slice(-1))
@@ -9417,7 +9234,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
             if (kai_settings.preset_settings != 'gui') {
                 const isHorde = main_api == 'koboldhorde';
-                const presetSettings = koboldai_settings[koboldai_setting_names[kai_settings.preset_settings]]
+                const presetSettings = peekPresetSlot(koboldai_settings, koboldai_setting_names[kai_settings.preset_settings])
                     || await ensureKoboldPresetHydrated(kai_settings.preset_settings);
                 const maxContext = (adjustedParams && horde_settings.auto_adjust_context_length) ? adjustedParams.maxContextLength : max_context;
                 generate_data = getKoboldGenerationData(finalPrompt, presetSettings, maxLength, maxContext, isHorde, type);
@@ -9425,14 +9242,14 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             break;
         case 'textgenerationwebui': {
             const cfgValues = useCfgPrompt ? { guidanceScale: cfgGuidanceScale, negativePrompt: await getCombinedPrompt(true) } : null;
-            generate_data = await getTextGenGenerationData(finalPrompt, maxLength, isImpersonate, isContinue, cfgValues, type);
+            generate_data = await getTextGenGenerationData(finalPrompt, maxLength, false, isContinue, cfgValues, type);
             break;
         }
         case 'novel': {
             const cfgValues = useCfgPrompt ? { guidanceScale: cfgGuidanceScale } : null;
-            const presetSettings = novelai_settings[novelai_setting_names[nai_settings.preset_settings_novel]]
+            const presetSettings = peekPresetSlot(novelai_settings, novelai_setting_names[nai_settings.preset_settings_novel])
                 || await ensureNovelPresetHydrated(nai_settings.preset_settings_novel);
-            generate_data = getNovelGenerationData(finalPrompt, presetSettings, maxLength, isImpersonate, isContinue, cfgValues, type);
+            generate_data = getNovelGenerationData(finalPrompt, presetSettings, maxLength, false, isContinue, cfgValues, type);
             break;
         }
         case 'openai': {
@@ -9563,7 +9380,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         // (see public/scripts/message-takeover.js); the kernel owns chat
         // mutation, redraw, persistence, and rollback. The plugin only
         // writes text/reasoning into the handle and calls commit/discard.
-        if (type !== 'quiet' && type !== 'impersonate') {
+        if (type !== 'quiet') {
             const dispatchEvent = {
                 type,
                 isContinue,
@@ -9612,7 +9429,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                     type,
                     handle: dispatchEvent.takeoverHandle,
                     isContinue,
-                    isImpersonate,
+                    isImpersonate: false,
                     genEpoch,
                     myAbortController: abortController,
                     getAbortController: () => abortController,
@@ -9673,7 +9490,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                 }
                 let messageChunk = cleanUpMessage({
                     getMessage: getMessage,
-                    isImpersonate: isImpersonate,
+                    isImpersonate: false,
                     isContinue: isContinue,
                     displayIncompleteSentences: false,
                 });
@@ -9745,12 +9562,11 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
                 if (isStreamFinished) {
                     const streamFinishReason = streamProcessor.finishReason ?? null;
-                    const willContinuePausedTurn = !isImpersonate
-                        && streamFinishReason === 'pause_turn'
+                    const willContinuePausedTurn = streamFinishReason === 'pause_turn'
                         && depth < ToolManager.RECURSE_LIMIT
                         && Array.isArray(streamProcessor.nativeContentBlocks)
                         && streamProcessor.nativeContentBlocks.length > 0;
-                    const willAutoContinue = willContinuePausedTurn || (!streamProcessor.showingToolCallPreview && shouldAutoContinueOnTruncated(streamFinishReason, isImpersonate));
+                    const willAutoContinue = willContinuePausedTurn || (!streamProcessor.showingToolCallPreview && shouldAutoContinueOnTruncated(streamFinishReason, false));
                     if (willAutoContinue) {
                         // Middle round of an auto-continue-on-truncated chain.
                         // Finalize DOM / chat[i].mes state locally but do NOT
@@ -9808,7 +9624,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                         });
                     }
                     if (!streamProcessor.showingToolCallPreview) {
-                        triggerAutoContinue(messageChunk, isImpersonate);
+                        triggerAutoContinue(messageChunk, false);
                     }
                     return Object.defineProperties(new String(getMessage), {
                         'messageChunk': { value: messageChunk },
@@ -9889,7 +9705,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
         messageChunk = cleanUpMessage({
             getMessage: getMessage,
-            isImpersonate: isImpersonate,
+            isImpersonate: false,
             isContinue: isContinue,
             displayIncompleteSentences: false,
         });
@@ -9910,18 +9726,12 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         const displayIncomplete = type === 'quiet' && !quietToLoud;
         getMessage = cleanUpMessage({
             getMessage: getMessage,
-            isImpersonate: isImpersonate,
+            isImpersonate: false,
             isContinue: isContinue,
             displayIncompleteSentences: displayIncomplete,
         });
 
-        if (isImpersonate) {
-            if (isStaleEpoch()) {
-                return;
-            }
-            $('#send_textarea').val(getMessage)[0].dispatchEvent(new Event('input', { bubbles: true }));
-            await eventSource.emit(event_types.IMPERSONATE_READY, getMessage);
-        } else if (type == 'quiet') {
+        if (type == 'quiet') {
             if (!isStaleEpoch()) {
                 unblockThisGeneration(type);
             }
@@ -9933,12 +9743,11 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             // observe one MESSAGE_RECEIVED / CHARACTER_MESSAGE_RENDERED for
             // the merged final message, not one per intermediate round.
             const nonStreamFinishReason = data?.choices?.[0]?.finish_reason ?? null;
-            const willContinuePausedTurn = !isImpersonate
-                && nonStreamFinishReason === 'pause_turn'
+            const willContinuePausedTurn = nonStreamFinishReason === 'pause_turn'
                 && depth < ToolManager.RECURSE_LIMIT
                 && Array.isArray(nativeContentBlocks)
                 && nativeContentBlocks.length > 0;
-            const willAutoContinue = willContinuePausedTurn || shouldAutoContinueOnTruncated(nonStreamFinishReason, isImpersonate);
+            const willAutoContinue = willContinuePausedTurn || shouldAutoContinueOnTruncated(nonStreamFinishReason, false);
             // Same contract as the streaming stamp: a tool round with no
             // provider reason must not look like a legacy close.
             const stampedFinishReason = nonStreamFinishReason
@@ -10041,8 +9850,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         // luker_generation_id is a protocol-layer ack/dedup token now — passed
         // as a separate request body field, never glued to chat[i].extra.
         const serverPersistedReply = isLastLukerReplyPersistedByServerForApi();
-        const canUseIncrementalAppend = !isImpersonate
-            && type === 'normal'
+        const canUseIncrementalAppend = type === 'normal'
             && chat.length > 0
             && !chat[chat.length - 1]?.is_user
             && !serverPersistedReply;
@@ -10078,7 +9886,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             // saveReply branch (before persistence) so it can suppress emits +
             // skip persistence for chain-middle rounds. Only the length
             // heuristic runs here on the chain-final round.
-            triggerAutoContinue(messageChunk, isImpersonate);
+            triggerAutoContinue(messageChunk, false);
         }
 
         // Don't break the API chain that expects a single string in return
@@ -11467,6 +11275,7 @@ async function processImageAttachment(message, { imageUrls }) {
         return;
     }
 
+    const savedImages = [];
     for (const [index, imageUrl] of imageUrls.filter(onlyUnique).entries()) {
         if (!imageUrl) {
             continue;
@@ -11477,8 +11286,23 @@ async function processImageAttachment(message, { imageUrls }) {
             const fileName = `inline_image_${Date.now().toString()}_${index}`;
             const [mime, base64] = /^data:(.*?);base64,(.*)$/.exec(imageUrl).slice(1);
             url = await saveBase64AsFile(base64, message.name, fileName, mime.split('/')[1]);
+            if (url) {
+                savedImages.push({ mimeType: mime, data: base64, url });
+            }
         }
         saveImageToMessage({ image: url, inline: true }, message);
+    }
+
+    if (savedImages.length > 0) {
+        if (Array.isArray(message?.extra?.native_parts)) {
+            message.extra.native_parts = compactNativePartsWithSavedImages(message.extra.native_parts, savedImages);
+        }
+        const activeSwipeExtra = Number.isInteger(message?.swipe_id)
+            ? message?.swipe_info?.[message.swipe_id]?.extra
+            : null;
+        if (Array.isArray(activeSwipeExtra?.native_parts)) {
+            activeSwipeExtra.native_parts = compactNativePartsWithSavedImages(activeSwipeExtra.native_parts, savedImages);
+        }
     }
 }
 
@@ -12444,16 +12268,18 @@ export async function renameCharacter(name = null, { silent = false, renameChats
  * the Replace / Update flow.
  *
  * @param {number|string} characterId Character array index.
- * @param {string} newValue New display name.
+ * @param {string} newValue Display name.
  * @param {object} [options]
- * @param {boolean} [options.silent=false] Suppress prompts.
+ * @param {boolean} [options.silent=false] Suppress prompts and toasts.
  * @param {boolean?} [options.renameChats=null] Rename past chats; null prompts when not silent.
  * @param {string} [options.previousDisplayName=''] Old display name, used to match auto-generated chat file names.
  * @param {boolean} [options.renameChatFiles=false] Rename auto-generated chat files to the new name.
+ * @param {boolean} [options.deferSelection=false] Skip selecting/reloading the renamed character when the caller opens the chat itself.
  * @returns {Promise<string>} New avatar file name.
  */
-async function performCharacterRename(characterId, newValue, { silent = false, renameChats = null, previousDisplayName = '', renameChatFiles = false } = {}) {
+async function performCharacterRename(characterId, newValue, { silent = false, renameChats = null, previousDisplayName = '', renameChatFiles = false, deferSelection = false } = {}) {
     const oldAvatar = characters[characterId].avatar;
+    const previousChatPointer = String(characters[characterId]?.chat || '');
     const body = JSON.stringify({ avatar_url: oldAvatar, new_name: newValue });
     const response = await fetch('/api/characters/rename', {
         method: 'POST',
@@ -12495,12 +12321,27 @@ async function performCharacterRename(characterId, newValue, { silent = false, r
         saveSettingsDebounced();
     }
 
+    // Migrate per-character alert flags keyed by avatar filename so renaming
+    // or replacing with a new name does not re-trigger first-open alerts.
+    if (oldAvatar && newAvatar && oldAvatar !== newAvatar) {
+        for (const [oldKey, newKey] of [
+            [`AlertWI_${oldAvatar}`, `AlertWI_${newAvatar}`],
+            [`mediaWarningShown:${oldAvatar}`, `mediaWarningShown:${newAvatar}`],
+        ]) {
+            const existing = accountStorage.getItem(oldKey);
+            if (existing !== null) {
+                accountStorage.setItem(newKey, existing);
+                accountStorage.removeItem(oldKey);
+            }
+        }
+    }
+
     await eventSource.emit(event_types.CHARACTER_RENAMED, oldAvatar, newAvatar);
 
-    // Unload current character
+    // Unload current character and reload the characters list without firing
+    // an intermediate chat load before past chats and bindings settle.
     setCharacterId(undefined);
-    // Reload characters list
-    await getCharacters();
+    await getCharacters({ selectActiveCharacter: false });
 
     // Find newly renamed character
     const newChId = characters.findIndex(c => c.avatar == newAvatar);
@@ -12509,15 +12350,11 @@ async function performCharacterRename(characterId, newValue, { silent = false, r
         throw new Error('Newly renamed character was lost?');
     }
 
-    // Select the character after the renaming
-    await selectCharacterById(newChId, { skipSwitchGuard: true });
-
-    // Async delay to update UI
-    await delay(1);
-
-    if (this_chid === undefined) {
-        throw new Error('New character not selected');
+    if (previousChatPointer && !characters[newChId].chat) {
+        characters[newChId].chat = previousChatPointer;
     }
+
+    setCharacterId(newChId);
 
     // Also rename as a group member
     await renameGroupMember(oldAvatar, newAvatar, newValue.toString());
@@ -12533,10 +12370,26 @@ async function performCharacterRename(characterId, newValue, { silent = false, r
 
     if (renamePastChatsConfirm) {
         await renamePastChats(oldAvatar, newAvatar, newValue, previousDisplayName, { renameChatFiles });
-        await reloadCurrentChat();
-        toastr.success(t`Character renamed and past chats updated!`, t`Rename Character`);
-    } else {
-        toastr.success(t`Character renamed!`, t`Rename Character`);
+    }
+
+    if (!deferSelection) {
+        // Clear this_chid briefly so selectCharacterById loads the renamed
+        // character's chat cleanly once.
+        setCharacterId(undefined);
+        await selectCharacterById(newChId, { skipSwitchGuard: true });
+        await delay(1);
+
+        if (this_chid === undefined) {
+            throw new Error('New character not selected');
+        }
+    }
+
+    if (!silent) {
+        if (renamePastChatsConfirm) {
+            toastr.success(t`Character renamed and past chats updated!`, t`Rename Character`);
+        } else {
+            toastr.success(t`Character renamed!`, t`Rename Character`);
+        }
     }
 
     return newAvatar;
@@ -12565,6 +12418,7 @@ async function renameReplacedCharacter(oldAvatar, newValue, previousDisplayName)
             renameChats: true,
             previousDisplayName,
             renameChatFiles: true,
+            deferSelection: true,
         });
     } catch (error) {
         console.error('Renaming replaced character error:', error);
@@ -12574,117 +12428,52 @@ async function renameReplacedCharacter(oldAvatar, newValue, previousDisplayName)
 }
 
 async function renamePastChats(oldAvatar, newAvatar, newName, previousDisplayName = '', { renameChatFiles = false } = {}) {
-    const pastChats = await getPastCharacterChats();
-    const oldPrefix = renameChatFiles && previousDisplayName ? `${previousDisplayName} - ` : '';
+    const activeChatBefore = String(characters[this_chid]?.chat || '').replace(/\.jsonl$/i, '');
+    const response = await fetch('/api/chats/rename-character', {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({
+            avatar_url: newAvatar,
+            new_name: newName,
+            previous_display_name: previousDisplayName,
+            rename_chat_files: Boolean(renameChatFiles),
+            active_chat: activeChatBefore,
+        }),
+        cache: 'no-cache',
+    });
 
-    for (const { file_name } of pastChats) {
-        try {
-            const fileNameWithoutExtension = file_name.replace(/\.jsonl$/i, '');
-            const getChatResponse = await fetch('/api/chats/get', {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({
-                    ch_name: newName,
-                    file_name: fileNameWithoutExtension,
-                    avatar_url: newAvatar,
-                }),
-                cache: 'no-cache',
-            });
+    if (!response.ok) {
+        throw new Error('Could not update past chats for renamed character');
+    }
 
-            if (!getChatResponse.ok) {
-                continue;
-            }
-
-            const currentChat = await getChatResponse.json();
-            if (!Array.isArray(currentChat) || currentChat.length === 0) {
-                continue;
-            }
-
-            const previousMessages = currentChat.slice(1).map(message => cloneAsJsonWire(message));
-            for (let lineIndex = 1; lineIndex < currentChat.length; lineIndex++) {
-                const message = currentChat[lineIndex];
-                if (message?.is_user || message?.is_system || message?.extra?.type == system_message_types.NARRATOR) {
-                    continue;
-                }
-                if (message?.name === undefined) {
-                    continue;
-                }
-
-                const nextMessage = { ...message, name: newName };
-                currentChat[lineIndex] = nextMessage;
-            }
-
-            const operations = await buildChatMessagePatchOperations(previousMessages, currentChat.slice(1));
-
-            if (operations.length > 0) {
-                await eventSource.emit(event_types.CHARACTER_RENAMED_IN_PAST_CHAT, currentChat, oldAvatar, newAvatar);
-
-                const patchResponse = await fetch('/api/chats/patch', {
-                    method: 'POST',
-                    headers: getRequestHeaders(),
-                    body: JSON.stringify({
-                        ch_name: newName,
-                        file_name: fileNameWithoutExtension,
-                        avatar_url: newAvatar,
-                        operations,
-                        chat_metadata: currentChat?.[0]?.chat_metadata || {},
-                        integrity: currentChat?.[0]?.chat_metadata?.integrity,
-                    }),
-                    cache: 'no-cache',
-                });
-
-                if (!patchResponse.ok) {
-                    throw new Error('Could not patch chat');
-                }
-            }
-
-            // Auto-generated chat files carry the character name as their
-            // prefix. Rename only those; user-named chat files stay put.
-            if (!oldPrefix || !fileNameWithoutExtension.startsWith(oldPrefix)) {
-                continue;
-            }
-
-            const renamedBase = `${newName} - ${fileNameWithoutExtension.slice(oldPrefix.length)}`;
-            if (renamedBase === fileNameWithoutExtension) {
-                continue;
-            }
-
-            const renameResponse = await fetch('/api/chats/rename', {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({
-                    avatar_url: newAvatar,
-                    original_file: `${fileNameWithoutExtension}.jsonl`,
-                    renamed_file: `${renamedBase}.jsonl`,
-                }),
-                cache: 'no-cache',
-            });
-
-            if (!renameResponse.ok) {
-                throw new Error('Could not rename chat file');
-            }
-
-            const renameData = await renameResponse.json();
-            const finalBase = renameData?.sanitizedFileName
-                ? String(renameData.sanitizedFileName).replace(/\.jsonl$/i, '')
-                : renamedBase;
-
-            if (String(characters[this_chid]?.chat || '').replace(/\.jsonl$/i, '') === fileNameWithoutExtension) {
-                characters[this_chid].chat = finalBase;
-                $('#selected_chat_pole').val(finalBase);
-                await updateRemoteChatName(this_chid, finalBase);
-            }
-
-            await eventSource.emit(event_types.CHAT_RENAMED, {
-                avatarId: newAvatar,
-                groupId: null,
-                oldFileName: `${fileNameWithoutExtension}.jsonl`,
-                newFileName: `${finalBase}.jsonl`,
-            });
-        } catch (error) {
-            toastr.error(t`Past chat could not be updated: ${file_name}`);
-            console.error(error);
+    const payload = await response.json();
+    const failedFiles = Array.isArray(payload?.failedFiles) ? payload.failedFiles : [];
+    for (const failed of failedFiles) {
+        const fileName = String(failed?.file_name || '');
+        if (fileName) {
+            toastr.error(t`Past chat could not be updated: ${fileName}`);
         }
+    }
+
+    const renamedFiles = Array.isArray(payload?.renamedFiles) ? payload.renamedFiles : [];
+    for (const entry of renamedFiles) {
+        const oldBase = String(entry?.oldBase || '').replace(/\.jsonl$/i, '');
+        const newBase = String(entry?.newBase || '').replace(/\.jsonl$/i, '');
+        if (!oldBase || !newBase) {
+            continue;
+        }
+
+        if (String(characters[this_chid]?.chat || '').replace(/\.jsonl$/i, '') === oldBase) {
+            characters[this_chid].chat = newBase;
+            $('#selected_chat_pole').val(newBase);
+        }
+
+        await eventSource.emit(event_types.CHAT_RENAMED, {
+            avatarId: newAvatar,
+            groupId: null,
+            oldFileName: `${oldBase}.jsonl`,
+            newFileName: `${newBase}.jsonl`,
+        });
     }
 }
 
@@ -12867,23 +12656,23 @@ function normalizeJsonObject(value) {
 
 let objectPatchWorker = null;
 let objectPatchWorkerSequence = 0;
-let objectPatchWorkerSettingsSeeded = false;
 const objectPatchWorkerPending = new Map();
 
 export function buildObjectPatchOperations(previousState, nextState, options = {}) {
     const maxOperations = Number.isInteger(options?.maxOperations) && options.maxOperations > 0
         ? options.maxOperations
         : 2000;
+    const alreadyNormalized = options?.alreadyNormalized === true;
     const next = isPlainObject(nextState) ? nextState : null;
     if (!next) {
         return [];
     }
     const previous = isPlainObject(previousState) ? previousState : {};
-    const operations = compareJsonPatch(previous, next);
+    const operations = compareJsonPatch(previous, next, { alreadyNormalized });
     if (operations.length > maxOperations) {
-        return [{ op: 'replace', path: '', value: cloneAsJsonWire(next) }];
+        return [{ op: 'replace', path: '', value: alreadyNormalized ? next : cloneAsJsonWire(next) }];
     }
-    return attachObjectPatchTests(previous, operations);
+    return attachDiffPatchTests(previous, operations);
 }
 
 function cleanupObjectPatchWorker(error = null) {
@@ -12891,7 +12680,7 @@ function cleanupObjectPatchWorker(error = null) {
         objectPatchWorker.terminate();
         objectPatchWorker = null;
     }
-    objectPatchWorkerSettingsSeeded = false;
+    settingsSnapshotStore.markWorkerReset();
 
     if (objectPatchWorkerPending.size === 0) {
         return;
@@ -12962,10 +12751,11 @@ async function buildObjectPatchOperationsWithWorker(previousState, nextState, op
         ? options.timeoutMs
         : 15000;
     const attachTests = options?.attachTests !== false;
+    const alreadyNormalized = options?.alreadyNormalized === true;
 
     const worker = ensureObjectPatchWorker();
     if (!worker) {
-        return buildObjectPatchOperations(previousState, nextState, { maxOperations });
+        return buildObjectPatchOperations(previousState, nextState, { maxOperations, alreadyNormalized });
     }
 
     return await new Promise((resolve, reject) => {
@@ -12978,7 +12768,7 @@ async function buildObjectPatchOperationsWithWorker(previousState, nextState, op
         objectPatchWorkerPending.set(id, { resolve, reject, timeoutId });
 
         try {
-            worker.postMessage({ id, previousState, nextState, maxOperations, attachTests });
+            worker.postMessage({ id, previousState, nextState, maxOperations, attachTests, alreadyNormalized });
         } catch (error) {
             clearTimeout(timeoutId);
             objectPatchWorkerPending.delete(id);
@@ -12991,6 +12781,7 @@ export async function buildObjectPatchOperationsAsync(previousState, nextState, 
     const maxOperations = Number.isInteger(options?.maxOperations) && options.maxOperations > 0
         ? options.maxOperations
         : 2000;
+    const alreadyNormalized = options?.alreadyNormalized === true;
     const next = isPlainObject(nextState) ? nextState : null;
     if (!next) {
         return [];
@@ -13002,7 +12793,7 @@ export async function buildObjectPatchOperationsAsync(previousState, nextState, 
         return await buildObjectPatchOperationsWithWorker(previous, next, options);
     } catch (error) {
         console.warn('Falling back to synchronous object patch diff', error);
-        return buildObjectPatchOperations(previous, next, { maxOperations });
+        return buildObjectPatchOperations(previous, next, { maxOperations, alreadyNormalized });
     }
 }
 
@@ -13036,9 +12827,7 @@ async function diffSerializedSettingsWithWorker(previousSnapshot, nextSerialized
                 nextSerialized,
                 maxOperations,
                 attachTests: true,
-                ...(objectPatchWorkerSettingsSeeded
-                    ? {}
-                    : { previousSerialized: JSON.stringify(previousSnapshot) }),
+                ...settingsSnapshotStore.getWorkerSeedPayload(previousSnapshot),
             });
         } catch (error) {
             clearTimeout(timeoutId);
@@ -13047,7 +12836,7 @@ async function diffSerializedSettingsWithWorker(previousSnapshot, nextSerialized
         }
     });
 
-    objectPatchWorkerSettingsSeeded = true;
+    settingsSnapshotStore.markWorkerSeeded();
     return {
         operations,
         commit() {
@@ -13096,6 +12885,50 @@ function getJsonPointerValue(root, path) {
     return { found: true, value: cursor };
 }
 
+function attachDiffPatchTests(previousState, operations) {
+    const sourceOperations = Array.isArray(operations)
+        ? operations.filter(op => op && typeof op === 'object')
+        : [];
+    if (sourceOperations.length === 0) {
+        return sourceOperations;
+    }
+
+    let lastTestedPath = null;
+    /** @type {object[]} */
+    const guardedOperations = [];
+
+    for (const operation of sourceOperations) {
+        const opName = String(operation.op || '').trim().toLowerCase();
+        const path = typeof operation.path === 'string' ? operation.path : null;
+        if (opName === 'test') {
+            guardedOperations.push(operation);
+            if (typeof path === 'string') {
+                lastTestedPath = path;
+            }
+            continue;
+        }
+
+        const shouldAddTest = (opName === 'replace' || opName === 'remove')
+            && typeof path === 'string'
+            && path !== lastTestedPath;
+        if (shouldAddTest) {
+            const resolved = getJsonPointerValue(previousState, path);
+            if (resolved.found) {
+                guardedOperations.push(createPatchTestOperation(path, resolved.value));
+                lastTestedPath = path;
+            }
+        }
+
+        guardedOperations.push(operation);
+
+        if (opName === 'add' || opName === 'remove') {
+            lastTestedPath = null;
+        }
+    }
+
+    return guardedOperations;
+}
+
 function attachObjectPatchTests(previousState, operations) {
     const sourceOperations = Array.isArray(operations)
         ? operations.filter(op => op && typeof op === 'object')
@@ -13126,11 +12959,7 @@ function attachObjectPatchTests(previousState, operations) {
         if (shouldAddTest) {
             const resolved = getJsonPointerValue(workingState, path);
             if (resolved.found) {
-                guardedOperations.push({
-                    op: 'test',
-                    path,
-                    value: cloneAsJsonWire(resolved.value),
-                });
+                guardedOperations.push(createPatchTestOperation(path, resolved.value));
                 lastTestedPath = path;
             }
         }
@@ -13138,7 +12967,7 @@ function attachObjectPatchTests(previousState, operations) {
         guardedOperations.push(operation);
 
         try {
-            const patchResult = applyJsonPatch(workingState, [operation], true, false);
+            const patchResult = applyJsonPatch(workingState, [operation], true, true);
             workingState = patchResult?.newDocument;
         } catch {
             // Keep operation list intact even if local simulation fails.
@@ -13165,15 +12994,34 @@ function extractTopMessageIndexFromPath(path) {
 }
 
 function attachChatMessagePatchTests(previousMessages, operations) {
-    const baseMessages = Array.isArray(previousMessages) ? cloneAsJsonWire(previousMessages) : null;
     const sourceOperations = Array.isArray(operations)
         ? operations.filter(op => op && typeof op === 'object')
         : [];
-    if (!Array.isArray(baseMessages) || sourceOperations.length === 0) {
+    if (!Array.isArray(previousMessages) || sourceOperations.length === 0) {
         return sourceOperations;
     }
 
-    let workingMessages = baseMessages;
+    // Shallow-copy the message array and lazily clone only touched message
+    // entries before mutating in place (WeakSet tracks cloned object identities
+    // so array shifts from add/remove never confuse ownership). Passing
+    // mutateDocument=true on single-op applyJsonPatch avoids O(messages * ops)
+    // full-chat deep cloning on large chats.
+    let workingMessages = previousMessages.slice();
+    const clonedMessages = new WeakSet();
+    const ensureMessageCloned = (idx) => {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= workingMessages.length) {
+            return;
+        }
+        const entry = workingMessages[idx];
+        if (entry && typeof entry === 'object' && !clonedMessages.has(entry)) {
+            const cloned = cloneAsJsonWire(entry);
+            workingMessages[idx] = cloned;
+            if (cloned && typeof cloned === 'object') {
+                clonedMessages.add(cloned);
+            }
+        }
+    };
+
     let lastTestedIndex = null;
     /** @type {object[]} */
     const guardedOperations = [];
@@ -13197,6 +13045,7 @@ function attachChatMessagePatchTests(previousMessages, operations) {
             && index !== lastTestedIndex;
 
         if (shouldAddTest) {
+            ensureMessageCloned(index);
             guardedOperations.push({
                 op: 'test',
                 path: `/${index}`,
@@ -13212,8 +13061,16 @@ function attachChatMessagePatchTests(previousMessages, operations) {
 
         guardedOperations.push(operation);
 
+        if (Number.isInteger(index)) {
+            ensureMessageCloned(index);
+        } else if (opName !== 'add' || operation.path !== '/-') {
+            for (let i = 0; i < workingMessages.length; i++) {
+                ensureMessageCloned(i);
+            }
+        }
+
         try {
-            const patchResult = applyJsonPatch(workingMessages, [operation], true, false);
+            const patchResult = applyJsonPatch(workingMessages, [operation], true, true);
             if (Array.isArray(patchResult?.newDocument)) {
                 workingMessages = patchResult.newDocument;
             }
@@ -13229,13 +13086,15 @@ function attachChatMessagePatchTests(previousMessages, operations) {
     return guardedOperations;
 }
 
-export async function buildChatMessagePatchOperations(previousMessages, nextMessages) {
+export async function buildChatMessagePatchOperations(previousMessages, nextMessages, { nextIsWireForm = false } = {}) {
     const previous = Array.isArray(previousMessages) ? previousMessages : [];
     // Wire-form the next side so compare matches what server would see, not
     // the structured shape that mutated chat[] still carries (sparse slots,
-    // undefined fields). previous is already wire-form because
-    // rememberChatMessageSnapshot writes it that way.
-    const next = Array.isArray(nextMessages) ? cloneAsJsonWire(nextMessages) : [];
+    // undefined fields). Callers that already froze a wire-form snapshot via
+    // cloneAsJsonWire can opt out of a second full-chat clone.
+    const next = Array.isArray(nextMessages)
+        ? (nextIsWireForm ? nextMessages : cloneAsJsonWire(nextMessages))
+        : [];
     let operations;
     try {
         operations = await buildObjectPatchOperationsWithWorker(previous, next, {
@@ -13286,13 +13145,13 @@ export function getChatMetadataSnapshot(target = null) {
     return chatIntegrityStore.getMetadataSnapshot(resolveChatStateTarget(target));
 }
 
-function rememberChatMessageSnapshot(target = resolveChatStateTarget(), messages = chat) {
-    chatIntegrityStore.rememberMessageSnapshot(target, messages);
+function rememberChatMessageSnapshot(target = resolveChatStateTarget(), messages = chat, options = undefined) {
+    chatIntegrityStore.rememberMessageSnapshot(target, messages, options);
 }
 
-export function seedChatMessageSnapshot(target = null, messages = chat) {
+export function seedChatMessageSnapshot(target = null, messages = chat, options = undefined) {
     const resolvedTarget = resolveChatStateTarget(target);
-    rememberChatMessageSnapshot(resolvedTarget, messages);
+    rememberChatMessageSnapshot(resolvedTarget, messages, options);
 }
 
 export function getChatMessageSnapshot(target = null) {
@@ -15343,14 +15202,14 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
         const previousMessages = chatIntegrityStore.getRawMessageSnapshot(writeTarget);
 
         if (!effectiveForce && Array.isArray(previousMessages)) {
-            const operations = await buildChatMessagePatchOperations(previousMessages, trimmedChat);
+            const operations = await buildChatMessagePatchOperations(previousMessages, trimmedChat, { nextIsWireForm: true });
 
             if (operations.length > 0) {
                 refreshSnapshotIntegrityFromActiveLive(writeTarget, metadata);
                 // Commit the snapshot to the projected post-patch state BEFORE the fetch so the
                 // snapshot reflects what BE will hold once it applies our ops, not whatever chat[]
                 // has been mutated into by plugins while we await.
-                rememberChatMessageSnapshot(writeTarget, trimmedChat);
+                rememberChatMessageSnapshot(writeTarget, trimmedChat, { takeOwnership: true });
                 const patchResult = await fetch('/api/chats/patch', {
                     method: 'POST',
                     cache: 'no-cache',
@@ -15404,14 +15263,14 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
                                 applyServerChatSnapshot(conflictSnapshot.snapshot, metadata);
                             }
                         }
-                        await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: cloneAsJsonWire(trimmedChat) ?? trimmedChat } });
+                        await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat } });
                         return;
                     }
                 }
             } else {
-                const metadataSaved = await saveChatMetadataInternal(withMetadata, _retryAttempt, { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: cloneAsJsonWire(trimmedChat) ?? trimmedChat });
+                const metadataSaved = await saveChatMetadataInternal(withMetadata, _retryAttempt, { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat });
                 if (metadataSaved) {
-                    rememberChatMessageSnapshot(writeTarget, trimmedChat);
+                    rememberChatMessageSnapshot(writeTarget, trimmedChat, { takeOwnership: true });
                     return;
                 }
             }
@@ -15420,8 +15279,8 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
         refreshSnapshotIntegrityFromActiveLive(writeTarget, metadata);
         // Same pre-await commit as the patch path: snapshot must represent what we are sending,
         // not whatever chat[] looks like after plugins mutate it during the round-trip.
-        rememberChatMessageSnapshot(writeTarget, trimmedChat);
-        const result = await fetch('/api/chats/save', {
+        rememberChatMessageSnapshot(writeTarget, trimmedChat, { takeOwnership: true });
+        const saveChatRequest = await compressRequest({
             method: 'POST',
             cache: 'no-cache',
             headers: getRequestHeaders(),
@@ -15433,6 +15292,7 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
                 force: effectiveForce,
             }),
         });
+        const result = await fetch('/api/chats/save', saveChatRequest);
 
         if (result.ok) {
             const payload = await result.json().catch(() => null);
@@ -15472,7 +15332,7 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
                         applyServerChatSnapshot(conflictSnapshot.snapshot, metadata);
                     }
                 }
-                await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: cloneAsJsonWire(trimmedChat) ?? trimmedChat } });
+                await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat } });
                 return;
             }
         }
@@ -15869,7 +15729,7 @@ async function getChatResult(isCurrent = () => true) {
     // The display lane resolves preset-scoped regex rules while printing, so
     // the card-bound preset has to be in effect before this render. The
     // CHAT_CHANGED handler that applies it runs after printMessages.
-    await maybeApplyCharacterBoundPreset();
+    await maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext: true });
     if (!isCurrent()) return;
     await printMessages();
     if (!isCurrent()) return;
@@ -16115,7 +15975,7 @@ export function changeMainAPI(api = null) {
     setupChatCompletionPromptManager(oai_settings);
     forceCharacterEditorTokenize();
     if (initialStartupReady) {
-        void warmPreloadFullSettings({ apiIds: [activePresetApiId({ main_api })] });
+        void ensureActivePresetHydratedForApi(activePresetApiId({ main_api }));
     }
 }
 
@@ -16428,17 +16288,81 @@ function collectHydratedPresetNamesByApi() {
     };
 }
 
+const TEMPLATE_API_IDS = Object.freeze(['context', 'instruct', 'sysprompt', 'reasoning']);
+
+async function hydrateTemplateApi(apiId, { concurrency } = {}) {
+    try {
+        switch (apiId) {
+            case 'context':
+                await ensureAllContextPresetsHydrated({ concurrency });
+                return true;
+            case 'instruct':
+                await ensureAllInstructPresetsHydrated({ concurrency });
+                return true;
+            case 'sysprompt':
+                await ensureAllSystemPromptsHydrated({ concurrency });
+                return true;
+            case 'reasoning':
+                await ensureAllReasoningTemplatesHydrated({ concurrency });
+                return true;
+            default:
+                return true;
+        }
+    } catch (error) {
+        console.warn(`Deferred template preload failed for "${apiId}"`, error);
+        return false;
+    }
+}
+
+async function ensureActivePresetHydratedForApi(apiId) {
+    try {
+        switch (apiId) {
+            case 'openai':
+                if (oai_settings.preset_settings_openai) {
+                    await ensureOpenAIPresetHydrated(oai_settings.preset_settings_openai);
+                }
+                break;
+            case 'kobold':
+                if (kai_settings.preset_settings && kai_settings.preset_settings !== 'gui') {
+                    await ensureKoboldPresetHydrated(kai_settings.preset_settings);
+                }
+                break;
+            case 'novel':
+                if (nai_settings.preset_settings_novel) {
+                    await ensureNovelPresetHydrated(nai_settings.preset_settings_novel);
+                }
+                break;
+            case 'textgenerationwebui':
+                if (textgen_settings.preset) {
+                    await ensureTextGenPresetHydrated(textgen_settings.preset);
+                }
+                break;
+            default:
+                break;
+        }
+    } catch (error) {
+        console.error(`[script] Failed to hydrate active preset for "${apiId}":`, error);
+    }
+}
+
 async function warmPreloadFullSettings({
     apiIds = PRESET_API_IDS,
+    templateApis = [],
     concurrency = BACKGROUND_PRELOAD_CONCURRENCY,
 } = {}) {
     const requestedApis = Array.from(new Set(
         (Array.isArray(apiIds) ? apiIds : PRESET_API_IDS)
             .filter(apiId => PRESET_API_IDS.includes(apiId)),
     ));
-    if (requestedApis.length === 0) {
+    const requestedTemplates = Array.from(new Set(
+        (Array.isArray(templateApis) ? templateApis : [])
+            .filter(apiId => TEMPLATE_API_IDS.includes(apiId)),
+    ));
+    if (requestedApis.length === 0 && requestedTemplates.length === 0) {
         return true;
     }
+
+    const templatePromises = requestedTemplates.map((apiId) => hydrateTemplateApi(apiId, { concurrency }));
 
     const inFlightPromises = new Set();
     const apisToLoad = [];
@@ -16455,10 +16379,10 @@ async function warmPreloadFullSettings({
     }
 
     if (apisToLoad.length === 0) {
-        if (inFlightPromises.size === 0) {
+        if (inFlightPromises.size === 0 && templatePromises.length === 0) {
             return true;
         }
-        const settled = await Promise.all([...inFlightPromises]);
+        const settled = await Promise.all([...inFlightPromises, ...templatePromises]);
         return settled.every(Boolean);
     }
 
@@ -16489,16 +16413,14 @@ async function warmPreloadFullSettings({
         presetApiPreloadPromises.set(apiId, batchPromise);
     }
 
-    const settled = await Promise.all([...inFlightPromises, batchPromise]);
+    const settled = await Promise.all([...inFlightPromises, batchPromise, ...templatePromises]);
     return settled.every(Boolean);
 }
 
 export async function ensureFullSettingsLoaded() {
-    if (PRESET_API_IDS.every(apiId => loadedPresetApis.has(apiId))) {
-        return true;
-    }
     return warmPreloadFullSettings({
         apiIds: PRESET_API_IDS,
+        templateApis: TEMPLATE_API_IDS,
         concurrency: BULK_RESOURCE_READ_CONCURRENCY,
     });
 }
@@ -16507,6 +16429,7 @@ export async function getSettings(options = {}) {
     let onboardingTask = null;
     const useBootstrap = options?.bootstrap === true;
     const suppliedPayload = options?.payload;
+    const establishSnapshotBaseline = suppliedPayload == null || options?.snapshotBaseline === true;
     const publication = settingsReadPublication;
     const pendingSaveAtStart = settingsSaveCoordinator.getInFlightPromise();
     const isOverlapped = () => suppliedPayload == null && (publication !== settingsReadPublication || pendingSaveAtStart || settingsSaveCoordinator.getInFlightPromise());
@@ -16528,6 +16451,7 @@ export async function getSettings(options = {}) {
         return;
     }
     rememberSettingsSnapshot(null);
+    persistedSettingsSynced = false;
 
     if (useBootstrap) {
         loadedPresetApis.clear();
@@ -16537,11 +16461,12 @@ export async function getSettings(options = {}) {
 
     if (data.result != 'file not find' && data.settings) {
         settings = JSON.parse(data.settings);
-        // Only a complete server load establishes a stored baseline. Bootstrap
-        // and caller-supplied payloads use a full save to establish authority.
-        // Capture before loaders and subscribers normalize or edit settings.
-        if (!useBootstrap && suppliedPayload == null) {
-            rememberSettingsSnapshot(settings);
+        // `loadSettingsEnvelope({ bootstrap: true })` loads the complete
+        // `settings.json` document (only external presets/themes/quick-replies
+        // are deferred). Capture the server baseline before loaders and
+        // subscribers normalize or edit live settings.
+        if (establishSnapshotBaseline && !pendingSaveAtStart && !settingsSaveCoordinator.getInFlightPromise()) {
+            rememberSettingsSnapshot(settings, { serialized: data.settings });
         }
         if (settings.username !== undefined && settings.username !== '') {
             name1 = settings.username;
@@ -16551,6 +16476,8 @@ export async function getSettings(options = {}) {
         setFrontendConsoleDebugLoggingEnabled(Boolean(settings?.power_user?.frontend_debug_logging), { announce: false });
         accountStorage.init(settings?.accountStorage);
         await setUserControls(data.enable_accounts);
+        userControlsReady = true;
+        syncUpdateCenterControls();
         setRequestCompressionConfig(data.request_compression);
 
         // Allow subscribers to mutate settings
@@ -16678,6 +16605,9 @@ export async function getSettings(options = {}) {
                 .catch((error) => {
                     console.error('Onboarding failed', error);
                 });
+            firstRunOnboardingPromise = onboardingTask;
+        } else {
+            firstRunOnboardingPromise = Promise.resolve();
         }
     }
     await validateDisabledSamplers();
@@ -16696,37 +16626,15 @@ function primeCharactersSnapshot(snapshot) {
         : null;
 }
 
-function rememberSettingsSnapshot(nextSettings = null, { serialized = null, syncWorker = true } = {}) {
-    if (!isPlainObject(nextSettings)) {
-        settingsSnapshotCache = null;
-        objectPatchWorkerSettingsSeeded = false;
-        if (syncWorker && objectPatchWorker) {
-            try {
-                objectPatchWorker.postMessage({ action: 'setSnapshot', snapshotKey: 'settings', state: null });
-            } catch {
-                objectPatchWorkerSettingsSeeded = false;
-            }
-        }
-        return;
-    }
-    settingsSnapshotCache = structuredClone(nextSettings);
-    if (!syncWorker) {
-        return;
-    }
-    if (objectPatchWorker) {
-        try {
-            objectPatchWorker.postMessage({
-                action: 'setSnapshot',
-                snapshotKey: 'settings',
-                serialized: typeof serialized === 'string' ? serialized : JSON.stringify(nextSettings),
-            });
-            objectPatchWorkerSettingsSeeded = true;
-        } catch {
-            objectPatchWorkerSettingsSeeded = false;
-        }
-    } else {
-        objectPatchWorkerSettingsSeeded = false;
-    }
+let persistedSettingsSynced = false;
+
+function rememberSettingsSnapshot(nextSettings = null, { serialized = null, syncWorker = true, takeOwnership = false } = {}) {
+    settingsSnapshotStore.remember(nextSettings, {
+        serialized,
+        syncWorker,
+        takeOwnership,
+        worker: objectPatchWorker,
+    });
 }
 
 function getSettingsSnapshot() {
@@ -16735,10 +16643,7 @@ function getSettingsSnapshot() {
     // (only saveSettingsInternal) treat the result as read-only, so returning
     // the cached reference directly is safe and avoids one full deep clone of
     // the entire settings tree on every save.
-    if (isPlainObject(settingsSnapshotCache)) {
-        return settingsSnapshotCache;
-    }
-    return null;
+    return settingsSnapshotStore.get();
 }
 
 function normalizeSettingsSaveOptions(options = null) {
@@ -16800,10 +16705,6 @@ function buildRawSettingsObject() {
     };
 }
 
-function buildSettingsPayload() {
-    return cloneAsJsonWire(buildRawSettingsObject());
-}
-
 const settingsSaveCoordinator = createSettingsSaveCoordinator({
     isBlockedForImport: () => settingsSaveBlockedForImport,
     isSettingsReady: () => settingsReady,
@@ -16811,16 +16712,28 @@ const settingsSaveCoordinator = createSettingsSaveCoordinator({
     isTempResponseLengthCustomized: () => TempResponseLength.isCustomized(),
     restoreTempResponseLength: () => TempResponseLength.restore(null),
     normalizeOptions: normalizeSettingsSaveOptions,
-    buildSettingsPayload,
+    buildSettingsPayload: buildRawSettingsObject,
     captureCharacterBoundSettingsSave,
     getSettingsSnapshot,
     rememberSettingsSnapshot,
-    onSettingsPersisted: (nextSnapshot) => { settings = nextSnapshot; },
+    onSettingsPersisted: (nextSnapshot) => {
+        settings = nextSnapshot;
+        persistedSettingsSynced = true;
+    },
+    applyPersistedSettingsPatch: (operations, serialized) => {
+        if (persistedSettingsSynced && isPlainObject(settings)) {
+            settings = applyCommittedSnapshotOperations(settings, operations);
+        } else {
+            settings = JSON.parse(serialized);
+            persistedSettingsSynced = true;
+        }
+    },
     diffSerializedSettingsWithWorker,
     buildObjectPatchOperations,
     applyCommittedSnapshotOperations,
     shouldUseSettingsPatch,
     getRequestHeaders,
+    compressRequest,
     incrementReadPublication: () => { settingsReadPublication += 1; },
     emitSettingsUpdated: (payload) => eventSource.emit(event_types.SETTINGS_UPDATED, payload),
     notifySaveError: () => {
@@ -16901,10 +16814,14 @@ function updateMessage(div) {
     if (bias) {
         text = removeMacros(text);
     }
+    const previousMes = mes.mes;
     mes.mes = text;
     if (mes.swipe_id !== undefined) {
         ensureSwipes(mes);
         mes.swipes[mes.swipe_id] = text;
+    }
+    if (text !== previousMes) {
+        clearNativeReplayBlocks(mes);
     }
 
     if (mes?.is_system || mes?.is_user || mes.extra?.type === system_message_types.NARRATOR) {
@@ -16976,6 +16893,7 @@ function openMessageDelete(fromSlashCommand, deleteToolCalls = true) {
     if (fromSlashCommand || (!is_send_press) || (selected_group && !is_group_generating)) {
         $('#dialogue_del_mes').css('display', 'block');
         $('#send_form').css('display', 'none');
+        chatElement.addClass('delete_mode');
         $('.del_checkbox').each(function () {
             $(this).css('display', 'grid');
             $(this).parent().children('.for_checkbox').css('display', 'none');
@@ -17182,7 +17100,8 @@ async function messageEditDone(div) {
     }
     const editedMessageId = Number(this_edit_mes_id);
 
-    let { mesBlock, bias } = updateMessage(div);
+    let { mesBlock, bias, mes } = updateMessage(div);
+    clearNativeReplayBlocks(mes);
 
     const messageElement = chatElement.children('.mes').filter(`[mesid="${editedMessageId}"]`);
     messageElement.find('.mes_edit_buttons').css('display', 'none');
@@ -17376,7 +17295,7 @@ async function createNewCharacterChatForContext(context) {
         return '';
     }
 
-    const prefix = String(context?.characterName || getCharacterName(character) || name2 || neutralCharacterName).trim() || neutralCharacterName;
+    const prefix = sanitizeDefaultChatPrefix(context?.characterName || getCharacterName(character) || name2);
     const newChatName = `${prefix} - ${humanizedDateTime()}`;
 
     if (isCurrentChatFileActionContextActive(context)) {
@@ -17544,10 +17463,10 @@ export function select_rm_info(type, charId, previousCharId = null) {
     }
 
     if (type === 'char_delete') {
-        toastr.warning(t`Character Deleted: ${displayName}`);
+        toastr.warning(t`Character Deleted: ${displayName}`, '', { escapeHtml: true });
     }
     if (type === 'char_create') {
-        toastr.success(t`Character Created: ${displayName}`);
+        toastr.success(t`Character Created: ${displayName}`, '', { escapeHtml: true });
     }
     if (type === 'group_create') {
         toastr.success(t`Group Created`);
@@ -17557,7 +17476,7 @@ export function select_rm_info(type, charId, previousCharId = null) {
     }
 
     if (type === 'char_import') {
-        toastr.success(t`Character Imported: ${displayName}`);
+        toastr.success(t`Character Imported: ${displayName}`, '', { escapeHtml: true });
     }
 
     selectRightMenuWithAnimation('rm_characters_block');
@@ -18914,7 +18833,7 @@ async function persistCharacterDataLegacy(charId) {
     const depth = (ext.depth_prompt && typeof ext.depth_prompt === 'object') ? ext.depth_prompt : {};
     const formData = new FormData();
     formData.set('avatar_url', String(character.avatar || ''));
-    formData.set('ch_name', String(d.name || character.name || ''));
+    formData.set('ch_name', String(getCharacterName(character) || ''));
     formData.set('description', String(d.description || ''));
     formData.set('personality', String(d.personality || ''));
     formData.set('scenario', String(d.scenario || ''));
@@ -19763,9 +19682,10 @@ export async function swipe_right(event = null, { source, repeated, message } = 
  * @param {Map<File, string>} [data] Extra data to pass to the import function
  * @param {object} [options] Additional import options
  * @param {string} [options.preserveChat] Chat pointer of the card being replaced, kept on the stored card
- * @returns {Promise<void>}
+ * @param {boolean} [options.replaceMode=false] Skip fresh-import UI/event side effects when invoked from Replace / Update
+ * @returns {Promise<string[]>} Imported character avatar filenames
  */
-export async function processDroppedFiles(files, data = new Map(), { preserveChat = '' } = {}) {
+export async function processDroppedFiles(files, data = new Map(), { preserveChat = '', replaceMode = false } = {}) {
     const allowedMimeTypes = [
         'application/json',
         'image/png',
@@ -19794,13 +19714,15 @@ export async function processDroppedFiles(files, data = new Map(), { preserveCha
         }
     }
 
-    if (avatarFileNames.length > 0) {
+    if (!replaceMode && avatarFileNames.length > 0) {
         await importCharactersTags(avatarFileNames);
         selectImportedChar(avatarFileNames[avatarFileNames.length - 1]);
         for (const avatarFileName of avatarFileNames) {
             await eventSource.emit(event_types.CHARACTER_IMPORTED, { avatar: avatarFileName });
         }
     }
+
+    return avatarFileNames;
 }
 
 /**
@@ -20589,9 +20511,7 @@ export async function doNavbarIconClick() {
         // Set the height of "autoSetHeight" textareas within the drawer to their scroll height
         if (!CSS.supports('field-sizing', 'content')) {
             const textareas = $(this).closest('.drawer').find('.drawer-content textarea.autoSetHeight');
-            for (const textarea of textareas) {
-                await resetScrollHeight($(textarea));
-            }
+            resetScrollHeights(textareas);
         }
     } else if (drawerWasOpenAlready) {
         icon.toggleClass('closedIcon openIcon');
@@ -20811,6 +20731,7 @@ jQuery(async function () {
 
     initCharacterSearch();
     eventSource.on(event_types.CHAT_CHANGED, () => {
+        chatIntegrityStore.pruneInactiveSnapshots();
         void startLukerGenerationRecovery();
     });
     eventSource.on(event_types.GENERATION_STARTED, (type, _params, isDryRun) => {
@@ -22234,6 +22155,14 @@ jQuery(async function () {
                 is_send_press = true;
                 Generate('impersonate', buildOrFillAdditionalArgs());
             }
+        } else if (id == 'option_impersonate_settings') {
+            hideMenu();
+            await openImpersonateSettingsPopup({
+                context: getContext(),
+                powerUser: power_user,
+                saveSettingsDebounced,
+            });
+            return;
         } else if (id == 'option_continue') {
             if (swipeState == SWIPE_STATE.EDITING) {
                 toastr.warning(t`Confirm the edit to start a generation.`, t`You cannot send a message during a swipe-edit.`);
@@ -22273,6 +22202,7 @@ jQuery(async function () {
     $('#dialogue_del_mes_cancel').on('click', function () {
         $('#dialogue_del_mes').css('display', 'none');
         $('#send_form').css('display', css_send_form_display);
+        chatElement.removeClass('delete_mode');
         $('.del_checkbox').each(function () {
             $(this).css('display', 'none');
             $(this).parent().children('.for_checkbox').css('display', 'block');
@@ -22288,6 +22218,7 @@ jQuery(async function () {
     $('#dialogue_del_mes_ok').on('click', async function () {
         $('#dialogue_del_mes').css('display', 'none');
         $('#send_form').css('display', css_send_form_display);
+        chatElement.removeClass('delete_mode');
         $('.del_checkbox').each(function () {
             $(this).css('display', 'none');
             $(this).parent().children('.for_checkbox').css('display', 'block');
@@ -22317,6 +22248,7 @@ jQuery(async function () {
             await settleMessageDeleted(chat.length);
             await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
                 kind: 'delete',
+                deletedFromIndex: chat.length,
                 deletedPlayableSeqFrom: deletedPlayableCount > 0 ? deletedPlayablePrefix + 1 : null,
                 deletedPlayableSeqTo: deletedPlayableCount > 0 ? deletedPlayablePrefix + deletedPlayableCount : null,
                 deletedAssistantSeqFrom: deletedAssistantCount > 0 ? deletedAssistantPrefix + 1 : null,
@@ -22794,6 +22726,7 @@ jQuery(async function () {
             '.text_pole',
             '#toast-container',
             '.select2-dropdown',
+            '.luker-gpselect-panel',
         ];
 
         for (const id of forbiddenTargets) {
@@ -22833,9 +22766,7 @@ jQuery(async function () {
         // Set the height of "autoSetHeight" textareas within the inline-drawer to their scroll height
         if (!CSS.supports('field-sizing', 'content')) {
             const textareas = drawerContent.find('textarea.autoSetHeight');
-            for (const textarea of textareas) {
-                await resetScrollHeight($(textarea));
-            }
+            resetScrollHeights(textareas);
         }
     });
 
@@ -22927,6 +22858,7 @@ jQuery(async function () {
     document.addEventListener('click', function (e) {
         if (!(e.target instanceof HTMLElement)) return;
         if (e.target.matches('#OpenAllWIEntries')) {
+            flushPendingWorldEntries();
             document.querySelectorAll('#world_popup_entries_list .inline-drawer').forEach((/** @type {HTMLElement} */ drawer) => {
                 delay(0).then(() => toggleDrawer(drawer, true));
             });
@@ -23004,92 +22936,188 @@ jQuery(async function () {
             } break;
             case 'replace_update': {
                 let onlineUrl = getCharacterSource(this_chid);
-                const previousCharacter = (characters[this_chid] && typeof characters[this_chid] === 'object')
+                const cloneCharacterSnapshot = (character) => (character && typeof character === 'object')
                     ? (typeof structuredClone === 'function'
-                        ? structuredClone(characters[this_chid])
-                        : JSON.parse(JSON.stringify(characters[this_chid])))
+                        ? structuredClone(character)
+                        : JSON.parse(JSON.stringify(character)))
                     : null;
-                const previousAvatar = String(previousCharacter?.avatar || characters[this_chid]?.avatar || '').trim();
-                const previousBookName = String(previousCharacter?.data?.extensions?.world || '').trim();
-                let previousLorebookSnapshot = null;
-                if (previousBookName) {
-                    try {
-                        const response = await fetch('/api/worldinfo/get', {
-                            method: 'POST',
-                            headers: getRequestHeaders(),
-                            body: JSON.stringify({ name: previousBookName }),
-                            cache: 'no-cache',
-                        });
-                        if (response.ok) {
-                            const payload = await response.json();
-                            const entries = payload && typeof payload === 'object' && payload.entries && typeof payload.entries === 'object'
-                                ? payload.entries
-                                : {};
-                            previousLorebookSnapshot = {
-                                avatar: previousAvatar,
-                                characterName: String(getCharacterName(previousCharacter) || ''),
-                                bookName: previousBookName,
-                                entries,
-                                capturedAt: Date.now(),
-                            };
+
+                async function captureReplaceContext(character) {
+                    const snapshot = cloneCharacterSnapshot(character);
+                    const avatar = String(snapshot?.avatar || character?.avatar || '').trim();
+                    const bookName = String(snapshot?.data?.extensions?.world || '').trim();
+                    let lorebookSnapshot = null;
+                    if (bookName) {
+                        try {
+                            const response = await fetch('/api/worldinfo/get', {
+                                method: 'POST',
+                                headers: getRequestHeaders(),
+                                body: JSON.stringify({ name: bookName }),
+                                cache: 'no-cache',
+                            });
+                            if (response.ok) {
+                                const payload = await response.json();
+                                const entries = payload && typeof payload === 'object' && payload.entries && typeof payload.entries === 'object'
+                                    ? payload.entries
+                                    : {};
+                                lorebookSnapshot = {
+                                    avatar,
+                                    characterName: String(getCharacterName(snapshot) || ''),
+                                    bookName,
+                                    entries,
+                                    capturedAt: Date.now(),
+                                };
+                            }
+                        } catch (error) {
+                            console.warn('Failed to capture previous lorebook snapshot before replace', error);
                         }
-                    } catch (error) {
-                        console.warn('Failed to capture previous lorebook snapshot before replace', error);
                     }
+                    return {
+                        previousCharacter: snapshot,
+                        previousAvatar: avatar,
+                        previousDisplayName: getCharacterName(snapshot),
+                        previousBookName: bookName,
+                        previousLorebookSnapshot: lorebookSnapshot,
+                        currentChatFile: String(character?.chat || ''),
+                    };
                 }
 
-                async function emitCharacterReplacedEvent(replacedAvatar = previousAvatar) {
-                    try {
-                        const finalAvatar = String(replacedAvatar || previousAvatar || '').trim();
-                        const replacedIndex = finalAvatar
+                const initialReplaceContext = await captureReplaceContext(characters[this_chid]);
+
+                async function finishCharacterReplacement(importedAvatar, replaceContext) {
+                    const targetAvatar = String(importedAvatar || '').trim();
+                    if (!targetAvatar) {
+                        return;
+                    }
+                    const {
+                        previousCharacter,
+                        previousDisplayName,
+                        previousLorebookSnapshot,
+                        currentChatFile,
+                    } = replaceContext;
+
+                    // Suppress ST's legacy embedded-world alert upfront before
+                    // any character refresh or selection runs; core's post-replace
+                    // world book action registry owns this decision for replacements.
+                    accountStorage.setItem(`AlertWI_${targetAvatar}`, 'true');
+
+                    // Refresh the replaced card without invoking selectCharacterById
+                    // or jumping the right drawer to the character list.
+                    const refreshed = await getOneCharacter(targetAvatar, { preserveChat: true });
+                    if (!refreshed) {
+                        await getCharacters({ selectActiveCharacter: false });
+                    }
+
+                    const importedIndex = characters.findIndex(character => String(character?.avatar || '') === targetAvatar);
+                    if (importedIndex >= 0) {
+                        setCharacterId(importedIndex);
+                        if (currentChatFile && !characters[importedIndex].chat) {
+                            characters[importedIndex].chat = currentChatFile;
+                        }
+                    }
+
+                    // The import keeps the old avatar filename so chats survive.
+                    // When the incoming card carries a different display name,
+                    // move the whole identity to that name before binding
+                    // reconciliation and the single chat reload run.
+                    let finalAvatar = targetAvatar;
+                    const importedCharacter = characters[this_chid]
+                        || characters.find(character => String(character?.avatar || '') === targetAvatar);
+                    if (importedCharacter) {
+                        const incomingDisplayName = getCharacterName(importedCharacter);
+                        if (incomingDisplayName && incomingDisplayName !== previousDisplayName) {
+                            const renamedAvatar = await renameReplacedCharacter(targetAvatar, incomingDisplayName, previousDisplayName);
+                            finalAvatar = renamedAvatar || importedCharacter.avatar;
+                        } else if (refreshed) {
+                            await printCharacters(false);
+                        }
+                    }
+
+                    accountStorage.setItem(`AlertWI_${finalAvatar}`, 'true');
+
+                    let replacedIndex = finalAvatar
+                        ? characters.findIndex(item => String(item?.avatar || '').trim() === finalAvatar)
+                        : this_chid;
+                    if (replacedIndex >= 0) {
+                        setCharacterId(replacedIndex);
+                    }
+
+                    // Fetch complete card fields before binding preservation so
+                    // shallow entries under lazyLoadCharacters carry full
+                    // extensions & character_book, while surviving a dropped
+                    // /api/characters/get response.
+                    let replacedCharacter = null;
+                    if (finalAvatar) {
+                        try {
+                            const response = await fetch('/api/characters/get', {
+                                method: 'POST',
+                                headers: getRequestHeaders(),
+                                body: JSON.stringify({ avatar_url: finalAvatar }),
+                                cache: 'no-cache',
+                            });
+                            if (response.ok) {
+                                replacedCharacter = await response.json();
+                                replacedCharacter.name = DOMPurify.sanitize(getCharacterName(replacedCharacter));
+                                if (replacedIndex >= 0 && characters[replacedIndex]) {
+                                    const liveChat = String(characters[replacedIndex]?.chat || currentChatFile || '');
+                                    replacedCharacter.chat = liveChat || String(replacedCharacter.chat ?? '');
+                                    characters[replacedIndex] = replacedCharacter;
+                                }
+                            }
+                        } catch (error) {
+                            console.warn(`Failed to refresh character ${finalAvatar} for the replaced event; falling back to current data`, error);
+                        }
+                    }
+                    if (!replacedCharacter) {
+                        if (finalAvatar) {
+                            await getOneCharacter(finalAvatar, { preserveChat: true });
+                        }
+                        replacedIndex = finalAvatar
                             ? characters.findIndex(item => String(item?.avatar || '').trim() === finalAvatar)
                             : this_chid;
-                        let replacedCharacter = null;
-                        if (finalAvatar) {
-                            try {
-                                const response = await fetch('/api/characters/get', {
-                                    method: 'POST',
-                                    headers: getRequestHeaders(),
-                                    body: JSON.stringify({ avatar_url: finalAvatar }),
-                                    cache: 'no-cache',
-                                });
-                                if (response.ok) {
-                                    replacedCharacter = await response.json();
-                                }
-                            } catch (error) {
-                                // A dropped connection or unreadable body must not
-                                // skip the post-replace event: the !replacedCharacter
-                                // fallback below emits with the in-memory character.
-                                console.warn(`Failed to refresh character ${finalAvatar} for the replaced event; falling back to current data`, error);
-                            }
-                        }
-                        if (!replacedCharacter) {
-                            if (finalAvatar) {
-                                await getOneCharacter(finalAvatar, { preserveChat: true });
-                            }
-                            replacedCharacter = replacedIndex >= 0
-                                ? characters[replacedIndex]
-                                : characters[this_chid];
-                        }
-                        if (!replacedCharacter) {
-                            return;
-                        }
-                        const replacedIndexFinal = replacedIndex >= 0 ? replacedIndex : this_chid;
+                        replacedCharacter = replacedIndex >= 0
+                            ? characters[replacedIndex]
+                            : characters[this_chid];
+                    }
+
+                    const replacedIndexFinal = replacedIndex >= 0 ? replacedIndex : this_chid;
+                    const reconciledCharacter = (replacedIndexFinal >= 0 ? characters[replacedIndexFinal] : null) || replacedCharacter;
+
+                    if (power_user.tag_import_setting !== tag_import_setting.NONE && reconciledCharacter) {
+                        await importTags(reconciledCharacter);
+                    }
+
+                    if (reconciledCharacter && replacedIndexFinal >= 0) {
                         await handlePostReplaceBindings({
                             characterId: replacedIndexFinal,
                             previousCharacter,
-                            newCharacter: characters[replacedIndexFinal] || replacedCharacter,
+                            newCharacter: reconciledCharacter,
                         });
+                    }
+
+                    const chatFile = String(characters[this_chid]?.chat || currentChatFile || '');
+                    await openCharacterChat(chatFile, { skipSwitchGuard: true });
+
+                    if (!reconciledCharacter) {
+                        return;
+                    }
+
+                    try {
+                        const finalIndex = finalAvatar
+                            ? characters.findIndex(item => String(item?.avatar || '').trim() === finalAvatar)
+                            : replacedIndexFinal;
+                        const targetIndex = finalIndex >= 0 ? finalIndex : replacedIndexFinal;
+                        const liveCharacter = (targetIndex >= 0 ? characters[targetIndex] : null) || reconciledCharacter;
                         await handlePostReplaceWorldBook({
-                            characterId: replacedIndexFinal,
+                            characterId: targetIndex,
                             previousCharacter,
-                            newCharacter: characters[replacedIndexFinal] || replacedCharacter,
+                            newCharacter: liveCharacter,
                             previousLorebookSnapshot,
                         });
                         await eventSource.emit(event_types.CHARACTER_REPLACED, {
                             detail: {
-                                id: replacedIndexFinal,
-                                character: characters[replacedIndexFinal] || replacedCharacter,
+                                id: targetIndex,
+                                character: (targetIndex >= 0 ? characters[targetIndex] : null) || liveCharacter,
                                 previousCharacter,
                                 previousLorebookSnapshot,
                                 source: 'replace_update',
@@ -23119,32 +23147,6 @@ jQuery(async function () {
                         defaultResult: onlineUrl ? POPUP_RESULT_URL : POPUP_RESULT_FILE,
                     });
 
-                // Remember the chat currently selected, so we can reload it after the replacement
-                const currentChatFile = characters[this_chid].chat;
-                async function postReplace() {
-                    const chatFile = String(characters[this_chid]?.chat || currentChatFile || '');
-                    await openCharacterChat(chatFile, { skipSwitchGuard: true });
-                }
-
-                // The import keeps the old avatar filename so chats survive.
-                // When the incoming card carries a different display name,
-                // move the whole identity to that name before the
-                // post-replace binding/world-book handlers run.
-                async function renameReplacementIfNeeded() {
-                    const importedCharacter = characters[this_chid]
-                        || characters.find(character => String(character?.avatar || '') === previousAvatar);
-                    if (!importedCharacter) {
-                        return previousAvatar;
-                    }
-                    const previousDisplayName = getCharacterName(previousCharacter);
-                    const incomingDisplayName = getCharacterName(importedCharacter);
-                    if (!incomingDisplayName || incomingDisplayName === previousDisplayName) {
-                        return importedCharacter.avatar;
-                    }
-                    const renamedAvatar = await renameReplacedCharacter(previousAvatar, incomingDisplayName, previousDisplayName);
-                    return renamedAvatar || importedCharacter.avatar;
-                }
-
                 switch (result) {
                     case POPUP_RESULT_FILE: {
                         async function uploadReplacementCard(e) {
@@ -23157,12 +23159,17 @@ jQuery(async function () {
                             }
 
                             try {
+                                const liveCharacter = characters[this_chid];
+                                const replaceContext = (liveCharacter && String(liveCharacter.avatar || '').trim() === initialReplaceContext.previousAvatar)
+                                    ? initialReplaceContext
+                                    : await captureReplaceContext(liveCharacter);
                                 const data = new Map();
-                                data.set(file, characters[this_chid].avatar);
-                                await processDroppedFiles([file], data, { preserveChat: currentChatFile });
-                                const replacedAvatar = await renameReplacementIfNeeded();
-                                await postReplace();
-                                await emitCharacterReplacedEvent(replacedAvatar);
+                                data.set(file, replaceContext.previousAvatar);
+                                const importedAvatars = await processDroppedFiles([file], data, {
+                                    preserveChat: replaceContext.currentChatFile,
+                                    replaceMode: true,
+                                });
+                                await finishCharacterReplacement(importedAvatars?.[0] || '', replaceContext);
                             } catch (error) {
                                 console.error('Failed to replace the character card', error);
                                 toastr.error('Failed to replace the character card.', 'Something went wrong');
@@ -23180,10 +23187,12 @@ jQuery(async function () {
                             break;
                         }
                         onlineUrl = inputUrl;
-                        await importFromExternalUrl(onlineUrl, { preserveFileName: characters[this_chid].avatar, preserveChat: currentChatFile });
-                        const replacedAvatar = await renameReplacementIfNeeded();
-                        await postReplace();
-                        await emitCharacterReplacedEvent(replacedAvatar);
+                        const importedAvatar = await importFromExternalUrl(onlineUrl, {
+                            preserveFileName: initialReplaceContext.previousAvatar,
+                            preserveChat: initialReplaceContext.currentChatFile,
+                            replaceMode: true,
+                        });
+                        await finishCharacterReplacement(importedAvatar || '', initialReplaceContext);
                         break;
                     }
                 }
@@ -23342,6 +23351,34 @@ jQuery(async function () {
         await eventSource.emit(event_types.OPEN_CHARACTER_LIBRARY);
     });
 
+    $('#luker_update_ring').on('change', async function () {
+        const nextRing = String($(this).val() || '').trim();
+        if (!nextRing) {
+            return;
+        }
+        try {
+            await updateCenter.changeRingFromSettings(nextRing);
+        } catch {
+            syncUpdateCenterControls();
+        }
+    });
+
+    $('#luker_check_update_button').on('click', () => {
+        void updateCenter.openManualCheck();
+    });
+
+    $(document).on('click', '.luker_welcome_update_trigger, .custom-luker_welcome_update_trigger', (event) => {
+        if (isAdmin() && latestClientVersionData?.updateCheckDisabled !== true) {
+            event.preventDefault();
+            void updateCenter.openManualCheck();
+        }
+    });
+
     // Added here to prevent execution before script.js is loaded and get rid of quirky timeouts
-    await firstLoadInit();
+    try {
+        await firstLoadInit();
+    } catch (error) {
+        startupDiagnostics.failFatal(error);
+        console.error('[init] firstLoadInit failed:', error);
+    }
 });

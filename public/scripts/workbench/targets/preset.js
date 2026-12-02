@@ -7,6 +7,19 @@
 // prompts from extensionSettings.completion_preset_assistant when present.
 
 import { resolveLodash } from './lodash-fallback.js';
+import {
+    getBuiltinPresetMeta,
+    isAnyBuiltinPresetRefSyntax,
+    isBuiltinPresetRef,
+    listBuiltinPresetMetas,
+    loadBuiltinPreset,
+} from '../../lib/builtin-presets.js';
+import {
+    buildGroupedPresetModel,
+    formatPluginPresetDisplayName,
+    getOpenAIPresetGroups,
+} from '../../lens-shared/preset-selectors.js';
+import { createGroupedPresetSelect } from '../../lens-shared/grouped-preset-select.js';
 import { createEngine } from '../../lib/edits/engine.js';
 import { createSetOp } from '../../lib/edits/ops/set.js';
 import { createUnsetOp } from '../../lib/edits/ops/unset.js';
@@ -110,9 +123,24 @@ function samePresetRef(a, b) {
     return originOf(a) === originOf(b);
 }
 
+async function loadBuiltinReferenceBody(ctx, refName, { stripConnectionFields = true } = {}) {
+    const loader = ctx?.presets?.builtins?.load;
+    const raw = typeof loader === 'function'
+        ? await loader(refName)
+        : await loadBuiltinPreset(refName);
+    if (!raw || typeof raw !== 'object') return null;
+    if (!stripConnectionFields) return clone(raw);
+    const strip = ctx?.openai?.stripPresetConnectionFields || ((b) => b);
+    return clone(strip(raw));
+}
+
 async function loadReferenceBody(ctx, refName) {
     const name = String(refName || '').trim();
-    if (!name || !ctx?.presets) return null;
+    if (!name) return null;
+    if (isAnyBuiltinPresetRefSyntax(name)) {
+        return loadBuiltinReferenceBody(ctx, name);
+    }
+    if (!ctx?.presets) return null;
     const refs = listOpenAiPresetRefs(ctx);
     const matchedRef = refs.find((r) => String(r?.name || r || '').trim() === name);
     const ref = matchedRef && typeof matchedRef === 'object' ? matchedRef : { collection: 'openai', name };
@@ -121,6 +149,31 @@ async function loadReferenceBody(ctx, refName) {
     if (!raw || typeof raw !== 'object') return null;
     const strip = ctx.openai?.stripPresetConnectionFields || ((b) => b);
     return clone(strip(raw));
+}
+
+function resolveReferenceSelection(ctx, rawName) {
+    const requested = String(rawName || '').trim();
+    if (!requested) return '';
+    if (isBuiltinPresetRef(requested)) {
+        return getBuiltinPresetMeta(requested)?.ref || requested;
+    }
+    if (isAnyBuiltinPresetRefSyntax(requested)) {
+        return '';
+    }
+    const currentName = String(ctx?.presets?.getSelected?.('openai')?.name || '').trim();
+    const userNames = listOpenAiPresetNames(ctx).filter((n) => n !== currentName);
+    if (userNames.includes(requested)) return requested;
+    return findCanonicalPresetName(userNames, requested);
+}
+
+function formatPromptReferenceName(refName) {
+    const name = String(refName || '').trim();
+    if (!name) return '';
+    if (isBuiltinPresetRef(name)) {
+        const meta = getBuiltinPresetMeta(name);
+        return meta ? `${meta.titleKey} (${meta.ref})` : name;
+    }
+    return name;
 }
 
 const SKILL_OP_LABELS = Object.freeze({
@@ -183,12 +236,23 @@ export function createPresetTarget({ getContext = defaultGetContext } = {}) {
             if (existing) {
                 throw new SourceError('conflict', i18nFormat('Preset "${0}" already exists', existing));
             }
-            const sourceRef = op.sourceRef || (op.sourceName ? { collection: 'openai', name: op.sourceName } : ctx?.presets?.getSelected?.('openai'));
-            if (!sourceRef?.name) throw new SourceError('no-preset', i18n('No chat completion preset selected'));
-            const stored = ctx?.presets?.getStored?.(sourceRef);
-            const sourceBody = stored?.body ?? (typeof ctx?.presets?.get === 'function' ? await ctx.presets.get(sourceRef) : null);
+            const sourceName = String(op.sourceRef?.name || op.sourceName || target?.sourceName || '').trim();
+            const sourceRef = op.sourceRef || (sourceName ? { collection: 'openai', name: sourceName } : ctx?.presets?.getSelected?.('openai'));
+            const effectiveSourceName = String(sourceRef?.name || '').trim();
+            if (!effectiveSourceName) throw new SourceError('no-preset', i18n('No chat completion preset selected'));
+            let sourceBody = null;
+            if (isAnyBuiltinPresetRefSyntax(effectiveSourceName)) {
+                try {
+                    sourceBody = await loadBuiltinReferenceBody(ctx, effectiveSourceName, { stripConnectionFields: false });
+                } catch (err) {
+                    throw new SourceError('no-preset', err?.message || i18nFormat('Preset "${0}" is unreadable', effectiveSourceName));
+                }
+            } else {
+                const stored = ctx?.presets?.getStored?.(sourceRef);
+                sourceBody = stored?.body ?? (typeof ctx?.presets?.get === 'function' ? await ctx.presets.get(sourceRef) : null);
+            }
             if (!sourceBody || typeof sourceBody !== 'object') {
-                throw new SourceError('no-preset', i18nFormat('Preset "${0}" is unreadable', sourceRef.name));
+                throw new SourceError('no-preset', i18nFormat('Preset "${0}" is unreadable', effectiveSourceName));
             }
             const res = await ctx.presets.save(
                 { collection: 'openai', name: newName },
@@ -246,7 +310,7 @@ export function createPresetTarget({ getContext = defaultGetContext } = {}) {
         const parts = [modeBlock ? `${base}\n${modeBlock}` : base];
         if (includeRuntimeContext && state.referenceName) {
             parts.push([
-                `Selected reference preset: ${state.referenceName}`,
+                `Selected reference preset: ${formatPromptReferenceName(state.referenceName)}`,
                 'You can read it via preset_read_reference_fields or preset_diff_reference.',
                 'preset_copy_from_reference can pull one field from the reference into the live preset.',
             ].join('\n'));
@@ -305,6 +369,9 @@ export function createPresetTarget({ getContext = defaultGetContext } = {}) {
         applyLaunch(launch = {}) {
             const mode = String(launch?.presetMode || '').trim();
             if (mode) state.mode = sanitizeSessionMode(mode);
+            if (launch && typeof launch === 'object' && Object.hasOwn(launch, 'referencePreset')) {
+                state.referenceName = resolveReferenceSelection(resolveCtx(), launch.referencePreset);
+            }
         },
         renderControls({ onReload, uiMode, settings } = {}) {
             const ctx = resolveCtx();
@@ -312,14 +379,18 @@ export function createPresetTarget({ getContext = defaultGetContext } = {}) {
             const isSimple = resolvedUiMode === 'simple';
             const currentName = String(ctx?.presets?.getSelected?.('openai')?.name || '').trim();
             const allNames = listOpenAiPresetNames(ctx).filter((n) => n !== currentName);
-            if (state.referenceName && !allNames.includes(state.referenceName)) {
+            const builtinMetas = ctx?.presets?.builtins?.list?.() || listBuiltinPresetMetas();
+            const builtinOptions = builtinMetas.map((meta) => ({
+                value: meta.ref,
+                label: formatPluginPresetDisplayName(meta.ref, { translate: i18n }).text,
+            }));
+            const builtinValues = new Set(builtinOptions.map((opt) => opt.value));
+            if (state.referenceName && !builtinValues.has(state.referenceName) && !allNames.includes(state.referenceName)) {
                 state.referenceName = '';
             }
-            if (isSimple && state.mode !== SESSION_MODE_DEFAULT) {
-                state.mode = SESSION_MODE_DEFAULT;
-            }
 
-            const modeSelect = isSimple
+            const showModeSelect = !isSimple || state.mode !== SESSION_MODE_DEFAULT;
+            const modeSelect = !showModeSelect
                 ? null
                 : select(
                     [
@@ -336,19 +407,34 @@ export function createPresetTarget({ getContext = defaultGetContext } = {}) {
                 );
             if (modeSelect) modeSelect.dataset.wbPresetControl = 'mode';
 
-            const refSelect = select(
-                [
-                    { value: '', label: i18n('No reference preset') },
-                    ...allNames.map((name) => ({ value: name, label: name })),
-                ],
-                state.referenceName,
-                (v) => {
+            const refSelect = createGroupedPresetSelect({
+                resolveModel: (val) => {
+                    const liveCtx = resolveCtx();
+                    const liveCurrent = String(liveCtx?.presets?.getSelected?.('openai')?.name || '').trim();
+                    const liveNames = listOpenAiPresetNames(liveCtx).filter((n) => n !== liveCurrent);
+                    return buildGroupedPresetModel({
+                        pinned: [
+                            { value: '', label: i18n('No reference preset') },
+                            ...builtinOptions,
+                        ],
+                        userItems: liveNames,
+                        groups: getOpenAIPresetGroups(liveCtx),
+                        selectedValue: val,
+                        preserveMissing: false,
+                        translate: i18n,
+                    });
+                },
+                value: state.referenceName,
+                onChange: (v) => {
                     state.referenceName = String(v || '').trim();
                     onReload?.();
                 },
-                { ariaLabel: i18n('Compare with reference'), className: 'wb-preset-ref-select', follow: true },
-            );
-            refSelect.dataset.wbPresetControl = 'reference';
+                ariaLabel: i18n('Compare with reference'),
+                className: 'wb-preset-ref-select',
+                follow: true,
+                dataset: { wbPresetControl: 'reference' },
+                translate: i18n,
+            });
 
             return h(
                 'div',

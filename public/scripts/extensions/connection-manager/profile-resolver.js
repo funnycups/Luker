@@ -315,17 +315,12 @@ function buildApiSettingsOverrideFromProfile(profile, fallbackSource = '') {
         }
     }
 
-    if (Object.hasOwn(profile, 'custom-include-body')) {
-        overrides.custom_include_body = String(profile['custom-include-body'] ?? '');
-    }
-
-    if (Object.hasOwn(profile, 'custom-exclude-body')) {
-        overrides.custom_exclude_body = String(profile['custom-exclude-body'] ?? '');
-    }
-
-    if (Object.hasOwn(profile, 'custom-include-headers')) {
-        overrides.custom_include_headers = String(profile['custom-include-headers'] ?? '');
-    }
+    // Same anti-bleed rationale as base_url and proxy: always write these
+    // (possibly to empty string) so the main API's additional parameters
+    // cannot carry over into an isolated profile request that omitted them.
+    overrides.custom_include_body = String(profile['custom-include-body'] ?? '');
+    overrides.custom_exclude_body = String(profile['custom-exclude-body'] ?? '');
+    overrides.custom_include_headers = String(profile['custom-include-headers'] ?? '');
 
     const secretId = String(profile['secret-id'] || '').trim();
     if (secretId) {

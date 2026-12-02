@@ -594,14 +594,23 @@ export function collectInventory(root = DEFAULT_ROOT) {
                 const name = calleeName(n.callee);
                 let arg = n.arguments[0];
                 let isTranslator = name && TRANSLATOR_NAMES.has(name);
+                let isExplicitKey = false;
                 const first = n.arguments[0];
                 const firstName = first && (first.type === 'Identifier' ? first.name : (first.type === 'MemberExpression' && !first.computed ? first.property.name : null));
                 if (firstName && TRANSLATOR_NAMES.has(firstName) && n.arguments[1]) {
                     isTranslator = true;
                     arg = n.arguments[1];
+                } else if (name === 'translate' && n.arguments.length >= 2) {
+                    const second = n.arguments[1];
+                    const isNullish = (second.type === 'Literal' && second.value === null)
+                        || (second.type === 'Identifier' && second.name === 'undefined');
+                    if (!isNullish) {
+                        arg = second;
+                        isExplicitKey = true;
+                    }
                 }
                 if (!isTranslator || !arg) return;
-                if (hasInterpolatedTemplate(arg)) {
+                if (!isExplicitKey && hasInterpolatedTemplate(arg)) {
                     interpolatedCalls.push({ site, expression: src.slice(arg.start, arg.end) });
                 }
                 const { keys, unresolved } = argumentKeys(ast, arg);

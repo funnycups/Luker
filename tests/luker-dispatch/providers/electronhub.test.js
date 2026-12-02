@@ -200,5 +200,18 @@ describe('dispatchElectronHub', () => {
             expect(wireBody(ctx).reasoning.exclude).toBe(true);
             expect(wireBody(ctx).reasoning.effort).toBe('high');
         });
+
+        test('strips unsupported model-intrinsic params for Grok and Claude noSampling models', async () => {
+            const claudeCtx = fakeCtx({
+                body: { model: 'claude-opus-5-5', temperature: 0.7, top_p: 0.9, top_k: 40, presence_penalty: 0, frequency_penalty: 0 },
+            });
+            await dispatchElectronHub(claudeCtx);
+            const sent = wireBody(claudeCtx);
+            expect('temperature' in sent).toBe(false);
+            expect('top_p' in sent).toBe(false);
+            expect('top_k' in sent).toBe(false);
+            expect('presence_penalty' in sent).toBe(false);
+            expect('frequency_penalty' in sent).toBe(false);
+        });
     });
 });

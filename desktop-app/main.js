@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, session, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -11,11 +11,16 @@ import {
     POINTER_VERSION,
     checkFreeSpace,
     classifyDataTarget,
+    classifyFirstRunTarget,
     classifyRecoveryTarget,
     directoryIdentity,
     finishPendingCleanup as finishCleanup,
+    firstRunSessionDirFor,
     migrateDataDirectory,
+    needsFirstRunSetup,
+    resolveAppInstallRoot,
     resolveLocation,
+    validateTargetWritable,
     validateWritableDirectory,
     writeLocationState,
 } from './data-location.js';
@@ -29,7 +34,14 @@ import {
     resolveStartupListenPlan,
     updateConfigPort,
 } from './startup-config.js';
-import { hidesOnClose, usesTray, devtoolsShortcutFor, reloadShortcutFor } from './window-behaviour.js';
+import {
+    hidesOnClose,
+    usesTray,
+    trayIconFilename,
+    bindTrayThemeSync,
+    devtoolsShortcutFor,
+    reloadShortcutFor,
+} from './window-behaviour.js';
 
 // Electron's main process exposes V8's WebAssembly but not the streaming
 // compile helpers, which live at the Blink layer in Chromium. Emscripten-built
@@ -52,21 +64,34 @@ app.setName('Luker');
 // The data directory is resolved before Electron touches its user data. The
 // pointer lives in the default directory, so the chosen directory can move
 // without leaving a record inside itself. Both paths are set before `ready`
-// so Chromium's session storage follows the same root.
+// so Chromium's session storage follows the same root. During first-run setup
+// a temporary session directory isolates Chromium state so choosing a custom
+// folder leaves only the pointer file in the default directory.
 const defaultUserData = process.env.LUKER_DESKTOP_DEFAULT_USER_DATA || app.getPath('userData');
 const launchArgs = process.argv.slice(1);
-if (process.env.LUKER_DESKTOP_DEFAULT_USER_DATA) {
-    app.setPath('userData', defaultUserData);
-    app.setPath('sessionData', defaultUserData);
-}
+const appInstallRoot = resolveAppInstallRoot({
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    platform: process.platform,
+});
 const location = resolveLocation({
     defaultUserData,
     envUserData: process.env.LUKER_DESKTOP_USER_DATA || null,
 });
-prepareLocation(location);
+const firstRunSetup = needsFirstRunSetup({ defaultUserData, location });
+let setupSessionDir = null;
+if (firstRunSetup) {
+    setupSessionDir = firstRunSessionDirFor(defaultUserData);
+    fs.mkdirSync(setupSessionDir, { recursive: true });
+    app.setPath('userData', setupSessionDir);
+    app.setPath('sessionData', setupSessionDir);
+} else {
+    prepareLocation(location);
+    const activeData = location.error ? defaultUserData : location.activeUserData;
+    app.setPath('userData', activeData);
+    app.setPath('sessionData', activeData);
+}
 const userData = location.error ? defaultUserData : location.activeUserData;
-app.setPath('userData', userData);
-app.setPath('sessionData', userData);
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
@@ -142,7 +167,7 @@ const updatesDirectory = path.join(userData, 'updates');
 // network and writes it under the data root. Streamed through a counting
 // transform so the renderer sees `{ received, total }` while it downloads.
 async function downloadUpdate(url, destination, onProgress) {
-    const response = await fetch(url);
+    const response = await net.fetch(url);
     if (!response.ok) {
         throw new Error(`The update download failed (HTTP ${response.status}).`);
     }
@@ -247,7 +272,10 @@ ipcMain.handle('luker:install-update', async (event, payload) => {
     } else if (process.env.LUKER_DESKTOP_SKIP_OPEN_INSTALLER !== '1') {
         // The e2e harness sets this so a test run never hands a file to the real
         // OS installer.
-        await shell.openPath(finalPath);
+        const openError = await shell.openPath(finalPath);
+        if (openError) {
+            throw new Error(openError);
+        }
     }
 
     return { path: finalPath };
@@ -439,6 +467,10 @@ async function startBackend(win, locale, port, configPath) {
     const { EVENT_NAMES, serverEvents } = await import(
         pathToFileURL(path.resolve(backendRoot, 'src', 'server-events.js')).href
     );
+    const { setSystemProxyResolver } = await import(
+        pathToFileURL(path.resolve(backendRoot, 'src', 'request-proxy.js')).href
+    );
+    setSystemProxyResolver((targetUrl) => session.defaultSession.resolveProxy(targetUrl));
 
     serverEvents.once(EVENT_NAMES.SERVER_STARTED, ({ url }) => {
         // The server is up, so the startup window is over either way. A
@@ -620,6 +652,7 @@ const SHELL_STRINGS = {
         locationOk: 'OK',
         chooseDataDirectoryTitle: 'Choose a data folder',
         dataDirectoryInvalid: 'Choose an empty folder or an existing Luker data folder.',
+        dataDirectoryAppInstall: 'The data folder cannot be inside or overlap the Luker installation folder.',
         dataDirectoryNotWritable: 'Luker cannot write to that folder.',
         dataDirectoryNoSpace: 'The folder does not have enough free space.',
         dataDirectorySame: 'That is the current data folder.',
@@ -663,6 +696,7 @@ const SHELL_STRINGS = {
         locationOk: '确定',
         chooseDataDirectoryTitle: '选择数据目录',
         dataDirectoryInvalid: '请选择空目录或已有的 Luker 数据目录。',
+        dataDirectoryAppInstall: '数据目录不能位于 Luker 安装目录内或与其重叠。',
         dataDirectoryNotWritable: 'Luker 无法写入该目录。',
         dataDirectoryNoSpace: '该目录的可用空间不足。',
         dataDirectorySame: '该目录就是当前数据目录。',
@@ -706,6 +740,7 @@ const SHELL_STRINGS = {
         locationOk: '確定',
         chooseDataDirectoryTitle: '選擇資料目錄',
         dataDirectoryInvalid: '請選擇空目錄或既有的 Luker 資料目錄。',
+        dataDirectoryAppInstall: '資料目錄不能位於 Luker 安裝目錄內或與其重疊。',
         dataDirectoryNotWritable: 'Luker 無法寫入該目錄。',
         dataDirectoryNoSpace: '該目錄的可用空間不足。',
         dataDirectorySame: '該目錄就是目前資料目錄。',
@@ -813,7 +848,7 @@ async function chooseRecoveryDirectory(current, strings) {
     }
     let classified;
     try {
-        classified = classifyRecoveryTarget(target, { defaultUserData: current.defaultUserData });
+        classified = classifyRecoveryTarget(target, { defaultUserData: current.defaultUserData, appInstallRoot });
     } catch (error) {
         await showDialogMessage(null, strings, strings.dataDirectoryInvalid, error.message);
         return false;
@@ -931,6 +966,9 @@ function formatDialogError(strings, code, target, detail = '') {
     if (code === 'same') {
         return { message: strings.dataDirectorySame, detail: target };
     }
+    if (code === 'app-install') {
+        return { message: strings.dataDirectoryAppInstall, detail: target };
+    }
     if (code === 'not-writable') {
         return { message: strings.dataDirectoryNotWritable, detail: target };
     }
@@ -993,7 +1031,7 @@ ipcMain.handle('luker:choose-data-directory', async (event) => {
 
     let classified;
     try {
-        classified = classifyDataTarget(selected, { source: userData, defaultUserData });
+        classified = classifyDataTarget(selected, { source: userData, defaultUserData, appInstallRoot });
     } catch (error) {
         await showDialogMessage(win, strings, strings.dataDirectoryInvalid, error.message);
         return { canceled: true };
@@ -1099,7 +1137,7 @@ async function showMoveFailure(current, strings, source, target, error) {
         if (!selected) {
             continue;
         }
-        const classified = classifyDataTarget(selected, { source, defaultUserData });
+        const classified = classifyDataTarget(selected, { source, defaultUserData, appInstallRoot });
         if (classified.mode === 'reject') {
             const { message, detail } = formatDialogError(strings, classified.reason, selected);
             await showDialogMessage(null, strings, message, detail);
@@ -1126,6 +1164,230 @@ async function showMoveFailure(current, strings, source, target, error) {
         relaunchApp();
         return;
     }
+}
+
+const firstRunPagePath = path.join(import.meta.dirname, 'first-run.html');
+let firstRunActive = false;
+let firstRunSettled = false;
+let firstRunSelectedPath = defaultUserData;
+
+function assertFirstRunFrame(event, action) {
+    const frame = event.senderFrame;
+    if (!firstRunActive) {
+        throw new Error(`${action} is only available during first-run setup.`);
+    }
+    if (!frame || frame.isDestroyed()) {
+        throw new Error(`${action} was requested by a frame that is no longer available.`);
+    }
+    if (!isSameFileUrl(frame.url, firstRunPagePath)) {
+        throw new Error(`${action} was requested by a page outside first-run setup.`);
+    }
+}
+
+function nearestExistingDirectory(candidate) {
+    let current = path.resolve(candidate);
+    while (true) {
+        try {
+            if (fs.statSync(current).isDirectory()) {
+                return current;
+            }
+        } catch {
+            // Walk up until an existing directory is found.
+        }
+        const parent = path.dirname(current);
+        if (parent === current) {
+            return app.getPath('home');
+        }
+        current = parent;
+    }
+}
+
+function findFirstMissingAncestor(target) {
+    let current = path.resolve(target);
+    let highestMissing = null;
+    while (true) {
+        try {
+            fs.lstatSync(current);
+            return highestMissing;
+        } catch (error) {
+            if (error.code !== 'ENOENT') {
+                return highestMissing;
+            }
+            highestMissing = current;
+            const parent = path.dirname(current);
+            if (parent === current) {
+                return highestMissing;
+            }
+            current = parent;
+        }
+    }
+}
+
+function evaluateFirstRunSelection(targetPath, strings) {
+    const resolved = path.resolve(targetPath);
+    let classified;
+    try {
+        classified = classifyFirstRunTarget(resolved, { defaultUserData, appInstallRoot });
+    } catch (error) {
+        return {
+            path: resolved,
+            valid: false,
+            mode: null,
+            error: error.message || strings.dataDirectoryInvalid,
+        };
+    }
+    if (classified.mode === 'reject') {
+        const { message } = formatDialogError(strings, classified.reason, resolved);
+        return {
+            path: resolved,
+            valid: false,
+            mode: null,
+            error: message,
+        };
+    }
+    try {
+        validateTargetWritable(resolved);
+    } catch (error) {
+        return {
+            path: resolved,
+            valid: false,
+            mode: null,
+            error: `${strings.dataDirectoryNotWritable} (${error.message})`,
+        };
+    }
+    return {
+        path: resolved,
+        valid: true,
+        mode: classified.mode,
+        error: null,
+    };
+}
+
+ipcMain.handle('luker:first-run:get-state', (event) => {
+    assertFirstRunFrame(event, 'First-run setup state');
+    const locale = app.getLocale();
+    const strings = pickShellStrings(locale);
+    const evaluation = evaluateFirstRunSelection(firstRunSelectedPath, strings);
+    return {
+        locale,
+        defaultPath: path.resolve(defaultUserData),
+        selectedPath: evaluation.path,
+        valid: evaluation.valid,
+        mode: evaluation.mode,
+        error: evaluation.error,
+    };
+});
+
+ipcMain.handle('luker:first-run:choose-directory', async (event) => {
+    assertFirstRunFrame(event, 'Choosing the initial data directory');
+    const strings = pickShellStrings(app.getLocale());
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options = {
+        title: strings.chooseDataDirectoryTitle,
+        defaultPath: nearestExistingDirectory(firstRunSelectedPath),
+        properties: process.platform === 'darwin'
+            ? ['openDirectory', 'createDirectory']
+            : process.platform === 'win32'
+                ? ['openDirectory', 'promptToCreate']
+                : ['openDirectory'],
+    };
+    const result = win && !win.isDestroyed()
+        ? await dialog.showOpenDialog(win, options)
+        : await dialog.showOpenDialog(options);
+    if (result.canceled || !result.filePaths[0]) {
+        return { canceled: true };
+    }
+    const chosen = path.resolve(result.filePaths[0]);
+    firstRunSelectedPath = chosen;
+    return {
+        canceled: false,
+        ...evaluateFirstRunSelection(chosen, strings),
+    };
+});
+
+ipcMain.handle('luker:first-run:reset-default', (event) => {
+    assertFirstRunFrame(event, 'Resetting the initial data directory');
+    const strings = pickShellStrings(app.getLocale());
+    firstRunSelectedPath = path.resolve(defaultUserData);
+    return evaluateFirstRunSelection(firstRunSelectedPath, strings);
+});
+
+ipcMain.handle('luker:first-run:confirm', (event, payload) => {
+    assertFirstRunFrame(event, 'Confirming the initial data directory');
+    const strings = pickShellStrings(app.getLocale());
+    const rawTarget = payload?.targetPath;
+    if (typeof rawTarget !== 'string' || !rawTarget || !path.isAbsolute(rawTarget)) {
+        return { ok: false, error: strings.dataDirectoryInvalid };
+    }
+    const resolvedTarget = path.resolve(rawTarget);
+    let classified;
+    try {
+        classified = classifyFirstRunTarget(resolvedTarget, { defaultUserData, appInstallRoot });
+    } catch (error) {
+        return { ok: false, error: error.message || strings.dataDirectoryInvalid };
+    }
+    if (classified.mode === 'reject') {
+        const { message } = formatDialogError(strings, classified.reason, resolvedTarget);
+        return { ok: false, error: message };
+    }
+
+    const createdRoot = findFirstMissingAncestor(resolvedTarget);
+    try {
+        if (createdRoot !== null) {
+            fs.mkdirSync(resolvedTarget, { recursive: true });
+        }
+        validateWritableDirectory(resolvedTarget);
+        writeLocationState(location.pointerPath, { version: POINTER_VERSION, userData: resolvedTarget });
+    } catch (error) {
+        if (createdRoot !== null) {
+            try {
+                fs.rmSync(createdRoot, { recursive: true, force: true });
+            } catch (cleanupError) {
+                console.error('Failed to remove newly created directory after confirm failure:', cleanupError);
+            }
+        }
+        return {
+            ok: false,
+            error: error?.message
+                ? `${strings.dataDirectoryNotWritable} (${error.message})`
+                : strings.dataDirectoryNotWritable,
+        };
+    }
+
+    firstRunSettled = true;
+    firstRunActive = false;
+    setTimeout(() => relaunchApp(), 150);
+    return { ok: true, restarting: true };
+});
+
+async function runFirstRunSession(strings, locale) {
+    firstRunActive = true;
+    firstRunSettled = false;
+    firstRunSelectedPath = path.resolve(defaultUserData);
+    const win = new BrowserWindow({
+        width: 560,
+        height: 380,
+        minWidth: 460,
+        minHeight: 340,
+        show: false,
+        title: 'Luker',
+        webPreferences: {
+            preload: path.join(import.meta.dirname, 'first-run-preload.js'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+        },
+    });
+    mainWindow = win;
+    app.on('activate', () => showMainWindow(win));
+    win.once('ready-to-show', () => win.show());
+    win.on('close', () => {
+        if (!firstRunSettled) {
+            firstRunActive = false;
+            app.quit();
+        }
+    });
+    await win.loadFile('first-run.html', { query: { locale } });
 }
 
 async function runMigrationSession(current, strings, locale) {
@@ -1190,6 +1452,7 @@ async function runMigrationSession(current, strings, locale) {
 let quitting = false;
 let mainWindow = null;
 let tray = null;
+let disposeTrayThemeSync = null;
 let trayHintShown = false;
 
 function showMainWindow(win) {
@@ -1216,8 +1479,16 @@ function openDataDirectory() {
     return shell.openPath(userData);
 }
 
+function loadTrayIcon(filename) {
+    return nativeImage.createFromPath(path.join(import.meta.dirname, filename));
+}
+
 function createTray(win, strings) {
-    tray = new Tray(nativeImage.createFromPath(path.join(import.meta.dirname, 'tray-icon.png')));
+    if (disposeTrayThemeSync) {
+        disposeTrayThemeSync();
+        disposeTrayThemeSync = null;
+    }
+    tray = new Tray(loadTrayIcon(trayIconFilename(nativeTheme.shouldUseDarkColorsForSystemIntegratedUI)));
     tray.setToolTip('Luker');
     tray.setContextMenu(Menu.buildFromTemplate([
         { label: strings.showWindow, click: () => showMainWindow(win) },
@@ -1226,6 +1497,7 @@ function createTray(win, strings) {
         { label: strings.quit, click: () => app.quit() },
     ]));
     tray.on('click', () => showMainWindow(win));
+    disposeTrayThemeSync = bindTrayThemeSync({ tray, nativeTheme, loadIcon: loadTrayIcon });
 }
 
 function installApplicationMenu(strings) {
@@ -1349,6 +1621,10 @@ if (hasSingleInstanceLock) {
 
         const locale = app.getLocale();
         const strings = pickShellStrings(locale);
+        if (firstRunSetup) {
+            await runFirstRunSession(strings, locale);
+            return;
+        }
         if (location.error) {
             await showLocationError(location, strings);
             return;
@@ -1501,9 +1777,22 @@ app.on('before-quit', () => {
 });
 
 app.on('will-quit', () => {
+    if (disposeTrayThemeSync) {
+        disposeTrayThemeSync();
+        disposeTrayThemeSync = null;
+    }
     if (tray) {
         tray.destroy();
         tray = null;
     }
     app.releaseSingleInstanceLock();
+    if (hasSingleInstanceLock && setupSessionDir) {
+        try {
+            fs.rmSync(setupSessionDir, { recursive: true, force: true });
+        } catch (error) {
+            if (error?.code !== 'ENOENT' && error?.code !== 'EBUSY' && error?.code !== 'EPERM') {
+                console.error('Failed to clean up temporary first-run session directory:', error);
+            }
+        }
+    }
 });

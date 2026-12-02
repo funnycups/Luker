@@ -460,16 +460,31 @@ describe('dispatchOpenAICompatible', () => {
             expect(wireBody(auto).reasoning_effort).toBeUndefined();
         });
 
-        test('GROQ off→reasoning_format hidden, high→reasoning_effort, auto omitted', async () => {
-            const off = providerCtx(CHAT_COMPLETION_SOURCES.GROQ, { api_key_groq: 'gk' }, { reasoning_effort: 'off' });
-            await dispatchOpenAICompatible(off);
-            expect(wireBody(off).reasoning_format).toBe('hidden');
-            expect(wireBody(off).reasoning_effort).toBeUndefined();
+        test('GROQ maps qwen3-32b to none/default, qwen3.8 to levels, gpt-oss to levels, and strips penalties', async () => {
+            const offUnknown = providerCtx(CHAT_COMPLETION_SOURCES.GROQ, { api_key_groq: 'gk' }, { reasoning_effort: 'off', presence_penalty: 0, frequency_penalty: 0 });
+            await dispatchOpenAICompatible(offUnknown);
+            expect(wireBody(offUnknown).reasoning_format).toBe('hidden');
+            expect(wireBody(offUnknown).reasoning_effort).toBeUndefined();
+            expect('presence_penalty' in wireBody(offUnknown)).toBe(false);
+            expect('frequency_penalty' in wireBody(offUnknown)).toBe(false);
 
-            const high = providerCtx(CHAT_COMPLETION_SOURCES.GROQ, { api_key_groq: 'gk' }, { model: 'qwen/qwen3-32b', reasoning_effort: 'high' });
-            await dispatchOpenAICompatible(high);
-            expect(wireBody(high).reasoning_effort).toBe('high');
-            expect(wireBody(high).reasoning_format).toBeUndefined();
+            const qwen3High = providerCtx(CHAT_COMPLETION_SOURCES.GROQ, { api_key_groq: 'gk' }, { model: 'qwen/qwen3-32b', reasoning_effort: 'high' });
+            await dispatchOpenAICompatible(qwen3High);
+            expect(wireBody(qwen3High).reasoning_effort).toBe('default');
+            expect(wireBody(qwen3High).reasoning_format).toBeUndefined();
+
+            const qwen3Off = providerCtx(CHAT_COMPLETION_SOURCES.GROQ, { api_key_groq: 'gk' }, { model: 'qwen/qwen3-32b', reasoning_effort: 'off' });
+            await dispatchOpenAICompatible(qwen3Off);
+            expect(wireBody(qwen3Off).reasoning_effort).toBe('none');
+            expect(wireBody(qwen3Off).reasoning_format).toBeUndefined();
+
+            const qwen38High = providerCtx(CHAT_COMPLETION_SOURCES.GROQ, { api_key_groq: 'gk' }, { model: 'qwen/qwen3.8-27b', reasoning_effort: 'high' });
+            await dispatchOpenAICompatible(qwen38High);
+            expect(wireBody(qwen38High).reasoning_effort).toBe('high');
+
+            const gptOssHigh = providerCtx(CHAT_COMPLETION_SOURCES.GROQ, { api_key_groq: 'gk' }, { model: 'openai/gpt-oss-120b', reasoning_effort: 'high' });
+            await dispatchOpenAICompatible(gptOssHigh);
+            expect(wireBody(gptOssHigh).reasoning_effort).toBe('high');
 
             const auto = providerCtx(CHAT_COMPLETION_SOURCES.GROQ, { api_key_groq: 'gk' }, { reasoning_effort: 'auto' });
             await dispatchOpenAICompatible(auto);
@@ -1064,6 +1079,30 @@ describe('dispatchOpenAICompatible', () => {
                 expect(body.reasoning_effort).toBeUndefined();
                 expect(body.thinking).toBeUndefined();
             });
+
+            test('kimi-k2.5 toggles thinking and MOONSHOT strips fixed sampling params on backend', async () => {
+                const offCtx = moonshotCtx({
+                    model: 'kimi-k2.5',
+                    reasoning_effort: 'off',
+                    temperature: 0.7,
+                    top_p: 0.9,
+                    presence_penalty: 0,
+                    frequency_penalty: 0,
+                    n: 2,
+                });
+                await dispatchOpenAICompatible(offCtx);
+                const offBody = wireBody(offCtx);
+                expect(offBody.thinking).toEqual({ type: 'disabled' });
+                expect('temperature' in offBody).toBe(false);
+                expect('top_p' in offBody).toBe(false);
+                expect('presence_penalty' in offBody).toBe(false);
+                expect('frequency_penalty' in offBody).toBe(false);
+                expect('n' in offBody).toBe(false);
+
+                const highCtx = moonshotCtx({ model: 'moonshotai/kimi-k2.5', reasoning_effort: 'high' });
+                await dispatchOpenAICompatible(highCtx);
+                expect(wireBody(highCtx).thinking).toEqual({ type: 'enabled' });
+            });
         });
 
         test('COMETAPI (temporarily disabled: emits error, no fetch)', async () => {
@@ -1292,6 +1331,186 @@ describe('dispatchOpenAICompatible', () => {
                 { role: 'assistant', content: 'first part\n\nsecond part' },
                 { role: 'user', content: 'follow up' },
             ]);
+        });
+
+        test('PERPLEXITY omits reasoning_effort on sonar/sonar-pro and drops penalties/stop on backend', async () => {
+            for (const model of ['sonar', 'sonar-pro']) {
+                const ctx = fakeCtx({
+                    body: {
+                        chat_completion_source: CHAT_COMPLETION_SOURCES.PERPLEXITY,
+                        model,
+                        reasoning_effort: 'high',
+                        presence_penalty: 0,
+                        frequency_penalty: 0,
+                        stop: ['END'],
+                    },
+                    secretMap: { api_key_perplexity: 'pk' },
+                });
+                await dispatchOpenAICompatible(ctx);
+                const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+                expect(sent.reasoning_effort).toBeUndefined();
+                expect('presence_penalty' in sent).toBe(false);
+                expect('frequency_penalty' in sent).toBe(false);
+                expect('stop' in sent).toBe(false);
+            }
+
+            const deep = fakeCtx({
+                body: {
+                    chat_completion_source: CHAT_COMPLETION_SOURCES.PERPLEXITY,
+                    model: 'sonar-deep-research',
+                    reasoning_effort: 'high',
+                },
+                secretMap: { api_key_perplexity: 'pk' },
+            });
+            await dispatchOpenAICompatible(deep);
+            expect(JSON.parse(deep.fetch.mock.calls[0][1].body).reasoning_effort).toBe('high');
+        });
+
+        test('ZAI omits disabled thinking on glm-5.3, omits reasoning_effort on glm-4.7..5.1, and drops penalties', async () => {
+            const glm53Off = fakeCtx({
+                body: {
+                    chat_completion_source: CHAT_COMPLETION_SOURCES.ZAI,
+                    model: 'glm-5.3',
+                    reasoning_effort: 'off',
+                    presence_penalty: 0,
+                    frequency_penalty: 0,
+                },
+                secretMap: { api_key_zai: 'zk' },
+            });
+            await dispatchOpenAICompatible(glm53Off);
+            const glm53OffBody = JSON.parse(glm53Off.fetch.mock.calls[0][1].body);
+            expect(glm53OffBody.thinking).toBeUndefined();
+            expect(glm53OffBody.reasoning_effort).toBeUndefined();
+            expect('presence_penalty' in glm53OffBody).toBe(false);
+            expect('frequency_penalty' in glm53OffBody).toBe(false);
+
+            const glm47High = fakeCtx({
+                body: {
+                    chat_completion_source: CHAT_COMPLETION_SOURCES.ZAI,
+                    model: 'glm-4.7',
+                    reasoning_effort: 'high',
+                },
+                secretMap: { api_key_zai: 'zk' },
+            });
+            await dispatchOpenAICompatible(glm47High);
+            const glm47Body = JSON.parse(glm47High.fetch.mock.calls[0][1].body);
+            expect(glm47Body.thinking).toEqual({ type: 'enabled' });
+            expect(glm47Body.reasoning_effort).toBeUndefined();
+
+            const glm53High = fakeCtx({
+                body: {
+                    chat_completion_source: CHAT_COMPLETION_SOURCES.ZAI,
+                    model: 'glm-5.3',
+                    reasoning_effort: 'high',
+                },
+                secretMap: { api_key_zai: 'zk' },
+            });
+            await dispatchOpenAICompatible(glm53High);
+            const glm53HighBody = JSON.parse(glm53High.fetch.mock.calls[0][1].body);
+            expect(glm53HighBody.thinking).toEqual({ type: 'enabled' });
+            expect(glm53HighBody.reasoning_effort).toBe('high');
+        });
+
+        test('CUSTOM and OPENROUTER strip unsupported xAI Grok penalties/stop/logprobs and Claude noSampling params', async () => {
+            for (const [source, model] of [
+                [CHAT_COMPLETION_SOURCES.CUSTOM, 'grok-4.7'],
+                [CHAT_COMPLETION_SOURCES.OPENROUTER, 'x-ai/grok-4-1-fast-reasoning'],
+            ]) {
+                const ctx = fakeCtx({
+                    body: {
+                        chat_completion_source: source,
+                        custom_url: 'https://proxy.example.com/v1',
+                        model,
+                        presence_penalty: 0,
+                        frequency_penalty: 0,
+                        stop: ['END'],
+                        logprobs: 5,
+                    },
+                    secretMap: { api_key_custom: 'ck', api_key_openrouter: 'ok' },
+                });
+                await dispatchOpenAICompatible(ctx);
+                const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+                expect('presence_penalty' in sent).toBe(false);
+                expect('frequency_penalty' in sent).toBe(false);
+                expect('stop' in sent).toBe(false);
+                if (model === 'grok-4.7') {
+                    expect('logprobs' in sent).toBe(false);
+                    expect('top_logprobs' in sent).toBe(false);
+                }
+            }
+
+            const claudeCustom = fakeCtx({
+                body: {
+                    chat_completion_source: CHAT_COMPLETION_SOURCES.CUSTOM,
+                    custom_url: 'https://proxy.example.com/v1',
+                    model: 'anthropic/claude-opus-5-5',
+                    temperature: 0.7,
+                    top_p: 0.9,
+                    top_k: 40,
+                    presence_penalty: 0,
+                    frequency_penalty: 0,
+                    verbosity: 'medium',
+                    reasoning_effort: 'high',
+                },
+                secretMap: { api_key_custom: 'ck' },
+            });
+            await dispatchOpenAICompatible(claudeCustom);
+            const claudeSent = JSON.parse(claudeCustom.fetch.mock.calls[0][1].body);
+            expect('temperature' in claudeSent).toBe(false);
+            expect('top_p' in claudeSent).toBe(false);
+            expect('top_k' in claudeSent).toBe(false);
+            expect('presence_penalty' in claudeSent).toBe(false);
+            expect('frequency_penalty' in claudeSent).toBe(false);
+            expect('verbosity' in claudeSent).toBe(false);
+            expect('reasoning_effort' in claudeSent).toBe(false);
+        });
+
+        test('OPENAI strips penalties, stop, logit_bias, logprobs, sampling, and max_tokens on gpt-6 and reasoning gpt-5', async () => {
+            const gpt6Ctx = fakeCtx({
+                body: {
+                    model: 'gpt-6-astra',
+                    max_tokens: 512,
+                    temperature: 0.7,
+                    top_p: 0.9,
+                    presence_penalty: 0,
+                    frequency_penalty: 0,
+                    logit_bias: { '1': -10 },
+                    stop: ['END'],
+                    logprobs: 3,
+                },
+                secretMap: { api_key_openai: 'oa-key' },
+            });
+            await dispatchOpenAICompatible(gpt6Ctx);
+            const gpt6Sent = JSON.parse(gpt6Ctx.fetch.mock.calls[0][1].body);
+            expect(gpt6Sent.max_completion_tokens).toBe(512);
+            expect('max_tokens' in gpt6Sent).toBe(false);
+            expect('temperature' in gpt6Sent).toBe(false);
+            expect('top_p' in gpt6Sent).toBe(false);
+            expect('presence_penalty' in gpt6Sent).toBe(false);
+            expect('frequency_penalty' in gpt6Sent).toBe(false);
+            expect('logit_bias' in gpt6Sent).toBe(false);
+            expect('stop' in gpt6Sent).toBe(false);
+            expect('logprobs' in gpt6Sent).toBe(false);
+            expect('top_logprobs' in gpt6Sent).toBe(false);
+
+            const gpt54OffCtx = fakeCtx({
+                body: {
+                    model: 'gpt-5.4',
+                    reasoning_effort: 'off',
+                    max_tokens: 256,
+                    temperature: 0.7,
+                    top_p: 0.9,
+                    presence_penalty: 0,
+                    frequency_penalty: 0,
+                },
+                secretMap: { api_key_openai: 'oa-key' },
+            });
+            await dispatchOpenAICompatible(gpt54OffCtx);
+            const gpt54OffSent = JSON.parse(gpt54OffCtx.fetch.mock.calls[0][1].body);
+            expect(gpt54OffSent.temperature).toBe(0.7);
+            expect(gpt54OffSent.top_p).toBe(0.9);
+            expect('presence_penalty' in gpt54OffSent).toBe(false);
+            expect('frequency_penalty' in gpt54OffSent).toBe(false);
         });
     });
 });

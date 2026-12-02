@@ -4,6 +4,8 @@
 // Pure live behavioral summary model for Character Editor Assistant.
 // No DOM dependencies.
 
+import { BUILTIN_PRESET_IDS } from '../../lib/builtin-presets.js';
+import { formatPluginPresetDisplayName } from '../../lens-shared/preset-selectors.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { i18n as defaultTranslate } from './i18n.js';
 
@@ -18,7 +20,11 @@ import { i18n as defaultTranslate } from './i18n.js';
 export function buildCeaSummaryModel(state = {}) {
     const i18n = typeof state.i18n === 'function' ? state.i18n : defaultTranslate;
     const apiPreset = String(state.requestApiPresetName || '').trim();
-    const llmPreset = String(state.requestLlmPresetName || '').trim();
+    const presetDisplay = formatPluginPresetDisplayName(state.requestLlmPresetName, {
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        userNames: Array.isArray(state.presets) ? state.presets : null,
+        translate: i18n,
+    });
     const retries = normalizeToolCallRetryMax(state.toolCallRetryMax, 2);
 
     return {
@@ -34,8 +40,8 @@ export function buildCeaSummaryModel(state = {}) {
                 },
                 requestLlmPresetName: {
                     field: 'requestLlmPresetName',
-                    text: llmPreset || i18n('(Current preset)'),
-                    tone: 'active',
+                    text: presetDisplay.text,
+                    tone: presetDisplay.missing ? 'warn' : 'active',
                 },
                 toolCallRetryMax: {
                     field: 'toolCallRetryMax',

@@ -23,7 +23,10 @@ import { ELSE_MARKER } from '../definitions/core-macros.js';
  * @property {MacroProcessor} handler - The processor function.
  * @property {number} priority - Execution priority (lower = earlier).
  * @property {string} source - Identifier for debugging/tracking.
+ * @property {boolean} isCore - Whether registered as a built-in core processor.
  */
+
+const LEGACY_MARKER_REGEX = /<(?:USER|BOT|CHAR|GROUP|CHARIFNOTGROUP)>/i;
 
 /**
  * The singleton instance of the MacroEngine.
@@ -45,6 +48,8 @@ class MacroEngine {
     #preProcessors = [];
     /** @type {RegisteredProcessor[]} */
     #postProcessors = [];
+    #customPreProcessorCount = 0;
+    #customPostProcessorCount = 0;
     #registry;
     #strict;
 
@@ -64,8 +69,9 @@ class MacroEngine {
      * @param {string} [options.source='unknown'] - Identifier for debugging.
      */
     addPreProcessor(handler, { priority = 100, source = 'unknown' } = {}) {
-        this.#preProcessors.push({ handler, priority, source });
+        this.#preProcessors.push({ handler, priority, source, isCore: false });
         this.#preProcessors.sort((a, b) => a.priority - b.priority);
+        this.#customPreProcessorCount++;
     }
 
     /**
@@ -77,7 +83,10 @@ class MacroEngine {
     removePreProcessor(handler) {
         const index = this.#preProcessors.findIndex(p => p.handler === handler);
         if (index !== -1) {
-            this.#preProcessors.splice(index, 1);
+            const [removed] = this.#preProcessors.splice(index, 1);
+            if (!removed.isCore) {
+                this.#customPreProcessorCount--;
+            }
             return true;
         }
         return false;
@@ -92,8 +101,9 @@ class MacroEngine {
      * @param {string} [options.source='unknown'] - Identifier for debugging.
      */
     addPostProcessor(handler, { priority = 100, source = 'unknown' } = {}) {
-        this.#postProcessors.push({ handler, priority, source });
+        this.#postProcessors.push({ handler, priority, source, isCore: false });
         this.#postProcessors.sort((a, b) => a.priority - b.priority);
+        this.#customPostProcessorCount++;
     }
 
     /**
@@ -105,10 +115,37 @@ class MacroEngine {
     removePostProcessor(handler) {
         const index = this.#postProcessors.findIndex(p => p.handler === handler);
         if (index !== -1) {
-            this.#postProcessors.splice(index, 1);
+            const [removed] = this.#postProcessors.splice(index, 1);
+            if (!removed.isCore) {
+                this.#customPostProcessorCount--;
+            }
             return true;
         }
         return false;
+    }
+
+    /**
+     * Checks whether `input` contains no macro syntax, legacy markers, or
+     * leftover control markers and no custom pre/post processors are active.
+     * Callers can use this to bypass environment construction for plain text.
+     *
+     * @param {string} input - The input string to inspect.
+     * @returns {boolean} True if evaluation is guaranteed to return `input` unchanged.
+     */
+    canSkipEvaluation(input) {
+        if (typeof input !== 'string' || input.length === 0) {
+            return true;
+        }
+        if (this.#customPreProcessorCount > 0 || this.#customPostProcessorCount > 0) {
+            return false;
+        }
+        if (input.includes('{{') || input.includes(ELSE_MARKER)) {
+            return false;
+        }
+        if (input.includes('<') && LEGACY_MARKER_REGEX.test(input)) {
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -129,12 +166,18 @@ class MacroEngine {
         if (!input) {
             return '';
         }
+        if (this.canSkipEvaluation(input)) {
+            return input;
+        }
         const safeEnv = Object.freeze({
             ...env,
             evaluation: { engine: this, registry: this.#registry ?? MacroRegistry, strict: this.#strict },
         });
 
         const preProcessed = this.#runPreProcessors(input, safeEnv);
+        if (!preProcessed.includes('{{')) {
+            return this.#runPostProcessors(preProcessed, safeEnv);
+        }
 
         const { cst, lexingErrors, parserErrors } = MacroParser.parseDocument(preProcessed);
         if (this.#strict && (lexingErrors.length || parserErrors.length)) {
@@ -292,6 +335,16 @@ class MacroEngine {
         return result;
     }
 
+    #addCorePreProcessor(handler, { priority, source }) {
+        this.#preProcessors.push({ handler, priority, source, isCore: true });
+        this.#preProcessors.sort((a, b) => a.priority - b.priority);
+    }
+
+    #addCorePostProcessor(handler, { priority, source }) {
+        this.#postProcessors.push({ handler, priority, source, isCore: true });
+        this.#postProcessors.sort((a, b) => a.priority - b.priority);
+    }
+
     /**
      * Registers the core pre/post processors that handle legacy syntax and cleanup.
      */
@@ -300,20 +353,23 @@ class MacroEngine {
 
         // This legacy macro will not be supported by the new macro parser, but rather regex-replaced beforehand
         // {{time_UTC-10}}   =>   {{time::UTC-10}}
-        this.addPreProcessor(
-            text => text.replace(/{{time_(UTC[+-]\d+)}}/gi, (_match, utcOffset) => `{{time::${utcOffset}}}`),
+        this.#addCorePreProcessor(
+            text => text.includes('{{') ? text.replace(/{{time_(UTC[+-]\d+)}}/gi, (_match, utcOffset) => `{{time::${utcOffset}}}`) : text,
             { priority: 10, source: 'core:legacy-time-syntax' },
         );
 
         // Legacy non-curly markers like <USER>, <BOT>, <GROUP>, etc.
         // These are rewritten into their equivalent macro forms so they go through the normal engine pipeline.
-        this.addPreProcessor(
-            text => text
-                .replace(/<USER>/gi, '{{user}}')
-                .replace(/<BOT>/gi, '{{char}}')
-                .replace(/<CHAR>/gi, '{{char}}')
-                .replace(/<GROUP>/gi, '{{group}}')
-                .replace(/<CHARIFNOTGROUP>/gi, '{{charIfNotGroup}}'),
+        this.#addCorePreProcessor(
+            text => {
+                if (!text.includes('<')) return text;
+                return text
+                    .replace(/<USER>/gi, '{{user}}')
+                    .replace(/<BOT>/gi, '{{char}}')
+                    .replace(/<CHAR>/gi, '{{char}}')
+                    .replace(/<GROUP>/gi, '{{group}}')
+                    .replace(/<CHARIFNOTGROUP>/gi, '{{charIfNotGroup}}');
+            },
             { priority: 20, source: 'core:legacy-markers' },
         );
     }
@@ -336,14 +392,14 @@ class MacroEngine {
         // The original trim macro is reaching over the boundaries of the defined macro. This is not something the engine supports.
         // To treat {{trim}} as it was before, we won't process it by the engine itself,
         // but doing a regex replace on {{trim}} and the surrounding area, after all other macros have been processed.
-        this.addPostProcessor(
-            text => text.replace(/(?:\r?\n)*{{trim}}(?:\r?\n)*/gi, ''),
+        this.#addCorePostProcessor(
+            text => text.includes('{{') ? text.replace(/(?:\r?\n)*{{trim}}(?:\r?\n)*/gi, '') : text,
             { priority: 20, source: 'core:legacy-trim' },
         );
 
         // Remove any wrongly placed leftover ELSE_MARKER that might have been inserted during processing
-        this.addPostProcessor(
-            text => text.replaceAll(ELSE_MARKER, ''),
+        this.#addCorePostProcessor(
+            text => text.includes(ELSE_MARKER) ? text.replaceAll(ELSE_MARKER, '') : text,
             { priority: 30, source: 'core:cleanup-else-marker' },
         );
     }

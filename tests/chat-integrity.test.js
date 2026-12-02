@@ -1,167 +1,215 @@
-import { beforeAll, beforeEach, afterEach, describe, test, expect } from '@jest/globals';
+import { beforeEach, afterEach, describe, test, expect } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// chats.js reads these config values at module load. Environment variables take
-// precedence over config.yaml, so setting them here lets the module import
-// without a config file present. The throttle interval is zeroed so lodash
-// throttle timers don't keep the Jest process alive.
-process.env.SILLYTAVERN_BACKUPS_CHAT_ENABLED = 'false';
-process.env.SILLYTAVERN_BACKUPS_CHAT_MAXTOTALBACKUPS = '-1';
-process.env.SILLYTAVERN_BACKUPS_CHAT_THROTTLEINTERVAL = '0';
-process.env.SILLYTAVERN_BACKUPS_CHAT_CHECKINTEGRITY = 'true';
-
-/** @type {import('../src/endpoints/chats.js')} */
-let chats;
-
-beforeAll(async () => {
-    chats = await import('../src/endpoints/chats.js');
-});
+import { initStorage, getStorageEngine } from '../src/storage/index.js';
+import { getConfigEnvKeys } from '../src/util.js';
+import { ChatIntegrityConflictError } from '../src/chats/errors.js';
+import { flushChatBackups } from '../src/chats/backups.js';
+import { invalidateRecentChatIndex } from '../src/chats/recent-index.js';
+import { getChat, saveChat } from '../src/chats/service.js';
 
 const BOM = String.fromCharCode(0xFEFF);
 const SLUG = '1e6905db-bab6-4901-913b-06d18cab5a8f';
 const OTHER_SLUG = 'f1c1d103-464a-418a-a643-f9dab81589b9';
 
-/**
- * Builds a chat array like the client sends it.
- * @param {string|null} slug Integrity slug for the header, or null for none
- * @returns {object[]} Chat array
- */
-function makeChat(slug) {
+const BACKUP_CONFIG_KEYS = [
+    'backups.chat.enabled',
+    'backups.chat.checkIntegrity',
+    'backups.chat.maxTotalBackups',
+    'backups.chat.throttleInterval',
+    'backups.common.numberOfBackups',
+];
+
+function collectAllEnvKeys() {
+    const keys = [];
+    for (const configKey of BACKUP_CONFIG_KEYS) {
+        keys.push(...getConfigEnvKeys(configKey));
+    }
+    return [...new Set(keys)];
+}
+
+function makeChat(slug, mes = 'Hello') {
     const metadata = slug ? { integrity: slug } : {};
     return [
         { user_name: 'User', character_name: 'Char', chat_metadata: metadata },
-        { name: 'Char', is_user: false, mes: 'Hello' },
+        { name: 'Char', is_user: false, mes },
     ];
 }
 
-/**
- * Serializes a chat array the same way trySaveChat does.
- * @param {object[]} chatData Chat array
- * @returns {string} JSONL string
- */
 function toJsonl(chatData) {
-    return chatData.map(m => JSON.stringify(m)).join('\n');
+    return `${chatData.map(m => JSON.stringify(m)).join('\n')}\n`;
 }
 
-describe('trySaveChat integrity check', () => {
-    let tmpDir;
-    let chatFile;
-    let backupDir;
+async function captureError(fn) {
+    try {
+        await fn();
+        return null;
+    } catch (err) {
+        return err;
+    }
+}
 
-    beforeEach(() => {
+describe('saveChat integrity check (FsEngine + ChatRepo)', () => {
+    const handle = 'default-user';
+    const charDir = 'Char';
+    const chatName = 'chat';
+    let savedEnv;
+    let tmpDir;
+    let directories;
+    let owner;
+    let chatFile;
+
+    beforeEach(async () => {
+        const allKeys = collectAllEnvKeys();
+        savedEnv = Object.fromEntries(allKeys.map(k => [k, process.env[k]]));
+        for (const k of allKeys) {
+            delete process.env[k];
+        }
+        process.env.SILLYTAVERN_BACKUPS_CHAT_ENABLED = 'false';
+        process.env.SILLYTAVERN_BACKUPS_CHAT_MAXTOTALBACKUPS = '-1';
+        process.env.SILLYTAVERN_BACKUPS_CHAT_THROTTLEINTERVAL = '0';
+        process.env.SILLYTAVERN_BACKUPS_CHAT_CHECKINTEGRITY = 'true';
+
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-chat-integrity-'));
-        chatFile = path.join(tmpDir, 'chat.jsonl');
-        backupDir = path.join(tmpDir, 'backups');
-        fs.mkdirSync(backupDir);
+        const userRoot = path.join(tmpDir, handle);
+        directories = {
+            root: userRoot,
+            chats: path.join(userRoot, 'chats'),
+            groupChats: path.join(userRoot, 'group chats'),
+            backups: path.join(userRoot, 'backups'),
+        };
+        fs.mkdirSync(path.join(directories.chats, charDir), { recursive: true });
+        fs.mkdirSync(directories.groupChats, { recursive: true });
+        fs.mkdirSync(directories.backups, { recursive: true });
+
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: () => directories,
+        });
+
+        owner = { handle, directories };
+        chatFile = path.join(directories.chats, charDir, `${chatName}.jsonl`);
     });
 
-    afterEach(() => {
+    afterEach(async () => {
+        flushChatBackups(directories.backups);
+        await invalidateRecentChatIndex(owner);
+        const engine = getStorageEngine();
+        if (engine && typeof engine.close === 'function') {
+            await engine.close();
+        }
+        for (const [k, v] of Object.entries(savedEnv)) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+        }
         fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
     function save(chatData, { force = false } = {}) {
-        return chats.trySaveChat(chatData, chatFile, force, 'default-user', 'Char', backupDir);
+        return saveChat(owner, { charDir, name: chatName }, { chatData, force });
     }
 
     test('writes a new file when none exists', async () => {
-        const chatData = makeChat(SLUG);
-        await save(chatData);
-        expect(fs.readFileSync(chatFile, 'utf8')).toBe(toJsonl(chatData));
+        const { integrity } = await save(makeChat(SLUG));
+        expect(typeof integrity).toBe('string');
+        expect(integrity.length).toBeGreaterThan(0);
+
+        const loaded = await getChat(owner, { charDir, name: chatName });
+        expect(loaded.integrity).toBe(integrity);
+        expect(loaded.body).toEqual([{ name: 'Char', is_user: false, mes: 'Hello' }]);
     });
 
-    test('overwrites when the integrity slug matches', async () => {
+    test('overwrites when the integrity slug matches and rotates integrity', async () => {
         fs.writeFileSync(chatFile, toJsonl(makeChat(SLUG)));
-        const newChat = makeChat(SLUG);
-        newChat[1].mes = 'Updated';
-        await save(newChat);
-        expect(fs.readFileSync(chatFile, 'utf8')).toBe(toJsonl(newChat));
+        const { integrity } = await save(makeChat(SLUG, 'Updated'));
+        expect(integrity).not.toBe(SLUG);
+
+        const loaded = await getChat(owner, { charDir, name: chatName });
+        expect(loaded.integrity).toBe(integrity);
+        expect(loaded.body[0].mes).toBe('Updated');
     });
 
-    test('refuses to overwrite when the integrity slug mismatches and keeps the original bytes', async () => {
+    test('refuses to overwrite when the integrity slug mismatches with real currentIntegrity and keeps original bytes', async () => {
         const originalBytes = toJsonl(makeChat(SLUG));
         fs.writeFileSync(chatFile, originalBytes);
-        await expect(save(makeChat(OTHER_SLUG))).rejects.toThrow(/integrity check failed/i);
+
+        const err = await captureError(() => save(makeChat(OTHER_SLUG, 'Overwrite Attempt')));
+        expect(err).toBeInstanceOf(ChatIntegrityConflictError);
+        expect(err.status).toBe(409);
+        expect(err.code).toBe('integrity');
+        expect(err.currentIntegrity).toBe(SLUG);
+        expect(err.expectedIntegrity).toBe(OTHER_SLUG);
         expect(fs.readFileSync(chatFile, 'utf8')).toBe(originalBytes);
     });
 
-    test('overwrites a legacy chat whose header has no integrity metadata', async () => {
+    test('refuses non-forced save with slug over a legacy chat lacking integrity, then overwrites when force=true', async () => {
         const legacyHeader = JSON.stringify({ user_name: 'User', character_name: 'Char', create_date: '2023-01-01' });
-        fs.writeFileSync(chatFile, legacyHeader + '\n' + JSON.stringify({ name: 'Char', mes: 'Old' }));
-        const newChat = makeChat(SLUG);
-        await save(newChat);
-        expect(fs.readFileSync(chatFile, 'utf8')).toBe(toJsonl(newChat));
-    });
-
-    test('overwrites an empty file', async () => {
-        fs.writeFileSync(chatFile, '');
-        const newChat = makeChat(SLUG);
-        await save(newChat);
-        expect(fs.readFileSync(chatFile, 'utf8')).toBe(toJsonl(newChat));
-    });
-
-    test('refuses to overwrite a non-empty file with an unparseable first line and keeps the original bytes', async () => {
-        const originalBytes = 'this is not json{{{';
+        const originalBytes = `${legacyHeader}\n${JSON.stringify({ name: 'Char', mes: 'Old' })}\n`;
         fs.writeFileSync(chatFile, originalBytes);
-        await expect(save(makeChat(SLUG))).rejects.toThrow(/integrity check failed/i);
+
+        const err = await captureError(() => save(makeChat(SLUG, 'Blocked')));
+        expect(err).toBeInstanceOf(ChatIntegrityConflictError);
+        expect(err.currentIntegrity).toBe('');
+        expect(err.expectedIntegrity).toBe(SLUG);
         expect(fs.readFileSync(chatFile, 'utf8')).toBe(originalBytes);
+
+        const { integrity } = await save(makeChat(SLUG, 'Upgraded'), { force: true });
+        expect(typeof integrity).toBe('string');
+        expect(integrity.length).toBeGreaterThan(0);
+
+        const loaded = await getChat(owner, { charDir, name: chatName });
+        expect(loaded.integrity).toBe(integrity);
+        expect(loaded.body[0].mes).toBe('Upgraded');
     });
 
-    test('refuses to overwrite a truncated header and keeps the original bytes', async () => {
-        const originalBytes = toJsonl(makeChat(SLUG)).slice(0, 25);
+    test.each([
+        ['empty file', ''],
+        ['corrupted first line', 'this is not json{{{'],
+        ['truncated first line', toJsonl(makeChat(SLUG)).slice(0, 25)],
+        ['non-object first line', `42\n${JSON.stringify({ name: 'Char', mes: 'Orphan' })}`],
+    ])('refuses %s in non-forced mode keeping original bytes, and recovers when force=true', async (_label, originalBytes) => {
         fs.writeFileSync(chatFile, originalBytes);
-        await expect(save(makeChat(SLUG))).rejects.toThrow(/integrity check failed/i);
+
+        const err = await captureError(() => save(makeChat(SLUG, 'Blocked')));
+        expect(err).toBeInstanceOf(ChatIntegrityConflictError);
+        expect(err.status).toBe(409);
+        expect(err.currentIntegrity).toBe('');
+        expect(err.expectedIntegrity).toBe(SLUG);
         expect(fs.readFileSync(chatFile, 'utf8')).toBe(originalBytes);
+
+        const { integrity } = await save(makeChat(SLUG, 'Recovered'), { force: true });
+        expect(typeof integrity).toBe('string');
+        expect(integrity.length).toBeGreaterThan(0);
+
+        const loaded = await getChat(owner, { charDir, name: chatName });
+        expect(loaded.integrity).toBe(integrity);
+        expect(loaded.body[0].mes).toBe('Recovered');
     });
 
-    test('refuses to overwrite when the first line parses to a non-object', async () => {
-        const originalBytes = '42\n' + JSON.stringify({ name: 'Char', mes: 'Orphan' });
-        fs.writeFileSync(chatFile, originalBytes);
-        await expect(save(makeChat(SLUG))).rejects.toThrow(/integrity check failed/i);
-        expect(fs.readFileSync(chatFile, 'utf8')).toBe(originalBytes);
-    });
-
-    test('refuses to overwrite when the file starts with a blank line but has content below', async () => {
-        const originalBytes = '\n' + toJsonl(makeChat(SLUG));
-        fs.writeFileSync(chatFile, originalBytes);
-        await expect(save(makeChat(SLUG))).rejects.toThrow(/integrity check failed/i);
-        expect(fs.readFileSync(chatFile, 'utf8')).toBe(originalBytes);
-    });
-
-    test('ignores a UTF-8 BOM in front of a valid matching header', async () => {
+    test('handles leading UTF-8 BOM on matching overwrite and mismatching refusal', async () => {
         fs.writeFileSync(chatFile, BOM + toJsonl(makeChat(SLUG)));
-        const newChat = makeChat(SLUG);
-        newChat[1].mes = 'Updated';
-        await save(newChat);
-        expect(fs.readFileSync(chatFile, 'utf8')).toBe(toJsonl(newChat));
+        const { integrity } = await save(makeChat(SLUG, 'Updated behind BOM'));
+        expect(integrity).not.toBe(SLUG);
+        expect((await getChat(owner, { charDir, name: chatName })).body[0].mes).toBe('Updated behind BOM');
+
+        const originalWithBom = BOM + toJsonl(makeChat(SLUG));
+        fs.writeFileSync(chatFile, originalWithBom);
+        const err = await captureError(() => save(makeChat(OTHER_SLUG, 'Rejected behind BOM')));
+        expect(err).toBeInstanceOf(ChatIntegrityConflictError);
+        expect(err.currentIntegrity).toBe(SLUG);
+        expect(err.expectedIntegrity).toBe(OTHER_SLUG);
+        expect(fs.readFileSync(chatFile, 'utf8')).toBe(originalWithBom);
     });
 
-    test('still checks the integrity slug behind a UTF-8 BOM', async () => {
-        const originalBytes = BOM + toJsonl(makeChat(SLUG));
-        fs.writeFileSync(chatFile, originalBytes);
-        await expect(save(makeChat(OTHER_SLUG))).rejects.toThrow(/integrity check failed/i);
-        expect(fs.readFileSync(chatFile, 'utf8')).toBe(originalBytes);
-    });
-
-    test('force overwrites a corrupted file when the user confirmed', async () => {
-        fs.writeFileSync(chatFile, 'this is not json{{{');
-        const newChat = makeChat(SLUG);
-        await save(newChat, { force: true });
-        expect(fs.readFileSync(chatFile, 'utf8')).toBe(toJsonl(newChat));
-    });
-
-    test('force overwrites a mismatching file when the user confirmed', async () => {
+    test('skips the check when the incoming chat has no integrity slug', async () => {
         fs.writeFileSync(chatFile, toJsonl(makeChat(SLUG)));
-        const newChat = makeChat(OTHER_SLUG);
-        await save(newChat, { force: true });
-        expect(fs.readFileSync(chatFile, 'utf8')).toBe(toJsonl(newChat));
-    });
+        const { integrity } = await save(makeChat(null, 'No slug incoming'));
+        expect(integrity).not.toBe(SLUG);
 
-    test('skips the check when the incoming chat has no integrity slug (existing behavior)', async () => {
-        fs.writeFileSync(chatFile, toJsonl(makeChat(SLUG)));
-        const newChat = makeChat(null);
-        await save(newChat);
-        expect(fs.readFileSync(chatFile, 'utf8')).toBe(toJsonl(newChat));
+        const loaded = await getChat(owner, { charDir, name: chatName });
+        expect(loaded.integrity).toBe(integrity);
+        expect(loaded.body[0].mes).toBe('No slug incoming');
     });
 });

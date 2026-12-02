@@ -409,7 +409,12 @@ export function registerWorldInfoHandler(tx) {
         delIfMatch: db.prepare('DELETE FROM worlds WHERE handle=? AND name=? AND revision=?'),
         version: db.prepare('SELECT revision FROM worlds WHERE handle=? AND name=?'),
         listNames: db.prepare('SELECT name FROM worlds WHERE handle=? ORDER BY name ASC'),
-        listAll: db.prepare('SELECT name, doc FROM worlds WHERE handle=? ORDER BY name ASC'),
+        list: db.prepare(`SELECT name,
+                                 CASE WHEN json_valid(doc) THEN CASE WHEN json_type(doc) = 'object' AND json_type(doc, '$.name') = 'text'
+                                      THEN json_extract(doc, '$.name') END END AS display_name,
+                                 CASE WHEN json_valid(doc) THEN CASE WHEN json_type(doc) = 'object' AND json_type(doc, '$.extensions') = 'object'
+                                      THEN json_extract(doc, '$.extensions') END END AS extensions
+                          FROM worlds WHERE handle=? ORDER BY name ASC`),
     };
 
     function resolveCanonical(handle, requested, catalog = stmt.listNames.all(handle).map(row => row.name)) {
@@ -427,6 +432,22 @@ export function registerWorldInfoHandler(tx) {
                 if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
                 return parsed;
             } catch { return null; }
+        },
+        read(key) {
+            const canonical = resolveCanonical(key.handle, key.name);
+            if (canonical == null) return { exists: false };
+            const row = stmt.get.get(key.handle, canonical);
+            if (!row) return { exists: false };
+            let parsed;
+            try {
+                parsed = JSON.parse(row.doc);
+            } catch {
+                return { exists: true, valid: false, canonical };
+            }
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                return { exists: true, valid: false, canonical };
+            }
+            return { exists: true, valid: true, canonical, value: parsed, cacheEntry: null };
         },
         put(key, record) {
             assertSafeRepoNameShape(key.name, { field: 'world.name' });
@@ -451,21 +472,18 @@ export function registerWorldInfoHandler(tx) {
             return result.changes > 0;
         },
         list(filter) {
-            const rows = stmt.listAll.all(filter.handle);
+            const rows = stmt.list.all(filter.handle);
             return rows.map((row) => {
-                let parsed = {};
-                try {
-                    const candidate = JSON.parse(row.doc);
-                    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
-                        parsed = candidate;
+                let extensions = {};
+                if (row.extensions != null) {
+                    const candidateExt = JSON.parse(row.extensions);
+                    if (candidateExt && typeof candidateExt === 'object' && !Array.isArray(candidateExt)) {
+                        extensions = candidateExt;
                     }
-                } catch { /* swallow */ }
-                const extensions = parsed.extensions && typeof parsed.extensions === 'object' && !Array.isArray(parsed.extensions)
-                    ? parsed.extensions
-                    : {};
+                }
                 return {
                     key: { kind: 'world', handle: filter.handle, name: row.name },
-                    name: parsed.name || row.name,
+                    name: row.display_name || row.name,
                     extensions,
                 };
             });

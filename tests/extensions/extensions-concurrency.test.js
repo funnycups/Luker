@@ -201,4 +201,66 @@ describe('extension-field-writer writeExtensionField & writeExtensionFieldBulk c
         expect(await queuedSingle).toBe(false);
         expect(liveState.characters[0].data.extensions.mod).toEqual({ v: 'from-bulk' });
     });
+
+    test('writeExtensionField detects in-flight in-place edits via fingerprint without redundant full JSON.stringify or parsing discarded acks', async () => {
+        const largeInitial = 'const body = "' + 'a'.repeat(50_000) + '";';
+        const largeNext = 'const body = "' + 'b'.repeat(50_000) + '";';
+        liveState.characters[0].data.extensions.mod = { scripts: [{ id: 's1', content: largeInitial }] };
+
+        const fetchStarted = deferred();
+        const gate = deferred();
+        globalThis.fetch = jest.fn(async () => {
+            fetchStarted.resolve();
+            await gate.promise;
+            return makeResponse(true);
+        });
+
+        const stringifySpy = jest.spyOn(JSON, 'stringify');
+        const parseSpy = jest.spyOn(JSON, 'parse');
+        jest.spyOn(console, 'info').mockImplementation(() => {});
+
+        const pending = writeExtensionField(0, 'mod', { scripts: [{ id: 's1', content: largeNext }] });
+        await fetchStarted.promise;
+
+        // External in-place mutation of the nested script while HTTP write is in flight.
+        liveState.characters[0].data.extensions.mod.scripts[0].content = largeInitial + '//local';
+
+        gate.resolve();
+        expect(await pending).toBe(true);
+
+        // Must NOT overwrite the external in-place edit.
+        expect(liveState.characters[0].data.extensions.mod.scripts[0].content).toBe(largeInitial + '//local');
+        // Only the HTTP request body was stringified; no diagnostic or before/after JSON.stringify.
+        expect(stringifySpy).toHaveBeenCalledTimes(1);
+        // Because the stale ack was rejected, the request body was never parsed back.
+        expect(parseSpy).not.toHaveBeenCalled();
+
+        jest.restoreAllMocks();
+    });
+
+    test('writeExtensionField skips parsing request body on server error and isolates committed values on success', async () => {
+        const parseSpy = jest.spyOn(JSON, 'parse');
+        const stringifySpy = jest.spyOn(JSON, 'stringify');
+        jest.spyOn(console, 'info').mockImplementation(() => {});
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+
+        globalThis.fetch = jest.fn(async () => makeResponse(false, null, 500));
+        expect(await writeExtensionField(0, 'mod', { v: 1 })).toBe(false);
+        expect(stringifySpy).toHaveBeenCalledTimes(1);
+        expect(parseSpy).not.toHaveBeenCalled();
+        expect(liveState.characters[0].data.extensions.mod).toEqual({ v: 0 });
+
+        stringifySpy.mockClear();
+        parseSpy.mockClear();
+        globalThis.fetch = jest.fn(async () => makeResponse(true));
+        const input = { v: 2, drop: undefined };
+        expect(await writeExtensionField(0, 'mod', input)).toBe(true);
+        input.v = 999;
+        expect(stringifySpy).toHaveBeenCalledTimes(1);
+        expect(parseSpy).toHaveBeenCalledTimes(1);
+        expect(liveState.characters[0].data.extensions.mod).toEqual({ v: 2 });
+        expect('drop' in liveState.characters[0].data.extensions.mod).toBe(false);
+
+        jest.restoreAllMocks();
+    });
 });

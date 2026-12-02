@@ -11,6 +11,16 @@ const rewrites = (values) => values.recallMethod === 'rag' && Boolean(values.rag
 
 export const TECHNICAL_FIELDS = [
     { key: 'recallMaxIterations', label: 'Recall max iterations', kind: 'int', min: 2, max: 6, when: isLlm },
+    {
+        key: 'extractMaxContinuations',
+        label: 'Max follow-up rounds per extraction',
+        kind: 'int',
+        min: 0,
+        help: {
+            title: 'Max follow-up rounds per extraction',
+            body: 'When the model emits only part of the graph updates without calling the completion tool yet, Luker sends its reasoning and tool results back so it can continue updating the graph. Sets how many follow-up rounds are allowed within one extraction before failing (0 disables follow-up rounds and requires finishing in one response).',
+        },
+    },
     { key: 'toolCallRetryMax', label: 'Tool-call retries', kind: 'int', min: 0 },
     { key: 'rpmLimit', label: 'RPM limit (0 = unlimited)', kind: 'int', min: 0 },
     { key: 'recallQueryMessages', label: 'Recall query recent assistant turns', kind: 'int', min: 1, max: 64 },

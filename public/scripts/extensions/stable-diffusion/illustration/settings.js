@@ -13,8 +13,7 @@ import {
 } from './presets.js';
 import { DEFAULT_EXPLORATION_PROMPT, V1_DEFAULT_EXPLORATION_PROMPT } from '../exploration/prompts.js';
 
-const STYLE_PROMPT_FIELDS = ['illustrationPrompt', 'studioPrompt'];
-const PROMPT_FIELDS = [...STYLE_PROMPT_FIELDS, 'explorationPrompt'];
+const PROMPT_FIELDS = ['illustrationPrompt', 'studioPrompt', 'explorationPrompt'];
 
 export const DEFAULT_ILLUSTRATION_SETTINGS = Object.freeze({
     enabled: false,
@@ -135,16 +134,10 @@ function normalizePreset(raw, now) {
         visualInspection: Boolean(raw.visualInspection),
         promptDefaultsInitialized: raw.promptDefaultsInitialized === true,
     };
-    if (raw.promptStyle === 'tag' || raw.promptStyle === 'natural') {
-        preset.promptStyle = raw.promptStyle;
-    }
-    const pending = STYLE_PROMPT_FIELDS.filter(field => (raw.pendingStyleDefaults ?? []).includes(field));
-    if (pending.length) preset.pendingStyleDefaults = pending;
     return preset;
 }
 
 function exactLegacyPromptStyle(preset) {
-    if (preset.promptStyle) return preset.promptStyle;
     const styles = [];
     if ([DEFAULT_ILLUSTRATION_PROMPT, V1_DEFAULT_ILLUSTRATION_PROMPT, LEGACY_DEFAULT_ILLUSTRATION_PROMPT].includes(preset.illustrationPrompt)
         || preset.studioPrompt === DEFAULT_STUDIO_PROMPT) styles.push('tag');
@@ -183,21 +176,16 @@ export function migrateIllustrationPromptSettings(raw, options = {}) {
         }
         if (preset.promptDefaultsInitialized) continue;
         const style = exactLegacyPromptStyle(preset);
-        if (style) preset.promptStyle = style;
         if (preset.illustrationPrompt === LEGACY_DEFAULT_ILLUSTRATION_PROMPT) {
             preset.illustrationPrompt = DEFAULT_ILLUSTRATION_PROMPT;
         } else if (preset.illustrationPrompt === LEGACY_DEFAULT_NATURAL_ILLUSTRATION_PROMPT) {
             preset.illustrationPrompt = DEFAULT_NATURAL_ILLUSTRATION_PROMPT;
         }
         const defaults = style ? getDefaultPromptValues(style) : { explorationPrompt: DEFAULT_EXPLORATION_PROMPT };
-        const pending = [];
         for (const field of PROMPT_FIELDS) {
             if (preset[field].trim()) continue;
             if (Object.hasOwn(defaults, field)) preset[field] = defaults[field];
-            else pending.push(field);
         }
-        if (pending.length) preset.pendingStyleDefaults = pending;
-        else delete preset.pendingStyleDefaults;
         preset.promptDefaultsInitialized = true;
     }
 
@@ -255,21 +243,22 @@ export function normalizeIllustrationSettings(raw, { llm = {}, now = Date.now(),
 
 export function addPresetFromCurrent(settings, { name, promptStyle, llm = {}, now = Date.now() } = {}) {
     const template = getPresetById(settings, settings?.currentPresetId) || settings?.presets?.[0];
-    const style = promptStyle ?? template?.promptStyle;
-    if (!style) {
-        throw new Error('Select a prompt style before creating a preset.');
-    }
-    const defaults = getDefaultPromptValues(style);
+    const illustrationPrompt = String(template?.illustrationPrompt || '');
+    const studioPrompt = String(template?.studioPrompt || '');
+    const explorationPrompt = String(template?.explorationPrompt || '');
+    const needsStyleDefaults = !illustrationPrompt.trim() || !studioPrompt.trim();
+    const defaults = needsStyleDefaults
+        ? getDefaultPromptValues(promptStyle)
+        : { explorationPrompt: DEFAULT_EXPLORATION_PROMPT };
     const preset = {
         id: makeIllustrationId('preset'),
         name: String(name || ''),
-        promptStyle: style,
         promptDefaultsInitialized: true,
         createdAt: now,
         updatedAt: now,
-        illustrationPrompt: String(template?.illustrationPrompt || ''),
-        studioPrompt: String(template?.studioPrompt || ''),
-        explorationPrompt: String(template?.explorationPrompt || ''),
+        illustrationPrompt: illustrationPrompt.trim() ? illustrationPrompt : defaults.illustrationPrompt,
+        studioPrompt: studioPrompt.trim() ? studioPrompt : defaults.studioPrompt,
+        explorationPrompt: explorationPrompt.trim() ? explorationPrompt : defaults.explorationPrompt,
         llm: {
             apiPresetName: String(llm?.apiPresetName || ''),
             llmPresetName: String(llm?.llmPresetName || ''),
@@ -280,9 +269,6 @@ export function addPresetFromCurrent(settings, { name, promptStyle, llm = {}, no
         },
         visualInspection: Boolean(template?.visualInspection),
     };
-    for (const field of PROMPT_FIELDS) {
-        if (!preset[field].trim()) preset[field] = defaults[field];
-    }
     settings.presets.push(preset);
     return preset;
 }
@@ -292,7 +278,6 @@ export function updatePreset(settings, id, patch, now = Date.now()) {
     if (!preset) {
         throw new Error(`Preset not found: ${id}`);
     }
-    if (Object.hasOwn(patch || {}, 'promptStyle')) getDefaultPromptValues(patch.promptStyle);
     const allowed = [
         'name',
         'illustrationPrompt',
@@ -301,7 +286,6 @@ export function updatePreset(settings, id, patch, now = Date.now()) {
         'llm',
         'explorationLlm',
         'visualInspection',
-        'promptStyle',
     ];
     for (const key of allowed) {
         if (!Object.hasOwn(patch || {}, key)) {
@@ -317,18 +301,6 @@ export function updatePreset(settings, id, patch, now = Date.now()) {
         } else {
             preset[key] = String(patch[key] ?? '');
         }
-    }
-    const pending = (preset.pendingStyleDefaults || []).filter(field => !Object.hasOwn(patch || {}, field));
-    if (preset.promptStyle) {
-        const defaults = getDefaultPromptValues(preset.promptStyle);
-        for (const field of pending) {
-            if (!preset[field].trim()) preset[field] = defaults[field];
-        }
-        delete preset.pendingStyleDefaults;
-    } else if (pending.length) {
-        preset.pendingStyleDefaults = pending;
-    } else {
-        delete preset.pendingStyleDefaults;
     }
     preset.updatedAt = now;
     return preset;

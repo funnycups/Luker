@@ -76,7 +76,7 @@ The Preset editor inside Workbench is itself an LLM-driven tool, so configure Wo
 
 1. Open **Workbench** (`Alt+W`, wand menu → **Workbench**, or the corner pill) and switch to **Settings**.
 2. Under **Shared**, pick a working connection profile.
-3. Under **Generation preset**, pick an imported example or click **Import example** to install the bundled `plugin-only`. Clicking **Derive from an existing preset** opens the preset workspace with **Jailbreak only** preselected.
+3. Under **Generation preset**, keep **Default (Built-in plugin-only)**, click **View built-in plugin-only** to inspect it or save an editable copy via **Copy to my presets (editable)**, or click **Derive from an existing preset** to open the preset workspace with **Jailbreak-only** and **Built-in · plugin-only** preselected.
 
 ![Workbench shared AI connection and generation preset](/images/recipes/agent-onboarding/step-02a-workbench-settings.png)
 
@@ -111,7 +111,7 @@ Open **Workbench → Orchestration**:
 
 1. Turn on **Enable orchestration** and select **Director team** in the topbar mode picker.
 2. Open **Settings** inside **Orchestration** and set the default **Connection profile** and **Generation preset** to the `-orchestrator` preset from Step 2b.
-3. Under **Iteration**, verify that the iteration AI uses your `plugin-only` preset (or let **Workbench → Settings** supply the default).
+3. Under **AI Iteration Studio configuration**, **Generation preset** defaults to **Default (Built-in plugin-only)**, matching **Workbench → Settings**.
 
 ## Step 4 — Delegate memory extraction and recall to the agents
 

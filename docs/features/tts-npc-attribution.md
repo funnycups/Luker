@@ -17,7 +17,7 @@ Both English and CJK quotes count as dialogue (`"…"`, `“…”`, `「…」`
 3. Pick the connection and preset the AI pass should use:
 
    - **Attribution API connection** — which API connection runs the attribution pass. Leave it on the current API config if you only have one.
-   - **Attribution completion preset** — which chat completion preset the pass uses. Use a lightweight, fast preset here; this is a classification task, not creative writing.
+   - **Attribution completion preset** — which chat completion preset the pass uses. Defaults to **Default (Built-in plugin-only)**, or pick **Follow active main preset** or a user preset. Click **View built-in plugin-only** to inspect or copy it, or click **Derive from an existing preset** to open the preset workspace with **Built-in · plugin-only** as the reference.
    - **Attribution retry count** — how many times to retry when the model returns an unusable answer. Default is 2.
 
 ## Play a single line

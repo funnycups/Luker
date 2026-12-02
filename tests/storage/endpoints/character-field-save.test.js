@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url';
 import request from 'supertest';
 
 import { ENDPOINT_HARNESSES, makeEndpointHarness } from '../harness/endpoint-harness.js';
+import { diskCache } from '../../../src/characters/cache.js';
 import { router as charactersRouter } from '../../../src/endpoints/characters.js';
 import { write as writeCardChunk } from '../../../src/character-card-parser.js';
-import { diskCache } from '../../../src/endpoints/characters.js';
 
 const seedPath = fileURLToPath(new URL('../../../default/content/default_Seraphina.png', import.meta.url));
 

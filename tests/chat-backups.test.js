@@ -4,77 +4,157 @@ import path from 'node:path';
 import { createHook } from 'node:async_hooks';
 import { ensureRun, trackScope } from './harness/jest-run.js';
 import { currentScopeForResources } from './harness/storage-scope.js';
-import { reloadConfigCache, setConfigFilePath } from '../src/util.js';
+import { initStorage, getStorageEngine } from '../src/storage/index.js';
+import { getConfigEnvKeys } from '../src/util.js';
+import { ChatIntegrityConflictError } from '../src/chats/errors.js';
+import { getBackupKey, flushChatBackups } from '../src/chats/backups.js';
+import { invalidateRecentChatIndex } from '../src/chats/recent-index.js';
+import { saveChat } from '../src/chats/service.js';
 
-// chats.js reads these config values at module load. Environment variables take
-// precedence over config.yaml, so setting them here lets the module import
-// without a config file present. The short throttle interval keeps lodash
-// timers from delaying the Jest process while still being long enough that a
-// per-user (rather than per-chat) throttle would defer the second chat's backup.
-process.env.SILLYTAVERN_BACKUPS_CHAT_ENABLED = 'true';
-process.env.SILLYTAVERN_BACKUPS_CHAT_MAXTOTALBACKUPS = '-1';
-process.env.SILLYTAVERN_BACKUPS_CHAT_THROTTLEINTERVAL = '200';
-process.env.SILLYTAVERN_BACKUPS_CHAT_CHECKINTEGRITY = 'false';
-process.env.SILLYTAVERN_BACKUPS_COMMON_NUMBEROFBACKUPS = '1';
+const BACKUP_CONFIG_KEYS = [
+    'backups.chat.enabled',
+    'backups.chat.checkIntegrity',
+    'backups.chat.maxTotalBackups',
+    'backups.chat.throttleInterval',
+    'backups.common.numberOfBackups',
+];
 
-/** @type {import('../src/endpoints/chats.js')} */
-let chats;
-let workDir;
-
-beforeAll(async () => {
-    chats = await import('../src/endpoints/chats.js');
-    const run = await ensureRun();
-    const scope = trackScope(await run.scope({ kind: 'scenario', label: 'chat-backups' }));
-    workDir = (await scope.directory('st-backups')).path;
-});
-
-afterAll(() => {
-    for (const name of ['first-backups', 'second-backups', 'timer-backups', 'backups']) {
-        chats.flushChatBackups(path.join(workDir, name));
+function collectAllEnvKeys() {
+    const keys = [];
+    for (const configKey of BACKUP_CONFIG_KEYS) {
+        keys.push(...getConfigEnvKeys(configKey));
     }
-});
+    return [...new Set(keys)];
+}
 
-/**
- * Builds a minimal chat array like the client sends it.
- * @param {string} message Message text
- * @returns {object[]} Chat array
- */
-function makeChat(message) {
+function saveAndClearBackupEnv() {
+    const allKeys = collectAllEnvKeys();
+    const saved = Object.fromEntries(allKeys.map(k => [k, process.env[k]]));
+    for (const k of allKeys) {
+        delete process.env[k];
+    }
+    return saved;
+}
+
+function restoreBackupEnv(saved) {
+    for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+    }
+}
+
+function makeChat(message, slug = null) {
+    const metadata = slug ? { integrity: slug } : {};
     return [
-        { user_name: 'User', character_name: 'Char', chat_metadata: {} },
+        { user_name: 'User', character_name: 'Char', chat_metadata: metadata },
         { name: 'Char', is_user: false, mes: message },
     ];
 }
 
+async function captureError(fn) {
+    try {
+        await fn();
+        return null;
+    } catch (err) {
+        return err;
+    }
+}
+
 describe('getBackupKey', () => {
     test('keeps plain ASCII names unchanged', () => {
-        expect(chats.getBackupKey('Seraphina')).toBe('seraphina');
-        expect(chats.getBackupKey('Some Test')).toBe('some_test');
+        expect(getBackupKey('Seraphina')).toBe('seraphina');
+        expect(getBackupKey('Some Test')).toBe('some_test');
     });
 
     test('produces distinct stable keys for names that sanitize identically', () => {
-        const keyA = chats.getBackupKey('雷电将军');
-        const keyB = chats.getBackupKey('测试角色');
+        const keyA = getBackupKey('雷电将军');
+        const keyB = getBackupKey('测试角色');
 
         expect(keyA).not.toBe(keyB);
-        expect(chats.getBackupKey('雷电将军')).toBe(keyA);
+        expect(getBackupKey('雷电将军')).toBe(keyA);
     });
 });
 
-describe('chat backups', () => {
+describe('chat backups via saveChat + FsEngine', () => {
+    let savedEnv;
+    let workDir;
+    const dirsByHandle = new Map();
+
+    function createOwner(handle, caseSubdir, backupsSubdir = 'backups') {
+        const userRoot = path.join(workDir, caseSubdir, handle);
+        const directories = {
+            root: userRoot,
+            chats: path.join(userRoot, 'chats'),
+            groupChats: path.join(userRoot, 'group chats'),
+            backups: path.join(workDir, caseSubdir, backupsSubdir),
+        };
+        fs.mkdirSync(directories.chats, { recursive: true });
+        fs.mkdirSync(directories.groupChats, { recursive: true });
+        fs.mkdirSync(directories.backups, { recursive: true });
+        dirsByHandle.set(handle, directories);
+        return { handle, directories };
+    }
+
+    beforeAll(async () => {
+        savedEnv = saveAndClearBackupEnv();
+        const run = await ensureRun();
+        const scope = trackScope(await run.scope({ kind: 'scenario', label: 'chat-backups' }));
+        workDir = (await scope.directory('st-backups')).path;
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: (h) => {
+                const dirs = dirsByHandle.get(h);
+                if (!dirs) throw new Error(`Unknown handle: ${h}`);
+                return dirs;
+            },
+        });
+    });
+
+    beforeEach(() => {
+        for (const k of collectAllEnvKeys()) {
+            delete process.env[k];
+        }
+        process.env.SILLYTAVERN_BACKUPS_CHAT_ENABLED = 'true';
+        process.env.SILLYTAVERN_BACKUPS_CHAT_MAXTOTALBACKUPS = '-1';
+        process.env.SILLYTAVERN_BACKUPS_CHAT_THROTTLEINTERVAL = '200';
+        process.env.SILLYTAVERN_BACKUPS_CHAT_CHECKINTEGRITY = 'false';
+        process.env.SILLYTAVERN_BACKUPS_COMMON_NUMBEROFBACKUPS = '1';
+    });
+
+    afterEach(async () => {
+        for (const [handle, dirs] of dirsByHandle.entries()) {
+            flushChatBackups(dirs.backups);
+            await invalidateRecentChatIndex({ handle, directories: dirs });
+        }
+        dirsByHandle.clear();
+    });
+
+    afterAll(async () => {
+        const engine = getStorageEngine();
+        if (engine && typeof engine.close === 'function') {
+            await engine.close();
+        }
+        restoreBackupEnv(savedEnv);
+    });
+
     test('directory drain destroys its native throttle timer', async () => {
-        const directory = path.join(workDir, 'timer-backups');
-        fs.mkdirSync(directory);
+        const owner = createOwner('timer-user', 'timer-case', 'timer-backups');
+        const directory = owner.directories.backups;
         const timers = [];
-        const hook = createHook({ init(_id, type, _trigger, resource) {
-            if (type === 'Timeout' && resource._idleTimeout === 200) timers.push(resource);
-        } });
+        const hook = createHook({
+            init(_id, type, _trigger, resource) {
+                if (type === 'Timeout' && resource._idleTimeout === 200) timers.push(resource);
+            },
+        });
         hook.enable();
         try {
-            await chats.trySaveChat(makeChat('timer ownership'), path.join(workDir, 'timer.jsonl'), true, 'timer-user', 'Timer Chat', directory);
+            await saveChat(owner, { charDir: 'Timer Chat', name: 'timer' }, {
+                chatData: makeChat('timer ownership'),
+                force: true,
+            });
             expect(timers).toHaveLength(1);
             expect(timers[0]._destroyed).toBe(false);
-            chats.flushChatBackups(directory);
+            flushChatBackups(directory);
             expect(timers[0]._destroyed).toBe(true);
         } finally {
             hook.disable();
@@ -83,128 +163,145 @@ describe('chat backups', () => {
     });
 
     test('equal user and chat names retain independent backup directories', async () => {
-        const first = path.join(workDir, 'first-backups');
-        const second = path.join(workDir, 'second-backups');
-        fs.mkdirSync(first);
-        fs.mkdirSync(second);
-        await chats.trySaveChat(makeChat('first directory'), path.join(workDir, 'first.jsonl'), true, 'same-user', 'Same Chat', first);
-        await chats.trySaveChat(makeChat('second directory'), path.join(workDir, 'second.jsonl'), true, 'same-user', 'Same Chat', second);
-        expect(fs.readdirSync(first)).toHaveLength(1);
-        expect(fs.readdirSync(second)).toHaveLength(1);
-        expect(fs.readFileSync(path.join(second, fs.readdirSync(second)[0]), 'utf8')).toContain('second directory');
+        const firstOwner = createOwner('same-user', 'dir-first', 'first-backups');
+        await saveChat(firstOwner, { charDir: 'Same Chat', name: 'first' }, {
+            chatData: makeChat('first directory'),
+            force: true,
+        });
+
+        const secondOwner = createOwner('same-user', 'dir-second', 'second-backups');
+        await saveChat(secondOwner, { charDir: 'Same Chat', name: 'second' }, {
+            chatData: makeChat('second directory'),
+            force: true,
+        });
+
+        expect(fs.readdirSync(firstOwner.directories.backups)).toHaveLength(1);
+        expect(fs.readdirSync(secondOwner.directories.backups)).toHaveLength(1);
+        const secondFile = fs.readdirSync(secondOwner.directories.backups)[0];
+        expect(fs.readFileSync(path.join(secondOwner.directories.backups, secondFile), 'utf8')).toContain('second directory');
+
+        flushChatBackups(firstOwner.directories.backups);
+        flushChatBackups(secondOwner.directories.backups);
     });
 
     test('chats with equal-length CJK names get independent backups and quotas', async () => {
-        const backupsDir = path.join(workDir, 'backups');
-        const chatsDir = path.join(workDir, 'chats');
-        fs.mkdirSync(backupsDir, { recursive: true });
-        fs.mkdirSync(chatsDir, { recursive: true });
+        const owner = createOwner('test-user', 'cjk-case', 'backups');
+        const backupsDir = owner.directories.backups;
 
-        // numberOfBackups is 1: with a shared backup key, the second chat's
-        // backup would evict the first; with a shared throttle, it would not be
-        // written at the leading edge at all
-        await chats.trySaveChat(makeChat('first'), path.join(chatsDir, 'a.jsonl'), true, 'test-user', '雷电将军', backupsDir);
-        await chats.trySaveChat(makeChat('second'), path.join(chatsDir, 'b.jsonl'), true, 'test-user', '测试角色', backupsDir);
+        await saveChat(owner, { charDir: '雷电将军', name: 'a' }, {
+            chatData: makeChat('first'),
+            force: true,
+        });
+        await saveChat(owner, { charDir: '测试角色', name: 'b' }, {
+            chatData: makeChat('second'),
+            force: true,
+        });
 
         const backupFiles = fs.readdirSync(backupsDir);
         expect(backupFiles).toHaveLength(2);
 
-        const keyA = chats.getBackupKey('雷电将军');
-        const keyB = chats.getBackupKey('测试角色');
+        const keyA = getBackupKey('雷电将军');
+        const keyB = getBackupKey('测试角色');
         expect(backupFiles.some(f => f.startsWith(`chat_${keyA}_`))).toBe(true);
         expect(backupFiles.some(f => f.startsWith(`chat_${keyB}_`))).toBe(true);
     });
 });
 
-describe('live backup config reload', () => {
-    const envKeys = [
-        'SILLYTAVERN_BACKUPS_CHAT_ENABLED',
-        'SILLYTAVERN_BACKUPS_CHAT_MAXTOTALBACKUPS',
-        'SILLYTAVERN_BACKUPS_CHAT_THROTTLEINTERVAL',
-        'SILLYTAVERN_BACKUPS_CHAT_CHECKINTEGRITY',
-        'SILLYTAVERN_BACKUPS_COMMON_NUMBEROFBACKUPS',
-    ];
+describe('live backup config via env + saveChat', () => {
     let savedEnv;
-    let configDir;
-    let configPath;
+    let caseDir;
+    let backupsDir;
+    let owner;
+    const handle = 'live-user';
 
-    function writeBackupYaml({
+    function setBackupConfig({
         numberOfBackups = 50,
         enabled = true,
         checkIntegrity = false,
         maxTotalBackups = -1,
         throttleInterval = 0,
     } = {}) {
-        const yamlText = [
-            'backups:',
-            '  allowFullDataBackup: true',
-            '  common:',
-            `    numberOfBackups: ${numberOfBackups}`,
-            '  chat:',
-            `    enabled: ${enabled}`,
-            `    checkIntegrity: ${checkIntegrity}`,
-            `    maxTotalBackups: ${maxTotalBackups}`,
-            `    throttleInterval: ${throttleInterval}`,
-            '',
-        ].join('\n');
-        fs.writeFileSync(configPath, yamlText, 'utf8');
-        reloadConfigCache();
+        process.env.SILLYTAVERN_BACKUPS_COMMON_NUMBEROFBACKUPS = String(numberOfBackups);
+        process.env.SILLYTAVERN_BACKUPS_CHAT_ENABLED = String(enabled);
+        process.env.SILLYTAVERN_BACKUPS_CHAT_CHECKINTEGRITY = String(checkIntegrity);
+        process.env.SILLYTAVERN_BACKUPS_CHAT_MAXTOTALBACKUPS = String(maxTotalBackups);
+        process.env.SILLYTAVERN_BACKUPS_CHAT_THROTTLEINTERVAL = String(throttleInterval);
     }
 
-    beforeAll(async () => {
-        savedEnv = Object.fromEntries(envKeys.map(k => [k, process.env[k]]));
-        for (const k of envKeys) delete process.env[k];
-        const run = await ensureRun();
-        const scope = trackScope(await run.scope({ kind: 'scenario', label: 'chat-backups-live' }));
-        configDir = (await scope.directory('st-backups-live')).path;
-        configPath = path.join(configDir, 'config.yaml');
-        fs.writeFileSync(configPath, 'backups:\n  common:\n    numberOfBackups: 50\n', 'utf8');
-        setConfigFilePath(configPath);
-        reloadConfigCache();
+    beforeAll(() => {
+        savedEnv = saveAndClearBackupEnv();
     });
-
-    afterAll(() => {
-        for (const k of envKeys) {
-            if (savedEnv[k] === undefined) delete process.env[k];
-            else process.env[k] = savedEnv[k];
-        }
-    });
-
-    let caseDir;
-    let backupsDir;
-    let chatsDir;
 
     beforeEach(async () => {
+        for (const k of collectAllEnvKeys()) {
+            delete process.env[k];
+        }
         caseDir = (await currentScopeForResources().directory('case')).path;
+        const userRoot = path.join(caseDir, handle);
         backupsDir = path.join(caseDir, 'backups');
-        chatsDir = path.join(caseDir, 'chats');
+        const directories = {
+            root: userRoot,
+            chats: path.join(userRoot, 'chats'),
+            groupChats: path.join(userRoot, 'group chats'),
+            backups: backupsDir,
+        };
+        fs.mkdirSync(directories.chats, { recursive: true });
+        fs.mkdirSync(directories.groupChats, { recursive: true });
         fs.mkdirSync(backupsDir, { recursive: true });
-        fs.mkdirSync(chatsDir, { recursive: true });
+
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: () => directories,
+        });
+        owner = { handle, directories };
     });
 
-    afterEach(() => {
+    afterEach(async () => {
         if (backupsDir) {
-            chats.flushChatBackups(backupsDir);
+            flushChatBackups(backupsDir);
+        }
+        if (owner) {
+            await invalidateRecentChatIndex(owner);
         }
     });
 
-    test('toggling backups.chat.enabled off and back on takes effect immediately after reloadConfigCache', async () => {
-        writeBackupYaml({ enabled: false, throttleInterval: 0 });
-        await chats.trySaveChat(makeChat('disabled'), path.join(chatsDir, 'a.jsonl'), true, 'live-user', 'Alpha', backupsDir);
+    afterAll(async () => {
+        const engine = getStorageEngine();
+        if (engine && typeof engine.close === 'function') {
+            await engine.close();
+        }
+        restoreBackupEnv(savedEnv);
+    });
+
+    test('toggling backups.chat.enabled off and back on takes effect immediately', async () => {
+        setBackupConfig({ enabled: false, throttleInterval: 0 });
+        await saveChat(owner, { charDir: 'Alpha', name: 'a' }, {
+            chatData: makeChat('disabled'),
+            force: true,
+        });
         expect(fs.readdirSync(backupsDir)).toHaveLength(0);
 
-        writeBackupYaml({ enabled: true, throttleInterval: 0 });
-        await chats.trySaveChat(makeChat('enabled'), path.join(chatsDir, 'a.jsonl'), true, 'live-user', 'Alpha', backupsDir);
+        setBackupConfig({ enabled: true, throttleInterval: 0 });
+        await saveChat(owner, { charDir: 'Alpha', name: 'a' }, {
+            chatData: makeChat('enabled'),
+            force: true,
+        });
         expect(fs.readdirSync(backupsDir)).toHaveLength(1);
     });
 
     test('saves while backups.chat.enabled is false do not arm throttle cooldown after re-enabling', async () => {
-        writeBackupYaml({ enabled: false, throttleInterval: 60000 });
-        await chats.trySaveChat(makeChat('while-disabled'), path.join(chatsDir, 'cd.jsonl'), true, 'live-user', 'CooldownChar', backupsDir);
+        setBackupConfig({ enabled: false, throttleInterval: 60000 });
+        await saveChat(owner, { charDir: 'CooldownChar', name: 'cd' }, {
+            chatData: makeChat('while-disabled'),
+            force: true,
+        });
         expect(fs.readdirSync(backupsDir)).toHaveLength(0);
 
-        writeBackupYaml({ enabled: true, throttleInterval: 60000 });
-        await chats.trySaveChat(makeChat('after-reenable'), path.join(chatsDir, 'cd.jsonl'), true, 'live-user', 'CooldownChar', backupsDir);
+        setBackupConfig({ enabled: true, throttleInterval: 60000 });
+        await saveChat(owner, { charDir: 'CooldownChar', name: 'cd' }, {
+            chatData: makeChat('after-reenable'),
+            force: true,
+        });
 
         const files = fs.readdirSync(backupsDir);
         expect(files).toHaveLength(1);
@@ -212,20 +309,42 @@ describe('live backup config reload', () => {
     });
 
     test('lowering backups.chat.maxTotalBackups trims total chat backups on next save', async () => {
-        writeBackupYaml({ enabled: true, maxTotalBackups: -1, numberOfBackups: 50, throttleInterval: 0 });
-        await chats.trySaveChat(makeChat('one'), path.join(chatsDir, 'one.jsonl'), true, 'live-user', 'CharOne', backupsDir);
-        await chats.trySaveChat(makeChat('two'), path.join(chatsDir, 'two.jsonl'), true, 'live-user', 'CharTwo', backupsDir);
-        expect(fs.readdirSync(backupsDir)).toHaveLength(2);
+        setBackupConfig({ enabled: true, maxTotalBackups: -1, numberOfBackups: 50, throttleInterval: 0 });
+        await saveChat(owner, { charDir: 'CharOne', name: 'one' }, {
+            chatData: makeChat('one'),
+            force: true,
+        });
+        await saveChat(owner, { charDir: 'CharTwo', name: 'two' }, {
+            chatData: makeChat('two'),
+            force: true,
+        });
+        const initialFiles = fs.readdirSync(backupsDir);
+        expect(initialFiles).toHaveLength(2);
+        const past = new Date(Date.now() - 10_000);
+        for (const f of initialFiles) {
+            fs.utimesSync(path.join(backupsDir, f), past, past);
+        }
 
-        writeBackupYaml({ enabled: true, maxTotalBackups: 1, numberOfBackups: 50, throttleInterval: 0 });
-        await chats.trySaveChat(makeChat('three'), path.join(chatsDir, 'three.jsonl'), true, 'live-user', 'CharThree', backupsDir);
-        expect(fs.readdirSync(backupsDir)).toHaveLength(1);
+        setBackupConfig({ enabled: true, maxTotalBackups: 1, numberOfBackups: 50, throttleInterval: 0 });
+        await saveChat(owner, { charDir: 'CharThree', name: 'three' }, {
+            chatData: makeChat('three'),
+            force: true,
+        });
+        const remaining = fs.readdirSync(backupsDir);
+        expect(remaining).toHaveLength(1);
+        expect(remaining[0]).toMatch(/^chat_charthree_/);
     });
 
     test('changing backups.chat.throttleInterval rebuilds the throttled wrapper without stale cooldown', async () => {
-        writeBackupYaml({ enabled: true, throttleInterval: 60000 });
-        await chats.trySaveChat(makeChat('first'), path.join(chatsDir, 't.jsonl'), true, 'live-user', 'ThrottleChar', backupsDir);
-        await chats.trySaveChat(makeChat('second'), path.join(chatsDir, 't.jsonl'), true, 'live-user', 'ThrottleChar', backupsDir);
+        setBackupConfig({ enabled: true, throttleInterval: 60000 });
+        await saveChat(owner, { charDir: 'ThrottleChar', name: 't' }, {
+            chatData: makeChat('first'),
+            force: true,
+        });
+        await saveChat(owner, { charDir: 'ThrottleChar', name: 't' }, {
+            chatData: makeChat('second'),
+            force: true,
+        });
 
         const filesAfterThrottle = fs.readdirSync(backupsDir);
         expect(filesAfterThrottle).toHaveLength(1);
@@ -233,8 +352,11 @@ describe('live backup config reload', () => {
         expect(contentBeforeReload).toContain('"first"');
         expect(contentBeforeReload).not.toContain('"second"');
 
-        writeBackupYaml({ enabled: true, throttleInterval: 0 });
-        await chats.trySaveChat(makeChat('third'), path.join(chatsDir, 't.jsonl'), true, 'live-user', 'ThrottleChar', backupsDir);
+        setBackupConfig({ enabled: true, throttleInterval: 0 });
+        await saveChat(owner, { charDir: 'ThrottleChar', name: 't' }, {
+            chatData: makeChat('third'),
+            force: true,
+        });
 
         const filesAfterReload = fs.readdirSync(backupsDir);
         const latestContent = filesAfterReload
@@ -243,16 +365,25 @@ describe('live backup config reload', () => {
         expect(latestContent).toContain('"third"');
     });
 
-    test('toggling backups.chat.checkIntegrity on rejects stale integrity immediately', async () => {
-        const chatFile = path.join(chatsDir, 'integrity.jsonl');
-        writeBackupYaml({ enabled: false, checkIntegrity: false });
-        await chats.trySaveChat(makeChat('v1'), chatFile, false, 'live-user', 'IntegrityChar', backupsDir);
+    test('toggling backups.chat.checkIntegrity on rejects stale integrity immediately without writing a backup', async () => {
+        setBackupConfig({ enabled: true, checkIntegrity: false, throttleInterval: 0 });
+        const saved = await saveChat(owner, { charDir: 'IntegrityChar', name: 'integrity' }, {
+            chatData: makeChat('v1'),
+            force: false,
+        });
+        expect(fs.readdirSync(backupsDir)).toHaveLength(1);
 
-        writeBackupYaml({ enabled: false, checkIntegrity: true });
-        const staleChat = makeChat('v2');
-        staleChat[0].chat_metadata = { integrity: 'stale-integrity-slug' };
-        await expect(
-            chats.trySaveChat(staleChat, chatFile, false, 'live-user', 'IntegrityChar', backupsDir),
-        ).rejects.toThrow();
+        setBackupConfig({ enabled: true, checkIntegrity: true, throttleInterval: 0 });
+        const err = await captureError(() => saveChat(owner, { charDir: 'IntegrityChar', name: 'integrity' }, {
+            chatData: makeChat('v2', 'stale-integrity-slug'),
+            force: false,
+        }));
+        expect(err).toBeInstanceOf(ChatIntegrityConflictError);
+        expect(err.currentIntegrity).toBe(saved.integrity);
+        expect(err.expectedIntegrity).toBe('stale-integrity-slug');
+
+        const backupFilesAfterConflict = fs.readdirSync(backupsDir);
+        expect(backupFilesAfterConflict).toHaveLength(1);
+        expect(fs.readFileSync(path.join(backupsDir, backupFilesAfterConflict[0]), 'utf8')).not.toContain('"v2"');
     });
 });

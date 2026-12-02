@@ -238,8 +238,8 @@ router.get('/get', async (request, response) => {
     const repo = getWorldInfoRepo();
     const handle = request.user.profile.handle;
     try {
-        const canonical = await repo.resolveName(handle, requested);
-        if (canonical == null) {
+        const result = await repo.read(handle, requested);
+        if (!result.exists) {
             return sendResourceReadError(response, {
                 code: 'not_found',
                 resource: `world:${requested}`,
@@ -247,8 +247,8 @@ router.get('/get', async (request, response) => {
                 status: 404,
             });
         }
-        const file = await getNormalizedWorldInfoFile(repo, handle, requested);
-        if (file == null) {
+        const canonical = result.canonical || requested;
+        if (!result.valid) {
             return sendResourceReadError(response, {
                 code: 'invalid_resource',
                 resource: `world:${canonical}`,
@@ -256,9 +256,29 @@ router.get('/get', async (request, response) => {
                 status: 422,
             });
         }
+        const cacheEntry = result.cacheEntry ?? null;
+        let file = result.value;
+        let useCacheEntry = cacheEntry;
+        if (!cacheEntry?.derived?.get('normalized:clean')) {
+            const { file: normalized, changed } = normalizeWorldInfoFile(file);
+            file = normalized;
+            if (changed) {
+                useCacheEntry = null;
+                try {
+                    await repo.save(handle, canonical, normalized);
+                } catch (err) {
+                    if (!(err instanceof StorageReadOnlyError)) {
+                        console.warn(`World info ${canonical}: normalize-on-read save failed`, err);
+                    }
+                }
+            } else {
+                cacheEntry?.derived?.set('normalized:clean', true);
+            }
+        }
         return sendJsonResource(request, response, {
             resource: `world:${canonical}`,
             value: file,
+            cacheEntry: useCacheEntry,
         });
     } catch (error) {
         console.error('Error reading World Info:', error);
@@ -288,8 +308,7 @@ router.post('/list', async (request, response) => {
 
 router.post('/list-lite', async (request, response) => {
     try {
-        const items = await getWorldInfoRepo().list(request.user.profile.handle);
-        const names = items.map((item) => item.key.name);
+        const names = await getWorldInfoRepo().listNames(request.user.profile.handle);
         return response.send({ names });
     } catch (err) {
         console.error('Error reading World Info names:', err);

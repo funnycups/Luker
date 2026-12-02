@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { startServer } from '../../harness/server.js';
+import { getLanAddressCandidates } from '../../../src/util.js';
 import { awaitMainUI } from '../_lib/page.js';
 import {
     openLanSyncPanel,
@@ -21,6 +22,11 @@ import {
     acceptPairingLink,
     listPeers,
 } from '../_lib/sync.js';
+
+function expectedPairingBase(server) {
+    const topAuto = getLanAddressCandidates().find(c => c.tier === 'lan' || c.tier === 'private');
+    return topAuto ? `http://${topAuto.address}:${server.port}` : server.baseURL.replace(/\/$/, '');
+}
 
 let A, B;
 
@@ -69,9 +75,10 @@ test.describe('LAN Sync — pair and first sync', () => {
             label: 'B device',
             categories: ['worlds'],
         });
-        // The link must embed A's actual base URL so B's server-side
-        // /pair/accept knows where to call /session/offer.
-        expect(link).toContain(encodeURIComponent(A.baseURL.replace(/\/$/, '')));
+        // The link embeds A's managed LAN listener address when the host has an
+        // auto-selectable Tier 0/1 LAN IPv4 (or A's loopback baseURL otherwise)
+        // so B's server-side /pair/accept knows where to call /session/offer.
+        expect(link).toContain(encodeURIComponent(expectedPairingBase(A)));
 
         // B accepts the link. `localLabel: 'A device'` overrides the
         // auto-populated value (the URL would have left "B device" in

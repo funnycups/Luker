@@ -15,7 +15,7 @@
  *     message so the next round sees it; the agent then self-corrects.
  *
  * The runtime accepts a `deps` parameter for dependency injection so we
- * never need to call the real `requestToolCallsWithRetry` here. Tests
+ * never need to call the real `requestToolTurn` here. Tests
  * exercise the protection envelope and the messages-array contract — the
  * real-LLM adapter is exercised via integration in later tasks.
  */
@@ -136,7 +136,7 @@ describe('runLoopOrchestration minimal happy path (Task 5)', () => {
 
     test('forwards deps.settings to sendLlm so retries/rpm are honored', async () => {
         // Regression: the orchestrator dispatcher must thread `settings`
-        // into the loop runtime so `requestToolCallsWithRetry` reads
+        // into the loop runtime so `requestToolTurn` reads
         // `toolCallRetryMax` / `rpmLimit`. The production transport
         // (`defaultSendLlm`) takes `settings` from the deps and passes it
         // straight through; here we verify the runtime forwards it on
@@ -567,5 +567,122 @@ describe('runLoopOrchestration tool errors and self-correction (Task 7)', () => 
         expect(toolIdx).toBeGreaterThan(0);
         const prior = secondRoundMessages[toolIdx - 1];
         expect(prior.tool_calls[0]?.function?.name).toBe('note_open');
+    });
+
+    test('validates tool calls per call, executes valid siblings, and rejects invalid finalize instead of terminating', async () => {
+        const seen = [];
+        const sendLlm = jest.fn()
+            .mockImplementationOnce(async ({ messages }) => {
+                seen.push(structuredClone(messages));
+                return {
+                    assistantText: '',
+                    toolCalls: [
+                        { id: 'tc_ok', name: 'note_open', args: { text: 'valid note' } },
+                        { id: 'tc_bad', name: 'note_open', args: { text: null } },
+                    ],
+                };
+            })
+            .mockImplementationOnce(async ({ messages }) => {
+                seen.push(structuredClone(messages));
+                return {
+                    assistantText: '',
+                    toolCalls: [
+                        { id: 'tc_fin_bad', name: 'finalize', args: { capsule_text: 123 } },
+                    ],
+                };
+            })
+            .mockImplementationOnce(async ({ messages }) => {
+                seen.push(structuredClone(messages));
+                return {
+                    assistantText: '',
+                    toolCalls: [
+                        { id: 'tc_fin_ok', name: 'finalize', args: { capsule_text: 'final guidance' } },
+                    ],
+                };
+            });
+
+        const executeTool = jest.fn().mockResolvedValue({ id: 'n1' });
+
+        const out = await runLoopOrchestration(makeContext(), makePayload(), makeProfile({
+            tools: {
+                note: { open: true, close: false },
+                chat: { read_range: false, search: false },
+                lorebook: { search: false, get: false },
+                memory: { search: false, list_recent: false, get: false },
+                finalize: true,
+            },
+        }), { sendLlm, executeTool });
+
+        expect(out.capsule).toBe('final guidance');
+        expect(executeTool).toHaveBeenCalledTimes(1);
+        expect(executeTool).toHaveBeenCalledWith('note_open', { text: 'valid note' }, expect.anything());
+
+        const badNoteMsg = seen[1].find(m => m.role === 'tool' && m.tool_call_id === 'tc_bad');
+        expect(badNoteMsg).toBeDefined();
+        expect(JSON.parse(badNoteMsg.content)).toMatchObject({ ok: false, code: 'INVALID_ARGS' });
+        expect(JSON.parse(badNoteMsg.content).error).toContain('expected type \'string\', got \'null\'');
+
+        const badFinMsg = seen[2].find(m => m.role === 'tool' && m.tool_call_id === 'tc_fin_bad');
+        expect(badFinMsg).toBeDefined();
+        expect(JSON.parse(badFinMsg.content)).toMatchObject({ ok: false, code: 'INVALID_ARGS' });
+    });
+
+    test('defaultSendLlm preserves signature, nativeParts, nativeContentBlocks, and responsesOutputItems across rounds', async () => {
+        const nativeParts = [{ functionCall: { id: 'tc_r1', name: 'note_open', args: { text: 'a' } }, thoughtSignature: 'gem-sig' }];
+        const nativeContentBlocks = [{ type: 'thinking', thinking: 't', signature: 'cl-sig' }];
+        const responsesOutputItems = [{ type: 'reasoning', id: 'rs_1', encrypted_content: 'enc' }];
+        let round2Messages = null;
+        let callCount = 0;
+        const ctx = makeContext({
+            constants: { wiAnchor: {} },
+            extensionSettings: {},
+            chatCompletionSettings: {},
+            presets: { list: () => [] },
+            generateTask: jest.fn(async (opts) => {
+                callCount += 1;
+                if (callCount === 1) {
+                    return {
+                        assistantText: 'step 1',
+                        reasoning: 'thinking',
+                        signature: 'turn-sig-1',
+                        reasoningBlocks: [{ type: 'thinking', thinking: 't', signature: 'cl-sig' }],
+                        reasoningDetails: [{ type: 'reasoning.text', text: 't' }],
+                        nativeParts,
+                        nativeContentBlocks,
+                        responsesOutputItems,
+                        toolCalls: [{ id: 'tc_r1', name: 'note_open', args: { text: 'a' } }],
+                    };
+                }
+                round2Messages = structuredClone(opts.taskMessages);
+                return {
+                    assistantText: '',
+                    toolCalls: [{ id: 'tc_r2', name: 'finalize', args: { capsule_text: 'done' } }],
+                };
+            }),
+        });
+        const prevLuker = globalThis.Luker;
+        globalThis.Luker = { getContext: () => ctx };
+        const executeTool = jest.fn().mockResolvedValue({ ok: true });
+        try {
+            const out = await runLoopOrchestration(ctx, makePayload(), makeProfile({
+                tools: {
+                    note: { open: true, close: false },
+                    chat: { read_range: false, search: false },
+                    lorebook: { search: false, get: false },
+                    memory: { search: false, list_recent: false, get: false },
+                    finalize: true,
+                },
+            }), { executeTool, settings: { rpmLimit: 0, toolCallRetryMax: 0 } });
+
+            expect(out.capsule).toBe('done');
+            const assistantMsg = round2Messages.find(m => m.role === 'assistant');
+            expect(assistantMsg.signature).toBe('turn-sig-1');
+            expect(assistantMsg.native_parts).toEqual(nativeParts);
+            expect(assistantMsg.native_content_blocks).toEqual(nativeContentBlocks);
+            expect(assistantMsg.responses_output_items).toEqual(responsesOutputItems);
+        } finally {
+            if (prevLuker === undefined) delete globalThis.Luker;
+            else globalThis.Luker = prevLuker;
+        }
     });
 });

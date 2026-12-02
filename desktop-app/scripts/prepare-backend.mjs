@@ -15,6 +15,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolveGitBuildMeta, writeBuildMetaFile } from '../../scripts/build-meta.mjs';
 
 const SCRIPT_DIR = fileURLToPath(new URL('.', import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
@@ -104,7 +105,7 @@ function compileFrontendBundles() {
     }
 }
 
-export function copyBackendTree({ repoRoot = REPO_ROOT, staging = STAGING_BACKEND } = {}) {
+export function copyBackendTree({ repoRoot = REPO_ROOT, staging = STAGING_BACKEND, env = process.env } = {}) {
     // Resolved first: an unusable checkout has to fail before anything is
     // written, not after a partial tree has been staged.
     const shippable = GIT_DERIVED_ENTRIES.map(entry => ({
@@ -152,6 +153,8 @@ export function copyBackendTree({ repoRoot = REPO_ROOT, staging = STAGING_BACKEN
         fs.mkdirSync(path.dirname(destination), { recursive: true });
         fs.copyFileSync(source, destination);
     }
+
+    writeBuildMetaFile(staging, resolveGitBuildMeta(repoRoot, env));
 }
 
 function findBundleOutput() {

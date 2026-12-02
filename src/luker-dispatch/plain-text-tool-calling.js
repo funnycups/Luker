@@ -12,7 +12,6 @@ import {
     mergeSystemAddendumIntoPromptMessages,
     normalizeToolMessagesForPlainTextFunctionCalling,
     parseStrictPlainTextFunctionCallsAfterTrigger,
-    validateParsedToolCalls,
 } from '../../public/scripts/extensions/function-call-runtime.js';
 import {
     ProtocolParseError,
@@ -175,7 +174,7 @@ export function preparePlainTextToolRequest(rawBody) {
  * Evaluate a completed ParsedTurn under the backend plain-text tool-calling
  * contract. Strictly separates:
  *   - `'none'`: normal prose (no trigger outside thought blocks, and call not mandatory)
- *   - `'parsed'`: trigger entered, XML & JSON arguments valid, tool names & schemas valid
+ *   - `'parsed'`: trigger entered, XML & JSON arguments valid, and `toolChoice`/`requiredFunctionName` satisfied
  *   - `'parse_failed'`: trigger entered (or call mandatory) and parsing/validation failed;
  *     never splices broken XML into visible displayText and never emits incomplete toolCalls.
  *
@@ -239,11 +238,6 @@ export function evaluatePlainTextToolCallTurn(turn, config) {
             if (invalidCall) {
                 throw new Error(`Required tool '${requiredFunctionName}', but model called '${invalidCall.name}'.`);
             }
-        }
-
-        const validationError = validateParsedToolCalls(parsedCalls, config?.tools);
-        if (validationError) {
-            throw new Error(validationError);
         }
 
         const callsWithIds = parsedCalls.map((call) => ({

@@ -41,6 +41,7 @@ const ADVANCED_SAVE_KEYS = new Set([
     'extractIncludeWorldInfo',
     'recallIncludeWorldInfo',
     'recallMaxIterations',
+    'extractMaxContinuations',
     'toolCallRetryMax',
     'rpmLimit',
     'recallQueryMessages',
@@ -66,6 +67,7 @@ const CUSTOM_MODAL_KEYS = new Set([
 
 const TECHNICAL_KEYS = new Set([
     'recallMaxIterations',
+    'extractMaxContinuations',
     'toolCallRetryMax',
     'rpmLimit',
     'recallQueryMessages',

@@ -21,9 +21,6 @@ jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
     extension_settings: { tts: {} },
     getContext: () => { throw new Error('not used in unit tests'); },
 }));
-jest.unstable_mockModule('../../public/scripts/lib/iter-tool-calling.js', () => ({
-    requestToolCallWithRetry: jest.fn(async () => ({})),
-}));
 jest.unstable_mockModule('../../public/scripts/extensions/tts/index.js', () => ({
     enqueueSegmentPlayback: jest.fn(),
     initVoiceMap: jest.fn(async () => {}),
@@ -66,12 +63,12 @@ const {
     alignAttribution,
     buildRoster,
     ensureNpcVoiceMapEntries,
+    getTtsPresetOptions,
     parseAndCacheAttribution,
     resetFloorStateInstanceForTesting,
 } = await import('../../public/scripts/extensions/tts/npc-attribution.js');
 const { extension_settings } = await import('../../public/scripts/extensions.js');
 const { saveSettingsDebounced } = await import('../../public/script.js');
-const { requestToolCallWithRetry } = await import('../../public/scripts/lib/iter-tool-calling.js');
 
 function makeFakeFloorState() {
     const ops = [];
@@ -90,12 +87,13 @@ function makeFakeFloorState() {
     };
 }
 
-function makeContext({ chat, providerName = 'Stub' } = {}) {
+function makeContext({ chat, providerName = 'Stub', generateTask = null } = {}) {
     const fs = makeFakeFloorState();
     return {
         chat,
         createFloorState: async () => fs,
         _fs: fs,
+        generateTask: generateTask || jest.fn(async () => ({ toolCalls: [], assistantText: '' })),
         groupId: null,
         name1: 'User',
         name2: 'Seraphina',
@@ -183,16 +181,23 @@ describe('npc-attribution', () => {
 
     test('parseAndCacheAttribution parses, caches, and adds voice keys; second call hits cache', async () => {
         const message = { name: 'Seraphina', mes: 'text "line one" more "line two"', swipe_id: 0, is_user: false };
-        const context = makeContext({ chat: [message] });
-        requestToolCallWithRetry.mockImplementation(async () => ({
-            segments: [
-                { quote_text: 'line one', speaker: 'Seraphina' },
-                { quote_text: 'line two', speaker: 'Marta' },
-            ],
+        const generateTask = jest.fn(async () => ({
+            assistantText: '',
+            toolCalls: [{
+                id: 'attr_1',
+                name: 'report_dialogue_attribution',
+                args: {
+                    segments: [
+                        { quote_text: 'line one', speaker: 'Seraphina' },
+                        { quote_text: 'line two', speaker: 'Marta' },
+                    ],
+                },
+            }],
         }));
+        const context = makeContext({ chat: [message], generateTask });
 
         const first = await parseAndCacheAttribution(context, 0);
-        expect(requestToolCallWithRetry).toHaveBeenCalledTimes(1);
+        expect(generateTask).toHaveBeenCalledTimes(1);
         expect(first.segments).toEqual([
             { qIndex: 0, speaker: 'Seraphina' },
             { qIndex: 1, speaker: 'Marta' },
@@ -206,36 +211,43 @@ describe('npc-attribution', () => {
         expect(commit.operations[0].value.segments).toHaveLength(2);
 
         const second = await parseAndCacheAttribution(context, 0);
-        expect(requestToolCallWithRetry).toHaveBeenCalledTimes(1); // cache hit, no LLM
+        expect(generateTask).toHaveBeenCalledTimes(1); // cache hit, no LLM
         expect(second.segments).toEqual(first.segments);
     });
 
     test('hash mismatch invalidates cache entry and triggers re-parse', async () => {
         const message = { name: 'Seraphina', mes: 'a "quote" b', swipe_id: 0 };
-        const context = makeContext({ chat: [message] });
-        requestToolCallWithRetry.mockImplementation(async () => ({ segments: [{ quote_text: 'quote', speaker: 'Marta' }] }));
+        const generateTask = jest.fn(async () => ({
+            assistantText: '',
+            toolCalls: [{ id: 'attr_h', name: 'report_dialogue_attribution', args: { segments: [{ quote_text: 'quote', speaker: 'Marta' }] } }],
+        }));
+        const context = makeContext({ chat: [message], generateTask });
         await parseAndCacheAttribution(context, 0);
-        expect(requestToolCallWithRetry).toHaveBeenCalledTimes(1);
+        expect(generateTask).toHaveBeenCalledTimes(1);
 
         message.mes = 'a "quote" b EDITED';
-        requestToolCallWithRetry.mockClear();
+        generateTask.mockClear();
         await parseAndCacheAttribution(context, 0);
-        expect(requestToolCallWithRetry).toHaveBeenCalledTimes(1); // re-parsed due to hash mismatch
+        expect(generateTask).toHaveBeenCalledTimes(1); // re-parsed due to hash mismatch
     });
 
     test('message without quotes skips the LLM entirely', async () => {
-        const context = makeContext({ chat: [{ name: 'Seraphina', mes: 'plain narration', swipe_id: 0 }] });
+        const generateTask = jest.fn();
+        const context = makeContext({ chat: [{ name: 'Seraphina', mes: 'plain narration', swipe_id: 0 }], generateTask });
         const result = await parseAndCacheAttribution(context, 0);
         expect(result).toBe(null);
-        expect(requestToolCallWithRetry).not.toHaveBeenCalled();
+        expect(generateTask).not.toHaveBeenCalled();
         expect(context._fs.ops).toHaveLength(0);
     });
 
     test('floor-state commit rejection still returns segments and warns once', async () => {
         const message = { name: 'Seraphina', mes: 'text "line one" more', swipe_id: 0 };
-        const context = makeContext({ chat: [message] });
+        const generateTask = jest.fn(async () => ({
+            assistantText: '',
+            toolCalls: [{ id: 'attr_r', name: 'report_dialogue_attribution', args: { segments: [{ quote_text: 'line one', speaker: 'Marta' }] } }],
+        }));
+        const context = makeContext({ chat: [message], generateTask });
         context._fs.patch = async () => ({ ok: false, reason: 'validation_commit', hint: 'floor below log tail' });
-        requestToolCallWithRetry.mockImplementation(async () => ({ segments: [{ quote_text: 'line one', speaker: 'Marta' }] }));
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => { });
 
         const first = await parseAndCacheAttribution(context, 0);
@@ -249,9 +261,73 @@ describe('npc-attribution', () => {
         warnSpy.mockRestore();
     });
 
+    test('feeds schema validation error back via role:tool and self-corrects within npcAttributionRetryMax', async () => {
+        const message = { name: 'Seraphina', mes: 'text "line one" more', swipe_id: 0 };
+        const captured = [];
+        const responses = [
+            {
+                assistantText: '',
+                toolCalls: [{ id: 'attr_bad', name: 'report_dialogue_attribution', args: { segments: null } }],
+            },
+            {
+                assistantText: '',
+                toolCalls: [{ id: 'attr_ok', name: 'report_dialogue_attribution', args: { segments: [{ quote_text: 'line one', speaker: 'Marta' }] } }],
+            },
+        ];
+        const generateTask = jest.fn(async (opts) => {
+            captured.push(structuredClone(opts.taskMessages));
+            return responses.shift();
+        });
+        const context = makeContext({ chat: [message], generateTask });
+
+        const result = await parseAndCacheAttribution(context, 0);
+
+        expect(result.segments).toEqual([{ qIndex: 0, speaker: 'Marta' }]);
+        expect(generateTask).toHaveBeenCalledTimes(2);
+        const r2Tool = captured[1].find(m => m.role === 'tool' && m.tool_call_id === 'attr_bad');
+        expect(r2Tool).toBeDefined();
+        expect(JSON.parse(r2Tool.content).error).toContain('expected type \'array\', got \'null\'');
+    });
+
     test('tts defaults module owns canonical voice markers', async () => {
         const ttsDefaults = await import('../../public/scripts/extensions/tts/defaults.js');
         expect(ttsDefaults.DEFAULT_VOICE_MARKER).toBe('[Default Voice]');
         expect(ttsDefaults.DISABLED_VOICE_MARKER).toBe('disabled');
+    });
+
+    test('parseAndCacheAttribution resolves npcAttributionPresetName through built-in preset rules', async () => {
+        const makeRun = async (storedPreset) => {
+            extension_settings.tts.npcAttributionPresetName = storedPreset;
+            const generateTask = jest.fn(async () => ({
+                assistantText: '',
+                toolCalls: [{ id: 'attr_1', name: 'report_dialogue_attribution', args: { segments: [{ quote_text: 'line one', speaker: 'Marta' }] } }],
+            }));
+            await parseAndCacheAttribution(makeContext({
+                chat: [{ name: 'Seraphina', mes: '"line one"', swipe_id: 0 }],
+                generateTask,
+            }), 0, { force: true });
+            return generateTask.mock.calls.at(-1)[0].llmPresetName;
+        };
+
+        await expect(makeRun('')).resolves.toBe('luker:builtin:plugin-only');
+        await expect(makeRun('luker:current-preset')).resolves.toBe('');
+        await expect(makeRun('my-preset')).resolves.toBe('my-preset');
+    });
+
+    test('getTtsPresetOptions includes Default (Built-in plugin-only) and Follow active main preset', () => {
+        const ctx = {
+            getPresetManager: () => ({
+                getAllPresets: () => ['my-preset', 'other-preset'],
+            }),
+        };
+        const html = getTtsPresetOptions(ctx, '');
+        expect(html).toContain('<option value="" selected>Default (Built-in plugin-only)</option>');
+        expect(html).toContain('<option value="luker:current-preset">Follow active main preset</option>');
+        expect(html).toContain('<option value="my-preset">my-preset</option>');
+        expect(html).not.toContain('(Current preset)');
+
+        const currentSelected = getTtsPresetOptions(ctx, 'luker:current-preset');
+        expect(currentSelected).toContain('<option value="luker:current-preset" selected>Follow active main preset</option>');
+        expect(currentSelected).not.toContain('(missing)');
     });
 });

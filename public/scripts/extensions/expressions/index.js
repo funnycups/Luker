@@ -281,7 +281,8 @@ async function visualNovelSetCharacterSprites(vnContainer, spriteFolderName, exp
         /** @type {JQuery<HTMLElement>} */
         let img;
 
-        const memberSpriteFolderName = getSpriteFolderName({ original_avatar: character.avatar }, character.name);
+        const characterName = character?.data?.name ?? character?.name ?? '';
+        const memberSpriteFolderName = getSpriteFolderName({ original_avatar: character.avatar }, characterName);
 
         // download images if not downloaded yet
         if (spriteCache[memberSpriteFolderName] === undefined) {
@@ -329,9 +330,9 @@ async function visualNovelSetCharacterSprites(vnContainer, spriteFolderName, exp
         img.attr('data-sprite-filename', spriteFile?.fileName || null);
         img.attr('title', expression);
 
-        if (spriteFile) console.info(`Expression set for group member ${character.name}`, { expression: spriteFile.expression, file: spriteFile.fileName });
-        else if (expressionImage.length) console.info(`Expression unset for group member ${character.name} - No sprite found`, { expression: expression });
-        else console.info(`Expression not available for group member ${character.name}`, { expression: expression });
+        if (spriteFile) console.info(`Expression set for group member ${characterName}`, { expression: spriteFile.expression, file: spriteFile.fileName });
+        else if (expressionImage.length) console.info(`Expression unset for group member ${characterName} - No sprite found`, { expression: expression });
+        else console.info(`Expression not available for group member ${characterName}`, { expression: expression });
     }
 
     return setSpritePromises;

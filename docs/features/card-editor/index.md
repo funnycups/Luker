@@ -28,7 +28,7 @@ Two editing surfaces cover character cards and embedded CardApps:
 
 Configure shared defaults in **Workbench → Settings**, or set extension-level presets under **Extensions → Character Editor Assistant**:
 
-- **Iteration AI prompt preset (params + prompt)** — Prompt preset used by the editor assistant and CardApp Studio; leave empty to follow the shared Workbench setting or the active preset. The actions below the selector import the bundled `plugin-only` example, or open the preset workspace to derive from an existing preset
+- **Iteration AI prompt preset (params + prompt)** — Prompt preset used by CardApp Studio; defaults to **Default (Built-in plugin-only)**, or pick **Follow active main preset** or a user preset. **View built-in plugin-only** opens the read-only viewer and **Derive from an existing preset** opens the preset workspace with **Built-in · plugin-only** as the reference. Inside **Workbench → AI iteration**, AI settings follow **Workbench → Settings**
 - **Iteration AI API preset (Connection profile)** — API connection used by the editor assistant and CardApp Studio
 - **Tool-call retries on invalid/missing tool call (N)** — Number of retries when the AI returns an invalid tool call
 - **Custom System Prompts (advanced)** — Overrides the **Editor iteration prompt** and the **CardApp Studio prompt**

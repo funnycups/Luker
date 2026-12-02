@@ -11,10 +11,9 @@ import {
 import { onlyUnique, regexFromString, resetScrollHeight } from './utils.js';
 import {
     isSummaryResourceEntry,
-    loadPresetDocumentEntries,
     readPresetDocument,
-    stampNamedDocuments,
 } from './named-resource-read.js';
+import { hydrateSummaryTemplateList, trackPresetApplication } from './util/preset-hydration.js';
 
 /**
  * @type {InstructSettings[]} Instruct mode presets.
@@ -23,21 +22,15 @@ export let instruct_presets = [];
 let instructPresetSelectionToken = 0;
 let allInstructPresetsHydratePromise = null;
 
-async function ensureAllInstructPresetsHydrated() {
+export async function ensureAllInstructPresetsHydrated({ concurrency } = {}) {
     if (!instruct_presets.some(isSummaryResourceEntry)) {
         return;
     }
     if (!allInstructPresetsHydratePromise) {
-        allInstructPresetsHydratePromise = (async () => {
-            const fullEntries = stampNamedDocuments(await loadPresetDocumentEntries('instruct'));
-            const byName = new Map(fullEntries.map(entry => [entry.name, entry]));
-            for (let index = 0; index < instruct_presets.length; index += 1) {
-                const current = instruct_presets[index];
-                if (isSummaryResourceEntry(current) && byName.has(current.name)) {
-                    instruct_presets[index] = byName.get(current.name);
-                }
-            }
-        })().finally(() => {
+        allInstructPresetsHydratePromise = hydrateSummaryTemplateList(instruct_presets, {
+            readDocument: (name, opts) => readPresetDocument('instruct', name, opts),
+            concurrency,
+        }).finally(() => {
             allInstructPresetsHydratePromise = null;
         });
     }
@@ -855,66 +848,68 @@ jQuery(() => {
         $('#instruct_bind_to_context').parent().find('i').toggleClass('toggleEnabled', !!power_user.instruct.bind_to_context);
     });
 
-    $('#instruct_presets').on('change', async function () {
+    $('#instruct_presets').on('change', function () {
         const selectionToken = ++instructPresetSelectionToken;
         const name = String($(this).find(':selected').val());
-        let preset = instruct_presets.find(x => x.name === name);
+        return trackPresetApplication('instruct', (async () => {
+            let preset = instruct_presets.find(x => x.name === name);
 
-        if (!preset) {
-            return;
-        }
-
-        if (isSummaryResourceEntry(preset)) {
-            try {
-                const fetched = await readPresetDocument('instruct', name);
-                if (selectionToken !== instructPresetSelectionToken) {
-                    return;
-                }
-                if (!fetched || typeof fetched !== 'object' || Array.isArray(fetched)) {
-                    throw new Error(`Instruct template "${name}" payload is not a JSON object`);
-                }
-                const stamped = typeof fetched.name === 'string' && fetched.name
-                    ? fetched
-                    : { ...fetched, name };
-                const idx = instruct_presets.findIndex(x => x.name === name);
-                if (idx !== -1) {
-                    instruct_presets[idx] = stamped;
-                }
-                preset = stamped;
-            } catch (error) {
-                console.error(`Failed to load instruct template "${name}"`, error);
-                toastr.error(t`Failed to load template.`);
+            if (!preset) {
                 return;
             }
-        }
 
-        migrateInstructModeSettings(preset);
-
-        power_user.instruct.preset = String(name);
-        controls.forEach(control => {
-            if (preset[control.property] !== undefined) {
-                power_user.instruct[control.property] = preset[control.property];
-                const $element = $(`#${control.id}`);
-
-                if (control.isCheckbox) {
-                    $element.prop('checked', power_user.instruct[control.property]).trigger('input');
-                } else if ($element.is('select')) {
-                    const value = power_user.instruct[control.property];
-                    $element.val(value);
-                    $element.filter(`[value="${value}"]`).prop('checked', true).trigger('input');
-                } else {
-                    $element.val(power_user.instruct[control.property]);
-                    $element.trigger('input');
+            if (isSummaryResourceEntry(preset)) {
+                try {
+                    const fetched = await readPresetDocument('instruct', name);
+                    if (selectionToken !== instructPresetSelectionToken) {
+                        return;
+                    }
+                    if (!fetched || typeof fetched !== 'object' || Array.isArray(fetched)) {
+                        throw new Error(`Instruct template "${name}" payload is not a JSON object`);
+                    }
+                    const stamped = typeof fetched.name === 'string' && fetched.name
+                        ? fetched
+                        : { ...fetched, name };
+                    const idx = instruct_presets.findIndex(x => x.name === name);
+                    if (idx !== -1) {
+                        instruct_presets[idx] = stamped;
+                    }
+                    preset = stamped;
+                } catch (error) {
+                    console.error(`Failed to load instruct template "${name}"`, error);
+                    toastr.error(t`Failed to load template.`);
+                    return;
                 }
             }
-        });
 
-        if (power_user.instruct.bind_to_context) {
-            // Select matching context template
-            selectMatchingContextTemplate(name);
-        }
+            migrateInstructModeSettings(preset);
 
-        updateBindModelTemplatesState();
+            power_user.instruct.preset = String(name);
+            controls.forEach(control => {
+                if (preset[control.property] !== undefined) {
+                    power_user.instruct[control.property] = preset[control.property];
+                    const $element = $(`#${control.id}`);
+
+                    if (control.isCheckbox) {
+                        $element.prop('checked', power_user.instruct[control.property]).trigger('input');
+                    } else if ($element.is('select')) {
+                        const value = power_user.instruct[control.property];
+                        $element.val(value);
+                        $element.filter(`[value="${value}"]`).prop('checked', true).trigger('input');
+                    } else {
+                        $element.val(power_user.instruct[control.property]);
+                        $element.trigger('input');
+                    }
+                }
+            });
+
+            if (power_user.instruct.bind_to_context) {
+                // Select matching context template
+                selectMatchingContextTemplate(name);
+            }
+
+            updateBindModelTemplatesState();
+        })());
     });
 
     if (!CSS.supports('field-sizing', 'content')) {

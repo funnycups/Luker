@@ -4,6 +4,8 @@
 import fetch from 'node-fetch';
 import urlJoin from 'url-join';
 import { getBasicAuthHeader } from './util.js';
+import { HAS_WASM } from './runtime-capabilities.js';
+import { ByteBoundedLruMap } from './util/byte-budget.js';
 import { createProxyBoundFetch, createRequestProxyAgent } from './request-proxy.js';
 
 // Cache full ComfyUI /object_info payloads briefly per endpoint so sequential
@@ -11,13 +13,22 @@ import { createProxyBoundFetch, createRequestProxyAgent } from './request-proxy.
 // multi-megabyte node schemas over the wire.
 const OBJECT_INFO_CACHE_TTL_MS = 30 * 1000;
 
+// Custom-node-heavy ComfyUI /object_info dictionaries run 2-15 MB in V8 heap;
+// bounding total retained bytes prevents distinct URL/auth queries within the
+// 30s TTL window from exhausting embedded mobile (~300-500 MB) or server heaps.
+const IS_TIGHT_MEMORY_RUNTIME = process.platform === 'android' || !HAS_WASM;
+const OBJECT_INFO_CACHE_BUDGET_BYTES = IS_TIGHT_MEMORY_RUNTIME
+    ? 8 * 1024 * 1024
+    : 32 * 1024 * 1024;
+
 // Category directory mode summarizes multi-thousand-node ComfyUI installations
 // so the caller can drill down via { category } or { query } without pulling
 // every class_type upfront; 5 sample class_types per category orient the lookup.
 const SAMPLE_TYPES_PER_CATEGORY = 5;
 
-/** @type {Map<string, { fetchedAt: number, data: Record<string, any> }>} */
-const objectInfoCache = new Map();
+const objectInfoCache = new ByteBoundedLruMap(OBJECT_INFO_CACHE_BUDGET_BYTES);
+/** @type {NodeJS.Timeout | null} */
+let sweepTimer = null;
 
 const collator = new Intl.Collator();
 
@@ -27,8 +38,45 @@ function createHttpError(statusCode, message) {
     return err;
 }
 
+function stopSweepTimerIfIdle() {
+    if (objectInfoCache.size === 0 && sweepTimer) {
+        clearInterval(sweepTimer);
+        sweepTimer = null;
+    }
+}
+
+function ensureSweepTimer() {
+    if (sweepTimer || objectInfoCache.size === 0) {
+        return;
+    }
+    sweepTimer = setInterval(() => {
+        sweepExpiredComfyObjectInfo();
+    }, OBJECT_INFO_CACHE_TTL_MS);
+    sweepTimer.unref?.();
+}
+
+/**
+ * Remove expired `/object_info` entries from the short-lived cache so stale
+ * multi-megabyte schemas are released even when no further ComfyUI requests arrive.
+ * @param {number} [now]
+ * @returns {number} number of expired entries removed
+ */
+export function sweepExpiredComfyObjectInfo(now = Date.now()) {
+    let removed = 0;
+    for (const [k, v] of [...objectInfoCache.entries()]) {
+        if (now - v.fetchedAt >= OBJECT_INFO_CACHE_TTL_MS) {
+            if (objectInfoCache.delete(k)) {
+                removed++;
+            }
+        }
+    }
+    stopSweepTimerIfIdle();
+    return removed;
+}
+
 export function clearComfyObjectInfoCache() {
     objectInfoCache.clear();
+    stopSweepTimerIfIdle();
 }
 
 /**
@@ -73,8 +121,12 @@ export async function fetchComfyObjectInfo({
     const now = Date.now();
     if (!refresh) {
         const cached = objectInfoCache.get(cacheKey);
-        if (cached && now - cached.fetchedAt < OBJECT_INFO_CACHE_TTL_MS) {
-            return cached.data;
+        if (cached) {
+            if (now - cached.fetchedAt < OBJECT_INFO_CACHE_TTL_MS) {
+                return cached.data;
+            }
+            objectInfoCache.delete(cacheKey);
+            stopSweepTimerIfIdle();
         }
     }
 
@@ -123,12 +175,9 @@ export async function fetchComfyObjectInfo({
         throw createHttpError(502, 'ComfyUI /object_info did not return a node dictionary object.');
     }
 
-    for (const [k, v] of objectInfoCache.entries()) {
-        if (now - v.fetchedAt >= OBJECT_INFO_CACHE_TTL_MS) {
-            objectInfoCache.delete(k);
-        }
-    }
+    sweepExpiredComfyObjectInfo(now);
     objectInfoCache.set(cacheKey, { fetchedAt: now, data });
+    ensureSweepTimer();
     return data;
 }
 

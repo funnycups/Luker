@@ -3,6 +3,7 @@
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { StructuredCloneMap } from '../../public/scripts/util/StructuredCloneMap.js';
 import { createWorldInfoPersistenceCoordinator } from '../../public/scripts/lib/world-info-cache-coordinator.js';
+import { prepareWorldInfoEntriesFromBook } from '../../public/scripts/lib/world-info-entry-prep.js';
 
 describe('world-info-cache-coordinator saveWorldInfo cache rollback and delete fencing', () => {
     let origFetch;
@@ -392,5 +393,119 @@ describe('world-info-cache-coordinator saveWorldInfo cache rollback and delete f
         expect(manyResults.size).toBe(80);
         expect(maxInFlight).toBeGreaterThan(1);
         expect(maxInFlight).toBeLessThanOrEqual(64);
+    });
+
+    test('supports zero-clone prefetch and read-only batch loads while keeping external loadWorldInfo isolated', async () => {
+        const sourceBook = { entries: { 0: { uid: 0, content: 'clean-doc' } } };
+        const readCalls = [];
+        const cache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: true });
+        const coord = createWorldInfoPersistenceCoordinator({
+            worldInfoCache: cache,
+            readWorldInfoDocument: async (name) => {
+                readCalls.push(name);
+                return structuredClone(sourceBook);
+            },
+            debounce: (fn) => fn,
+        });
+
+        // Prefetch warms cache without returning cloned data
+        const prefetched = await coord.loadWorldInfoBatch(['BookPrefetch'], { prefetchOnly: true });
+        expect(prefetched.size).toBe(0);
+        expect(cache.has('BookPrefetch')).toBe(true);
+        expect(readCalls).toEqual(['BookPrefetch']);
+
+        // Read-only load returns cached reference directly without cloning
+        const ro1 = await coord.loadWorldInfoBatch(['BookPrefetch'], { clone: false });
+        const ro2 = await coord.loadWorldInfoBatch(['BookPrefetch'], { clone: false });
+        expect(ro1.get('BookPrefetch')).toBe(ro2.get('BookPrefetch'));
+        expect(ro1.get('BookPrefetch')).toBe(cache.peek('BookPrefetch'));
+
+        // External loadWorldInfo returns an isolated clone
+        const external = await coord.loadWorldInfo('BookPrefetch');
+        expect(external).not.toBe(cache.peek('BookPrefetch'));
+        external.entries[0].content = 'mutated-externally';
+        expect(cache.peek('BookPrefetch').entries[0].content).toBe('clean-doc');
+    });
+
+    test('debounced save isolates cache from in-place caller edits, refreshes scan metadata, and rolls back on failure', async () => {
+        const persisted = { entries: { 0: { uid: 0, content: 'persisted-v0' } } };
+        const cache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: true });
+        let flushDebounced = null;
+        const patchCalls = [];
+        const coord = createWorldInfoPersistenceCoordinator({
+            worldInfoCache: cache,
+            readWorldInfoDocument: async () => structuredClone(persisted),
+            buildObjectPatchOperationsAsync: async (prev, next, opts) => {
+                patchCalls.push({ prev, next, opts });
+                return [{ op: 'replace', path: '/entries/0/content', value: next.entries[0].content }];
+            },
+            debounce: (fn) => {
+                const wrapped = () => {
+                    flushDebounced = fn;
+                };
+                wrapped.cancel = () => {
+                    flushDebounced = null;
+                };
+                return wrapped;
+            },
+        });
+
+        await coord.loadWorldInfo('BookDebounce');
+
+        const draft = { entries: { 0: { uid: 0, content: '@@activate\ntyping-1' } } };
+        await coord.saveWorldInfo('BookDebounce', draft, false);
+
+        // Warm WeakMap scan metadata on read-only cached book
+        const ro1 = (await coord.loadWorldInfoBatch(['BookDebounce'], { clone: false })).get('BookDebounce');
+        const prepared1 = prepareWorldInfoEntriesFromBook(ro1, 'BookDebounce');
+        expect(prepared1[0].content).toBe('typing-1');
+        expect(prepared1[0].decorators).toEqual(['@@activate']);
+
+        // Uncommitted in-place mutation must NOT alias into worldInfoCache
+        draft.entries[0].content = 'uncommitted-leak';
+        expect(cache.peek('BookDebounce').entries[0].content).toBe('@@activate\ntyping-1');
+
+        // Saving the mutated draft creates fresh immutable cache entries so WeakMap metadata recomputes
+        draft.entries[0].content = '@@dont_activate\ntyping-2';
+        await coord.saveWorldInfo('BookDebounce', draft, false);
+
+        const ro2 = (await coord.loadWorldInfoBatch(['BookDebounce'], { clone: false })).get('BookDebounce');
+        const prepared2 = prepareWorldInfoEntriesFromBook(ro2, 'BookDebounce');
+        expect(prepared2[0].content).toBe('typing-2');
+        expect(prepared2[0].decorators).toEqual(['@@dont_activate']);
+        expect(prepared2[0].hash).not.toBe(prepared1[0].hash);
+
+        // Flush fails -> rolls back cleanly to persisted-v0
+        globalThis.fetch = jest.fn(async () => ({ ok: false, status: 500 }));
+        await flushDebounced();
+        expect(patchCalls).toHaveLength(1);
+        expect(patchCalls[0].opts?.alreadyNormalized).toBe(true);
+        expect(cache.get('BookDebounce')).toEqual(persisted);
+    });
+
+    test('onWorldInfoUpdated receives an isolated payload so listener mutations cannot corrupt cache or scan metadata', async () => {
+        const cache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: true });
+        let receivedPayload = null;
+        const coord = createWorldInfoPersistenceCoordinator({
+            worldInfoCache: cache,
+            buildObjectPatchOperationsAsync: async () => [{ op: 'replace', path: '/entries', value: {} }],
+            debounce: (fn) => fn,
+            onWorldInfoUpdated: async (_name, payload) => {
+                receivedPayload = payload;
+                payload.entries[0].content = 'mutated-by-listener';
+            },
+        });
+
+        globalThis.fetch = jest.fn(async () => ({ ok: true, status: 200 }));
+        await coord.saveWorldInfo('BookListenerIso', { entries: { 0: { uid: 0, content: '@@activate\nclean-saved' } } }, true);
+
+        expect(receivedPayload).not.toBe(cache.peek('BookListenerIso'));
+        expect(cache.peek('BookListenerIso').entries[0].content).toBe('@@activate\nclean-saved');
+        expect(coord.getWorldInfoSnapshot('BookListenerIso').entries[0].content).toBe('@@activate\nclean-saved');
+
+        const ro = (await coord.loadWorldInfoBatch(['BookListenerIso'], { clone: false })).get('BookListenerIso');
+        const prepared = prepareWorldInfoEntriesFromBook(ro, 'BookListenerIso');
+        expect(prepared[0].content).toBe('clean-saved');
+        expect(prepared[0].decorators).toEqual(['@@activate']);
     });
 });

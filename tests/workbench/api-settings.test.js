@@ -8,8 +8,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, test, expect, beforeEach, jest } from '@jest/globals';
 import { createApiSettingsPage } from '../../public/scripts/workbench/pages/api-settings.js';
+import { BUILTIN_PRESET_REFS } from '../../public/scripts/lib/builtin-presets.js';
 import {
-    BUILTIN_TOOL_CLEAN_PRESET_ID,
     createQuickApiProfile,
     deleteApiProfile,
     fetchApiModels,
@@ -308,7 +308,7 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
 describe('workbench API settings page', () => {
     function buildHarness({
         uiMode = 'simple',
-        presets = ['Jailbreak-1', BUILTIN_TOOL_CLEAN_PRESET_ID, 'Clean-2'],
+        presets = ['Jailbreak-1', BUILTIN_PRESET_REFS.pluginOnly, 'Clean-2'],
         fetchModelsResult = { ok: true, models: ['gemini-2.5-flash', 'claude-sonnet-4', 'deepseek-chat'] },
     } = {}) {
         let mode = uiMode;
@@ -422,7 +422,7 @@ describe('workbench API settings page', () => {
                 listAiChoices: jest.fn(async () => ({
                     connections: state.profiles.map(p => p.name),
                     presets,
-                    builtinToolCleanId: BUILTIN_TOOL_CLEAN_PRESET_ID,
+                    builtinToolCleanId: BUILTIN_PRESET_REFS.pluginOnly,
                 })),
             },
         };
@@ -447,7 +447,7 @@ describe('workbench API settings page', () => {
         const presetSelect = auxDetails?.querySelector('select');
         const values = Array.from(presetSelect?.options || []).map(o => o.value);
         expect(values).toEqual(['', 'Jailbreak-1', 'Clean-2']);
-        expect(values).not.toContain(BUILTIN_TOOL_CLEAN_PRESET_ID);
+        expect(values).not.toContain(BUILTIN_PRESET_REFS.pluginOnly);
     });
 
     test('skips DOM repaints when disconnected and renders 7 guide cards including memory-vector and orch warning', async () => {

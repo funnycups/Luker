@@ -88,9 +88,15 @@
     transition: opacity 160ms var(--lw-ease), transform 160ms var(--lw-ease), visibility 0s;
     font-size: 13px;
 }
-.rpdock.rp-dock[data-state="closed"],
+.rpdock.rp-dock[data-state="closed"] {
+    display: none;
+    transform: none;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+}
 .rpdock.rp-dock[data-state="pill"] {
-    transform: translate3d(0, 8px, 0) scale(0.98); opacity: 0; visibility: hidden; pointer-events: none;
+    transform: translateY(8px) scale(0.98); opacity: 0; visibility: hidden; pointer-events: none;
     transition: opacity 160ms var(--lw-ease), transform 160ms var(--lw-ease), visibility 0s linear 160ms;
 }
 

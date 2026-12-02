@@ -6,9 +6,14 @@
  */
 
 import { acquireActivityLease, resolveRequestActivityLeaseOptions, withActivityLease } from './activity-guard.js';
-import { getBuiltinVirtualPreset, isBuiltinVirtualPreset } from './lib/builtin-virtual-presets.js';
+import {
+    getBuiltinPresetSync,
+    isBuiltinPresetRef,
+    isCurrentPresetSentinel,
+} from './lib/builtin-presets.js';
 import { regexAgentPluginOutput } from './lib/chat-regex.js';
 import { transientSessionHeaders } from './lib/transient-session.js';
+import { peekPresetSlot } from './util/lazy-preset-slots.js';
 
 function getDefaultResolver() {
     const ctx = typeof globalThis.Luker?.getContext === 'function'
@@ -136,16 +141,12 @@ function validatePromptContext(promptContext) {
  * @returns {boolean}
  */
 export function resolveOpenAiStreamFlag(openAiRuntime, llmPresetName = '') {
-    const presetName = String(llmPresetName || '').trim();
-    // 内置虚拟预设直接从内存预设体读取流式开关
-    if (presetName && isBuiltinVirtualPreset(presetName)) {
-        const virtualPreset = getBuiltinVirtualPreset(presetName);
-        if (virtualPreset && typeof virtualPreset === 'object' && Object.hasOwn(virtualPreset, 'stream_openai')) {
-            return Boolean(virtualPreset.stream_openai);
-        }
-    }
     if (!openAiRuntime || typeof openAiRuntime !== 'object') {
         return false;
+    }
+    const presetName = isCurrentPresetSentinel(llmPresetName) ? '' : String(llmPresetName || '').trim();
+    if (isBuiltinPresetRef(presetName)) {
+        return Boolean(getBuiltinPresetSync(presetName)?.stream_openai);
     }
     if (presetName) {
         const settingNames = openAiRuntime.openai_setting_names || {};
@@ -439,7 +440,7 @@ export function assembleMessages({
             'assembleMessages requires a builder function (context.buildPresetAwarePromptMessages)',
         );
     }
-    const presetName = String(llmPresetName || '').trim();
+    const presetName = isCurrentPresetSentinel(llmPresetName) ? '' : String(llmPresetName || '').trim();
     const envelopeApi = presetName ? 'openai' : (String(requestApi || 'openai').trim() || 'openai');
     return builder({
         messages: Array.isArray(taskMessages) ? taskMessages : [],
@@ -545,7 +546,7 @@ export async function dispatchToSender({
             toolChoice,
             replaceTools: hasTools,
             jsonSchema,
-            llmPresetName: String(llmPresetName || '').trim(),
+            llmPresetName: isCurrentPresetSentinel(llmPresetName) ? '' : String(llmPresetName || '').trim(),
             // apiPresetName is forwarded (not just apiSettingsOverride) so
             // profile-scoped knobs read by name — RPM throttle
             // (openai.js:sendOpenAIRequest) and per-profile max-request-retries
@@ -569,13 +570,13 @@ export async function dispatchToSender({
         }
         let rt = s.getKoboldRuntime();
         let settings = rt?.koboldai_settings && rt?.koboldai_setting_names
-            ? rt.koboldai_settings[rt.koboldai_setting_names[rt.kai_settings?.preset_settings]]
+            ? peekPresetSlot(rt.koboldai_settings, rt.koboldai_setting_names[rt.kai_settings?.preset_settings])
             : null;
         if (!settings && rt?.kai_settings?.preset_settings && rt.kai_settings.preset_settings !== 'gui' && typeof s.ensurePresetHydrated === 'function') {
             await s.ensurePresetHydrated('kobold', rt.kai_settings.preset_settings, { signal: abortSignal });
             rt = s.getKoboldRuntime();
             settings = rt?.koboldai_settings && rt?.koboldai_setting_names
-                ? rt.koboldai_settings[rt.koboldai_setting_names[rt.kai_settings?.preset_settings]]
+                ? peekPresetSlot(rt.koboldai_settings, rt.koboldai_setting_names[rt.kai_settings?.preset_settings])
                 : null;
         }
         const data = s.getKoboldGenerationData(String(payload), settings, rt?.amount_gen, rt?.max_context, true, 'quiet');
@@ -603,13 +604,13 @@ export async function dispatchToSender({
             };
         } else {
             let settings = rt?.koboldai_settings && rt?.koboldai_setting_names
-                ? rt.koboldai_settings[rt.koboldai_setting_names[rt.kai_settings.preset_settings]]
+                ? peekPresetSlot(rt.koboldai_settings, rt.koboldai_setting_names[rt.kai_settings.preset_settings])
                 : null;
             if (!settings && rt?.kai_settings?.preset_settings && typeof s.ensurePresetHydrated === 'function') {
                 await s.ensurePresetHydrated('kobold', rt.kai_settings.preset_settings, { signal: abortSignal });
                 rt = s.getKoboldRuntime();
                 settings = rt?.koboldai_settings && rt?.koboldai_setting_names
-                    ? rt.koboldai_settings[rt.koboldai_setting_names[rt.kai_settings.preset_settings]]
+                    ? peekPresetSlot(rt.koboldai_settings, rt.koboldai_setting_names[rt.kai_settings.preset_settings])
                     : null;
             }
             body = s.getKoboldGenerationData(String(payload), settings, rt?.amount_gen, rt?.max_context, false, 'quiet');
@@ -620,13 +621,13 @@ export async function dispatchToSender({
         }
         let rt = s.getNovelRuntime();
         let settings = rt?.novelai_settings && rt?.novelai_setting_names
-            ? rt.novelai_settings[rt.novelai_setting_names[rt.nai_settings?.preset_settings_novel]]
+            ? peekPresetSlot(rt.novelai_settings, rt.novelai_setting_names[rt.nai_settings?.preset_settings_novel])
             : null;
         if (!settings && rt?.nai_settings?.preset_settings_novel && typeof s.ensurePresetHydrated === 'function') {
             await s.ensurePresetHydrated('novel', rt.nai_settings.preset_settings_novel, { signal: abortSignal });
             rt = s.getNovelRuntime();
             settings = rt?.novelai_settings && rt?.novelai_setting_names
-                ? rt.novelai_settings[rt.novelai_setting_names[rt.nai_settings?.preset_settings_novel]]
+                ? peekPresetSlot(rt.novelai_settings, rt.novelai_setting_names[rt.nai_settings?.preset_settings_novel])
                 : null;
         }
         body = s.getNovelGenerationData(payload, settings, rt?.amount_gen, false, false, null, 'quiet');
@@ -720,7 +721,7 @@ export function dispatchToSenderStreaming({
                 toolChoice,
                 replaceTools: hasTools,
                 jsonSchema,
-                llmPresetName: String(llmPresetName || '').trim(),
+                llmPresetName: isCurrentPresetSentinel(llmPresetName) ? '' : String(llmPresetName || '').trim(),
                 // See dispatchToSender: forward apiPresetName so RPM throttle
                 // and per-profile max-request-retries resolve against the
                 // caller's target profile.
@@ -1042,8 +1043,9 @@ export function normalizeResponse({ requestApi, mode, raw }) {
                 { details: { rawType: typeof raw } },
             );
         }
+        const cleanedJsonString = jsonString.replace(/^\s*(?:<think>[\s\S]*?<\/think>\s*)+/i, '').trim();
         try {
-            result.jsonData = JSON.parse(jsonString);
+            result.jsonData = JSON.parse(cleanedJsonString);
         } catch (e) {
             throw new GenerateTaskError(
                 'json_schema_violation',
@@ -1268,11 +1270,12 @@ export async function generateTask({
             defaultSource: _injected?.defaultSource || '',
         });
 
-        // ── 3. llmPresetName cross-family check ──
-        let effectiveLlmPresetName = String(llmPresetName || '').trim();
+        // ── 3. llmPresetName normalization & cross-family check ──
+        let effectiveLlmPresetName = isCurrentPresetSentinel(llmPresetName)
+            ? ''
+            : String(llmPresetName || '').trim();
         if (effectiveLlmPresetName && profile.requestApi !== 'openai') {
-            // 非 openai 家族 API 遇到内置虚拟预设兜底时静默跳过，避免无意义告警刷屏
-            if (!isBuiltinVirtualPreset(effectiveLlmPresetName)) {
+            if (!isBuiltinPresetRef(effectiveLlmPresetName)) {
                 console.warn(`[generate-task] llmPresetName='${effectiveLlmPresetName}' ignored on non-openai requestApi='${profile.requestApi}'`);
             }
             effectiveLlmPresetName = '';
@@ -1311,7 +1314,7 @@ export async function generateTask({
             : taskMessages;
 
         // ── 4.9 Hydrate explicitly named preset on demand before message assembly ──
-        if (profile.requestApi === 'openai' && effectiveLlmPresetName && !isBuiltinVirtualPreset(effectiveLlmPresetName) && typeof senders?.ensurePresetHydrated === 'function') {
+        if (profile.requestApi === 'openai' && effectiveLlmPresetName && typeof senders?.ensurePresetHydrated === 'function') {
             await senders.ensurePresetHydrated('openai', effectiveLlmPresetName, { signal: abortSignal });
         }
 
@@ -1476,8 +1479,10 @@ export function generateTaskStream({
         throw new GenerateTaskError('stream_unavailable', `streaming is not available for requestApi '${profile.requestApi}'`);
     }
 
-    // ── 3. llmPresetName trim ──
-    const effectiveLlmPresetName = String(llmPresetName || '').trim();
+    // ── 3. llmPresetName normalization & trim ──
+    const effectiveLlmPresetName = isCurrentPresetSentinel(llmPresetName)
+        ? ''
+        : String(llmPresetName || '').trim();
 
     const mode = hasJsonSchema ? RESPONSE_MODES.JSON : (hasTools ? RESPONSE_MODES.TOOL : RESPONSE_MODES.TEXT);
 
@@ -1524,7 +1529,7 @@ export function generateTaskStream({
                 : taskMessages;
 
             // ── 4.9 Hydrate explicitly named preset on demand before message assembly ──
-            if (profile.requestApi === 'openai' && effectiveLlmPresetName && !isBuiltinVirtualPreset(effectiveLlmPresetName) && typeof senders?.ensurePresetHydrated === 'function') {
+            if (profile.requestApi === 'openai' && effectiveLlmPresetName && typeof senders?.ensurePresetHydrated === 'function') {
                 await senders.ensurePresetHydrated('openai', effectiveLlmPresetName, { signal: abortSignal });
             }
 

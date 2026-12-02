@@ -11,11 +11,22 @@
 import { extension_settings, getContext } from '../../extensions.js';
 import { saveSettingsDebounced } from '../../../script.js';
 import { getStringHash } from '../../utils.js';
+import { BUILTIN_PRESET_IDS, resolvePluginPresetRef } from '../../lib/builtin-presets.js';
 import {
+    buildPluginGroupedPresetModel,
     renderConnectionProfileOptions as renderSharedConnectionProfileOptions,
-    renderOpenAIPresetOptions as renderSharedOpenAIPresetOptions,
+    renderPluginOpenAIPresetOptions,
 } from '../../lens-shared/preset-selectors.js';
-import { requestToolCallWithRetry } from '../../lib/iter-tool-calling.js';
+import {
+    enhanceGroupedPresetSelect,
+    isGroupedPresetSelectActive,
+    syncGroupedPresetSelect,
+} from '../../lens-shared/grouped-preset-select.js';
+import {
+    executeToolTurn,
+    normalizeToolCallRetryMax,
+    requestToolTurn,
+} from '../../lib/iter-tool-calling.js';
 import { extractQuoteSegments } from './quote-segments.js';
 import { enqueueSegmentPlayback, initVoiceMap } from './index.js';
 import { translate } from '../../i18n.js';
@@ -161,7 +172,7 @@ export function buildRoster(context, attributionMap) {
             for (const member of group?.members ?? []) {
                 const character = (context.characters ?? []).find(char => char.avatar == member);
                 if (character) {
-                    names.push(character.name);
+                    names.push(character?.data?.name ?? character.name);
                 }
             }
         }
@@ -226,6 +237,14 @@ export async function ensureNpcVoiceMapEntries(providerName, names) {
     return added;
 }
 
+function resolveTtsPresetRef(context, rawValue) {
+    const resolve = context?.presets?.builtins?.resolvePluginPreset;
+    if (typeof resolve === 'function') {
+        return resolve(rawValue, { defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly });
+    }
+    return resolvePluginPresetRef(rawValue, { defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly });
+}
+
 export async function parseAndCacheAttribution(context, messageId, { force = false } = {}) {
     const settings = extension_settings.tts;
     if (!settings.npcAttributionEnabled) return null;
@@ -248,17 +267,79 @@ export async function parseAndCacheAttribution(context, messageId, { force = fal
             { role: 'system', content: ATTRIBUTION_SYSTEM_PROMPT },
             { role: 'user', content: buildUserPrompt(context, attributionMap, message) },
         ];
-        const args = await requestToolCallWithRetry(context, {
-            toolCallRetryMax: settings.npcAttributionRetryMax,
-            rpmLimit: 0,
-        }, {
-            taskMessages,
-            apiPresetName: settings.npcAttributionApiPresetName || '',
-            llmPresetName: settings.npcAttributionPresetName || '',
-            functionName: ATTRIBUTION_TOOL_NAME,
-            functionDescription: 'Report the speaker for each quoted line of dialogue in the message.',
-            parameters: ATTRIBUTION_TOOL_PARAMETERS,
-        });
+        const attributionTools = [{
+            type: 'function',
+            function: {
+                name: ATTRIBUTION_TOOL_NAME,
+                description: 'Report the speaker for each quoted line of dialogue in the message.',
+                parameters: ATTRIBUTION_TOOL_PARAMETERS,
+            },
+        }];
+        const maxRetries = normalizeToolCallRetryMax(settings.npcAttributionRetryMax, 0);
+        const activeMessages = [...taskMessages];
+        const usedToolCallIds = new Set();
+        const emptyMsg = `Model response did not contain a '${ATTRIBUTION_TOOL_NAME}' tool call.`;
+        let args = null;
+        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+            let turn;
+            try {
+                turn = await requestToolTurn(context, {
+                    toolCallRetryMax: settings.npcAttributionRetryMax,
+                    rpmLimit: 0,
+                }, {
+                    taskMessages: activeMessages,
+                    apiPresetName: settings.npcAttributionApiPresetName || '',
+                    llmPresetName: resolveTtsPresetRef(context, settings.npcAttributionPresetName),
+                    tools: attributionTools,
+                    toolChoice: { type: 'function', function: { name: ATTRIBUTION_TOOL_NAME } },
+                    requiredFunctionName: ATTRIBUTION_TOOL_NAME,
+                    retriesOverride: 0,
+                    reservedToolCallIds: usedToolCallIds,
+                    logLabel: `${MODULE_NAME}:${ATTRIBUTION_TOOL_NAME}`,
+                });
+            } catch (err) {
+                const nonRetryable = err?.name === 'AbortError'
+                    || err?.code === 'aborted'
+                    || err?.nonRetryable === true
+                    || err?.code === 'capability_conflict'
+                    || err?.cause?.nonRetryable === true
+                    || err?.cause?.code === 'capability_conflict';
+                if (nonRetryable || attempt >= maxRetries) {
+                    throw err;
+                }
+                continue;
+            }
+            const calls = Array.isArray(turn?.toolCalls) ? turn.toolCalls : [];
+            if (calls.length === 0) {
+                if (attempt >= maxRetries) {
+                    throw new Error(emptyMsg);
+                }
+                continue;
+            }
+            const { assistantMessage, toolMessages, outcomes } = await executeToolTurn(turn, {
+                tools: attributionTools,
+                allowedNames: [ATTRIBUTION_TOOL_NAME],
+                execute: (call) => {
+                    if (call.name === ATTRIBUTION_TOOL_NAME && args === null) {
+                        args = call.args;
+                    }
+                    return { ok: true };
+                },
+            });
+            if (args !== null) {
+                break;
+            }
+            if (attempt >= maxRetries) {
+                throw new Error(outcomes.find(o => !o.ok)?.error || emptyMsg);
+            }
+            for (const outcome of outcomes) {
+                if (outcome.id) usedToolCallIds.add(outcome.id);
+            }
+            activeMessages.push(assistantMessage, ...toolMessages);
+        }
+        if (args === null) {
+            throw new Error(emptyMsg);
+        }
         const segments = alignAttribution(Array.isArray(args?.segments) ? args.segments : [], quoteWindow);
         const commit = await commitAttribution(context, messageId, mesHash, segments);
         if (commit && commit.ok === false && !warnedMessages.has(messageId)) {
@@ -281,9 +362,11 @@ export async function parseAndCacheAttribution(context, messageId, { force = fal
 }
 
 export function getTtsPresetOptions(context, selectedName = '') {
-    return renderSharedOpenAIPresetOptions(context, selectedName, {
-        emptyLabel: translate('(Current preset)'),
+    return renderPluginOpenAIPresetOptions(context, selectedName, {
+        mode: 'root',
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
         missingLabel: translate('(missing)'),
+        translate,
     });
 }
 
@@ -302,8 +385,25 @@ export function renderTtsAttributionSelectors(context) {
         apiSelect.val(String(extension_settings.tts.npcAttributionApiPresetName || '').trim());
     }
     if (presetSelect.length) {
-        presetSelect.html(getTtsPresetOptions(context, extension_settings.tts.npcAttributionPresetName));
-        presetSelect.val(String(extension_settings.tts.npcAttributionPresetName || '').trim());
+        const presetEl = presetSelect[0];
+        if (!isGroupedPresetSelectActive(presetEl)) {
+            presetSelect.html(getTtsPresetOptions(context, extension_settings.tts.npcAttributionPresetName));
+            presetSelect.val(String(extension_settings.tts.npcAttributionPresetName || '').trim());
+            if (typeof HTMLSelectElement !== 'undefined' && presetEl instanceof HTMLSelectElement) {
+                enhanceGroupedPresetSelect(presetEl, {
+                    resolveModel: (val) => buildPluginGroupedPresetModel(context || getContext(), null, {
+                        selectedName: val,
+                        mode: 'root',
+                        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                        missingLabel: translate('(missing)'),
+                        translate,
+                    }),
+                    translate,
+                });
+            } else {
+                syncGroupedPresetSelect(presetEl);
+            }
+        }
     }
 }
 

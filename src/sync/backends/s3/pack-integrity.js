@@ -45,7 +45,7 @@ function applyDelta(base, delta) {
 }
 
 /** Parse PACK independently: indexPack neither verifies the trailer nor guarantees delta completeness. */
-export async function inspectPack(pack, { readExternalObject } = {}) {
+export async function inspectPack(pack, { readExternalObject, includeBodies = true } = {}) {
     try {
         if (!Buffer.isBuffer(pack) || pack.length < 32 || !pack.subarray(0, 4).equals(Buffer.from('PACK')) || pack.readUInt32BE(4) !== 2) invalid();
         const limit = pack.length - 20;
@@ -91,6 +91,7 @@ export async function inspectPack(pack, { readExternalObject } = {}) {
                 const base = entry.kind === 6 ? entry.base : resolved.get(entry.base);
                 if (!base?.oid) continue;
                 entry.type = base.type; entry.body = applyDelta(base.body, entry.data);
+                entry.data = null;
                 entry.oid = gitObjectOid(entry.type, entry.body); resolved.set(entry.oid, entry);
                 pending.delete(entry); progress = true;
             }
@@ -105,7 +106,60 @@ export async function inspectPack(pack, { readExternalObject } = {}) {
             }
             if (!progress) invalid();
         }
-        return { checksum: checksum.toString('hex'), objects: entries.map(({ oid, type, body, offset, end, crc }) => ({ oid, type, body, offset, end, crc })) };
+        const objects = entries.map(({ oid, type, body, offset, end, crc }) => (
+            includeBodies
+                ? { oid, type, body, offset, end, crc }
+                : { oid, type, offset, end, crc }
+        ));
+        return { checksum: checksum.toString('hex'), objects };
+    } catch (error) {
+        if (error.code === 'S3_PACK_INVALID') throw error;
+        invalid();
+    }
+}
+
+/**
+ * Decodes a single object at a known byte offset within a validated PACK
+ * buffer, recursively resolving any OFS_DELTA or REF_DELTA base on demand.
+ */
+export async function readPackObjectAtOffset(pack, offset, { readExternalObject, visitedOffsets = new Set() } = {}) {
+    try {
+        if (!Buffer.isBuffer(pack) || pack.length < 32 || !Number.isSafeInteger(offset) || offset < 12 || offset >= pack.length - 20) invalid();
+        if (visitedOffsets.has(offset)) invalid();
+        visitedOffsets.add(offset);
+        const limit = pack.length - 20;
+        let p = offset;
+        function byte() { if (p >= limit) invalid(); return pack[p++]; }
+        let b = byte();
+        const kind = (b >> 4) & 7;
+        let length = b & 15, factor = 16;
+        while (b & 128) { b = byte(); length = safe(length + (b & 127) * factor); factor = safe(factor * 128); }
+        let ofsBaseOffset = -1;
+        let refBaseOid = '';
+        if (kind === 6) {
+            b = byte(); let distance = b & 127;
+            while (b & 128) { b = byte(); distance = safe((distance + 1) * 128 + (b & 127)); }
+            ofsBaseOffset = offset - distance;
+            if (ofsBaseOffset < 12 || ofsBaseOffset >= offset) invalid();
+        } else if (kind === 7) {
+            if (p + 20 > limit) invalid();
+            refBaseOid = pack.subarray(p, p + 20).toString('hex'); p += 20;
+        } else if (!TYPES[kind]) invalid();
+        const inflated = zlib.inflateSync(pack.subarray(p, limit), { info: true });
+        const consumed = inflated.engine.bytesWritten;
+        if (!consumed || p + consumed > limit || inflated.buffer.length !== length) invalid();
+        if (TYPES[kind]) {
+            return { type: TYPES[kind], body: inflated.buffer };
+        }
+        let base;
+        if (kind === 6) {
+            base = await readPackObjectAtOffset(pack, ofsBaseOffset, { readExternalObject, visitedOffsets });
+        } else {
+            if (!readExternalObject) invalid();
+            base = await readExternalObject(refBaseOid);
+            if (!base || !Object.values(TYPES).includes(base.type) || !Buffer.isBuffer(base.body) || gitObjectOid(base.type, base.body) !== refBaseOid) invalid();
+        }
+        return { type: base.type, body: applyDelta(base.body, inflated.buffer) };
     } catch (error) {
         if (error.code === 'S3_PACK_INVALID') throw error;
         invalid();

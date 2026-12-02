@@ -48,7 +48,7 @@ describe('character visual exploration agent', () => {
         expect(Object.keys(saveProps.reference_images.items.properties)).toEqual(expect.arrayContaining(['path', 'label']));
     });
 
-    test('resolveExplorationLlm inherits preset.llm as a pair when empty and avoids mixing completion presets across connections', async () => {
+    test('resolveExplorationLlm inherits preset.llm as a pair when empty and resolves empty slots to built-in plugin-only', async () => {
         const { resolveExplorationLlm } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
 
         expect(resolveExplorationLlm({
@@ -64,6 +64,22 @@ describe('character visual exploration agent', () => {
             explorationLlm: { apiPresetName: 'overridden-conn', llmPresetName: '' },
         })).toEqual({
             apiPresetName: 'overridden-conn',
+            llmPresetName: 'luker:builtin:plugin-only',
+        });
+
+        expect(resolveExplorationLlm({
+            llm: { apiPresetName: '', llmPresetName: '' },
+            explorationLlm: { apiPresetName: '', llmPresetName: '' },
+        })).toEqual({
+            apiPresetName: '',
+            llmPresetName: 'luker:builtin:plugin-only',
+        });
+
+        expect(resolveExplorationLlm({
+            llm: { apiPresetName: '', llmPresetName: '' },
+            explorationLlm: { apiPresetName: '', llmPresetName: 'luker:current-preset' },
+        })).toEqual({
+            apiPresetName: '',
             llmPresetName: '',
         });
     });
@@ -240,5 +256,45 @@ describe('character visual exploration agent', () => {
             signature: 'sig-exp-g',
             extra_content: { google: { thought_signature: 'sig-exp-g' } },
         });
+    });
+
+    test('validates tool calls per-call: runs valid sibling and returns schema error for malformed call without aborting', async () => {
+        const { runExplorationAgent } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
+        const { createSandboxProfileStore } = await import('../public/scripts/extensions/stable-diffusion/lens/simulation-sandbox.js');
+
+        const capturedRounds = [];
+        const context = {
+            async generateTask(opts) {
+                capturedRounds.push(structuredClone(opts.taskMessages));
+                if (capturedRounds.length === 1) {
+                    return {
+                        assistantText: '',
+                        toolCalls: [
+                            { id: 'exp_ok', name: 'list_character_profiles', args: {} },
+                            { id: 'exp_bad', name: 'save_character_profile', args: { name: null } },
+                        ],
+                    };
+                }
+                return { toolCalls: [], assistantText: 'Recovered.' };
+            },
+        };
+
+        const out = await runExplorationAgent({
+            context,
+            profileStore: createSandboxProfileStore(),
+            targets: [{ name: 'Iris' }],
+            sourcePolicy: { kind: 'none' },
+            preset: { explorationPrompt: 'Inspect profiles.' },
+        });
+
+        expect(out.finalText).toBe('Recovered.');
+        expect(capturedRounds).toHaveLength(2);
+        const okMsg = capturedRounds[1].find(m => m.role === 'tool' && m.tool_call_id === 'exp_ok');
+        const badMsg = capturedRounds[1].find(m => m.role === 'tool' && m.tool_call_id === 'exp_bad');
+        expect(okMsg).toBeDefined();
+        expect(typeof okMsg.content).toBe('string');
+        expect(okMsg.content).not.toContain('schema validation failed');
+        expect(badMsg).toBeDefined();
+        expect(JSON.parse(badMsg.content).error).toContain('expected type \'string\', got \'null\'');
     });
 });

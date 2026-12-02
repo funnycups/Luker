@@ -6,7 +6,7 @@ import {
 } from '../lib.js';
 
 import { getContext } from './extensions.js';
-import { animation_duration, characters, getRequestHeaders, processDroppedFiles, this_chid, user_avatar } from '../script.js';
+import { animation_duration, characters, getCharacterName, getRequestHeaders, processDroppedFiles, this_chid, user_avatar } from '../script.js';
 import { isMobile } from './RossAscends-mods.js';
 import { collapseNewlines, power_user } from './power-user.js';
 import { debounce_timeout } from './constants.js';
@@ -19,6 +19,7 @@ import { importWorldInfo } from './world-info.js';
 import { transientSessionHeaders } from './lib/transient-session.js';
 import { escapeHtml } from './lib/html-escape.js';
 import { getStringHash } from './lib/string-hash.js';
+import { normalizeSearchText, paginateSelect2Options } from './lib/search-normalize.js';
 import {
     areLookupNamesEqual,
     findCanonicalIndexInList,
@@ -914,6 +915,28 @@ export function restoreCaretPosition(element, position) {
 export async function resetScrollHeight(element) {
     $(element).css('height', '0px');
     $(element).css('height', $(element).prop('scrollHeight') + 3 + 'px');
+}
+
+/**
+ * Batches auto-height resize across multiple textareas in a single layout pass
+ * (all height resets, then all scrollHeight reads, then all height writes).
+ * @param {Iterable<HTMLElement> | ArrayLike<HTMLElement>} elements
+ */
+export function resetScrollHeights(elements) {
+    const list = Array.from(elements || []).filter((el) => el instanceof HTMLElement);
+    if (list.length === 0) {
+        return;
+    }
+
+    for (const el of list) {
+        el.style.height = '0px';
+    }
+
+    const heights = list.map((el) => el.scrollHeight);
+
+    for (let i = 0; i < list.length; i++) {
+        list[i].style.height = `${heights[i] + 3}px`;
+    }
 }
 
 /**
@@ -2339,8 +2362,8 @@ export function compareIgnoreCaseAndAccents(a, b, comparisonFunction) {
     if (!a || !b) return comparisonFunction(a, b); // Return the comparison result if either string is empty
 
     // Normalize and remove diacritics, then convert to lower case
-    const normalizedA = normalizeLookupText(a).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-    const normalizedB = normalizeLookupText(b).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const normalizedA = normalizeSearchText(a);
+    const normalizedB = normalizeSearchText(b);
 
     // Check if the normalized strings are equal
     return comparisonFunction(normalizedA, normalizedB);
@@ -2440,16 +2463,12 @@ export function select2ModifyOptions(element, items, { select = false, changeEve
  */
 export function dynamicSelect2DataViaAjax(dataProvider) {
     function dynamicSelect2DataTransport(params, success, failure) {
-        var items = dataProvider();
-        // fitering if params.data.q available
-        if (params.data && params.data.q) {
-            items = items.filter(function (item) {
-                return includesIgnoreCaseAndAccents(item.text, params.data.q);
-            });
-        }
-        var promise = new Promise(function (resolve, reject) {
-            resolve({ results: items });
+        const items = dataProvider();
+        const pagePayload = paginateSelect2Options(items, {
+            query: params?.data?.q ?? '',
+            page: params?.data?.page ?? 1,
         });
+        const promise = Promise.resolve(pagePayload);
         promise.then(success);
         promise.catch(failure);
     }
@@ -2649,7 +2668,7 @@ export function toggleDrawer(drawer, expand = true) {
 
     // Set the height of "autoSetHeight" textareas within the inline-drawer to their scroll height
     if (!CSS.supports('field-sizing', 'content')) {
-        content.querySelectorAll('textarea.autoSetHeight').forEach(resetScrollHeight);
+        resetScrollHeights(content.querySelectorAll('textarea.autoSetHeight'));
     }
 }
 
@@ -2800,7 +2819,12 @@ export function findPersona({ name = null, allowAvatar = true, insensitive = tru
  * @returns {Character?} - The found character or null if not found
  */
 export function findChar({ name = null, allowAvatar = true, insensitive = true, filteredByTags = null, preferCurrentChar = true, quiet = false } = {}) {
-    const matches = (char) => !name || (allowAvatar && char.avatar === name) || (insensitive ? equalsIgnoreCaseAndAccents(char.name, name) : char.name === name);
+    const matches = (char) => {
+        if (!name) return true;
+        if (allowAvatar && char.avatar === name) return true;
+        const charName = getCharacterName(char);
+        return insensitive ? equalsIgnoreCaseAndAccents(charName, name) : charName === name;
+    };
 
     // Filter characters by tags if provided
     let filteredCharacters = characters;
@@ -3171,9 +3195,10 @@ export function setupScrollToTop({ scrollContainerId, buttonId, drawerId, visibi
  * @param {Object} [options={}] Options object.
  * @param {string|null} [options.preserveFileName=null] Optional file name to use for the imported content.
  * @param {string|null} [options.preserveChat=null] Optional chat pointer to keep on the stored card when replacing.
- * @returns {Promise<void>} A promise that resolves when the import is complete.
+ * @param {boolean} [options.replaceMode=false] Skip fresh-import UI side effects when called from Replace / Update.
+ * @returns {Promise<string|null|void>} Imported character avatar filename in replaceMode, or void.
  */
-export async function importFromExternalUrl(url, { preserveFileName = null, preserveChat = null } = {}) {
+export async function importFromExternalUrl(url, { preserveFileName = null, preserveChat = null, replaceMode = false } = {}) {
     let request;
 
     if (isValidUrl(url)) {
@@ -3195,7 +3220,7 @@ export async function importFromExternalUrl(url, { preserveFileName = null, pres
     if (!request.ok) {
         toastr.info(request.statusText, 'Custom content import failed');
         console.error('Custom content import failed', request.status, request.statusText);
-        return;
+        return null;
     }
 
     const data = await request.blob();
@@ -3210,16 +3235,17 @@ export async function importFromExternalUrl(url, { preserveFileName = null, pres
     }
 
     switch (customContentType) {
-        case 'character':
-            await processDroppedFiles([file], extraData, { preserveChat });
-            break;
+        case 'character': {
+            const imported = await processDroppedFiles([file], extraData, { preserveChat, replaceMode });
+            return Array.isArray(imported) ? (imported[0] || null) : null;
+        }
         case 'lorebook':
             await importWorldInfo(file);
-            break;
+            return null;
         default:
             toastr.warning('Unknown content type');
             console.error('Unknown content type', customContentType);
-            break;
+            return null;
     }
 }
 

@@ -10,6 +10,10 @@
  */
 
 export {
+    requestToolTurn,
+    executeToolTurn,
+    buildAssistantTurnMessage,
+    validateToolCall,
     requestToolCallsWithRetry,
     buildExecutionToolCalls,
     buildPendingToolResults,

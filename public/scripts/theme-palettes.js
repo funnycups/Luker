@@ -29,7 +29,7 @@ const UNSAFE_CSS_VALUE_PATTERN = /[;{}@\\]|url\s*\(|expression\s*\(|javascript:/
 
 /**
  * @typedef {object} ThemePalettesConfig
- * @property {string} default Default palette ID.
+ * @property {string} default Default palette mode (palette ID or 'auto').
  * @property {ThemePaletteItem[]} items Declared palette entries (at least 2).
  * @property {ThemePaletteAutoConfig} [auto] Optional system color-scheme mapping.
  */
@@ -112,21 +112,14 @@ export function normalizeThemePalettes(raw) {
         return null;
     }
 
-    const requestedDefault = typeof rawObj.default === 'string' ? rawObj.default.trim() : '';
-    const defaultId = seenIds.has(requestedDefault) ? requestedDefault : items[0].id;
-
-    /** @type {ThemePalettesConfig} */
-    const config = {
-        default: defaultId,
-        items,
-    };
-
+    /** @type {ThemePaletteAutoConfig | undefined} */
+    let autoConfig;
     if (rawObj.auto && typeof rawObj.auto === 'object' && !Array.isArray(rawObj.auto)) {
         const autoObj = /** @type {Record<string, unknown>} */ (rawObj.auto);
         const dark = typeof autoObj.dark === 'string' ? autoObj.dark.trim() : '';
         const light = typeof autoObj.light === 'string' ? autoObj.light.trim() : '';
         if (seenIds.has(dark) && seenIds.has(light)) {
-            config.auto = {
+            autoConfig = {
                 dark,
                 light,
                 swatch: isSafeCssValue(autoObj.swatch)
@@ -134,6 +127,20 @@ export function normalizeThemePalettes(raw) {
                     : DEFAULT_AUTO_SWATCH,
             };
         }
+    }
+
+    const requestedDefault = typeof rawObj.default === 'string' ? rawObj.default.trim() : '';
+    const defaultMode = (requestedDefault === 'auto' && autoConfig) || seenIds.has(requestedDefault)
+        ? requestedDefault
+        : items[0].id;
+
+    /** @type {ThemePalettesConfig} */
+    const config = {
+        default: defaultMode,
+        items,
+    };
+    if (autoConfig) {
+        config.auto = autoConfig;
     }
 
     return config;
@@ -154,13 +161,13 @@ function isValidModeForConfig(config, mode) {
  */
 export function resolveThemePaletteId(config, mode, prefersDark) {
     if (!config) return null;
-    if (mode === 'auto' && config.auto) {
+    const effectiveMode = isValidModeForConfig(config, mode) ? mode : config.default;
+    if (effectiveMode === 'auto' && config.auto) {
         return prefersDark ? config.auto.dark : config.auto.light;
     }
-    if (typeof mode === 'string' && config.items.some((item) => item.id === mode)) {
-        return mode;
-    }
-    return config.default;
+    return config.items.some((item) => item.id === effectiveMode)
+        ? effectiveMode
+        : config.items[0].id;
 }
 
 function getDefaultStorage() {

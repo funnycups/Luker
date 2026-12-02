@@ -1,14 +1,16 @@
 import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import crypto from 'node:crypto';
 import net from 'node:net';
-import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import storage from 'node-persist';
 import express from 'express';
+import fetch from 'node-fetch';
 import ipaddr from 'ipaddr.js';
 import yauzl from 'yauzl';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
@@ -16,11 +18,20 @@ import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 import { getUserAvatar, toKey, getPasswordHash, getPasswordSalt, createBackupArchive, ensurePublicDirectoriesExist, toAvatarKey, getAccountVersion, getUserDirectories, getUserBackupTargets, normalizeUserBackupSelection } from '../users.js';
 import { SETTINGS_FILE, PUBLIC_DIRECTORIES, UPLOADS_DIRECTORY } from '../constants.js';
 import { checkForNewContent, CONTENT_TYPES } from './content-manager.js';
-import { invalidateRecentChatIndex } from './chats.js';
+import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
-import { color, Cache, getConfigValue, ensureDirectory, hasGitMetadataSegment, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
+import { buildLanUrlCandidateDetails, color, Cache, getConfigValue, ensureDirectory, hasGitMetadataSegment, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
+import {
+    classifyExtensionGitPath,
+    hasNonCanonicalGitSegment,
+    readStreamUtf8,
+    sanitizeGitEntryContent,
+} from '../git/safe-git-archive.js';
 import { getIpAddress, retryAfter } from '../express-common.js';
-import { createLanMigrationOffer, LAN_MIGRATION_PATH_PREFIX } from '../lan-migration.js';
+import { createLanMigrationOffer, LAN_MIGRATION_OFFER_TTL_MS, LAN_MIGRATION_PATH_PREFIX } from '../lan-migration.js';
+import { managedLanListener } from '../lan-listener.js';
+import { isPrivateSyncPermitted } from '../sync/net-guard.js';
+import { describeFetchFailure } from '../sync/backends/lan/client.js';
 import { listForUser, mergeReadIds } from '../announcements.js';
 import { evaluateWhatsNew, getRuntimeIdentity, shouldApplyAck } from '../whats-new.js';
 import { getStorageEngine } from '../storage/index.js';
@@ -46,6 +57,7 @@ import {
     getRestoreUploadArchivePath,
 } from '../restore-upload-sessions.js';
 import { getAdminSettings } from '../admin-settings.js';
+import { STAGING_PREFIX, isStagingEntryName } from '../sync/staging.js';
 
 // Two sentinel filenames the backup ZIP carries when the storage engine isn't
 // fs (spec §5.1/§5.2). The meta entry is captured during the analyze pass for
@@ -129,7 +141,7 @@ function isLanMigrationAddress(address) {
 
         const range = parsed.range();
         if (parsed.kind() === 'ipv4') {
-            return ['private', 'loopback', 'linkLocal'].includes(range);
+            return ['private', 'loopback', 'linkLocal', 'carrierGradeNat'].includes(range);
         }
 
         return ['uniqueLocal', 'loopback', 'linkLocal'].includes(range);
@@ -190,32 +202,72 @@ async function resolveLanMigrationSourceUrl(input) {
     }
 
     url.pathname = normalizedPath;
-    return url;
+    return { url, addresses };
 }
 
-async function downloadLanMigrationArchive(sourceUrl, destinationPath) {
-    const response = await fetch(sourceUrl, {
-        method: 'GET',
-        redirect: 'error',
-        cache: 'no-store',
-        headers: {
-            'Accept': 'application/zip, application/octet-stream;q=0.9',
+function createPinnedMigrationAgent(protocol, pinnedAddresses) {
+    const normalizedPinned = (Array.isArray(pinnedAddresses) ? pinnedAddresses : [])
+        .map((address) => {
+            const clean = String(address || '').trim().replace(/^\[|\]$/g, '');
+            const family = net.isIP(clean);
+            return family ? { address: clean, family } : null;
+        })
+        .filter(Boolean);
+
+    const AgentClass = protocol === 'https:' ? https.Agent : http.Agent;
+    return new AgentClass({
+        keepAlive: false,
+        lookup: (_host, opts, cb) => {
+            const callback = typeof opts === 'function' ? opts : cb;
+            const options = typeof opts === 'object' && opts !== null ? opts : {};
+            const requestedFamily = options.family === 4 || options.family === 6 ? options.family : 0;
+            const matching = requestedFamily
+                ? normalizedPinned.filter(entry => entry.family === requestedFamily)
+                : normalizedPinned;
+            if (matching.length === 0) {
+                const err = Object.assign(new Error('No pinned LAN migration address available.'), { code: 'ENOTFOUND' });
+                return callback(err);
+            }
+            if (options.all) {
+                return callback(null, matching.map(entry => ({ address: entry.address, family: entry.family })));
+            }
+            return callback(null, matching[0].address, matching[0].family);
         },
     });
+}
 
-    if (response.status === 404 || response.status === 410) {
-        throw new Error('Migration link expired or already used.');
+async function downloadLanMigrationArchive(sourceUrl, destinationPath, pinnedAddresses = []) {
+    const parsedUrl = sourceUrl instanceof URL ? sourceUrl : new URL(String(sourceUrl));
+    const agent = createPinnedMigrationAgent(parsedUrl.protocol, pinnedAddresses);
+
+    try {
+        let response;
+        try {
+            response = await fetch(parsedUrl.toString(), {
+                method: 'GET',
+                redirect: 'error',
+                agent,
+                headers: {
+                    'Accept': 'application/zip, application/octet-stream;q=0.9',
+                    'Cache-Control': 'no-store',
+                },
+            });
+        } catch (error) {
+            throw new Error(`Failed to download migration archive: ${describeFetchFailure(error)}`, { cause: error });
+        }
+
+        if (response.status === 404 || response.status === 410) {
+            throw new Error('Migration link expired or already used.');
+        }
+
+        if (!response.ok || !response.body) {
+            throw new Error(`Failed to download migration archive (${response.status}).`);
+        }
+
+        await pipeline(response.body, fs.createWriteStream(destinationPath, { mode: 0o600 }));
+    } finally {
+        agent.destroy();
     }
-
-    if (!response.ok || !response.body) {
-        throw new Error(`Failed to download migration archive (${response.status}).`);
-    }
-
-    // The patched global fetch returns a WHATWG stream when WebAssembly is
-    // available (undici) and a Node Readable when it falls back to node-fetch
-    // (jitless). Normalize both to a Node stream before piping.
-    const body = typeof response.body.getReader === 'function' ? Readable.fromWeb(response.body) : response.body;
-    await pipeline(body, fs.createWriteStream(destinationPath, { mode: 0o600 }));
 }
 
 function normalizeRestoreArchiveEntryPath(entryName) {
@@ -442,7 +494,7 @@ async function collectFilteredFilesForSnapshot(rootDirectory, match) {
     const walk = async (currentDir, relPrefix) => {
         const entries = await fsPromises.readdir(currentDir, { withFileTypes: true });
         for (const entry of entries) {
-            if (entry.isSymbolicLink()) {
+            if (entry.isSymbolicLink() || isStagingEntryName(entry.name)) {
                 continue;
             }
             const fullPath = path.join(currentDir, entry.name);
@@ -481,6 +533,9 @@ async function analyzeRestoreArchive(uploadPath, targetRoot, targetFiles, target
     /** @type {object|null} Parsed contents of `_engine_meta.json`, or null if the archive has no engine dump. */
     let engineMeta = null;
     const directoryAliases = buildRestoreDirectoryAliases(targetRoot, targetDirectories, targetFilteredDirectories);
+    const extensionRoots = categoryTargets
+        .filter(c => c.name === 'extensions' || c.name === 'globalExtensions')
+        .flatMap(c => c.directories);
     const reportAnalyzeProgress = typeof onProgress === 'function'
         ? (entryCount) => {
             try { onProgress({ phase: 'analyze', current: report.totalEntries, total: entryCount }); } catch { /* sink errors ignored */ }
@@ -586,16 +641,74 @@ async function analyzeRestoreArchive(uploadPath, targetRoot, targetFiles, target
                         return;
                     }
 
-                    if (hasGitMetadataSegment(entry.fileName) || hasGitMetadataSegment(normalized)) {
-                        report.rejectedEntries += 1;
-                        addRestoreReportSample(report, normalized, 'git_metadata_rejected');
+                    const commitTargetableEntry = (targetPath, category, extra = {}) => {
+                        report.fileEntries += 1;
+                        targetByNormalizedEntry.set(normalized, { targetPath, category, ...extra });
+                        report.targetableEntries += 1;
+                        if (category && report.categoryStats[category]) {
+                            report.categoryStats[category].targetableEntries += 1;
+                        }
+                        const now = Date.now();
+                        if (now - lastProgressAt >= 200) {
+                            lastProgressAt = now;
+                            reportAnalyzeProgress(entryCount);
+                        }
                         zipfile.readEntry();
+                    };
+
+                    if (hasGitMetadataSegment(entry.fileName) || hasGitMetadataSegment(normalized)) {
+                        if (hasNonCanonicalGitSegment(entry.fileName) || hasNonCanonicalGitSegment(normalized)) {
+                            report.rejectedEntries += 1;
+                            addRestoreReportSample(report, normalized, 'git_metadata_rejected');
+                            zipfile.readEntry();
+                            return;
+                        }
+
+                        const targetPath = resolveAllowedRestorePath(normalized, targetRoot, targetFiles, targetDirectories, directoryAliases, targetFilteredDirectories);
+                        const category = targetPath ? resolveRestoreCategoryByTargetPath(targetPath, categoryTargets) : '';
+                        const extRoot = targetPath && (category === 'extensions' || category === 'globalExtensions')
+                            ? extensionRoots.find(root => targetPath.startsWith(root + path.sep))
+                            : null;
+                        const relWithinExtRoot = extRoot ? toPosixRelativePath(extRoot, targetPath) : '';
+                        const gitMeta = relWithinExtRoot ? classifyExtensionGitPath(relWithinExtRoot) : { kind: 'reject' };
+
+                        if (!targetPath || !extRoot || gitMeta.kind === 'reject' || gitMeta.kind === 'normal') {
+                            report.rejectedEntries += 1;
+                            addRestoreReportSample(report, normalized, 'git_metadata_rejected');
+                            zipfile.readEntry();
+                            return;
+                        }
+
+                        if (gitMeta.kind === 'binary') {
+                            commitTargetableEntry(targetPath, category, { gitMeta });
+                            return;
+                        }
+
+                        zipfile.openReadStream(entry, async (streamErr, readStream) => {
+                            if (streamErr) {
+                                finish(streamErr);
+                                return;
+                            }
+                            try {
+                                const rawText = await readStreamUtf8(readStream);
+                                const sanitizedContent = sanitizeGitEntryContent(gitMeta.kind, rawText, gitMeta.gitRelPath);
+                                if (sanitizedContent === null) {
+                                    report.rejectedEntries += 1;
+                                    addRestoreReportSample(report, normalized, 'git_metadata_rejected');
+                                    zipfile.readEntry();
+                                    return;
+                                }
+                                commitTargetableEntry(targetPath, category, { gitMeta, sanitizedContent });
+                            } catch (sanitizeErr) {
+                                finish(sanitizeErr);
+                            }
+                        });
                         return;
                     }
 
-                    report.fileEntries += 1;
                     const targetPath = resolveAllowedRestorePath(normalized, targetRoot, targetFiles, targetDirectories, directoryAliases, targetFilteredDirectories);
                     if (!targetPath) {
+                        report.fileEntries += 1;
                         report.skippedEntries += 1;
                         addRestoreReportSample(report, normalized, 'path_not_in_selected_categories');
                         zipfile.readEntry();
@@ -603,17 +716,7 @@ async function analyzeRestoreArchive(uploadPath, targetRoot, targetFiles, target
                     }
 
                     const category = resolveRestoreCategoryByTargetPath(targetPath, categoryTargets);
-                    targetByNormalizedEntry.set(normalized, { targetPath, category });
-                    report.targetableEntries += 1;
-                    if (category && report.categoryStats[category]) {
-                        report.categoryStats[category].targetableEntries += 1;
-                    }
-                    const now = Date.now();
-                    if (now - lastProgressAt >= 200) {
-                        lastProgressAt = now;
-                        reportAnalyzeProgress(entryCount);
-                    }
-                    zipfile.readEntry();
+                    commitTargetableEntry(targetPath, category);
                 } catch (error) {
                     finish(error);
                 }
@@ -631,9 +734,101 @@ async function analyzeRestoreArchive(uploadPath, targetRoot, targetFiles, target
     return { targetByNormalizedEntry, report, engineMeta };
 }
 
+const DIRECTORY_RENAME_IN_PLACE_CODES = new Set(['EBUSY', 'EXDEV', 'EACCES', 'EPERM', 'EROFS']);
+
+async function isDirectoryRequiringInPlaceSnapshot(directoryPath) {
+    let targetStat;
+    try {
+        targetStat = await fsPromises.lstat(directoryPath);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            return { exists: false, inPlace: false };
+        }
+        throw error;
+    }
+
+    if (targetStat.isSymbolicLink()) {
+        const resolvedStat = await fsPromises.stat(directoryPath);
+        if (!resolvedStat.isDirectory()) {
+            throw new Error(`Expected directory at restore target: ${directoryPath}`);
+        }
+        return { exists: true, inPlace: true };
+    }
+
+    if (!targetStat.isDirectory()) {
+        throw new Error(`Expected directory at restore target: ${directoryPath}`);
+    }
+
+    const parentStat = await fsPromises.stat(path.dirname(directoryPath));
+    // Different device IDs confirm a mount boundary where rename(2) to a
+    // sibling cannot succeed. Same-filesystem bind mounts share st_dev and
+    // are handled via DIRECTORY_RENAME_IN_PLACE_CODES when rename fails.
+    return { exists: true, inPlace: targetStat.dev !== parentStat.dev };
+}
+
+async function snapshotDirectoryContentsInPlace(directoryPath, inPlaceSnapshotName, snapshots) {
+    const existingEntries = await fsPromises.readdir(directoryPath);
+    if (existingEntries.length === 0) {
+        snapshots.push({
+            type: 'directory-contents',
+            original: directoryPath,
+            snapshot: null,
+            snapshotName: null,
+            complete: true,
+        });
+        return;
+    }
+
+    const snapshotDir = path.join(directoryPath, inPlaceSnapshotName);
+    await fsPromises.mkdir(snapshotDir);
+    const record = {
+        type: 'directory-contents',
+        original: directoryPath,
+        snapshot: snapshotDir,
+        snapshotName: inPlaceSnapshotName,
+        complete: false,
+    };
+    snapshots.push(record);
+
+    for (const entryName of existingEntries) {
+        await fsPromises.rename(
+            path.join(directoryPath, entryName),
+            path.join(snapshotDir, entryName),
+        );
+    }
+    record.complete = true;
+}
+
+async function snapshotDirectoryForOverwrite(directoryPath, snapshotSuffix, inPlaceSnapshotName, snapshots) {
+    const { exists, inPlace } = await isDirectoryRequiringInPlaceSnapshot(directoryPath);
+    if (!exists) {
+        snapshots.push({ type: 'created', original: directoryPath, snapshot: null });
+        ensureDirectory(directoryPath);
+        return;
+    }
+
+    if (inPlace) {
+        await snapshotDirectoryContentsInPlace(directoryPath, inPlaceSnapshotName, snapshots);
+        return;
+    }
+
+    const snapshot = directoryPath + snapshotSuffix;
+    try {
+        await fsPromises.rename(directoryPath, snapshot);
+    } catch (error) {
+        if (DIRECTORY_RENAME_IN_PLACE_CODES.has(error?.code)) {
+            await snapshotDirectoryContentsInPlace(directoryPath, inPlaceSnapshotName, snapshots);
+            return;
+        }
+        throw error;
+    }
+    snapshots.push({ type: 'directory', original: directoryPath, snapshot });
+    ensureDirectory(directoryPath);
+}
+
 async function discardRestoreSnapshots(snapshots) {
     await Promise.all(snapshots.map(async (snap) => {
-        if (snap.type === 'created') {
+        if (snap.type === 'created' || !snap.snapshot) {
             return;
         }
         try {
@@ -648,6 +843,77 @@ async function discardRestoreSnapshots(snapshots) {
     }));
 }
 
+async function rollbackDirectoryContentsSnapshot(snap) {
+    let partialCleanFailed = false;
+
+    // Only clear live entries when snapshotting finished for this directory.
+    // If snapshotting aborted mid-way (complete === false), unmoved entries
+    // in snap.original are still the user's untouched pre-restore data.
+    if (snap.complete) {
+        let liveEntries = [];
+        try {
+            liveEntries = await fsPromises.readdir(snap.original);
+        } catch (error) {
+            console.error(`Failed to list partial restore directory ${snap.original} during rollback:`, error);
+            return snap;
+        }
+
+        for (const entryName of liveEntries) {
+            if (snap.snapshotName && entryName === snap.snapshotName) {
+                continue;
+            }
+            try {
+                await fsPromises.rm(path.join(snap.original, entryName), { recursive: true, force: true });
+            } catch (error) {
+                console.error(`Failed to remove partial restore entry ${path.join(snap.original, entryName)} during rollback:`, error);
+                partialCleanFailed = true;
+            }
+        }
+    }
+
+    if (!snap.snapshot) {
+        return partialCleanFailed ? snap : null;
+    }
+
+    let snapshotEntries = [];
+    try {
+        snapshotEntries = await fsPromises.readdir(snap.snapshot);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            return partialCleanFailed ? { ...snap, snapshot: null } : null;
+        }
+        console.error(`Failed to list snapshot directory ${snap.snapshot} during rollback:`, error);
+        return snap;
+    }
+
+    let restoreEntryFailed = false;
+    for (const entryName of snapshotEntries) {
+        try {
+            await fsPromises.rename(
+                path.join(snap.snapshot, entryName),
+                path.join(snap.original, entryName),
+            );
+        } catch (error) {
+            console.error(`Failed to roll back snapshot entry ${path.join(snap.snapshot, entryName)} -> ${path.join(snap.original, entryName)}:`, error);
+            restoreEntryFailed = true;
+        }
+    }
+
+    if (restoreEntryFailed) {
+        return snap;
+    }
+
+    try {
+        await fsPromises.rmdir(snap.snapshot);
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            console.warn(`Failed to remove empty restore snapshot directory ${snap.snapshot}:`, error);
+        }
+    }
+
+    return partialCleanFailed ? { ...snap, snapshot: null } : null;
+}
+
 async function rollbackRestoreSnapshots(snapshots) {
     const results = await Promise.all(snapshots.map(async (snap) => {
         if (snap.type === 'created') {
@@ -658,6 +924,10 @@ async function rollbackRestoreSnapshots(snapshots) {
                 console.error(`Failed to remove newly created restore target ${snap.original} during rollback:`, error);
                 return snap;
             }
+        }
+
+        if (snap.type === 'directory-contents') {
+            return rollbackDirectoryContentsSnapshot(snap);
         }
 
         try {
@@ -834,9 +1104,11 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
         throw new Error('Archive does not match selected restore categories. Overwrite was cancelled to protect existing data.');
     }
 
-    /** @type {{type: 'file'|'directory'|'created', original: string, snapshot?: string|null}[]} */
+    /** @type {{type: 'file'|'directory'|'directory-contents'|'created', original: string, snapshot?: string|null, snapshotName?: string|null, complete?: boolean}[]} */
     const snapshots = [];
-    const snapshotSuffix = `.restore-snapshot-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const snapshotId = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const snapshotSuffix = `.restore-snapshot-${snapshotId}`;
+    const inPlaceSnapshotName = `${STAGING_PREFIX}replaced-restore-snapshot-${snapshotId}`;
     let snapshotMs = 0;
 
     const snapshottedFilteredFiles = new Set();
@@ -868,14 +1140,7 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
             ]) {
                 snapshotCurrent += 1;
                 if (allMatched) {
-                    if (fs.existsSync(directoryPath)) {
-                        const snapshot = directoryPath + snapshotSuffix;
-                        await fsPromises.rename(directoryPath, snapshot);
-                        snapshots.push({ type: 'directory', original: directoryPath, snapshot });
-                    } else {
-                        snapshots.push({ type: 'created', original: directoryPath, snapshot: null });
-                    }
-                    ensureDirectory(directoryPath);
+                    await snapshotDirectoryForOverwrite(directoryPath, snapshotSuffix, inPlaceSnapshotName, snapshots);
                 } else if (fs.existsSync(directoryPath)) {
                     const matchedFiles = await collectFilteredFilesForSnapshot(directoryPath, match);
                     for (const filePath of matchedFiles) {
@@ -978,13 +1243,13 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
                             return;
                         }
 
-                        if (hasGitMetadataSegment(entry.fileName) || hasGitMetadataSegment(normalized)) {
+                        const targetMapping = analysis.targetByNormalizedEntry.get(normalized);
+                        if (!targetMapping) {
                             zipfile.readEntry();
                             return;
                         }
 
-                        const targetMapping = analysis.targetByNormalizedEntry.get(normalized);
-                        if (!targetMapping) {
+                        if ((hasGitMetadataSegment(entry.fileName) || hasGitMetadataSegment(normalized)) && !targetMapping.gitMeta) {
                             zipfile.readEntry();
                             return;
                         }
@@ -1021,6 +1286,42 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
                             }
                         }
 
+                        const finalizeWrittenEntry = async () => {
+                            const zipLastModified = typeof entry.getLastModDate === 'function'
+                                ? entry.getLastModDate()
+                                : null;
+                            if (zipLastModified instanceof Date && !Number.isNaN(zipLastModified.getTime())) {
+                                try {
+                                    await fsPromises.utimes(targetPath, zipLastModified, zipLastModified);
+                                } catch {
+                                    // Non-fatal: keep restored content even if timestamp restore fails.
+                                }
+                            }
+                            result.restoredCount += 1;
+                            if (targetMapping.category && result.preflight.categoryStats[targetMapping.category]) {
+                                result.preflight.categoryStats[targetMapping.category].restoredEntries += 1;
+                            }
+                            reportExtractProgress(false);
+                            zipfile.readEntry();
+                        };
+
+                        if (typeof targetMapping.sanitizedContent === 'string') {
+                            try {
+                                await fsPromises.chmod(targetPath, 0o644).catch(() => {});
+                                await fsPromises.writeFile(targetPath, targetMapping.sanitizedContent, { encoding: 'utf8', mode: 0o644 });
+                                await finalizeWrittenEntry();
+                            } catch (error) {
+                                result.failedCount += 1;
+                                if (targetMapping.category && result.preflight.categoryStats[targetMapping.category]) {
+                                    result.preflight.categoryStats[targetMapping.category].failedEntries += 1;
+                                }
+                                addRestoreReportSample(result.preflight, normalized, `write_failed:${error instanceof Error ? error.message : String(error)}`);
+                                reportExtractProgress(true);
+                                finish(error);
+                            }
+                            return;
+                        }
+
                         zipfile.openReadStream(entry, async (streamError, readStream) => {
                             if (streamError) {
                                 finish(streamError);
@@ -1030,22 +1331,7 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
                             try {
                                 await fsPromises.chmod(targetPath, 0o644).catch(() => {});
                                 await pipeline(readStream, fs.createWriteStream(targetPath, { mode: 0o644 }));
-                                const zipLastModified = typeof entry.getLastModDate === 'function'
-                                    ? entry.getLastModDate()
-                                    : null;
-                                if (zipLastModified instanceof Date && !Number.isNaN(zipLastModified.getTime())) {
-                                    try {
-                                        await fsPromises.utimes(targetPath, zipLastModified, zipLastModified);
-                                    } catch {
-                                        // Non-fatal: keep restored content even if timestamp restore fails.
-                                    }
-                                }
-                                result.restoredCount += 1;
-                                if (targetMapping.category && result.preflight.categoryStats[targetMapping.category]) {
-                                    result.preflight.categoryStats[targetMapping.category].restoredEntries += 1;
-                                }
-                                reportExtractProgress(false);
-                                zipfile.readEntry();
+                                await finalizeWrittenEntry();
                             } catch (error) {
                                 if (!readStream.destroyed) {
                                     readStream.on('error', () => {});
@@ -1317,6 +1603,12 @@ router.post('/backup', async (request, response) => {
     }
 });
 
+function buildCallerOwner(request) {
+    return {
+        getCurrentProfile: async () => (await storage.getItem(toKey(request.user.profile.handle))) ?? request.user.profile,
+    };
+}
+
 router.post('/lan-migration/offer', async (request, response) => {
     try {
         const rawHandle = request.body?.handle;
@@ -1347,9 +1639,85 @@ router.post('/lan-migration/offer', async (request, response) => {
         });
         const baseUrl = trimTrailingSlash(getRequestBaseUrl(request));
         const url = `${baseUrl}${LAN_MIGRATION_PATH_PREFIX}${token}`;
-        return response.json({ url, expiresAt });
+
+        const callerOwner = buildCallerOwner(request);
+        const permitted = await isPrivateSyncPermitted(callerOwner);
+        const cliArgs = globalThis.COMMAND_LINE_ARGS;
+        const candidateDetails = buildLanUrlCandidateDetails(baseUrl, cliArgs, undefined, {
+            managed: !cliArgs?.listen && permitted,
+        });
+        const candidateBaseUrls = candidateDetails.map(detail => detail.url);
+
+        if (!cliArgs?.listen && permitted) {
+            const topAuto = candidateDetails.find(detail => detail.autoSelect);
+            await managedLanListener.registerMigrationHold({
+                token,
+                callerHandle: request.user.profile.handle,
+                targetHandle: handle,
+                address: topAuto?.address ?? null,
+                ttlMs: LAN_MIGRATION_OFFER_TTL_MS,
+            });
+        }
+
+        const lanListener = await managedLanListener.getStatusForOwner(callerOwner);
+        return response.json({
+            url,
+            token,
+            expiresAt,
+            candidateBaseUrls,
+            candidateDetails,
+            lanListener,
+        });
     } catch (error) {
         console.error('LAN migration offer failed', error);
+        return response.sendStatus(500);
+    }
+});
+
+router.post('/lan-migration/address', async (request, response) => {
+    try {
+        if (!request.user?.profile?.handle) {
+            return response.status(401).json({ error: 'Auth required' });
+        }
+
+        const rawToken = request.body?.token;
+        const token = typeof rawToken === 'string' ? rawToken.trim().toLowerCase() : '';
+        if (!token) {
+            return response.status(400).json({ error: 'Migration token is required', code: 'INVALID_TOKEN' });
+        }
+
+        const rawAddress = request.body?.address;
+        if (rawAddress !== null && typeof rawAddress !== 'string') {
+            return response.status(400).json({ error: 'Address must be a string or null', code: 'INVALID_LAN_ADDRESS' });
+        }
+
+        const callerOwner = buildCallerOwner(request);
+        if (!(await isPrivateSyncPermitted(callerOwner))) {
+            return response.status(403).json({
+                error: 'Outbound sync to private addresses is disabled for this account',
+                code: 'SYNC_PRIVATE_ADDRESS',
+            });
+        }
+
+        const callerProfile = await callerOwner.getCurrentProfile();
+        const isAdminUser = Boolean(callerProfile?.admin);
+        const result = await managedLanListener.selectMigrationHoldAddress({
+            token,
+            callerHandle: request.user.profile.handle,
+            isAdmin: isAdminUser,
+            address: rawAddress,
+        });
+        if (!result?.ok) {
+            const status = Number.isInteger(result?.status) ? result.status : 400;
+            return response.status(status).json({
+                code: result?.code || 'INVALID_LAN_ADDRESS',
+                error: result?.error || 'Could not select migration listener address',
+            });
+        }
+
+        return response.json({ lanListener: result.status });
+    } catch (error) {
+        console.error('LAN migration address selection failed', error);
         return response.sendStatus(500);
     }
 });
@@ -1646,7 +2014,7 @@ router.post('/restore-backup', async (request, response) => {
                 scratchCreds,
             },
         );
-        await invalidateRecentChatIndex(request);
+        await invalidateRecentChatIndex({ handle, directories });
         invalidateLegacyThemeMigration(handle);
 
         const payload = { mode, ...restoreResult };
@@ -1733,7 +2101,7 @@ router.post('/lan-migration/import', async (request, response) => {
         }
 
         const mode = String(request.body.mode || 'merge').toLowerCase() === 'overwrite' ? 'overwrite' : 'merge';
-        const sourceUrl = await resolveLanMigrationSourceUrl(rawUrl);
+        const { url: sourceUrl, addresses: pinnedAddresses } = await resolveLanMigrationSourceUrl(rawUrl);
         const uploadsPath = path.join(globalThis.DATA_ROOT, UPLOADS_DIRECTORY);
         ensureDirectory(uploadsPath);
         downloadPath = path.join(uploadsPath, `lan-migration-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.zip`);
@@ -1743,7 +2111,7 @@ router.post('/lan-migration/import', async (request, response) => {
             stream.onProgress({ phase: 'download' });
         }
 
-        await downloadLanMigrationArchive(sourceUrl.toString(), downloadPath);
+        await downloadLanMigrationArchive(sourceUrl.toString(), downloadPath, pinnedAddresses);
 
         const directories = handle === request.user.profile.handle ? request.user.directories : getUserDirectories(handle);
         const scratchCreds = parseScratchCreds(request.body);
@@ -1754,7 +2122,7 @@ router.post('/lan-migration/import', async (request, response) => {
             mode,
             { includeGlobalExtensions: isAdminUser, onProgress: stream?.onProgress, scratchCreds },
         );
-        await invalidateRecentChatIndex(request);
+        await invalidateRecentChatIndex({ handle, directories });
         invalidateLegacyThemeMigration(handle);
 
         const payload = {
@@ -1830,7 +2198,10 @@ router.post('/import/data-zip', async (request, response) => {
             uploadPath, request.user.directories, FULL_IMPORT_SELECTION, mode,
             { includeGlobalExtensions: false, scratchCreds },
         );
-        await invalidateRecentChatIndex(request);
+        await invalidateRecentChatIndex({
+            handle: request.user.profile.handle,
+            directories: request.user.directories,
+        });
         invalidateLegacyThemeMigration(request.user.profile.handle);
 
         return response.json({

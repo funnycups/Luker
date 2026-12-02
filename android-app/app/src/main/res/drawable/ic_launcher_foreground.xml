@@ -1,12 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (C) 2026 FunnyCups (https://github.com/funnycups) -->
-<inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:insetBottom="18dp"
-    android:insetLeft="18dp"
-    android:insetRight="18dp"
-    android:insetTop="18dp">
-    <bitmap
-        android:gravity="center"
-        android:src="@drawable/luker_logo" />
-</inset>
+<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
+    android:antialias="true"
+    android:filter="true"
+    android:src="@drawable/luker_logo_foreground" />

@@ -24,12 +24,14 @@ import {
 import { getEventSourceStream } from './sse-stream.js';
 import { onLukerResponseMeta } from './ws-delivery.js';
 import { attachStreamingResponseMeta } from './lib/response-meta-subscription.js';
-import { hydrateIndexedPresetEntries } from './util/preset-hydration.js';
+import { peekPresetSlot, readPresetDocumentSync } from './util/lazy-preset-slots.js';
+import { hydrateIndexedPresetEntries, trackPresetApplication } from './util/preset-hydration.js';
 import { getOrderedPresetNames, getSortableDelay, versionCompare } from './utils.js';
 import { unescapeMacroBracesInRequestData } from './macros/util/escape.js';
 
 export let koboldai_settings;
 export let koboldai_setting_names;
+let koboldPresetSelectionToken = 0;
 
 export const kai_settings = {
     temp: 1,
@@ -107,6 +109,7 @@ export function hydrateKoboldPresetData(data = {}, options = {}) {
         nextNamesInput: data.koboldai_setting_names,
         nextBodiesInput: data.koboldai_settings,
         preserveExisting: options?.preserveExisting === true,
+        lazy: { apiId: 'kobold', loadSync: readPresetDocumentSync },
     });
     koboldai_setting_names = hydrated.names;
     koboldai_settings = hydrated.bodies;
@@ -118,7 +121,7 @@ export async function ensureKoboldPresetHydrated(name, { signal } = {}) {
         return null;
     }
     const existingIdx = koboldai_setting_names?.[presetName];
-    const existing = Number.isInteger(existingIdx) ? koboldai_settings?.[existingIdx] : null;
+    const existing = Number.isInteger(existingIdx) ? peekPresetSlot(koboldai_settings, existingIdx) : null;
     if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
         return existing;
     }
@@ -129,7 +132,7 @@ export async function ensureKoboldPresetHydrated(name, { signal } = {}) {
     }
     const idx = koboldai_setting_names?.[presetName];
     if (Number.isInteger(idx)) {
-        const current = koboldai_settings?.[idx];
+        const current = peekPresetSlot(koboldai_settings, idx);
         if (!current || typeof current !== 'object' || Array.isArray(current)) {
             koboldai_settings[idx] = fetched;
         }
@@ -583,44 +586,47 @@ export function initKoboldSettings() {
         saveSettingsDebounced();
     });
 
-    $('#settings_preset').on('change', async function () {
-        if ($('#settings_preset').find(':selected').val() != 'gui') {
-            const selectedName = $('#settings_preset').find(':selected').text();
-            kai_settings.preset_settings = selectedName;
-            let preset = koboldai_settings[koboldai_setting_names[selectedName]];
-            if (!preset) {
-                try {
-                    preset = await ensureKoboldPresetHydrated(selectedName);
-                } catch (error) {
-                    console.error(`Failed to load Kobold preset "${selectedName}"`, error);
-                    toastr.error(t`Failed to load preset.`);
+    $('#settings_preset').on('change', function () {
+        const selectionToken = ++koboldPresetSelectionToken;
+        return trackPresetApplication('kobold', (async () => {
+            if ($('#settings_preset').find(':selected').val() != 'gui') {
+                const selectedName = $('#settings_preset').find(':selected').text();
+                kai_settings.preset_settings = selectedName;
+                let preset = peekPresetSlot(koboldai_settings, koboldai_setting_names[selectedName]);
+                if (!preset) {
+                    try {
+                        preset = await ensureKoboldPresetHydrated(selectedName);
+                    } catch (error) {
+                        console.error(`Failed to load Kobold preset "${selectedName}"`, error);
+                        toastr.error(t`Failed to load preset.`);
+                        return;
+                    }
+                    if (selectionToken !== koboldPresetSelectionToken || $('#settings_preset').find(':selected').text() !== selectedName) {
+                        return;
+                    }
+                }
+                if (!preset) {
                     return;
                 }
-                if ($('#settings_preset').find(':selected').text() !== selectedName) {
-                    return;
-                }
-            }
-            if (!preset) {
-                return;
-            }
-            loadKoboldSettingsFromPreset(preset);
-            setGenerationParamsFromPreset(preset);
-            $('#kobold_api-settings').find('input').prop('disabled', false);
-            $('#kobold_api-settings').css('opacity', 1.0);
-            $('#kobold_order')
-                .css('opacity', 1)
-                .sortable('enable');
-        } else {
-            kai_settings.preset_settings = 'gui';
+                loadKoboldSettingsFromPreset(preset);
+                setGenerationParamsFromPreset(preset);
+                $('#kobold_api-settings').find('input').prop('disabled', false);
+                $('#kobold_api-settings').css('opacity', 1.0);
+                $('#kobold_order')
+                    .css('opacity', 1)
+                    .sortable('enable');
+            } else {
+                kai_settings.preset_settings = 'gui';
 
-            $('#kobold_api-settings').find('input').prop('disabled', true);
-            $('#kobold_api-settings').css('opacity', 0.5);
+                $('#kobold_api-settings').find('input').prop('disabled', true);
+                $('#kobold_api-settings').css('opacity', 0.5);
 
-            $('#kobold_order')
-                .css('opacity', 0.5)
-                .sortable('disable');
-        }
-        saveSettingsDebounced();
-        await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'kobold', name: kai_settings.preset_settings });
+                $('#kobold_order')
+                    .css('opacity', 0.5)
+                    .sortable('disable');
+            }
+            saveSettingsDebounced();
+            await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'kobold', name: kai_settings.preset_settings });
+        })());
     });
 }

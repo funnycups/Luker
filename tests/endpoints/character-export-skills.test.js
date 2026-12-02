@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import request from 'supertest';
 
 import { ENDPOINT_HARNESSES, makeEndpointHarness } from '../storage/harness/endpoint-harness.js';
-import { router as charactersRouter, diskCache } from '../../src/endpoints/characters.js';
+import { diskCache } from '../../src/characters/cache.js';
+import { router as charactersRouter } from '../../src/endpoints/characters.js';
 import { read as readCardChunk, write as writeCardChunk } from '../../src/character-card-parser.js';
 
 const AVATAR = 'Alice.png';

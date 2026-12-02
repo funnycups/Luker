@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { resolveGitBuildMeta, writeBuildMetaFile } from './build-meta.mjs';
 
 export const RUNTIME_TREE_VERSION_FILE = '.runtime-tree-version';
 export const PACKAGED_RUNTIME_TREE_VERSION_FILE = 'runtime-tree-version.txt';
@@ -179,6 +180,62 @@ function isPackageRootSegment(segments, index) {
     return false;
 }
 
+const PRUNED_TIKTOKEN_ROOT_FILES = new Set([
+    'tiktoken_bg.wasm',
+    'tiktoken_bg.js',
+    'tiktoken_bg.cjs',
+    'tiktoken.js',
+    'tiktoken.cjs',
+    'init.js',
+    'init.cjs',
+    'load.js',
+    'load.cjs',
+]);
+
+const PRUNED_JS_TIKTOKEN_DIST_FILES = new Set([
+    'index.js',
+    'index.cjs',
+]);
+
+/**
+ * Prunes duplicate tiktoken / js-tiktoken bundles from mobile runtimes.
+ * Both server WASM (`tiktoken/lite`), browser Worker WASM, and `--jitless`
+ * (`js-tiktoken/lite`) share `tiktoken/encoders/*.json` + `tiktoken/lite/*` +
+ * `js-tiktoken/dist/{lite.*,chunk-*.js}`, cutting ~38 MB of duplicate BPE tables
+ * and the unused 5.3 MB full WASM binary.
+ *
+ * @param {string[]} segments Path segments relative to `node_modules/`
+ * @param {boolean} isDirectory
+ * @returns {boolean}
+ */
+function shouldPruneRedundantTiktokenEntry(segments, isDirectory) {
+    if (segments[0] === 'tiktoken') {
+        if (!isDirectory && segments.length === 2 && PRUNED_TIKTOKEN_ROOT_FILES.has(segments[1])) {
+            return true;
+        }
+        if (!isDirectory && segments.length === 3 && segments[1] === 'encoders') {
+            const name = segments[2].toLowerCase();
+            return name.endsWith('.js') || name.endsWith('.cjs');
+        }
+        return false;
+    }
+
+    if (segments[0] === 'js-tiktoken' && segments[1] === 'dist') {
+        if (segments.length === 3 && segments[2] === 'ranks') {
+            return true;
+        }
+        if (segments.length > 3 && segments[2] === 'ranks') {
+            return true;
+        }
+        if (!isDirectory && segments.length === 3 && PRUNED_JS_TIKTOKEN_DIST_FILES.has(segments[2])) {
+            return true;
+        }
+        return false;
+    }
+
+    return false;
+}
+
 /**
  * Determine whether an entry inside `node_modules/` (given its path relative to `node_modules/`)
  * should be pruned from mobile runtime bundles.
@@ -192,6 +249,10 @@ export function shouldPruneNodeModulesEntry(relativePath, isDirectory) {
     const segments = normalized.split('/').filter(Boolean);
     if (segments.length === 0) {
         return false;
+    }
+
+    if (shouldPruneRedundantTiktokenEntry(segments, isDirectory)) {
+        return true;
     }
 
     for (let i = 0; i < segments.length - 1; i++) {
@@ -546,6 +607,7 @@ export function writeDeterministicTar(sourceDir, tarFilePath) {
  * @param {string} [options.tarSizeFilePath]
  * @param {string} [options.versionFilePath]
  * @param {Function} [options.execFileSyncImpl]
+ * @param {NodeJS.ProcessEnv} [options.env]
  */
 export function stageMobileRuntime({
     repoRoot,
@@ -555,6 +617,7 @@ export function stageMobileRuntime({
     tarSizeFilePath = null,
     versionFilePath = null,
     execFileSyncImpl = execFileSync,
+    env = process.env,
 }) {
     if (!repoRoot || !outputDir) {
         throw new Error('stageMobileRuntime requires repoRoot and outputDir');
@@ -739,6 +802,9 @@ export function stageMobileRuntime({
     }
 
     copyPrunedNodeModules(nodeModulesSrc, nodeModulesDst, '');
+
+    writeBuildMetaFile(outputDir, resolveGitBuildMeta(repoRoot, env, execFileSyncImpl));
+    fileCount += 1;
 
     const treeVersion = writeRuntimeTreeVersionFile(outputDir, versionFilePath);
     let tarBytes = 0;

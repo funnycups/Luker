@@ -194,3 +194,21 @@ export function restorePairingCode(code, payload) {
     if (!normalized || !payload) return;
     PAIRING_CODES.set(normalized, payload);
 }
+
+/**
+ * Invalidate every unconsumed pairing code bound to (handle, peerId).
+ *
+ * @param {{ handle: string, peerId: string }} args
+ * @returns {number}
+ */
+export function revokePairingCodesFor({ handle, peerId } = {}) {
+    if (!handle || !peerId) return 0;
+    let removed = 0;
+    for (const [code, entry] of PAIRING_CODES.cache) {
+        if (entry.value?.handle === handle && entry.value?.peerId === peerId) {
+            PAIRING_CODES.remove(code);
+            removed++;
+        }
+    }
+    return removed;
+}

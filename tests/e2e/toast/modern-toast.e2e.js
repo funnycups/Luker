@@ -14,6 +14,7 @@
 import { test, expect } from '../../harness/playwright.js';
 
 import { startServer } from '../../harness/server.js';
+import { expectCodeEditorReadOnly, replaceCodeEditorText } from '../_lib/code-editor.js';
 import { markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
 import { accountWindow, openAccountWindow } from '../_lib/account-window.js';
@@ -468,6 +469,10 @@ test.describe('modern toast system', () => {
         expect(burstMetrics.anyOverlap).toBe(false);
         expect(burstMetrics.hitsDetached).toBe(true);
 
+        // Collapse expanded deck before interacting with the centered composer beneath it.
+        await badge.click();
+        await expect(container).toHaveAttribute('data-deck-expanded', 'false');
+
         await sendSlashCommand(page, '/loader-hide');
     });
 
@@ -480,7 +485,8 @@ test.describe('modern toast system', () => {
         await openUserSettingsDrawer(page);
         await expect(page.locator('#ui_preset_derive_button')).toBeVisible({ timeout: 10_000 });
         await page.locator('#ui_preset_derive_button').click();
-        await expect(page.locator('#customCSS')).toBeEnabled({ timeout: 10_000 });
+        const customCssEditor = page.locator('#customCSS');
+        await expectCodeEditorReadOnly(customCssEditor, false, { timeout: 10_000 });
         const derivedToast = page.locator('#toast-container .toast', { hasText: /Created editable copy/ });
         await expect(derivedToast).toBeVisible({ timeout: 5_000 });
         await derivedToast.click();
@@ -499,7 +505,7 @@ test.describe('modern toast system', () => {
             .toast-info, .toast-container .toast-info { border-left-color: rgb(224, 64, 56) !important; }
             .toast-info .toast-title { color: rgb(224, 64, 56) !important; }
         `;
-        await page.locator('#customCSS').fill(importantCss);
+        await replaceCodeEditorText(page, customCssEditor, importantCss);
         await closeUserSettingsDrawerIfOpen(page);
 
         await sendSlashCommand(page, '/echo timeout=60000 title="Please wait" Extension sync in progress.');
@@ -516,6 +522,7 @@ test.describe('modern toast system', () => {
             const surface = card.querySelector('.luker-toast-surface');
             const title = card.querySelector('.toast-title');
             const icon = card.querySelector('.luker-toast-icon');
+            const progress = card.querySelector('.toast-progress');
             const cap = document.querySelector('#toast-container .toast.luker-toast-minimized');
             const capInner = cap.querySelector('.luker-toast-capsule');
             return {
@@ -525,6 +532,9 @@ test.describe('modern toast system', () => {
                 cardBorderLeft: getComputedStyle(card).borderLeftColor,
                 titleColor: getComputedStyle(title).color,
                 iconColor: getComputedStyle(icon).color,
+                progressBg: progress ? getComputedStyle(progress).backgroundColor : null,
+                progressHeight: progress ? getComputedStyle(progress).height : null,
+                capHasProgress: Boolean(cap.querySelector('.toast-progress')),
                 surfaceBg: getComputedStyle(surface).backgroundColor,
                 surfaceBorder: getComputedStyle(surface).borderTopWidth,
                 surfaceRadius: getComputedStyle(surface).borderRadius,
@@ -540,6 +550,9 @@ test.describe('modern toast system', () => {
         expect(themedMetrics.cardBorderLeft).toBe('rgb(224, 64, 56)');
         expect(themedMetrics.titleColor).toBe('rgb(224, 64, 56)');
         expect(themedMetrics.iconColor).toBe('rgb(55, 53, 51)');
+        expect(themedMetrics.progressBg).toBe('rgb(55, 53, 51)');
+        expect(parseFloat(themedMetrics.progressHeight)).toBeGreaterThan(0);
+        expect(themedMetrics.capHasProgress).toBe(false);
         expect(themedMetrics.surfaceBg).toBe('rgba(0, 0, 0, 0)');
         expect(themedMetrics.surfaceBorder).toBe('0px');
         expect(themedMetrics.surfaceRadius).toBe('0px');
@@ -556,7 +569,7 @@ test.describe('modern toast system', () => {
         // 2. Plain non-!important classic solid-background theme via #customCSS:
         // @layer luker-toast-skin yields cleanly and text, icon, and close button all inherit white foreground.
         await openUserSettingsDrawer(page);
-        await page.locator('#customCSS').fill(`
+        await replaceCodeEditorText(page, page.locator('#customCSS'), `
             .toast { border-radius: 6px; border: none; color: rgb(255, 255, 255); }
             .toast-info { background-color: rgb(47, 150, 180); }
         `);
@@ -574,6 +587,7 @@ test.describe('modern toast system', () => {
             smallColor: getComputedStyle(card.querySelector('.toast-message small')).color,
             iconColor: getComputedStyle(card.querySelector('.luker-toast-icon')).color,
             closeColor: getComputedStyle(card.querySelector('.toast-close-button')).color,
+            progressBg: getComputedStyle(card.querySelector('.toast-progress')).backgroundColor,
         }));
         expect(solidMetrics.bg).toBe('rgb(47, 150, 180)');
         expect(solidMetrics.radius).toBe('6px');
@@ -582,6 +596,7 @@ test.describe('modern toast system', () => {
         expect(solidMetrics.smallColor).toBe('rgb(255, 255, 255)');
         expect(solidMetrics.iconColor).toBe('rgb(255, 255, 255)');
         expect(solidMetrics.closeColor).toBe('rgb(255, 255, 255)');
+        expect(solidMetrics.progressBg).toBe('rgb(255, 255, 255)');
 
         await classicToast.click();
         await expect(classicToast).toHaveCount(0, { timeout: 5_000 });
@@ -607,10 +622,12 @@ test.describe('modern toast system', () => {
             radius: getComputedStyle(card).borderRadius,
             borderLeft: getComputedStyle(card).borderLeftColor,
             iconColor: getComputedStyle(card.querySelector('.luker-toast-icon')).color,
+            progressBg: getComputedStyle(card.querySelector('.toast-progress')).backgroundColor,
         }));
         expect(lensMetrics.radius).toBe('12px');
         expect(lensMetrics.borderLeft).toBe('rgb(43, 125, 233)');
         expect(lensMetrics.iconColor).toBe('rgb(43, 125, 233)');
+        expect(lensMetrics.progressBg).toBe('rgb(43, 125, 233)');
     });
 
     test('fans stepped behind cards visibly, signals behind errors on badge, and pauses occluded error until promoted', async ({ page }) => {
@@ -682,5 +699,151 @@ test.describe('modern toast system', () => {
         await expect(badge).toHaveAttribute('data-highest-severity', 'error');
         await expect(badge.locator('.luker-toast-stack-dot[data-toast-type="error"]')).toHaveCount(1);
         await expect(badge.locator('.luker-toast-stack-dot[data-toast-type="info"]')).toHaveCount(1);
+    });
+
+    test('preserves readable card sizing and centering under custom theme container and toast width overrides', async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await awaitMainUI(page, server.baseURL);
+        await selectCharacterByName(page, 'Seraphina');
+
+        // Switch to Dark Lite and derive an editable copy via real User Settings UI.
+        await openUserSettingsDrawer(page);
+        await page.locator('#themes').selectOption('Dark Lite');
+        await expect(page.locator('#themes')).toHaveValue('Dark Lite');
+        await expect(page.locator('#ui_preset_derive_button')).toBeVisible({ timeout: 10_000 });
+        await page.locator('#ui_preset_derive_button').click();
+        const customCssEditor = page.locator('#customCSS');
+        await expectCodeEditorReadOnly(customCssEditor, false, { timeout: 10_000 });
+        const derivedToast = page.locator('#toast-container .toast', { hasText: /Created editable copy/ });
+        await expect(derivedToast).toBeVisible({ timeout: 5_000 });
+        await derivedToast.click();
+        await expect(derivedToast).toHaveCount(0, { timeout: 5_000 });
+
+        // 1. Classic shrink-to-fit container override (width: fit-content) must not collapse cards to a 0px-content vertical strip.
+        await replaceCodeEditorText(page, customCssEditor, `
+            #toast-container.toast-top-center {
+                width: fit-content;
+                top: 10px;
+            }
+        `);
+        await closeUserSettingsDrawerIfOpen(page);
+
+        await sendSlashCommand(
+            page,
+            '/echo severity=error timeout=60000 "Could not get a reply from API. Check your connection settings and try again." | /echo severity=info timeout=60000 "Background beacon synced"',
+        );
+
+        const container = page.locator('#toast-container');
+        const front = container.locator('.toast[data-stack-index="0"]');
+        const behind = container.locator('.toast[data-stack-index="1"]');
+        const badge = container.locator('.luker-toast-stack-badge');
+        await expect(front).toBeVisible({ timeout: 10_000 });
+        await expect(behind).toBeVisible({ timeout: 10_000 });
+
+        await expect.poll(
+            () => front.evaluate(el => Math.abs(el.getBoundingClientRect().width - el.offsetWidth) <= 1),
+            { timeout: 5_000 },
+        ).toBe(true);
+        const fitMetrics = await page.evaluate(() => {
+            const c = document.getElementById('toast-container');
+            const f = c.querySelector('.toast[data-stack-index="0"]');
+            const b = c.querySelector('.toast[data-stack-index="1"]');
+            const fr = f.getBoundingClientRect();
+            const br = b.getBoundingClientRect();
+            return {
+                frontWidth: fr.width,
+                frontHeight: fr.height,
+                frontCenterX: fr.left + fr.width / 2,
+                behindOffsetWidth: b.offsetWidth,
+                behindHeight: br.height,
+            };
+        });
+        expect(fitMetrics.frontWidth).toBeGreaterThanOrEqual(300);
+        expect(fitMetrics.frontWidth).toBeLessThanOrEqual(360);
+        expect(fitMetrics.frontHeight).toBeLessThan(140);
+        expect(Math.abs(fitMetrics.frontCenterX - 640)).toBeLessThan(20);
+        expect(fitMetrics.behindOffsetWidth).toBeGreaterThanOrEqual(300);
+        expect(fitMetrics.behindHeight).toBeLessThan(140);
+
+        // Expand deck and verify cards stay readable without horizontal overflow.
+        await badge.click();
+        await expect(container).toHaveAttribute('data-deck-expanded', 'true');
+        const expandedFit = await page.evaluate(() => {
+            const c = document.getElementById('toast-container');
+            const cards = Array.from(c.querySelectorAll('.toast[data-toast-state="docked"]'));
+            return {
+                widths: cards.map(el => el.getBoundingClientRect().width),
+                overflowX: c.scrollWidth - c.clientWidth,
+            };
+        });
+        for (const w of expandedFit.widths) {
+            expect(w).toBeGreaterThanOrEqual(300);
+            expect(w).toBeLessThanOrEqual(360);
+        }
+        expect(expandedFit.overflowX).toBeLessThanOrEqual(1);
+
+        await front.click();
+        await expect(container.locator('.toast')).toHaveCount(1, { timeout: 5_000 });
+        await container.locator('.toast').first().click();
+        await expect(container.locator('.toast')).toHaveCount(0, { timeout: 5_000 });
+
+        // 2. Classic full-width container + custom card width without !important must honor card width and stay centered.
+        await openUserSettingsDrawer(page);
+        await replaceCodeEditorText(page, customCssEditor, `
+            #toast-container.toast-top-center {
+                width: 100%;
+            }
+            #toast-container > div {
+                width: 300px;
+            }
+        `);
+        await closeUserSettingsDrawerIfOpen(page);
+
+        await sendSlashCommand(
+            page,
+            '/echo timeout=60000 "Older harbor check" | /echo timeout=60000 "Classic width harbor notice"',
+        );
+        await expect(front).toBeVisible({ timeout: 10_000 });
+        await expect(behind).toBeVisible({ timeout: 10_000 });
+
+        await expect.poll(async () => page.evaluate(() => {
+            const c = document.getElementById('toast-container');
+            const f = c?.querySelector('.toast[data-stack-index="0"]');
+            const b = c?.querySelector('.toast[data-stack-index="1"]');
+            if (!f || !b) return false;
+            const fr = f.getBoundingClientRect();
+            return Math.abs(fr.width - 300) <= 2
+                && Math.abs((fr.left + fr.width / 2) - 640) < 20
+                && Math.abs(b.offsetWidth - 300) <= 2;
+        }), { timeout: 5_000 }).toBe(true);
+
+        await front.click();
+        await expect(container.locator('.toast')).toHaveCount(1, { timeout: 5_000 });
+        await container.locator('.toast').first().click();
+        await expect(container.locator('.toast')).toHaveCount(0, { timeout: 5_000 });
+
+        // 3. Plain `.toast { width: 380px }` override without !important must apply and stay centered.
+        await openUserSettingsDrawer(page);
+        await replaceCodeEditorText(page, customCssEditor, `
+            .toast {
+                width: 380px;
+            }
+        `);
+        await closeUserSettingsDrawerIfOpen(page);
+
+        await sendSlashCommand(page, '/echo timeout=60000 "Custom wider card notice"');
+        await expect(front).toBeVisible({ timeout: 10_000 });
+
+        await expect.poll(async () => front.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return Math.abs(r.width - 380) <= 2 && Math.abs((r.left + r.width / 2) - 640) < 20;
+        }), { timeout: 5_000 }).toBe(true);
+
+        await front.click();
+        await expect(container.locator('.toast')).toHaveCount(0, { timeout: 5_000 });
+
+        await openUserSettingsDrawer(page);
+        await page.locator('#themes').selectOption('Lens');
+        await closeUserSettingsDrawerIfOpen(page);
     });
 });

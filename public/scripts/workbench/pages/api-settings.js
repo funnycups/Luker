@@ -10,7 +10,7 @@ import { h, put, clear } from '../../lens-shared/util.js';
 import { switchControl } from '../../lens-shared/ui.js';
 import { icon } from '../icons.js';
 import { button, link, pillTag, select, segmented } from '../ui/components.js';
-import { BUILTIN_TOOL_CLEAN_PRESET_ID } from '../source-luker.js';
+import { BUILTIN_PRESET_REFS, isBuiltinPresetRef } from '../../lib/builtin-presets.js';
 
 const MODE_OPTIONS = Object.freeze([
     { value: 'cc', label: () => i18n('Chat model') },
@@ -356,12 +356,12 @@ export function createApiSettingsPage(app) {
         };
     }
 
-    function filterUserPresets(list, builtinId = BUILTIN_TOOL_CLEAN_PRESET_ID) {
+    function filterUserPresets(list, builtinId = BUILTIN_PRESET_REFS.pluginOnly) {
         if (!Array.isArray(list)) return [];
-        const skip = new Set([BUILTIN_TOOL_CLEAN_PRESET_ID, String(builtinId || '')].filter(Boolean));
+        const skip = new Set([BUILTIN_PRESET_REFS.pluginOnly, String(builtinId || '')].filter(Boolean));
         return list
             .map(name => String(name || '').trim())
-            .filter(name => name && !skip.has(name));
+            .filter(name => name && !skip.has(name) && !isBuiltinPresetRef(name));
     }
 
     function presetSignature(list) {
@@ -516,8 +516,8 @@ export function createApiSettingsPage(app) {
             auxOpts.push({ value: state.auxiliaryProfile, label: state.auxiliaryProfile });
         }
 
-        const builtinId = String(choices?.builtinToolCleanId || BUILTIN_TOOL_CLEAN_PRESET_ID);
-        const auxPresetValue = state.auxiliaryPreset === BUILTIN_TOOL_CLEAN_PRESET_ID || state.auxiliaryPreset === builtinId
+        const builtinId = String(choices?.builtinToolCleanId || BUILTIN_PRESET_REFS.pluginOnly);
+        const auxPresetValue = isBuiltinPresetRef(state.auxiliaryPreset) || state.auxiliaryPreset === builtinId
             ? ''
             : state.auxiliaryPreset;
         const presetNames = filterUserPresets(choices?.presets, builtinId);

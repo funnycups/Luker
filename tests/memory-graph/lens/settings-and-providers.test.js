@@ -65,6 +65,7 @@ function makeSettingsSnapshot(overrides = {}) {
                 extractIncludeWorldInfo: true,
                 recallIncludeWorldInfo: false,
                 recallMaxIterations: 3,
+                extractMaxContinuations: 3,
                 toolCallRetryMax: 2,
                 rpmLimit: 0,
                 recallQueryMessages: 4,
@@ -437,6 +438,49 @@ describe('settings-view UX reorganization & bug fixes', () => {
         expect(view.el.querySelector('.ml-settings-sticky').classList.contains('is-dirty')).toBe(false);
     });
 
+    test('renders extractMaxContinuations number input without max and its translated ? help popover button in Technical section', () => {
+        const { view } = mountSettingsView();
+        const contField = view.el.querySelector('[data-settings-section="technical"] [data-field-key="extractMaxContinuations"]');
+        expect(contField).toBeTruthy();
+
+        const contInput = contField.querySelector('input[type="number"]');
+        expect(contInput).toBeTruthy();
+        expect(contInput.getAttribute('min')).toBe('0');
+        expect(contInput.hasAttribute('max')).toBe(false);
+        expect(contInput.value).toBe('3');
+
+        const helpBtn = contField.querySelector('.lw-field-label .luker-field-help');
+        expect(helpBtn).toBeTruthy();
+        expect(helpBtn.getAttribute('data-luker-field-help-title')).toBe('单次抽取最多续轮次数');
+        expect(helpBtn.getAttribute('data-luker-field-help-body')).toContain('当模型只发出一部分图谱更新工具调用');
+    });
+
+    test('renders injection position help popover with complete English copy in en locale and localized copy in zh-cn', () => {
+        const { view } = mountSettingsView();
+        const zhBtn = view.el.querySelector('[data-field-key="recallInjectPosition"] .luker-field-help');
+        expect(zhBtn).toBeTruthy();
+        const zhBody = zhBtn.getAttribute('data-luker-field-help-body');
+
+        const origGetContext = globalThis.Luker.getContext;
+        globalThis.Luker.getContext = () => ({
+            ...origGetContext(),
+            getCurrentLocale: () => 'en',
+            translate: (text) => text,
+        });
+        try {
+            const { view: enView } = mountSettingsView();
+            const enBtn = enView.el.querySelector('[data-field-key="recallInjectPosition"] .luker-field-help');
+            expect(enBtn).toBeTruthy();
+            const enBody = enBtn.getAttribute('data-luker-field-help-body');
+            expect(enBody.length).toBeGreaterThan(40);
+            expect(enBody.endsWith('.')).toBe(true);
+            expect(zhBody).toBeTruthy();
+            expect(zhBody).not.toBe(enBody);
+        } finally {
+            globalThis.Luker.getContext = origGetContext;
+        }
+    });
+
     test('marks deleted embeddingProfileId and rerankProfileId with (missing)', () => {
         const { view } = mountSettingsView();
         const embSelect = view.el.querySelector('[data-field-key="embeddingProfileId"] select');
@@ -447,11 +491,11 @@ describe('settings-view UX reorganization & bug fixes', () => {
         expect([...rrSelect.options].some(o => o.value === 'deleted-rerank-id' && o.textContent.includes('deleted-rerank-id'))).toBe(true);
     });
 
-    test('shows import and derive actions beside preset fields', () => {
+    test('shows view built-in and derive actions beside preset fields', () => {
         const { view } = mountSettingsView({ snap: { options: { presets: ['plugin-only', 'DefaultPreset'] } } });
         const actions = view.el.querySelectorAll('.ml-preset-actions');
         expect(actions.length).toBe(2);
-        expect(view.el.textContent).toContain('重新导入示例');
+        expect(view.el.textContent).toContain('查看内置 plugin-only');
         expect(view.el.textContent).toContain('从现有预设派生');
         expect(view.el.textContent).toContain('修改这些配置所用的 AI 在工作台 → 设置中选择。');
     });
@@ -762,7 +806,7 @@ describe('Workbench providers for memory-graph', () => {
             } : null,
         };
         const askProvider = createMemoryAskProvider(() => fakeCtx, {
-            getSettings: () => ({}),
+            getSettings: () => ({ enabled: true }),
             ensureMemoryStoreLoaded: async () => ({ nodes: {} }),
             getMemoryGraphReadApi: () => ({
                 listNodes: () => [
@@ -804,6 +848,29 @@ describe('Workbench providers for memory-graph', () => {
         for (const rule of suggestProvider.rules) {
             expect(rule.check(snap)).toBeTruthy();
         }
+    });
+
+    test('AskProvider skips ensureMemoryStoreLoaded when memory graph is disabled', async () => {
+        const fakeCtx = {
+            chat: [{ is_user: true }, { is_user: false, mes: 'hi' }],
+            getCurrentChatId: () => 'chat_disabled',
+            getExtensionApi: (name) => name === 'memory-graph' ? {
+                getSchemaScopeInfo: () => ({ schema: [], scope: 'global' }),
+                getAdvancedScopeInfo: () => ({ settings: {}, scope: 'global' }),
+                getLastRecallProjection: jest.fn(async () => null),
+            } : null,
+        };
+        const ensureMemoryStoreLoaded = jest.fn(async () => ({ nodes: {} }));
+        const askProvider = createMemoryAskProvider(() => fakeCtx, {
+            getSettings: () => ({ enabled: false }),
+            ensureMemoryStoreLoaded,
+            getMemoryGraphReadApi: () => ({ listNodes: () => [] }),
+        });
+
+        const snap = await askProvider.getSnapshot(fakeCtx);
+        expect(snap.enabled).toBe(false);
+        expect(snap.nodes).toBe(0);
+        expect(ensureMemoryStoreLoaded).not.toHaveBeenCalled();
     });
 });
 

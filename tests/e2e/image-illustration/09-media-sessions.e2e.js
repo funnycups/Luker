@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
+import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { awaitMainUI, closeAnyOpenTopSettingsDrawer, fillTopmostPopupAndAccept, openExtensionsDrawer, openInlineDrawer } from '../_lib/page.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
@@ -96,7 +97,7 @@ async function configureConnectionAndComfy(page, { visualInspection = false } = 
             .locator('> .inline-drawer-toggle').click();
     }
     await connection.selectOption({ label: profileName });
-    await page.locator('#sd_illustration_exploration_llm_preset').selectOption({ label: completionPreset });
+    await selectGroupedPresetOption(page, page.locator('#sd_illustration_exploration_llm_preset'), { label: completionPreset });
     await page.locator('#sd_illustration_visual_inspection').setChecked(visualInspection);
     await expect.poll(() => {
         const settings = readIllustrationSettings();

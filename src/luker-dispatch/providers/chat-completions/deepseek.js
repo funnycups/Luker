@@ -20,6 +20,10 @@ import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
+import {
+    normalizeChatRequest,
+    resolveModelCapabilities,
+} from '../../../../public/scripts/lib/provider-capabilities.js';
 
 const API_DEEPSEEK = 'https://api.deepseek.com/beta';
 
@@ -61,6 +65,10 @@ export async function dispatchDeepSeek(ctx) {
     try {
         const bodyParams = {};
         const headers = {};
+        const deepseekCaps = resolveModelCapabilities(body.model, { source: 'deepseek' });
+        const reasoningToken = normalizeReasoningToken(body.reasoning_effort);
+        const thinkingActive = deepseekCaps.reasoning.alwaysOn
+            || (reasoningToken !== 'auto' && reasoningToken !== 'off');
 
         if (body.logprobs > 0) {
             bodyParams.top_logprobs = body.logprobs;
@@ -99,15 +107,10 @@ export async function dispatchDeepSeek(ctx) {
         );
         ensureDeepSeekReasoningContent(processedMessages);
 
-        const reasoningToken = normalizeReasoningToken(body.reasoning_effort);
         if (reasoningToken !== 'auto') {
             bodyParams.thinking = { type: reasoningToken === 'off' ? 'disabled' : 'enabled' };
             if (reasoningToken !== 'off') {
                 bodyParams.reasoning_effort = reasoningToken;
-                // DeepSeek thinking mode rejects `tool_choice` (returns 400). Strip it here
-                // so the frontend patch is not the only line of defense; `tools` stays and
-                // the service falls back to auto behavior. Forced-function callers rely on retry.
-                delete bodyParams.tool_choice;
             }
         }
 
@@ -117,14 +120,19 @@ export async function dispatchDeepSeek(ctx) {
             'temperature': body.temperature,
             'max_tokens': body.max_tokens,
             'stream': body.stream,
-            'presence_penalty': body.presence_penalty,
-            'frequency_penalty': body.frequency_penalty,
             'top_p': body.top_p,
             'stop': body.stop,
             'seed': body.seed,
+            'presence_penalty': body.presence_penalty,
+            'frequency_penalty': body.frequency_penalty,
             ...bodyParams,
         };
 
+        normalizeChatRequest(requestBody, {
+            source: 'deepseek',
+            model: body.model,
+            reasoningActive: thinkingActive,
+        });
         applyAdditionalParameters(requestBody, headers, body);
 
         const fetchUrl = apiUrl.endsWith('/') ? apiUrl + 'chat/completions' : apiUrl + '/chat/completions';

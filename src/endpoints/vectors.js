@@ -28,6 +28,7 @@ import {
     getInspectionAbortSignal,
 } from '../request-inspector.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
+import { redactError } from '../util/redact.js';
 
 // Vector sources that never hit an upstream HTTP endpoint from the server:
 //   - transformers  → local xenova/transformers pipeline (in-process inference)
@@ -418,7 +419,7 @@ async function regenerateCorruptedIndexErrorHandler(req, res, error) {
         }
     }
 
-    console.error(error);
+    console.error(redactError(error));
     return res.sendStatus(500);
 }
 
@@ -612,9 +613,10 @@ router.post('/rerank', async (req, res) => {
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
         }
-        console.error('Rerank failed:', error);
-        failEmbeddingInspection(req, error?.message || String(error), 500);
-        return res.status(500).json({ error: error.message });
+        const safeError = redactError(error);
+        console.error('Rerank failed:', safeError);
+        failEmbeddingInspection(req, safeError?.message || String(safeError), 500);
+        return res.status(500).json({ error: safeError?.message || 'Rerank failed' });
     }
 });
 
@@ -629,8 +631,9 @@ router.post('/models', async (req, res) => {
         const models = await listModels({ source, mode, request: req });
         return res.json(models);
     } catch (error) {
-        console.error('Vector model list failed:', error);
-        return res.status(500).json({ error: error.message });
+        const safeError = redactError(error);
+        console.error('Vector model list failed:', safeError);
+        return res.status(500).json({ error: safeError?.message || 'Vector model list failed' });
     }
 });
 
@@ -660,8 +663,9 @@ router.post('/test', async (req, res) => {
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
         }
-        console.error('Vector connection test failed:', error);
-        return res.status(500).json({ error: error.message });
+        const safeError = redactError(error);
+        console.error('Vector connection test failed:', safeError);
+        return res.status(500).json({ error: safeError?.message || 'Vector connection test failed' });
     }
 });
 

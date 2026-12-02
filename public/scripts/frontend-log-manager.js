@@ -1,8 +1,44 @@
+import { getLazyPresetSlotName, hasLazyPresetSlots } from './util/lazy-preset-slots.js';
+
 const FRONTEND_LOG_LIMIT = 3000;
+// Soft byte budget for the in-memory frontend log ring buffer.
+// Mobile WebView and browser renderer tabs face OOM kills around 512 MB–1 GB,
+// and /api/debug/export serializes the whole buffer into one JSON body.
+// Entry count alone cannot bound heap when third-party scripts log multi-MB
+// objects; 16 MB retains the full 3000-entry window of normal log lines while
+// evicting oversized payloads oldest-first.
+export const FRONTEND_LOG_BYTE_BUDGET_BYTES = 16 * 1024 * 1024;
+// Derived directly from FRONTEND_LOG_BYTE_BUDGET_BYTES (2 bytes/UTF-16 char):
+// abort object expansion once a single serialized object would exceed the entire
+// in-memory ring buffer budget, preventing OOM and full history eviction.
+const MAX_SERIALIZED_OBJECT_CHARS = Math.floor(FRONTEND_LOG_BYTE_BUDGET_BYTES / 2);
 const ALWAYS_VISIBLE_LEVELS = new Set(['error']);
 const WRAPPED_CONSOLE_LEVELS = Object.freeze(['trace', 'debug', 'log', 'info', 'warn', 'error']);
 
+const HAS_ERROR_IS_ERROR = typeof Error.isError === 'function';
+const TYPED_ARRAY_BYTE_LENGTH_GETTER = Object.getOwnPropertyDescriptor(
+    Object.getPrototypeOf(Uint8Array.prototype),
+    'byteLength',
+)?.get;
+const DATA_VIEW_BYTE_LENGTH_GETTER = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')?.get;
+const ARRAY_BUFFER_BYTE_LENGTH_GETTER = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')?.get;
+const SHARED_ARRAY_BUFFER_BYTE_LENGTH_GETTER = typeof globalThis.SharedArrayBuffer === 'function'
+    ? Object.getOwnPropertyDescriptor(globalThis.SharedArrayBuffer.prototype, 'byteLength')?.get
+    : undefined;
+const MAP_SIZE_GETTER = Object.getOwnPropertyDescriptor(Map.prototype, 'size')?.get;
+const SET_SIZE_GETTER = Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get;
+const BLOB_SIZE_GETTER = typeof Blob === 'function'
+    ? Object.getOwnPropertyDescriptor(Blob.prototype, 'size')?.get
+    : undefined;
+const BLOB_TYPE_GETTER = typeof Blob === 'function'
+    ? Object.getOwnPropertyDescriptor(Blob.prototype, 'type')?.get
+    : undefined;
+const FILE_NAME_GETTER = typeof File === 'function'
+    ? Object.getOwnPropertyDescriptor(File.prototype, 'name')?.get
+    : undefined;
+
 const frontendLogBuffer = [];
+let frontendLogBytes = 0;
 const baseConsoleMethods = new Map();
 
 let frontendLogNextId = 1;
@@ -23,21 +59,24 @@ function shouldEmitConsoleLevel(level) {
     return ALWAYS_VISIBLE_LEVELS.has(level) || frontendConsoleDebugLoggingEnabled;
 }
 
-function isErrorLikeObject(value) {
-    if (!value || typeof value !== 'object') {
-        return false;
+function safeObjectToString(value) {
+    try {
+        return Object.prototype.toString.call(value);
+    } catch {
+        return '[object Unreadable]';
+    }
+}
+
+function isErrorLikeObjectWithTag(value, tag) {
+    if (tag === '[object Error]' || tag === '[object DOMException]') {
+        return true;
     }
 
     if (value instanceof Error) {
         return true;
     }
 
-    if (typeof Error.isError === 'function' && Error.isError(value)) {
-        return true;
-    }
-
-    const tag = Object.prototype.toString.call(value);
-    return tag === '[object Error]' || tag === '[object DOMException]';
+    return HAS_ERROR_IS_ERROR && Error.isError(value);
 }
 
 function formatErrorForLog(value) {
@@ -51,11 +90,410 @@ function formatErrorForLog(value) {
     return message ? `${name}: ${message}` : name;
 }
 
-function serializeFrontendLogValue(value) {
-    if (isErrorLikeObject(value)) {
-        return formatErrorForLog(value);
+function formatTypedArrayOrView(value) {
+    const tag = safeObjectToString(value);
+    const typeName = tag.startsWith('[object ') && tag.endsWith(']')
+        ? tag.slice(8, -1)
+        : 'ArrayBufferView';
+    let byteLength = 0;
+    try {
+        if (tag === '[object DataView]' && DATA_VIEW_BYTE_LENGTH_GETTER) {
+            byteLength = DATA_VIEW_BYTE_LENGTH_GETTER.call(value);
+        } else if (TYPED_ARRAY_BYTE_LENGTH_GETTER) {
+            byteLength = TYPED_ARRAY_BYTE_LENGTH_GETTER.call(value);
+        } else if (typeof value.byteLength === 'number') {
+            byteLength = value.byteLength;
+        }
+    } catch {
+        byteLength = typeof value.byteLength === 'number' ? value.byteLength : 0;
+    }
+    return `[${typeName}(${byteLength} bytes)]`;
+}
+
+function formatBlobOrFile(value, isFile) {
+    let size = 0;
+    let type = '';
+    let name = '';
+    try {
+        size = BLOB_SIZE_GETTER ? BLOB_SIZE_GETTER.call(value) : Number(value.size || 0);
+        type = BLOB_TYPE_GETTER ? String(BLOB_TYPE_GETTER.call(value) || '') : String(value.type || '');
+        if (isFile) {
+            name = FILE_NAME_GETTER ? String(FILE_NAME_GETTER.call(value) || '') : String(value.name || '');
+        }
+    } catch {
+        return isFile ? '[File]' : '[Blob]';
+    }
+    const details = [];
+    if (isFile && name) details.push(name);
+    if (type) details.push(type);
+    details.push(`${size} bytes`);
+    return `[${isFile ? 'File' : 'Blob'}(${details.join(', ')})]`;
+}
+
+/**
+ * Classifies non-array objects that should NOT be traversed as plain JSON maps.
+ * Returns null only for ordinary `[object Object]` records that should be walked.
+ */
+function classifyNonTraversableObject(value) {
+    if (ArrayBuffer.isView(value)) {
+        return { kind: 'label', text: formatTypedArrayOrView(value) };
     }
 
+    const tag = safeObjectToString(value);
+
+    if (isErrorLikeObjectWithTag(value, tag)) {
+        return { kind: 'error', text: formatErrorForLog(value) };
+    }
+
+    if (tag === '[object Date]') {
+        try {
+            const timestamp = Date.prototype.getTime.call(value);
+            return Number.isNaN(timestamp)
+                ? { kind: 'null' }
+                : { kind: 'jsonString', text: Date.prototype.toISOString.call(value) };
+        } catch {
+            return { kind: 'label', text: tag };
+        }
+    }
+
+    if (tag === '[object RegExp]') {
+        try {
+            return { kind: 'jsonString', text: RegExp.prototype.toString.call(value) };
+        } catch {
+            return { kind: 'label', text: tag };
+        }
+    }
+
+    if (tag === '[object String]' || tag === '[object Number]' || tag === '[object Boolean]') {
+        try {
+            return { kind: 'primitive', value: value.valueOf() };
+        } catch {
+            return { kind: 'label', text: tag };
+        }
+    }
+
+    if (tag === '[object ArrayBuffer]') {
+        const bytes = ARRAY_BUFFER_BYTE_LENGTH_GETTER ? ARRAY_BUFFER_BYTE_LENGTH_GETTER.call(value) : 0;
+        return { kind: 'label', text: `[ArrayBuffer(${bytes} bytes)]` };
+    }
+
+    if (tag === '[object SharedArrayBuffer]') {
+        const bytes = SHARED_ARRAY_BUFFER_BYTE_LENGTH_GETTER ? SHARED_ARRAY_BUFFER_BYTE_LENGTH_GETTER.call(value) : 0;
+        return { kind: 'label', text: `[SharedArrayBuffer(${bytes} bytes)]` };
+    }
+
+    if (tag === '[object File]') {
+        return { kind: 'label', text: formatBlobOrFile(value, true) };
+    }
+
+    if (tag === '[object Blob]') {
+        return { kind: 'label', text: formatBlobOrFile(value, false) };
+    }
+
+    if (tag === '[object Map]') {
+        try {
+            const size = MAP_SIZE_GETTER ? MAP_SIZE_GETTER.call(value) : 0;
+            return { kind: 'label', text: `[Map(${size})]` };
+        } catch {
+            return { kind: 'label', text: tag };
+        }
+    }
+
+    if (tag === '[object Set]') {
+        try {
+            const size = SET_SIZE_GETTER ? SET_SIZE_GETTER.call(value) : 0;
+            return { kind: 'label', text: `[Set(${size})]` };
+        } catch {
+            return { kind: 'label', text: tag };
+        }
+    }
+
+    if (tag === '[object URL]') {
+        try {
+            return { kind: 'jsonString', text: URL.prototype.toString.call(value) };
+        } catch {
+            return { kind: 'label', text: tag };
+        }
+    }
+
+    // All remaining non-plain tags (Window, Document, DOM Node/Element, Event,
+    // Promise, WeakMap, WeakSet, IDB*, Stream, Observer, Module, etc.) are host
+    // or runtime handles; emit their tag directly instead of traversing them.
+    if (tag !== '[object Object]') {
+        return { kind: 'label', text: tag };
+    }
+
+    return null;
+}
+
+function escapeJsonPointerSegment(segment) {
+    const str = String(segment);
+    return (str.includes('~') || str.includes('/'))
+        ? str.replace(/~/g, '~0').replace(/\//g, '~1')
+        : str;
+}
+
+function buildJsonPointer(meta) {
+    if (!meta || meta.parent === null) {
+        return '#';
+    }
+    const segments = [];
+    let cursor = meta;
+    while (cursor && cursor.parent !== null) {
+        segments.push(escapeJsonPointerSegment(cursor.key));
+        cursor = cursor.parent;
+    }
+    segments.reverse();
+    return `#/${segments.join('/')}`;
+}
+
+function buildOmittedObjectSummary(root) {
+    if (Array.isArray(root)) {
+        return `[Array(${root.length}) omitted: serialized size exceeds frontend log buffer budget]`;
+    }
+    try {
+        const keyCount = Object.keys(root).length;
+        return `[Object(${keyCount} keys) omitted: serialized size exceeds frontend log buffer budget]`;
+    } catch {
+        return '[Object omitted: serialized size exceeds frontend log buffer budget]';
+    }
+}
+
+function serializeObjectForLog(root) {
+    const parts = [];
+    let charCount = 0;
+    let budgetExceeded = false;
+    const ancestors = new Set();
+    const seen = new Map();
+    const stack = [];
+
+    function append(chunk) {
+        if (budgetExceeded) {
+            return false;
+        }
+        if (charCount + chunk.length > MAX_SERIALIZED_OBJECT_CHARS) {
+            budgetExceeded = true;
+            return false;
+        }
+        parts.push(chunk);
+        charCount += chunk.length;
+        return true;
+    }
+
+    function emitJsonValue(value, parentMeta, key) {
+        if (budgetExceeded) {
+            return;
+        }
+        if (value === null) {
+            append('null');
+            return;
+        }
+
+        const valueType = typeof value;
+        if (valueType === 'string') {
+            // Lower bound on JSON-encoded length is value.length + 2 (surrounding quotes).
+            // Short-circuit before JSON.stringify so a single oversized string field
+            // never allocates an escaped multi-MB copy only to trip the budget check.
+            if (charCount + value.length + 2 > MAX_SERIALIZED_OBJECT_CHARS) {
+                budgetExceeded = true;
+                return;
+            }
+            append(JSON.stringify(value));
+            return;
+        }
+        if (valueType === 'number') {
+            append(Number.isFinite(value) ? String(value) : 'null');
+            return;
+        }
+        if (valueType === 'boolean') {
+            append(value ? 'true' : 'false');
+            return;
+        }
+        if (valueType === 'bigint') {
+            append(JSON.stringify(`${value}n`));
+            return;
+        }
+        if (valueType !== 'object') {
+            append('null');
+            return;
+        }
+
+        const isArray = Array.isArray(value);
+        if (!isArray) {
+            const special = classifyNonTraversableObject(value);
+            if (special !== null) {
+                if (special.kind === 'null') {
+                    append('null');
+                } else if (special.kind === 'primitive') {
+                    emitJsonValue(special.value, parentMeta, key);
+                } else {
+                    append(JSON.stringify(special.text));
+                }
+                return;
+            }
+        }
+
+        if (ancestors.has(value)) {
+            append('"[Circular]"');
+            return;
+        }
+
+        const existingMeta = seen.get(value);
+        if (existingMeta !== undefined) {
+            append(JSON.stringify(`[Ref: ${buildJsonPointer(existingMeta)}]`));
+            return;
+        }
+
+        const meta = { parent: parentMeta, key };
+        seen.set(value, meta);
+        ancestors.add(value);
+
+        if (isArray) {
+            append('[');
+            stack.push({
+                isArray: true,
+                value,
+                hasLazySlots: hasLazyPresetSlots(value),
+                keys: null,
+                length: value.length,
+                index: 0,
+                wroteAny: false,
+                meta,
+            });
+            return;
+        }
+
+        let keys;
+        try {
+            keys = Object.keys(value);
+        } catch {
+            ancestors.delete(value);
+            append('"[Unreadable]"');
+            return;
+        }
+
+        append('{');
+        stack.push({
+            isArray: false,
+            value,
+            hasLazySlots: false,
+            keys,
+            length: keys.length,
+            index: 0,
+            wroteAny: false,
+            meta,
+        });
+    }
+
+    emitJsonValue(root, null, null);
+
+    while (stack.length > 0 && !budgetExceeded) {
+        const frame = stack[stack.length - 1];
+        if (frame.isArray) {
+            if (frame.index >= frame.length) {
+                ancestors.delete(frame.value);
+                stack.pop();
+                append(']');
+                continue;
+            }
+
+            const idx = frame.index;
+            frame.index += 1;
+            if (idx > 0) {
+                append(',');
+            }
+
+            if (frame.hasLazySlots) {
+                const lazyPresetName = getLazyPresetSlotName(frame.value, idx);
+                if (lazyPresetName !== null) {
+                    append(JSON.stringify(`[UnhydratedPreset: ${lazyPresetName}]`));
+                    continue;
+                }
+            }
+
+            let descriptor;
+            try {
+                descriptor = Object.getOwnPropertyDescriptor(frame.value, idx);
+            } catch {
+                append('"[Unreadable]"');
+                continue;
+            }
+            if (!descriptor) {
+                append('null');
+                continue;
+            }
+            if (typeof descriptor.get === 'function') {
+                append('"[Getter]"');
+                continue;
+            }
+
+            const itemValue = descriptor.value;
+            if (itemValue === undefined || typeof itemValue === 'function' || typeof itemValue === 'symbol') {
+                append('null');
+            } else {
+                emitJsonValue(itemValue, frame.meta, idx);
+            }
+            continue;
+        }
+
+        if (frame.index >= frame.length) {
+            ancestors.delete(frame.value);
+            stack.pop();
+            append('}');
+            continue;
+        }
+
+        const propKey = frame.keys[frame.index];
+        frame.index += 1;
+
+        let descriptor;
+        try {
+            descriptor = Object.getOwnPropertyDescriptor(frame.value, propKey);
+        } catch {
+            if (frame.wroteAny) {
+                append(',');
+            }
+            append(JSON.stringify(propKey));
+            append(':"[Unreadable]"');
+            frame.wroteAny = true;
+            continue;
+        }
+        if (!descriptor) {
+            continue;
+        }
+        if (typeof descriptor.get === 'function') {
+            if (frame.wroteAny) {
+                append(',');
+            }
+            append(JSON.stringify(propKey));
+            append(':"[Getter]"');
+            frame.wroteAny = true;
+            continue;
+        }
+
+        const propValue = descriptor.value;
+        if (propValue === undefined || typeof propValue === 'function' || typeof propValue === 'symbol') {
+            continue;
+        }
+
+        if (frame.wroteAny) {
+            append(',');
+        }
+        append(JSON.stringify(propKey));
+        append(':');
+        frame.wroteAny = true;
+        emitJsonValue(propValue, frame.meta, propKey);
+    }
+
+    if (budgetExceeded) {
+        parts.length = 0;
+        return buildOmittedObjectSummary(root);
+    }
+
+    return parts.join('');
+}
+
+function serializeFrontendLogValue(value) {
     if (typeof value === 'string') {
         return value;
     }
@@ -68,20 +506,44 @@ function serializeFrontendLogValue(value) {
         return 'null';
     }
 
-    if (typeof value === 'function') {
+    const valueType = typeof value;
+    if (valueType === 'boolean') {
+        return value ? 'true' : 'false';
+    }
+
+    if (valueType === 'number') {
+        return Number.isFinite(value) ? String(value) : 'null';
+    }
+
+    if (valueType === 'function') {
         return `[Function ${value.name || 'anonymous'}]`;
     }
 
+    if (valueType === 'symbol') {
+        return String(value);
+    }
+
+    if (valueType === 'bigint') {
+        return `${value}n`;
+    }
+
     try {
-        return JSON.stringify(value, (_, nestedValue) => {
-            if (isErrorLikeObject(nestedValue)) {
-                return formatErrorForLog(nestedValue);
+        if (!Array.isArray(value)) {
+            const special = classifyNonTraversableObject(value);
+            if (special !== null) {
+                if (special.kind === 'error' || special.kind === 'label') {
+                    return special.text;
+                }
+                if (special.kind === 'null') {
+                    return 'null';
+                }
+                if (special.kind === 'primitive') {
+                    return serializeFrontendLogValue(special.value);
+                }
+                return JSON.stringify(special.text);
             }
-            if (typeof nestedValue === 'bigint') {
-                return `${nestedValue}n`;
-            }
-            return nestedValue;
-        });
+        }
+        return serializeObjectForLog(value);
     } catch {
         return String(value);
     }
@@ -457,25 +919,57 @@ function getRequestDurationMs(startTime) {
     return Math.max(0, Math.round(endTime - startTime));
 }
 
-function pushFrontendLog(level, values, source = 'console') {
+function estimateFrontendLogEntryBytes(entry) {
+    // Match src/util/byte-budget.js: fixed object header + 2 bytes/char UTF-16 worst case.
+    return 128
+        + (entry.level.length + entry.source.length + entry.message.length) * 2;
+}
+
+function pushFrontendLogMessage(level, message, source = 'console') {
     const normalizedLevel = normalizeLevel(level);
     const normalizedSource = String(source || 'console');
 
-    const message = Array.isArray(values)
-        ? values.map(serializeFrontendLogValue).join(' ')
-        : serializeFrontendLogValue(values);
-
-    frontendLogBuffer.push({
+    const entry = {
         id: frontendLogNextId++,
         timestamp: Date.now(),
         level: normalizedLevel,
         source: normalizedSource,
         message: String(message || ''),
-    });
+    };
+    frontendLogBuffer.push(entry);
+    frontendLogBytes += estimateFrontendLogEntryBytes(entry);
 
     if (frontendLogBuffer.length > FRONTEND_LOG_LIMIT) {
-        frontendLogBuffer.splice(0, frontendLogBuffer.length - FRONTEND_LOG_LIMIT);
+        const excess = frontendLogBuffer.length - FRONTEND_LOG_LIMIT;
+        for (let i = 0; i < excess; i++) {
+            frontendLogBytes -= estimateFrontendLogEntryBytes(frontendLogBuffer[i]);
+        }
+        frontendLogBuffer.splice(0, excess);
     }
+
+    // Evict oldest entries first once over budget; always keep the newest entry
+    // so a single oversized log line is still captured instead of silently dropped.
+    while (frontendLogBytes > FRONTEND_LOG_BYTE_BUDGET_BYTES && frontendLogBuffer.length > 1) {
+        const evicted = frontendLogBuffer.shift();
+        frontendLogBytes -= estimateFrontendLogEntryBytes(evicted);
+    }
+    if (frontendLogBytes < 0) {
+        frontendLogBytes = 0;
+    }
+}
+
+function pushFrontendLog(level, values, source = 'console') {
+    const message = Array.isArray(values)
+        ? values.map(serializeFrontendLogValue).join(' ')
+        : serializeFrontendLogValue(values);
+    pushFrontendLogMessage(level, message, source);
+}
+
+function shouldSerializeBaseConsoleArgs() {
+    // Android WebView routes console output through WebChromeClient.onConsoleMessage,
+    // which stringifies JS objects into "[object Object]". Serialize objects into text
+    // on Android while preserving raw objects for desktop DevTools and iOS consoleScript.
+    return typeof window !== 'undefined' && Boolean(window.LukerAndroid);
 }
 
 function emitConsoleToBase(level, args) {
@@ -503,14 +997,16 @@ export function installFrontendLogCapture() {
         getBaseConsoleMethod(normalizedLevel);
 
         console[normalizedLevel] = (...args) => {
-            pushFrontendLog(normalizedLevel, args, 'console');
+            const serializedArgs = args.map(serializeFrontendLogValue);
+            pushFrontendLogMessage(normalizedLevel, serializedArgs.join(' '), 'console');
             if (!shouldEmitConsoleLevel(normalizedLevel)) {
                 return;
             }
 
             const now = new Date();
             const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}.${String(now.getMilliseconds()).padStart(3, '0')}`;
-            emitConsoleToBase(normalizedLevel, [`[${ts}]`, ...args]);
+            const baseArgs = shouldSerializeBaseConsoleArgs() ? serializedArgs : args;
+            emitConsoleToBase(normalizedLevel, [`[${ts}]`, ...baseArgs]);
         };
     }
 
@@ -620,4 +1116,5 @@ export function getFrontendLogsSnapshot(options = {}) {
 
 export function clearFrontendLogs() {
     frontendLogBuffer.length = 0;
+    frontendLogBytes = 0;
 }

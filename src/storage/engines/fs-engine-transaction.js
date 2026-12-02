@@ -16,12 +16,14 @@ import { encodePresetRecordRelativePath, presetRecordIdentity } from '../preset-
 import { readPresetInventory, selectPresetEntry, readPresetEntry } from '../preset-inventory.js';
 import { assertConfinedPath } from '../path-confinement.js';
 import { assertDistinctFsDestinations } from '../path-identity.js';
-import { ConflictError } from '../errors.js';
+import { ConflictError, UnreadableResourceError } from '../errors.js';
 import { chatHeaderWithIntegrity, parseChatJson } from './chat-record.js';
 import { STAGING_PREFIX } from '../../sync/staging.js';
 import { failpoint, FAILPOINTS } from '../../sync/pipeline/failpoints.js';
 import { invalidateCurrentJsonFile, readCurrentJsonFile, readCurrentJsonFileEntry } from './current-json-file.js';
 import { jsonTypeOf } from './json-value.js';
+import { HAS_WASM } from '../../runtime-capabilities.js';
+import { ByteBoundedLruMap } from '../../util/byte-budget.js';
 
 export class FsTransaction {
     constructor({ directoriesByHandle }) {
@@ -240,9 +242,9 @@ function registerChatHandler(tx) {
         if (owned === null) return null;
         const { raw, stat } = owned;
         const lines = raw.split('\n').filter((l) => l.length > 0);
-        if (lines.length === 0) throw new Error(`Unreadable chat document at ${filePath}: empty file`);
+        if (lines.length === 0) throw new UnreadableResourceError('chat', `Unreadable chat document at ${filePath}: empty file`);
         const header = parseChatJson(lines[0], `${filePath} line 1`);
-        if (!header || typeof header !== 'object' || Array.isArray(header)) throw new Error(`Unreadable chat header at ${filePath} line 1: expected an object`);
+        if (!header || typeof header !== 'object' || Array.isArray(header)) throw new UnreadableResourceError('chat', `Unreadable chat header at ${filePath} line 1: expected an object`);
         const body = [];
         for (const [index, line] of lines.slice(1).entries()) body.push(parseChatJson(line, `${filePath} line ${index + 2}`));
         return {
@@ -643,6 +645,19 @@ function registerPresetHandler(tx) {
     });
 }
 
+// World metadata entries retain arbitrary `extensions` blobs per file; bound
+// total retained bytes so large world libraries on mobile (~300-500 MB heap
+// ceiling) or multi-account servers cannot grow this cache without limit.
+const IS_TIGHT_MEMORY_RUNTIME = process.platform === 'android' || !HAS_WASM;
+const WORLD_LIST_META_CACHE_BYTES = IS_TIGHT_MEMORY_RUNTIME
+    ? 4 * 1024 * 1024
+    : 16 * 1024 * 1024;
+const worldListMetaCache = new ByteBoundedLruMap(WORLD_LIST_META_CACHE_BYTES);
+
+function worldStatFingerprint(stat) {
+    return `${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
 function registerWorldInfoHandler(tx) {
     const worldsDir = (handle) => tx._directoriesByHandle(handle).worlds;
 
@@ -730,6 +745,27 @@ function registerWorldInfoHandler(tx) {
                 return parsed;
             } catch { return null; }
         },
+        read(key) {
+            const filename = resolveCanonicalFilename(key);
+            if (!filename) return { exists: false };
+            const canonical = path.parse(filename).name;
+            const fp = path.join(worldsDir(key.handle), filename);
+            let cached;
+            try {
+                cached = readCurrentJsonFileEntry(fp);
+            } catch (error) {
+                if (error instanceof SyntaxError) {
+                    return { exists: true, valid: false, canonical };
+                }
+                throw error;
+            }
+            if (!cached) return { exists: false };
+            const parsed = cached.value;
+            if (!_.isObjectLike(parsed) || Array.isArray(parsed)) {
+                return { exists: true, valid: false, canonical };
+            }
+            return { exists: true, valid: true, canonical, value: parsed, cacheEntry: cached };
+        },
         put(key, record) {
             assertSafeRepoNameShape(key.name, { field: 'world.name' });
             const existing = resolveCanonicalFilename(key);
@@ -739,6 +775,8 @@ function registerWorldInfoHandler(tx) {
             if (!fp) throw new Error(`world put: invalid name ${key.name}`);
             fs.mkdirSync(path.dirname(fp), { recursive: true });
             writeFileAtomic(fp, JSON.stringify(record.doc, null, 4));
+            invalidateCurrentJsonFile(fp);
+            worldListMetaCache.delete(path.resolve(fp));
             return getFileVersion(fp);
         },
         delete(key, { expectedVersion, resolvedTarget } = {}) {
@@ -752,6 +790,8 @@ function registerWorldInfoHandler(tx) {
             if (expectedVersion !== undefined && getFileVersion(fp) !== expectedVersion) throw new ConflictError('world_changed');
             // No asynchronous gap between resource version validation and unlink.
             fs.unlinkSync(fp);
+            invalidateCurrentJsonFile(fp);
+            worldListMetaCache.delete(path.resolve(fp));
             return true;
         },
         list(filter) {
@@ -763,22 +803,49 @@ function registerWorldInfoHandler(tx) {
             const out = [];
             for (const entry of entries) {
                 const fp = path.join(dir, entry.name);
+                const resolvedFp = path.resolve(fp);
+                const fileNameWithoutExt = path.parse(entry.name).name;
+                let stat = null;
+                try {
+                    stat = fs.statSync(resolvedFp, { bigint: true });
+                } catch (error) {
+                    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+                        worldListMetaCache.delete(resolvedFp);
+                        continue;
+                    }
+                    throw error;
+                }
+                const fpKey = worldStatFingerprint(stat);
+                const cached = worldListMetaCache.get(resolvedFp);
+                if (cached?.fingerprint === fpKey) {
+                    out.push({
+                        key: { kind: 'world', handle: filter.handle, name: fileNameWithoutExt },
+                        name: cached.name || fileNameWithoutExt,
+                        extensions: structuredClone(cached.extensions),
+                    });
+                    continue;
+                }
                 let parsed = null;
                 try {
-                    const raw = fs.readFileSync(fp, 'utf-8');
+                    const raw = fs.readFileSync(resolvedFp, 'utf-8');
                     parsed = JSON.parse(raw);
                 } catch {
                     parsed = null;
                 }
-                const fileNameWithoutExt = path.parse(entry.name).name;
                 const safeParsed = (_.isObjectLike(parsed) && !Array.isArray(parsed)) ? parsed : {};
+                const displayName = typeof safeParsed.name === 'string' && safeParsed.name ? safeParsed.name : fileNameWithoutExt;
                 const extensions = _.isObjectLike(safeParsed.extensions) && !Array.isArray(safeParsed.extensions)
                     ? safeParsed.extensions
                     : {};
+                worldListMetaCache.set(resolvedFp, {
+                    fingerprint: fpKey,
+                    name: displayName,
+                    extensions,
+                });
                 out.push({
                     key: { kind: 'world', handle: filter.handle, name: fileNameWithoutExt },
-                    name: safeParsed.name || fileNameWithoutExt,
-                    extensions,
+                    name: displayName,
+                    extensions: structuredClone(extensions),
                 });
             }
             return out;

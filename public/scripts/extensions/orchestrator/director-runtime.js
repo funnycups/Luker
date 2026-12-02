@@ -30,7 +30,7 @@
 
 import { ORCH_EXECUTION_MODE_DIRECTOR } from './director-defaults.js';
 import { isAbortError, isAbortSignalLike, raceAbortSignal, throwIfAborted } from './abort-utils.js';
-import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
+import { normalizeToolCallRetryMax, validateToolCall } from '../../lib/iter-tool-calling.js';
 import { resolveAgentToolFlags } from './persistence.js';
 // Resolved lazily inside `handleDirectorDispatch` so test environments
 // can import this module without first installing a SillyTavern global —
@@ -50,7 +50,7 @@ import {
 import { buildPerRunCustomToolRegistry } from './per-run-custom-tools.js';
 import { canonicalStringifyArgs } from './canonical-stringify.js';
 import { resolveToolSource } from './loop-tools.js';
-import { resolveCardFirstPresetName, resolveOrchestratorTaskAi } from './agent-preset-resolver.js';
+import { resolveCardFirstPresetName, resolveModeAwarePromptPreset, resolveOrchestratorTaskAi } from './agent-preset-resolver.js';
 import {
     appendRound, appendToSection, ensureSection,
     finishRun, setRoundStatus, setSectionStatus, addTokenUsage,
@@ -96,20 +96,17 @@ function resolveAgentApiPresetName(_settings, agentConfig) {
 
 /**
  * 解析导演主代理（主笔）的对话补全预设名：
- * 按 `role: 'main'` 接入 `resolveTaskAi`；仅采用主代理节点显式配置，留空时沿用主聊天预设。
+ * 优先采用主代理节点显式配置，回退至 `settings.llmNodePresetName`，
+ * 均留空时默认使用官方内置 `luker:builtin:agent-director`（支持 `luker:current-preset` 哨兵）。
  */
-function resolveAgentPromptPresetName(_settings, agentConfig) {
+function resolveAgentPromptPresetName(settings, agentConfig) {
     const ctx = (typeof Luker !== 'undefined') ? Luker.getContext() : null;
     const character = ctx?.characters?.[ctx?.characterId] ?? null;
     const resolveByName = ctx?.character?.presets?.resolveByName;
-    const routed = resolveOrchestratorTaskAi(ctx, {
-        role: 'main',
-        ownPreset: agentConfig?.promptPresetName,
-        pluginPreset: '',
-    });
-    const resolved = resolveCardFirstPresetName({
-        explicitName: routed?.llmPresetName,
-        fallbackName: '',
+    const resolved = resolveModeAwarePromptPreset({
+        explicitName: agentConfig?.promptPresetName,
+        fallbackName: settings?.llmNodePresetName,
+        mode: 'director',
         character,
         resolveByName,
     });
@@ -793,7 +790,10 @@ export async function runMainAgentLoop({ handle, profile, eventData, deps }) {
                 } catch (_) { /* store may have been cleared */ }
             }
             let toolResult;
-            if (name === 'dispatch_subagent') {
+            const validationError = validateToolCall({ name, args }, toolSchemas);
+            if (validationError) {
+                toolResult = { ok: false, code: 'INVALID_ARGS', error: validationError };
+            } else if (name === 'dispatch_subagent') {
                 const h = await raceAbortSignal(
                     dispatcher.dispatch({ ...(args || {}), __parentMessages: parentMessagesForRound }),
                     eventData?.abortSignal,

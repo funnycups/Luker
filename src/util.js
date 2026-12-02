@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import http2 from 'node:http2';
 import process from 'node:process';
 import { Readable } from 'node:stream';
-import { createRequire } from 'node:module';
 import { Buffer } from 'node:buffer';
 import { promises as dnsPromise } from 'node:dns';
 import os from 'node:os';
@@ -15,16 +14,18 @@ import { sync as commandExistsSync } from 'command-exists';
 import _ from 'lodash';
 import yauzl from 'yauzl';
 import mime from 'mime-types';
-import { default as simpleGit } from 'simple-git';
+import { CheckRepoActions, default as simpleGit } from 'simple-git';
 import chalk from 'chalk';
 import bytes from 'bytes';
 import isDocker from 'is-docker';
+import ipaddr from 'ipaddr.js';
 import { LOG_LEVELS, CHAT_COMPLETION_SOURCES, MEDIA_REQUEST_TYPE } from './constants.js';
 import { serverDirectory } from './server-directory.js';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import { isFirefox } from './express-common.js';
-import { detectNpmGlobalPrefix, fetchLatestRelease } from './updater.js';
+import { checkForUpdates, detectNpmGlobalPrefix, resolveGitRemoteAndDefaultBranch } from './updater.js';
 import { compareSemver } from './semver.js';
+import { parseNpmDevVersion } from '../public/scripts/util/version-display.js';
 
 /**
  * Parsed config object.
@@ -173,6 +174,39 @@ export function isUpdateCheckDisabled() {
     return getConfigValue('disableUpdateCheck', false, 'boolean');
 }
 
+const SEMVER_TAG_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+/**
+ * Normalizes a git revision string, shortening full 40-char SHAs to the
+ * 9-char short revision length used by git in this repository.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function normalizeGitRevision(raw) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : String(raw || '').trim();
+    if (!trimmed) {
+        return null;
+    }
+    return /^[0-9a-f]{40}$/i.test(trimmed) ? trimmed.slice(0, 9) : trimmed;
+}
+
+/**
+ * Picks the highest SemVer tag from `git tag --points-at HEAD` output.
+ * @param {string} rawTagList
+ * @returns {string | null}
+ */
+function selectHighestSemverTag(rawTagList) {
+    const candidates = String(rawTagList || '')
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(tag => SEMVER_TAG_RE.test(tag));
+    if (candidates.length === 0) {
+        return null;
+    }
+    candidates.sort((a, b) => compareSemver(b, a));
+    return candidates[0];
+}
+
 /**
  * Reads optional git metadata injected at container build time via environment
  * variables when `.git` is unavailable. Full 40-char SHAs are normalized to
@@ -181,13 +215,37 @@ export function isUpdateCheckDisabled() {
  * @returns {{ gitRevision: string | null, gitBranch: string | null }}
  */
 export function resolveEnvGitMetadata(env = process.env) {
-    const rawRev = String(env?.LUKER_GIT_REVISION || '').trim();
-    const rawBranch = String(env?.LUKER_GIT_BRANCH || '').trim();
-    const gitRevision = rawRev
-        ? (/^[0-9a-f]{40}$/i.test(rawRev) ? rawRev.slice(0, 9) : rawRev)
-        : null;
-    const gitBranch = rawBranch || null;
+    const gitRevision = normalizeGitRevision(env?.LUKER_GIT_REVISION || '');
+    const gitBranch = String(env?.LUKER_GIT_BRANCH || '').trim() || null;
     return { gitRevision, gitBranch };
+}
+
+/**
+ * Reads baked `.luker-build-meta.json` produced by packaged builds when `.git`
+ * is unavailable. Full 40-char SHAs are normalized to 9 chars.
+ * @param {string} [dir=serverDirectory]
+ * @returns {{ gitRevision: string | null, gitBranch: string | null }}
+ */
+export function resolveBuildMetadata(dir = serverDirectory) {
+    if (!dir) {
+        return { gitRevision: null, gitBranch: null };
+    }
+    try {
+        const metaPath = path.join(dir, '.luker-build-meta.json');
+        if (!fs.existsSync(metaPath)) {
+            return { gitRevision: null, gitBranch: null };
+        }
+        const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        const gitRevision = typeof parsed?.gitRevision === 'string'
+            ? normalizeGitRevision(parsed.gitRevision)
+            : null;
+        const gitBranch = typeof parsed?.gitBranch === 'string'
+            ? (parsed.gitBranch.trim() || null)
+            : null;
+        return { gitRevision, gitBranch };
+    } catch {
+        return { gitRevision: null, gitBranch: null };
+    }
 }
 
 /**
@@ -197,28 +255,69 @@ export function resolveEnvGitMetadata(env = process.env) {
  * SillyTavern compatibility version, not the fork version. The fork version is `lukerVersion`.
  * Performs only local reads; use checkRemoteVersion() for the upstream tag comparison.
  * Does not read config.yaml, so it is safe to call before setConfigFilePath(), e.g. from webpack.config.js.
- * @returns {Promise<{agent: string, compatAgent: string, stCompatVersion: string, pkgVersion: string, lukerVersion: string, packageName: string | null, gitRevision: string | null, gitBranch: string | null, commitDate: string | null, isDocker: boolean, isNpmPackage: boolean}>} Version info object
+ * @param {{ baseDir?: string, env?: NodeJS.ProcessEnv, isDockerRuntime?: boolean }} [options]
+ * @returns {Promise<{agent: string, compatAgent: string, stCompatVersion: string, pkgVersion: string, lukerVersion: string, packageName: string | null, gitRevision: string | null, gitBranch: string | null, commitDate: string | null, isDocker: boolean, isNpmPackage: boolean, isGitRepo: boolean, gitTag: string | null, defaultBranch: string | null, gitManageable: boolean, deploymentKind: 'docker' | 'git' | 'npm' | 'packaged'}>} Version info object
  */
-export async function getVersion() {
+export async function getVersion({ baseDir = serverDirectory, env = process.env, isDockerRuntime = isDocker() } = {}) {
     let lukerVersion = 'UNKNOWN';
     let packageName = null;
     let gitRevision = null;
     let gitBranch = null;
     let commitDate = null;
+    let isGitRepo = false;
+    let gitTag = null;
+    let defaultBranch = null;
 
     try {
-        const require = createRequire(import.meta.url);
-        const pkgJson = require(path.join(serverDirectory, './package.json'));
+        const pkgJson = JSON.parse(fs.readFileSync(path.join(baseDir, 'package.json'), 'utf8'));
         lukerVersion = pkgJson.version;
         packageName = typeof pkgJson.name === 'string' ? pkgJson.name : null;
         if (commandExistsSync('git')) {
-            const git = simpleGit({ baseDir: serverDirectory });
+            const git = simpleGit({ baseDir });
             try {
-                gitRevision = await git.revparse(['--short', 'HEAD']);
-                gitBranch = await git.revparse(['--abbrev-ref', 'HEAD']);
-                commitDate = await git.show(['-s', '--format=%ci', gitRevision]);
+                isGitRepo = await git.checkIsRepo(CheckRepoActions.IS_REPO_ROOT);
+                if (!isGitRepo && await git.checkIsRepo(CheckRepoActions.TREE)) {
+                    const toplevel = String(await git.revparse(['--show-toplevel']) || '').trim();
+                    if (toplevel && fs.realpathSync(toplevel) === fs.realpathSync(baseDir)) {
+                        isGitRepo = true;
+                    }
+                }
             } catch {
-                // No local git metadata (e.g. Docker image without .git). Continue silently.
+                isGitRepo = false;
+            }
+
+            if (isGitRepo) {
+                try {
+                    gitRevision = (await git.revparse(['--short', 'HEAD'])).trim() || null;
+                    try {
+                        const headRef = (await git.raw(['symbolic-ref', 'HEAD'])).trim();
+                        gitBranch = headRef.startsWith('refs/heads/')
+                            ? (headRef.slice('refs/heads/'.length) || 'HEAD')
+                            : (headRef || 'HEAD');
+                    } catch {
+                        gitBranch = gitRevision ? 'HEAD' : null;
+                    }
+                    commitDate = gitRevision ? await git.show(['-s', '--format=%ci', gitRevision]) : null;
+                } catch {
+                    // Unborn HEAD or missing commit metadata. Continue with partial git identity.
+                }
+
+                try {
+                    const rawTags = await git.raw(['tag', '--points-at', 'HEAD']);
+                    gitTag = selectHighestSemverTag(rawTags);
+                } catch {
+                    gitTag = null;
+                }
+
+                try {
+                    const resolvedGit = await resolveGitRemoteAndDefaultBranch(git, {
+                        currentBranch: gitBranch,
+                        repositoryField: pkgJson?.repository,
+                    });
+                    defaultBranch = resolvedGit.defaultBranch;
+                } catch {
+                    defaultBranch = 'release';
+                }
             }
         }
     } catch {
@@ -226,18 +325,40 @@ export async function getVersion() {
     }
 
     if (!gitRevision || !gitBranch) {
-        const envMeta = resolveEnvGitMetadata();
+        const envMeta = resolveEnvGitMetadata(env);
         if (!gitRevision) gitRevision = envMeta.gitRevision;
         if (!gitBranch) gitBranch = envMeta.gitBranch;
     }
 
-    const stCompatVersion = String(process.env.LUKER_ST_COMPAT_VERSION || '1.19.1').trim() || '1.19.1';
+    if (!isGitRepo && (!gitRevision || !gitBranch)) {
+        const buildMeta = resolveBuildMetadata(baseDir);
+        if (!gitRevision) gitRevision = buildMeta.gitRevision;
+        if (!gitBranch) gitBranch = buildMeta.gitBranch;
+    }
+
+    if (!isGitRepo && (!gitRevision || !gitBranch)) {
+        const devMeta = parseNpmDevVersion(lukerVersion);
+        if (devMeta) {
+            if (!gitRevision) gitRevision = normalizeGitRevision(devMeta.sha);
+            if (!gitBranch) gitBranch = 'dev';
+        }
+    }
+
+    const stCompatVersion = String(env?.LUKER_ST_COMPAT_VERSION || '1.19.1').trim() || '1.19.1';
     const agent = `Luker:${lukerVersion}:Cohee#1207`;
     const compatAgent = `Luker:${stCompatVersion}:Cohee#1207`;
-    const isDockerRuntime = isDocker();
     const isNpmPackage = !isDockerRuntime
-        && !gitRevision
-        && (Boolean(detectNpmGlobalPrefix(serverDirectory, packageName)) || globalThis.FORCE_GLOBAL_MODE === true);
+        && !isGitRepo
+        && (Boolean(detectNpmGlobalPrefix(baseDir, packageName)) || globalThis.FORCE_GLOBAL_MODE === true);
+    const gitManageable = !isDockerRuntime && isGitRepo;
+    const deploymentKind = isDockerRuntime
+        ? 'docker'
+        : isGitRepo
+            ? 'git'
+            : isNpmPackage
+                ? 'npm'
+                : 'packaged';
+
     return {
         agent,
         compatAgent,
@@ -250,6 +371,11 @@ export async function getVersion() {
         commitDate: commitDate?.trim() ?? null,
         isDocker: isDockerRuntime,
         isNpmPackage,
+        isGitRepo,
+        gitTag,
+        defaultBranch,
+        gitManageable,
+        deploymentKind,
     };
 }
 
@@ -258,41 +384,44 @@ export async function getVersion() {
  * Returns immediately, without touching the network, when the check is disabled via
  * the disableUpdateCheck configuration key or its LUKER_ / SILLYTAVERN_ environment
  * override. A failed probe resolves to a failure marker instead of rejecting.
- * @param {{ includePrerelease?: boolean }} [options]
+ * @param {{ includePrerelease?: boolean, ring?: 'release' | 'prerelease' | 'dev' }} [options]
  * @returns {Promise<{isLatest: boolean, updateCheckDisabled?: boolean, updateCheckFailed?: boolean, updateCheckError?: string, tagName?: string, htmlUrl?: string}>} Update info
  */
-export async function checkRemoteVersion({ includePrerelease = false } = {}) {
+export async function checkRemoteVersion({ includePrerelease = false, ring = undefined } = {}) {
     if (isUpdateCheckDisabled()) {
         return { isLatest: true, updateCheckDisabled: true };
     }
 
-    try {
-        const require = createRequire(import.meta.url);
-        const pkgJson = require(path.join(serverDirectory, './package.json'));
-        const pkgVersion = pkgJson.version;
+    const versionInfo = await getVersion();
+    const resolvedRing = ring ?? (includePrerelease ? 'prerelease' : 'release');
+    const result = await checkForUpdates({
+        ring: resolvedRing,
+        manual: false,
+        versionInfo,
+        updateCheckDisabled: false,
+    });
 
-        const release = await fetchLatestRelease({ includePrerelease });
-        if (!release) {
-            return { isLatest: true };
-        }
+    if (result.updateCheckDisabled) {
+        return { isLatest: true, updateCheckDisabled: true };
+    }
 
-        return {
-            isLatest: compareSemver(pkgVersion, release.tagName) >= 0,
-            tagName: release.tagName,
-            htmlUrl: release.htmlUrl,
-        };
-    } catch (error) {
-        // The front end deliberately shows no failure UI for an update check,
-        // so an unreachable or rate-limited release host would otherwise be
-        // invisible to both the user and the operator. An unreachable release
-        // host is expected and non-fatal, so a warning is the right level.
-        console.warn('Update check failed:', error?.message || error);
+    if (result.updateCheckFailed) {
         return {
             isLatest: true,
             updateCheckFailed: true,
-            updateCheckError: String(error?.message || error),
+            updateCheckError: result.updateCheckError,
         };
     }
+
+    if (!result.target?.tagName) {
+        return { isLatest: result.isLatest };
+    }
+
+    return {
+        isLatest: result.isLatest,
+        tagName: result.target.tagName,
+        ...(result.target.htmlUrl ? { htmlUrl: result.target.htmlUrl } : {}),
+    };
 }
 
 /**
@@ -1422,26 +1551,134 @@ export async function getHasIP() {
     return { hasIPv6Any, hasIPv4Any, hasIPv6Local, hasIPv4Local };
 }
 
+const PHYSICAL_LAN_IFACE_PATTERN = /^(wlan|swlan|ap|softap|wifi|wi-fi|wl[a-z0-9]|eth|en\d|eno|enp|ens|em\d|bridge\d+|以太网|本地连接)/i;
+const CELLULAR_WAN_IFACE_PATTERN = /^(rmnet|ccmni|pdp_ip|wwan|wwp|mbim|qmi|seth_lte|clat)/i;
+const VIRTUAL_OVERLAY_IFACE_PATTERN = /^(tun|tap|utun|ppp|wg|tailscale|zt|clash|sing|mihomo|flclash|meta|v2ray|nekobox|docker|br-|veth|podman|virbr|vmnet|vboxnet|vethernet|wsl|hyper-v|ham|npcap)/i;
+const VIRTUAL_OVERLAY_IFACE_SUBSTRING_PATTERN = /(vethernet|wsl|hyper-v|clash|mihomo|sing-box|tailscale|docker)/i;
+const LAN_TIER_ORDER = { lan: 0, private: 1, other: 2, deprioritized: 3 };
+
+/**
+ * Parses a dotted-quad IPv4 string into its four integer octets.
+ * @param {string} address IPv4 address string
+ * @returns {[number, number, number, number] | null} Four octets, or null if invalid
+ */
+function parseIPv4Octets(address) {
+    const parts = String(address).split('.');
+    if (parts.length !== 4) {
+        return null;
+    }
+    const octets = [];
+    for (const part of parts) {
+        if (!/^\d{1,3}$/.test(part)) {
+            return null;
+        }
+        const value = Number(part);
+        if (value < 0 || value > 255) {
+            return null;
+        }
+        octets.push(value);
+    }
+    return /** @type {[number, number, number, number]} */ (octets);
+}
+
 /**
  * Checks whether a dotted-quad IPv4 address falls in an RFC 1918 private range.
  * @param {string} address IPv4 address
  * @returns {boolean} True for 10/8, 172.16/12, and 192.168/16
  */
-function isPrivateIPv4(address) {
-    const parts = String(address).split('.').map(Number);
-    if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) {
+function isRfc1918(address) {
+    const octets = parseIPv4Octets(address);
+    if (!octets) {
         return false;
     }
-    if (parts[0] === 10) {
-        return true;
+    const [a, b] = octets;
+    return a === 10
+        || (a === 172 && b >= 16 && b <= 31)
+        || (a === 192 && b === 168);
+}
+
+/**
+ * Checks whether an IPv4 address falls in 198.18.0.0/15 (benchmarking / synthetic proxy space).
+ * @param {string} address IPv4 address
+ * @returns {boolean} True when in 198.18.0.0/15
+ */
+function isBenchmarkRange(address) {
+    const octets = parseIPv4Octets(address);
+    return Boolean(octets && octets[0] === 198 && (octets[1] === 18 || octets[1] === 19));
+}
+
+/**
+ * Checks whether an IPv4 address falls in 100.64.0.0/10 (shared / overlay address space).
+ * @param {string} address IPv4 address
+ * @returns {boolean} True when in 100.64.0.0/10
+ */
+function isCgnatRange(address) {
+    const octets = parseIPv4Octets(address);
+    return Boolean(octets && octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127);
+}
+
+/**
+ * Checks whether an IPv4 address falls in 10.0.0.0/8.
+ * @param {string} address IPv4 address
+ * @returns {boolean} True when in 10.0.0.0/8
+ */
+function isTenNet(address) {
+    const octets = parseIPv4Octets(address);
+    return Boolean(octets && octets[0] === 10);
+}
+
+/**
+ * Checks whether an interface name identifies a virtual, proxy TUN, container, or overlay adapter.
+ * @param {string} iface Interface name
+ * @returns {boolean} True when virtual or overlay
+ */
+function isVirtualOverlayIface(iface) {
+    const ifaceName = String(iface || '');
+    return VIRTUAL_OVERLAY_IFACE_PATTERN.test(ifaceName) || VIRTUAL_OVERLAY_IFACE_SUBSTRING_PATTERN.test(ifaceName);
+}
+
+/**
+ * Assigns a selection tier to an interface address pair.
+ * @param {string} address IPv4 address
+ * @param {string} iface Network interface name
+ * @returns {'lan' | 'private' | 'other' | 'deprioritized'} Candidate tier
+ */
+function classifyLanCandidate(address, iface) {
+    const ifaceName = String(iface || '');
+    if (CELLULAR_WAN_IFACE_PATTERN.test(ifaceName)
+        || isVirtualOverlayIface(ifaceName)
+        || isBenchmarkRange(address)
+        || isCgnatRange(address)) {
+        return 'deprioritized';
     }
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) {
-        return true;
+    if (isRfc1918(address) && PHYSICAL_LAN_IFACE_PATTERN.test(ifaceName)) {
+        return 'lan';
     }
-    if (parts[0] === 192 && parts[1] === 168) {
-        return true;
+    if (isRfc1918(address)) {
+        return 'private';
     }
-    return false;
+    return 'other';
+}
+
+/**
+ * Derives an optional CIDR string from an interface address descriptor.
+ * @param {os.NetworkInterfaceInfo} info Interface entry
+ * @returns {string | undefined} CIDR notation when available and valid
+ */
+function deriveCandidateCidr(info) {
+    if (typeof info?.cidr === 'string' && info.cidr.trim()) {
+        return info.cidr.trim();
+    }
+    if (typeof info?.netmask === 'string') {
+        const netmask = info.netmask.trim();
+        if (ipaddr.IPv4.isValidFourPartDecimal(netmask)) {
+            const prefixLength = ipaddr.IPv4.parse(netmask).prefixLengthFromSubnetMask();
+            if (prefixLength !== null) {
+                return `${info.address}/${prefixLength}`;
+            }
+        }
+    }
+    return undefined;
 }
 
 /**
@@ -1454,16 +1691,16 @@ function isSpecificIPv4(value) {
     if (trimmed === '' || trimmed === '0.0.0.0') {
         return false;
     }
-    return trimmed.split('.').length === 4
-        && trimmed.split('.').every(part => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+    return parseIPv4Octets(trimmed) !== null;
 }
 
 /**
- * Lists this host's non-loopback IPv4 addresses. Internal and link-local
- * (`169.254.0.0/16`) entries are dropped; private-range addresses sort
- * ahead of the rest so the common LAN case surfaces first.
+ * Lists this host's non-loopback IPv4 addresses ranked by interface tier.
+ * Internal and link-local (`169.254.0.0/16`) entries are dropped; physical LAN
+ * interfaces sort ahead of generic private, other, and cellular/virtual ones,
+ * with non-10/8 addresses preferred over 10/8 within the top two tiers.
  * @param {ReturnType<import('node:os').networkInterfaces>} [interfaces] Interface map, injectable for tests
- * @returns {Array<{ address: string, iface: string }>} Candidate addresses
+ * @returns {Array<{ address: string, iface: string, tier: 'lan' | 'private' | 'other' | 'deprioritized', cidr?: string }>} Candidate addresses
  */
 export function getLanAddressCandidates(interfaces = os.networkInterfaces()) {
     const candidates = [];
@@ -1479,14 +1716,145 @@ export function getLanAddressCandidates(interfaces = os.networkInterfaces()) {
             if (String(info.address).startsWith('169.254.')) {
                 continue;
             }
-            candidates.push({ address: info.address, iface });
+            const tier = classifyLanCandidate(info.address, iface);
+            const cidr = deriveCandidateCidr(info);
+            const entry = { address: info.address, iface, tier };
+            if (cidr) {
+                entry.cidr = cidr;
+            }
+            candidates.push(entry);
         }
     }
     candidates.sort((a, b) => {
-        const privateDelta = Number(!isPrivateIPv4(a.address)) - Number(!isPrivateIPv4(b.address));
-        return privateDelta || a.iface.localeCompare(b.iface);
+        const tierDelta = LAN_TIER_ORDER[a.tier] - LAN_TIER_ORDER[b.tier];
+        if (tierDelta !== 0) {
+            return tierDelta;
+        }
+        if (a.tier === 'lan' || a.tier === 'private') {
+            const tenDelta = Number(isTenNet(a.address)) - Number(isTenNet(b.address));
+            if (tenDelta !== 0) {
+                return tenDelta;
+            }
+        }
+        if (a.iface !== b.iface) {
+            return a.iface < b.iface ? -1 : 1;
+        }
+        return 0;
     });
     return candidates;
+}
+
+/**
+ * Checks whether an IPv4 address belongs to an eligible non-cellular local interface
+ * for the demand-driven managed LAN listener.
+ * @param {string} address Candidate IPv4 address
+ * @param {ReturnType<import('node:os').networkInterfaces>} [interfaces] Interface map, injectable for tests
+ * @returns {boolean} True when eligible for managed LAN serving
+ */
+export function isManagedLanAddress(address, interfaces = os.networkInterfaces()) {
+    const target = String(address || '').trim();
+    if (!target || !(isRfc1918(target) || isCgnatRange(target)) || isBenchmarkRange(target)) {
+        return false;
+    }
+    for (const [iface, addrs] of Object.entries(interfaces ?? {})) {
+        if (!addrs || CELLULAR_WAN_IFACE_PATTERN.test(iface)) {
+            continue;
+        }
+        for (const info of addrs) {
+            const isIPv4 = info?.family === 'IPv4' || info?.family === 4;
+            if (isIPv4 && !info.internal && info.address === target) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * Checks whether a base URL targets a loopback host (`localhost`, `::1`, or `127.0.0.0/8`).
+ * @param {string | null | undefined} value URL string
+ * @returns {boolean} True when the URL hostname is loopback
+ */
+export function isLoopbackBaseUrl(value) {
+    if (value == null || String(value).trim() === '') {
+        return false;
+    }
+    let url;
+    try {
+        url = new URL(String(value).trim());
+    } catch {
+        return false;
+    }
+    const hostname = url.hostname.toLowerCase();
+    if (hostname === 'localhost' || hostname === '::1' || hostname === '[::1]') {
+        return true;
+    }
+    const octets = parseIPv4Octets(hostname);
+    return Boolean(octets && octets[0] === 127);
+}
+
+/**
+ * Builds detailed candidate base URLs a LAN peer could use to reach this server.
+ *
+ * When `options.managed` is true and the main server is loopback-only, eligible
+ * non-cellular private/overlay interface addresses are included, with only Tier 0/1
+ * (`lan` / `private`) marked `autoSelect: true`.
+ * @param {string} primaryBaseUrl Origin derived from the request
+ * @param {{ listen?: boolean, listenAddressIPv4?: string }} [cliArgs] Listen configuration
+ * @param {ReturnType<import('node:os').networkInterfaces>} [interfaces] Interface map, injectable for tests
+ * @param {{ managed?: boolean }} [options] Candidate selection options
+ * @returns {Array<{ url: string, address: string, iface: string, tier: 'lan' | 'private' | 'other' | 'deprioritized', autoSelect: boolean }>} Candidate details
+ */
+export function buildLanUrlCandidateDetails(primaryBaseUrl, cliArgs = {}, interfaces = os.networkInterfaces(), options = {}) {
+    const { managed = false } = options || {};
+    if (!cliArgs?.listen && !managed) {
+        return [];
+    }
+    let primary;
+    try {
+        primary = new URL(String(primaryBaseUrl));
+    } catch {
+        return [];
+    }
+    const pinned = String(cliArgs?.listenAddressIPv4 || '').trim();
+    const rankedCandidates = getLanAddressCandidates(interfaces);
+    if (cliArgs?.listen && isSpecificIPv4(pinned)) {
+        const match = rankedCandidates.find(candidate => candidate.address === pinned);
+        const matchingIface = match?.iface || '';
+        const url = new URL(primary.toString());
+        url.hostname = pinned;
+        return [{
+            url: url.origin,
+            address: pinned,
+            iface: matchingIface,
+            tier: classifyLanCandidate(pinned, matchingIface),
+            autoSelect: true,
+        }];
+    }
+    const seen = new Set();
+    const details = [];
+    for (const candidate of rankedCandidates) {
+        if (managed && !cliArgs?.listen && !isManagedLanAddress(candidate.address, interfaces)) {
+            continue;
+        }
+        const url = new URL(primary.toString());
+        url.hostname = candidate.address;
+        if (seen.has(url.origin)) {
+            continue;
+        }
+        seen.add(url.origin);
+        const autoSelect = cliArgs?.listen
+            ? (candidate.tier === 'lan' || candidate.tier === 'private' || candidate.tier === 'other')
+            : (candidate.tier === 'lan' || candidate.tier === 'private');
+        details.push({
+            url: url.origin,
+            address: candidate.address,
+            iface: candidate.iface,
+            tier: candidate.tier,
+            autoSelect,
+        });
+    }
+    return details;
 }
 
 /**
@@ -1506,31 +1874,7 @@ export function getLanAddressCandidates(interfaces = os.networkInterfaces()) {
  * @returns {string[]} Candidate origins, most likely first
  */
 export function buildLanBaseUrlCandidates(primaryBaseUrl, cliArgs = {}, interfaces = os.networkInterfaces()) {
-    if (!cliArgs?.listen) {
-        return [];
-    }
-    let primary;
-    try {
-        primary = new URL(String(primaryBaseUrl));
-    } catch {
-        return [];
-    }
-    const pinned = String(cliArgs.listenAddressIPv4 || '').trim();
-    const addresses = isSpecificIPv4(pinned)
-        ? [pinned]
-        : getLanAddressCandidates(interfaces).map(candidate => candidate.address);
-    const seen = new Set();
-    const candidates = [];
-    for (const address of addresses) {
-        const url = new URL(primary.toString());
-        url.hostname = address;
-        if (seen.has(url.origin)) {
-            continue;
-        }
-        seen.add(url.origin);
-        candidates.push(url.origin);
-    }
-    return candidates;
+    return buildLanUrlCandidateDetails(primaryBaseUrl, cliArgs, interfaces, { managed: false }).map(detail => detail.url);
 }
 
 

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html data-theme-luminance="dark">
 
 <head>
     <title>Luker</title>
@@ -46,8 +46,10 @@
     <link rel="stylesheet" type="text/css" href="css/world-info.css">
     <link rel="stylesheet" type="text/css" href="css/extensions-panel.css">
     <link rel="stylesheet" type="text/css" href="css/luker-studio.css">
+    <link rel="stylesheet" type="text/css" href="css/code-editor.css">
     <link rel="stylesheet" type="text/css" href="css/luker-tabs.css">
     <link rel="stylesheet" type="text/css" href="css/luker-manage-bound-presets.css">
+    <link rel="stylesheet" type="text/css" href="scripts/lens-shared/grouped-preset-select.css">
     <link rel="stylesheet" type="text/css" href="css/select2-overrides.css">
     <link rel="stylesheet" type="text/css" href="css/mobile-styles.css">
     <link rel="stylesheet" type="text/css" href="css/macros.css">
@@ -57,7 +59,10 @@
     <link rel="stylesheet" type="text/css" href="css/storage-inspector.css">
     <link rel="stylesheet" type="text/css" href="css/sync-conflicts.css">
     <link rel="stylesheet" type="text/css" href="css/media-deletion-dialog.css">
-    <link rel="icon" type="image/x-icon" href="favicon.ico">
+    <link rel="mask-icon" href="favicon.svg" color="#000000">
+    <link rel="alternate icon" class="js-site-favicon" type="image/png" href="favicon.png">
+    <link rel="icon" class="js-site-favicon" type="image/svg+xml" href="favicon.svg">
+    <script type="module" src="scripts/favicon-theme.js"></script>
     <!-- Scripts are loaded at the end of the body to improve page load speed -->
 </head>
 
@@ -860,20 +865,6 @@
                                         <div class="fa-solid fa-circle-chevron-down inline-drawer-icon down"></div>
                                     </div>
                                     <div class="inline-drawer-content">
-                                        <div class="range-block m-t-1">
-                                            <div class="range-block-title openai_restorable">
-                                                <span data-i18n="Impersonation prompt">Impersonation prompt</span>
-                                                <div id="impersonation_prompt_restore" data-i18n="[title]Restore default prompt" title="Restore default prompt" class="right_menu_button">
-                                                    <div class="fa-solid fa-clock-rotate-left"></div>
-                                                </div>
-                                            </div>
-                                            <div class="toggle-description justifyLeft" data-i18n="Prompt that is used for Impersonation function">
-                                                Prompt that is used for Impersonation function
-                                            </div>
-                                            <div class="wide100p">
-                                                <textarea id="impersonation_prompt_textarea" class="text_pole textarea_compact autoSetHeight" name="impersonation_prompt" rows="3" placeholder="&mdash;"></textarea>
-                                            </div>
-                                        </div>
                                         <div class="range-block m-t-1">
                                             <div class="range-block-title openai_restorable">
                                                 <span data-i18n="World Info Format Template">World Info format template</span>
@@ -2218,11 +2209,6 @@
                                                 <i class="editor_maximize fa-solid fa-maximize right_menu_button" data-for="claude_assistant_prefill" title="Expand the editor" data-i18n="[title]Expand the editor"></i>
                                             </div>
                                             <textarea id="claude_assistant_prefill" class="text_pole textarea_compact autoSetHeight" name="assistant_prefill" rows="2" data-i18n="[placeholder]Start Claude's answer with..." placeholder="Start Claude's answer with..."></textarea>
-                                            <div class="flex-container alignItemsCenter">
-                                                <span id="claude_assistant_impersonation_text" data-i18n="Assistant Impersonation Prefill">Assistant Impersonation Prefill</span>
-                                                <i class="editor_maximize fa-solid fa-maximize right_menu_button" data-for="claude_assistant_impersonation" title="Expand the editor" data-i18n="[title]Expand the editor"></i>
-                                            </div>
-                                            <textarea id="claude_assistant_impersonation" class="text_pole textarea_compact autoSetHeight" name="assistant_impersonation" rows="2" data-i18n="[placeholder]Start Claude's answer with..." placeholder="Start Claude's answer with..."></textarea>
                                         </div>
                                         <div id="claude_function_prefill_warning">
                                             <i class="fa-solid fa-circle-info"></i>
@@ -5176,6 +5162,19 @@
                             </select>
                         </div>
                         <small id="version_display"></small>
+                        <div id="luker_update_controls" class="flex-container alignitemscenter" hidden style="display: none;">
+                            <label for="luker_update_ring" class="margin0" data-i18n="Update Channel">Update Channel</label>
+                            <select id="luker_update_ring" class="margin0 text_pole widthNatural">
+                                <option value="" disabled selected data-i18n="Not set">Not set</option>
+                                <option value="release" data-i18n="Release">Release</option>
+                                <option value="prerelease" data-i18n="Pre-release">Pre-release</option>
+                                <option value="dev" data-i18n="Dev">Dev</option>
+                            </select>
+                            <button id="luker_check_update_button" type="button" class="menu_button menu_button_icon margin0">
+                                <i class="fa-fw fa-solid fa-arrows-rotate"></i>
+                                <span data-i18n="Check for Updates">Check for Updates</span>
+                            </button>
+                        </div>
                     </div>
                     <div name="UserSettingsRowTwo" class="flex-container flexFlowRow">
                         <div id="account_controls" class="flex-container">
@@ -5199,6 +5198,7 @@
                                     <div class="debug-menu-item debug-menu-toggle" role="menuitemcheckbox" aria-checked="false" data-debug-toggle="1" data-debug-action="toggle-frontend-debug-log" data-i18n="Frontend debug logs">Frontend debug logs</div>
                                     <div class="debug-menu-item debug-menu-toggle luker-android-only" role="menuitemcheckbox" aria-checked="false" data-debug-toggle="1" data-debug-action="toggle-android-debug-recording" data-i18n="Android debug recording">Android debug recording</div>
                                     <div class="debug-menu-item" role="menuitem" data-debug-action="capture-heap" data-i18n="Capture Memory Snapshot" hidden>Capture Memory Snapshot</div>
+                                    <div class="debug-menu-item" role="menuitem" data-debug-action="capture-node-heap" data-i18n="Capture Backend Memory Snapshot" hidden>Capture Backend Memory Snapshot</div>
                                     <div class="debug-menu-item" role="menuitem" data-debug-action="toggle-perf-recording" data-i18n="Start Performance Recording" hidden>Start Performance Recording</div>
                                 </div>
                             </div>
@@ -5484,10 +5484,6 @@
                                     <input id="luker_open_external_links_in_browser" type="checkbox" />
                                     <small data-i18n="Open external links in the system browser">Open external links in the system browser</small>
                                 </label>
-                                <label for="luker_check_beta_updates" class="checkbox_label" title="Include beta and RC releases in update checks." data-i18n="[title]Include beta and RC releases in update checks.">
-                                    <input id="luker_check_beta_updates" type="checkbox" />
-                                    <small data-i18n="Check for pre-release updates">Check for pre-release updates</small>
-                                </label>
                             </div>
                         </div>
                     </div>
@@ -5657,7 +5653,7 @@
                             <div id="CustomCSS-block" class="flex-container flexFlowColumn">
                                 <h4 class="title_restorable" title="Apply a custom CSS style to all of the ST GUI." data-i18n="[title]Apply a custom CSS style to all of the ST GUI">
                                     <span data-i18n="Custom CSS">Custom CSS</span>
-                                    <i class="editor_maximize fa-solid fa-maximize right_menu_button" data-for="customCSS" title="Expand the editor" data-i18n="[title]Expand the editor"></i>
+                                    <i id="customCSS_maximize" class="custom_css_maximize fa-solid fa-maximize right_menu_button" data-for="customCSS" title="Expand the editor" data-i18n="[title]Expand the editor"></i>
                                 </h4>
                                 <div id="customCSS_builtin_notice" class="flex-container flexFlowColumn gap5 displayNone">
                                     <small class="text_muted" data-i18n="Built-in theme styles are read-only and stay updated with Luker. Create an editable copy to customize CSS.">Built-in theme styles are read-only and stay updated with Luker. Create an editable copy to customize CSS.</small>
@@ -5667,7 +5663,7 @@
                                     </div>
                                 </div>
                                 <div id="CustomCSS-textAreaBlock" class="flex-container flexnowrap alignitemscenter">
-                                    <textarea id="customCSS" class="text_pole margin0 margin-r5 textarea_compact monospace" rows="8"></textarea>
+                                    <div id="customCSS" class="luker_custom_css_editor margin0 margin-r5" data-code-editor="css" role="region" aria-label="Custom CSS"></div>
                                 </div>
                             </div>
                         </div>
@@ -5743,12 +5739,52 @@
                                         Quick "Continue" button
                                     </small>
                                 </label>
-                                <label class="checkbox_label" for="quick_impersonate" title="Show a button in the input area to ask the AI to impersonate your character for a single message." data-i18n="[title]Show a button in the input area to ask the AI to impersonate your character for a single message">
-                                    <input id="quick_impersonate" type="checkbox" />
-                                    <small data-i18n="Quick 'Impersonate' button">
-                                        Quick "Impersonate" button
-                                    </small>
-                                </label>
+                                <div id="impersonate_settings_block" class="inline-drawer wide100p flexFlowColumn">
+                                    <div class="inline-drawer-toggle inline-drawer-header userSettingsInnerExpandable" title="Impersonate settings" data-i18n="[title]Impersonate settings">
+                                        <b><span data-i18n="Impersonate">Impersonate</span></b>
+                                        <div class="fa-solid fa-circle-chevron-down inline-drawer-icon down"></div>
+                                    </div>
+                                    <div class="inline-drawer-content">
+                                        <div class="impersonate_settings_form flex-container flexFlowColumn">
+                                            <label class="checkbox_label" for="quick_impersonate" title="Show a button in the input area to ask the AI to impersonate your character for a single message." data-i18n="[title]Show a button in the input area to ask the AI to impersonate your character for a single message">
+                                                <input id="quick_impersonate" type="checkbox" />
+                                                <small data-i18n="Quick 'Impersonate' button">
+                                                    Quick "Impersonate" button
+                                                </small>
+                                            </label>
+                                            <div class="impersonate_settings_field flex-container flexFlowColumn">
+                                                <label for="impersonate_api_preset">
+                                                    <small data-i18n="Connection profile">Connection profile</small>
+                                                </label>
+                                                <select id="impersonate_api_preset" class="text_pole"></select>
+                                            </div>
+                                            <div class="impersonate_settings_field flex-container flexFlowColumn">
+                                                <label for="impersonate_llm_preset">
+                                                    <small data-i18n="Chat completion preset">Chat completion preset</small>
+                                                </label>
+                                                <select id="impersonate_llm_preset" class="text_pole"></select>
+                                                <div class="impersonate_settings_actions flex-container">
+                                                    <button type="button" id="impersonate_view_builtin_preset" class="menu_button menu_button_small" data-i18n="View built-in plugin-only">View built-in plugin-only</button>
+                                                    <button type="button" id="impersonate_derive_preset" class="menu_button menu_button_small" data-i18n="Derive from an existing preset">Derive from an existing preset</button>
+                                                </div>
+                                            </div>
+                                            <div class="impersonate_settings_field flex-container flexFlowColumn">
+                                                <div class="range-block-title openai_restorable">
+                                                    <label for="impersonate_prompt">
+                                                        <small data-i18n="Impersonation prompt">Impersonation prompt</small>
+                                                    </label>
+                                                    <div id="impersonate_prompt_restore" data-i18n="[title]Restore default prompt" title="Restore default prompt" class="right_menu_button" role="button" tabindex="0">
+                                                        <div class="fa-solid fa-clock-rotate-left"></div>
+                                                    </div>
+                                                </div>
+                                                <div class="toggle-description justifyLeft" data-i18n="Prompt that is used for Impersonation function">
+                                                    Prompt that is used for Impersonation function
+                                                </div>
+                                                <textarea id="impersonate_prompt" class="text_pole textarea_compact" rows="4" placeholder="&mdash;"></textarea>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
                                 <div class="checkbox-container flex-container">
                                     <label class="checkbox_label" for="swipes-checkbox" title="Show arrow buttons on the last in-chat message to generate alternative AI responses. Both PC and mobile." data-i18n="[title]Show arrow buttons on the last in-chat message to generate alternative AI responses. Both PC and mobile">
                                         <input id="swipes-checkbox" type="checkbox" />
@@ -8709,10 +8745,15 @@
                 <i class="fa-lg fa-solid fa-repeat"></i>
                 <span data-i18n="Regenerate">Regenerate</span>
             </a>
-            <a id="option_impersonate" title="Ask AI to write your message for you" data-i18n="[title]Ask AI to write your message for you">
-                <i class="fa-lg fa-solid fa-user-secret"></i>
-                <span data-i18n="Impersonate">Impersonate</span>
-            </a>
+            <div class="option-impersonate-row">
+                <a id="option_impersonate" title="Ask AI to write your message for you" data-i18n="[title]Ask AI to write your message for you">
+                    <i class="fa-lg fa-solid fa-user-secret"></i>
+                    <span data-i18n="Impersonate">Impersonate</span>
+                </a>
+                <button type="button" id="option_impersonate_settings" class="option-impersonate-settings" title="Impersonate settings" data-i18n="[title]Impersonate settings">
+                    <i class="fa-solid fa-gear"></i>
+                </button>
+            </div>
             <a id="option_continue" title="Continue the last message" data-i18n="[title]Continue the last message">
                 <i class="fa-lg fa-solid fa-arrow-right"></i>
                 <span data-i18n="Continue">Continue</span>

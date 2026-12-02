@@ -1,4 +1,7 @@
-import { importPresetExample, openPresetDerivation, PRESET_EXAMPLES } from '../../lens-shared/preset-examples.js';
+import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
+import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
+import { buildPluginGroupedPresetModel, getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
+import { enhanceGroupedPresetSelect } from '../../lens-shared/grouped-preset-select.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
 import { buildCeaSummaryModel } from './behavior-summary-model.js';
@@ -63,7 +66,7 @@ export function createCharacterEditorUi(deps) {
             <label for="cea_sync_llm_preset">${escapeHtml(i18n('Iteration AI prompt preset (params + prompt)'))}</label>
             <select id="cea_sync_llm_preset" class="text_pole"></select>
             <div class="cea_row cea_preset_actions">
-                <div class="menu_button menu_button_small" id="cea_import_preset_example">${escapeHtml(i18n('Import example'))}</div>
+                <div class="menu_button menu_button_small" id="cea_view_builtin_preset">${escapeHtml(i18n('View built-in plugin-only'))}</div>
                 <div class="menu_button menu_button_small" id="cea_derive_preset">${escapeHtml(i18n('Derive from an existing preset'))}</div>
             </div>
             <label for="cea_sync_api_preset">${escapeHtml(i18n('Iteration AI API preset (Connection profile)'))}</label>
@@ -103,6 +106,7 @@ export function createCharacterEditorUi(deps) {
         return {
             requestApiPresetName: readValue('#cea_sync_api_preset', settings.requestApiPresetName),
             requestLlmPresetName: readValue('#cea_sync_llm_preset', settings.requestLlmPresetName),
+            presets: getOpenAIPresetNames(getContext()),
             toolCallRetryMax: readValue('#cea_tool_retries', settings.toolCallRetryMax ?? defaultSettings.toolCallRetryMax),
             i18n,
         };
@@ -165,15 +169,33 @@ export function createCharacterEditorUi(deps) {
 
         root.off('.cea');
 
-        root.on('click.cea', '#cea_import_preset_example', async () => {
+        const llmSelectEl = root.find('#cea_sync_llm_preset')[0];
+        if (typeof HTMLSelectElement !== 'undefined' && llmSelectEl instanceof HTMLSelectElement) {
+            enhanceGroupedPresetSelect(llmSelectEl, {
+                resolveModel: (val) => buildPluginGroupedPresetModel(getContext(), null, {
+                    selectedName: val,
+                    mode: 'root',
+                    defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                    missingLabel: i18n('(missing)'),
+                    translate: i18n,
+                }),
+                translate: i18n,
+            });
+        }
+
+        root.on('click.cea', '#cea_view_builtin_preset', async () => {
             try {
-                const ok = await importPresetExample(PRESET_EXAMPLES.pluginOnly);
-                if (!ok) return;
-                const settings = getSettings();
-                settings.requestLlmPresetName = PRESET_EXAMPLES.pluginOnly;
-                saveSettingsDebounced();
-                refreshPresetSelectors(root, getContext(), settings);
-                summaryHandle?.refresh?.();
+                await openBuiltinPresetViewer(BUILTIN_PRESET_REFS.pluginOnly, {
+                    deriveMode: 'jailbreak-only',
+                    context: getContext(),
+                    onCopied: (savedName) => {
+                        const settings = getSettings();
+                        settings.requestLlmPresetName = savedName;
+                        saveSettingsDebounced();
+                        refreshPresetSelectors(root, getContext(), settings);
+                        summaryHandle?.refresh?.();
+                    },
+                });
             } catch (err) {
                 toastr.error(String(err?.message || err));
             }
@@ -181,7 +203,10 @@ export function createCharacterEditorUi(deps) {
 
         root.on('click.cea', '#cea_derive_preset', async () => {
             try {
-                await openPresetDerivation('jailbreak-only');
+                await openPresetDerivation('jailbreak-only', {
+                    referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
+                    workbench: getContext()?.workbench,
+                });
             } catch (err) {
                 toastr.error(String(err?.message || err));
             }

@@ -1,5 +1,6 @@
 import { describe, test, expect } from '@jest/globals';
-import { pickCallbackBaseUrl, selfCallback } from '../../src/sync/backends/lan/callback.js';
+import http from 'node:http';
+import { checkPairCallback, pickCallbackBaseUrl, selfCallback } from '../../src/sync/backends/lan/callback.js';
 
 describe('callback address', () => {
     test('a listed URL whose host is the remote address wins', () => {
@@ -24,5 +25,43 @@ describe('callback address', () => {
         expect(selfCallback({ port: 8000, ssl: false, listen: false })).toEqual({ scheme: 'http', port: 8000, baseUrls: ['http://127.0.0.1:8000'] });
         expect(selfCallback({ port: 8443, ssl: true, listen: false }).scheme).toBe('https');
         expect(selfCallback({})).toBeNull();
+    });
+    test('selfCallback deduplicates loopback and managedBaseUrls', () => {
+        expect(selfCallback(
+            { port: 8000, ssl: false, listen: false },
+            { managedBaseUrls: ['http://192.168.43.1:8000', 'http://127.0.0.1:8000', 'http://192.168.43.1:8000'] },
+        )).toEqual({
+            scheme: 'http',
+            port: 8000,
+            baseUrls: ['http://127.0.0.1:8000', 'http://192.168.43.1:8000'],
+        });
+    });
+    test('checkPairCallback throws PEER_CALLBACK_FORBIDDEN with host:port detail on HTTP 403 HTML', async () => {
+        const stub = http.createServer((_req, res) => {
+            res.writeHead(403, { 'Content-Type': 'text/html' });
+            res.end('<html><body>403 Forbidden</body></html>');
+        });
+        await new Promise(resolve => stub.listen(0, '127.0.0.1', resolve));
+        const { port } = stub.address();
+        const owner = { getCurrentProfile: async () => ({ enabled: true, admin: true }) };
+        try {
+            await expect(checkPairCallback({ owner, baseUrl: `http://127.0.0.1:${port}` })).rejects.toMatchObject({
+                code: 'PEER_CALLBACK_FORBIDDEN',
+                detail: `127.0.0.1:${port}`,
+            });
+        } finally {
+            await new Promise(resolve => stub.close(resolve));
+        }
+    });
+    test('checkPairCallback attaches host:port detail when unreachable', async () => {
+        const closed = http.createServer();
+        await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve));
+        const { port } = closed.address();
+        await new Promise(resolve => closed.close(resolve));
+        const owner = { getCurrentProfile: async () => ({ enabled: true, admin: true }) };
+        await expect(checkPairCallback({ owner, baseUrl: `http://127.0.0.1:${port}` })).rejects.toMatchObject({
+            code: 'PEER_CALLBACK_UNREACHABLE',
+            detail: `127.0.0.1:${port}`,
+        });
     });
 });

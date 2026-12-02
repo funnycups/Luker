@@ -79,6 +79,14 @@ export function __resetRegexApiCacheForTests() {
  */
 const PLUGIN_FLOOR_PROVENANCE_FIELD = 'sourceFloorIndex';
 
+/**
+ * Internal-only opt-out flag (`applyPluginRegex: false`) allowing callers
+ * to mark synthesized/replayed messages that must skip plugin-lane regex
+ * cooking. Never present on any message returned by
+ * {@link applyPluginLaneRegex}.
+ */
+const PLUGIN_REGEX_OPT_OUT_FIELD = 'applyPluginRegex';
+
 function normalizeRole(role) {
     return String(role ?? '').trim().toLowerCase();
 }
@@ -110,6 +118,7 @@ export function markPluginFloorMessage(message, sourceFloorIndex) {
 function rebuildWithoutProvenance(message) {
     const copy = { ...message };
     delete copy[PLUGIN_FLOOR_PROVENANCE_FIELD];
+    delete copy[PLUGIN_REGEX_OPT_OUT_FIELD];
     return copy;
 }
 
@@ -120,19 +129,21 @@ function rebuildWithoutProvenance(message) {
  * Per message:
  *   - carries a finite numeric provenance marker → passed through
  *     UNCOOKED (it was already regexed upstream);
+ *   - carries explicit `applyPluginRegex: false` → passed through
+ *     UNCOOKED (caller opted out, e.g. multi-turn tool replay messages);
  *   - role `user`/`assistant` with string content →
  *     `content = applyRegex(content, placement, { isPluginInput: true })`
  *     (no `depth`: filtering by depth is disabled rather than guessed);
  *   - any other role (`system`, `tool`, ...) or non-string content →
  *     untouched.
  *
- * Every returned message is rebuilt WITHOUT the provenance marker, so it
- * stays internal-only and cannot reach network payloads. All other
- * fields are preserved.
+ * Every returned message is rebuilt WITHOUT the provenance marker or the
+ * `applyPluginRegex` opt-out flag, so internal markers cannot reach
+ * network payloads. All other fields are preserved.
  *
  * When the regex API isn't reachable (no ctx, or bare unit tests without
  * a Luker stub), messages degrade gracefully: text stays raw but markers
- * are still stripped.
+ * and opt-out flags are still stripped.
  *
  * @param {Array} messages — normalized `{ role, content, ... }` messages
  * @param {{ applyRegex?: Function }} [overrides] — optional engine
@@ -163,6 +174,9 @@ export function applyPluginLaneRegex(messages, overrides = {}) {
         }
         const out = rebuildWithoutProvenance(message);
         if (Number.isFinite(message[PLUGIN_FLOOR_PROVENANCE_FIELD])) {
+            return out;
+        }
+        if (message[PLUGIN_REGEX_OPT_OUT_FIELD] === false) {
             return out;
         }
         const placement = placementForRole(placementEnum, normalizeRole(out.role));

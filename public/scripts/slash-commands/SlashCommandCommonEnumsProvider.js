@@ -1,4 +1,4 @@
-import { chat_metadata, characters, substituteParams, chat, extension_prompt_roles, extension_prompt_types, name2, neutralCharacterName } from '../../script.js';
+import { chat_metadata, characters, getCharacterName, substituteParams, chat, extension_prompt_roles, extension_prompt_types, name2, neutralCharacterName } from '../../script.js';
 import { extension_settings } from '../extensions.js';
 import { getGroupMembers, groups } from '../group-chats.js';
 import { power_user } from '../power-user.js';
@@ -197,7 +197,7 @@ export const commonEnumProviders = {
      */
     characters: (mode = 'all') => () => {
         return [
-            ...['all', 'character'].includes(mode) ? characters.map(char => new SlashCommandEnumValue(char.name, null, enumTypes.name, enumIcons.character)) : [],
+            ...['all', 'character'].includes(mode) ? characters.map(char => new SlashCommandEnumValue(getCharacterName(char), null, enumTypes.name, enumIcons.character)) : [],
             ...['all', 'group'].includes(mode) ? groups.map(group => new SlashCommandEnumValue(group.name, null, enumTypes.qr, enumIcons.group)) : [],
             ...(name2 === neutralCharacterName) ? [new SlashCommandEnumValue(neutralCharacterName, null, enumTypes.name, '🥸')] : [],
         ];
@@ -209,7 +209,7 @@ export const commonEnumProviders = {
      * @param {string?} groupId - The id of the group - pass in `undefined` to use the current active group
      * @returns {() =>SlashCommandEnumValue[]}
      */
-    groupMembers: (groupId = undefined) => () => getGroupMembers(groupId).map((character, index) => new SlashCommandEnumValue(String(index), character.name, enumTypes.enum, enumIcons.character)),
+    groupMembers: (groupId = undefined) => () => getGroupMembers(groupId).map((character, index) => new SlashCommandEnumValue(String(index), getCharacterName(character), enumTypes.enum, enumIcons.character)),
 
     /**
      * All possible personas

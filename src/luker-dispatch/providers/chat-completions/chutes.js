@@ -12,6 +12,7 @@ import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
+import { normalizeChatRequest } from '../../../../public/scripts/lib/provider-capabilities.js';
 
 const API_CHUTES = 'https://llm.chutes.ai/v1';
 
@@ -89,6 +90,7 @@ export async function dispatchChutes(ctx) {
             'Content-Type': 'application/json',
             'Authorization': 'Bearer ' + apiKey,
         };
+        normalizeChatRequest(requestBody, { source: 'chutes', model: body.model, reasoningActive: bodyParams.enable_thinking });
         applyAdditionalParameters(requestBody, headers, body);
         ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(headers, apiKey, ['authorization']), requestBody);
 

@@ -5,17 +5,17 @@
  * chat by `chatKey`:
  *
  *   1. `latestAnchorMap` — a copy of the floor-state data namespace
- *      (`{ playableFloor → snapshot }`) that the UI / panel rendering
- *      paths read synchronously. It is rebuilt after every orchestration
+ *      (`{ chatIndex → snapshot }`) that the UI / panel rendering paths
+ *      read synchronously. It is rebuilt after every orchestration
  *      commit, after every chat-structural event, and on chat change.
  *      A null value means "no chat is loaded"; an empty object means
  *      "loaded but no anchors yet".
  *
  *   2. `latestOrchestrationSnapshot` — the single anchor entry that is
  *      currently "active" for capsule injection. Picked by
- *      `pickLatestValidSnapshot` (highest playable floor whose anchor
- *      message still exists and whose stored content hash matches the
- *      live message). Falls to null when no entry is valid.
+ *      `pickLatestValidSnapshot` (highest 0-based chat index whose
+ *      anchor message still exists and whose stored content hash matches
+ *      the live message). Falls to null when no entry is valid.
  *
  * Both state slots are cleared together by `clearCacheForChatChange`
  * when the page chat key transitions away from the cached chat.
@@ -32,11 +32,11 @@
  */
 
 import {
-    buildLastUserAnchor,
+    buildLastUserAnchorFromMessages,
     compactStageOutputs,
-    getPlayableMessageAt,
+    getAnchorMessageAt,
     isStoredOrchestrationSnapshotValidForMessages,
-    normalizeAnchorPlayableFloor,
+    normalizeAnchorChatIndex,
 } from './anchors.js';
 import {
     commitAnchorSnapshot,
@@ -101,20 +101,21 @@ export function getLoadedAnchorMap(context) {
 export function getLoadedOrchestrationHistoryAnchors(context) {
     const map = getLoadedAnchorMap(context);
     return Object.keys(map)
-        .map(Number)
-        .filter((value) => Number.isInteger(value) && value > 0)
+        .map(normalizeAnchorChatIndex)
+        .filter((value) => value >= 0)
         .sort((a, b) => a - b);
 }
 
 export function setLatestOrchestrationSnapshotFromPick(chatKey, pick) {
     const normalizedChatKey = String(chatKey || '').trim();
-    if (!normalizedChatKey || !pick) {
+    const anchorChatIndex = normalizeAnchorChatIndex(pick?.chatIndex);
+    if (!normalizedChatKey || !pick || anchorChatIndex < 0) {
         latestOrchestrationSnapshot = null;
         return;
     }
     latestOrchestrationSnapshot = {
         chatKey: normalizedChatKey,
-        anchorPlayableFloor: normalizeAnchorPlayableFloor(pick.playableFloor),
+        anchorChatIndex,
         anchorHash: String(pick.snapshot?.anchorHash || '').trim(),
         capsuleText: String(pick.snapshot?.capsuleText || '').trim(),
         stageOutputs: Array.isArray(pick.snapshot?.stageOutputs)
@@ -143,8 +144,8 @@ export function refreshActiveSnapshotFromCache(context) {
 
 /**
  * Read the floor-state data namespace, run the legacy migration if a
- * pre-floor-state chat is being opened for the first time, and refresh
- * the in-memory caches that drive UI rendering.
+ * pre-v2 chat is being opened for the first time, and refresh the
+ * in-memory caches that drive UI rendering.
  *
  * Safe to call repeatedly — the migration is idempotent and the
  * floor-state instance shares its ready gate so concurrent calls
@@ -183,12 +184,14 @@ export function getLatestOrchestrationEntry(context) {
     if (String(latestOrchestrationSnapshot.chatKey || '') !== String(chatKey || '')) {
         return null;
     }
+    const anchorChatIndex = normalizeAnchorChatIndex(latestOrchestrationSnapshot.anchorChatIndex);
     const injectedText = String(latestOrchestrationSnapshot.capsuleText || '').trim();
-    if (!injectedText) {
+    if (anchorChatIndex < 0 || !injectedText) {
         return null;
     }
     return {
-        anchorPlayableFloor: normalizeAnchorPlayableFloor(latestOrchestrationSnapshot.anchorPlayableFloor),
+        anchorChatIndex,
+        anchorFloor: anchorChatIndex + 1,
         injectedText,
     };
 }
@@ -203,7 +206,10 @@ export function canReuseLatestOrchestrationSnapshot(chatKey, anchor) {
     if (String(latestOrchestrationSnapshot.chatKey || '') !== String(chatKey || '')) {
         return false;
     }
-    return normalizeAnchorPlayableFloor(latestOrchestrationSnapshot.anchorPlayableFloor) === normalizeAnchorPlayableFloor(anchor.playableFloor)
+    const storedIndex = normalizeAnchorChatIndex(latestOrchestrationSnapshot.anchorChatIndex);
+    const candidateIndex = normalizeAnchorChatIndex(anchor.chatIndex);
+    return storedIndex >= 0
+        && storedIndex === candidateIndex
         && String(latestOrchestrationSnapshot.anchorHash || '') === String(anchor.hash || '');
 }
 
@@ -223,10 +229,10 @@ export function canReuseLatestOrchestrationSnapshot(chatKey, anchor) {
  */
 export async function storeCompletedOrchestrationSnapshot(context, anchor, capsuleText, stageOutputs) {
     const chatKey = getChatKey(context);
-    const anchorPlayableFloor = normalizeAnchorPlayableFloor(anchor?.playableFloor);
+    const anchorChatIndex = normalizeAnchorChatIndex(anchor?.chatIndex);
     const anchorHash = String(anchor?.hash || '').trim();
     const nextCapsuleText = String(capsuleText || '').trim();
-    if (!chatKey || !anchorPlayableFloor || !anchorHash || !nextCapsuleText) {
+    if (!chatKey || anchorChatIndex < 0 || !anchorHash || !nextCapsuleText) {
         return null;
     }
 
@@ -241,10 +247,10 @@ export async function storeCompletedOrchestrationSnapshot(context, anchor, capsu
         throw new Error(`Failed to persist orchestration snapshot (${result.reason}): ${result.hint}`);
     }
 
-    const map = { ...getLoadedAnchorMap(context), [anchorPlayableFloor]: nextSnapshot };
+    const map = { ...getLoadedAnchorMap(context), [anchorChatIndex]: nextSnapshot };
     setLatestAnchorMap(chatKey, map);
     setLatestOrchestrationSnapshotFromPick(chatKey, {
-        playableFloor: anchorPlayableFloor,
+        chatIndex: anchorChatIndex,
         snapshot: nextSnapshot,
     });
     return latestOrchestrationSnapshot;
@@ -264,7 +270,7 @@ function shallowEqualActiveSnapshots(left, right) {
     if (!left && !right) return true;
     if (!left || !right) return false;
     return String(left.chatKey || '') === String(right.chatKey || '')
-        && Number(left.anchorPlayableFloor || 0) === Number(right.anchorPlayableFloor || 0)
+        && normalizeAnchorChatIndex(left.anchorChatIndex) === normalizeAnchorChatIndex(right.anchorChatIndex)
         && String(left.anchorHash || '') === String(right.anchorHash || '')
         && String(left.capsuleText || '') === String(right.capsuleText || '');
 }
@@ -315,20 +321,19 @@ export async function refreshOrchestratorStateAfterStructuralEvent(context) {
  * @returns {Promise<{ ok: boolean, reason?: string, hint?: string }>}
  */
 export async function persistEditedSnapshotToFloorState(context, snapshot) {
-    const anchorPlayableFloor = normalizeAnchorPlayableFloor(snapshot?.anchorPlayableFloor);
-    if (!anchorPlayableFloor) {
-        return makeStateError(STATE_ERROR_REASONS.VALIDATION_ARGS, 'snapshot anchorPlayableFloor missing or invalid');
+    const anchorChatIndex = normalizeAnchorChatIndex(snapshot?.anchorChatIndex);
+    if (anchorChatIndex < 0) {
+        return makeStateError(STATE_ERROR_REASONS.VALIDATION_ARGS, 'snapshot anchorChatIndex missing or invalid');
     }
     const messages = Array.isArray(context?.chat) ? context.chat : [];
-    const target = getPlayableMessageAt(messages, anchorPlayableFloor);
+    const target = getAnchorMessageAt(messages, anchorChatIndex);
     if (!target?.message || !target.message.is_user) {
-        return makeStateError(STATE_ERROR_REASONS.VALIDATION_TARGET, 'anchored user message no longer present at playable floor');
+        return makeStateError(STATE_ERROR_REASONS.VALIDATION_TARGET, 'anchored user message no longer present at chat index');
     }
     const swipeIdRaw = target.message.swipe_id;
     const swipeId = Number.isInteger(swipeIdRaw) && swipeIdRaw >= 0 ? swipeIdRaw : 0;
     const anchor = {
-        playableFloor: anchorPlayableFloor,
-        chatIndex: target.index,
+        chatIndex: anchorChatIndex,
         swipeId,
         hash: String(snapshot?.anchorHash || ''),
     };
@@ -341,7 +346,7 @@ export async function persistEditedSnapshotToFloorState(context, snapshot) {
     if (!result.ok) return result;
     const chatKey = getChatKey(context);
     if (chatKey) {
-        const map = { ...getLoadedAnchorMap(context), [anchorPlayableFloor]: dataSnapshot };
+        const map = { ...getLoadedAnchorMap(context), [anchorChatIndex]: dataSnapshot };
         setLatestAnchorMap(chatKey, map);
     }
     return { ok: true };
@@ -352,6 +357,11 @@ export async function persistEditedSnapshotToFloorState(context, snapshot) {
  * valid for the current chat array. Used by runtime modules to inject
  * the previous orchestration into a node prompt prelude.
  *
+ * Both the current anchor and historical snapshot validation read from
+ * the same message source (preferring raw `context.chat` over
+ * regex-transformed `payload.coreChat`) so prompt-only regexes, hidden
+ * floors, and visibility windows never cause hash mismatches.
+ *
  * Caches the result on `payload.__lukerOrchPreviousCapsuleText` so the
  * function can be called multiple times within a single orchestration
  * run without rescanning the anchor map.
@@ -360,25 +370,24 @@ export async function getPreviousOrchestrationCapsuleText(context, payload) {
     if (payload && typeof payload === 'object' && Object.prototype.hasOwnProperty.call(payload, '__lukerOrchPreviousCapsuleText')) {
         return String(payload.__lukerOrchPreviousCapsuleText || '');
     }
+    const contextMessages = Array.isArray(context?.chat) ? context.chat : [];
     const coreMessages = Array.isArray(payload?.coreChat) ? payload.coreChat : [];
+    const messages = contextMessages.length > 0 ? contextMessages : coreMessages;
     const chatKey = getChatKey(context);
-    const currentAnchor = buildLastUserAnchor(context, coreMessages);
-    const currentAnchorPlayableFloor = normalizeAnchorPlayableFloor(currentAnchor?.playableFloor);
-    if (!chatKey || !currentAnchorPlayableFloor) {
+    const currentAnchor = buildLastUserAnchorFromMessages(messages);
+    const currentAnchorChatIndex = normalizeAnchorChatIndex(currentAnchor?.chatIndex);
+    if (!chatKey || currentAnchorChatIndex < 0) {
         return '';
     }
 
-    const messages = coreMessages.length > 0
-        ? coreMessages
-        : (Array.isArray(context?.chat) ? context.chat : []);
     const candidateAnchors = getLoadedOrchestrationHistoryAnchors(context)
-        .filter(anchorPlayableFloor => anchorPlayableFloor < currentAnchorPlayableFloor)
+        .filter(anchorChatIndex => anchorChatIndex < currentAnchorChatIndex)
         .sort((left, right) => right - left);
 
     const anchorMap = getLoadedAnchorMap(context);
-    for (const anchorPlayableFloor of candidateAnchors) {
-        const snapshot = anchorMap[anchorPlayableFloor];
-        if (!snapshot || !isStoredOrchestrationSnapshotValidForMessages(anchorPlayableFloor, snapshot, messages)) {
+    for (const anchorChatIndex of candidateAnchors) {
+        const snapshot = anchorMap[anchorChatIndex];
+        if (!snapshot || !isStoredOrchestrationSnapshotValidForMessages(anchorChatIndex, snapshot, messages)) {
             continue;
         }
         const previousCapsuleText = String(snapshot.capsuleText || '').trim();

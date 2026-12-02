@@ -117,6 +117,12 @@ export async function startComfyMock({ loraNames = [] } = {}) {
             respondJson(200, objectInfo());
             return;
         }
+        if (pathname.startsWith('/object_info/') && req.method === 'GET') {
+            const nodeClass = decodeURIComponent(pathname.slice('/object_info/'.length));
+            const all = objectInfo();
+            respondJson(200, Object.hasOwn(all, nodeClass) ? { [nodeClass]: all[nodeClass] } : {});
+            return;
+        }
         if (pathname === '/upload/image' && req.method === 'POST') {
             const filenameMatch = /filename="([^"]+)"/.exec(rawBuffer.toString('latin1'));
             const originalFilename = filenameMatch ? filenameMatch[1] : `ref_${uploads.length + 1}.png`;

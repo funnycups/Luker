@@ -6,6 +6,7 @@ import ipRegex from 'ip-regex';
 import { decode } from 'html-entities';
 import { readSecret, SECRET_KEYS } from './secrets.js';
 import { trimV1 } from '../util.js';
+import { redactError, redactText } from '../util/redact.js';
 import { setAdditionalHeaders } from '../additional-headers.js';
 import { getUntrustedRequestAgent } from '../private-request-filter.js';
 
@@ -36,9 +37,14 @@ class HttpError extends Error {
 }
 
 async function fetchProviderJson(url, init, label) {
-    const result = await fetch(url, init);
+    let result;
+    try {
+        result = await fetch(url, init);
+    } catch (error) {
+        throw redactError(error);
+    }
     if (!result.ok) {
-        const text = await result.text().catch(() => '');
+        const text = redactText(await result.text().catch(() => ''));
         throw new HttpError(result.status >= 500 ? 502 : result.status, `${label} request failed: ${result.status} ${result.statusText}. ${text}`.trim());
     }
     return await result.json();
@@ -947,8 +953,9 @@ router.post('/query', async (request, response) => {
             results,
         });
     } catch (error) {
-        console.error('Search query failed', error);
-        return response.status(error?.status || 500).send(error?.message || 'Search failed');
+        const safeError = redactError(error);
+        console.error('Search query failed', safeError);
+        return response.status(safeError?.status || 500).send(safeError?.message || 'Search failed');
     }
 });
 
@@ -962,7 +969,8 @@ router.post('/serpapi', async (request, response) => {
         const { raw } = await SEARCH_ADAPTERS.serpapi.execute(ctx);
         return response.json(raw);
     } catch (error) {
-        return response.status(error?.status || 500).send(error?.message || '');
+        const safeError = redactError(error);
+        return response.status(safeError?.status || 500).send(safeError?.message || '');
     }
 });
 
@@ -1658,9 +1666,10 @@ router.post('/images', async (request, response) => {
             results,
         });
     } catch (error) {
-        console.error('Image search failed', error);
-        return response.status(error?.status || 500).json({
-            error: error?.message || 'Image search failed',
+        const safeError = redactError(error);
+        console.error('Image search failed', safeError);
+        return response.status(safeError?.status || 500).json({
+            error: safeError?.message || 'Image search failed',
         });
     }
 });

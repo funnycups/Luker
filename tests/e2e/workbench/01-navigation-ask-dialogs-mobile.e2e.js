@@ -7,6 +7,7 @@
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
+import { expectCodeEditorReadOnly, isCodeEditorReadOnly, readCodeEditorText, replaceCodeEditorText, waitForCodeEditor } from '../_lib/code-editor.js';
 import {
     bootstrapCustomBackend,
     appendConnectionProfile,
@@ -491,13 +492,14 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         // Workbench on the rightmost Settings tab (normal and maximised) must scroll only
         // .wb-rail locally and never drift documentElement or #top-bar horizontally.
         await page.locator('#user-settings-button .drawer-toggle').click();
-        await expect(page.locator('#customCSS')).toBeVisible({ timeout: 5_000 });
-        if (await page.locator('#customCSS').isDisabled()) {
+        const customCssEditor = page.locator('#customCSS');
+        await waitForCodeEditor(customCssEditor, { timeout: 10_000 });
+        if (await isCodeEditorReadOnly(customCssEditor)) {
             await page.locator('#ui_preset_derive_button').click();
-            await expect(page.locator('#customCSS')).toBeEnabled({ timeout: 5_000 });
+            await expectCodeEditorReadOnly(customCssEditor, false, { timeout: 5_000 });
         }
-        const originalCustomCss = await page.locator('#customCSS').inputValue();
-        await page.locator('#customCSS').fill(`${originalCustomCss}\nbody::after { content: ''; position: absolute; left: 360px; top: 120px; width: 160px; height: 24px; pointer-events: none; }`);
+        const originalCustomCss = await readCodeEditorText(customCssEditor);
+        await replaceCodeEditorText(page, customCssEditor, `${originalCustomCss}\nbody::after { content: ''; position: absolute; left: 360px; top: 120px; width: 160px; height: 24px; pointer-events: none; }`);
         await page.locator('#user-settings-button .drawer-toggle').click();
         const win2 = await openWorkbench(page, { via: 'wand' });
         await switchWorkbenchTab(page, 'settings');
@@ -529,7 +531,7 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         expect(driftAfterSettingsReopen.railScrollLeft).toBeGreaterThan(0);
         await closeWorkbench(page);
         await page.locator('#user-settings-button .drawer-toggle').click();
-        await page.locator('#customCSS').fill(originalCustomCss);
+        await replaceCodeEditorText(page, customCssEditor, originalCustomCss);
         await page.locator('#user-settings-button .drawer-toggle').click();
     });
 });

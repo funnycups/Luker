@@ -96,13 +96,8 @@ export function parseCohereResponse(payload) {
         }
     }
     if (typeof msg.tool_plan === 'string' && msg.tool_plan) {
-        if (!text) {
-            text = msg.tool_plan;
-            parts.push({ type: 'text', text });
-        } else {
-            reasoning = reasoning ? `${reasoning}\n\n${msg.tool_plan}` : msg.tool_plan;
-            parts.push({ type: 'reasoning', kind: 'thinking', text: msg.tool_plan });
-        }
+        reasoning = reasoning ? `${reasoning}\n\n${msg.tool_plan}` : msg.tool_plan;
+        parts.push({ type: 'reasoning', kind: 'thinking', text: msg.tool_plan });
     }
 
     const toolCalls = [];

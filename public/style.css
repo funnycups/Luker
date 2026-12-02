@@ -1305,6 +1305,59 @@ body .panelControlBar {
     vertical-align: middle;
 }
 
+.option-impersonate-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.option-impersonate-row #option_impersonate {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+#option_impersonate_settings {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 6px;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    color: var(--SmartThemeBodyColor);
+    opacity: 0.5;
+    cursor: pointer;
+    border-radius: 6px;
+}
+
+#option_impersonate_settings:hover,
+#option_impersonate_settings:focus-visible {
+    opacity: 1;
+}
+
+.impersonate_settings_form {
+    gap: 8px;
+    margin-top: 4px;
+}
+
+.impersonate_settings_field {
+    gap: 4px;
+    width: 100%;
+}
+
+.impersonate_settings_actions {
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+}
+
+.impersonate_settings_popup {
+    gap: 10px;
+    min-width: min(440px, 85vw);
+    text-align: left;
+}
+
 .auto_hide {
     content-visibility: auto;
 }
@@ -2387,7 +2440,7 @@ body[data-stscript-style] .hljs.language-stscript {
                     order: -1;
                     height: 14px;
                     aspect-ratio: 1 / 1;
-                    background-image: url('/favicon.ico');
+                    background-image: var(--luker-logo-url, url('/img/logo-dark.png'));
                     background-size: contain;
                     background-repeat: no-repeat;
                 }
@@ -5635,13 +5688,26 @@ body:not(.caption) .mes_img_caption {
 
 #customCSS {
     flex: 1 1 auto;
+    height: 24vh;
+    height: 24dvh;
     min-height: 20vh;
     min-height: 20dvh;
+    max-height: 40vh;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
 }
 
-#customCSS:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
+#customCSS[data-readonly="true"] {
+    opacity: 0.72;
+}
+
+.luker_custom_css_modal_editor {
+    width: 100%;
+    height: 65vh;
+    min-height: 360px;
+    display: flex;
+    flex-direction: column;
 }
 
 #customCSS_builtin_notice {
@@ -6762,7 +6828,7 @@ body:not(.movingUI) .drawer-content.maximized {
     gap: 5px;
 }
 
-.mes_text div[data-type="assistant_note"]:has(.assistant_note_export)>div {
+.mes_text div[data-type="assistant_note"]:has(.assistant_note_export)>.assistant_note_title {
     flex: 1;
     text-align: left;
 }
@@ -7055,4 +7121,19 @@ body:not(.movingUI) .drawer-content.maximized {
     color: var(--SmartThemeBodyColor);
     font-size: calc(var(--mainFontSize) * 0.85);
     pointer-events: none;
+}
+
+/* Adaptive Luker monochrome logo polarity synced by syncThemeLuminance(). */
+:root {
+    --luker-logo-url: url('/img/logo-dark.png');
+}
+
+html[data-theme-luminance="light"] {
+    --luker-logo-url: url('/img/logo-light.png');
+}
+
+html[data-theme-luminance="light"] .welcomePanel .welcomeHeaderLogo,
+html[data-theme-luminance="light"] .avatar img[src="img/logo.png"],
+html[data-theme-luminance="light"] .avatar img[src="/img/logo.png"] {
+    filter: invert(1);
 }

@@ -16,6 +16,75 @@ import { filterReplayReferences } from '../capabilities.js';
 
 export { filterReplayReferences };
 
+function extractDisplayedIllustrationIds(text) {
+    const source = String(text ?? '');
+    if (!source.includes('data-illustration-id')) {
+        return [];
+    }
+    const ids = [];
+    const seen = new Set();
+    if (typeof document !== 'undefined') {
+        const template = document.createElement('template');
+        template.innerHTML = source;
+        for (const node of template.content.querySelectorAll('[data-illustration-id]')) {
+            const id = String(node.getAttribute('data-illustration-id') || '').trim();
+            if (id && !seen.has(id)) {
+                seen.add(id);
+                ids.push(id);
+            }
+        }
+        return ids;
+    }
+    const attrRegex = /\bdata-illustration-id=(?:"([^"]*)"|'([^']*)')/gi;
+    let match;
+    while ((match = attrRegex.exec(source)) !== null) {
+        const id = String(match[1] ?? match[2] ?? '').trim();
+        if (id && !seen.has(id)) {
+            seen.add(id);
+            ids.push(id);
+        }
+    }
+    return ids;
+}
+
+/**
+ * Collect all currently displayed ready illustrations across the chat in
+ * message and inline appearance order, skipping failed badges and unrendered
+ * historical versions.
+ * @param {Array<object>} chat
+ * @returns {Array<{ messageId: number, record: object }>}
+ */
+export function collectChatIllustrations(chat) {
+    if (!Array.isArray(chat)) {
+        return [];
+    }
+    const items = [];
+    for (let messageId = 0; messageId < chat.length; messageId += 1) {
+        const message = chat[messageId];
+        if (!message) {
+            continue;
+        }
+        const sourceText = message.extra?.display_text ?? message.mes;
+        const ids = extractDisplayedIllustrationIds(sourceText);
+        for (const id of ids) {
+            const record = getIllustrationRecord(message, id);
+            if (!record || record.status === 'failed' || !record.imageUrl) {
+                continue;
+            }
+            items.push({ messageId, record });
+        }
+    }
+    return items;
+}
+
+function isEditableEventTarget(target) {
+    if (!target || typeof target !== 'object') {
+        return false;
+    }
+    const tag = String(target.tagName || '').toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target.isContentEditable);
+}
+
 const ILLUSTRATION_STRIP_REGEX = (() => {
     const match = /^\/([\s\S]+)\/([gimsuy]*)$/.exec(ILLUSTRATION_STRIP_FIND_REGEX);
     return new RegExp(match[1], match[2]);
@@ -332,11 +401,35 @@ export function createIllustrationActions({ context, pipeline, imageService, set
             supportsSourceImage = Boolean(imageService.getCapabilitiesSnapshot()?.supportsSourceImage);
         }
 
-        const isFailed = record.status === 'failed';
-        const lockLabel = record.locked ? t`Unlock illustration` : t`Lock illustration`;
+        const isFailed = record.status === 'failed' || !record.imageUrl;
         const editFromImageBtn = supportsSourceImage
             ? `<div id="sd_illustration_action_edit_from_image" class="menu_button">${escapeHtml(t`Edit from this image`)}</div>`
             : '';
+
+        let items = [{ messageId, record }];
+        let currentIndex = 0;
+        if (!isFailed) {
+            const chatItems = collectChatIllustrations(context.chat);
+            const foundIndex = chatItems.findIndex(item => item.messageId === messageId && item.record.id === record.id);
+            if (foundIndex >= 0) {
+                items = chatItems;
+                currentIndex = foundIndex;
+            }
+        }
+
+        const getActiveEntry = () => {
+            const entry = items[currentIndex];
+            const liveMessage = context.chat?.[entry.messageId];
+            const liveRecord = liveMessage ? getIllustrationRecord(liveMessage, entry.record.id) : null;
+            return {
+                messageId: entry.messageId,
+                record: liveRecord || entry.record,
+            };
+        };
+
+        const initial = getActiveEntry();
+        const hasMultiple = !isFailed && items.length > 1;
+        const lockLabel = initial.record.locked ? t`Unlock illustration` : t`Lock illustration`;
         // Failed badges are session-only and have no persisted version tree.
         const lockBtn = isFailed
             ? ''
@@ -345,76 +438,253 @@ export function createIllustrationActions({ context, pipeline, imageService, set
             ? ''
             : `<div id="sd_illustration_action_history" class="menu_button">${escapeHtml(t`History`)}</div>`;
 
-        const html = `
-            <div id="sd_illustration_actions" class="sd_illustration_actions">
-                <div id="sd_illustration_actions_prompt" class="sd_illustration_actions_prompt" title="${escapeHtml(record.prompt)}">${escapeHtml(record.prompt)}</div>
-                <div class="sd_illustration_actions_buttons">
-                    <div id="sd_illustration_action_regenerate" class="menu_button">${escapeHtml(t`Regenerate`)}</div>
-                    <div id="sd_illustration_action_edit_prompt" class="menu_button">${escapeHtml(t`Edit prompt`)}</div>
-                    ${editFromImageBtn}
-                    ${lockBtn}
-                    ${historyBtn}
-                    <div id="sd_illustration_action_delete" class="menu_button">${escapeHtml(t`Delete`)}</div>
-                </div>
+        const buttonsHtml = `
+            <div class="sd_illustration_actions_buttons">
+                <div id="sd_illustration_action_regenerate" class="menu_button">${escapeHtml(t`Regenerate`)}</div>
+                <div id="sd_illustration_action_edit_prompt" class="menu_button">${escapeHtml(t`Edit prompt`)}</div>
+                ${editFromImageBtn}
+                ${lockBtn}
+                ${historyBtn}
+                <div id="sd_illustration_action_delete" class="menu_button">${escapeHtml(t`Delete`)}</div>
             </div>`;
-        const popup = new Popup(html, POPUP_TYPE.DISPLAY, '', {
-            okButton: false,
-            cancelButton: false,
-        });
+
+        let html;
+        if (isFailed) {
+            html = `
+                <div id="sd_illustration_actions" class="sd_illustration_actions">
+                    <div id="sd_illustration_actions_prompt" class="sd_illustration_actions_prompt" title="${escapeHtml(initial.record.prompt)}">${escapeHtml(initial.record.prompt)}</div>
+                    ${buttonsHtml}
+                </div>`;
+        } else {
+            const prevLabel = escapeHtml(t`Previous image`);
+            const nextLabel = escapeHtml(t`Next image`);
+            const counterHtml = hasMultiple
+                ? `<div id="sd_illustration_viewer_counter" class="sd_illustration_viewer_counter">${currentIndex + 1} / ${items.length}</div>`
+                : '';
+            const prevBtnHtml = hasMultiple
+                ? `<button type="button" id="sd_illustration_viewer_prev" class="sd_illustration_viewer_nav sd_illustration_viewer_prev" aria-label="${prevLabel}" title="${prevLabel}"${currentIndex <= 0 ? ' disabled' : ''}><i class="fa-solid fa-chevron-left"></i></button>`
+                : '';
+            const nextBtnHtml = hasMultiple
+                ? `<button type="button" id="sd_illustration_viewer_next" class="sd_illustration_viewer_nav sd_illustration_viewer_next" aria-label="${nextLabel}" title="${nextLabel}"${currentIndex >= items.length - 1 ? ' disabled' : ''}><i class="fa-solid fa-chevron-right"></i></button>`
+                : '';
+            html = `
+                <div id="sd_illustration_actions" class="sd_illustration_actions sd_illustration_viewer">
+                    <div id="sd_illustration_viewer_stage" class="sd_illustration_viewer_stage">
+                        ${counterHtml}
+                        ${prevBtnHtml}
+                        <div id="sd_illustration_viewer_media" class="sd_illustration_viewer_media">
+                            <img id="sd_illustration_viewer_img" class="sd_illustration_viewer_img" src="${escapeHtml(initial.record.imageUrl)}" alt="${escapeHtml(initial.record.prompt)}" />
+                        </div>
+                        ${nextBtnHtml}
+                    </div>
+                    <div class="sd_illustration_viewer_footer">
+                        <div id="sd_illustration_actions_prompt" class="sd_illustration_actions_prompt" title="${escapeHtml(initial.record.prompt)}">${escapeHtml(initial.record.prompt)}</div>
+                        ${buttonsHtml}
+                    </div>
+                </div>`;
+        }
+
+        let cleanedUp = false;
+        let onKeydown = null;
+        const cleanup = () => {
+            if (cleanedUp) {
+                return;
+            }
+            cleanedUp = true;
+            if (onKeydown && typeof document !== 'undefined') {
+                document.removeEventListener('keydown', onKeydown);
+            }
+        };
+
+        const popupOptions = isFailed
+            ? { okButton: false, cancelButton: false }
+            : { okButton: false, cancelButton: false, large: true, wide: true, onClose: cleanup };
+        const popup = new Popup(html, POPUP_TYPE.DISPLAY, '', popupOptions);
         popup.show();
         const $root = $('#sd_illustration_actions');
+        const rootEl = $root[0] || (typeof document !== 'undefined' ? document.getElementById('sd_illustration_actions') : null);
+
+        if (!isFailed && rootEl) {
+            const stageEl = rootEl.querySelector('#sd_illustration_viewer_stage');
+            const mediaEl = rootEl.querySelector('#sd_illustration_viewer_media');
+            const imgEl = rootEl.querySelector('#sd_illustration_viewer_img');
+            const counterEl = rootEl.querySelector('#sd_illustration_viewer_counter');
+            const prevBtnEl = rootEl.querySelector('#sd_illustration_viewer_prev');
+            const nextBtnEl = rootEl.querySelector('#sd_illustration_viewer_next');
+            const promptEl = rootEl.querySelector('#sd_illustration_actions_prompt');
+            const lockBtnEl = rootEl.querySelector('#sd_illustration_action_toggle_lock');
+
+            const isZoomed = () => Boolean(imgEl?.classList.contains('is-zoomed'));
+            const setZoomed = zoomed => {
+                imgEl?.classList.toggle('is-zoomed', Boolean(zoomed));
+                mediaEl?.classList.toggle('is-zoomed', Boolean(zoomed));
+                if (!zoomed && mediaEl) {
+                    mediaEl.scrollTop = 0;
+                    mediaEl.scrollLeft = 0;
+                }
+            };
+
+            const renderActiveItem = () => {
+                const active = getActiveEntry();
+                setZoomed(false);
+                if (imgEl) {
+                    imgEl.setAttribute('src', active.record.imageUrl);
+                    imgEl.setAttribute('alt', active.record.prompt);
+                }
+                if (promptEl) {
+                    promptEl.textContent = active.record.prompt;
+                    promptEl.setAttribute('title', active.record.prompt);
+                }
+                if (lockBtnEl) {
+                    lockBtnEl.textContent = active.record.locked ? t`Unlock illustration` : t`Lock illustration`;
+                }
+                if (counterEl) {
+                    counterEl.textContent = `${currentIndex + 1} / ${items.length}`;
+                }
+                if (prevBtnEl) {
+                    prevBtnEl.disabled = currentIndex <= 0;
+                }
+                if (nextBtnEl) {
+                    nextBtnEl.disabled = currentIndex >= items.length - 1;
+                }
+            };
+
+            const step = delta => {
+                const nextIndex = currentIndex + delta;
+                if (nextIndex < 0 || nextIndex >= items.length) {
+                    return;
+                }
+                currentIndex = nextIndex;
+                renderActiveItem();
+            };
+
+            imgEl?.addEventListener('click', () => {
+                setZoomed(!isZoomed());
+            });
+
+            if (hasMultiple) {
+                prevBtnEl?.addEventListener('click', () => step(-1));
+                nextBtnEl?.addEventListener('click', () => step(1));
+
+                onKeydown = event => {
+                    if (!rootEl.isConnected) {
+                        cleanup();
+                        return;
+                    }
+                    if (Array.isArray(Popup?.util?.popups) && Popup.util.popups.length > 0 && Popup.util.popups[Popup.util.popups.length - 1] !== popup) {
+                        return;
+                    }
+                    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
+                        return;
+                    }
+                    if (isEditableEventTarget(event.target) || (typeof document !== 'undefined' && isEditableEventTarget(document.activeElement))) {
+                        return;
+                    }
+                    if (event.key === 'ArrowLeft') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        step(-1);
+                    } else if (event.key === 'ArrowRight') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        step(1);
+                    }
+                };
+                document.addEventListener('keydown', onKeydown);
+
+                let touchStart = null;
+                stageEl?.addEventListener('touchstart', event => {
+                    if (isZoomed() || event.touches?.length !== 1) {
+                        touchStart = null;
+                        return;
+                    }
+                    touchStart = {
+                        x: event.touches[0].clientX,
+                        y: event.touches[0].clientY,
+                    };
+                }, { passive: true });
+                stageEl?.addEventListener('touchcancel', () => {
+                    touchStart = null;
+                }, { passive: true });
+                stageEl?.addEventListener('touchend', event => {
+                    if (!touchStart || isZoomed() || event.changedTouches?.length !== 1) {
+                        touchStart = null;
+                        return;
+                    }
+                    const dx = event.changedTouches[0].clientX - touchStart.x;
+                    const dy = event.changedTouches[0].clientY - touchStart.y;
+                    touchStart = null;
+                    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                        step(dx < 0 ? 1 : -1);
+                    }
+                }, { passive: true });
+            }
+        }
 
         $root.on('click', '#sd_illustration_action_regenerate', async () => {
+            const active = getActiveEntry();
+            cleanup();
             await closeIfOpen(popup);
-            await runGeneration('regenerate', { messageId, record, prompt: record.prompt });
+            await runGeneration('regenerate', { messageId: active.messageId, record: active.record, prompt: active.record.prompt });
         });
 
         $root.on('click', '#sd_illustration_action_edit_prompt', async () => {
+            const active = getActiveEntry();
+            cleanup();
             await closeIfOpen(popup);
-            const prompt = await requestPrompt(record.prompt);
+            const prompt = await requestPrompt(active.record.prompt);
             if (!prompt) {
                 return;
             }
-            await runGeneration('edit', { messageId, record, prompt });
+            await runGeneration('edit', { messageId: active.messageId, record: active.record, prompt });
         });
 
         $root.on('click', '#sd_illustration_action_edit_from_image', async () => {
+            const active = getActiveEntry();
+            cleanup();
             await closeIfOpen(popup);
             const instruction = await requestPrompt('', t`Edit instruction`);
             if (!instruction) {
                 return;
             }
             await runGeneration('source_edit', {
-                messageId,
-                record,
+                messageId: active.messageId,
+                record: active.record,
                 prompt: instruction,
-                overrideReferences: [{ imagePath: record.imageUrl, role: 'source' }],
+                overrideReferences: [{ imagePath: active.record.imageUrl, role: 'source' }],
             });
         });
 
         $root.on('click', '#sd_illustration_action_toggle_lock', async () => {
-            await closeIfOpen(popup);
-            const message = context.chat?.[messageId];
-            const liveRecord = getIllustrationRecord(message, record.id);
+            const active = getActiveEntry();
+            const message = context.chat?.[active.messageId];
+            const liveRecord = getIllustrationRecord(message, active.record.id);
             if (!message || !liveRecord) {
                 return;
             }
             liveRecord.locked = !liveRecord.locked;
+            items[currentIndex].record = liveRecord;
+            const lockBtnEl = rootEl?.querySelector('#sd_illustration_action_toggle_lock');
+            if (lockBtnEl) {
+                lockBtnEl.textContent = liveRecord.locked ? t`Unlock illustration` : t`Lock illustration`;
+            }
             syncMessageSwipeData(message, ensureSwipes);
-            context.updateMessageBlock(messageId, message);
-            await emitMessageChanged(context, messageId);
+            context.updateMessageBlock(active.messageId, message);
+            await emitMessageChanged(context, active.messageId);
             await context.saveChat();
         });
 
         $root.on('click', '#sd_illustration_action_history', async () => {
+            const active = getActiveEntry();
+            cleanup();
             await closeIfOpen(popup);
-            const message = context.chat?.[messageId];
-            const current = getIllustrationRecord(message, record.id);
+            const message = context.chat?.[active.messageId];
+            const current = getIllustrationRecord(message, active.record.id);
             if (!current) {
                 return;
             }
             const history = collectVersionTree(message, current);
-            const items = history.map((entry, index) => {
+            const itemsHtml = history.map((entry, index) => {
                 const isActive = entry.id === current.id;
                 const thumbHtml = entry.imageUrl
                     ? `<img class="sd_illustration_history_thumb" src="${escapeHtml(entry.imageUrl)}" alt="${escapeHtml(entry.prompt)}" data-illustration-switch-id="${escapeHtml(entry.id)}" style="max-width:72px;max-height:72px;object-fit:cover;border-radius:4px;cursor:pointer;" />`
@@ -433,7 +703,7 @@ export function createIllustrationActions({ context, pipeline, imageService, set
             });
             const historyHtml = `
                 <div id="sd_illustration_history" class="sd_illustration_history">
-                    <div id="sd_illustration_history_list" class="sd_illustration_history_list">${items.join('')}</div>
+                    <div id="sd_illustration_history_list" class="sd_illustration_history_list">${itemsHtml.join('')}</div>
                     <div class="sd_illustration_actions_buttons">
                         <div id="sd_illustration_history_close" class="menu_button">${escapeHtml(t`Close`)}</div>
                     </div>
@@ -448,11 +718,11 @@ export function createIllustrationActions({ context, pipeline, imageService, set
             $('#sd_illustration_history_list').on('click', '[data-illustration-switch-id]', async function (e) {
                 e.stopPropagation();
                 const targetId = String($(this).attr('data-illustration-switch-id') || '');
-                const liveMessage = context.chat?.[messageId];
+                const liveMessage = context.chat?.[active.messageId];
                 if (!liveMessage || !targetId || targetId === current.id) {
                     return;
                 }
-                cancelForRecord(messageId, liveMessage.swipe_id ?? 0, current.id);
+                cancelForRecord(active.messageId, liveMessage.swipe_id ?? 0, current.id);
                 const switched = switchMessageIllustrationVersion({
                     message: liveMessage,
                     fromId: current.id,
@@ -462,8 +732,8 @@ export function createIllustrationActions({ context, pipeline, imageService, set
                 });
                 await historyPopup.complete(POPUP_RESULT.AFFIRMATIVE);
                 if (switched) {
-                    context.updateMessageBlock(messageId, liveMessage);
-                    await emitMessageChanged(context, messageId);
+                    context.updateMessageBlock(active.messageId, liveMessage);
+                    await emitMessageChanged(context, active.messageId);
                     await context.saveChat();
                 }
             });
@@ -479,14 +749,16 @@ export function createIllustrationActions({ context, pipeline, imageService, set
                 if (!prompt) {
                     return;
                 }
-                await runGeneration('history', { messageId, record: selected, replaceRecord: record, prompt });
+                await runGeneration('history', { messageId: active.messageId, record: selected, replaceRecord: current, prompt });
             });
         });
 
         $root.on('click', '#sd_illustration_action_delete', async () => {
+            const active = getActiveEntry();
+            cleanup();
             await closeIfOpen(popup);
-            const message = context.chat?.[messageId];
-            const current = getIllustrationRecord(message, record.id);
+            const message = context.chat?.[active.messageId];
+            const current = getIllustrationRecord(message, active.record.id);
             if (!current) {
                 return;
             }
@@ -512,7 +784,7 @@ export function createIllustrationActions({ context, pipeline, imageService, set
             $deleteRoot.on('click', '#sd_illustration_delete_confirm', async () => {
                 const deleteFiles = !!$deleteRoot.find('#sd_illustration_delete_files').prop('checked');
                 await deletePopup.complete(POPUP_RESULT.AFFIRMATIVE);
-                await deleteRecord({ messageId, record: current, deleteFiles });
+                await deleteRecord({ messageId: active.messageId, record: current, deleteFiles });
             });
         });
 

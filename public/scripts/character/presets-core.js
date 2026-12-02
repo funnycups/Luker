@@ -11,6 +11,7 @@
  */
 
 import { stripOpenAIConnectionFieldsFromPreset } from '../lib/openai-preset-fields.js';
+import { lookupPresetInRawList } from '../util/preset-hydration.js';
 
 const NAMESPACE = 'luker';
 const FIELD = 'chat_completion_preset';
@@ -208,8 +209,11 @@ export function createCharacterPresetsApi({ getContext }) {
         if (!trimmed) return null;
         const cardHit = getCharacterBoundPreset(character, trimmed);
         if (cardHit) return { name: cardHit.name, preset: cardHit.preset, origin: 'card' };
-        const global = getContext().getPresetManager?.('openai')?.getCompletionPresetByName?.(trimmed);
-        if (global) return { name: trimmed, preset: stripOpenAIConnectionFieldsFromPreset(global), origin: 'global' };
+        const raw = getContext().getPresetManager?.('openai')?.getPresetListRaw?.('openai');
+        const global = lookupPresetInRawList(raw, trimmed);
+        if (global && typeof global === 'object') {
+            return { name: trimmed, preset: stripOpenAIConnectionFieldsFromPreset(global), origin: 'global' };
+        }
         return null;
     }
 

@@ -12,7 +12,7 @@
  *   - `runLoopOrchestration` is the entry point. It accepts an optional
  *     `deps` bag whose three slots — `sendLlm`, `executeTool`, `traceApi`
  *     — let tests inject fakes without booting the real LLM stack. The
- *     production `defaultSendLlm` wraps `requestToolCallsWithRetry` from
+ *     production `defaultSendLlm` wraps `requestToolTurn` from
  *     `tool-calling.js` (which itself wraps `context.generateTask`); the
  *     production `defaultExecuteTool` rejects every non-finalize tool
  *     name with a structured `ToolError(NOT_IMPLEMENTED)` until Task 8+
@@ -46,7 +46,7 @@
  */
 
 import { isAbortSignalLike, throwIfAborted } from './abort-utils.js';
-import { canonicalStringifyArgs } from './canonical-stringify.js';
+import { executeToolTurn } from '../../lib/iter-tool-calling.js';
 import { executeLoopTool, getEnabledToolSchemas, resolveToolSource } from './loop-tools.js';
 import { buildPerRunCustomToolRegistry } from './per-run-custom-tools.js';
 import {
@@ -150,7 +150,7 @@ export const FINALIZE_TOOL_SCHEMA = Object.freeze({
 const NO_TOOL_CALL_STREAK_LIMIT = 3;
 
 /**
- * Production LLM transport. Wraps `requestToolCallsWithRetry` from
+ * Production LLM transport. Wraps `requestToolTurn` from
  * `tool-calling.js` so each round of the loop is a single "send messages
  * + receive tool calls and assistant text" call. The loop runtime owns
  * the multi-round bookkeeping; this helper is intentionally single-shot.
@@ -175,8 +175,8 @@ async function defaultSendLlm({ context, settings, messages, tools, runtimeWorld
         import('./tool-calling.js'),
         import('./agent-resolution.js'),
     ]);
-    if (typeof toolCallingMod?.requestToolCallsWithRetry !== 'function') {
-        throw new Error('[orchestrator] loop-runtime: requestToolCallsWithRetry is unavailable.');
+    if (typeof toolCallingMod?.requestToolTurn !== 'function') {
+        throw new Error('[orchestrator] loop-runtime: requestToolTurn is unavailable.');
     }
     const resolvedApiPresetName = agentResolutionMod.resolveOrchestrationAgentApiPresetName(
         settings,
@@ -185,39 +185,19 @@ async function defaultSendLlm({ context, settings, messages, tools, runtimeWorld
     const resolvedLlmPresetName = agentResolutionMod.resolveOrchestrationAgentPromptPresetName(
         settings,
         { promptPresetName: llmPresetName },
+        null,
+        { mode: 'loop' },
     )?.name || '';
-    const result = await toolCallingMod.requestToolCallsWithRetry(context, settings, {
+    return await toolCallingMod.requestToolTurn(context, settings, {
         taskMessages: messages,
         runtimeWorldInfo: runtimeWorldInfo || {},
         apiPresetName: resolvedApiPresetName,
         llmPresetName: resolvedLlmPresetName,
         tools,
-        allowedNames: null,
         abortSignal,
-        includeAssistantText: true,
-        // The loop tolerates rounds where the agent only emits prose: that
-        // gets counted into the no-tool-call streak rather than rejected
-        // as an LLM error. allowNoToolCalls=true preserves the assistant
-        // text so the streak-break fallback can use it as the capsule.
-        allowNoToolCalls: true,
         onUsage: typeof onUsage === 'function' ? onUsage : null,
+        logLabel: 'orchestrator:loop',
     });
-    if (Array.isArray(result)) {
-        // Returned shape when includeAssistantText is false — shouldn't
-        // happen here, but normalize defensively.
-        return { toolCalls: result, assistantText: '', reasoning: '', reasoningBlocks: null, reasoningDetails: null };
-    }
-    return {
-        toolCalls: Array.isArray(result?.toolCalls) ? result.toolCalls : [],
-        assistantText: String(result?.assistantText || ''),
-        reasoning: String(result?.reasoning || ''),
-        reasoningBlocks: Array.isArray(result?.reasoningBlocks) && result.reasoningBlocks.length > 0
-            ? result.reasoningBlocks
-            : null,
-        reasoningDetails: Array.isArray(result?.reasoningDetails) && result.reasoningDetails.length > 0
-            ? result.reasoningDetails
-            : null,
-    };
 }
 
 /**
@@ -1067,152 +1047,132 @@ export async function runLoopOrchestration(context, payload, profile, deps = {})
             }
             noToolCallStreak = 0;
 
-            // Append the assistant message that produced these tool calls so
-            // the next round sees a well-formed messages array (per OpenAI's
-            // tool-calling convention: assistant turn first, then matching
-            // role:tool results in order). Names are normalized `.` → `_`
-            // so a hallucinated dotted name doesn't drift the next round's
-            // history out of sync with the (underscore-only) tools list.
-            // `source` tags the layer that will serve the dispatch
-            // (builtin / extension / profile / st-bridge / unknown) so the
-            // trace popup can render a layer chip next to the tool name.
-            const assistantToolCallEntries = toolCalls.map(tc => {
-                const normalizedName = String(tc?.name || '').replace(/\./g, '_');
-                const callSig = typeof tc?.signature === 'string' && tc.signature.length > 0
-                    ? tc.signature
-                    : (typeof tc?.raw?.signature === 'string' && tc.raw.signature.length > 0
-                        ? tc.raw.signature
-                        : (typeof tc?.raw?.thoughtSignature === 'string' && tc.raw.thoughtSignature.length > 0 ? tc.raw.thoughtSignature : null));
-                const callExtra = tc?.extra_content && typeof tc.extra_content === 'object'
-                    ? structuredClone(tc.extra_content)
-                    : (tc?.raw?.extra_content && typeof tc.raw.extra_content === 'object' ? structuredClone(tc.raw.extra_content) : null);
-                return {
-                    id: String(tc?.id || makeToolCallId()),
-                    type: 'function',
-                    function: {
-                        name: normalizedName,
-                        arguments: safeStringifyArgs(tc?.args),
+            // Normalize legacy dotted names (`note.open` → `note_open`) before
+            // validation and history persistence so both schema checks and
+            // Anthropic-safe tool_calls replay agree on underscore names.
+            const normalizedCalls = toolCalls.map(tc => ({
+                ...tc,
+                id: String(tc?.id || makeToolCallId()),
+                name: String(tc?.name || '').trim().replace(/\./g, '_'),
+            }));
+            const callSources = normalizedCalls.map(tc => resolveToolSource(tc.name, toolContext));
+            const sectionIds = [];
+            let stopAfterFinalize = false;
+
+            let executedTurn;
+            try {
+                executedTurn = await executeToolTurn(
+                    { ...response, assistantText, reasoning, toolCalls: normalizedCalls },
+                    {
+                        tools,
+                        assistantExtra: { _round: round },
+                        toolMessageExtra: { _round: round },
+                        serializeResult: (val) => (typeof val === 'string' ? val : safeStringifyToolPayload(val)),
+                        formatValidationError: (msg) => {
+                            const code = msg.startsWith('Unknown tool ') ? 'NOT_IMPLEMENTED' : 'INVALID_ARGS';
+                            return { ok: false, error: msg, code, hint: '' };
+                        },
+                        formatExecutionError: (error) => {
+                            if (isStructuredToolError(error)) {
+                                return {
+                                    ok: false,
+                                    error: String(error.message || ''),
+                                    code: String(error.code || 'TOOL_ERROR'),
+                                    hint: String(error.hint || ''),
+                                };
+                            }
+                            throw error;
+                        },
+                        beforeCall: (call, i) => {
+                            const source = callSources[i];
+                            recordToTrace(trace, 'tool_call', { round, name: call.name, tool_call_id: call.id, source });
+                            const toolCallSectionId = ensureSection({
+                                runId, roundId,
+                                section: { id: `tool-${i}`, kind: 'tool_call', title: i18nFormat('Tool: ${0}', call.name), meta: { args: call.args, source } },
+                            });
+                            sectionIds[i] = toolCallSectionId;
+                        },
+                        execute: async (call) => {
+                            if (stopAfterFinalize) {
+                                return { ok: true, skipped: true };
+                            }
+                            if (call.name === 'finalize') {
+                                const text = String(call.args?.capsule_text || '').trim();
+                                if (text) {
+                                    capsule = text;
+                                    stopAfterFinalize = true;
+                                    return { ok: true, finalized: true };
+                                }
+                                throw new ToolError(
+                                    'finalize requires a non-empty capsule_text.',
+                                    'FINALIZE_EMPTY',
+                                    'Provide a non-empty capsule_text describing the guidance for the next turn.',
+                                );
+                            }
+                            const result = await executeTool(call.name, call.args, toolContext);
+                            throwIfAborted(abortSignal, 'Orchestration aborted.');
+                            return normalizeToolOk(result);
+                        },
+                        afterCall: (outcome, i) => {
+                            const toolCallSectionId = sectionIds[i];
+                            if (outcome.ok) {
+                                if (outcome.name === 'finalize' && outcome.result?.finalized) {
+                                    recordToTrace(trace, 'tool_result', {
+                                        round,
+                                        name: outcome.name,
+                                        tool_call_id: outcome.id,
+                                        finalized: true,
+                                    });
+                                    const finalizeResultSectionId = ensureSection({
+                                        runId, roundId,
+                                        section: { id: `tool-result-${i}`, kind: 'tool_result', title: i18nFormat('Tool result: ${0}', outcome.name), meta: { ok: true, finalized: true } },
+                                    });
+                                    setSectionStatus({ runId, roundId, sectionId: finalizeResultSectionId, status: 'done' });
+                                    setSectionStatus({ runId, roundId, sectionId: toolCallSectionId, status: 'done' });
+                                    return;
+                                }
+                                recordToTrace(trace, 'tool_result', { round, name: outcome.name, tool_call_id: outcome.id });
+                                const okSectionId = ensureSection({
+                                    runId, roundId,
+                                    section: { id: `tool-result-${i}`, kind: 'tool_result', title: i18nFormat('Tool result: ${0}', outcome.name), meta: { ok: true } },
+                                });
+                                setSectionStatus({ runId, roundId, sectionId: okSectionId, status: 'done' });
+                                setSectionStatus({ runId, roundId, sectionId: toolCallSectionId, status: 'done' });
+                                return;
+                            }
+                            const errCode = String(outcome.result?.code || 'TOOL_ERROR');
+                            recordToTrace(trace, 'tool_error', {
+                                round,
+                                name: outcome.name,
+                                tool_call_id: outcome.id,
+                                code: errCode,
+                                error: outcome.error,
+                            });
+                            const errSectionId = ensureSection({
+                                runId, roundId,
+                                section: { id: `tool-result-${i}`, kind: 'tool_result', title: i18nFormat('Tool result: ${0}', outcome.name), meta: { ok: false, err: outcome.error, code: errCode } },
+                            });
+                            setSectionStatus({ runId, roundId, sectionId: errSectionId, status: 'failed' });
+                            setSectionStatus({ runId, roundId, sectionId: toolCallSectionId, status: 'failed' });
+                        },
                     },
-                    ...(callSig ? { signature: callSig } : {}),
-                    ...(callExtra ? { extra_content: callExtra } : {}),
-                    source: resolveToolSource(normalizedName, toolContext),
-                };
-            });
-            messages.push({
-                role: 'assistant',
-                content: assistantText,
-                reasoning,
-                ...(typeof response?.signature === 'string' && response.signature.length > 0 ? { signature: response.signature } : {}),
-                ...(Array.isArray(response?.reasoningBlocks) && response.reasoningBlocks.length > 0 ? { reasoning_blocks: response.reasoningBlocks } : {}),
-                ...(Array.isArray(response?.reasoningDetails) && response.reasoningDetails.length > 0 ? { reasoning_details: response.reasoningDetails } : {}),
-                ...(Array.isArray(response?.nativeParts) && response.nativeParts.length > 0 ? { native_parts: response.nativeParts } : {}),
-                ...(Array.isArray(response?.nativeContentBlocks) && response.nativeContentBlocks.length > 0 ? { native_content_blocks: response.nativeContentBlocks } : {}),
-                ...(Array.isArray(response?.responsesOutputItems) && response.responsesOutputItems.length > 0 ? { responses_output_items: response.responsesOutputItems } : {}),
-                tool_calls: assistantToolCallEntries,
-                _round: round,
-            });
-
-            for (let i = 0; i < toolCalls.length; i += 1) {
-                const tc = toolCalls[i];
-                const persistedId = assistantToolCallEntries[i].id;
-                const name = String(tc?.name || '').trim();
-                const args = tc?.args && typeof tc.args === 'object' ? tc.args : {};
-                const source = assistantToolCallEntries[i].source;
-                recordToTrace(trace, 'tool_call', { round, name, tool_call_id: persistedId, source });
-
-                const toolCallSectionId = ensureSection({
-                    runId, roundId,
-                    section: { id: `tool-${i}`, kind: 'tool_call', title: i18nFormat('Tool: ${0}', name), meta: { args, source } },
-                });
-
-                if (name === 'finalize') {
-                    const text = String(args?.capsule_text || '').trim();
-                    if (text) {
-                        capsule = text;
-                        recordToTrace(trace, 'tool_result', {
-                            round,
-                            name,
-                            tool_call_id: persistedId,
-                            finalized: true,
-                        });
-                        // Record the finalize tool result for completeness.
-                        messages.push(makeOkToolMessage(persistedId, { ok: true, finalized: true }, round));
-                        const finalizeResultSectionId = ensureSection({
-                            runId, roundId,
-                            section: { id: `tool-result-${i}`, kind: 'tool_result', title: i18nFormat('Tool result: ${0}', name), meta: { ok: true, finalized: true } },
-                        });
-                        setSectionStatus({ runId, roundId, sectionId: finalizeResultSectionId, status: 'done' });
-                        setSectionStatus({ runId, roundId, sectionId: toolCallSectionId, status: 'done' });
-                        break;
-                    }
-                    // Empty finalize — feed back as a structured error so
-                    // the agent can retry on the next round.
-                    const finalizeErr = new ToolError(
-                        'finalize requires a non-empty capsule_text.',
-                        'FINALIZE_EMPTY',
-                        'Provide a non-empty capsule_text describing the guidance for the next turn.',
-                    );
-                    messages.push(makeErrorToolMessage(persistedId, finalizeErr, round));
-                    recordToTrace(trace, 'tool_error', {
-                        round,
-                        name,
-                        tool_call_id: persistedId,
-                        code: finalizeErr.code,
-                        error: finalizeErr.message,
-                    });
-                    const finalizeErrSectionId = ensureSection({
-                        runId, roundId,
-                        section: { id: `tool-result-${i}`, kind: 'tool_result', title: i18nFormat('Tool result: ${0}', name), meta: { ok: false, err: finalizeErr.message, code: finalizeErr.code } },
-                    });
-                    setSectionStatus({ runId, roundId, sectionId: finalizeErrSectionId, status: 'failed' });
-                    setSectionStatus({ runId, roundId, sectionId: toolCallSectionId, status: 'failed' });
-                    continue;
+                );
+            } catch (error) {
+                const failedIdx = Math.max(0, sectionIds.length - 1);
+                if (sectionIds[failedIdx]) {
+                    setSectionStatus({ runId, roundId, sectionId: sectionIds[failedIdx], status: 'failed' });
                 }
-
-                try {
-                    const result = await executeTool(name, args, toolContext);
-                    // Post-execute abort check: if the user aborted
-                    // during the tool body (a slow LLM sub-call, DOM
-                    // work, disk I/O), surface it immediately instead
-                    // of waiting for the next round boundary. Cheap:
-                    // throwIfAborted is a single .aborted read + throw
-                    // on the common path. Not gated pre-execute because
-                    // tool results scheduled in this round (e.g. a
-                    // `note_open` that already wrote to disk) belong
-                    // to the completed round — cancelling them mid-
-                    // enumeration would silently drop side-effects.
-                    throwIfAborted(abortSignal, 'Orchestration aborted.');
-                    messages.push(makeOkToolMessage(persistedId, normalizeToolOk(result), round));
-                    recordToTrace(trace, 'tool_result', { round, name, tool_call_id: persistedId });
-                    const okSectionId = ensureSection({
-                        runId, roundId,
-                        section: { id: `tool-result-${i}`, kind: 'tool_result', title: i18nFormat('Tool result: ${0}', name), meta: { ok: true } },
-                    });
-                    setSectionStatus({ runId, roundId, sectionId: okSectionId, status: 'done' });
-                    setSectionStatus({ runId, roundId, sectionId: toolCallSectionId, status: 'done' });
-                } catch (error) {
-                    if (isStructuredToolError(error)) {
-                        messages.push(makeErrorToolMessage(persistedId, error, round));
-                        recordToTrace(trace, 'tool_error', {
-                            round,
-                            name,
-                            tool_call_id: persistedId,
-                            code: error.code,
-                            error: error.message,
-                        });
-                        const errSectionId = ensureSection({
-                            runId, roundId,
-                            section: { id: `tool-result-${i}`, kind: 'tool_result', title: i18nFormat('Tool result: ${0}', name), meta: { ok: false, err: error.message, code: error.code } },
-                        });
-                        setSectionStatus({ runId, roundId, sectionId: errSectionId, status: 'failed' });
-                        setSectionStatus({ runId, roundId, sectionId: toolCallSectionId, status: 'failed' });
-                        continue;
-                    }
-                    setSectionStatus({ runId, roundId, sectionId: toolCallSectionId, status: 'failed' });
-                    setRoundStatus({ runId, roundId, status: 'failed' });
-                    throw error;
-                }
+                setRoundStatus({ runId, roundId, status: 'failed' });
+                throw error;
             }
+
+            if (Array.isArray(executedTurn.assistantMessage.tool_calls)) {
+                executedTurn.assistantMessage.tool_calls = executedTurn.assistantMessage.tool_calls.map((entry, idx) => ({
+                    ...entry,
+                    source: callSources[idx],
+                }));
+            }
+            messages.push(executedTurn.assistantMessage, ...executedTurn.toolMessages);
 
             setRoundStatus({ runId, roundId, status: 'done' });
             if (capsule !== null) break;
@@ -1264,34 +1224,6 @@ export async function runLoopOrchestration(context, payload, profile, deps = {})
 
 function makeToolCallId() {
     return `loop_tc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function safeStringifyArgs(value) {
-    return canonicalStringifyArgs(value);
-}
-
-function makeOkToolMessage(toolCallId, payload, round) {
-    return {
-        role: 'tool',
-        tool_call_id: String(toolCallId || ''),
-        content: safeStringifyToolPayload(payload),
-        _round: Number(round || 0),
-    };
-}
-
-function makeErrorToolMessage(toolCallId, error, round) {
-    const payload = {
-        ok: false,
-        error: String(error?.message || error || ''),
-        code: String(error?.code || 'TOOL_ERROR'),
-        hint: String(error?.hint || ''),
-    };
-    return {
-        role: 'tool',
-        tool_call_id: String(toolCallId || ''),
-        content: safeStringifyToolPayload(payload),
-        _round: Number(round || 0),
-    };
 }
 
 function normalizeToolOk(result) {

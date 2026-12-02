@@ -191,7 +191,66 @@ describe('workbench iterate engine', () => {
         warnSpy.mockRestore();
     });
 
-    test('aiRequest preserves reasoning fields returned by requestToolCallsWithRetry', async () => {
+    test('runIterateTurn applies valid sibling edits and feeds schema errors back as role:tool without calling runEdit', async () => {
+        const seen = [];
+        const editSpy = jest.fn(async (call, live) => ({ ...live, [call.args.key]: call.args.value }));
+        const tools = [{
+            type: 'function',
+            function: {
+                name: 'set_field',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        key: { type: 'string' },
+                        value: { type: 'string' },
+                    },
+                    required: ['key', 'value'],
+                    additionalProperties: false,
+                },
+            },
+        }];
+        let round = 0;
+        const turnRes = await runIterateTurn({
+            messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: 'update' }],
+            live: { a: 'old', b: 'old' },
+            tools,
+            isRead: () => false,
+            runRead: async () => ({}),
+            runEdit: editSpy,
+            request: async (messages) => {
+                seen.push(structuredClone(messages));
+                round += 1;
+                if (round === 1) {
+                    return {
+                        text: '',
+                        calls: [
+                            { id: 'e1', name: 'set_field', args: { key: 'a', value: 'newA' } },
+                            { id: 'e2', name: 'set_field', args: { key: 'b', value: null } },
+                        ],
+                    };
+                }
+                if (round === 2) {
+                    return {
+                        text: '',
+                        calls: [
+                            { id: 'e3', name: 'set_field', args: { key: 'b', value: 'newB' } },
+                        ],
+                    };
+                }
+                return { text: 'Updated both.', calls: [] };
+            },
+        });
+
+        expect(editSpy).toHaveBeenCalledTimes(2);
+        expect(turnRes.live).toEqual({ a: 'newA', b: 'newB' });
+        const e2ToolMsg = seen[1].find(m => m.role === 'tool' && m.tool_call_id === 'e2');
+        expect(e2ToolMsg).toBeDefined();
+        expect(JSON.parse(e2ToolMsg.content).error).toContain('expected type \'string\', got \'null\'');
+        expect(turnRes.failed).toHaveLength(1);
+        expect(turnRes.failed[0].error).toContain('expected type \'string\', got \'null\'');
+    });
+
+    test('aiRequest preserves reasoning fields returned by requestToolTurn', async () => {
         const runnerSpy = jest.fn(async () => ({
             toolCalls: [],
             assistantText: 'Answer text',
@@ -202,7 +261,7 @@ describe('workbench iterate engine', () => {
         globalThis.Luker = {
             getContext: () => ({
                 extensionSettings: { workbench: { ai: { default: { connection: 'c1', preset: 'p1' } } } },
-                iterationLibrary: { runner: { requestToolCallsWithRetry: runnerSpy } },
+                iterationLibrary: { runner: { requestToolTurn: runnerSpy } },
             }),
         };
         try {
@@ -2591,6 +2650,439 @@ describe('workbench iterate page (scopes, controls, preview, runId isolation)', 
             expect(restored.turns).toHaveLength(2);
             expect(restored.turns[0].text).toBe('Refine field a');
             expect(restored.turns[1].text).toBe('Proposed v1');
+            page.destroy();
+        } finally {
+            if (savedLuker !== undefined) globalThis.Luker = savedLuker;
+        }
+    });
+
+    test('apply() and discard() refresh later pending draft.target in memory and persisted turns during rebase', async () => {
+        const savedLuker = globalThis.Luker;
+        delete globalThis.Luker;
+        try {
+            let disk = { a: 'a0', b: 'b0', c: 'c0' };
+            let hasOverride = false;
+            const committedTargets = [];
+            const clone = (v) => JSON.parse(JSON.stringify(v));
+            const target = {
+                id: 'orch',
+                label: 'Orchestrator',
+                tone: 'orch',
+                scopes: async () => ({ global: true, character: true }),
+                load: async () => ({
+                    live: clone(disk),
+                    target: {
+                        scope: 'character',
+                        avatar: 'alice.png',
+                        hasOverride,
+                        presetId: hasOverride ? 'default' : 'global-1',
+                    },
+                    title: 'Alice',
+                }),
+                targetKey: (t) => `${t?.scope}:${t?.avatar}`,
+                prompt: async () => 'sys',
+                tools: async () => [{ type: 'function', function: { name: 'set_field' } }],
+                isRead: () => false,
+                runRead: async () => ({}),
+                runEdit: async (call, live) => ({ ...live, [call.args.k]: call.args.v }),
+                units: (live) => new Map(Object.entries(live || {}).map(([k, v]) => [k, { key: k, label: k, group: 'Fields', text: String(v), raw: v }])),
+                rebuild: (base, ai, keys) => {
+                    const out = clone(base);
+                    for (const k of keys) out[k] = ai[k];
+                    return out;
+                },
+                commit: async (targetRef, _base, next, keys) => {
+                    committedTargets.push(clone(targetRef));
+                    const prev = clone(disk);
+                    const prevOverride = hasOverride;
+                    for (const k of keys) disk[k] = next[k];
+                    hasOverride = true;
+                    return {
+                        applied: keys,
+                        skipped: [],
+                        failure: '',
+                        undo: async () => {
+                            disk = prev;
+                            hasOverride = prevOverride;
+                        },
+                    };
+                },
+            };
+
+            const sessions = createMemorySessionStore();
+            const scriptedEdits = [
+                { k: 'a', v: 'a1' },
+                { k: 'b', v: 'b1' },
+                { k: 'c', v: 'c1' },
+            ];
+            let reqIdx = 0;
+            let editPhase = true;
+            const page = createIteratePage({
+                sessions,
+                layer: document.body,
+                iterateTargets: () => [target],
+                snapshot: () => ({
+                    card: { avatar: 'alice.png', name: 'Alice' },
+                    chat: { character: { avatar: 'alice.png', name: 'Alice' } },
+                }),
+                settings: () => ({ builtinPrompt: false, reviewChanges: true }),
+                history: { record: () => 'h_1', canUndo: () => false, undo: async () => {} },
+                toast: jest.fn(),
+                reload: jest.fn(),
+                refreshBadges: jest.fn(),
+                source: {
+                    aiRequest: jest.fn(async () => {
+                        if (editPhase) {
+                            editPhase = false;
+                            const e = scriptedEdits[reqIdx++];
+                            return { text: '', calls: [{ id: `c_${reqIdx}`, name: 'set_field', args: e }] };
+                        }
+                        editPhase = true;
+                        return { text: `Done ${reqIdx}`, calls: [] };
+                    }),
+                },
+            });
+            document.body.appendChild(page.el);
+            await page.show({ ws: 'orch', scope: 'character' });
+            await flushMicrotasks();
+
+            const sendMsg = async (msg) => {
+                const ta = page.el.querySelector('textarea.wb-input');
+                ta.value = msg;
+                page.el.querySelector('button.wb-send').click();
+                await flushMicrotasks();
+                await flushMicrotasks();
+            };
+
+            // Stack 3 pending turns while hasOverride is false
+            await sendMsg('edit a');
+            await sendMsg('edit b');
+            await sendMsg('edit c');
+
+            // Apply Turn 1 -> creates override (hasOverride: true, presetId: 'default')
+            const cardsInitial = [...page.el.querySelectorAll('.wb-chg')];
+            expect(cardsInitial).toHaveLength(3);
+            cardsInitial[0].querySelector('.wb-chg-foot button.is-primary').click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            const sOpts = { scope: 'character', avatar: 'alice.png' };
+            const sessId = (await sessions.list('iterate', sOpts))[0].id;
+            const afterApply1 = await sessions.get(sessId, sOpts);
+            expect(afterApply1.turns[3].draft.target).toEqual({
+                scope: 'character',
+                avatar: 'alice.png',
+                hasOverride: true,
+                presetId: 'default',
+            });
+            expect(afterApply1.turns[5].draft.target).toEqual({
+                scope: 'character',
+                avatar: 'alice.png',
+                hasOverride: true,
+                presetId: 'default',
+            });
+
+            // Now simulate target metadata changing again before discarding Turn 2 -> Turn 3 must refresh too
+            hasOverride = false;
+            const cardsAfterApply1 = [...page.el.querySelectorAll('.wb-chg')];
+            cardsAfterApply1[1].querySelector('.wb-chg-foot button.is-ghost').click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            const afterDiscard2 = await sessions.get(sessId, sOpts);
+            expect(afterDiscard2.turns[5].draft.target).toEqual({
+                scope: 'character',
+                avatar: 'alice.png',
+                hasOverride: false,
+                presetId: 'global-1',
+            });
+
+            // Re-enable override and verify in-memory target passed to commit() after rebase
+            hasOverride = true;
+            // Apply Turn 3 now — in-memory draft.target should match the last rebase (hasOverride: false, presetId: 'global-1')
+            // First test fresh apply rebase -> commit targetRef directly by adding a 4th turn and applying Turn 3
+            scriptedEdits.push({ k: 'b', v: 'b2' });
+            await sendMsg('edit b again');
+            const cardsBeforeApply3 = [...page.el.querySelectorAll('.wb-chg')];
+            // Apply Turn 3 (which sets hasOverride = true on commit and rebases Turn 4)
+            cardsBeforeApply3[2].querySelector('.wb-chg-foot button.is-primary').click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            // Apply Turn 4 -> in-memory draft.target passed to commit() must have refreshed target
+            const cardsBeforeApply4 = [...page.el.querySelectorAll('.wb-chg')];
+            cardsBeforeApply4[3].querySelector('.wb-chg-foot button.is-primary').click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            expect(committedTargets[0]).toMatchObject({ hasOverride: false, presetId: 'global-1' });
+            expect(committedTargets[1]).toMatchObject({ hasOverride: false, presetId: 'global-1' });
+            expect(committedTargets[2]).toMatchObject({ hasOverride: true, presetId: 'default' });
+            page.destroy();
+        } finally {
+            if (savedLuker !== undefined) globalThis.Luker = savedLuker;
+        }
+    });
+
+    test('in-flight and mid-transition onSnapshot() cannot trigger onCancelWithoutApply rollback or abort show() autoSend', async () => {
+        const savedLuker = globalThis.Luker;
+        delete globalThis.Luker;
+        try {
+            let activeChar = { avatar: 'alice.png', name: 'Alice' };
+            const pendingScopeResolvers = [];
+            let holdScopes = false;
+            const makeScopePromise = (value) => {
+                if (!holdScopes) return Promise.resolve(value);
+                return new Promise((resolve) => {
+                    pendingScopeResolvers.push(() => resolve(value));
+                });
+            };
+
+            const orchTarget = {
+                id: 'orch',
+                label: 'Orchestrator',
+                tone: 'orch',
+                scopes: () => makeScopePromise({ global: true, character: Boolean(activeChar) }),
+                load: async () => ({ live: { a: '1' }, target: { scope: 'global' }, title: 'Global' }),
+                prompt: async () => 'orch sys',
+                tools: async () => [],
+                isRead: () => false,
+                runRead: async () => ({}),
+                runEdit: async (_c, l) => l,
+                units: () => new Map(),
+                rebuild: (b) => b,
+                commit: async () => ({ applied: [], skipped: [], failure: '', undo: async () => {} }),
+            };
+            const cardTarget = {
+                id: 'card',
+                label: 'Card',
+                tone: 'card',
+                scopes: () => makeScopePromise({ character: Boolean(activeChar) }),
+                load: async () => ({ live: { desc: 'Before' }, target: { scope: 'character', avatar: activeChar.avatar }, title: activeChar.name }),
+                prompt: async () => 'card sys',
+                tools: async () => [],
+                isRead: () => false,
+                runRead: async () => ({}),
+                runEdit: async (_c, l) => l,
+                units: () => new Map(),
+                rebuild: (b) => b,
+                commit: async () => ({ applied: [], skipped: [], failure: '', undo: async () => {} }),
+            };
+
+            const sessions = createMemorySessionStore();
+            const aiRequest = jest.fn(async () => ({ text: 'Analysis done', calls: [] }));
+            const page = createIteratePage({
+                sessions,
+                layer: document.body,
+                iterateTargets: () => [orchTarget, cardTarget],
+                snapshot: () => ({ card: activeChar, chat: { character: activeChar } }),
+                settings: () => ({ builtinPrompt: false, reviewChanges: true }),
+                history: { record: () => 'h_1', canUndo: () => false, undo: async () => {} },
+                toast: jest.fn(),
+                reload: jest.fn(),
+                refreshBadges: jest.fn(),
+                source: { aiRequest },
+            });
+            document.body.appendChild(page.el);
+
+            // Start on orch:global so activeScopeKey is 'orch:global:'
+            await page.show({ ws: 'orch', scope: 'global' });
+            await flushMicrotasks();
+
+            // (a) An already-in-flight onSnapshot() resolves while show() transitions to card:character with autoSend + rollback
+            holdScopes = true;
+            page.onSnapshot();
+            await flushMicrotasks();
+            expect(pendingScopeResolvers).toHaveLength(1); // orchTarget.scopes() pending for onSnapshot
+
+            const rollbackSpy = jest.fn(async () => {});
+            const showPromise = page.show({
+                ws: 'card',
+                scope: 'character',
+                seedPrompt: 'POST_REPLACE_SEED',
+                hideSeedFromUi: true,
+                autoSend: true,
+                onCancelWithoutApply: rollbackSpy,
+                scopeOwner: { scope: 'character', avatar: 'alice.png' },
+            });
+            await flushMicrotasks();
+
+            // Drain onSnapshot's two scopes() calls FIRST, before show()'s refreshScopes() settles
+            holdScopes = false;
+            while (pendingScopeResolvers.length) {
+                pendingScopeResolvers.shift()();
+                await flushMicrotasks();
+            }
+            await showPromise;
+            await flushMicrotasks();
+
+            expect(rollbackSpy).not.toHaveBeenCalled();
+            expect(aiRequest).toHaveBeenCalledTimes(1);
+            expect(aiRequest.mock.calls[0][1].messages.some(m => m.content.includes('POST_REPLACE_SEED'))).toBe(true);
+
+            // (b) A new harmless onSnapshot() arrives mid-show() (when ws switches without explicit o.scope)
+            aiRequest.mockClear();
+            await page.show({ ws: 'orch', scope: 'global' });
+            await flushMicrotasks();
+
+            holdScopes = true;
+            const rollbackSpy2 = jest.fn(async () => {});
+            const showPromise2 = page.show({
+                ws: 'card',
+                seedPrompt: 'MID_TRANSITION_SEED',
+                hideSeedFromUi: true,
+                autoSend: true,
+                onCancelWithoutApply: rollbackSpy2,
+                scopeOwner: { scope: 'character', avatar: 'alice.png' },
+            });
+            await flushMicrotasks();
+
+            // Harmless snapshot while show() is awaiting refreshScopes()
+            page.onSnapshot();
+            holdScopes = false;
+            while (pendingScopeResolvers.length) {
+                pendingScopeResolvers.shift()();
+                await flushMicrotasks();
+            }
+            await showPromise2;
+            await flushMicrotasks();
+
+            expect(rollbackSpy2).not.toHaveBeenCalled();
+            expect(aiRequest).toHaveBeenCalledTimes(1);
+            expect(aiRequest.mock.calls[0][1].messages.some(m => m.content.includes('MID_TRANSITION_SEED'))).toBe(true);
+
+            // (c) Real character switch during show()'s refreshScopes() still triggers rollback once and blocks autoSend
+            aiRequest.mockClear();
+            await page.show({ ws: 'orch', scope: 'global' });
+            await flushMicrotasks();
+
+            holdScopes = true;
+            const rollbackSpy3 = jest.fn(async () => {});
+            const showPromise3 = page.show({
+                ws: 'card',
+                scope: 'character',
+                seedPrompt: 'ABORTED_SEED',
+                hideSeedFromUi: true,
+                autoSend: true,
+                onCancelWithoutApply: rollbackSpy3,
+                scopeOwner: { scope: 'character', avatar: 'alice.png' },
+            });
+            await flushMicrotasks();
+
+            activeChar = { avatar: 'bob.png', name: 'Bob' };
+            page.onSnapshot();
+            holdScopes = false;
+            while (pendingScopeResolvers.length) {
+                pendingScopeResolvers.shift()();
+                await flushMicrotasks();
+            }
+            await showPromise3;
+            await flushMicrotasks();
+
+            expect(rollbackSpy3).toHaveBeenCalledTimes(1);
+            expect(aiRequest).not.toHaveBeenCalled();
+
+            page.destroy();
+        } finally {
+            if (savedLuker !== undefined) globalThis.Luker = savedLuker;
+        }
+    });
+
+    test('onSnapshot() refreshes target renderControls when scope is unchanged without tearing down header rail or body scroll', async () => {
+        const savedLuker = globalThis.Luker;
+        delete globalThis.Luker;
+        try {
+            let modeLabel = 'Spec';
+            let hasOverride = false;
+            const orchTarget = {
+                id: 'orch',
+                label: 'Orchestrator',
+                tone: 'orch',
+                scopes: async () => ({ global: true, character: true }),
+                load: async () => ({ live: { a: '1' }, target: { scope: 'character', avatar: 'alice.png' }, title: 'Alice' }),
+                renderControls: () => {
+                    const wrap = document.createElement('div');
+                    wrap.className = 'wb-orch-controls';
+                    const pill = document.createElement('span');
+                    pill.className = 'wb-pill';
+                    pill.textContent = modeLabel;
+                    const resetBtn = document.createElement('button');
+                    resetBtn.type = 'button';
+                    resetBtn.dataset.wbOrchControl = 'reset-global';
+                    resetBtn.disabled = !hasOverride;
+                    resetBtn.textContent = 'Reset to global';
+                    wrap.append(pill, resetBtn);
+                    return wrap;
+                },
+                prompt: async () => 'sys',
+                tools: async () => [],
+                isRead: () => false,
+                runRead: async () => ({}),
+                runEdit: async (_c, l) => l,
+                units: () => new Map(),
+                rebuild: (b) => b,
+                commit: async () => ({ applied: [], skipped: [], failure: '', undo: async () => {} }),
+            };
+            const cardTarget = {
+                id: 'card',
+                label: 'Card',
+                tone: 'card',
+                scopes: async () => ({ character: true }),
+                load: async () => ({ live: { d: '1' }, target: { scope: 'character', avatar: 'alice.png' }, title: 'Alice' }),
+                prompt: async () => 'sys',
+                tools: async () => [],
+                isRead: () => false,
+                runRead: async () => ({}),
+                runEdit: async (_c, l) => l,
+                units: () => new Map(),
+                rebuild: (b) => b,
+                commit: async () => ({ applied: [], skipped: [], failure: '', undo: async () => {} }),
+            };
+
+            const page = createIteratePage({
+                sessions: createMemorySessionStore(),
+                layer: document.body,
+                iterateTargets: () => [orchTarget, cardTarget],
+                snapshot: () => ({ card: { avatar: 'alice.png', name: 'Alice' }, chat: { character: { avatar: 'alice.png', name: 'Alice' } } }),
+                settings: () => ({ builtinPrompt: false, reviewChanges: true }),
+                history: { record: () => 'h_1', canUndo: () => false, undo: async () => {} },
+                isCompact: () => true,
+                toast: jest.fn(),
+                reload: jest.fn(),
+                refreshBadges: jest.fn(),
+                source: { aiRequest: jest.fn() },
+            });
+            document.body.appendChild(page.el);
+            await page.show({ ws: 'orch', scope: 'character' });
+            await flushMicrotasks();
+
+            const head = page.el.querySelector('.wb-chat-head');
+            const wsSeg = head.querySelector('.wb-ws-seg');
+            const body = page.el.querySelector('.wb-chat-body');
+            Object.defineProperty(body, 'scrollHeight', { configurable: true, value: 1200 });
+            Object.defineProperty(body, 'clientHeight', { configurable: true, value: 300 });
+            body.scrollTop = 180;
+            body.dispatchEvent(new Event('scroll'));
+            wsSeg.scrollLeft = 42;
+
+            expect(page.el.querySelector('.wb-orch-controls .wb-pill').textContent).toBe('Spec');
+            expect(page.el.querySelector('[data-wb-orch-control="reset-global"]').disabled).toBe(true);
+
+            // External state changes (mode switched to Director, character override created) without changing scope identity
+            modeLabel = 'Director';
+            hasOverride = true;
+            page.onSnapshot();
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            // Header controls must update
+            expect(page.el.querySelector('.wb-orch-controls .wb-pill').textContent).toBe('Director');
+            expect(page.el.querySelector('[data-wb-orch-control="reset-global"]').disabled).toBe(false);
+            // Mobile rail DOM + scrollLeft and body scrollTop must remain preserved
+            expect(head.querySelector('.wb-ws-seg')).toBe(wsSeg);
+            expect(wsSeg.scrollLeft).toBe(42);
+            expect(body.scrollTop).toBe(180);
+
             page.destroy();
         } finally {
             if (savedLuker !== undefined) globalThis.Luker = savedLuker;

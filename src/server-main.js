@@ -17,6 +17,7 @@ import responseTime from 'response-time';
 import helmet from 'helmet';
 import bodyParser from 'body-parser';
 import { ByteBudgetLedger } from './util/byte-budget.js';
+import { redactDebugExportValue } from './util/redact.js';
 
 // Timestamp all console output and capture to circular log buffer.
 // JSON.stringify throws on circular references / BigInt — if the wrapper ever
@@ -124,7 +125,7 @@ import basicAuthMiddleware from './middleware/basicAuth.js';
 import getWhitelistMiddleware from './middleware/whitelist.js';
 import accessLoggerMiddleware, { getAccessLogPath, migrateAccessLog } from './middleware/accessLogWriter.js';
 import multerMonkeyPatch from './middleware/multerMonkeyPatch.js';
-import initRequestProxy from './request-proxy.js';
+import initRequestProxy, { hasSystemProxyResolver } from './request-proxy.js';
 import initPrivateRequestFilter from './private-request-filter.js';
 import cacheBuster from './middleware/cacheBuster.js';
 import corsProxyMiddleware from './middleware/corsProxy.js';
@@ -133,8 +134,6 @@ import userCssMiddleware from './middleware/userCss.js';
 import { storageErrorHandler } from './middleware/storage-errors.js';
 import {
     getVersion,
-    checkRemoteVersion,
-    isUpdateCheckDisabled,
     color,
     removeColorFormatting,
     getSeparator,
@@ -144,6 +143,7 @@ import {
     getConfigValue,
     ensureDirectory,
 } from './util.js';
+import { createSystemUpdateRouter, runStartupUpdateCheck } from './endpoints/system-update.js';
 import { installLogCapture } from './log-capture.js';
 import { getBufferForHandle as getInspectorBufferForHandle } from './request-inspector.js';
 import {
@@ -155,10 +155,13 @@ import {
 } from './constants.js';
 
 // Routers
-import { router as usersPublicRouter } from './endpoints/users-public.js';
-import { router as syncRouter } from './endpoints/sync.js';
+import { createLanMigrationTransferRouter, router as usersPublicRouter } from './endpoints/users-public.js';
+import { createSyncProtocolRouter, router as syncRouter } from './endpoints/sync.js';
+import { configureManagedLanListener, createManagedProtocolApp, managedLanListener } from './lan-listener.js';
 import { syncWriteGateMiddleware } from './sync/in-progress-gate.js';
-import { startSyncService } from './sync/sync-service.js';
+import { listOwners, startSyncService } from './sync/sync-service.js';
+import { readRegistry } from './sync/state.js';
+import { isPrivateSyncPermitted } from './sync/net-guard.js';
 import { router as storageHealthRouter } from './endpoints/storage-health.js';
 import { createRendererCaptureRouter } from './endpoints/renderer-capture.js';
 import { init as statsInit, onExit as statsOnExit } from './endpoints/stats.js';
@@ -167,7 +170,7 @@ import { flushSettingsBackups, init as settingsInit } from './endpoints/settings
 import { ServerStartup, setupPrivateEndpoints } from './server-startup.js';
 import { verifyWsTicket } from './ws-ticket-router.js';
 import { createDeliveryServer } from './ws-delivery.js';
-import { diskCache } from './endpoints/characters.js';
+import { diskCache } from './characters/cache.js';
 import { migrateFlatSecrets } from './endpoints/secrets.js';
 import { migrateGroupChatsMetadataFormat } from './endpoints/groups.js';
 import { migrateLegacyThemesForAllUsers } from './themes/theme-migration.js';
@@ -396,42 +399,18 @@ app.use('/lib/tokenizers/web-tokenizers', express.static(
     path.join(serverDirectory, 'node_modules/@agnai/web-tokenizers/lib'),
     { maxAge: '7d', immutable: true },
 ));
-app.use('/lib/tokenizers/js-tiktoken', express.static(
-    path.join(serverDirectory, 'node_modules/js-tiktoken/dist'),
+app.use('/lib/tokenizers/tiktoken/lite', express.static(
+    path.join(serverDirectory, 'node_modules/tiktoken/lite'),
+    { maxAge: '7d', immutable: true },
+));
+app.use('/lib/tokenizers/tiktoken/encoders', express.static(
+    path.join(serverDirectory, 'node_modules/tiktoken/encoders'),
     { maxAge: '7d', immutable: true },
 ));
 app.use('/tokenizers', express.static(
     path.join(serverDirectory, 'src/tokenizers'),
     { maxAge: '7d', immutable: true },
 ));
-
-// js-tiktoken's chunk module does `import base64 from 'base64-js'` (bare specifier),
-// which browsers can't resolve without an import map or bundler. Synthesize a
-// single-file ESM that inlines base64-js as an IIFE shim. Computed once, cached
-// in memory, auto-updates when js-tiktoken / base64-js change on disk.
-let __tiktokenBundle = null;
-function getTiktokenBundle() {
-    if (__tiktokenBundle) return __tiktokenBundle;
-    const distDir = path.join(serverDirectory, 'node_modules/js-tiktoken/dist');
-    const chunkName = fs.readdirSync(distDir).find(f => f.startsWith('chunk-') && f.endsWith('.js'));
-    if (!chunkName) throw new Error('Could not locate js-tiktoken chunk file');
-    const base64js = fs.readFileSync(path.join(serverDirectory, 'node_modules/base64-js/index.js'), 'utf8');
-    let chunk = fs.readFileSync(path.join(distDir, chunkName), 'utf8');
-    const shim = `const base64 = (() => { const exports = {}; const module = { exports };\n${base64js}\nreturn module.exports; })();`;
-    chunk = chunk.replace(/^import base64 from 'base64-js';/m, shim);
-    __tiktokenBundle = chunk;
-    return __tiktokenBundle;
-}
-app.get('/lib/tokenizers/js-tiktoken-bundle.js', (_req, res) => {
-    try {
-        res.type('application/javascript')
-            .set('Cache-Control', 'public, max-age=3600, must-revalidate')
-            .send(getTiktokenBundle());
-    } catch (err) {
-        console.error('Failed to synthesize js-tiktoken bundle:', err);
-        res.status(500).type('text/plain').send('// js-tiktoken bundle synthesis failed: ' + err.message);
-    }
-});
 
 // @agnai/sentencepiece-js ships pure CommonJS (`var fs = require('fs')` and
 // `exports.SentencePieceProcessor = ...`), which browsers can't load natively.
@@ -499,6 +478,20 @@ app.use('/api/users', usersPublicRouter);
 // credentials. Returns engine kind + latency on success, 503 on ping failure.
 app.use('/api/storage', storageHealthRouter);
 
+configureManagedLanListener({
+    getCliArgs: () => cliArgs,
+    createProtocolApp: () => createManagedProtocolApp({
+        syncProtocolRouter: createSyncProtocolRouter({ lanListener: managedLanListener }),
+        migrationTransferRouter: createLanMigrationTransferRouter({
+            onTransferStart: token => managedLanListener.markMigrationInFlight(token),
+            onTransferEnd: token => { void managedLanListener.releaseMigrationHold(token); },
+        }),
+    }),
+    listOwners,
+    readRegistry,
+    isPermitted: isPrivateSyncPermitted,
+});
+
 // LAN-sync protocol. Mounted alongside the public router so peer-to-peer
 // session traffic (`/session/*`, bearer-token auth) is reachable without a
 // logged-in browser cookie. `isBasicAuthExemptRequest` lets `/health` and
@@ -528,39 +521,6 @@ app.post('/api/ping', (request, response) => {
     response.sendStatus(204);
 });
 
-// Debug export endpoint.
-// One-shot bundle export for troubleshooting: assembles every payload on the
-// server so the browser never has to stringify the full ring buffer. The client
-// posts its frontend-only fields (console logs, perf marks, UA/viewport, etc.)
-// and gets back a single attachment combining everything below, with secrets
-// redacted in one place.
-const DEBUG_EXPORT_REDACT_PATTERNS = [
-    { pattern: /sk-[a-zA-Z0-9]{20,}/g, replacement: 'sk-***REDACTED***' },
-    { pattern: /Bearer\s+[a-zA-Z0-9\-_.]{20,}/g, replacement: 'Bearer ***REDACTED***' },
-    { pattern: /(api[_-]?key|apikey|token|secret|password|passwd)\s*[=:]\s*["']?[^\s"',&]+/gi, replacement: '$1=***REDACTED***' },
-    { pattern: /eyJ[a-zA-Z0-9\-_]{20,}\.[a-zA-Z0-9\-_]{20,}\.[a-zA-Z0-9\-_]{20,}/g, replacement: '***JWT-REDACTED***' },
-    { pattern: /\b[a-f0-9]{40,}\b/gi, replacement: '***HEX-TOKEN-REDACTED***' },
-];
-
-function redactDebugExportString(input) {
-    let out = String(input);
-    for (const { pattern, replacement } of DEBUG_EXPORT_REDACT_PATTERNS) {
-        out = out.replace(pattern, replacement);
-    }
-    return out;
-}
-
-function redactDebugExportValue(value) {
-    if (typeof value === 'string') return redactDebugExportString(value);
-    if (Array.isArray(value)) return value.map(redactDebugExportValue);
-    if (value && typeof value === 'object') {
-        const cleaned = {};
-        for (const [k, v] of Object.entries(value)) cleaned[k] = redactDebugExportValue(v);
-        return cleaned;
-    }
-    return value;
-}
-
 // On-demand capture of the renderer behind the embedded webview. Mounted
 // after requireLoginMiddleware so the admin predicate can read request.user.
 app.use('/api/debug/capture', createRendererCaptureRouter({ isAdmin: isRequestAdmin }));
@@ -584,6 +544,7 @@ app.post('/api/debug/export', (request, response) => {
             memoryGB: client.memoryGB ?? null,
         },
         frontendLogs: Array.isArray(client.frontendLogs) ? client.frontendLogs : [],
+        startupDiagnostics: client.startupDiagnostics && typeof client.startupDiagnostics === 'object' ? client.startupDiagnostics : null,
         performanceMarks: Array.isArray(client.performanceMarks) ? client.performanceMarks : [],
         performanceMeasures: Array.isArray(client.performanceMeasures) ? client.performanceMeasures : [],
         requestInspector: handle ? getInspectorBufferForHandle(handle) : [],
@@ -641,27 +602,9 @@ app.use(multerMonkeyPatch);
 // below this line by setupPrivateEndpoints.
 app.use(syncWriteGateMiddleware());
 
-app.get('/version', async function (_, response) {
-    const data = await getVersion();
-    response.send({ ...data, updateCheckDisabled: isUpdateCheckDisabled() });
-});
-
-app.post('/api/system/update-check', async function (request, response) {
-    const includePrerelease = request.body?.includePrerelease === true;
-    const data = await checkRemoteVersion({ includePrerelease });
-    response.send(data);
-});
+app.use('/', createSystemUpdateRouter());
 
 setupPrivateEndpoints(app);
-
-// Storage-layer typed errors (StorageReadOnlyError / ConflictError /
-// NotFoundError) thrown or forwarded by any of the routers above are mapped
-// to clean HTTP responses here. Must come AFTER all route mounts and BEFORE
-// `apply404Middleware` (which is registered by `.then(apply404Middleware)`
-// after `preSetupTasks`) so unhandled errors don't fall through to a generic
-// 500. Anything not recognized is passed through to Express's default error
-// handler.
-app.use(storageErrorHandler);
 
 /**
  * Tasks that need to be run before the server starts listening.
@@ -677,11 +620,10 @@ async function preSetupTasks() {
         const date = new Date(version.commitDate);
         const localDate = date.toLocaleString('en-US', { timeZoneName: 'short' });
         console.log(`Running '${version.gitBranch}' (${version.gitRevision}) - ${localDate}`);
-        checkRemoteVersion().then((remoteData) => {
-            if (!remoteData.isLatest && ['staging', 'release'].includes(version.gitBranch)) {
-                console.log('INFO: A newer tagged Luker version is available.');
-                console.log('      Pull latest tags/changes to update.');
-            }
+    }
+    if (version.gitManageable) {
+        runStartupUpdateCheck(version).catch((err) => {
+            console.warn('Startup update check failed:', err?.message || err);
         });
     }
     console.log();
@@ -729,6 +671,17 @@ async function preSetupTasks() {
     }
 
     const cleanupPlugins = await loadPlugins(app, SERVER_PLUGINS_DIRECTORY);
+
+    // Storage-layer typed errors (StorageReadOnlyError / ConflictError /
+    // NotFoundError) thrown or forwarded by any of the routers above (both
+    // built-in endpoints and server plugins) are mapped to clean HTTP
+    // responses here. Must come AFTER both `setupPrivateEndpoints(app)` and
+    // `loadPlugins(...)` and BEFORE `apply404Middleware` (which is registered
+    // by `.then(apply404Middleware)` after `preSetupTasks`) so unhandled
+    // errors don't fall through to a generic 500. Anything not recognized is
+    // passed through to Express's default error handler.
+    app.use(storageErrorHandler);
+
     const consoleTitle = process.title;
 
     let isExiting = false;
@@ -745,7 +698,16 @@ async function preSetupTasks() {
         }
         await statsOnExit();
         if (typeof cleanupPlugins === 'function') {
-            await cleanupPlugins();
+            try {
+                await cleanupPlugins();
+            } catch (error) {
+                console.error('Failed to clean up server plugins before shutdown:', error);
+            }
+        }
+        try {
+            await managedLanListener.dispose();
+        } catch (error) {
+            console.error('Failed to stop managed LAN protocol listener before shutdown:', error);
         }
         diskCache.dispose();
         setWindowTitle(consoleTitle);
@@ -797,12 +759,20 @@ async function preSetupTasks() {
         logAllowed: !!getConfigValue('privateAddressWhitelist.log.allowedRequests', false, 'boolean'),
         allowUnresolvedHosts: !!getConfigValue('privateAddressWhitelist.allowUnresolvedHosts', false, 'boolean'),
         enableKeepAlive: cliArgs.enableKeepAlive,
-        requestProxyEnabled: !!cliArgs.requestProxyEnabled,
+        requestProxyEnabled: Boolean(cliArgs.requestProxyEnabled || cliArgs.systemProxyUrl || hasSystemProxyResolver()),
     };
     initPrivateRequestFilter(requestFilterOptions);
 
     // Add request proxy.
-    initRequestProxy({ enabled: cliArgs.requestProxyEnabled, url: cliArgs.requestProxyUrl, bypass: cliArgs.requestProxyBypass, enableKeepAlive: cliArgs.enableKeepAlive, privateRequestFilterEnabled: requestFilterOptions.enabled });
+    initRequestProxy({
+        enabled: cliArgs.requestProxyEnabled,
+        url: cliArgs.requestProxyUrl,
+        bypass: cliArgs.requestProxyBypass,
+        systemProxyUrl: cliArgs.systemProxyUrl,
+        systemProxyBypass: cliArgs.systemProxyBypass,
+        enableKeepAlive: cliArgs.enableKeepAlive,
+        privateRequestFilterEnabled: requestFilterOptions.enabled,
+    });
 
     // Wait for frontend libs to compile
     await webpackMiddleware.runWebpackCompiler({ pruneCache: true });

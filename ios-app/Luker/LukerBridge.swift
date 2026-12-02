@@ -109,6 +109,11 @@ final class LukerBridge: NSObject {
             LukerDebugTrail.shared.append(category: category, text: String(text.prefix(8000)))
             reply(nil, nil)
 
+        case "writeStartupDiagnostics":
+            let json = body["json"] as? String ?? ""
+            LukerStartupDiagnostics.shared.write(json)
+            reply(nil, nil)
+
         case "exportDiagnosticsBundle":
             DispatchQueue.main.async { [weak self] in
                 self?.presenter?.exportDiagnosticsBundle()
@@ -137,6 +142,26 @@ final class LukerBridge: NSObject {
         case "setOpenExternalLinksInBrowser":
             LukerExternalLinkSettings.shared.openExternally = body["enabled"] as? Bool ?? true
             reply(nil, nil)
+
+        case "openExternalUrl":
+            guard let raw = body["url"] as? String else {
+                reply(false, "invalid url")
+                return
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  let url = URL(string: trimmed),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  let host = url.host,
+                  !host.isEmpty else {
+                reply(false, "invalid url")
+                return
+            }
+            DispatchQueue.main.async {
+                UIApplication.shared.open(url)
+            }
+            reply(true, nil)
 
         default:
             reply(nil, "unknown method: \(method)")
@@ -225,6 +250,9 @@ final class LukerBridge: NSObject {
             setOpenExternalLinksInBrowser(enabled) {
                 post({ method: 'setOpenExternalLinksInBrowser', enabled: !!enabled });
             },
+            openExternalUrl(url) {
+                return handler.postMessage({ method: 'openExternalUrl', url: String(url == null ? '' : url) });
+            },
             notifyMessageFinished(title, body) {
                 post({
                     method: 'notifyMessageFinished',
@@ -252,6 +280,12 @@ final class LukerBridge: NSObject {
                     method: 'pushDebugTrail',
                     category: String(category == null ? '' : category),
                     text: String(text == null ? '' : text),
+                });
+            },
+            writeStartupDiagnostics(json) {
+                post({
+                    method: 'writeStartupDiagnostics',
+                    json: String(json == null ? '' : json),
                 });
             },
             exportDiagnosticsBundle() {

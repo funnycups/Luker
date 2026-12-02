@@ -29,7 +29,8 @@
  */
 
 import { Popup, POPUP_TYPE, POPUP_RESULT } from '/scripts/popup.js';
-import { t } from '/scripts/i18n.js';
+import { t, translate } from '/scripts/i18n.js';
+import { getCharacterName } from '../../script.js';
 import { getContext } from '/scripts/st-context.js';
 import {
     listCharacterBoundPresets,
@@ -43,6 +44,9 @@ import {
 } from './presets.js';
 import { getCurrentPresetBodyForBinding, maybeApplyCharacterBoundPreset } from '/scripts/openai.js';
 import { decodeCardBoundOptionValue } from '../lib/preset-ref-codec.js';
+import { lookupPresetInRawList } from '../util/preset-hydration.js';
+import { buildGroupedPresetModel, getOpenAIPresetGroups } from '../lens-shared/preset-selectors.js';
+import { destroyGroupedPresetSelect, enhanceGroupedPresetSelect } from '../lens-shared/grouped-preset-select.js';
 
 const DIALOG_ID = 'luker_manage_bound_presets_dialog';
 const CLEAR_DIALOG_ID = 'luker_clear_bound_presets_dialog';
@@ -63,17 +67,22 @@ function getLocalPresetNames() {
         : Array.from(document.querySelectorAll('#settings_preset_openai option'));
     const names = [];
     for (const el of options) {
+        if (el.dataset?.presetGroupHeader === 'true') continue;
         const value = String(el.value ?? '');
         if (decodeCardBoundOptionValue(value)) continue;
-        const text = String(el.textContent ?? '').trim();
+        const text = String(el.textContent ?? '').replace(/^\u00A0+/, '').trim();
         if (text) names.push(text);
     }
     return names;
 }
 
-/** Get local preset stored body by name. */
-function getLocalPresetBody(name) {
-    return getContext().getPresetManager?.('openai')?.getStoredPreset?.(name) || null;
+/** Get local preset stored body by name, bypassing active card-bound ghost synthesis. */
+async function getLocalPresetBody(name) {
+    const manager = getContext().getPresetManager?.('openai');
+    await manager?.ensurePresetHydrated?.(name);
+    const raw = manager?.getPresetListRaw?.('openai');
+    const body = lookupPresetInRawList(raw, name);
+    return body && typeof body === 'object' ? structuredClone(body) : null;
 }
 
 function escapeHtml(s) {
@@ -113,10 +122,11 @@ function renderDialogHtml(character) {
         .filter(n => !items.some(it => it.name === n))
         .map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`)
         .join('');
-    const characterName = escapeHtml(character?.name ?? '');
+    const rawCharacterName = getCharacterName(character);
+    const characterName = escapeHtml(rawCharacterName);
     return `
 <div id="${DIALOG_ID}">
-    <h3 class="luker-mbp-heading">${escapeHtml(t`Card-bound presets for '${character?.name ?? ''}'`)}</h3>
+    <h3 class="luker-mbp-heading">${escapeHtml(t`Card-bound presets for '${rawCharacterName}'`)}</h3>
     <div class="luker-mbp-rows">${rows}</div>
     <div class="luker-mbp-add">
         <label for="luker-mbp-add-select" class="luker-mbp-add-label">${escapeHtml(t`Add from local preset:`)}</label>
@@ -357,10 +367,11 @@ export async function openClearWithSalvageDialog(character) {
         }
 
         const savedCount = saveRows.length;
+        const characterName = getCharacterName(character);
         if (savedCount > 0) {
-            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${character.name}'. ${savedCount} saved to global preset library.`);
+            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${characterName}'. ${savedCount} saved to global preset library.`, '', { escapeHtml: true });
         } else {
-            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${character.name}'.`);
+            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${characterName}'.`, '', { escapeHtml: true });
         }
         return true;
     }
@@ -476,7 +487,7 @@ function renderSalvageDialogHtml(character, slots, picks) {
     }).join('');
     return `
 <div id="${CLEAR_DIALOG_ID}">
-    <h3 class="luker-cbp-heading">${escapeHtml(t`Clear card-bound presets for '${character?.name ?? ''}'`)}</h3>
+    <h3 class="luker-cbp-heading">${escapeHtml(t`Clear card-bound presets for '${getCharacterName(character)}'`)}</h3>
     <p class="luker-cbp-intro">${escapeHtml(t`Choose what to do with each slot. Saved slots become global presets you can reuse on any character. Discarded slots are permanently deleted.`)}</p>
     <div class="luker-cbp-bulk">
         <button type="button" class="menu_button luker-cbp-bulk-save">${escapeHtml(t`Save all to global`)}</button>
@@ -507,11 +518,37 @@ export async function openManageBoundPresetsDialog(character) {
     // don't need to rebind each event manually.
     const $dlg = window.jQuery(popup.dlg);
 
+    const enhanceAddSelect = () => {
+        const select = popup.dlg.querySelector(`#${DIALOG_ID} #luker-mbp-add-select`);
+        if (typeof HTMLSelectElement === 'undefined' || !(select instanceof HTMLSelectElement)) return;
+        enhanceGroupedPresetSelect(select, {
+            resolveModel: (val) => {
+                const boundItems = listCharacterBoundPresets(character);
+                const availableNames = getLocalPresetNames()
+                    .filter(n => !boundItems.some(it => it.name === n));
+                return buildGroupedPresetModel({
+                    pinned: [{ value: '', label: t`— select —` }],
+                    userItems: availableNames,
+                    groups: getOpenAIPresetGroups(getContext()),
+                    selectedValue: val,
+                    preserveMissing: false,
+                    translate,
+                });
+            },
+            translate,
+        });
+    };
+
     const rerender = () => {
+        const prevSelect = popup.dlg.querySelector(`#${DIALOG_ID} #luker-mbp-add-select`);
+        destroyGroupedPresetSelect(prevSelect);
         const outer = popup.dlg.querySelector('#' + DIALOG_ID);
         if (!outer) return;
         outer.outerHTML = renderDialogHtml(character);
+        enhanceAddSelect();
     };
+
+    enhanceAddSelect();
 
     const withRowName = (ev, fn) => {
         const row = ev.currentTarget.closest('.luker-mbp-row');
@@ -559,7 +596,7 @@ export async function openManageBoundPresetsDialog(character) {
 
     $dlg.on('click', `#${DIALOG_ID} .luker-mbp-update-from-local`, async (ev) => {
         await withRowName(ev, async (name) => {
-            const body = getLocalPresetBody(name);
+            const body = await getLocalPresetBody(name);
             if (!body || typeof body !== 'object') {
                 toastr.error(t`Local preset '${name}' not found.`);
                 return;
@@ -675,7 +712,7 @@ export async function openManageBoundPresetsDialog(character) {
             toastr.info(t`Select a local preset to add.`);
             return;
         }
-        const body = getLocalPresetBody(name);
+        const body = await getLocalPresetBody(name);
         if (!body || typeof body !== 'object') {
             toastr.error(t`Local preset '${name}' not found.`);
             return;
@@ -695,5 +732,9 @@ export async function openManageBoundPresetsDialog(character) {
         }
     });
 
-    await popup.show();
+    try {
+        await popup.show();
+    } finally {
+        destroyGroupedPresetSelect(popup.dlg.querySelector(`#${DIALOG_ID} #luker-mbp-add-select`));
+    }
 }

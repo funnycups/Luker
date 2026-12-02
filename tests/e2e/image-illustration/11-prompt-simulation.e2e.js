@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
+import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import {
@@ -148,14 +149,14 @@ async function configureConnectionAndComfy(page) {
     await openInlineDrawer(page, 'sd_illustration_container');
     await page.locator('#sd_illustration_enabled').uncheck();
     await page.locator('#sd_illustration_api_preset').selectOption({ label: profileName });
-    await page.locator('#sd_illustration_llm_preset').selectOption({ label: completionPreset });
+    await selectGroupedPresetOption(page, page.locator('#sd_illustration_llm_preset'), { label: completionPreset });
     const expConn = page.locator('#sd_illustration_exploration_api_preset');
     if (!(await expConn.isVisible())) {
         await expConn.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " inline-drawer ")][1]')
             .locator('> .inline-drawer-toggle').click();
     }
     await expConn.selectOption({ label: profileName });
-    await page.locator('#sd_illustration_exploration_llm_preset').selectOption({ label: completionPreset });
+    await selectGroupedPresetOption(page, page.locator('#sd_illustration_exploration_llm_preset'), { label: completionPreset });
     await page.locator('#sd_illustration_visual_inspection').uncheck();
 
     await expect.poll(() => {
@@ -179,7 +180,7 @@ async function configureConnectionAndComfy(page) {
     const sharedBlock = wbWin.locator('.wb-ai-shared');
     await expect(sharedBlock.locator('select')).toHaveCount(2, { timeout: 15_000 });
     await sharedBlock.locator('select').nth(0).selectOption(profileName);
-    await sharedBlock.locator('select').nth(1).selectOption(completionPreset);
+    await selectGroupedPresetOption(page, sharedBlock.locator('select').nth(1), completionPreset);
     await closeWorkbench(page);
     return { profileName, completionPreset };
 }

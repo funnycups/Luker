@@ -4,7 +4,7 @@
 /**
  * Structural tests for the configuration field registry.
  *
- * The registry is the single source of truth for the 25 settings keys the
+ * The registry is the single source of truth for the 26 settings keys the
  * configuration workbench can read and write: group, kind, bounds, enum
  * values, text markers, defaults, and the catalog handed to the AI.
  */
@@ -23,8 +23,8 @@ import { DEFAULT_EXTRACT_TEMPLATE } from '../../public/scripts/extensions/memory
 import { DEFAULT_CONFIG_ITER_SYSTEM_PROMPT } from '../../public/scripts/extensions/memory-graph/config-iteration/system-prompt.js';
 
 describe('CONFIG_FIELDS registry', () => {
-    test('registers exactly 25 fields', () => {
-        expect(Object.keys(CONFIG_FIELDS)).toHaveLength(25);
+    test('registers exactly 26 fields', () => {
+        expect(Object.keys(CONFIG_FIELDS)).toHaveLength(26);
         expect(CONFIG_FIELDS['settings.includeWorldInfoWithPreset']).toBeUndefined();
         expect(CONFIG_FIELDS['settings.extractIncludeWorldInfo']).toMatchObject({
             key: 'extractIncludeWorldInfo',
@@ -38,6 +38,14 @@ describe('CONFIG_FIELDS registry', () => {
             kind: 'bool',
             defaultValue: true,
         });
+        expect(CONFIG_FIELDS['settings.extractMaxContinuations']).toMatchObject({
+            key: 'extractMaxContinuations',
+            group: 'extraction',
+            kind: 'int',
+            defaultValue: 3,
+            min: 0,
+        });
+        expect(CONFIG_FIELDS['settings.extractMaxContinuations'].max).toBeUndefined();
     });
 
     test('every entry key matches its full settings path', () => {
@@ -109,6 +117,15 @@ describe('validateFieldValue', () => {
         expect(validateFieldValue(CONFIG_FIELDS['settings.extractContextTurns'], '4').ok).toBe(false);
     });
 
+    test('validates unbounded extractMaxContinuations (min 0, no max)', () => {
+        const def = CONFIG_FIELDS['settings.extractMaxContinuations'];
+        expect(validateFieldValue(def, 0)).toEqual({ ok: true, value: 0 });
+        expect(validateFieldValue(def, 3)).toEqual({ ok: true, value: 3 });
+        expect(validateFieldValue(def, 25)).toEqual({ ok: true, value: 25 });
+        expect(validateFieldValue(def, -1).ok).toBe(false);
+        expect(validateFieldValue(def, '3').ok).toBe(false);
+    });
+
     test('rejects a string for a bool field', () => {
         expect(validateFieldValue(CONFIG_FIELDS['settings.extractIncludeWorldInfo'], 'true').ok).toBe(false);
         expect(validateFieldValue(CONFIG_FIELDS['settings.extractIncludeWorldInfo'], true)).toEqual({ ok: true, value: true });
@@ -171,11 +188,12 @@ describe('resolveSettingsForView', () => {
 });
 
 describe('getDefaultSettingsView', () => {
-    test('returns the 25 code defaults', () => {
+    test('returns the 26 code defaults', () => {
         const view = getDefaultSettingsView();
-        expect(Object.keys(view)).toHaveLength(25);
+        expect(Object.keys(view)).toHaveLength(26);
         expect(view.extractTemplate).toBe(DEFAULT_EXTRACT_TEMPLATE);
         expect(view.extractMode).toBe('oneshot');
+        expect(view.extractMaxContinuations).toBe(3);
     });
 });
 
@@ -183,7 +201,7 @@ describe('buildConfigFieldCatalog', () => {
     test('lists groups, fields, schema indices, and schema text fields', () => {
         const catalog = buildConfigFieldCatalog({ schema: [{ id: 'event', label: 'Event' }] });
         expect(catalog.groups.map(group => group.id)).toEqual(['extraction', 'recall', 'query_rewrite', 'iteration', 'runtime']);
-        expect(catalog.fields).toHaveLength(25);
+        expect(catalog.fields).toHaveLength(26);
         expect(catalog.schema_index).toEqual([{ index: 0, id: 'event', label: 'Event' }]);
         expect(catalog.schema_text_fields).toEqual([
             { field: 'extractionInstructions', kind: 'text', summary: 'Per-type detailed extraction instructions.' },
@@ -214,9 +232,9 @@ describe('buildConfigFieldCatalog', () => {
         expect(catalog.schema_index).toEqual([]);
     });
 
-    test('an absent group lists all 25 fields', () => {
+    test('an absent group lists all 26 fields', () => {
         const catalog = buildConfigFieldCatalog({ schema: [] });
-        expect(catalog.fields).toHaveLength(25);
+        expect(catalog.fields).toHaveLength(26);
         expect(catalog.groups).toHaveLength(5);
     });
 
@@ -234,9 +252,9 @@ describe('buildConfigFieldCatalog', () => {
 
     test('trims a group id and treats a blank one as no filter', () => {
         expect(buildConfigFieldCatalog({ group: '  recall  ' }).fields).toHaveLength(7);
-        expect(buildConfigFieldCatalog({ group: '' }).fields).toHaveLength(25);
-        expect(buildConfigFieldCatalog({ group: '   ' }).fields).toHaveLength(25);
-        expect(buildConfigFieldCatalog({ group: null }).fields).toHaveLength(25);
+        expect(buildConfigFieldCatalog({ group: '' }).fields).toHaveLength(26);
+        expect(buildConfigFieldCatalog({ group: '   ' }).fields).toHaveLength(26);
+        expect(buildConfigFieldCatalog({ group: null }).fields).toHaveLength(26);
     });
 
     test('an unknown group is invalid_args and lists the available groups', () => {

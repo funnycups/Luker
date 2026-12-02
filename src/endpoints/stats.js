@@ -51,7 +51,7 @@ async function collectAndCreateStats(handle, charactersPath) {
         return { timestamp: Date.now() };
     }
 
-    const pngFiles = files.filter((file) => file.endsWith('.png'));
+    const pngFiles = files.filter((file) => /\.png$/i.test(file));
 
     let processingPromises = pngFiles.map((file) =>
         calculateStats(handle, file),
@@ -112,7 +112,7 @@ export async function init() {
     registerStatsSyncHooks();
 
     // Save stats every 5 minutes
-    setInterval(saveStatsToFile, 5 * 60 * 1000);
+    setInterval(saveStatsToFile, 5 * 60 * 1000).unref?.();
 }
 
 /**
@@ -236,7 +236,7 @@ function countWordsInString(str) {
  * @return {Promise<object>} Stats object keyed by sanitized character name.
  */
 const calculateStats = async (handle, item) => {
-    const charDir = item.replace('.png', '');
+    const charDir = item.replace(/\.png$/i, '');
     const stats = {
         total_gen_time: 0,
         user_word_count: 0,

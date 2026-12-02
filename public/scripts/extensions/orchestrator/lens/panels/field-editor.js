@@ -6,6 +6,7 @@
 // the draft, Cancel drops this edit.
 
 import { h, clear, put, copyText } from '../../../../lens-shared/util.js';
+import { createGroupedPresetSelect } from '../../../../lens-shared/grouped-preset-select.js';
 import { i18n, i18nFormat } from '../i18n.js';
 import { iconButton, button } from '../ui/components.js';
 
@@ -98,15 +99,39 @@ export function routingField({ rows, editable, onChange, fallback }) {
         h('div', { class: 'ol-section-title' }, h('span', { text: i18n('AI model') })),
         h('dl', { class: 'ol-kv is-wide ol-routing' }, rows.map(row => {
             const changed = row.value !== row.original;
-            if (!editable) return [h('dt', { text: row.label }), h('dd', { class: row.value ? '' : 'is-muted', text: row.value || fallback })];
-            const names = [...new Set([...row.options, row.value, row.original].filter(Boolean))];
-            const select = h('select', {
-                class: 'ol-select',
-                'aria-label': row.label,
-                onChange: () => onChange(row.field, select.value),
-            },
-            h('option', { value: '', text: fallback }),
-            names.map(name => h('option', { value: name, text: row.options.includes(name) ? name : i18nFormat('${0} (no longer exists)', name) })));
+            if (!editable) {
+                const text = row.displayText !== undefined ? row.displayText : (row.value || fallback);
+                return [h('dt', { text: row.label }), h('dd', { class: row.value ? '' : 'is-muted', text })];
+            }
+            if (typeof row.resolveGroupedModel === 'function') {
+                const control = createGroupedPresetSelect({
+                    resolveModel: row.resolveGroupedModel,
+                    value: row.value,
+                    onChange: (nextVal) => onChange(row.field, nextVal),
+                    ariaLabel: row.label,
+                    className: 'ol-select',
+                    selectClassName: '',
+                    translate: i18n,
+                });
+                return [h('dt', { text: row.label }), h('dd', { dataset: { changed: changed ? 'true' : null } }, control, changed ? h('span', { class: 'ol-field-dirty', text: i18n('Unsaved') }) : null)];
+            }
+            const select = Array.isArray(row.selectOptions)
+                ? h('select', {
+                    class: 'ol-select',
+                    'aria-label': row.label,
+                    onChange: () => onChange(row.field, select.value),
+                },
+                row.selectOptions.map(opt => h('option', { value: opt.value, text: opt.label })))
+                : (() => {
+                    const names = [...new Set([...row.options, row.value, row.original].filter(Boolean))];
+                    return h('select', {
+                        class: 'ol-select',
+                        'aria-label': row.label,
+                        onChange: () => onChange(row.field, select.value),
+                    },
+                    h('option', { value: '', text: fallback }),
+                    names.map(name => h('option', { value: name, text: row.options.includes(name) ? name : i18nFormat('${0} (no longer exists)', name) })));
+                })();
             select.value = row.value;
             return [h('dt', { text: row.label }), h('dd', { dataset: { changed: changed ? 'true' : null } }, select, changed ? h('span', { class: 'ol-field-dirty', text: i18n('Unsaved') }) : null)];
         })));

@@ -16,7 +16,8 @@ import { getTextTokens, tokenizers } from './tokenizers.js';
 import { getEventSourceStream } from './sse-stream.js';
 import { onLukerResponseMeta } from './ws-delivery.js';
 import { attachStreamingResponseMeta } from './lib/response-meta-subscription.js';
-import { hydrateIndexedPresetEntries } from './util/preset-hydration.js';
+import { peekPresetSlot, readPresetDocumentSync } from './util/lazy-preset-slots.js';
+import { hydrateIndexedPresetEntries, trackPresetApplication } from './util/preset-hydration.js';
 import {
     getSortableDelay,
     getOrderedPresetNames,
@@ -39,6 +40,7 @@ const default_presets = {
 
 export let novelai_settings;
 export let novelai_setting_names;
+let novelPresetSelectionToken = 0;
 
 export const nai_settings = {
     temperature: 1.5,
@@ -226,6 +228,7 @@ export function hydrateNovelPresetData(data = {}, options = {}) {
         nextNamesInput: data.novelai_setting_names,
         nextBodiesInput: data.novelai_settings,
         preserveExisting: options?.preserveExisting === true,
+        lazy: { apiId: 'novel', loadSync: readPresetDocumentSync },
     });
     novelai_setting_names = hydrated.names;
     novelai_settings = hydrated.bodies;
@@ -237,7 +240,7 @@ export async function ensureNovelPresetHydrated(name, { signal } = {}) {
         return null;
     }
     const existingIdx = novelai_setting_names?.[presetName];
-    const existing = Number.isInteger(existingIdx) ? novelai_settings?.[existingIdx] : null;
+    const existing = Number.isInteger(existingIdx) ? peekPresetSlot(novelai_settings, existingIdx) : null;
     if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
         return existing;
     }
@@ -248,7 +251,7 @@ export async function ensureNovelPresetHydrated(name, { signal } = {}) {
     }
     const idx = novelai_setting_names?.[presetName];
     if (Number.isInteger(idx)) {
-        const current = novelai_settings?.[idx];
+        const current = peekPresetSlot(novelai_settings, idx);
         if (!current || typeof current !== 'object' || Array.isArray(current)) {
             novelai_settings[idx] = fetched;
         }
@@ -965,28 +968,31 @@ export function initNovelAISettings() {
         await getStatusNovel();
     });
 
-    $('#settings_preset_novel').on('change', async function () {
-        const selectedName = $('#settings_preset_novel').find(':selected').text();
-        nai_settings.preset_settings_novel = selectedName;
-        let preset = novelai_settings[novelai_setting_names[selectedName]];
-        if (!preset) {
-            try {
-                preset = await ensureNovelPresetHydrated(selectedName);
-            } catch (error) {
-                console.error(`Failed to load NovelAI preset "${selectedName}"`, error);
-                toastr.error(t`Failed to load preset.`);
+    $('#settings_preset_novel').on('change', function () {
+        const selectionToken = ++novelPresetSelectionToken;
+        return trackPresetApplication('novel', (async () => {
+            const selectedName = $('#settings_preset_novel').find(':selected').text();
+            nai_settings.preset_settings_novel = selectedName;
+            let preset = peekPresetSlot(novelai_settings, novelai_setting_names[selectedName]);
+            if (!preset) {
+                try {
+                    preset = await ensureNovelPresetHydrated(selectedName);
+                } catch (error) {
+                    console.error(`Failed to load NovelAI preset "${selectedName}"`, error);
+                    toastr.error(t`Failed to load preset.`);
+                    return;
+                }
+                if (selectionToken !== novelPresetSelectionToken || $('#settings_preset_novel').find(':selected').text() !== selectedName) {
+                    return;
+                }
+            }
+            if (!preset) {
                 return;
             }
-            if ($('#settings_preset_novel').find(':selected').text() !== selectedName) {
-                return;
-            }
-        }
-        if (!preset) {
-            return;
-        }
-        loadNovelPreset(preset);
-        saveSettingsDebounced();
-        await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'novel', name: selectedName });
+            loadNovelPreset(preset);
+            saveSettingsDebounced();
+            await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'novel', name: selectedName });
+        })());
     });
 
     $('#streaming_novel').on('input', function () {

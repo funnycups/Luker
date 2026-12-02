@@ -24,6 +24,48 @@ export function usesTray(platform) {
 }
 
 /**
+ * Selects the Windows notification-area tray icon matching the active OS theme.
+ * @param {boolean} shouldUseDarkColors
+ * @returns {'tray-icon-dark.png' | 'tray-icon.png'}
+ */
+export function trayIconFilename(shouldUseDarkColors) {
+    return shouldUseDarkColors ? 'tray-icon-dark.png' : 'tray-icon.png';
+}
+
+/**
+ * Subscribes a live Electron Tray instance to `nativeTheme` updates so the
+ * Windows notification-area icon switches immediately when the user toggles
+ * light/dark mode. Returns an idempotent disposer that detaches the listener.
+ * @param {{
+ *   tray: { isDestroyed: () => boolean, setImage: (image: any) => void },
+ *   nativeTheme: { shouldUseDarkColorsForSystemIntegratedUI: boolean, on: Function, off?: Function, removeListener?: Function },
+ *   loadIcon: (filename: string) => any,
+ * }} options
+ * @returns {() => void}
+ */
+export function bindTrayThemeSync({ tray, nativeTheme, loadIcon }) {
+    const onUpdated = () => {
+        if (!tray || tray.isDestroyed()) {
+            return;
+        }
+        tray.setImage(loadIcon(trayIconFilename(nativeTheme.shouldUseDarkColorsForSystemIntegratedUI)));
+    };
+    nativeTheme.on('updated', onUpdated);
+    let disposed = false;
+    return () => {
+        if (disposed) {
+            return;
+        }
+        disposed = true;
+        if (typeof nativeTheme.off === 'function') {
+            nativeTheme.off('updated', onUpdated);
+        } else if (typeof nativeTheme.removeListener === 'function') {
+            nativeTheme.removeListener('updated', onUpdated);
+        }
+    };
+}
+
+/**
  * Which devtools action a key event triggers, or null when the key is not a
  * devtools shortcut. macOS always returns null: its application menu already
  * binds the toggle, so a second handler there would fire alongside the menu

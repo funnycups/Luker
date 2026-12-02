@@ -6,10 +6,12 @@ import {
     WIRE_PROTOCOLS,
     createProtocolStreamParser,
     createSseFramer,
+    extractChatCompletionErrorMessage,
     isParsedTurnEmpty,
     parseProtocolResponse,
     parsedTurnToChatCompletion,
     resolveWireProtocol,
+    syncParsedTurnIntoStreamState,
 } from '../public/scripts/lib/protocol-parser/index.js';
 import {
     completeInspection,
@@ -351,7 +353,7 @@ describe('Strict protocol mismatch, malformed JSON, tool correlation, and premat
         expect(turn.citations).toEqual(['https://example.test/policy']);
     });
 
-    test('Cohere parsedTurnToChatCompletion does not duplicate tool_plan into both content and reasoning_content', () => {
+    test('Cohere non-streaming routes tool_plan strictly to reasoning and never leaks it into visible text', () => {
         const raw = {
             id: 'cohere-1',
             finish_reason: 'TOOL_CALL',
@@ -362,9 +364,15 @@ describe('Strict protocol mismatch, malformed JSON, tool correlation, and premat
             },
         };
         const turn = parseProtocolResponse('cohere', raw);
+        expect(turn.text).toBe('');
+        expect(turn.reasoning).toBe('Checking the harbor schedule.');
+        expect(turn.parts).toEqual([
+            { type: 'reasoning', kind: 'thinking', text: 'Checking the harbor schedule.' },
+            { type: 'tool_call', id: 'tc_1', name: 'get_tide', args: {} },
+        ]);
         const oai = parsedTurnToChatCompletion(turn, raw);
-        expect(oai.choices[0].message.content).toBe('Checking the harbor schedule.');
-        expect(oai.choices[0].message.reasoning_content).toBeUndefined();
+        expect(oai.choices[0].message.content).toBe('');
+        expect(oai.choices[0].message.reasoning_content).toBe('Checking the harbor schedule.');
     });
 
     test('OpenAI Responses non-streaming rejects status=failed even without error object', () => {
@@ -1124,5 +1132,121 @@ describe('Strict protocol mismatch, malformed JSON, tool correlation, and premat
             name: 'ProtocolParseError',
             stage: 'protocol_mismatch',
         }));
+    });
+
+    test('Gemini parser preserves snake_case thought_signature boundaries and extracts snake_case inline_data images', () => {
+        const stream = createProtocolStreamParser('makersuite');
+        stream.feedFrame(JSON.stringify({
+            candidates: [{
+                content: {
+                    role: 'model',
+                    parts: [
+                        { text: 'Signed ', thought_signature: 'sig-snake-1' },
+                        { text: 'after' },
+                    ],
+                },
+            }],
+        }));
+        const imgDelta = stream.feedFrame(JSON.stringify({
+            candidates: [{
+                content: {
+                    role: 'model',
+                    parts: [
+                        { inline_data: { mime_type: 'image/png', data: 'AQID' } },
+                    ],
+                },
+                finishReason: 'STOP',
+            }],
+        }));
+        expect(imgDelta.imagesDelta).toEqual(['data:image/png;base64,AQID']);
+        const turn = stream.finish();
+        expect(turn.text).toBe('Signed after');
+        expect(turn.signature).toBe('sig-snake-1');
+        expect(turn.images).toEqual(['data:image/png;base64,AQID']);
+        expect(turn.nativeParts).toEqual([
+            { text: 'Signed ', thought_signature: 'sig-snake-1' },
+            { text: 'after' },
+            { inline_data: { mime_type: 'image/png', data: 'AQID' } },
+        ]);
+        expect(turn.parts).toContainEqual({ type: 'image', mime: 'image/png', data: 'AQID' });
+    });
+
+    test('extractChatCompletionErrorMessage surfaces string, nested, and array detail payloads without falling back to Unknown error', () => {
+        const okResp = { ok: true, statusText: 'OK' };
+        const badResp = { ok: false, statusText: 'Bad Request' };
+        expect(extractChatCompletionErrorMessage({ detail: 'rate limited' }, okResp)).toBe('rate limited');
+        expect(extractChatCompletionErrorMessage({ detail: 'Invalid API key' }, badResp)).toBe('Invalid API key');
+        expect(extractChatCompletionErrorMessage({ detail: { error: { message: 'nested err' } } }, okResp)).toBe('nested err');
+        expect(extractChatCompletionErrorMessage({ detail: { message: 'obj detail' } }, okResp)).toBe('obj detail');
+        expect(extractChatCompletionErrorMessage({ detail: [{ msg: 'field required' }] }, badResp)).toBe('field required');
+        expect(extractChatCompletionErrorMessage({ error: 'plain err' }, okResp)).toBe('plain err');
+        expect(extractChatCompletionErrorMessage({ error: {} }, okResp)).toBe('Unknown error');
+        expect(extractChatCompletionErrorMessage({ error: {} }, badResp)).toBe('Bad Request');
+    });
+
+    test('syncParsedTurnIntoStreamState clears toolCalls, array state fields, and toolSignatures when incoming turn fields become empty', () => {
+        const state = {
+            signature: '',
+            reasoningBlocks: [{ type: 'thinking', thinking: 'a', signature: 's1' }],
+            reasoningDetails: [{ type: 'reasoning.encrypted', id: 'call_1', data: 'sig1' }],
+            toolSignatures: { call_1: 'sig1' },
+            nativeParts: [{ text: 'part1' }],
+            nativeContentBlocks: [{ type: 'text', text: 'blk1' }],
+            responsesOutputItems: [{ type: 'message', content: [] }],
+            citations: [{ url: 'https://example.com' }],
+            refusal: '',
+            usage: null,
+            finishReason: null,
+            nativeFinishReason: null,
+            stopSequence: null,
+            stopDetails: null,
+        };
+        const toolCalls = [[{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }]];
+
+        const changed = syncParsedTurnIntoStreamState(state, toolCalls, {
+            signature: null,
+            reasoningBlocks: null,
+            reasoningDetails: null,
+            nativeParts: null,
+            nativeContentBlocks: null,
+            responsesOutputItems: null,
+            citations: null,
+            refusal: null,
+            usage: null,
+            finishReason: 'stop',
+            nativeFinishReason: 'stop',
+            stopSequence: null,
+            stopDetails: null,
+            toolCalls: [],
+        });
+
+        expect(changed).toBe(true);
+        expect(toolCalls).toEqual([]);
+        expect(state.reasoningBlocks).toEqual([]);
+        expect(state.reasoningDetails).toEqual([]);
+        expect(state.toolSignatures).toEqual({});
+        expect(state.nativeParts).toEqual([]);
+        expect(state.nativeContentBlocks).toEqual([]);
+        expect(state.responsesOutputItems).toBeNull();
+        expect(state.citations).toEqual([]);
+        expect(state.finishReason).toBe('stop');
+
+        // Re-syncing the same empty turn reports no further change
+        expect(syncParsedTurnIntoStreamState(state, toolCalls, {
+            signature: null,
+            reasoningBlocks: null,
+            reasoningDetails: null,
+            nativeParts: null,
+            nativeContentBlocks: null,
+            responsesOutputItems: null,
+            citations: null,
+            refusal: null,
+            usage: null,
+            finishReason: 'stop',
+            nativeFinishReason: 'stop',
+            stopSequence: null,
+            stopDetails: null,
+            toolCalls: [],
+        })).toBe(false);
     });
 });

@@ -1,4 +1,5 @@
 import { test, expect } from '../../harness/playwright.js';
+import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { s3Fixture, backendRow, createReadyWorldBook, selectReadyWorldBook } from '../_lib/sync-s3.js';
@@ -309,9 +310,13 @@ test('real orchestration and Sync share desktop and narrow placement with long l
         await olSettings.locator('.ol-setup-section').first().locator('label.ol-form-row').filter({
             hasText: /Connection profile|连接配置/i,
         }).locator('select').first().selectOption('');
-        await olSettings.locator('.ol-setup-section').first().locator('label.ol-form-row').filter({
-            hasText: /Generation preset|生成预设/i,
-        }).locator('select').first().selectOption('');
+        await selectGroupedPresetOption(
+            page,
+            olSettings.locator('.ol-setup-section').first().locator('label.ol-form-row').filter({
+                hasText: /Generation preset|生成预设/i,
+            }).locator('select').first(),
+            '',
+        );
 
         const olSetup = await openOrchWorkspace(page, 'setup');
         const chooser = page.waitForEvent('filechooser');

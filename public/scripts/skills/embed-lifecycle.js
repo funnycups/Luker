@@ -234,6 +234,40 @@ export async function onCharacterDeletedCascade(event, { context } = {}) {
 }
 
 /**
+ * Character rename handler. Migrates the per-character prompt flag and moves
+ * character-scope skills to the new avatar filename so renaming or replacing
+ * a card with a new display name keeps installed skills and does not re-prompt.
+ *
+ * @param {string} oldAvatar
+ * @param {string} newAvatar
+ * @param {{ context?: object }} [opts]
+ */
+export async function onCharacterRenamedCascade(oldAvatar, newAvatar, { context } = {}) {
+    const from = String(oldAvatar || '').trim();
+    const to = String(newAvatar || '').trim();
+    if (!from || !to || from === to || !context) return;
+    const accountStorage = context.accountStorage || globalThis.accountStorage;
+    if (accountStorage && accountStorage.getItem && accountStorage.setItem && accountStorage.removeItem) {
+        const oldKey = CHARACTER_PROMPT_KEY(from);
+        const newKey = CHARACTER_PROMPT_KEY(to);
+        const existing = accountStorage.getItem(oldKey);
+        if (existing !== null) {
+            accountStorage.setItem(newKey, existing);
+            accountStorage.removeItem(oldKey);
+        }
+    }
+    if (!context.skills?.renameScope) return;
+    try {
+        await context.skills.renameScope({ kind: 'character', characterFile: from }, to);
+    } catch (e) {
+        if (e?.status !== 404) {
+            // eslint-disable-next-line no-console
+            console.warn('[skill-embed-lifecycle] character skills rename failed:', e?.message || e);
+        }
+    }
+}
+
+/**
  * Preset delete handler. Removes preset-scope skills keyed on the deleted
  * preset's `name` + clears the "prompted for this preset" memory.
  *
@@ -372,6 +406,16 @@ export function registerSkillEmbedLifecycle({ context, t = (s) => s } = {}) {
             } catch (err) {
                 // eslint-disable-next-line no-console
                 console.warn('[skill-embed-lifecycle] CHARACTER_DELETED cascade failed:', err?.message || err);
+            }
+        });
+    }
+    if (et.CHARACTER_RENAMED) {
+        ev.on(et.CHARACTER_RENAMED, async (oldAvatar, newAvatar) => {
+            try {
+                await onCharacterRenamedCascade(oldAvatar, newAvatar, { context });
+            } catch (err) {
+                // eslint-disable-next-line no-console
+                console.warn('[skill-embed-lifecycle] CHARACTER_RENAMED cascade failed:', err?.message || err);
             }
         });
     }

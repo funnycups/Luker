@@ -36,7 +36,8 @@ async function exerciseProtection({ repoRoot, dataRoot, configPath, scenario }) 
         requireLoginMiddleware, enforceUserQuotaMiddleware,
     } = await load('src/users.js');
     const { router: usersPublicRouter } = await load('src/endpoints/users-public.js');
-    const { router: charactersRouter, diskCache } = await load('src/endpoints/characters.js');
+    const { diskCache } = await load('src/characters/cache.js');
+    const { router: charactersRouter } = await load('src/endpoints/characters.js');
     const { initStorage, getStorageEngine } = await load('src/storage/index.js');
     const { read, write } = await load('src/character-card-parser.js');
     const {

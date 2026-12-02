@@ -3,6 +3,12 @@ import {
     startInspection,
     completeInspection,
     attachInspectionEndpoint,
+    startImageInspection,
+    failImageInspection,
+    startEmbeddingInspection,
+    completeEmbeddingInspection,
+    failEmbeddingInspection,
+    abortInspection,
     getBufferForHandle,
 } from '../src/request-inspector.js';
 
@@ -115,5 +121,79 @@ describe('request-inspector byte budget', () => {
         expect(bigBuf).toHaveLength(1);
         expect(bigBuf[0].wireRequest).toBeDefined();
         expect(bigBuf[0].wireRequest.messages[0].content).toHaveLength(130 * 1000 * 1000);
+    });
+
+    test('completeEmbeddingInspection re-estimates hits growth and evicts older completed entries', () => {
+        const reqOld = newRequest('openai', bigMessages(5 * 1000 * 1000));
+        startInspection(reqOld);
+        completeInspection(reqOld, { choices: [{ message: { content: 'done' } }] });
+
+        const reqEmbed = newRequest('openai', [{ role: 'user', content: 'hi' }]);
+        startEmbeddingInspection(reqEmbed, {
+            routeKind: 'query',
+            operation: 'embed',
+            source: 'openai',
+            model: 'text-embedding-3-small',
+            inputCount: 1,
+            inputCharTotal: 2,
+            inputTexts: [{ index: 0, text: 'hi' }],
+        });
+        // Attach ~260 MB of retrieved hit text on completion so total exceeds 256 MB budget.
+        completeEmbeddingInspection(reqEmbed, {
+            resultCount: 1,
+            hits: [{ hash: 'h1', score: 0.99, text: 'h'.repeat(130 * 1000 * 1000) }],
+        });
+
+        expect(getBufferForHandle(reqOld.user.profile.handle)).toHaveLength(0);
+        const embedBuf = getBufferForHandle(reqEmbed.user.profile.handle);
+        expect(embedBuf).toHaveLength(1);
+        expect(embedBuf[0].status).toBe('success');
+    });
+
+    test('failImageInspection, failEmbeddingInspection, and abortInspection trigger budget eviction once no longer running', () => {
+        const reqOld = newRequest('openai', bigMessages(5 * 1000 * 1000));
+        startInspection(reqOld);
+        completeInspection(reqOld, { choices: [{ message: { content: 'done' } }] });
+
+        const reqImg = newRequest('sd', [{ role: 'user', content: 'hi' }]);
+        startImageInspection(reqImg, {
+            source: 'comfy',
+            model: 'flux',
+            prompt: 'p'.repeat(130 * 1000 * 1000),
+        });
+        // While running, reqImg is exempt so reqOld may be evicted on push; verify error payload growth too:
+        const reqOld2 = newRequest('openai', bigMessages(5 * 1000 * 1000));
+        startInspection(reqOld2);
+        completeInspection(reqOld2, { choices: [{ message: { content: 'done' } }] });
+
+        const reqEmbedFail = newRequest('openai', [{ role: 'user', content: 'hi' }]);
+        startEmbeddingInspection(reqEmbedFail, {
+            routeKind: 'query',
+            operation: 'embed',
+            source: 'openai',
+            model: 'text-embedding-3-small',
+            inputCount: 1,
+            inputCharTotal: 2,
+            inputTexts: [{ index: 0, text: 'hi' }],
+        });
+        failImageInspection(reqImg, 'image upstream failed', 502);
+        failEmbeddingInspection(reqEmbedFail, 'e'.repeat(130 * 1000 * 1000), 500);
+
+        // Old completed entries and earlier failed image entry must be evicted under 256 MB budget,
+        // keeping the newest completed/failed entry.
+        expect(getBufferForHandle(reqOld.user.profile.handle)).toHaveLength(0);
+        expect(getBufferForHandle(reqOld2.user.profile.handle)).toHaveLength(0);
+        expect(getBufferForHandle(reqImg.user.profile.handle)).toHaveLength(0);
+        expect(getBufferForHandle(reqEmbedFail.user.profile.handle)).toHaveLength(1);
+
+        const reqAbort = newRequest('openai', [{ role: 'user', content: 'hi' }]);
+        startInspection(reqAbort);
+        attachInspectionEndpoint(reqAbort, 'https://example.test/v1', 'sk-test', {
+            model: 'test-model',
+            messages: [{ role: 'user', content: 'a'.repeat(130 * 1000 * 1000) }],
+        });
+        abortInspection(reqAbort);
+        expect(getBufferForHandle(reqEmbedFail.user.profile.handle)).toHaveLength(0);
+        expect(getBufferForHandle(reqAbort.user.profile.handle)).toHaveLength(1);
     });
 });

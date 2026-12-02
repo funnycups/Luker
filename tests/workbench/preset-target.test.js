@@ -4,7 +4,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { BUILTIN_PRESET_REFS, clearBuiltinPresetCache } from '../../public/scripts/lib/builtin-presets.js';
 import { clearRegistry } from '../../public/scripts/iteration-library/storage/target-registry.js';
+import { mountWorkbench } from '../../public/scripts/workbench/app.js';
+import { createWorkbenchRegistry } from '../../public/scripts/workbench/registry.js';
 import {
     runIterateTurn,
     createIterateBus,
@@ -111,13 +114,16 @@ function createMockPresetCtx({
 beforeEach(() => {
     document.body.innerHTML = '';
     clearRegistry();
+    clearBuiltinPresetCache();
     delete globalThis.Luker;
 });
 
 afterEach(() => {
     resetWorkbenchForTest();
     clearRegistry();
+    clearBuiltinPresetCache();
     delete globalThis.Luker;
+    delete globalThis.fetch;
     jest.restoreAllMocks();
 });
 
@@ -321,9 +327,9 @@ describe('platform preset target (controls, modes, reference, proposal-bus, cust
         expect(modeSelect).not.toBeNull();
         expect(refSelect).not.toBeNull();
 
-        // Current preset must not appear in reference dropdown
+        // Current preset must not appear in reference dropdown; built-in presets appear at the top
         const refOptions = [...refSelect.querySelectorAll('option')].map((o) => o.value);
-        expect(refOptions).toEqual(['', 'RefPreset']);
+        expect(refOptions).toEqual(['', BUILTIN_PRESET_REFS.pluginOnly, BUILTIN_PRESET_REFS.agentDirector, 'RefPreset']);
 
         // Default 'general' mode: no skill tools, no reference tools
         const generalPrompt = await target.prompt(liveBody, 'preset', ctx);
@@ -479,6 +485,7 @@ describe('platform preset target (controls, modes, reference, proposal-bus, cust
         globalThis.Luker = { getContext: () => ctx };
 
         const target = createPresetTarget({ getContext: () => ctx });
+        target.applyLaunch({ presetMode: 'orchestrator-optimize' });
         const bus = createIterateBus({ proposalKinds: target.proposalKinds });
 
         expect(target.isRead('skill_list_visible')).toBe(true);
@@ -740,5 +747,196 @@ describe('platform preset target (controls, modes, reference, proposal-bus, cust
         const approved = await bus.approve(proposedIds[0]);
         expect(approved).toEqual({ ok: true, status: 'committed' });
         expect(stored.get('ForkedFromSource').body).toEqual(sourceBody);
+    });
+
+    test('applyLaunch preselects built-in referencePreset, preserves it across renderControls, and reads/diffs/copies without user library entry', async () => {
+        const liveBody = {
+            temperature: 0.7,
+            prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'Original RP main' }],
+            prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+        };
+        const builtinPluginOnly = {
+            temperature: 1.0,
+            prompts: [{ identifier: 'main', name: 'Main Prompt', role: 'system', content: 'Minimal neutral assistant.' }],
+            prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+            api_server: 'strip-if-present',
+        };
+        const { ctx, stored } = createMockPresetCtx({
+            selectedName: 'LivePreset',
+            presets: { LivePreset: liveBody },
+        });
+        const builtinLoad = jest.fn(async (ref) => {
+            if (ref === BUILTIN_PRESET_REFS.pluginOnly) return clone(builtinPluginOnly);
+            throw new Error(`Unexpected builtin ref: ${ref}`);
+        });
+        ctx.presets.builtins = {
+            load: builtinLoad,
+        };
+
+        const target = createPresetTarget({ getContext: () => ctx });
+        target.applyLaunch({ presetMode: 'jailbreak-only', referencePreset: BUILTIN_PRESET_REFS.pluginOnly });
+
+        const controls1 = target.renderControls({ live: liveBody, scope: 'preset', settings: {}, onReload: () => {} });
+        const modeSelect1 = controls1.querySelector('[data-wb-preset-control="mode"]');
+        const refSelect1 = controls1.querySelector('[data-wb-preset-control="reference"]');
+        expect(modeSelect1.value).toBe('jailbreak-only');
+        expect(refSelect1.value).toBe(BUILTIN_PRESET_REFS.pluginOnly);
+        expect([...refSelect1.querySelectorAll('option')].map((o) => o.value)).toEqual([
+            '',
+            BUILTIN_PRESET_REFS.pluginOnly,
+            BUILTIN_PRESET_REFS.agentDirector,
+        ]);
+
+        // Re-rendering controls (e.g. after ensureWork finishes) preserves built-in reference selection.
+        const controls2 = target.renderControls({ live: liveBody, scope: 'preset', settings: {}, onReload: () => {} });
+        expect(controls2.querySelector('[data-wb-preset-control="reference"]').value).toBe(BUILTIN_PRESET_REFS.pluginOnly);
+
+        expect(stored.has(BUILTIN_PRESET_REFS.pluginOnly)).toBe(false);
+        expect(stored.has('plugin-only')).toBe(false);
+
+        const promptText = await target.prompt(liveBody, 'preset', ctx);
+        expect(promptText).toContain('Built-in plugin-only');
+        expect(promptText).toContain(BUILTIN_PRESET_REFS.pluginOnly);
+
+        const toolNames = (await target.tools(liveBody, 'preset', ctx)).map((t) => t.function.name);
+        expect(toolNames).toContain('preset_read_reference_fields');
+        expect(toolNames).toContain('preset_diff_reference');
+        expect(toolNames).toContain('preset_copy_from_reference');
+
+        const readRes = await target.runRead({
+            id: 'r_builtin',
+            name: 'preset_read_reference_fields',
+            args: { paths: ['temperature', 'prompts[0].content', 'api_server'] },
+        }, liveBody);
+        expect(builtinLoad).toHaveBeenCalledWith(BUILTIN_PRESET_REFS.pluginOnly);
+        expect(readRes).toEqual({
+            presetName: BUILTIN_PRESET_REFS.pluginOnly,
+            source: 'reference',
+            values: [
+                { path: 'temperature', exists: true, value: 1.0 },
+                { path: 'prompts[0].content', exists: true, value: 'Minimal neutral assistant.' },
+                { path: 'api_server', exists: false, value: null },
+            ],
+        });
+
+        const diffRes = await target.runRead({
+            id: 'd_builtin',
+            name: 'preset_diff_reference',
+            args: {},
+        }, liveBody);
+        expect(diffRes.referencePresetName).toBe(BUILTIN_PRESET_REFS.pluginOnly);
+        expect(diffRes.differing_paths).toContain('temperature');
+
+        const copied = await target.runEdit({
+            id: 'c_builtin',
+            name: 'preset_copy_from_reference',
+            args: { path: 'prompts[0].content' },
+        }, liveBody);
+        expect(copied.prompts[0].content).toBe('Minimal neutral assistant.');
+    });
+
+    test('falls back to loadBuiltinPreset and supports preset-clone from built-in refs', async () => {
+        const liveBody = {
+            temperature: 0.7,
+            prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'Live' }],
+            prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+        };
+        const agentDirectorDoc = {
+            temperature: 0.95,
+            prompts: [{ identifier: 'main', name: 'Director Main', role: 'system', content: 'Director guidance' }],
+            prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+        };
+        globalThis.fetch = jest.fn(async (url) => {
+            if (url === '/presets/agent-director.json') {
+                return { ok: true, json: async () => clone(agentDirectorDoc) };
+            }
+            return { ok: false, status: 404, statusText: 'Not Found' };
+        });
+
+        const { ctx, stored } = createMockPresetCtx({
+            selectedName: 'LivePreset',
+            presets: { LivePreset: liveBody },
+        });
+        const target = createPresetTarget({ getContext: () => ctx });
+        target.applyLaunch({ referencePreset: BUILTIN_PRESET_REFS.agentDirector });
+
+        const readRes = await target.runRead({
+            id: 'r_direct_fallback',
+            name: 'preset_read_reference_fields',
+            args: { paths: ['temperature', 'prompts[0].content'] },
+        }, liveBody);
+        expect(readRes).toEqual({
+            presetName: BUILTIN_PRESET_REFS.agentDirector,
+            source: 'reference',
+            values: [
+                { path: 'temperature', exists: true, value: 0.95 },
+                { path: 'prompts[0].content', exists: true, value: 'Director guidance' },
+            ],
+        });
+
+        const cloneHandler = target.proposalKinds['preset-clone'].targetHandler;
+        await cloneHandler.write({
+            type: 'preset',
+            sourceName: BUILTIN_PRESET_REFS.agentDirector,
+            newName: 'MyDirectorCopy',
+            _cloneOp: {
+                sourceName: BUILTIN_PRESET_REFS.agentDirector,
+                newName: 'MyDirectorCopy',
+                sourceRef: { collection: 'openai', name: BUILTIN_PRESET_REFS.agentDirector },
+            },
+        });
+        expect(stored.get('MyDirectorCopy')?.body).toEqual(agentDirectorDoc);
+    });
+
+    test('workbench.open forwards launch.presetMode and launch.referencePreset through iterate page to presetTarget controls', async () => {
+        const liveBody = {
+            temperature: 0.7,
+            prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'Live' }],
+            prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+        };
+        const { ctx } = createMockPresetCtx({
+            selectedName: 'LivePreset',
+            presets: { LivePreset: liveBody },
+        });
+        ctx.chat = [];
+        ctx.characters = [];
+        globalThis.Luker = { getContext: () => ctx };
+
+        const reg = createWorkbenchRegistry();
+        const target = createPresetTarget({ getContext: () => ctx });
+        reg.registerIterateTarget(target);
+
+        const wb = mountWorkbench({
+            registry: reg,
+            startCollapsed: true,
+            source: {
+                readSettings: () => ({}),
+                writeSettings: () => {},
+                loadSnapshot: async () => ({
+                    chat: { chatId: '', label: '', floors: 0 },
+                    card: { name: '', books: [] },
+                    preset: { name: 'LivePreset', ref: { collection: 'openai', name: 'LivePreset' } },
+                }),
+                createSessions: () => ({ list: async () => [] }),
+                historyStorage: () => null,
+            },
+        });
+
+        await wb.open({
+            page: 'ai',
+            ws: 'preset',
+            launch: {
+                presetMode: 'jailbreak-only',
+                referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
+            },
+        });
+        await new Promise((r) => setTimeout(r, 0));
+
+        const modeSel = document.querySelector('[data-wb-preset-control="mode"]');
+        const refSel = document.querySelector('[data-wb-preset-control="reference"]');
+        expect(modeSel?.value).toBe('jailbreak-only');
+        expect(refSel?.value).toBe(BUILTIN_PRESET_REFS.pluginOnly);
+
+        wb.close();
     });
 });

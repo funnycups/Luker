@@ -336,13 +336,18 @@ describe('assertValidSqliteFile and SqliteEngine.restoreUser', () => {
         try {
             await engine.withTransaction('u', tx => tx.putResource({ kind: 'settings', handle: 'u' }, { doc: { protected: true } }));
             const incoming = new Readable({ read() {} });
-            const result = engine.restoreUser('u', incoming).then(() => null, error => error);
+            let settled = false;
+            const result = engine.restoreUser('u', incoming).then(
+                () => { settled = true; return null; },
+                error => { settled = true; return error; },
+            );
             incoming.push(Buffer.from('SQLite format 3\0'));
-            const { setImmediate } = await import('node:timers/promises');
             let staged = [];
-            for (let attempt = 0; attempt < 100 && staged.length === 0; attempt++) {
+            while (!settled && staged.length === 0) {
                 staged = fs.readdirSync(root).filter(name => name.includes('restore-'));
-                await setImmediate();
+                if (staged.length === 0) {
+                    await new Promise(resolve => setTimeout(resolve, 10));
+                }
             }
             incoming.destroy(new Error('interrupted'));
             expect(await result).toMatchObject({ message: 'interrupted' });

@@ -79,6 +79,30 @@ import { generationControlRouter } from './endpoints/generation-control.js';
  */
 
 /**
+ * The skillResourcesByUser cache stores one { repository, memoryIndex }
+ * pair per user-handle for the lifetime of the server process.
+ * @type {Map<string, { repository: ReturnType<typeof createSkillRepository>, memoryIndex: ReturnType<typeof createMemoryIndex> }>}
+ */
+const skillResourcesByUser = new Map();
+
+/**
+ * Invalidates the cached skill memory index for a user handle when present.
+ * @param {string} handle User handle
+ * @returns {void}
+ */
+export function invalidateSkillMemoryIndex(handle) {
+    if (typeof handle !== 'string' || !handle) {
+        return;
+    }
+    const pending = skillResourcesByUser.get(handle)?.memoryIndex?.invalidate?.();
+    if (pending && typeof pending.catch === 'function') {
+        pending.catch((e) => {
+            console.warn(`[skills] memoryIndex invalidate failed for ${handle}:`, e?.message ?? e);
+        });
+    }
+}
+
+/**
  * Setup the routers for the endpoints.
  * @param {import('express').Express} app The Express app to use
  */
@@ -162,7 +186,6 @@ export function setupPrivateEndpoints(app) {
     // Populate failures are logged and swallowed: a broken default/skills
     // tree should never block the user from listing their existing skills.
     const populatedUsers = new Set();
-    const skillResourcesByUser = new Map();
 
     function getSkillResources(req) {
         const handle = req.user?.profile?.handle;

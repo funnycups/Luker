@@ -1,5 +1,5 @@
 import { Fuse, DOMPurify } from '../lib.js';
-import { canUseNegativeLookbehind, copyText, findPersona, flashHighlight, resolveAvatarData } from './utils.js';
+import { canUseNegativeLookbehind, copyText, escapeHtml, findPersona, flashHighlight, resolveAvatarData } from './utils.js';
 
 import {
     Generate,
@@ -24,6 +24,14 @@ import {
     extractMessageBias,
     generateQuietPrompt,
     generateRaw,
+    getCharacterDescription,
+    getCharacterFirstMessage,
+    getCharacterMesExample,
+    getCharacterName,
+    getCharacterPersonality,
+    getCharacterScenario,
+    getCharacterTags,
+    getCharacterTalkativeness,
     getChatMessageMutationMeta,
     getCharacters,
     getCurrentChatDetails,
@@ -32,6 +40,7 @@ import {
     getOneCharacter,
     getRequestHeaders,
     getThumbnailUrl,
+    isCharacterFavorite,
     is_send_press,
     main_api,
     name1,
@@ -4762,7 +4771,7 @@ async function askCharacter(args, text) {
 
         if (prevChId !== undefined) {
             setCharacterId(prevChId);
-            setCharacterName(characters[prevChId].name);
+            setCharacterName(getCharacterName(characters[prevChId]));
         } else {
             setCharacterId(undefined);
             setCharacterName(neutralCharacterName);
@@ -4999,9 +5008,10 @@ async function addGroupMemberCallback(_, name) {
     }
 
     const avatar = character.avatar;
+    const characterName = getCharacterName(character);
 
     if (group.members.includes(avatar)) {
-        toastr.warning(t`${character.name} is already a member of this group.`);
+        toastr.warning(t`${characterName} is already a member of this group.`);
         return '';
     }
 
@@ -5010,7 +5020,7 @@ async function addGroupMemberCallback(_, name) {
 
     // Trigger to reload group UI
     $('#rm_button_selected_ch').trigger('click');
-    return character.name;
+    return characterName;
 }
 
 async function triggerGenerationCallback(args, value) {
@@ -5130,7 +5140,7 @@ async function goToCharacterCallback(_, name) {
         }
         setActiveCharacter(character.avatar);
         setActiveGroup(null);
-        return character.name;
+        return getCharacterName(character);
     }
     const group = groups.find(it => equalsIgnoreCaseAndAccents(it.name, name));
     if (group) {
@@ -5357,7 +5367,7 @@ async function updateCharacterCallback(args) {
         tags: 'tags',
     };
 
-    // Add provided fields to update data
+    // Add provided fields to update data (canonical V2 data.* only)
     let hasUpdates = false;
     for (const [argName, fieldName] of Object.entries(fieldMappings)) {
         if (args[argName] !== undefined) {
@@ -5366,8 +5376,6 @@ async function updateCharacterCallback(args) {
             if (fieldName === 'tags' && typeof value === 'string') {
                 value = value.split(',').map(t => t.trim()).filter(t => t);
             }
-            updateData[fieldName] = value;
-            // Also set in data object for V2 spec compliance
             if (!updateData.data) updateData.data = {};
             updateData.data[fieldName] = value;
             hasUpdates = true;
@@ -5391,7 +5399,6 @@ async function updateCharacterCallback(args) {
     if (args.talkativeness !== undefined) {
         const talkValue = parseFloat(args.talkativeness);
         if (!isNaN(talkValue)) {
-            updateData.talkativeness = talkValue;
             if (!updateData.data) updateData.data = {};
             if (!updateData.data.extensions) updateData.data.extensions = {};
             updateData.data.extensions.talkativeness = talkValue;
@@ -5402,7 +5409,6 @@ async function updateCharacterCallback(args) {
     // Handle favorite
     if (args.favorite !== undefined) {
         const favValue = isTrueBoolean(args.favorite);
-        updateData.fav = favValue;
         if (!updateData.data) updateData.data = {};
         if (!updateData.data.extensions) updateData.data.extensions = {};
         updateData.data.extensions.fav = favValue;
@@ -5474,7 +5480,8 @@ async function updateCharacterCallback(args) {
             select_selected_character(this_chid, { switchMenu: false });
         }
 
-        toastr.success(t`Character "${character.name}" updated successfully`);
+        const refreshedCharacter = characters[characterIndex] ?? character;
+        toastr.success(t`Character "${getCharacterName(refreshedCharacter)}" updated successfully`);
         return character.avatar;
     } catch (error) {
         console.error('Error updating character:', error);
@@ -5551,10 +5558,13 @@ async function getCharacterDataCallback(args) {
 
         // Handle special cases for nested fields
         if (fieldName === 'talkativeness') {
-            value = character.data?.extensions?.talkativeness ?? character.talkativeness ?? 0.5;
+            value = getCharacterTalkativeness(character) ?? 0.5;
+        }
+        if (fieldName === 'fav') {
+            value = isCharacterFavorite(character);
         }
         if (fieldName === 'tags') {
-            value = character.data?.tags ?? character.tags ?? [];
+            value = getCharacterTags(character);
             if (Array.isArray(value)) {
                 value = value.join(', ');
             }
@@ -5567,23 +5577,23 @@ async function getCharacterDataCallback(args) {
         return await slashCommandReturnHelper.doReturn(args.return ?? 'pipe', value, { objectToStringFunc: x => String(x) });
     }
 
-    // Return entire character data
+    // Return entire character data (V2 canonical first)
     const charData = {
         avatar: character.avatar,
-        name: character.name,
-        description: character.description ?? character.data?.description ?? '',
-        personality: character.personality ?? character.data?.personality ?? '',
-        scenario: character.scenario ?? character.data?.scenario ?? '',
-        first_mes: character.first_mes ?? character.data?.first_mes ?? '',
-        mes_example: character.mes_example ?? character.data?.mes_example ?? '',
+        name: getCharacterName(character),
+        description: getCharacterDescription(character),
+        personality: getCharacterPersonality(character),
+        scenario: getCharacterScenario(character),
+        first_mes: getCharacterFirstMessage(character),
+        mes_example: getCharacterMesExample(character),
         creator_notes: character.data?.creator_notes ?? '',
         system_prompt: character.data?.system_prompt ?? '',
         post_history_instructions: character.data?.post_history_instructions ?? '',
         creator: character.data?.creator ?? '',
         character_version: character.data?.character_version ?? '',
-        tags: character.data?.tags ?? character.tags ?? [],
-        talkativeness: character.data?.extensions?.talkativeness ?? character.talkativeness ?? 0.5,
-        fav: character.fav ?? character.data?.extensions?.fav ?? false,
+        tags: getCharacterTags(character),
+        talkativeness: getCharacterTalkativeness(character) ?? 0.5,
+        fav: isCharacterFavorite(character),
         chat: character.chat,
         create_date: character.create_date,
     };
@@ -5619,9 +5629,10 @@ async function deleteCharacterCallback(args) {
 
     // Show confirmation popup unless silent mode
     if (!silent) {
+        const escapedName = escapeHtml(getCharacterName(character));
         const confirmMessage = deleteChats
-            ? t`Are you sure you want to delete "${character.name}" and all associated chats? This action cannot be undone.`
-            : t`Are you sure you want to delete "${character.name}"? This action cannot be undone.`;
+            ? t`Are you sure you want to delete "${escapedName}" and all associated chats? This action cannot be undone.`
+            : t`Are you sure you want to delete "${escapedName}"? This action cannot be undone.`;
 
         const result = await callGenericPopup(confirmMessage, POPUP_TYPE.CONFIRM);
         if (result !== POPUP_RESULT.AFFIRMATIVE) {
@@ -6111,7 +6122,7 @@ export async function promptQuietForLoudResponse(who, text) {
     } else if (who === 'user') {
         text = name1 + ': ' + text;
     } else if (who === 'char') {
-        text = characters[character_id].name + ': ' + text;
+        text = getCharacterName(characters[character_id]) + ': ' + text;
     } else if (who === 'raw') {
         // We don't need to modify the text
     }
@@ -6122,7 +6133,7 @@ export async function promptQuietForLoudResponse(who, text) {
     text = await getRegexedString(reply, regex_placement.SLASH_COMMAND);
 
     const message = {
-        name: characters[character_id].name,
+        name: getCharacterName(characters[character_id]),
         is_user: false,
         is_name: true,
         is_system: false,

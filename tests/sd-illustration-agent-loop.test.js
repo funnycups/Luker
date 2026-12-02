@@ -83,7 +83,6 @@ describe('one-time illustration prompt migration', () => {
                 {
                     id: 'preset_v1_tag',
                     name: 'V1 tag',
-                    promptStyle: 'tag',
                     promptDefaultsInitialized: true,
                     illustrationPrompt: V1_DEFAULT_ILLUSTRATION_PROMPT,
                     studioPrompt: 'studio v1',
@@ -177,6 +176,7 @@ describe('dual-agent illustration loop and deterministic reference binding', () 
         await pipeline.runForMessage({ messageId: 0, source: 'manual' });
 
         expect(taskCalls).toHaveLength(1);
+        expect(taskCalls[0].llmPresetName).toBe('luker:builtin:plugin-only');
         expect(taskCalls[0].tools[0].function.name).toBe('add_image_prompt');
         expect(taskCalls[0].tools.map(t => t.function.name)).toEqual(
             expect.arrayContaining(['add_image_prompt', 'read_character_profiles', 'explore_characters']),
@@ -1142,5 +1142,68 @@ describe('illustration agent and studio store native replay preservation', () =>
             native_content_blocks: nativeContentBlocks,
             responses_output_items: responsesOutputItems,
         });
+    });
+
+    test('self-heals invalid add_image_prompt schema via role:tool feedback even when profileStore is null', async () => {
+        const capturedRounds = [];
+        const generated = [];
+        const context = {
+            async generateTask(opts) {
+                capturedRounds.push(structuredClone(opts.taskMessages));
+                if (capturedRounds.length === 1) {
+                    return {
+                        assistantText: '',
+                        toolCalls: [{
+                            id: 'ill_bad_1',
+                            name: 'add_image_prompt',
+                            args: {
+                                prompt: null,
+                                insert_after: 'She laid',
+                                insert_before: 'the spyglass.',
+                            },
+                        }],
+                        finishReason: 'tool_calls',
+                    };
+                }
+                return {
+                    assistantText: '',
+                    toolCalls: [{
+                        id: 'ill_ok_2',
+                        name: 'add_image_prompt',
+                        args: {
+                            prompt: '1girl, brass spyglass on table',
+                            insert_after: 'She laid',
+                            insert_before: 'the spyglass.',
+                        },
+                    }],
+                    finishReason: 'tool_calls',
+                };
+            },
+        };
+
+        const out = await runIllustrationAgent({
+            context,
+            preset: { illustrationPrompt: 'Illustrate scene' },
+            input: {
+                current: 'She laid the spyglass.',
+                snapshotText: 'She laid the spyglass.',
+                capabilities: { supportsCharacterTextReference: false, supportsCharacterReference: false },
+            },
+            profileStore: null,
+            media: {
+                generate: async (prompt) => {
+                    generated.push(prompt);
+                    return '/user/images/out.png';
+                },
+            },
+        });
+
+        expect(capturedRounds).toHaveLength(2);
+        const r2Tool = capturedRounds[1].find(m => m.role === 'tool' && m.tool_call_id === 'ill_bad_1');
+        expect(r2Tool).toBeDefined();
+        expect(r2Tool.content).toContain('expected type \'string\', got \'null\'');
+        expect(generated).toEqual(['1girl, brass spyglass on table']);
+        expect(out.acceptedPrompts).toHaveLength(1);
+        expect(out.results).toHaveLength(1);
     });
 });

@@ -5,8 +5,8 @@ import {
     readResourceJson,
     readResourceText,
 } from '../resource-read.js';
-import { applyPatch } from '../util/fast-json-patch.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from '../util/concurrent-map.js';
+import { assembleRuntimeCharacter } from './runtime-projection.js';
 
 function resourceError(code, resource, detail, extra = {}) {
     const error = new Error(detail || code);
@@ -27,30 +27,32 @@ function fieldUrl(account, avatar, path) {
     return `/api/characters/field?${params.toString()}`;
 }
 
-function projectionUrl(account, avatar) {
+function metaUrl(account, avatar) {
     const params = new URLSearchParams({ account, avatar });
-    return `/api/characters/projection?${params.toString()}`;
+    return `/api/characters/meta?${params.toString()}`;
 }
 
-function reorderObject(value, keyOrder) {
-    const ordered = {};
-    for (const key of keyOrder) {
-        if (Object.prototype.hasOwnProperty.call(value, key)) {
-            ordered[key] = value[key];
-        }
+function validateCharacterMeta(value, url) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw resourceError('invalid_resource', url, 'Character runtime metadata must be an object.');
     }
-    for (const key of Object.keys(value)) {
-        if (!Object.prototype.hasOwnProperty.call(ordered, key)) {
-            ordered[key] = value[key];
-        }
+    const { date_added, date_last_chat, chat_size } = value;
+    if (typeof date_added !== 'number' || !Number.isFinite(date_added)
+        || typeof date_last_chat !== 'number' || !Number.isFinite(date_last_chat)
+        || typeof chat_size !== 'number' || !Number.isFinite(chat_size)) {
+        throw resourceError('invalid_resource', url, 'Character runtime metadata is incomplete.');
     }
-    return ordered;
+    return { date_added, date_last_chat, chat_size };
 }
 
 /**
- * Reads a complete legacy character object from the lossless source layout and
- * the runtime projection. The source string is reconstructed byte-for-byte,
- * then the existing normalization patch restores the runtime view.
+ * Reads a complete character object from its lossless source fields and
+ * server runtime metadata in two round trips:
+ * 1. Parallel `GET /api/characters/fields` + `GET /api/characters/meta`
+ * 2. Bounded-concurrency `GET /api/characters/field` batch
+ *
+ * The raw JSON string is reconstructed byte-for-byte, then shared pure V2
+ * normalization and runtime projection assemble the final object locally.
  *
  * @param {string} avatar
  * @param {{signal?: AbortSignal}} [options]
@@ -59,11 +61,47 @@ function reorderObject(value, keyOrder) {
 export async function loadCharacterResource(avatar, { signal } = {}) {
     const { account } = await loadResourceBootstrap({ signal });
     const directoryUrl = urlFor(account, avatar, 'fields');
-    const directory = await readResourceJson(directoryUrl, { signal });
-    const rawLayout = directory.value?.rawLayout;
-    const fields = directory.value?.fields;
-    if (!Array.isArray(rawLayout) || !Array.isArray(fields)) {
-        throw resourceError('invalid_resource', directoryUrl, 'Character field directory is incomplete.');
+    const metaUrlValue = metaUrl(account, avatar);
+
+    const round1Controller = new AbortController();
+    const onExternalAbort = () => round1Controller.abort();
+    if (signal) {
+        if (signal.aborted) {
+            round1Controller.abort();
+        } else {
+            signal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+    }
+
+    let rawLayout;
+    let fields;
+    let meta;
+    try {
+        const directoryPromise = readResourceJson(directoryUrl, { signal: round1Controller.signal })
+            .then((directory) => {
+                const nextRawLayout = directory.value?.rawLayout;
+                const nextFields = directory.value?.fields;
+                if (!Array.isArray(nextRawLayout) || !Array.isArray(nextFields)) {
+                    throw resourceError('invalid_resource', directoryUrl, 'Character field directory is incomplete.');
+                }
+                return { rawLayout: nextRawLayout, fields: nextFields };
+            })
+            .catch((error) => {
+                round1Controller.abort();
+                throw error;
+            });
+        const metaPromise = readResourceJson(metaUrlValue, { signal: round1Controller.signal })
+            .then((metaResult) => validateCharacterMeta(metaResult.value, metaUrlValue))
+            .catch((error) => {
+                round1Controller.abort();
+                throw error;
+            });
+        const [validatedDirectory, validatedMeta] = await Promise.all([directoryPromise, metaPromise]);
+        rawLayout = validatedDirectory.rawLayout;
+        fields = validatedDirectory.fields;
+        meta = validatedMeta;
+    } finally {
+        signal?.removeEventListener('abort', onExternalAbort);
     }
 
     const values = new Map();
@@ -110,34 +148,18 @@ export async function loadCharacterResource(avatar, { signal } = {}) {
         throw resourceError('invalid_resource', directoryUrl, `Character source is not valid JSON: ${error.message}`);
     }
 
-    const projectionUrlValue = projectionUrl(account, avatar);
-    const projection = await readResourceJson(projectionUrlValue, { signal });
-    if (projection.etag !== directory.value?.projection?.etag) {
-        throw resourceError('read_conflict', projectionUrlValue, 'Character projection validator does not match the directory.', {
-            expected: directory.value?.projection?.etag,
-            actual: projection.etag,
-        });
-    }
-
-    let character;
-    try {
-        character = applyPatch(parsed, projection.value.patch, true, false).newDocument;
-    } catch (error) {
-        throw resourceError('invalid_resource', projectionUrlValue, `Character projection could not be applied: ${error.message}`);
-    }
-    character.json_data = raw;
-    return reorderObject(character, Array.isArray(projection.value.keyOrder) ? projection.value.keyOrder : Object.keys(character));
+    return assembleRuntimeCharacter({ parsed, raw, avatar, meta });
 }
 
 /**
- * Invalidates in-flight directory/field/projection reads for one card after a
+ * Invalidates in-flight directory/meta/field reads for one card after a
  * local save. The browser cache itself is revalidated by the server.
  */
 export async function invalidateCharacterResource(avatar) {
     const { account } = await loadResourceBootstrap();
     invalidateResourceReads([
         urlFor(account, avatar, 'fields'),
-        projectionUrl(account, avatar),
+        metaUrl(account, avatar),
     ]);
     invalidateResourceReadsByPrefix(urlFor(account, avatar, 'field'));
 }

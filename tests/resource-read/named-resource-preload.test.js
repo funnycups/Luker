@@ -331,6 +331,12 @@ describe('lazy advanced formatting and movingUI bootstrap hydration', () => {
                         enable_extensions: true,
                         enable_extensions_auto_update: false,
                         enable_accounts: false,
+                        request_compression: {
+                            enabled: true,
+                            minPayloadSize: 262144,
+                            maxPayloadSize: 8388608,
+                            timeout: 4000,
+                        },
                     }),
                 };
             }
@@ -422,6 +428,12 @@ describe('lazy advanced formatting and movingUI bootstrap hydration', () => {
 
         const envelope = await loadSettingsEnvelope({ bootstrap: true });
 
+        expect(envelope.request_compression).toEqual({
+            enabled: true,
+            minPayloadSize: 262144,
+            maxPayloadSize: 8388608,
+            timeout: 4000,
+        });
         expect(envelope.movingUIPresets).toEqual([
             { name: 'Default', _summary: true },
             { name: 'Compact', _summary: true },

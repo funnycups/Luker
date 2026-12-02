@@ -14,6 +14,19 @@ presets.list(collection?: string): Array<PresetRef>
 
 列出指定集合的所有已保存预设。`collection` 为预设集合名（如 `'openai'`）。
 
+### presets.getGroups
+
+```ts
+presets.getGroups(collection?: string): Array<{
+  id: string
+  name: string
+  parentId: string | null
+  presets: string[]
+}>
+```
+
+返回指定集合的只读预设分组克隆列表。省略参数时采用当前活动 API 集合，并将 `'koboldhorde'` 规范化为 `'kobold'`。分组变更时可订阅 `eventTypes.PRESET_GROUPS_CHANGED` 事件刷新。
+
 ### presets.getSelected
 
 ```ts
@@ -63,6 +76,63 @@ presets.resolve(
 ::: tip 想找连接配置解析？
 这个函数**不会**返回 API 端点、模型或密钥信息。要把 connection manager 的 profile 解析成 `sendOpenAIRequest` 能吃的连接配置，请用 [`context.connectionProfiles.resolve`](/zh-CN/development/extension-api/generation#连接配置-connection-profile-解析)。
 :::
+
+### presets.builtins
+
+Luker 只读内置插件预设（`plugin-only` 与 `agent-director`）的平台注册表。内置预设按需从静态资源加载并剥离连接字段后缓存在内存中，`generateTask`、`generateTaskStream`、`buildPresetAwarePromptMessages` 与 `isStreamingPresetEnabled` 可直接消费这些引用，无需写入用户的预设列表。
+
+```ts
+presets.builtins: {
+  IDS: { pluginOnly: 'plugin-only', agentDirector: 'agent-director' },
+  REFS: {
+    pluginOnly: 'luker:builtin:plugin-only',
+    agentDirector: 'luker:builtin:agent-director',
+  },
+  CURRENT_PRESET_SENTINEL: 'luker:current-preset',
+  list(): ReadonlyArray<BuiltinPresetMeta>,
+  getMeta(refOrId: string): BuiltinPresetMeta | null,
+  isBuiltinRef(value: unknown): boolean,
+  isCurrentPresetSentinel(value: unknown): boolean,
+  resolvePluginPreset(
+    rawValue: unknown,
+    opts?: { defaultBuiltin?: 'plugin-only' | 'agent-director' | string },
+  ): string,
+  ensureLoaded(
+    refOrId: string,
+    opts?: { fetchImpl?: Function, signal?: AbortSignal },
+  ): Promise<PresetBody>,
+  load(
+    refOrId: string,
+    opts?: { fetchImpl?: Function, signal?: AbortSignal },
+  ): Promise<PresetBody>,
+  getSync(refOrId: string): PresetBody | null,
+  copyToLibrary(
+    refOrId: string,
+    targetName: string,
+    opts?: {
+      context?: object,
+      fetchImpl?: Function,
+      confirmOverwrite?: (name: string) => Promise<boolean>,
+    },
+  ): Promise<{ saved: boolean, name: string }>,
+}
+```
+
+- `list()` / `getMeta(refOrId)` —— 返回只读元数据描述对象（`{ id, ref, url, defaultCopyName, defaultDeriveMode, titleKey, descriptionKey }`）；`getMeta` 同时接受短 ID（`'plugin-only'`）或完整引用（`'luker:builtin:plugin-only'`），未知时返回 `null`。
+- `isBuiltinRef(value)` / `isCurrentPresetSentinel(value)` —— 分别判断值是否为已知的 `luker:builtin:<id>` 引用或 `'luker:current-preset'` 哨兵值。
+- `resolvePluginPreset(rawValue, opts?)` —— 解析插件存储的预设设置：空值解析为 `REFS[opts.defaultBuiltin]`（默认 `'plugin-only'`），`'luker:current-preset'` 解析为空字符串（使用当前主预设），已知内置引用与普通用户预设名称原样返回，未知的 `luker:builtin:*` 引用会抛出异常。
+- `ensureLoaded(refOrId, opts?)` / `load(refOrId, opts?)` —— 拉取 `/presets/<id>.json`，剥离连接字段、合并并发加载、缓存并返回深拷贝。
+- `getSync(refOrId)` —— 同步返回已缓存内置预设的深拷贝；尚未加载时返回 `null`（遇到未知 `luker:builtin:*` 语法时抛出异常）。
+- `copyToLibrary(refOrId, targetName, opts?)` —— 将内置预设复制到用户的 `'openai'` 预设库，且保持当前主预设不变（`select: false`）。
+
+```js
+const ctx = Luker.getContext();
+const llmPresetName = ctx.presets.builtins.resolvePluginPreset(mySettings.presetName);
+const result = await ctx.generateTask({
+  taskMessages: [{ role: 'user', content: '总结当前场景。' }],
+  llmPresetName,
+});
+```
 
 ### presets.state
 

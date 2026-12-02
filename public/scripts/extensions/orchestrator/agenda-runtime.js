@@ -43,7 +43,6 @@
 
 const extension_settings = Luker.getContext().extensionSettings;
 import { isAbortSignalLike, throwIfAborted } from './abort-utils.js';
-import { canonicalStringifyArgs } from './canonical-stringify.js';
 import { extractLastUserMessage, getRecentMessages } from './anchors.js';
 import { readPluginFloors } from '../../lib/plugin-floors.js';
 import { createFirstChunkBarrier } from './dispatch-barrier.js';
@@ -89,10 +88,10 @@ import {
     renderTemplate,
 } from './template-vars.js';
 import {
-    requestToolCallWithRetry,
-    requestToolCallsWithRetry,
-    serializeToolResultContent,
+    executeToolTurn,
     makeRuntimeToolCallId,
+    normalizeToolCallRetryMax,
+    requestToolTurn,
 } from './tool-calling.js';
 import { buildRuntimeWorldInfoFromPayload } from './world-info.js';
 import {
@@ -104,7 +103,7 @@ import {
     getEnabledToolSchemas,
     resolveToolSource,
 } from './loop-tools.js';
-import { attachToolContext, attachNotesFloorState, isStructuredToolError } from './loop-runtime.js';
+import { attachToolContext, attachNotesFloorState, isStructuredToolError, ToolError } from './loop-runtime.js';
 import { loadOpenNotesBlock } from './open-notes-injection.js';
 import { buildPerRunCustomToolRegistry } from './per-run-custom-tools.js';
 
@@ -591,11 +590,127 @@ export function normalizeAgendaDispatches(state, plannerStep = {}, profile = {},
     return dispatches.slice(0, Math.min(maxConcurrentAgents, remainingRunBudget));
 }
 
+function isNonRetryableAgendaError(error, abortSignal) {
+    if (isAbortSignalLike(abortSignal) && abortSignal.aborted) return true;
+    const name = String(error?.name || '');
+    const msg = String(error?.message || '').toLowerCase();
+    return Boolean(
+        name === 'AbortError'
+        || error?.code === 'aborted'
+        || msg.includes('abort')
+        || error?.nonRetryable === true
+        || error?.code === 'capability_conflict'
+        || error?.cause?.nonRetryable === true
+        || error?.cause?.code === 'capability_conflict',
+    );
+}
+
+async function runBoundedAgendaSingleTool(context, settings, {
+    taskMessages,
+    runtimeWorldInfo,
+    apiPresetName,
+    llmPresetName,
+    functionName,
+    functionDescription,
+    parameters,
+    abortSignal,
+}) {
+    const tools = [{
+        type: 'function',
+        function: {
+            name: functionName,
+            description: functionDescription,
+            parameters,
+        },
+    }];
+    const maxRetries = normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0);
+    const activeMessages = [...taskMessages];
+    const usedToolCallIds = new Set();
+    const emptyMsg = `Model response did not contain a '${functionName}' tool call.`;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        throwIfAborted(abortSignal, 'Orchestration aborted.');
+        let turn;
+        try {
+            turn = await requestToolTurn(context, settings, {
+                taskMessages: activeMessages,
+                runtimeWorldInfo,
+                apiPresetName,
+                llmPresetName,
+                tools,
+                toolChoice: { type: 'function', function: { name: functionName } },
+                requiredFunctionName: functionName,
+                retriesOverride: 0,
+                reservedToolCallIds: usedToolCallIds,
+                abortSignal,
+                logLabel: `orchestrator:${functionName}`,
+            });
+        } catch (error) {
+            if (isNonRetryableAgendaError(error, abortSignal) || attempt >= maxRetries) {
+                throw error;
+            }
+            continue;
+        }
+        throwIfAborted(abortSignal, 'Orchestration aborted.');
+        const calls = Array.isArray(turn?.toolCalls) ? turn.toolCalls : [];
+        if (calls.length === 0) {
+            if (attempt >= maxRetries) {
+                throw new Error(emptyMsg);
+            }
+            continue;
+        }
+
+        let matchedArgs = null;
+        const { assistantMessage, toolMessages, outcomes } = await executeToolTurn(turn, {
+            tools,
+            allowedNames: [functionName],
+            abortSignal,
+            execute: (call) => {
+                if (call.name === functionName && matchedArgs === null) {
+                    matchedArgs = call.args;
+                }
+                return { ok: true };
+            },
+        });
+        if (matchedArgs !== null) {
+            return matchedArgs;
+        }
+        if (attempt >= maxRetries) {
+            throw new Error(outcomes.find(o => !o.ok)?.error || emptyMsg);
+        }
+        for (const outcome of outcomes) {
+            if (outcome.id) usedToolCallIds.add(outcome.id);
+        }
+        activeMessages.push(assistantMessage, ...toolMessages);
+    }
+    throw new Error(emptyMsg);
+}
+
+async function requestMandatoryAgendaTurn(context, settings, turnOpts, emptyErrorMessage) {
+    const emptyRetries = normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0);
+    for (let attempt = 0; attempt <= emptyRetries; attempt += 1) {
+        throwIfAborted(turnOpts.abortSignal, 'Orchestration aborted.');
+        const turn = await requestToolTurn(context, settings, {
+            ...turnOpts,
+            onFirstChunk: attempt === 0 ? turnOpts.onFirstChunk : null,
+            logLabel: 'orchestrator:agenda',
+        });
+        throwIfAborted(turnOpts.abortSignal, 'Orchestration aborted.');
+        if (Array.isArray(turn?.toolCalls) && turn.toolCalls.length > 0) {
+            return turn;
+        }
+        if (attempt >= emptyRetries) {
+            throw new Error(emptyErrorMessage);
+        }
+    }
+    throw new Error(emptyErrorMessage);
+}
+
 export async function runAgendaPlannerStep(context, payload, messages, profile, state, abortSignal = null) {
     const settings = extension_settings[MODULE_NAME];
     const previousOrchestration = await getPreviousOrchestrationCapsuleText(context, payload);
     const planner = createAgendaPlannerDraft(profile?.planner);
-    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, planner)?.name || '';
+    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, planner, null, { mode: 'agenda' })?.name || '';
     const apiPresetName = resolveOrchestrationAgentApiPresetName(settings, planner)?.name || '';
     const promptText = [
         '## planner_prompt',
@@ -633,7 +748,8 @@ export async function runAgendaPlannerStep(context, payload, messages, profile, 
     const userTextWithNotes = openNotesBlock
         ? userText + '\n\n' + openNotesBlock
         : userText;
-    const plannerStep = await requestToolCallWithRetry(context, settings, {
+
+    const plannerStep = await runBoundedAgendaSingleTool(context, settings, {
         taskMessages: [
             { role: 'system', content: systemText },
             { role: 'user', content: userTextWithNotes },
@@ -718,7 +834,7 @@ export async function runAgendaTextAgent(context, payload, messages, profile, st
     const settings = extension_settings[MODULE_NAME];
     const planner = createAgendaPlannerDraft(profile?.planner);
     const preset = profile?.agents?.[dispatch.agent] || {};
-    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, preset)?.name || '';
+    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, preset, null, { mode: 'agenda' })?.name || '';
     const apiPresetName = resolveOrchestrationAgentApiPresetName(settings, preset)?.name || '';
     const systemPrompt = [
         String(preset.systemPrompt || 'You are an orchestration agent. Complete the assigned task carefully and return the full useful result through the required tool.').trim(),
@@ -856,7 +972,7 @@ export async function runAgendaTextAgent(context, payload, messages, profile, st
         const userTextWithNotes = openNotesBlock
             ? userText + '\n\n' + openNotesBlock
             : userText;
-        const result = await requestToolCallWithRetry(context, settings, {
+        const result = await runBoundedAgendaSingleTool(context, settings, {
             taskMessages: [
                 { role: 'system', content: systemTextWithSkills },
                 { role: 'user', content: userTextWithNotes },
@@ -958,16 +1074,13 @@ export async function runAgendaTextAgent(context, payload, messages, profile, st
             ...runtimeToolMessages,
             { role: 'user', content: userText },
         ];
-        const detailed = await requestToolCallsWithRetry(context, settings, {
+        const detailed = await requestMandatoryAgendaTurn(context, settings, {
             taskMessages,
             runtimeWorldInfo,
             apiPresetName,
             llmPresetName,
             tools,
-            allowedNames,
             abortSignal,
-            includeAssistantText: true,
-            allowNoToolCalls: false,
             // Fire the cache-warmup barrier signal only on round 1 —
             // subsequent rounds of this same agenda-agent dispatch
             // don't race sibling dispatches (siblings warmed the
@@ -982,114 +1095,109 @@ export async function runAgendaTextAgent(context, payload, messages, profile, st
                     try { addTokenUsage({ runId: panelRunId, usage }); } catch (_) { /* store may have been cleared */ }
                 }
                 : null,
-        });
-        throwIfAborted(abortSignal, 'Orchestration aborted.');
-        const calls = Array.isArray(detailed?.toolCalls) ? detailed.toolCalls : [];
-        if (calls.length === 0) {
-            throw new Error(`Agenda agent '${dispatch?.agent}' did not return tool calls.`);
-        }
+        }, `Agenda agent '${dispatch?.agent}' did not return tool calls.`);
 
-        const terminator = calls.find(c => String(c?.name || '') === AGENDA_RESULT_TOOL);
-        if (terminator) {
-            outputText = String(terminator?.args?.text || '').trim();
+        const normalizedCalls = (Array.isArray(detailed?.toolCalls) ? detailed.toolCalls : []).map(tc => ({
+            ...tc,
+            id: String(tc?.id || makeRuntimeToolCallId()),
+            name: String(tc?.name || '').trim().replace(/\./g, '_'),
+        }));
+        const callSources = normalizedCalls.map(tc => resolveToolSource(tc.name, toolContext));
+
+        let terminatedCall = null;
+        const { assistantMessage, toolMessages, outcomes } = await executeToolTurn(
+            { ...detailed, toolCalls: normalizedCalls },
+            {
+                tools,
+                allowedNames,
+                abortSignal,
+                formatValidationError: (msg) => ({ ok: false, error: msg, code: 'INVALID_ARGS', hint: '' }),
+                formatExecutionError: (toolError) => {
+                    if (isStructuredToolError(toolError)) {
+                        return {
+                            ok: false,
+                            error: String(toolError.message || ''),
+                            code: String(toolError.code || 'TOOL_ERROR'),
+                            hint: String(toolError.hint || ''),
+                        };
+                    }
+                    throw toolError;
+                },
+                execute: async (call) => {
+                    if (terminatedCall) {
+                        return { ok: true, skipped: true };
+                    }
+                    if (call.name === AGENDA_RESULT_TOOL) {
+                        const text = String(call.args?.text ?? '').trim();
+                        if (!text) {
+                            throw new ToolError(`Agenda agent '${dispatch?.agent}' returned empty result text.`, 'INVALID_ARGS');
+                        }
+                        outputText = text;
+                        terminatedCall = call;
+                        return { ok: true };
+                    }
+                    const raw = await executeLoopTool(call.name, call.args, toolContext);
+                    // Post-execute abort check: surface user abort
+                    // immediately instead of waiting for the next round
+                    // boundary. Not gated pre-execute because tool side-
+                    // effects already committed in this round belong to
+                    // the completed round.
+                    throwIfAborted(abortSignal, 'Orchestration aborted.');
+                    return { ok: true, data: raw };
+                },
+            },
+        );
+
+        if (terminatedCall) {
             conversation.messages.push({
                 role: 'assistant',
                 content: String(detailed?.assistantText || ''),
                 reasoning: String(detailed?.reasoning || ''),
-                tool_calls: [{ id: terminator?.id || '', name: AGENDA_RESULT_TOOL, args: terminator?.args || {} }],
+                tool_calls: normalizedCalls.map((tc, i) => ({
+                    id: tc.id,
+                    name: tc.name,
+                    args: tc.args || {},
+                    source: callSources[i],
+                })),
                 _round: round,
             });
+            for (const outcome of outcomes) {
+                conversation.messages.push({
+                    role: 'tool',
+                    tool_call_id: outcome.id,
+                    name: outcome.name,
+                    content: outcome.content,
+                    _round: round,
+                });
+            }
             break;
         }
 
-        // Dispatch loop-tool calls and feed results back so the agent can
-        // refine on the next round.
-        const assistantToolCallEntries = calls.map(tc => {
-            const normalizedName = String(tc?.name || '').replace(/\./g, '_');
-            const callSig = typeof tc?.signature === 'string' && tc.signature.length > 0
-                ? tc.signature
-                : (typeof tc?.raw?.signature === 'string' && tc.raw.signature.length > 0
-                    ? tc.raw.signature
-                    : (typeof tc?.raw?.thoughtSignature === 'string' && tc.raw.thoughtSignature.length > 0 ? tc.raw.thoughtSignature : null));
-            const callExtra = tc?.extra_content && typeof tc.extra_content === 'object'
-                ? structuredClone(tc.extra_content)
-                : (tc?.raw?.extra_content && typeof tc.raw.extra_content === 'object' ? structuredClone(tc.raw.extra_content) : null);
-            return {
-                id: String(tc?.id || makeRuntimeToolCallId()),
-                type: 'function',
-                function: {
-                    name: normalizedName,
-                    arguments: canonicalStringifyArgs(tc?.args),
-                },
-                ...(callSig ? { signature: callSig } : {}),
-                ...(callExtra ? { extra_content: callExtra } : {}),
-                source: resolveToolSource(normalizedName, toolContext),
-            };
-        });
-        runtimeToolMessages.push({
-            role: 'assistant',
-            content: String(detailed?.assistantText || ''),
-            ...(detailed?.reasoning ? { reasoning: String(detailed.reasoning) } : {}),
-            ...(typeof detailed?.signature === 'string' && detailed.signature.length > 0 ? { signature: detailed.signature } : {}),
-            ...(Array.isArray(detailed?.reasoningBlocks) && detailed.reasoningBlocks.length > 0 ? { reasoning_blocks: detailed.reasoningBlocks } : {}),
-            ...(Array.isArray(detailed?.reasoningDetails) && detailed.reasoningDetails.length > 0 ? { reasoning_details: detailed.reasoningDetails } : {}),
-            ...(Array.isArray(detailed?.nativeParts) && detailed.nativeParts.length > 0 ? { native_parts: detailed.nativeParts } : {}),
-            ...(Array.isArray(detailed?.nativeContentBlocks) && detailed.nativeContentBlocks.length > 0 ? { native_content_blocks: detailed.nativeContentBlocks } : {}),
-            ...(Array.isArray(detailed?.responsesOutputItems) && detailed.responsesOutputItems.length > 0 ? { responses_output_items: detailed.responsesOutputItems } : {}),
-            tool_calls: assistantToolCallEntries,
-        });
+        if (Array.isArray(assistantMessage.tool_calls)) {
+            assistantMessage.tool_calls = assistantMessage.tool_calls.map((entry, i) => ({
+                ...entry,
+                source: callSources[i],
+            }));
+        }
+        runtimeToolMessages.push(assistantMessage, ...toolMessages);
         conversation.messages.push({
             role: 'assistant',
             content: String(detailed?.assistantText || ''),
             reasoning: String(detailed?.reasoning || ''),
-            tool_calls: calls.map((tc, i) => ({
-                id: assistantToolCallEntries[i].id,
-                name: String(tc?.name || ''),
-                args: tc?.args || {},
-                source: assistantToolCallEntries[i].source,
+            tool_calls: normalizedCalls.map((tc, i) => ({
+                id: tc.id,
+                name: tc.name,
+                args: tc.args || {},
+                source: callSources[i],
             })),
             _round: round,
         });
-        for (let i = 0; i < calls.length; i += 1) {
-            const tc = calls[i];
-            const callId = assistantToolCallEntries[i].id;
-            let toolResult;
-            try {
-                const raw = await executeLoopTool(
-                    String(tc?.name || ''),
-                    tc?.args && typeof tc.args === 'object' ? tc.args : {},
-                    toolContext,
-                );
-                // Post-execute abort check: surface user abort
-                // immediately instead of waiting for the next round
-                // boundary. Not gated pre-execute because tool side-
-                // effects already committed in this round belong to
-                // the completed round.
-                throwIfAborted(abortSignal, 'Orchestration aborted.');
-                toolResult = { ok: true, data: raw };
-            } catch (toolError) {
-                if (isStructuredToolError(toolError)) {
-                    toolResult = {
-                        ok: false,
-                        error: String(toolError.message || ''),
-                        code: String(toolError.code || 'TOOL_ERROR'),
-                        hint: String(toolError.hint || ''),
-                    };
-                } else {
-                    throw toolError;
-                }
-            }
-            const serialized = serializeToolResultContent(toolResult);
-            runtimeToolMessages.push({
-                role: 'tool',
-                tool_call_id: callId,
-                content: serialized,
-            });
+        for (const outcome of outcomes) {
             conversation.messages.push({
                 role: 'tool',
-                tool_call_id: callId,
-                name: String(tc?.name || ''),
-                content: serialized,
+                tool_call_id: outcome.id,
+                name: outcome.name,
+                content: outcome.content,
                 _round: round,
             });
         }
@@ -1247,7 +1355,7 @@ export async function runAgendaOrchestration(context, payload, messages, profile
                 // dispatch-barrier.js). Same rationale as director sub-
                 // agent fan-out and spec parallel stage.
                 const dispatchPreset = profile?.agents?.[dispatch.agent] || {};
-                const resolvedLlmPresetName = resolveOrchestrationAgentPromptPresetName(settings, dispatchPreset)?.name || '';
+                const resolvedLlmPresetName = resolveOrchestrationAgentPromptPresetName(settings, dispatchPreset, null, { mode: 'agenda' })?.name || '';
                 const resolvedApiPresetName = resolveOrchestrationAgentApiPresetName(settings, dispatchPreset)?.name || '';
                 const streamEnabledForBarrier = typeof context?.isStreamingPresetEnabled === 'function'
                     && context.isStreamingPresetEnabled(resolvedLlmPresetName);

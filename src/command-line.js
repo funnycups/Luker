@@ -6,6 +6,7 @@ import ipRegex from 'ip-regex';
 import envPaths from 'env-paths';
 import { color, getConfigValue, stringToBool } from './util.js';
 import { initConfig } from './config-init.js';
+import { parseProxyBypassList } from './request-proxy.js';
 
 /**
  * @typedef {object} CommandLineArguments Parsed command line arguments
@@ -38,6 +39,8 @@ import { initConfig } from './config-init.js';
  * @property {boolean} requestProxyEnabled If enable outgoing request proxy
  * @property {string} requestProxyUrl Request proxy URL
  * @property {string[]} requestProxyBypass Request proxy bypass list
+ * @property {string} systemProxyUrl Host-provided OS system proxy URL
+ * @property {string[]} systemProxyBypass Host-provided OS system proxy bypass list
  * @property {function(): URL} getIPv4ListenUrl Get IPv4 listen URL
  * @property {function(): URL} getIPv6ListenUrl Get IPv6 listen URL
  * @property {function(import('./server-startup.js').ServerStartupResult): Promise<string>} getBrowserLaunchHostname Get browser launch hostname
@@ -92,6 +95,8 @@ export class CommandLineParser {
             requestProxyEnabled: false,
             requestProxyUrl: '',
             requestProxyBypass: [],
+            systemProxyUrl: '',
+            systemProxyBypass: [],
             getIPv4ListenUrl: function () {
                 throw new Error('getIPv4ListenUrl is not implemented');
             },
@@ -264,6 +269,16 @@ export class CommandLineParser {
                 type: 'array',
                 describe: 'Request proxy bypass list (space separated list of hosts)',
             })
+            .option('systemProxyUrl', {
+                type: 'string',
+                default: null,
+                describe: 'Host-provided OS system proxy URL (used when requestProxyEnabled is false)',
+            })
+            .option('systemProxyBypass', {
+                type: 'string',
+                default: null,
+                describe: 'Host-provided OS system proxy bypass list (comma separated)',
+            })
             .option('heartbeatInterval', {
                 type: 'number',
                 default: null,
@@ -387,6 +402,8 @@ export class CommandLineParser {
             requestProxyEnabled: cliArguments.requestProxyEnabled ?? getConfigValue('requestProxy.enabled', defaultConfig.requestProxyEnabled, 'boolean'),
             requestProxyUrl: cliArguments.requestProxyUrl ?? getConfigValue('requestProxy.url', defaultConfig.requestProxyUrl),
             requestProxyBypass: cliArguments.requestProxyBypass ?? getConfigValue('requestProxy.bypass', defaultConfig.requestProxyBypass),
+            systemProxyUrl: String(cliArguments.systemProxyUrl ?? process.env.LUKER_SYSTEM_PROXY_URL ?? defaultConfig.systemProxyUrl).trim(),
+            systemProxyBypass: parseProxyBypassList(cliArguments.systemProxyBypass ?? process.env.LUKER_SYSTEM_PROXY_BYPASS ?? defaultConfig.systemProxyBypass),
             getIPv4ListenUrl: function () {
                 const isValid = ipRegex.v4({ exact: true }).test(this.listenAddressIPv4);
                 return new URL(

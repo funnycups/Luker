@@ -216,7 +216,8 @@ describe.each(ENDPOINT_HARNESSES)('Theme API built-in hosting, patch, and legacy
 
     test('migration cleans up unmodified legacy Lens seed and settings custom_css while preserving Lens active', async () => {
         const builtinLens = getBuiltinTheme('Lens');
-        const legacySeededLens = { ...builtinLens, custom_css: LENS_CSS };
+        const legacyPalettes = { ...builtinLens.palettes, default: 'night' };
+        const legacySeededLens = { ...builtinLens, custom_css: LENS_CSS, palettes: legacyPalettes };
         delete legacySeededLens.builtin;
         delete legacySeededLens.builtin_stylesheet;
 
@@ -225,7 +226,7 @@ describe.each(ENDPOINT_HARNESSES)('Theme API built-in hosting, patch, and legacy
             power_user: {
                 theme: 'Lens',
                 custom_css: LENS_CSS,
-                palettes: builtinLens.palettes,
+                palettes: legacyPalettes,
                 font_scale: 1.05,
             },
         });
@@ -297,7 +298,7 @@ describe.each(ENDPOINT_HARNESSES)('Theme API built-in hosting, patch, and legacy
         expect(preserved).not.toBeNull();
         expect(preserved.custom_css).toBe(modifiedLensCss);
         expect(preserved.builtin_stylesheet).toBeUndefined();
-        expect(preserved.palettes?.default).toBe('night');
+        expect(preserved.palettes?.default).toBe('auto');
     });
 
     test('migration strips duplicate power_user.custom_css for external themes without creating extra copies', async () => {

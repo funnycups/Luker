@@ -68,7 +68,60 @@ function size(bytes) {
 const defaultSyncCats = groups => new Set(groups.flatMap(([, items]) => items.filter(i => !i[2]).map(i => i[0])));
 const allSyncCats = groups => groups.flatMap(([, items]) => items.map(i => i[0]));
 const isLoopback = url => /\/\/(127\.\d+\.\d+\.\d+|localhost|\[::1\]|::1)(:|\/|$)/i.test(url);
-const firstReachable = list => list.find(a => !isLoopback(a)) || list[0];
+const firstReachable = (list, details = []) => {
+    if (details.length > 0) {
+        return details.find(d => d.autoSelect)?.url || list.find(a => isLoopback(a)) || list[0];
+    }
+    return list.find(a => !isLoopback(a)) || list[0];
+};
+
+function hasReachableLanCandidate(addresses, details = []) {
+    if (details.length > 0) {
+        return details.some(d => d.autoSelect && !isLoopback(d.url));
+    }
+    return addresses.some(a => !isLoopback(a));
+}
+
+function addressOptionLabel(url, details = []) {
+    const detail = details.find(d => d.url === url);
+    if (detail?.iface) return `${url} (${detail.iface})`;
+    if (isLoopback(url)) return `${url}${t` (this device only)`}`;
+    return String(url);
+}
+
+function extractListenerAddress(value, details = []) {
+    const trimmed = String(value || '').trim();
+    if (!trimmed || trimmed === '::1' || isLoopback(trimmed)) return null;
+    const detail = details.find(d => d.url === trimmed);
+    if (detail?.address) return detail.address;
+    try {
+        const parsed = new URL(trimmed.includes('://') ? trimmed : `http://${trimmed}`);
+        if (isLoopback(parsed.origin)) return null;
+        return parsed.hostname.replace(/^\[|\]$/g, '') || trimmed;
+    } catch {
+        return trimmed;
+    }
+}
+
+function renderLanListenerBanner(listener, kind = 'sync') {
+    if (!listener) return '';
+    let html = '';
+    if (listener.errors?.length) {
+        const failed = listener.errors.map(e => `${e.address}:${e.port} (${e.code || e.message})`).join(', ');
+        const msg = kind === 'migration'
+            ? t`Failed to open the temporary LAN migration listener (${failed}). Check whether another program is using that port.`
+            : t`Failed to open the LAN sync listener (${failed}). Check whether another program is using that port.`;
+        html += `<div class="dw-banner error" data-lan-listener="error">${ic('x')}<span>${esc(msg)}</span></div>`;
+    }
+    if (listener.mode === 'managed' && listener.active && listener.endpoints?.length) {
+        const addrs = listener.endpoints.map(ep => (ep.iface ? `${ep.address}:${ep.port} (${ep.iface})` : `${ep.address}:${ep.port}`)).join(', ');
+        const msg = kind === 'migration'
+            ? t`Temporary LAN migration listener is active on ${addrs}. It closes automatically after the transfer finishes or expires.`
+            : t`LAN sync protocol listener is active on ${addrs} (sync protocol only, web interface is not exposed). It closes automatically when all LAN devices are removed.`;
+        html += `<div class="dw-banner" data-lan-listener="active">${ic('lan')}<span>${esc(msg)}</span></div>`;
+    }
+    return html;
+}
 
 /** Hostname of a database connection URL, or '' when it has no usable host. */
 function dbUrlHost(url) {
@@ -84,7 +137,7 @@ function getSharedJobs(key) {
         shared.jobsByHandle.set(key, {
             backup: { running: false, stage: null, percent: 0, done: null, error: null },
             restore: { file: null, mode: 'merge', needsDb: null, db: { host: '', port: '', user: '', pass: '', name: '' }, running: false, stage: -1, percent: 0, note: '', done: null, error: null, interrupted: null },
-            migrate: { link: null, addresses: [], addr: '', expiresAt: 0, inLink: '', mode: 'merge', running: false, stage: -1, percent: 0, done: null, error: null, busy: false, linkError: null, linkCats: null, linkSeq: 0 },
+            migrate: { link: null, token: '', addresses: [], details: [], addr: '', confirmedAddr: '', lanListener: null, expiresAt: 0, inLink: '', mode: 'merge', running: false, stage: -1, percent: 0, done: null, error: null, busy: false, linkError: null, linkCats: null, linkSeq: 0, addrSeq: 0 },
         });
     }
     return shared.jobsByHandle.get(key);
@@ -102,7 +155,20 @@ function jobHoldsSelection({ backup, restore, migrate }) {
 
 /** Forgets a generated migration link; a generation still in flight will not bring it back. */
 function dropMigrationLink(migrate) {
-    Object.assign(migrate, { link: null, linkCats: null, linkSeq: migrate.linkSeq + 1 });
+    Object.assign(migrate, {
+        link: null,
+        token: '',
+        addresses: [],
+        details: [],
+        addr: '',
+        confirmedAddr: '',
+        lanListener: null,
+        expiresAt: 0,
+        linkError: null,
+        linkCats: null,
+        linkSeq: migrate.linkSeq + 1,
+        addrSeq: (migrate.addrSeq || 0) + 1,
+    });
 }
 
 /**
@@ -475,10 +541,11 @@ export class DataPages extends LukerWindow {
     }
 
     renderTop() {
-        const { conflicts, notices, statusError, listError } = this.snap;
+        const { conflicts, notices, statusError, listError, lanListener } = this.snap;
         let html = '';
         if (statusError) html += `<div class="dw-banner error">${ic('x')}<span>${t`Can't read sync status. Check the connection; it will update automatically once restored.`}</span></div>`;
         if (listError) html += `<div class="dw-banner error">${ic('x')}<span>${t`Couldn't refresh sync backends. Showing what was loaded last time.`}</span></div>`;
+        html += renderLanListenerBanner(lanListener, 'sync');
         if (conflicts.length || notices.length) {
             const text = conflicts.length
                 ? (notices.length ? t`${conflicts.length} files need you to choose a version, plus ${notices.length} notices` : t`${conflicts.length} files need you to choose a version`)
@@ -588,14 +655,19 @@ export class DataPages extends LukerWindow {
         tp.label ??= '';
         if (tp.result) {
             const link = tp.result.link(tp.addr);
+            const details = tp.result.details || [];
+            const hasLan = hasReachableLanCandidate(tp.result.addresses, details);
+            const bannerError = tp.addrError || tp.error;
             return `
                 <div class="dw-step"><i>${ic('check')}</i>${t`Link generated. "${esc(tp.label)}" was added to the sync list and is waiting for the other device to connect`}</div>
                 <div class="dw-step"><i>2</i>${t`On "${esc(tp.label)}", open "Connect to another device" and paste this link`}</div>
+                ${renderLanListenerBanner(tp.result.lanListener, 'sync')}
+                ${bannerError ? `<div class="dw-banner error">${ic('x')}<span>${esc(bannerError)}</span></div>` : ''}
                 ${tp.result.addresses.length > 1 ? `
                     <label class="dw-field"><span>${t`Address the other device uses to reach this one`}</span>
-                        <select class="dw-inp" data-act-change="pair-addr">${tp.result.addresses.map(a => `<option value="${esc(a)}" ${a === tp.addr ? 'selected' : ''}>${esc(a)}${isLoopback(a) ? t`(this device only)` : ''}</option>`).join('')}</select>
+                        <select class="dw-inp" data-act-change="pair-addr">${tp.result.addresses.map(a => `<option value="${esc(a)}" ${a === tp.addr ? 'selected' : ''}>${esc(addressOptionLabel(a, details))}</option>`).join('')}</select>
                     </label>` : ''}
-                ${isLoopback(tp.addr) ? `<div class="dw-banner warning">${ic('warn')}<span>${t`Only this device can reach this address; other devices can't connect`}</span></div>` : ''}
+                ${isLoopback(tp.addr) ? `<div class="dw-banner warning">${ic('warn')}<span>${hasLan ? t`Only this device can reach this address; other devices can't connect` : t`No LAN or hotspot network was detected. Connect both devices to the same Wi-Fi or hotspot, then generate the link again.`}</span></div>` : ''}
                 <div class="dw-linkbox">
                     <input class="dw-inp mono" readonly value="${esc(link)}">
                     <button class="dw-btn primary" data-act="copy" data-text="${esc(link)}">${ic('copy')}${t`Copy`}</button>
@@ -866,16 +938,19 @@ export class DataPages extends LukerWindow {
         const m = this.f.migrate;
         if (m.link) {
             const link = m.link(m.addr);
+            const details = m.details || [];
+            const hasLan = hasReachableLanCandidate(m.addresses, details);
             return `
                 <div class="dw-step"><i>${ic('check')}</i>${t`Migration link generated`}</div>
                 <div class="dw-step"><i>2</i>${t`Paste it into "Migrate into this device" on the new device`}</div>
+                ${renderLanListenerBanner(m.lanListener, 'migration')}
                 ${m.linkError ? `<div class="dw-banner error">${ic('x')}<span>${esc(m.linkError)}</span></div>` : ''}
                 ${m.linkCats?.includes('secrets') ? `<div class="dw-banner warning">${ic('key')}<span>${t`API keys will be included. Keep the file safe.`}</span></div>` : ''}
                 ${m.addresses.length > 1 ? `
                     <label class="dw-field"><span>${t`Address the new device uses to reach this one`}</span>
-                        <select class="dw-inp" data-act-change="migrate-addr">${m.addresses.map(a => `<option value="${esc(a)}" ${a === m.addr ? 'selected' : ''}>${esc(a)}${isLoopback(a) ? t`(this device only)` : ''}</option>`).join('')}</select>
+                        <select class="dw-inp" data-act-change="migrate-addr">${m.addresses.map(a => `<option value="${esc(a)}" ${a === m.addr ? 'selected' : ''}>${esc(addressOptionLabel(a, details))}</option>`).join('')}</select>
                     </label>` : ''}
-                ${isLoopback(m.addr) ? `<div class="dw-banner warning">${ic('warn')}<span>${t`Only this device can reach this address; the new device can't open it`}</span></div>` : ''}
+                ${isLoopback(m.addr) ? `<div class="dw-banner warning">${ic('warn')}<span>${hasLan ? t`Only this device can reach this address; the new device can't open it` : t`No LAN or hotspot network was detected. Connect both devices to the same Wi-Fi or hotspot, then generate the link again.`}</span></div>` : ''}
                 ${m.addresses.every(isLoopback) ? `<label class="dw-field"><span>${t`This device's LAN address`}</span><input class="dw-inp" data-act-change="migrate-addr" value="${isLoopback(m.addr) ? '' : esc(m.addr)}" placeholder="192.168.1.20"></label>` : ''}
                 <div class="dw-linkbox">
                     <input class="dw-inp mono" readonly value="${esc(link)}">
@@ -935,12 +1010,75 @@ export class DataPages extends LukerWindow {
     onChange(e) {
         const el = e.target;
         if (el.dataset.actChange === 'pair-addr') {
-            this.top.addr = el.value;
+            const page = this.top;
+            const result = page.result;
+            page.addr = el.value;
+            page.addrError = null;
+            const seq = (page.addrSeq || 0) + 1;
+            page.addrSeq = seq;
             this.rerender();
+            if (result?.lanListener?.mode === 'managed' && result.peerId) {
+                const selectedUrl = page.addr;
+                const address = extractListenerAddress(selectedUrl, result.details);
+                this.p.selectPairAddress(result.peerId, address).then(
+                    lanListener => {
+                        if (this.top === page && page.result === result && page.addrSeq === seq) {
+                            page.confirmedAddr = selectedUrl;
+                            result.lanListener = lanListener ?? result.lanListener;
+                            if (this.root.isConnected) this.rerender();
+                        }
+                    },
+                    err => {
+                        if (this.top === page && page.result === result && page.addrSeq === seq) {
+                            if (page.confirmedAddr) page.addr = page.confirmedAddr;
+                            page.addrError = err?.message || String(err);
+                            if (this.root.isConnected) {
+                                this.toast(page.addrError, true);
+                                this.rerender();
+                            }
+                        }
+                    },
+                );
+            } else {
+                page.confirmedAddr = page.addr;
+            }
         }
         if (el.dataset.actChange === 'migrate-addr') {
-            this.f.migrate.addr = el.value;
+            const m = this.f.migrate;
+            const rawValue = el.value;
+            m.addr = el.tagName === 'INPUT' && !rawValue.trim()
+                ? firstReachable(m.addresses, m.details)
+                : rawValue;
+            m.linkError = null;
+            const seq = (m.addrSeq || 0) + 1;
+            m.addrSeq = seq;
             this.rerender();
+            if (m.lanListener?.mode === 'managed' && m.token) {
+                const link = m.link;
+                const selectedUrl = m.addr;
+                const address = extractListenerAddress(selectedUrl, m.details);
+                this.p.selectMigrationAddress(m.token, address).then(
+                    lanListener => {
+                        if (m.link === link && m.addrSeq === seq) {
+                            m.confirmedAddr = selectedUrl;
+                            m.lanListener = lanListener ?? m.lanListener;
+                            if (this.root.isConnected && this.top.view === 'migrateOut') this.rerender();
+                        }
+                    },
+                    err => {
+                        if (m.link === link && m.addrSeq === seq) {
+                            if (m.confirmedAddr) m.addr = m.confirmedAddr;
+                            m.linkError = err?.message || String(err);
+                            if (this.root.isConnected) {
+                                this.toast(m.linkError, true);
+                                if (this.top.view === 'migrateOut') this.rerender();
+                            }
+                        }
+                    },
+                );
+            } else {
+                m.confirmedAddr = m.addr;
+            }
         }
         if (el.dataset.role === 'file' && el.files?.[0]) this.setFile(el.files[0]);
     }
@@ -1236,17 +1374,27 @@ export class DataPages extends LukerWindow {
         const tp = this.top;
         if (!tp.label.trim()) return this.formError(t`Enter the other device's name`);
         if (!tp.cats.size) return this.formError(t`Select at least one item to sync`);
+        const seq = (tp.genSeq || 0) + 1;
+        tp.genSeq = seq;
+        tp.addrSeq = (tp.addrSeq || 0) + 1;
         tp.busy = true;
         tp.error = null;
+        tp.addrError = null;
         this.rerender();
         try {
-            tp.result = await this.p.createPairLink({ label: tp.label.trim(), categories: [...tp.cats] });
-            tp.addr = firstReachable(tp.result.addresses);
+            const result = await this.p.createPairLink({ label: tp.label.trim(), categories: [...tp.cats] });
+            if (tp.genSeq === seq) {
+                tp.result = result;
+                tp.addr = firstReachable(tp.result.addresses, tp.result.details);
+                tp.confirmedAddr = tp.addr;
+            }
         } catch (err) {
-            tp.error = err.message;
+            if (tp.genSeq === seq) tp.error = err.message;
         } finally {
-            tp.busy = false;
-            this.rerender();
+            if (tp.genSeq === seq) {
+                tp.busy = false;
+                this.rerender();
+            }
         }
     }
 
@@ -1281,14 +1429,19 @@ export class DataPages extends LukerWindow {
                 this.flash = { tone: 'warning', text: t`Paired, but the first sync failed: ${err.message}` };
                 return this.render();
             }
-            if (/^PEER_AUTH/.test(err.code || '')) {
+            if (err.code === 'PAIR_CODE_EXPIRED') {
+                Object.assign(f, { code: '', pass: '', link: '' });
+                tp.error = err.message;
+                this.rerender();
+                return;
+            }
+            if (err.code === 'PEER_AUTH_FAILED' || err.code === 'PEER_AUTH_REQUIRED') {
                 tp.manual = true;
                 tp.error = err.message;
                 this.rerender();
                 return this.root.querySelector('[data-focus="user"]')?.focus();
             }
-            Object.assign(f, { code: '', pass: '', link: '' });
-            tp.error = t`${err.message}. The pairing code is no longer valid; ask the other device to generate a new link.`;
+            tp.error = err.message;
             this.rerender();
         }
     }
@@ -1501,7 +1654,19 @@ export class DataPages extends LukerWindow {
         try {
             const res = await this.p.createMigrationLink(cats, this.handle);
             if (m.linkSeq === seq) {
-                Object.assign(m, { link: res.link, linkCats: cats, addresses: res.addresses, addr: firstReachable(res.addresses), expiresAt: res.expiresAt });
+                const addr = firstReachable(res.addresses, res.details);
+                Object.assign(m, {
+                    link: res.link,
+                    token: res.token,
+                    linkCats: cats,
+                    addresses: res.addresses,
+                    details: res.details,
+                    addr,
+                    confirmedAddr: addr,
+                    lanListener: res.lanListener,
+                    expiresAt: res.expiresAt,
+                    addrSeq: (m.addrSeq || 0) + 1,
+                });
             }
         } catch (err) {
             error = m.linkError = err.message;

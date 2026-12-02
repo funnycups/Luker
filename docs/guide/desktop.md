@@ -39,7 +39,7 @@ Either form works; you do not need both.
 
 ### Windows
 
-- **`.exe`** — run it and follow the installer.
+- **`.exe`** — run the installer wizard to choose the install scope and installation directory.
 - **`.zip`** — unpack it and run `Luker.exe` from the unpacked folder.
 
 Antivirus software sometimes flags the `.exe` because it is not code-signed. If that happens, allow the file and run it again.
@@ -66,7 +66,9 @@ SmartScreen shows a **Windows protected your PC** window with an unknown publish
 
 ## Data Directory
 
-The app keeps everything it owns under a single directory:
+On the first launch on macOS, Windows, and Linux, Luker opens a setup screen to confirm the default data directory or select another empty folder or an existing Luker data directory before initializing data. The data directory cannot be inside or overlap the Luker installation directory.
+
+Default locations:
 
 | Platform | Location |
 | --- | --- |

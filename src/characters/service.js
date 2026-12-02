@@ -1,0 +1,1779 @@
+import fs from 'node:fs';
+import { promises as fsPromises } from 'node:fs';
+import path from 'node:path';
+
+import _ from 'lodash';
+import mime from 'mime-types';
+import sanitize from 'sanitize-filename';
+import { sync as writeFileAtomicSync } from 'write-file-atomic';
+
+import { isCharacterFolderNameShared, readCharacterFolderName } from '../character-assets.js';
+import { read, writeWithMetadata } from '../character-card-parser.js';
+import { buildCharacterSourceView } from '../character-resource-view.js';
+import { assertWorldNotBound, validateBindingPrecondition } from '../character-world-ownership.js';
+import { deleteRecentChatIndexEntriesUnderDirectory, invalidateRecentChatIndex } from '../chats/recent-index.js';
+import { DEFAULT_AVATAR_PATH } from '../constants.js';
+import { deleteCardAppFiles, extractCardAppFiles, packCardAppFiles } from '../endpoints/card-app.js';
+import { invalidateThumbnail } from '../endpoints/thumbnails.js';
+import { forbiddenRegExp } from '../middleware/validateFileName.js';
+import { packEmbedPayload } from '../skills/embed.js';
+import { createSkillRepository } from '../skills/repository.js';
+import { ConflictError } from '../storage/errors.js';
+import { getFileVersion } from '../storage/file-version.js';
+import {
+    getChatRepo,
+    getSettingsRepo,
+    getStorageEngine,
+    getWorldInfoRepo,
+    isStorageInitialized,
+} from '../storage/index.js';
+import { applyJsonPatch } from '../storage/repositories/json-patch.js';
+import { withWorldReferenceOperation, withWorldReferenceWrite } from '../storage/world-reference-coordination.js';
+import { runGatedWrite } from '../sync/in-progress-gate.js';
+import { deepMerge, formatBytes } from '../util.js';
+import { TavernCardValidator } from '../validator/TavernCardValidator.js';
+import { loadAvatarImageBuffer } from './avatar.js';
+import {
+    getCachedCharacterResourceView,
+    getOrStartResourceViewLoad,
+    invalidateAllCharacterCaches,
+    invalidateCharacterCardMemoryCache,
+    isAndroidPlatform,
+    primeCharacterCardCache,
+    queueDiskCacheSync,
+    readCharacterData,
+    rememberCharacterResourceView,
+    useShallowCharactersDefault,
+} from './cache.js';
+import {
+    CharacterForbiddenError,
+    CharacterInvalidResourceError,
+    CharacterNotFoundError,
+    CharacterValidationError,
+} from './errors.js';
+import {
+    importFromByaf,
+    importFromCharX,
+    importFromJson,
+    importFromPng,
+    importFromYaml,
+} from './importers.js';
+import { resolveCharacterOutputFileName, withCharacterFileLocks } from './locks.js';
+import {
+    deleteAllCharacterStateSidecars,
+    deleteCharacterStateSidecar,
+    normalizeCharacterStateNamespace,
+    patchCharacterStateSidecar,
+    readAllCharacterStateSidecars,
+    readCharacterStateSidecar,
+    renameAllCharacterStateSidecars,
+    writeCharacterStateSidecar,
+} from './state.js';
+import {
+    applyCharacterMergeUpdate,
+    assembleRuntimeCharacter,
+    charaFormatData,
+    convertWorldInfoToCharacterBook,
+    getStoredCharaCardV2,
+    isValidCharacterStem,
+    normalizeCharacterCardForStorageWithParsed,
+    removeBundledSkillsFromExport,
+    resolveCharacterEditFieldPath,
+    toShallow,
+    toStoredV2Character,
+    unsetPrivateFields,
+    validateReplacePaths,
+} from './transforms.js';
+
+/** Maximum number of characters processed concurrently during bulk attribute merges. */
+const BULK_MERGE_CONCURRENCY = 10;
+
+const FORMAT_IMPORTERS = Object.freeze({
+    yaml: importFromYaml,
+    yml: importFromYaml,
+    json: importFromJson,
+    png: importFromPng,
+    charx: importFromCharX,
+    byaf: importFromByaf,
+});
+
+function resolveHandle(owner) {
+    const handle = String(owner?.handle || '').trim();
+    if (!handle) {
+        throw new CharacterValidationError('Invalid character owner: missing handle.');
+    }
+    return handle;
+}
+
+function requireCharactersDirectory(owner) {
+    const charactersDir = owner?.directories?.characters;
+    if (typeof charactersDir !== 'string' || !charactersDir) {
+        throw new CharacterValidationError('Invalid character owner: missing characters directory.');
+    }
+    return charactersDir;
+}
+
+function resolveCharacterPath(owner, avatarUrl) {
+    const charactersDir = requireCharactersDirectory(owner);
+    if (typeof avatarUrl !== 'string'
+        || avatarUrl.length === 0
+        || avatarUrl === '.'
+        || avatarUrl === '..'
+        || /[/\\\x00]/.test(avatarUrl)) {
+        throw new CharacterValidationError('Invalid character avatar filename.');
+    }
+    const resolvedDir = path.resolve(charactersDir);
+    const resolved = path.resolve(resolvedDir, avatarUrl);
+    if (path.dirname(resolved) !== resolvedDir) {
+        throw new CharacterValidationError('Character avatar escapes its directory.');
+    }
+    return resolved;
+}
+
+async function withOptionalSyncGate(owner, syncGate, fn) {
+    const userRoot = owner?.directories?.root;
+    if (syncGate !== false && typeof userRoot === 'string' && userRoot.length > 0) {
+        const handle = String(owner?.handle || '').trim() || null;
+        return runGatedWrite({ userRoot, handle }, fn);
+    }
+    return fn();
+}
+
+async function mapWithConcurrency(items, concurrency, mapper) {
+    if (!Array.isArray(items) || items.length === 0) {
+        return [];
+    }
+
+    const safeConcurrency = Math.max(1, Math.min(Math.trunc(concurrency) || 1, items.length));
+    const results = new Array(items.length);
+    let nextIndex = 0;
+
+    const worker = async () => {
+        while (true) {
+            const currentIndex = nextIndex++;
+            if (currentIndex >= items.length) {
+                return;
+            }
+            results[currentIndex] = await mapper(items[currentIndex], currentIndex);
+        }
+    };
+
+    await Promise.all(Array.from({ length: safeConcurrency }, () => worker()));
+    return results;
+}
+
+async function calculateChatSize(handle, charDir) {
+    const chatSize = 0;
+    let dateLastChat = 0;
+    if (!handle || !isStorageInitialized()) {
+        return { chatSize, dateLastChat };
+    }
+    try {
+        const entries = await getChatRepo().listForCharacter(handle, charDir, { orderBy: 'updatedAt' });
+        for (const entry of entries) {
+            const updatedAtMs = typeof entry.updatedAt === 'number' ? entry.updatedAt : 0;
+            if (updatedAtMs > dateLastChat) {
+                dateLastChat = updatedAtMs;
+            }
+        }
+    } catch (err) {
+        console.warn(`calculateChatSize: ChatRepo failed for ${charDir}`, err?.message || err);
+    }
+    return { chatSize, dateLastChat };
+}
+
+async function processCharacter(item, owner, { shallow }) {
+    try {
+        const imgFile = path.join(owner.directories.characters, item);
+        const imgData = await readCharacterData(imgFile);
+        if (imgData === undefined) {
+            throw new Error('Failed to read character file');
+        }
+
+        const charStat = fs.statSync(imgFile);
+        const charStem = item.replace(/\.png$/i, '');
+        const handle = typeof owner?.handle === 'string' ? owner.handle.trim() : '';
+        const { chatSize, dateLastChat } = handle
+            ? await calculateChatSize(handle, charStem)
+            : { chatSize: 0, dateLastChat: 0 };
+
+        const character = assembleRuntimeCharacter({
+            parsed: JSON.parse(imgData),
+            raw: imgData,
+            avatar: item,
+            meta: {
+                date_added: charStat.ctimeMs,
+                date_last_chat: dateLastChat,
+                chat_size: chatSize,
+            },
+        });
+        return shallow ? toShallow(character) : character;
+    } catch (err) {
+        console.error(`Could not process character: ${item}`);
+        if (err instanceof SyntaxError) {
+            console.error(`${item} does not contain a valid JSON object.`);
+        } else {
+            console.error('An unexpected error occurred: ', err);
+        }
+
+        return {
+            date_added: 0,
+            date_last_chat: 0,
+            chat_size: 0,
+        };
+    }
+}
+
+async function healCharacterWorldBinding(char, handle) {
+    const bound = String(_.get(char, 'data.extensions.world', '') || '').trim();
+    if (!bound) return;
+    try {
+        const canonicalName = await getWorldInfoRepo().resolveName(handle, bound);
+        if (!canonicalName) return;
+        if (canonicalName !== bound) {
+            console.info(`Healing extensions.world: "${bound}" -> "${canonicalName}"`);
+            _.set(char, 'data.extensions.world', canonicalName);
+        }
+    } catch (err) {
+        console.warn('healCharacterWorldBinding failed', err);
+    }
+}
+
+async function syncCharacterBookFromWorldInfo(char, handle, worldInfoName) {
+    const normalizedWorldInfoName = String(worldInfoName || '').trim();
+    if (!normalizedWorldInfoName) {
+        return { ok: true };
+    }
+
+    try {
+        const canonicalName = await getWorldInfoRepo().resolveName(handle, normalizedWorldInfoName);
+        if (!canonicalName) {
+            return { ok: false, reason: 'world_not_found', name: normalizedWorldInfoName };
+        }
+        const file = await getWorldInfoRepo().get(handle, canonicalName);
+        if (!file) {
+            return { ok: false, reason: 'world_unreadable', name: normalizedWorldInfoName };
+        }
+
+        if (_.isObjectLike(file.entries) && !Array.isArray(file.entries)) {
+            _.set(char, 'data.character_book', convertWorldInfoToCharacterBook(normalizedWorldInfoName, file.entries));
+            return { ok: true };
+        }
+
+        if (file?.originalData && Array.isArray(file.originalData.entries)) {
+            const fallbackCharacterBook = JSON.parse(JSON.stringify(file.originalData));
+            fallbackCharacterBook.name = String(fallbackCharacterBook.name || normalizedWorldInfoName);
+            _.set(char, 'data.character_book', fallbackCharacterBook);
+            return { ok: true };
+        }
+
+        return { ok: false, reason: 'world_unreadable', name: normalizedWorldInfoName };
+    } catch (err) {
+        return { ok: false, reason: 'world_read_error', name: normalizedWorldInfoName, error: String(err?.message || err) };
+    }
+}
+
+async function applyCharacterSkillsToExport(char, characterFile, userRoot, includeSkills) {
+    removeBundledSkillsFromExport(char);
+    if (!includeSkills) {
+        return { ok: true };
+    }
+    if (typeof userRoot !== 'string' || !userRoot) {
+        return { ok: false, reason: 'skills_pack_failed', error: 'User root directory is unavailable.' };
+    }
+    try {
+        const repository = createSkillRepository(userRoot);
+        const scope = { kind: 'character', characterFile };
+        const list = await repository.list({ scope });
+        const names = list.map(entry => entry.name);
+        if (names.length === 0) {
+            return { ok: true };
+        }
+        const payload = await packEmbedPayload({ repository, scope, names });
+        _.set(char, 'data.extensions.luker.embedded_skills_source', payload);
+        return { ok: true };
+    } catch (err) {
+        return { ok: false, reason: 'skills_pack_failed', error: String(err?.message || err) };
+    }
+}
+
+async function prepareExportCharacterCard(owner, avatarUrl, rawJsonText, includeSkills) {
+    const handle = resolveHandle(owner);
+    let parsed;
+    try {
+        parsed = JSON.parse(rawJsonText);
+    } catch {
+        throw new CharacterValidationError('Invalid character card JSON.');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new CharacterValidationError('Invalid character card JSON.');
+    }
+
+    const jsonObject = getStoredCharaCardV2(parsed);
+    const warnings = [];
+    const recordWarning = (outcome) => {
+        if (!outcome || outcome.ok) return;
+        warnings.push({
+            reason: outcome.reason,
+            ...(outcome.name ? { name: outcome.name } : {}),
+            ...(outcome.error ? { error: outcome.error } : {}),
+        });
+    };
+
+    recordWarning(await syncCharacterBookFromWorldInfo(jsonObject, handle, _.get(jsonObject, 'data.extensions.world')));
+    unsetPrivateFields(jsonObject);
+
+    const exportCharId = avatarUrl.replace(/\.png$/i, '');
+    if (typeof owner.directories?.cardApps === 'string' && owner.directories.cardApps) {
+        packCardAppFiles(jsonObject, exportCharId, owner.directories.cardApps);
+    }
+
+    recordWarning(await applyCharacterSkillsToExport(jsonObject, avatarUrl, owner.directories?.root, includeSkills));
+
+    return {
+        card: toStoredV2Character(jsonObject),
+        warnings,
+    };
+}
+
+/**
+ * Resolves a unique internal character filename stem that does not collide with
+ * existing PNG cards, on-disk chat/card-app directories, or repository chats.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {string} baseName Preferred base filename stem
+ * @param {object} [options]
+ * @param {string} [options.excludeInternalName] Existing stem to treat as available (e.g. during rename)
+ * @returns {Promise<string>} Unique stem
+ */
+export async function resolveUniqueCharacterName(owner, baseName, options = {}) {
+    const charactersDir = requireCharactersDirectory(owner);
+    const chatsDir = owner?.directories?.chats;
+    const cardAppsDir = owner?.directories?.cardApps;
+    const handle = typeof owner?.handle === 'string' ? owner.handle.trim() : '';
+    const checkChatRepo = Boolean(handle) && isStorageInitialized();
+    const excludedName = typeof options?.excludeInternalName === 'string' ? options.excludeInternalName : '';
+
+    const internalNameExists = async (name) => {
+        if (!name) {
+            return false;
+        }
+        if (excludedName && name === excludedName) {
+            return false;
+        }
+        if (fs.existsSync(path.join(charactersDir, `${name}.png`))) {
+            return true;
+        }
+        if (typeof chatsDir === 'string' && chatsDir && fs.existsSync(path.join(chatsDir, name))) {
+            return true;
+        }
+        if (typeof cardAppsDir === 'string' && cardAppsDir && fs.existsSync(path.join(cardAppsDir, name))) {
+            return true;
+        }
+        if (checkChatRepo) {
+            const repoChats = await getChatRepo().listForCharacter(handle, name, { limit: 1 });
+            if (repoChats.length > 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    let i = 1;
+    const normalizedBase = String(baseName ?? '');
+    let candidate = normalizedBase;
+    while (await internalNameExists(candidate)) {
+        candidate = normalizedBase + i;
+        i++;
+    }
+    return candidate;
+}
+
+/**
+ * Persists a character card PNG atomically under sync gate, world-reference coordination,
+ * and per-file re-entrant locks, priming memory and disk caches with the canonical written payload.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options Write options
+ * @param {string|Buffer} options.inputFile Source avatar file path or image buffer
+ * @param {string} options.data Character card JSON string
+ * @param {string} [options.outputFile] Target stem
+ * @param {object} [options.crop] Optional crop parameters
+ * @param {boolean} [options.allowMissingInputFallback=true] Fallback to default avatar if source is missing
+ * @param {boolean} [options.requireExistingOutput=false] Reject when target PNG does not already exist
+ * @param {boolean} [options.normalize=true] Normalize payload to stored Spec V2 before writing
+ * @param {string} [options.expectedVersion] Optimistic concurrency version check
+ * @param {object} [options.ifMatch] World binding precondition `{ characterVersion, world: { name, version } }`
+ * @param {string} [options.outputFileName] Explicit target filename preserving extension casing
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ version: string, outputFileName: string, outputImagePath: string }>}
+ */
+export async function writeCharacterCard(owner, options = {}) {
+    const handle = resolveHandle(owner);
+    const charactersDir = requireCharactersDirectory(owner);
+    const {
+        inputFile,
+        data,
+        outputFile,
+        crop,
+        allowMissingInputFallback = true,
+        requireExistingOutput = false,
+        normalize = true,
+        expectedVersion,
+        ifMatch,
+        outputFileName,
+        syncGate = true,
+    } = options && typeof options === 'object' ? options : {};
+
+    if (typeof data !== 'string') {
+        throw new CharacterValidationError('Character card data must be a JSON string.');
+    }
+    if ((typeof outputFile !== 'string' || outputFile.length === 0)
+        && (typeof outputFileName !== 'string' || outputFileName.length === 0)) {
+        throw new CharacterValidationError('Target outputFile or outputFileName is required.');
+    }
+
+    const requestedOutputFileName = resolveCharacterOutputFileName(charactersDir, inputFile, outputFile, { outputFileName });
+    const requestedOutputPath = resolveCharacterPath(owner, requestedOutputFileName);
+    let resolvedOutputFileName = requestedOutputFileName;
+    let outputImagePath = requestedOutputPath;
+
+    if (fs.existsSync(requestedOutputPath)) {
+        try {
+            const realPath = fs.realpathSync.native(requestedOutputPath);
+            const canonicalCharsDir = fs.realpathSync.native(charactersDir);
+            if (path.dirname(realPath) === canonicalCharsDir) {
+                resolvedOutputFileName = path.basename(realPath);
+                outputImagePath = path.join(charactersDir, resolvedOutputFileName);
+            }
+        } catch (error) {
+            if (error?.code !== 'ENOENT') {
+                throw error;
+            }
+        }
+    }
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(getStorageEngine(), handle, () =>
+            withCharacterFileLocks([outputImagePath], () =>
+                withWorldReferenceWrite(getStorageEngine(), handle, async (assertReferences) => {
+                    const inputImage = await loadAvatarImageBuffer(inputFile, crop, { allowMissingInputFallback });
+                    let payload;
+                    let parsedPayload;
+                    if (normalize) {
+                        const normalized = normalizeCharacterCardForStorageWithParsed(data);
+                        payload = normalized.payload;
+                        parsedPayload = normalized.parsed !== undefined ? normalized.parsed : JSON.parse(payload);
+                    } else {
+                        payload = data;
+                        parsedPayload = JSON.parse(payload);
+                    }
+                    const { buffer: outputImage, preferredData } = writeWithMetadata(inputImage, payload, { parsedData: parsedPayload });
+
+                    await assertReferences([parsedPayload?.data?.extensions?.world]);
+                    if (ifMatch) {
+                        if (await getWorldInfoRepo().getVersion(handle, ifMatch.world.name) !== ifMatch.world.version) {
+                            throw new ConflictError('world_changed');
+                        }
+                        await assertWorldNotBound(
+                            charactersDir,
+                            ifMatch.world.name,
+                            resolvedOutputFileName,
+                            await getSettingsRepo().get(handle),
+                            await getWorldInfoRepo().captureIdentity(handle),
+                        );
+                    }
+                    if (requireExistingOutput && !fs.existsSync(outputImagePath)) {
+                        throw new Error(`Target character image is missing: ${outputImagePath}`);
+                    }
+                    if (expectedVersion !== undefined && getFileVersion(outputImagePath) !== expectedVersion) {
+                        throw new ConflictError('character_changed');
+                    }
+
+                    const cachePaths = [outputImagePath];
+                    if (requestedOutputPath !== outputImagePath) {
+                        cachePaths.push(requestedOutputPath);
+                    }
+                    if (!Buffer.isBuffer(inputFile) && typeof inputFile === 'string') {
+                        cachePaths.push(inputFile);
+                        queueDiskCacheSync(handle);
+                    }
+                    invalidateCharacterCardMemoryCache(cachePaths);
+
+                    writeFileAtomicSync(outputImagePath, outputImage);
+                    const version = getFileVersion(outputImagePath);
+
+                    // Reads prefer the canonical V3 chunk when present; prime caches with that exact payload.
+                    const cacheAvatars = [resolvedOutputFileName];
+                    if (requestedOutputFileName !== resolvedOutputFileName) {
+                        cacheAvatars.push(requestedOutputFileName);
+                    }
+                    if (!Buffer.isBuffer(inputFile) && typeof inputFile === 'string') {
+                        cacheAvatars.push(path.basename(inputFile));
+                    }
+                    invalidateAllCharacterCaches(handle, { filePaths: cachePaths, avatars: cacheAvatars });
+                    await primeCharacterCardCache(outputImagePath, preferredData);
+
+                    return {
+                        version,
+                        outputFileName: resolvedOutputFileName,
+                        outputImagePath,
+                    };
+                }),
+            ),
+        ),
+    );
+}
+
+/**
+ * Lists all readable characters for an owner in full or shallow form.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} [options]
+ * @param {boolean} [options.shallow] Override shallow projection default
+ * @returns {Promise<object[]>}
+ */
+export async function getCharactersSnapshot(owner, { shallow } = {}) {
+    const charactersDir = requireCharactersDirectory(owner);
+    const useShallow = shallow !== undefined ? shallow : useShallowCharactersDefault();
+    const files = fs.readdirSync(charactersDir);
+    const pngFiles = files.filter(file => path.extname(file).toLowerCase() === '.png');
+
+    if (!isAndroidPlatform()) {
+        const processingPromises = pngFiles.map(file => processCharacter(file, owner, { shallow: useShallow }));
+        return (await Promise.all(processingPromises)).filter(character => _.get(character, 'data.name', character.name));
+    }
+
+    const characters = await mapWithConcurrency(
+        pngFiles,
+        1,
+        file => processCharacter(file, owner, { shallow: useShallow }),
+    );
+    return characters.filter(character => _.get(character, 'data.name', character.name));
+}
+
+/**
+ * Reads and projects a single character card with its repository chat statistics.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {string} avatarUrl Character PNG filename
+ * @returns {Promise<object>}
+ */
+export async function getCharacter(owner, avatarUrl) {
+    resolveHandle(owner);
+    const filePath = resolveCharacterPath(owner, avatarUrl);
+    if (!fs.existsSync(filePath)) {
+        throw new CharacterNotFoundError('Character not found.');
+    }
+    return await processCharacter(avatarUrl, owner, { shallow: false });
+}
+
+/**
+ * Builds or retrieves a cached fine-grained source view for a character card,
+ * keyed strictly by the card's raw JSON bytes (decoupled from chat stats).
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {string} avatar Character PNG filename
+ * @returns {Promise<object>}
+ */
+export async function getCharacterResourceView(owner, avatar) {
+    const handle = resolveHandle(owner);
+    const imagePath = resolveCharacterPath(owner, avatar);
+
+    let raw;
+    try {
+        raw = await readCharacterData(imagePath);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            throw new CharacterNotFoundError('Character not found.');
+        }
+        throw new CharacterInvalidResourceError(error?.message || 'Character card is unreadable.');
+    }
+    if (raw === undefined) {
+        throw new CharacterNotFoundError('Character card is missing.');
+    }
+
+    const cached = getCachedCharacterResourceView(handle, avatar);
+    if (cached?.raw === raw) {
+        return cached;
+    }
+
+    return await getOrStartResourceViewLoad(handle, avatar, async () => {
+        let view;
+        try {
+            view = buildCharacterSourceView({ raw, account: handle, avatar });
+        } catch (error) {
+            if (error?.code === 'invalid_resource') {
+                throw new CharacterInvalidResourceError(error.message);
+            }
+            throw error;
+        }
+
+        const entry = {
+            raw,
+            view,
+            fieldRepresentations: new Map(),
+            fieldsDirectoryRepresentation: null,
+        };
+        rememberCharacterResourceView(handle, avatar, entry);
+        return entry;
+    });
+}
+
+/**
+ * Reads volatile server-computed runtime metadata for a character card.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {string} avatar Character PNG filename
+ * @returns {Promise<{ date_added: number, date_last_chat: number, chat_size: number }>}
+ */
+export async function getCharacterRuntimeMeta(owner, avatar) {
+    const handle = resolveHandle(owner);
+    const imagePath = resolveCharacterPath(owner, avatar);
+
+    let charStat;
+    try {
+        charStat = fs.statSync(imagePath);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            throw new CharacterNotFoundError('Character not found.');
+        }
+        throw error;
+    }
+
+    const { chatSize, dateLastChat } = await calculateChatSize(handle, avatar.replace(/\.png$/i, ''));
+    return {
+        date_added: charStat.ctimeMs,
+        date_last_chat: dateLastChat,
+        chat_size: chatSize,
+    };
+}
+
+/**
+ * Reads the base64-encoded PNG card and all state sidecars for snapshot sync.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {string} avatarUrl Character PNG filename
+ * @returns {Promise<{ avatar_url: string, card: string, states: Array<{ namespace: string, data: object }> }>}
+ */
+export async function getCharacterSnapshot(owner, avatarUrl) {
+    const characterPath = resolveCharacterPath(owner, avatarUrl);
+    if (!fs.existsSync(characterPath)) {
+        throw new CharacterNotFoundError('Character not found.');
+    }
+
+    const card = fs.readFileSync(characterPath).toString('base64');
+    const states = readAllCharacterStateSidecars(characterPath);
+    return { avatar_url: avatarUrl, card, states };
+}
+
+/**
+ * Lists chats belonging to a character from the chat repository.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {string} avatarUrl Character PNG filename
+ * @param {object} [options]
+ * @param {boolean} [options.simple=false] Return lightweight `{ file_id, file_name }` entries
+ * @param {boolean} [options.metadata=false] Include `chat_metadata` in full entries
+ * @returns {Promise<object[]>}
+ */
+export async function listCharacterChats(owner, avatarUrl, { simple = false, metadata = false } = {}) {
+    const handle = resolveHandle(owner);
+    resolveCharacterPath(owner, avatarUrl);
+    const characterDirectory = avatarUrl.replace(/\.png$/i, '');
+    const repo = getChatRepo();
+    const entries = await repo.listForCharacter(handle, characterDirectory, { orderBy: 'name' });
+
+    if (entries.length === 0) {
+        return [];
+    }
+
+    if (simple) {
+        return entries.map((entry) => ({
+            file_name: `${entry.key.name}.jsonl`,
+            file_id: entry.key.name,
+        }));
+    }
+
+    const withMetadata = Boolean(metadata);
+    const chatData = [];
+    for (const entry of entries) {
+        const info = await repo.getInfo(handle, characterDirectory, entry.key.name);
+        if (!info) continue;
+        const lastMessage = info.lastMessage;
+        const sortRaw = lastMessage?.send_date ?? info.updatedAt;
+        const sortTime = (typeof sortRaw === 'number')
+            ? sortRaw
+            : Date.parse(String(sortRaw)) || info.updatedAt;
+        const item = {
+            file_id: entry.key.name,
+            file_name: `${entry.key.name}.jsonl`,
+            file_size: formatBytes(info.byteSize),
+            chat_items: info.messageCount,
+            mes: lastMessage?.mes || '[The chat is empty]',
+            last_mes: lastMessage?.send_date || new Date(info.updatedAt).toISOString(),
+            sort_time: sortTime,
+            match: true,
+        };
+        if (withMetadata) {
+            item.chat_metadata = info.chatMetadata;
+        }
+        chatData.push(item);
+    }
+    return chatData;
+}
+
+/**
+ * Reads a single character state sidecar JSON object.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {string} avatarUrl Character PNG filename
+ * @param {unknown} namespace State namespace
+ * @returns {Promise<object | null>}
+ */
+export async function getCharacterState(owner, avatarUrl, namespace) {
+    const characterPath = resolveCharacterPath(owner, avatarUrl);
+    const safeNamespace = normalizeCharacterStateNamespace(namespace);
+    if (!safeNamespace) {
+        throw new CharacterValidationError('Invalid character state namespace.');
+    }
+    return readCharacterStateSidecar(characterPath, safeNamespace);
+}
+
+/**
+ * Reads multiple character state sidecar JSON objects keyed by normalized namespace.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {string} avatarUrl Character PNG filename
+ * @param {unknown[]} namespaces State namespaces
+ * @returns {Promise<Record<string, object | null>>}
+ */
+export async function getCharacterStateBatch(owner, avatarUrl, namespaces) {
+    const characterPath = resolveCharacterPath(owner, avatarUrl);
+    const rawNamespaces = Array.isArray(namespaces) ? namespaces : [];
+    const seen = new Set();
+    const normalized = [];
+    for (const ns of rawNamespaces) {
+        const n = normalizeCharacterStateNamespace(ns);
+        if (!n || seen.has(n)) continue;
+        seen.add(n);
+        normalized.push(n);
+    }
+    if (normalized.length === 0) {
+        throw new CharacterValidationError('Expected namespaces to be a non-empty array of strings.');
+    }
+
+    const data = {};
+    for (const ns of normalized) {
+        data[ns] = readCharacterStateSidecar(characterPath, ns);
+    }
+    return data;
+}
+
+/**
+ * Exports a character card as PNG or JSON without mutating the on-disk card,
+ * synchronizing bound world info, CardApp files, and optionally character-scope skills.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {string} avatarUrl Character PNG filename
+ * @param {object} options Export options
+ * @param {'png'|'json'} options.format Target export format
+ * @param {boolean} [options.includeSkills=false] Include installed character-scope skills
+ * @returns {Promise<{ format: 'png'|'json', contentType: string, fileName: string, buffer?: Buffer, json?: string, warnings: Array<{ reason: string, name?: string, error?: string }> }>}
+ */
+export async function exportCharacter(owner, avatarUrl, { format, includeSkills = false } = {}) {
+    if (format !== 'png' && format !== 'json') {
+        throw new CharacterValidationError('Unsupported export format.');
+    }
+
+    const filePath = resolveCharacterPath(owner, avatarUrl);
+    if (!fs.existsSync(filePath)) {
+        throw new CharacterNotFoundError('Character not found.');
+    }
+
+    if (format === 'png') {
+        const rawBuffer = await fsPromises.readFile(filePath);
+        const rawData = read(rawBuffer);
+        const { card, warnings } = await prepareExportCharacterCard(owner, avatarUrl, rawData, Boolean(includeSkills));
+        const { buffer } = writeWithMetadata(rawBuffer, JSON.stringify(card), { parsedData: card });
+        const contentType = mime.lookup(filePath) || 'image/png';
+        return {
+            format: 'png',
+            contentType,
+            fileName: path.basename(filePath),
+            buffer,
+            warnings,
+        };
+    }
+
+    let rawJson;
+    try {
+        rawJson = await readCharacterData(filePath);
+    } catch (error) {
+        throw new CharacterValidationError('Failed to read character card.', { details: error?.message });
+    }
+    if (rawJson === undefined) {
+        throw new CharacterValidationError('Failed to read character card.');
+    }
+    const { card, warnings } = await prepareExportCharacterCard(owner, avatarUrl, rawJson, Boolean(includeSkills));
+    return {
+        format: 'json',
+        contentType: 'application/json; charset=utf-8',
+        fileName: `${avatarUrl.replace(/\.png$/i, '')}.json`,
+        json: JSON.stringify(card, null, 4),
+        warnings,
+    };
+}
+
+/**
+ * Creates a new character card PNG without pre-creating empty disk chat directories.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {object} options.body Form/payload character fields
+ * @param {string} [options.avatarFilePath] Optional uploaded avatar image path
+ * @param {object} [options.crop] Optional avatar crop settings
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ avatarName: string, version: string }>}
+ */
+export async function createCharacter(owner, { body, avatarFilePath, crop, syncGate = true } = {}) {
+    const handle = resolveHandle(owner);
+    requireCharactersDirectory(owner);
+    if (!body || typeof body !== 'object') {
+        throw new CharacterValidationError('Character payload body is required.');
+    }
+
+    const sanitizedChName = sanitize(String(body.ch_name ?? ''));
+    const hasExplicitFileName = body.file_name !== undefined && body.file_name !== null;
+    if (hasExplicitFileName) {
+        if (!isValidCharacterStem(body.file_name)) {
+            throw new CharacterValidationError('Invalid character filename.');
+        }
+        resolveCharacterPath(owner, `${body.file_name}.png`);
+    } else if (!isValidCharacterStem(sanitizedChName)) {
+        throw new CharacterValidationError('Invalid character name.');
+    }
+    const explicitFileName = hasExplicitFileName ? body.file_name : '';
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(getStorageEngine(), handle, async () => {
+            const charObject = charaFormatData({ ...body, ch_name: sanitizedChName });
+            await healCharacterWorldBinding(charObject, handle);
+            const char = JSON.stringify(charObject);
+            const internalName = explicitFileName || await resolveUniqueCharacterName(owner, sanitizedChName);
+            if (!isValidCharacterStem(internalName)) {
+                throw new CharacterValidationError('Invalid character filename.');
+            }
+            const avatarName = `${internalName}.png`;
+            const inputFile = avatarFilePath || DEFAULT_AVATAR_PATH;
+
+            const { version } = await writeCharacterCard(owner, {
+                inputFile,
+                data: char,
+                outputFile: internalName,
+                crop: avatarFilePath ? crop : undefined,
+                syncGate: false,
+            });
+            return { avatarName, version };
+        }),
+    );
+}
+
+/**
+ * Renames a character card, migrating chats, card-app files, state sidecars,
+ * thumbnails, and read caches while preserving same-stem extension casing.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {string} options.avatarUrl Existing character PNG filename
+ * @param {string} options.newName New display name
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ avatar: string }>}
+ */
+export async function renameCharacter(owner, { avatarUrl, newName, syncGate = true } = {}) {
+    const handle = resolveHandle(owner);
+    const oldAvatarPath = resolveCharacterPath(owner, avatarUrl);
+    if (typeof newName !== 'string' || !newName) {
+        throw new CharacterValidationError('Both avatarUrl and newName are required.');
+    }
+
+    const sanitizedNewName = sanitize(newName);
+    if (!sanitizedNewName) {
+        throw new CharacterValidationError('New character name is invalid after sanitization.');
+    }
+
+    const oldAvatarName = avatarUrl;
+    const oldInternalName = oldAvatarName.replace(/\.png$/i, '');
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(getStorageEngine(), handle, async () => {
+            const newInternalName = await resolveUniqueCharacterName(owner, sanitizedNewName, {
+                excludeInternalName: oldInternalName,
+            });
+            const sameInternalName = newInternalName === oldInternalName;
+            const newAvatarName = sameInternalName ? oldAvatarName : `${newInternalName}.png`;
+            const newAvatarPath = resolveCharacterPath(owner, newAvatarName);
+
+            return await withCharacterFileLocks([oldAvatarPath, newAvatarPath], async () => {
+                if (!fs.existsSync(oldAvatarPath)) {
+                    throw new CharacterNotFoundError('Character not found.');
+                }
+                const rawOldData = await readCharacterData(oldAvatarPath);
+                if (rawOldData === undefined) {
+                    throw new Error('Failed to read character file');
+                }
+
+                const oldData = getStoredCharaCardV2(JSON.parse(rawOldData));
+                _.set(oldData, 'data.name', sanitizedNewName);
+                const newData = JSON.stringify(oldData);
+
+                const cardAppsDir = owner.directories?.cardApps;
+                const oldCardAppsPath = typeof cardAppsDir === 'string' && cardAppsDir
+                    ? path.join(cardAppsDir, oldInternalName)
+                    : '';
+                const newCardAppsPath = typeof cardAppsDir === 'string' && cardAppsDir
+                    ? path.join(cardAppsDir, newInternalName)
+                    : '';
+                if (!sameInternalName && oldCardAppsPath && fs.existsSync(oldCardAppsPath) && fs.existsSync(newCardAppsPath)) {
+                    throw new Error(`CardApp directory already exists: ${newCardAppsPath}`);
+                }
+
+                await writeCharacterCard(owner, {
+                    inputFile: oldAvatarPath,
+                    data: newData,
+                    outputFile: newInternalName,
+                    outputFileName: newAvatarName,
+                    syncGate: false,
+                });
+
+                if (!sameInternalName) {
+                    await getChatRepo().renameCharDir(handle, oldInternalName, newInternalName);
+
+                    if (typeof owner.directories?.chats === 'string' && owner.directories.chats) {
+                        const oldChatsPath = path.join(owner.directories.chats, oldInternalName);
+                        const newChatsPath = path.join(owner.directories.chats, newInternalName);
+                        if (fs.existsSync(oldChatsPath)) {
+                            fs.cpSync(oldChatsPath, newChatsPath, { recursive: true, filter: () => true });
+                            fs.rmSync(oldChatsPath, { recursive: true, force: true });
+                        }
+                    }
+
+                    if (oldCardAppsPath && newCardAppsPath && fs.existsSync(oldCardAppsPath) && !fs.existsSync(newCardAppsPath)) {
+                        fs.cpSync(oldCardAppsPath, newCardAppsPath, { recursive: true, filter: () => true });
+                        fs.rmSync(oldCardAppsPath, { recursive: true, force: true });
+                    }
+
+                    renameAllCharacterStateSidecars(oldAvatarPath, newAvatarPath);
+
+                    await withWorldReferenceWrite(getStorageEngine(), handle, async () => {
+                        fs.unlinkSync(oldAvatarPath);
+                    });
+
+                    if (typeof owner.directories?.thumbnailsAvatar === 'string' && owner.directories.thumbnailsAvatar) {
+                        invalidateThumbnail(owner.directories, 'avatar', oldAvatarName);
+                    }
+                    invalidateAllCharacterCaches(handle, {
+                        filePaths: [oldAvatarPath],
+                        avatars: [oldAvatarName],
+                    });
+                }
+
+                await invalidateRecentChatIndex(owner);
+                return { avatar: newAvatarName };
+            });
+        }),
+    );
+}
+
+/**
+ * Applies RFC 6902 JSON Patch operations to editable `/data/*` fields of a character card,
+ * rejecting `/data/extensions*`, prototype-polluting segments, and empty character names.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {string} options.avatarUrl Character PNG filename
+ * @param {object[]} options.operations RFC 6902 patch operations
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ ok: true }>}
+ */
+export async function patchCharacter(owner, { avatarUrl, operations, syncGate = true } = {}) {
+    const handle = resolveHandle(owner);
+    const avatarPath = resolveCharacterPath(owner, avatarUrl);
+
+    if (!Array.isArray(operations)) {
+        throw new CharacterValidationError('operations must be an array.');
+    }
+    for (const operation of operations) {
+        if (!operation || typeof operation !== 'object' || typeof operation.path !== 'string') {
+            throw new CharacterValidationError('Invalid patch operation.');
+        }
+        const segments = operation.path.split('/');
+        const forbiddenSegment = segments.some(segment => segment === '__proto__' || segment === 'constructor' || segment === 'prototype');
+        if (!operation.path.startsWith('/data/')
+            || operation.path === '/data/extensions'
+            || operation.path.startsWith('/data/extensions/')
+            || forbiddenSegment) {
+            throw new CharacterValidationError('Character patches may only target editable data fields.');
+        }
+    }
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(getStorageEngine(), handle, () =>
+            withCharacterFileLocks([avatarPath], async () => {
+                if (!fs.existsSync(avatarPath)) {
+                    throw new CharacterNotFoundError('Character not found.');
+                }
+                const raw = await readCharacterData(avatarPath);
+                if (typeof raw !== 'string' || raw.length === 0) {
+                    throw new CharacterNotFoundError('Character data missing.');
+                }
+
+                const parsed = JSON.parse(raw);
+                const stored = parsed.spec === undefined
+                    ? getStoredCharaCardV2(parsed, false)
+                    : parsed;
+                const next = applyJsonPatch(stored, operations, { mutate: true });
+                const nextName = next?.data?.name;
+                if (typeof nextName !== 'string' || nextName.trim() === '' || nextName.trim() === '.') {
+                    throw new CharacterValidationError('Character name must not be empty.');
+                }
+
+                const targetFile = avatarUrl.replace(/\.png$/i, '');
+                await writeCharacterCard(owner, {
+                    inputFile: avatarPath,
+                    data: JSON.stringify(next),
+                    outputFile: targetFile,
+                    allowMissingInputFallback: false,
+                    requireExistingOutput: true,
+                    normalize: parsed.spec === undefined,
+                    outputFileName: avatarUrl,
+                    syncGate: false,
+                });
+                return { ok: true };
+            }),
+        ),
+    );
+}
+
+/**
+ * Updates a character card from form-style fields while preserving unknown extensions
+ * and optionally replacing its avatar image.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {object} options.body Character edit fields including `avatar_url` and `ch_name`
+ * @param {string} [options.avatarFilePath] Optional replacement avatar image path
+ * @param {object} [options.crop] Optional avatar crop parameters
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ version: string }>}
+ */
+export async function editCharacter(owner, { body, avatarFilePath, crop, syncGate = true } = {}) {
+    const handle = resolveHandle(owner);
+    if (!body || typeof body !== 'object') {
+        throw new CharacterValidationError('No character edit payload detected.');
+    }
+    if (body.ch_name === '' || body.ch_name === undefined || body.ch_name === '.') {
+        throw new CharacterValidationError('Invalid name.');
+    }
+
+    const avatarUrl = body.avatar_url;
+    const avatarPath = resolveCharacterPath(owner, avatarUrl);
+    const targetFile = avatarUrl.replace(/\.png$/i, '');
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(getStorageEngine(), handle, () =>
+            withCharacterFileLocks([avatarPath], async () => {
+                let char = charaFormatData(body);
+                await healCharacterWorldBinding(char, handle);
+
+                try {
+                    const existingRaw = await readCharacterData(avatarPath);
+                    if (typeof existingRaw === 'string' && existingRaw.length > 0) {
+                        try {
+                            const existingChar = getStoredCharaCardV2(JSON.parse(existingRaw), false);
+                            char = toStoredV2Character(deepMerge(existingChar, char));
+                        } catch (error) {
+                            console.warn('Failed to parse existing character while preserving extension fields in editCharacter', error);
+                        }
+                    }
+                } catch (error) {
+                    console.warn('Failed to read existing character while preserving extension fields in editCharacter', error);
+                }
+
+                char.chat = body.chat;
+                char.create_date = body.create_date;
+                const serialized = JSON.stringify(char);
+
+                if (!avatarFilePath) {
+                    const { version } = await writeCharacterCard(owner, {
+                        inputFile: avatarPath,
+                        data: serialized,
+                        outputFile: targetFile,
+                        allowMissingInputFallback: false,
+                        requireExistingOutput: true,
+                        normalize: false,
+                        outputFileName: avatarUrl,
+                        syncGate: false,
+                    });
+                    return { version };
+                }
+
+                const { version } = await writeCharacterCard(owner, {
+                    inputFile: avatarFilePath,
+                    data: serialized,
+                    outputFile: targetFile,
+                    crop,
+                    normalize: false,
+                    outputFileName: avatarUrl,
+                    syncGate: false,
+                });
+                if (typeof owner.directories?.thumbnailsAvatar === 'string' && owner.directories.thumbnailsAvatar) {
+                    invalidateThumbnail(owner.directories, 'avatar', avatarUrl);
+                }
+                return { version };
+            }),
+        ),
+    );
+}
+
+/**
+ * Replaces an existing character's avatar PNG image while keeping its embedded card metadata.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {string} options.avatarUrl Target character PNG filename
+ * @param {string} options.avatarFilePath Source replacement image path
+ * @param {object} [options.crop] Optional avatar crop parameters
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ version: string }>}
+ */
+export async function editCharacterAvatar(owner, { avatarUrl, avatarFilePath, crop, syncGate = true } = {}) {
+    const handle = resolveHandle(owner);
+    if (typeof avatarFilePath !== 'string' || !avatarFilePath || !fs.existsSync(avatarFilePath)) {
+        throw new CharacterValidationError('Avatar source file does not exist.');
+    }
+    const characterPath = resolveCharacterPath(owner, avatarUrl);
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(getStorageEngine(), handle, () =>
+            withCharacterFileLocks([characterPath], async () => {
+                if (!fs.existsSync(characterPath)) {
+                    throw new CharacterValidationError('Character file does not exist.');
+                }
+                const data = await readCharacterData(characterPath);
+                if (!data) {
+                    throw new CharacterValidationError('Failed to read character data.');
+                }
+
+                const fileName = avatarUrl.replace(/\.png$/i, '');
+                const { version } = await writeCharacterCard(owner, {
+                    inputFile: avatarFilePath,
+                    data,
+                    outputFile: fileName,
+                    crop,
+                    outputFileName: avatarUrl,
+                    requireExistingOutput: true,
+                    syncGate: false,
+                });
+
+                if (typeof owner.directories?.thumbnailsAvatar === 'string' && owner.directories.thumbnailsAvatar) {
+                    invalidateThumbnail(owner.directories, 'avatar', avatarUrl);
+                }
+
+                return { version };
+            }),
+        ),
+    );
+}
+
+/**
+ * Updates a single existing attribute field on a character card.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {string} options.avatarUrl Target character PNG filename
+ * @param {string} options.chName Character name validation value
+ * @param {string} options.field Field name or canonical `data.*` dot-path
+ * @param {*} options.value Replacement value
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ version: string }>}
+ */
+export async function editCharacterAttribute(owner, { avatarUrl, chName, field, value, syncGate = true } = {}) {
+    const handle = resolveHandle(owner);
+    const avatarPath = resolveCharacterPath(owner, avatarUrl);
+
+    if (chName === '' || chName === undefined || chName === '.') {
+        throw new CharacterValidationError('Invalid name.');
+    }
+    if (field === 'json_data') {
+        throw new CharacterValidationError('Cannot edit json_data field.');
+    }
+    const targetPath = resolveCharacterEditFieldPath(field);
+    if (!targetPath) {
+        throw new CharacterValidationError('Invalid field.');
+    }
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(getStorageEngine(), handle, () =>
+            withCharacterFileLocks([avatarPath], async () => {
+                const charJSON = await readCharacterData(avatarPath);
+                if (typeof charJSON !== 'string') {
+                    throw new Error('Failed to read character file');
+                }
+
+                const char = JSON.parse(charJSON);
+                if (_.get(char, targetPath) === undefined) {
+                    throw new CharacterValidationError('Invalid field.');
+                }
+                _.set(char, targetPath, value);
+                const newCharJSON = JSON.stringify(getStoredCharaCardV2(char, false));
+                const targetFile = avatarUrl.replace(/\.png$/i, '');
+
+                const { version } = await writeCharacterCard(owner, {
+                    inputFile: avatarPath,
+                    data: newCharJSON,
+                    outputFile: targetFile,
+                    allowMissingInputFallback: false,
+                    requireExistingOutput: true,
+                    normalize: false,
+                    outputFileName: avatarUrl,
+                    syncGate: false,
+                });
+                return { version };
+            }),
+        ),
+    );
+}
+
+/**
+ * Merges attribute updates into a single character card with optional `replacePaths`,
+ * `UNSET_SENTINEL` deletions, schema validation, and OCC/world-binding preconditions.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {object} options.update Merge payload containing `avatar` and optional `ifMatch` / `replacePaths`
+ * @param {string} [options.expectedVersion] Optional explicit expected character version override
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ version: string }>}
+ */
+export async function mergeCharacterAttributes(owner, { update, expectedVersion, syncGate = true } = {}) {
+    const handle = resolveHandle(owner);
+    if (!update || typeof update !== 'object' || Array.isArray(update)) {
+        throw new CharacterValidationError('Update payload object is required.');
+    }
+
+    const payload = _.cloneDeep(update);
+    const precondition = validateBindingPrecondition(payload.ifMatch);
+    _.unset(payload, 'ifMatch');
+
+    const validation = validateReplacePaths(payload.replacePaths);
+    if (!validation.ok) {
+        throw new CharacterValidationError(`Invalid replacePaths: ${validation.error}`);
+    }
+    _.unset(payload, 'replacePaths');
+
+    const avatarUrl = payload.avatar;
+    const avatarPath = resolveCharacterPath(owner, avatarUrl);
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(getStorageEngine(), handle, () =>
+            withCharacterFileLocks([avatarPath], async () => {
+                const pngStringData = await readCharacterData(avatarPath);
+                if (!pngStringData) {
+                    throw new CharacterValidationError('Invalid character file.');
+                }
+
+                const character = applyCharacterMergeUpdate(JSON.parse(pngStringData), payload, validation.paths);
+                const validator = new TavernCardValidator(character);
+                if (!validator.validate()) {
+                    throw new CharacterValidationError(
+                        `Validation failed for ${_.get(character, 'data.name', character.name)}`,
+                        { details: validator.lastValidationError },
+                    );
+                }
+
+                const targetImg = avatarUrl.replace(/\.png$/i, '');
+                const { version } = await writeCharacterCard(owner, {
+                    inputFile: avatarPath,
+                    data: JSON.stringify(character),
+                    outputFile: targetImg,
+                    allowMissingInputFallback: false,
+                    requireExistingOutput: true,
+                    expectedVersion: expectedVersion ?? precondition?.characterVersion,
+                    ifMatch: precondition,
+                    outputFileName: avatarUrl,
+                    syncGate: false,
+                });
+                return { version };
+            }),
+        ),
+    );
+}
+
+async function mergeSingleCharacterForBulk(owner, avatarPath, avatar, data, shouldSkip, replacePaths) {
+    return await withCharacterFileLocks([avatarPath], async () => {
+        const pngStringData = await readCharacterData(avatarPath);
+        if (!pngStringData) {
+            return { ok: false, error: 'Invalid character file' };
+        }
+
+        let character = JSON.parse(pngStringData);
+        if (typeof shouldSkip === 'function' && shouldSkip(character)) {
+            return { ok: false, skipped: true };
+        }
+
+        character = applyCharacterMergeUpdate(character, data, replacePaths);
+        const validator = new TavernCardValidator(character);
+        if (!validator.validate()) {
+            return { ok: false, error: validator.lastValidationError ?? 'Validation failed' };
+        }
+
+        const targetImg = avatar.replace(/\.png$/i, '');
+        await writeCharacterCard(owner, {
+            inputFile: avatarPath,
+            data: JSON.stringify(character),
+            outputFile: targetImg,
+            allowMissingInputFallback: false,
+            requireExistingOutput: true,
+            outputFileName: avatar,
+            syncGate: false,
+        });
+        return { ok: true };
+    });
+}
+
+/**
+ * Merges attribute updates across multiple characters in bounded-concurrency batches,
+ * isolating per-card failures so unaffected characters still persist.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {string[]} options.avatars Target character filenames (empty array scans all cards)
+ * @param {object} options.data Plain merge update object
+ * @param {{ path?: string }} [options.filter] Optional filter requiring `filter.path` to be defined
+ * @param {string[]} [options.replacePaths] Validated `data.extensions.*` paths to replace wholesale
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ updated: string[], skipped: string[], failed: string[] }>}
+ */
+export async function bulkMergeCharacterAttributes(owner, { avatars, data, filter, replacePaths, syncGate = true } = {}) {
+    const handle = resolveHandle(owner);
+    const charactersDir = requireCharactersDirectory(owner);
+
+    if (!Array.isArray(avatars)) {
+        throw new CharacterValidationError('Expected avatars array.');
+    }
+    if (!_.isPlainObject(data)) {
+        throw new CharacterValidationError('No valid update data provided.');
+    }
+
+    const validation = validateReplacePaths(replacePaths);
+    if (!validation.ok) {
+        throw new CharacterValidationError(`Invalid replacePaths: ${validation.error}`);
+    }
+
+    let targetAvatars;
+    if (avatars.length > 0) {
+        for (const avatar of avatars) {
+            if (typeof avatar !== 'string' || forbiddenRegExp.test(avatar) || path.extname(avatar).toLowerCase() !== '.png') {
+                throw new CharacterValidationError(`Invalid avatar filename: ${avatar}`);
+            }
+            resolveCharacterPath(owner, avatar);
+        }
+        targetAvatars = avatars;
+    } else {
+        const files = fs.readdirSync(charactersDir);
+        targetAvatars = files.filter(file => path.extname(file).toLowerCase() === '.png');
+    }
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(getStorageEngine(), handle, async () => {
+            const updated = [];
+            const skipped = [];
+            const failed = [];
+
+            let shouldSkip = () => false;
+            if (filter && typeof filter.path === 'string') {
+                shouldSkip = (character) => _.get(character, filter.path) === undefined;
+            }
+
+            const processOne = async (avatar) => {
+                const avatarPath = path.join(charactersDir, avatar);
+                try {
+                    const result = await mergeSingleCharacterForBulk(
+                        owner,
+                        avatarPath,
+                        avatar,
+                        data,
+                        shouldSkip,
+                        validation.paths,
+                    );
+                    if (result.ok) {
+                        updated.push(avatar);
+                    } else if (result.skipped) {
+                        skipped.push(avatar);
+                    } else {
+                        console.warn(`Bulk merge failed for ${avatar}:`, result.error);
+                        failed.push(avatar);
+                    }
+                } catch (error) {
+                    console.error(`Bulk merge failed for ${avatar}:`, error);
+                    failed.push(avatar);
+                }
+            };
+
+            for (let i = 0; i < targetAvatars.length; i += BULK_MERGE_CONCURRENCY) {
+                const batch = targetAvatars.slice(i, i + BULK_MERGE_CONCURRENCY);
+                await Promise.allSettled(batch.map(processOne));
+            }
+
+            return { updated, skipped, failed };
+        }),
+    );
+}
+
+/**
+ * Deletes a character card, its state sidecars, thumbnail, read caches, CardApp files,
+ * and optionally its chats and unshared name-keyed asset directories.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {string} options.avatarUrl Character PNG filename
+ * @param {boolean} [options.deleteChats=false] Also delete all chats for this character
+ * @param {boolean} [options.skipAssetCascade=false] Keep name-keyed sprites and gallery folders
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ ok: true }>}
+ */
+export async function deleteCharacter(owner, { avatarUrl, deleteChats = false, skipAssetCascade = false, syncGate = true } = {}) {
+    const handle = resolveHandle(owner);
+    if (typeof avatarUrl === 'string' && avatarUrl && avatarUrl !== sanitize(avatarUrl)) {
+        throw new CharacterForbiddenError('Malicious filename prevented');
+    }
+    const avatarPath = resolveCharacterPath(owner, avatarUrl);
+
+    const dirName = avatarUrl.replace(/\.png$/i, '');
+    if (!dirName.length) {
+        throw new CharacterForbiddenError('Malicious dirname prevented');
+    }
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(getStorageEngine(), handle, () =>
+            withCharacterFileLocks([avatarPath], () =>
+                withWorldReferenceWrite(getStorageEngine(), handle, async () => {
+                    if (!fs.existsSync(avatarPath)) {
+                        throw new CharacterNotFoundError('Character not found.');
+                    }
+
+                    // Resolve the name-keyed asset folder before unlinking the card.
+                    const ownedFolderName = await readCharacterFolderName(avatarPath);
+
+                    deleteAllCharacterStateSidecars(avatarPath);
+                    fs.unlinkSync(avatarPath);
+                    if (typeof owner.directories?.thumbnailsAvatar === 'string' && owner.directories.thumbnailsAvatar) {
+                        invalidateThumbnail(owner.directories, 'avatar', avatarUrl);
+                    }
+                    invalidateAllCharacterCaches(handle, {
+                        filePaths: [avatarPath],
+                        avatars: [avatarUrl],
+                    });
+
+                    if (ownedFolderName && !skipAssetCascade) {
+                        const sharedName = await isCharacterFolderNameShared(
+                            owner.directories.characters,
+                            ownedFolderName,
+                            { excludeAvatars: [String(avatarUrl)] },
+                        );
+                        if (sharedName) {
+                            console.warn(`Skipping asset cascade for "${ownedFolderName}": another card resolves to the same folder name.`);
+                        } else {
+                            const ownedDirs = [
+                                path.join(owner.directories.characters, ownedFolderName),
+                            ];
+                            if (typeof owner.directories?.userImages === 'string' && owner.directories.userImages) {
+                                ownedDirs.push(path.join(owner.directories.userImages, ownedFolderName));
+                            }
+                            for (const ownedDir of ownedDirs) {
+                                try {
+                                    await fsPromises.rm(ownedDir, { recursive: true, force: true });
+                                } catch (error) {
+                                    console.warn('Failed to delete character-owned assets:', ownedDir, error);
+                                }
+                            }
+                        }
+                    }
+
+                    if (deleteChats === true) {
+                        await getChatRepo().deleteAllForCharacter(handle, dirName);
+                        if (typeof owner.directories?.chats === 'string' && owner.directories.chats) {
+                            const removedChatsDir = path.join(owner.directories.chats, sanitize(dirName));
+                            await fsPromises.rm(removedChatsDir, { recursive: true, force: true });
+                            await deleteRecentChatIndexEntriesUnderDirectory(owner, removedChatsDir);
+                        } else {
+                            await invalidateRecentChatIndex(owner);
+                        }
+                    }
+
+                    if (typeof owner.directories?.cardApps === 'string' && owner.directories.cardApps) {
+                        deleteCardAppFiles(dirName, owner.directories.cardApps);
+                    }
+
+                    return { ok: true };
+                }),
+            ),
+        ),
+    );
+}
+
+/**
+ * Duplicates a character PNG card under an incremented `<name>_<N>` filename
+ * while asserting any bound world info reference still exists.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {string} options.avatarUrl Source character PNG filename
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ path: string }>}
+ */
+export async function duplicateCharacter(owner, { avatarUrl, syncGate = true } = {}) {
+    const handle = resolveHandle(owner);
+    const filename = resolveCharacterPath(owner, avatarUrl);
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(getStorageEngine(), handle, async () => {
+            if (!fs.existsSync(filename)) {
+                throw new CharacterNotFoundError('Character not found.');
+            }
+
+            const nameParts = path.basename(filename, path.extname(filename)).split('_');
+            const lastPart = nameParts[nameParts.length - 1];
+            const ext = path.extname(filename);
+            const baseName = !isNaN(Number(lastPart)) && nameParts.length > 1
+                ? nameParts.slice(0, -1).join('_')
+                : nameParts.join('_');
+            let suffix = !isNaN(Number(lastPart)) && nameParts.length > 1
+                ? parseInt(lastPart, 10) + 1
+                : 1;
+
+            while (true) {
+                let duplicateBaseName = `${baseName}_${suffix}`;
+                while (await resolveUniqueCharacterName(owner, duplicateBaseName) !== duplicateBaseName) {
+                    suffix++;
+                    duplicateBaseName = `${baseName}_${suffix}`;
+                }
+
+                const newFilename = path.join(owner.directories.characters, `${duplicateBaseName}${ext}`);
+                const outcome = await withCharacterFileLocks([filename, newFilename], () =>
+                    withWorldReferenceWrite(getStorageEngine(), handle, async (assertReferences) => {
+                        if (!fs.existsSync(filename)) {
+                            return { missing: true };
+                        }
+                        if (fs.existsSync(newFilename)) {
+                            return { retry: true };
+                        }
+                        const rawBuffer = await fsPromises.readFile(filename);
+                        const parsed = JSON.parse(read(rawBuffer));
+                        await assertReferences([parsed.data?.extensions?.world]);
+                        fs.copyFileSync(filename, newFilename, fs.constants.COPYFILE_EXCL);
+                        return { path: path.parse(newFilename).base, newFilename };
+                    }),
+                );
+
+                if (outcome.missing) {
+                    throw new CharacterNotFoundError('Character not found.');
+                }
+                if (outcome.retry) {
+                    suffix++;
+                    continue;
+                }
+                console.info(`${filename} was copied to ${outcome.newFilename}`);
+                return { path: outcome.path };
+            }
+        }),
+    );
+}
+
+/**
+ * Imports a character card from an external file without deleting `filePath`,
+ * extracting embedded CardApp files and preserving the active chat pointer when replacing.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {string} options.filePath Source file path (left intact on disk)
+ * @param {string} options.format Import format (`yaml`, `yml`, `json`, `png`, `charx`, `byaf`)
+ * @param {string} [options.preservedName] Existing character filename/stem to overwrite
+ * @param {string} [options.preservedChat] Chat name to retain when replacing an existing card
+ * @param {string} [options.userName] Active user name for BYAF scenario imports
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ fileName: string }>}
+ */
+export async function importCharacter(owner, { filePath, format, preservedName, preservedChat, userName, syncGate = true } = {}) {
+    const handle = resolveHandle(owner);
+    const charactersDir = requireCharactersDirectory(owner);
+
+    if (typeof filePath !== 'string' || !filePath) {
+        throw new CharacterValidationError('Import filePath is required.');
+    }
+
+    const importFunction = Object.prototype.hasOwnProperty.call(FORMAT_IMPORTERS, format)
+        ? FORMAT_IMPORTERS[format]
+        : null;
+    if (!importFunction) {
+        throw new CharacterValidationError(`Unsupported format: ${format}`);
+    }
+
+    let preservedFileName;
+    if (typeof preservedName === 'string' && preservedName.length > 0) {
+        if (preservedName === '.' || preservedName === '..' || /[/\\\x00]/.test(preservedName)) {
+            throw new CharacterValidationError('Invalid preserved character filename.');
+        }
+        preservedFileName = path.parse(preservedName).name;
+        if (!preservedFileName || preservedFileName === '.' || preservedFileName === '..') {
+            throw new CharacterValidationError('Invalid preserved character filename.');
+        }
+        resolveCharacterPath(owner, `${preservedFileName}.png`);
+    }
+
+    const trimmedChat = typeof preservedChat === 'string' ? preservedChat.trim() : '';
+    const safePreservedChat = (!trimmedChat || trimmedChat === '.' || trimmedChat === '..' || trimmedChat.includes('/') || trimmedChat.includes('\\'))
+        ? undefined
+        : trimmedChat;
+
+    const preservedAvatarPath = preservedFileName
+        ? path.join(charactersDir, `${preservedFileName}.png`)
+        : null;
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(getStorageEngine(), handle, () =>
+            withCharacterFileLocks(preservedAvatarPath ? [preservedAvatarPath] : [], async () => {
+                const fileName = await importFunction(owner, filePath, {
+                    preservedFileName,
+                    userName,
+                    writeCard: (payload) => writeCharacterCard(owner, { ...payload, syncGate: false }),
+                    resolveUniqueName: (baseName, opts) => resolveUniqueCharacterName(owner, baseName, opts),
+                });
+
+                if (!fileName) {
+                    throw new CharacterValidationError('Failed to import character.', { code: 'import_empty' });
+                }
+
+                const charId = fileName.replace(/\.png$/i, '');
+                const charFilePath = resolveCharacterPath(owner, `${fileName}.png`);
+                if (preservedFileName && typeof owner.directories?.thumbnailsAvatar === 'string' && owner.directories.thumbnailsAvatar) {
+                    invalidateThumbnail(owner.directories, 'avatar', `${preservedFileName}.png`);
+                }
+
+                await withCharacterFileLocks([charFilePath], async () => {
+                    if (typeof owner.directories?.cardApps === 'string' && owner.directories.cardApps) {
+                        try {
+                            const rawData = await readCharacterData(charFilePath);
+                            if (rawData) {
+                                const charData = JSON.parse(rawData);
+                                if (extractCardAppFiles(charData, charId, owner.directories.cardApps)) {
+                                    await writeCharacterCard(owner, {
+                                        inputFile: charFilePath,
+                                        data: JSON.stringify(charData),
+                                        outputFile: charId,
+                                        requireExistingOutput: true,
+                                        syncGate: false,
+                                    });
+                                }
+                            }
+                        } catch (cardAppErr) {
+                            if (cardAppErr instanceof ConflictError) throw cardAppErr;
+                            console.warn('[card-app] Failed to extract CardApp files during import:', cardAppErr);
+                        }
+                    }
+
+                    if (preservedFileName && safePreservedChat) {
+                        try {
+                            const rawData = await readCharacterData(charFilePath);
+                            if (rawData) {
+                                const charData = JSON.parse(rawData);
+                                charData.chat = safePreservedChat;
+                                await writeCharacterCard(owner, {
+                                    inputFile: charFilePath,
+                                    data: JSON.stringify(charData),
+                                    outputFile: charId,
+                                    requireExistingOutput: true,
+                                    syncGate: false,
+                                });
+                            }
+                        } catch (preservedChatError) {
+                            if (preservedChatError instanceof ConflictError) throw preservedChatError;
+                            console.warn('Failed to preserve the chat pointer during import:', preservedChatError);
+                        }
+                    }
+                });
+
+                return { fileName };
+            }),
+        ),
+    );
+}
+
+/**
+ * Writes a character state sidecar object for an existing character.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {string} options.avatarUrl Character PNG filename
+ * @param {unknown} options.namespace State namespace
+ * @param {object} options.data State JSON object
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ ok: true }>}
+ */
+export async function setCharacterState(owner, { avatarUrl, namespace, data, syncGate = true } = {}) {
+    const characterPath = resolveCharacterPath(owner, avatarUrl);
+    const safeNamespace = normalizeCharacterStateNamespace(namespace);
+    if (!safeNamespace) {
+        throw new CharacterValidationError('Invalid character state namespace.');
+    }
+    if (!_.isObjectLike(data) || Array.isArray(data)) {
+        throw new CharacterValidationError('Character state must be a JSON object.');
+    }
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withCharacterFileLocks([characterPath], async () => {
+            if (!fs.existsSync(characterPath)) {
+                throw new CharacterNotFoundError('Character not found.');
+            }
+            writeCharacterStateSidecar(characterPath, safeNamespace, data);
+            return { ok: true };
+        }),
+    );
+}
+
+/**
+ * Applies RFC 6902 JSON Patch operations to a character state sidecar, seeding `{}` if absent.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {string} options.avatarUrl Character PNG filename
+ * @param {unknown} options.namespace State namespace
+ * @param {object[]} options.operations JSON Patch operations
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ ok: true, applied: number, created: boolean }>}
+ */
+export async function patchCharacterState(owner, { avatarUrl, namespace, operations, syncGate = true } = {}) {
+    const characterPath = resolveCharacterPath(owner, avatarUrl);
+    const safeNamespace = normalizeCharacterStateNamespace(namespace);
+    if (!safeNamespace) {
+        throw new CharacterValidationError('Invalid character state namespace.');
+    }
+    if (!Array.isArray(operations) || operations.length === 0) {
+        throw new CharacterValidationError('Expected a non-empty array of JSON Patch operations.');
+    }
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withCharacterFileLocks([characterPath], async () => {
+            if (!fs.existsSync(characterPath)) {
+                throw new CharacterNotFoundError('Character not found.');
+            }
+            const result = patchCharacterStateSidecar(characterPath, safeNamespace, operations);
+            return {
+                ok: true,
+                applied: result.applied,
+                created: result.created,
+            };
+        }),
+    );
+}
+
+/**
+ * Deletes a character state sidecar file if present.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {string} options.avatarUrl Character PNG filename
+ * @param {unknown} options.namespace State namespace
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ ok: true, deleted: boolean }>}
+ */
+export async function deleteCharacterState(owner, { avatarUrl, namespace, syncGate = true } = {}) {
+    const characterPath = resolveCharacterPath(owner, avatarUrl);
+    const safeNamespace = normalizeCharacterStateNamespace(namespace);
+    if (!safeNamespace) {
+        throw new CharacterValidationError('Invalid character state namespace.');
+    }
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withCharacterFileLocks([characterPath], async () => {
+            const deleted = deleteCharacterStateSidecar(characterPath, safeNamespace);
+            return { ok: true, deleted };
+        }),
+    );
+}

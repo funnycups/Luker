@@ -517,7 +517,7 @@ export async function openCharacterBuilderDialog({ app, initialProfile = null, o
         if ((!text && !hasPendingImages) || turnBusy || saveBusy || closingBusy || savedResult) return;
 
         const preset = resolveActivePreset();
-        const expLlm = resolveExplorationLlm(preset);
+        const expLlm = resolveExplorationLlm(preset, ctx);
         errorBannerMessage = '';
 
         let sourcePolicy;

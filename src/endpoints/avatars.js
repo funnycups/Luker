@@ -8,7 +8,7 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { getImages, resolvePathWithinParent, tryParse } from '../util.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
-import { applyAvatarCropResize } from './characters.js';
+import { applyAvatarCropResize } from '../characters/avatar.js';
 import { invalidateThumbnail } from './thumbnails.js';
 
 export const router = express.Router();

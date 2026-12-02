@@ -5,13 +5,29 @@ import { syncError } from '../../errors.js';
 /** Check only health. A reverse offer would consume credentials or recurse. */
 export async function checkPairCallback({ owner, baseUrl, network }) {
     if (!baseUrl) throw syncError('PEER_CALLBACK_UNREACHABLE', 'The other device cannot connect back to this device');
+    let targetHostPort = '';
+    try {
+        targetHostPort = new URL(baseUrl).host;
+    } catch {
+        targetHostPort = String(baseUrl);
+    }
     try {
         const response = await guardedLanFetch(owner, network)(`${baseUrl}/api/sync/v1/health`);
+        if (response.status === 403) {
+            await response.arrayBuffer().catch(() => {});
+            throw Object.assign(
+                syncError('PEER_CALLBACK_FORBIDDEN', 'The other device was rejected when connecting back (HTTP 403)'),
+                targetHostPort ? { detail: targetHostPort } : {},
+            );
+        }
         const body = await response.json();
         if (!response.ok || !(Number(body?.protocol) >= LAN_PROTOCOL)) throw new Error('Incompatible callback health');
     } catch (error) {
-        if (error?.code === 'SYNC_PRIVATE_ADDRESS') throw error;
-        throw syncError('PEER_CALLBACK_UNREACHABLE', 'The other device cannot connect back to this device');
+        if (error?.code === 'SYNC_PRIVATE_ADDRESS' || error?.code === 'PEER_CALLBACK_FORBIDDEN') throw error;
+        throw Object.assign(
+            syncError('PEER_CALLBACK_UNREACHABLE', 'The other device cannot connect back to this device'),
+            targetHostPort ? { detail: targetHostPort } : {},
+        );
     }
 }
 
@@ -31,18 +47,25 @@ const TCP_PORT_MAX = 65535; // cap-ok: the TCP port number range
 
 /**
  * Addresses a peer can use to reach this server, derived from its listen
- * settings. Offers carry it so the other device learns where to notify
- * and push.
+ * settings and any active managed LAN endpoints. Offers carry it so the
+ * other device learns where to notify and push.
  *
  * @param {{ port?: number | string, ssl?: boolean, listen?: boolean, listenAddressIPv4?: string } | null | undefined} cliArgs
+ * @param {{ managedBaseUrls?: string[] }} [options]
  * @returns {SyncCallback | null}
  */
-export function selfCallback(cliArgs) {
+export function selfCallback(cliArgs, { managedBaseUrls = [] } = {}) {
     const port = Number(cliArgs?.port);
     if (!isTcpPort(port)) return null;
     const scheme = cliArgs.ssl ? 'https' : 'http';
     const primary = `${scheme}://127.0.0.1:${port}`;
-    return { scheme, port, baseUrls: [primary, ...buildLanBaseUrlCandidates(primary, cliArgs)] };
+    const extraUrls = Array.isArray(managedBaseUrls) ? managedBaseUrls : [];
+    const baseUrls = [...new Set([
+        primary,
+        ...buildLanBaseUrlCandidates(primary, cliArgs),
+        ...extraUrls,
+    ].filter(Boolean))];
+    return { scheme, port, baseUrls };
 }
 
 /**

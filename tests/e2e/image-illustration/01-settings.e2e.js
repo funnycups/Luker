@@ -48,13 +48,21 @@ async function openPromptField(page, selector) {
     return field;
 }
 
-async function chooseStyle(page, style) {
-    await openIllustrationDrawer(page);
-    const select = page.locator('#sd_illustration_prompt_style');
-    await expect(select).toBeAttached();
-    await expect(select).toBeVisible();
-    await select.selectOption(style);
-    await expect.poll(() => readCurrentPreset().promptStyle).toBe(style);
+async function choosePromptStyleDialog(page, style) {
+    const popup = page.locator('dialog.popup[open]').last();
+    await expect(popup).toBeVisible();
+    const label = style === 'natural'
+        ? await uiText(page, 'Natural language style')
+        : await uiText(page, 'Tag style');
+    await popup.locator('.popup-button-custom', { hasText: label }).click();
+    await expect(popup).toBeHidden();
+}
+
+async function cancelPromptStyleDialog(page) {
+    const popup = page.locator('dialog.popup[open]').last();
+    await expect(popup).toBeVisible();
+    await popup.locator('.popup-button-cancel').click();
+    await expect(popup).toBeHidden();
 }
 
 async function getDefaults(page, style) {
@@ -65,15 +73,14 @@ async function getDefaults(page, style) {
 }
 
 const promptFields = [
-    { key: 'illustrationPrompt', selector: '#sd_illustration_prompt', reset: '#sd_illustration_prompt_reset' },
-    { key: 'studioPrompt', selector: '#sd_illustration_studio_prompt', reset: '#sd_illustration_studio_prompt_reset' },
-    { key: 'explorationPrompt', selector: '#sd_illustration_exploration_prompt', reset: '#sd_illustration_exploration_prompt_reset' },
+    { key: 'illustrationPrompt', selector: '#sd_illustration_prompt', reset: '#sd_illustration_prompt_reset', asksStyle: true },
+    { key: 'studioPrompt', selector: '#sd_illustration_studio_prompt', reset: '#sd_illustration_studio_prompt_reset', asksStyle: true },
+    { key: 'explorationPrompt', selector: '#sd_illustration_exploration_prompt', reset: '#sd_illustration_exploration_prompt_reset', asksStyle: false },
 ];
 
 for (const entry of promptFields) {
     test(`${entry.key} preserves edits and clears until its explicit reset`, async ({ page }) => {
         await awaitMainUI(page, server.baseURL);
-        await chooseStyle(page, 'tag');
         let field = await openPromptField(page, entry.selector);
         const custom = 'Use the supplied visual details.\n  Keep the requested format.  \n';
         await field.fill(custom);
@@ -86,25 +93,31 @@ for (const entry of promptFields) {
         await awaitMainUI(page, server.baseURL);
         field = await openPromptField(page, entry.selector);
         await expect(field).toHaveValue('');
-        await chooseStyle(page, 'natural');
-        await expect(field).toHaveValue('');
+        if (entry.asksStyle) {
+            await page.locator(entry.reset).click();
+            await cancelPromptStyleDialog(page);
+            await expect(field).toHaveValue('');
+            expect(readCurrentPreset()[entry.key]).toBe('');
+        }
         const defaults = await getDefaults(page, 'natural');
         await page.locator(entry.reset).click();
+        if (entry.asksStyle) {
+            await choosePromptStyleDialog(page, 'natural');
+        }
         await expect(field).toHaveValue(defaults[entry.key]);
         await expect.poll(() => readCurrentPreset()[entry.key]).toBe(defaults[entry.key]);
     });
 }
 
-test('new presets persist their selected style and full prompt values', async ({ page }) => {
+test('new presets copy the active preset and prompt for a style when the preset list is empty', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
-    await chooseStyle(page, 'natural');
+    await openIllustrationDrawer(page);
     const previous = readCurrentPreset();
     const before = readSettings().presets.length;
     await page.locator('#sd_illustration_preset_new').click();
     await expect.poll(() => readSettings().presets.length).toBe(before + 1);
     const created = readCurrentPreset();
     expect(created.id).not.toBe(previous.id);
-    expect(created.promptStyle).toBe('natural');
     expect(created.promptDefaultsInitialized).toBe(true);
     expect(created.llm).toEqual(previous.llm);
     for (const { key } of promptFields) expect(created[key].trim()).not.toBe('');
@@ -112,8 +125,30 @@ test('new presets persist their selected style and full prompt values', async ({
     await awaitMainUI(page, server.baseURL);
     await openIllustrationDrawer(page);
     await expect(page.locator('#sd_illustration_preset')).toHaveValue(created.id);
-    await expect(page.locator('#sd_illustration_prompt_style')).toHaveValue('natural');
     expect(readCurrentPreset()).toEqual(created);
+
+    // Delete every preset and verify New asks for a default template style.
+    while (readSettings().presets.length > 0) {
+        const countBefore = readSettings().presets.length;
+        await page.locator('#sd_illustration_preset_delete').click();
+        const confirmPopup = page.locator('dialog.popup[open]').last();
+        await expect(confirmPopup).toBeVisible();
+        await confirmPopup.locator('.popup-button-ok').click();
+        await expect(confirmPopup).toBeHidden();
+        await expect.poll(() => readSettings().presets.length).toBe(countBefore - 1);
+    }
+    await page.locator('#sd_illustration_preset_new').click();
+    await cancelPromptStyleDialog(page);
+    expect(readSettings().presets).toHaveLength(0);
+
+    await page.locator('#sd_illustration_preset_new').click();
+    await choosePromptStyleDialog(page, 'natural');
+    await expect.poll(() => readSettings().presets.length).toBe(1);
+    const fresh = readCurrentPreset();
+    const naturalDefaults = await getDefaults(page, 'natural');
+    expect(fresh.illustrationPrompt).toBe(naturalDefaults.illustrationPrompt);
+    expect(fresh.studioPrompt).toBe(naturalDefaults.studioPrompt);
+    expect(fresh.explorationPrompt).toBe(naturalDefaults.explorationPrompt);
 });
 
 test('the settings shortcut opens image prompt iteration', async ({ page }) => {
@@ -166,7 +201,7 @@ for (const entry of [
     });
 }
 
-test('legacy custom prompts wait for a style choice while exact defaults migrate', async ({ page }) => {
+test('legacy custom prompts allow on-demand style reset while exact defaults migrate', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
     const backupDir = join(server.dataRoot, 'default-user/backups');
     const previousBackups = new Set(readdirSync(backupDir));
@@ -193,9 +228,7 @@ test('legacy custom prompts wait for a style choice while exact defaults migrate
         illustrationPrompt: LEGACY_DEFAULT_NATURAL_ILLUSTRATION_PROMPT, studioPrompt: '', explorationPrompt: '',
     }];
     for (const preset of presets) {
-        delete preset.promptStyle;
         delete preset.promptDefaultsInitialized;
-        delete preset.pendingStyleDefaults;
     }
     backup.extension_settings.sd.illustration = {
         ...backup.extension_settings.sd.illustration,
@@ -211,12 +244,9 @@ test('legacy custom prompts wait for a style choice while exact defaults migrate
     await page.waitForFunction(() => document.getElementById('preloader') === null && !!window.Luker?.getContext
         && performance.getEntriesByName('[init] complete').length > 0, null, { timeout: 60_000 });
     await openIllustrationDrawer(page);
-    const style = page.locator('#sd_illustration_prompt_style');
-    await expect(style).toBeAttached();
-    await expect(style).toHaveValue('');
     await expect(page.locator('#sd_illustration_prompt')).toHaveValue(custom);
     await expect(page.locator('#sd_illustration_studio_prompt')).toHaveValue('');
-    await expect(page.locator('#sd_illustration_studio_prompt_reset')).toBeDisabled();
+    await expect(page.locator('#sd_illustration_studio_prompt_reset')).toBeEnabled();
     await expect(page.locator('#sd_illustration_character_design_prompt')).toHaveCount(0);
     await expect(page.locator('#sd_illustration_legacy_design_notice')).toBeVisible();
     expect(Object.hasOwn(readCurrentPreset(), 'characterDesignPrompt')).toBe(false);
@@ -251,14 +281,14 @@ test('legacy custom prompts wait for a style choice while exact defaults migrate
     await expect(page.locator('#sd_illustration_legacy_design_notice')).toBeHidden();
     await expect.poll(() => readSettings().pendingCharacterDesignPrompts).toBeUndefined();
 
-    await chooseStyle(page, 'natural');
+    await page.locator('#sd_illustration_studio_prompt_reset').click();
+    await choosePromptStyleDialog(page, 'natural');
     const defaults = await getDefaults(page, 'natural');
     await expect(page.locator('#sd_illustration_studio_prompt')).toHaveValue(defaults.studioPrompt);
     await expect(page.locator('#sd_illustration_prompt')).toHaveValue(custom);
     await expect.poll(() => readCurrentPreset().studioPrompt).toBe(defaults.studioPrompt);
     expect(Object.hasOwn(readCurrentPreset(), 'characterDesignPrompt')).toBe(false);
     await page.locator('#sd_illustration_preset').selectOption('exact-natural');
-    await expect(style).toHaveValue('natural');
     await expect(page.locator('#sd_illustration_prompt')).toHaveValue(defaults.illustrationPrompt);
     await expect.poll(() => readCurrentPreset().id).toBe('exact-natural');
     expect(readCurrentPreset().promptDefaultsInitialized).toBe(true);
@@ -266,7 +296,7 @@ test('legacy custom prompts wait for a style choice while exact defaults migrate
 
 test('failed preset creation restores the previous selection and permits retry', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
-    await chooseStyle(page, 'tag');
+    await openIllustrationDrawer(page);
     const previous = readCurrentPreset();
     const before = readSettings().presets.length;
     const directory = join(server.dataRoot, 'default-user');
@@ -298,7 +328,6 @@ test('failed preset creation restores the previous selection and permits retry',
 test('a failed prompt reset retains saved text and permits retry', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
     await openIllustrationDrawer(page);
-    await chooseStyle(page, 'tag');
     const field = await openPromptField(page, '#sd_illustration_prompt');
     const custom = '  Describe the requested scene.\n\n';
     await field.fill(custom);
@@ -310,10 +339,11 @@ test('a failed prompt reset retains saved text and permits retry', async ({ page
     const mode = statSync(directory).mode & 0o777;
     chmodSync(directory, 0o555);
     try {
+        await reset.click();
         const [response] = await Promise.all([
             page.waitForResponse(value => value.request().method() === 'POST'
                 && new URL(value.url()).pathname === '/api/settings/save'),
-            reset.click(),
+            choosePromptStyleDialog(page, 'tag'),
         ]);
         expect(response.status()).toBe(500);
         await expect(reset).toBeEnabled();
@@ -328,6 +358,7 @@ test('a failed prompt reset retains saved text and permits retry', async ({ page
         chmodSync(directory, mode);
     }
     await reset.click();
+    await choosePromptStyleDialog(page, 'tag');
     await expect.poll(() => readCurrentPreset().illustrationPrompt).toBe(defaults.illustrationPrompt);
     await expect(field).toHaveValue(defaults.illustrationPrompt);
 });

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { resolveExplorationLlm } from '../exploration/agent.js';
+import { resolveIllustrationLlmPreset } from '../preset-ref.js';
 import { buildIllustrationContext } from './task.js';
 import { stripIllustrationMarkup, stripUnlockedIllustrationMarkup } from './message.js';
 
@@ -178,9 +179,9 @@ export async function captureIllustrationInput({
         promptContext = await context.captureTaskPromptContext({
             scope: promptScope,
             apiPresetName: String(preset?.llm?.apiPresetName || ''),
-            llmPresetName: String(preset?.llm?.llmPresetName || ''),
+            llmPresetName: resolveIllustrationLlmPreset(preset, context),
         });
-        const expLlm = resolveExplorationLlm(preset);
+        const expLlm = resolveExplorationLlm(preset, context);
         explorationPromptContext = await context.captureTaskPromptContext({
             scope: 'preset',
             apiPresetName: expLlm.apiPresetName,

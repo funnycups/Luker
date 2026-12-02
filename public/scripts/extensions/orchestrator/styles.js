@@ -143,6 +143,21 @@ export function ensureStyles() {
     font-weight: 500;
     font-size: 0.9em;
 }
+.luker_orch_ct_cm {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+}
+.luker_orch_ct_cm_params {
+    height: 160px;
+}
+.luker_orch_ct_cm_body {
+    height: 220px;
+}
+.luker_orch_ct_cm_sim {
+    height: 130px;
+}
 .luker_orch_ct_validation_msg {
     background: rgba(255, 80, 80, 0.12);
     border: 1px solid rgba(255, 80, 80, 0.4);

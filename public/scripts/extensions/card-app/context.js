@@ -166,6 +166,8 @@ export function buildContext(container, charId, config) {
     };
     let scopedActivityGuard = null;
     let scopedActivityGuardBase = null;
+    let cachedBuiltinPresetsMirror = null;
+    let cachedBuiltinPresetsBase = null;
     let disposed = false;
 
     const normalizedCharId = String(charId || '').trim();
@@ -216,6 +218,9 @@ export function buildContext(container, charId, config) {
     const ctx = {
         listPresetDocuments,
         readPresetDocument,
+        listPresetGroups(collection) {
+            return getContext().presets.getGroups(collection);
+        },
         /** @type {HTMLElement} The CardApp container element */
         container,
 
@@ -240,6 +245,33 @@ export function buildContext(container, charId, config) {
         /** Capture fixed prompt inputs for an independent generation task. */
         captureTaskPromptContext(options) {
             return getContext().captureTaskPromptContext(options);
+        },
+
+        /**
+         * Read-only built-in plugin preset mirror. Delegates to
+         * `getContext().presets.builtins` without exposing `copyToLibrary`.
+         */
+        get builtinPresets() {
+            const base = getContext()?.presets?.builtins;
+            if (!base) return undefined;
+            if (cachedBuiltinPresetsMirror && cachedBuiltinPresetsBase === base) {
+                return cachedBuiltinPresetsMirror;
+            }
+            cachedBuiltinPresetsBase = base;
+            cachedBuiltinPresetsMirror = Object.freeze({
+                IDS: base.IDS,
+                REFS: base.REFS,
+                CURRENT_PRESET_SENTINEL: base.CURRENT_PRESET_SENTINEL,
+                list: (...args) => base.list(...args),
+                getMeta: (...args) => base.getMeta(...args),
+                isBuiltinRef: (...args) => base.isBuiltinRef(...args),
+                isCurrentPresetSentinel: (...args) => base.isCurrentPresetSentinel(...args),
+                resolvePluginPreset: (...args) => base.resolvePluginPreset(...args),
+                load: (...args) => base.load(...args),
+                getSync: (...args) => base.getSync(...args),
+                ensureLoaded: (...args) => base.ensureLoaded(...args),
+            });
+            return cachedBuiltinPresetsMirror;
         },
 
         /**

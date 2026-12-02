@@ -1,5 +1,6 @@
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
+import { getLanAddressCandidates } from '../../../src/util.js';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,17 +16,18 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
     fileScope = await workerResources.scenario(testInfo.file);
 });
 
-test('a failed LAN reverse callback keeps the pairing code usable after a listener restart', async ({ browser }) => {
+test('a failed LAN reverse callback keeps the pairing code usable after an IP whitelist fix', async ({ browser }) => {
     test.setTimeout(180000);
     const interfaces = os.networkInterfaces();
-    const address = Object.values(interfaces).flat().find(x => x.family === 'IPv4' && !x.internal)?.address;
+    const topLan = getLanAddressCandidates(interfaces).find(c => c.tier === 'lan' || c.tier === 'private');
+    const address = topLan?.address ?? Object.values(interfaces).flat().find(x => x.family === 'IPv4' && !x.internal)?.address;
     expect(address, JSON.stringify(interfaces)).toBeTruthy();
     let A, B;
     const contextA = await browser.newContext();
     const contextB = await browser.newContext();
     try {
         A = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'callback-A', extraConfig: { listen: true, securityOverride: true, whitelistMode: false } });
-        B = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'callback-B' });
+        B = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'callback-B', extraConfig: { listen: true, securityOverride: true, whitelistMode: true } });
         const pageA = await contextA.newPage();
         const pageB = await contextB.newPage();
         await awaitMainUI(pageA, A.baseURL);
@@ -37,7 +39,10 @@ test('a failed LAN reverse callback keeps the pairing code usable after a listen
         expect(decodeURIComponent(link)).toContain(`http://${address}:${A.port}`);
         await openLanSyncPanel(pageB);
         expect(await acceptPairingLink(pageB, link, { categories: ['worlds'], localLabel: 'A callback' })).toBe('error');
-        await expect(formError(pageB)).toContainText('cannot connect back');
+        await expect(formError(pageB)).toContainText('IP whitelist');
+        await expect(formError(pageB)).toContainText('HTTP 403');
+        await expect(formError(pageB)).not.toContainText('pairing code is no longer valid');
+        await expect(accountWindow(pageB).locator('[data-model="top.form.link"]')).toHaveValue(link);
         await expect(syncFlash(pageB)).toHaveCount(0);
         expect(await listPeers(pageB)).toEqual([]);
         const statePath = path.join(B.dataRoot, 'default-user', '.sync', 'state.json');

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMap, parseDocument } from 'yaml';
 import { failureGroup } from './resources/errors.js';
+import { SETTINGS_ONBOARDING_IDS } from '../../public/scripts/lib/settings-onboarding-state.js';
 
 const defaultRoot = path.resolve(fileURLToPath(new URL('../../default/', import.meta.url)));
 const settingsRelPath = 'default-user/settings.json';
@@ -106,6 +107,10 @@ export async function materializeSeed(scope, options = {}) {
         fs.mkdirSync(dataRoot, { recursive: true });
         const defaultSettings = JSON.parse(fs.readFileSync(path.join(defaultsRoot, 'content/settings.json'), 'utf8'));
         const mergedSettings = deepMerge(defaultSettings, settingsChanges);
+        if (settingsChanges.firstRun === false && settingsChanges.power_user?.luker_onboarding_completed === undefined) {
+            mergedSettings.power_user = mergedSettings.power_user || {};
+            mergedSettings.power_user.luker_onboarding_completed = [...SETTINGS_ONBOARDING_IDS.ALL_V1_IDS];
+        }
         const settingsDest = path.join(dataRoot, settingsRelPath);
         fs.mkdirSync(path.dirname(settingsDest), { recursive: true });
         fs.writeFileSync(settingsDest, JSON.stringify(mergedSettings, null, 4) + '\n');

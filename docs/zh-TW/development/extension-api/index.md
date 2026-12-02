@@ -41,7 +41,7 @@ const context = Luker.getContext();
 
 | 命名空間 | 內容 |
 |------|------|
-| `context.presets` | `list`、`getSelected`、`getLive`、`getStored`、`save`、`resolve`、`readExtensions`、`writeExtensions`、`state.*` |
+| `context.presets` | `builtins.*`、`list`、`getSelected`、`getLive`、`getStored`、`save`、`resolve`、`readExtensions`、`writeExtensions`、`state.*` |
 | `context.connectionProfiles` | `list`、`resolve`（不推薦直接使用） |
 | `context.variables.local` | `get`、`set`、`add`、`inc`、`dec`、`del`、`has` |
 | `context.variables.global` | `get`、`set`、`add`、`inc`、`dec`、`del`、`has` |

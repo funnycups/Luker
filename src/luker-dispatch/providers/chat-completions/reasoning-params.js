@@ -1,43 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { resolveOpenAIModelCapabilities } from '../../../../public/scripts/lib/provider-capabilities.js';
+import {
+    CANONICAL_REASONING_TOKENS,
+    normalizeCanonicalReasoningToken,
+    resolveModelCapabilities,
+    resolveReasoningEffort,
+} from '../../../../public/scripts/lib/provider-capabilities.js';
 
 /**
  * Canonical reasoning vocabulary shared with the frontend capability descriptor.
- * The frontend sends canonical tokens only; every native mapping lives here.
+ * The frontend sends canonical tokens only; every native mapping lives in the
+ * declarative capability table (`public/scripts/lib/capabilities/`).
  */
-export const REASONING_TOKENS = ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+export const REASONING_TOKENS = [...CANONICAL_REASONING_TOKENS];
 
 export function normalizeReasoningToken(token) {
-    if (token === 'min') return 'minimal';
-    return REASONING_TOKENS.includes(token) ? token : 'auto';
+    return normalizeCanonicalReasoningToken(token);
 }
 
 /**
  * OpenAI-family mapping. Used by OPENAI, AZURE_OPENAI and OPENAI_RESPONSES.
- * Product mapping from canonical UI effort tokens to OpenAI wire effort values
- * respecting verified model constraints (see provider-capabilities.js).
  * @param {string} token canonical token
  * @param {string} model
  * @param {{ responsesApi?: boolean }} [options]
  * @returns {string|undefined}
  */
 export function resolveOpenAIEffort(token, model, { responsesApi = false } = {}) {
-    const normalized = normalizeReasoningToken(token);
-    if (normalized === 'auto') return undefined;
-    const caps = resolveOpenAIModelCapabilities(model);
-    // GPT-6 Astra and GPT-6.1 Sol reject `none` with HTTP 400; the documented
-    // lowest substitute is `low`.
-    if (normalized === 'off') return caps.rejectsReasoningNone ? 'low' : 'none';
-    const supportsMax = responsesApi && caps.supportsResponsesMax;
-    switch (normalized) {
-        case 'minimal': return caps.isBaseGpt5 ? 'minimal' : 'low';
-        case 'low': return 'low';
-        case 'medium': return 'medium';
-        case 'high': return 'high';
-        case 'xhigh': return caps.supportsXhigh ? 'xhigh' : 'high';
-        case 'max': return supportsMax ? 'max' : (caps.supportsXhigh ? 'xhigh' : 'high');
-        default: return undefined;
-    }
+    const caps = resolveModelCapabilities(model, { source: responsesApi ? 'openai_responses' : 'openai' });
+    return resolveReasoningEffort(token, caps, { responsesApi });
 }
 
 /**

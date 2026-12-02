@@ -3,12 +3,12 @@
 import { throwIfAborted } from '../../../lib/abort-utils.js';
 import { requireStoredPrompt } from '../../../lib/prompt-values.js';
 import {
-    appendStandardToolRoundMessages,
-    makeRuntimeToolCallId,
-    requestToolCallsWithRetry,
+    executeToolTurn,
+    requestToolTurn,
 } from '../../../lib/iter-tool-calling.js';
 import { BACKGROUND_EXPLORATION_TOOL_INSTRUCTIONS } from './prompts.js';
 import { i18n } from '../lens/i18n.js';
+import { resolveSdPluginPresetRef } from '../preset-ref.js';
 import { createSourcePolicy } from './source-policy.js';
 import {
     EXPLORATION_TOOL_NAMES,
@@ -22,19 +22,20 @@ const VISUAL_PREVIEW_MAX_EDGE_PX = 512; // cap-ok: downscales local reference pr
  * Resolves paired `{ apiPresetName, llmPresetName }` for the exploration agent.
  * Inherits `preset.llm` as a pair ONLY when `preset.explorationLlm` sets neither field,
  * preventing cross-provider completion preset mismatches (such as assistant prefill 400s).
+ * Empty effective completion preset slots resolve to `luker:builtin:plugin-only`.
  */
-export function resolveExplorationLlm(preset = {}) {
+export function resolveExplorationLlm(preset = {}, context = null) {
     const expApi = String(preset?.explorationLlm?.apiPresetName || '').trim();
     const expLlm = String(preset?.explorationLlm?.llmPresetName || '').trim();
     if (expApi || expLlm) {
         return {
             apiPresetName: expApi,
-            llmPresetName: expLlm,
+            llmPresetName: resolveSdPluginPresetRef(expLlm, context),
         };
     }
     return {
         apiPresetName: String(preset?.llm?.apiPresetName || '').trim(),
-        llmPresetName: String(preset?.llm?.llmPresetName || '').trim(),
+        llmPresetName: resolveSdPluginPresetRef(preset?.llm?.llmPresetName, context),
     };
 }
 
@@ -142,7 +143,7 @@ export async function runExplorationAgent({
     const tools = buildExplorationToolDefs({ sourcePolicy });
     const allowedNames = tools.map(t => t.function.name);
     const systemPrompt = `${storedPrompt}\n\n${BACKGROUND_EXPLORATION_TOOL_INSTRUCTIONS}`;
-    const { apiPresetName, llmPresetName } = resolveExplorationLlm(preset);
+    const { apiPresetName, llmPresetName } = resolveExplorationLlm(preset, context);
     const visualInspection = Boolean(preset?.visualInspection);
     const previewLoader = typeof media?.preview === 'function'
         ? (imagePath) => media.preview(imagePath)
@@ -177,7 +178,7 @@ export async function runExplorationAgent({
 
         let response;
         try {
-            response = await requestToolCallsWithRetry(
+            response = await requestToolTurn(
                 context,
                 { toolCallRetryMax: 2 },
                 {
@@ -185,10 +186,7 @@ export async function runExplorationAgent({
                     apiPresetName,
                     llmPresetName,
                     tools,
-                    allowedNames,
                     includeCharacterCard: false,
-                    includeAssistantText: true,
-                    allowNoToolCalls: true,
                     abortSignal,
                     ...(promptContext ? { promptContext } : {}),
                     ...(transientSessionId !== undefined ? { transientSessionId } : {}),
@@ -264,110 +262,99 @@ export async function runExplorationAgent({
             break;
         }
 
-        const executedCalls = [];
         const fetchedForPreview = [];
-
-        for (const rawCall of calls) {
-            throwIfAborted(abortSignal, 'Character exploration aborted.');
-            const callId = String(rawCall?.id || '').trim() || makeRuntimeToolCallId();
-            const toolSecId = `${roundId}_tool_${callId}`;
-            const argsText = JSON.stringify(rawCall.args ?? {});
-            if (runStore && runId) {
-                runStore.ensureSection?.({
-                    runId,
-                    roundId,
-                    section: {
-                        id: toolSecId,
-                        kind: 'tool',
-                        title: `${rawCall.name}`,
-                        meta: { callId, name: rawCall.name },
-                    },
-                });
-                runStore.appendToSection?.({
-                    runId,
-                    roundId,
-                    sectionId: toolSecId,
-                    delta: `Args: ${argsText}`,
-                });
-            }
-
-            let toolResult;
-            let isError = false;
-            try {
-                toolResult = await executeExplorationToolCall(
-                    { id: callId, name: rawCall.name, args: rawCall.args },
-                    { context, profileStore, sourcePolicy, media, abortSignal },
-                );
-                if (rawCall.name === EXPLORATION_TOOL_NAMES.SAVE_CHARACTER_PROFILE && toolResult?.savedProfile) {
-                    savedById.set(toolResult.savedProfile.id, toolResult.savedProfile);
-                }
-                if (visualInspection && rawCall.name === EXPLORATION_TOOL_NAMES.FETCH_REFERENCE_IMAGE && toolResult?.ok && toolResult?.imagePath) {
-                    fetchedForPreview.push(toolResult.imagePath);
-                }
-            } catch (err) {
-                if (abortSignal?.aborted) {
+        let activeToolSecId = '';
+        let executedTurn;
+        try {
+            executedTurn = await executeToolTurn(response, {
+                tools,
+                allowedNames,
+                abortSignal,
+                formatValidationError: (msg) => ({ ok: false, error: msg }),
+                formatExecutionError: (err) => ({ ok: false, error: String(err?.message || err) }),
+                beforeCall: (call) => {
+                    const toolSecId = `${roundId}_tool_${call.id}`;
+                    activeToolSecId = toolSecId;
+                    const argsText = JSON.stringify(call.args ?? {});
+                    if (runStore && runId) {
+                        runStore.ensureSection?.({
+                            runId,
+                            roundId,
+                            section: {
+                                id: toolSecId,
+                                kind: 'tool',
+                                title: `${call.name}`,
+                                meta: { callId: call.id, name: call.name },
+                            },
+                        });
+                        runStore.appendToSection?.({
+                            runId,
+                            roundId,
+                            sectionId: toolSecId,
+                            delta: `Args: ${argsText}`,
+                        });
+                    }
+                },
+                execute: async (call) => {
+                    const toolResult = await executeExplorationToolCall(
+                        { id: call.id, name: call.name, args: call.args },
+                        { context, profileStore, sourcePolicy, media, abortSignal },
+                    );
+                    if (call.name === EXPLORATION_TOOL_NAMES.SAVE_CHARACTER_PROFILE && toolResult?.savedProfile) {
+                        savedById.set(toolResult.savedProfile.id, toolResult.savedProfile);
+                    }
+                    if (visualInspection && call.name === EXPLORATION_TOOL_NAMES.FETCH_REFERENCE_IMAGE && toolResult?.ok && toolResult?.imagePath) {
+                        fetchedForPreview.push(toolResult.imagePath);
+                    }
+                    return toolResult;
+                },
+                afterCall: (outcome) => {
+                    const toolSecId = `${roundId}_tool_${outcome.id}`;
+                    const isError = !outcome.ok;
                     onTrace?.({
-                        type: 'round_end',
+                        type: 'tool_result',
                         roundIndex,
-                        status: 'aborted',
-                        error: String(err?.message || err),
+                        callId: outcome.id,
+                        name: outcome.name,
+                        args: outcome.call?.args ?? {},
+                        result: outcome.result,
+                        isError,
                     });
                     if (runStore && runId) {
-                        runStore.setSectionStatus?.({ runId, roundId, sectionId: toolSecId, status: 'aborted' });
-                        runStore.setRoundStatus?.({ runId, roundId, status: 'aborted' });
+                        runStore.appendToSection?.({
+                            runId,
+                            roundId,
+                            sectionId: toolSecId,
+                            delta: `\nResult: ${outcome.content}`,
+                        });
+                        runStore.setSectionStatus?.({
+                            runId,
+                            roundId,
+                            sectionId: toolSecId,
+                            status: isError ? 'failed' : 'done',
+                        });
                     }
-                    throw err;
+                },
+            });
+        } catch (err) {
+            if (abortSignal?.aborted) {
+                onTrace?.({
+                    type: 'round_end',
+                    roundIndex,
+                    status: 'aborted',
+                    error: String(err?.message || err),
+                });
+                if (runStore && runId) {
+                    if (activeToolSecId) {
+                        runStore.setSectionStatus?.({ runId, roundId, sectionId: activeToolSecId, status: 'aborted' });
+                    }
+                    runStore.setRoundStatus?.({ runId, roundId, status: 'aborted' });
                 }
-                isError = true;
-                toolResult = { ok: false, error: String(err?.message || err) };
             }
-
-            onTrace?.({
-                type: 'tool_result',
-                roundIndex,
-                callId,
-                name: rawCall.name,
-                args: rawCall.args ?? {},
-                result: toolResult,
-                isError,
-            });
-
-            if (runStore && runId) {
-                const resultText = typeof toolResult === 'string' ? toolResult : JSON.stringify(toolResult);
-                runStore.appendToSection?.({
-                    runId,
-                    roundId,
-                    sectionId: toolSecId,
-                    delta: `\nResult: ${resultText}`,
-                });
-                runStore.setSectionStatus?.({
-                    runId,
-                    roundId,
-                    sectionId: toolSecId,
-                    status: isError ? 'failed' : 'done',
-                });
-            }
-
-            executedCalls.push({
-                id: callId,
-                name: rawCall.name,
-                args: rawCall.args,
-                result: toolResult,
-                raw: rawCall?.raw,
-                signature: rawCall?.signature,
-                extra_content: rawCall?.extra_content,
-            });
+            throw err;
         }
 
-        appendStandardToolRoundMessages(taskMessages, executedCalls, assistantText, {
-            reasoning,
-            signature: response?.signature,
-            reasoningBlocks: response?.reasoningBlocks,
-            reasoningDetails: response?.reasoningDetails,
-            nativeParts: response?.nativeParts,
-            nativeContentBlocks: response?.nativeContentBlocks,
-            responsesOutputItems: response?.responsesOutputItems,
-        });
+        taskMessages.push(executedTurn.assistantMessage, ...executedTurn.toolMessages);
 
         if (visualInspection && fetchedForPreview.length > 0) {
             const previewParts = [];

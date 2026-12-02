@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { syncError } from '../errors.js';
 import { setDirtyListener } from '../in-progress-gate.js';
-import { closeSyncSessionsFor } from '../session.js';
+import { closeSyncSessionsFor, revokePairingCodesFor } from '../session.js';
 import { readRegistry, recordLastSync, removeBackendCompletely, resolveDeviceLabel } from '../state.js';
 import { createConflictPolicy } from './conflict-policy.js';
 import { runSyncCycle } from './cycle.js';
@@ -34,11 +34,12 @@ const MS_PER_SECOND = 1000;
  *   makeIncomingBackend: (owner: SyncOwner, backendId: string, entry: object) => object | null,
  *   listOwners: () => Promise<SyncOwner[]>,
  *   getEngine: () => object,
+ *   onBackendRemoved?: (owner: SyncOwner, backendId: string) => Promise<void> | void,
  *   timers?: { setTimeout: Function, clearTimeout: Function },
  *   now?: () => number,
  * }} deps
  */
-export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, getEngine, timers = { setTimeout, clearTimeout }, now = Date.now }) {
+export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, getEngine, onBackendRemoved, timers = { setTimeout, clearTimeout }, now = Date.now }) {
     const states = new Map();
     const locks = new Map();
     const owners = new Map();
@@ -435,12 +436,16 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
         for (const token of state.controls.splice(0)) token.reject(unknown(backendId));
         changed(state);
         closeSyncSessionsFor({ userRoot: owner.userRoot, peerId: backendId });
+        revokePairingCodesFor({ handle: owner.handle, peerId: backendId });
         state.removal = (async () => {
             while (state.operations || state.activeControl) await waitForChange(state);
             await withShadowLock(owner.userRoot, backendId, () => removeBackendCompletely({ userRoot: owner.userRoot, backendId }));
             if (!(await readRegistry({ userRoot: owner.userRoot })).backends[backendId]) {
                 const key = keyOf(owner.userRoot, backendId);
                 if (states.get(key) === state) states.delete(key);
+            }
+            if (typeof onBackendRemoved === 'function') {
+                await onBackendRemoved(owner, backendId);
             }
         })();
         return state.removal;

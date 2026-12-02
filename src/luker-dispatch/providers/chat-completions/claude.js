@@ -10,6 +10,7 @@ import { SECRET_KEYS } from '../../../endpoints/secrets.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import {
     convertClaudeMessages,
+    convertTrailingClaudeAssistantToUser,
     cachingAtDepthForClaude,
     getPromptNames,
     calculateClaudeBudgetTokens,
@@ -29,8 +30,9 @@ import {
     getConfigValue,
 } from '../../../util.js';
 import {
-    resolveClaudeModelCapabilities,
-    validateClaudeRequestCapabilities,
+    resolveModelCapabilities,
+    resolveReasoningEffort,
+    validateChatRequest,
 } from '../../../../public/scripts/lib/provider-capabilities.js';
 import {
     isStringSchemaNode,
@@ -111,14 +113,14 @@ export async function dispatchClaude(ctx) {
             getPromptNames({ body }),
         );
         const enableAdaptiveThinking = getConfigValue('claude.enableAdaptiveThinking', true, 'boolean');
-        const caps = resolveClaudeModelCapabilities(body.model, { enableAdaptiveThinking });
-        const useThinking = caps.supportsThinking;
-        const useWebSearch = caps.supportsWebSearch && Boolean(body.enable_web_search);
+        const caps = resolveModelCapabilities(body.model, { source: 'claude', enableAdaptiveThinking });
+        const useThinking = caps.reasoning.mode === 'adaptive' || caps.reasoning.mode === 'thinking_budget';
+        const useWebSearch = caps.tools.webSearch === 'supported' && Boolean(body.enable_web_search);
         const isLimitedSampling = caps.limitedSampling;
-        const useVerbosity = caps.supportsVerbosity;
-        const noPrefillModel = caps.noPrefill;
-        const isAdaptiveModel = caps.adaptiveThinking;
-        const noSamplingModel = caps.noSampling;
+        const useVerbosity = caps.reasoning.supportsVerbosity;
+        const noPrefillModel = caps.prefill === 'unsupported';
+        const isAdaptiveModel = caps.reasoning.mode === 'adaptive';
+        const noSamplingModel = caps.params.temperature === 'unsupported';
         let fixThinkingPrefill = false;
 
         const stopSequences = [];
@@ -179,7 +181,7 @@ export async function dispatchClaude(ctx) {
             const isOfficialAnthropicApi = parsedApiUrl.hostname === 'api.anthropic.com';
             const toolChoicePermitsPreview = toolChoice?.type !== 'none'
                 && (toolChoice?.type !== 'tool' || toolChoice.name === preview?.name);
-            if (Boolean(body.stream) && caps.supportsEagerInputStreaming && isOfficialAnthropicApi && preview && toolChoicePermitsPreview) {
+            if (Boolean(body.stream) && caps.tools.eagerInputStreaming && isOfficialAnthropicApi && preview && toolChoicePermitsPreview) {
                 const targetTool = functionTools.find(tool => tool.name === preview.name);
                 const leafSchema = resolveSchemaPropertyAtPath(targetTool?.input_schema, preview.path);
                 if (targetTool && isStringSchemaNode(leafSchema)) {
@@ -194,7 +196,7 @@ export async function dispatchClaude(ctx) {
 
         let forcedLegacyJsonTool = false;
         if (body.json_schema) {
-            if (caps.supportsNativeStructuredOutput) {
+            if (caps.tools.nativeStructuredOutput) {
                 // Claude 4.1+/4.5+/4.6+/4.7+/5+ support native structured outputs via output_config.format.
                 requestBody.output_config ??= {};
                 requestBody.output_config.format = {
@@ -244,11 +246,11 @@ export async function dispatchClaude(ctx) {
 
         const budgetTokens = calculateClaudeBudgetTokens(requestBody.max_tokens, reasoningToken, requestBody.stream, isAdaptiveModel);
 
-        if (reasoningToken === 'off' && caps.canDisableThinking && !caps.alwaysThinking) {
-            if (caps.offThinkingMode === 'between_tools') {
+        if (reasoningToken === 'off' && caps.reasoning.canDisable && !caps.reasoning.alwaysOn) {
+            if (caps.reasoning.offBehavior === 'between_tools') {
                 fixThinkingPrefill = true;
                 requestBody.thinking = { type: 'between_tools' };
-            } else if (caps.offThinkingMode === 'omit') {
+            } else if (caps.reasoning.offBehavior === 'omit') {
                 // Thinking is off by default on these models; send nothing.
             } else {
                 fixThinkingPrefill = true;
@@ -261,7 +263,7 @@ export async function dispatchClaude(ctx) {
                 requestBody.thinking.display = 'summarized';
             }
             requestBody.output_config ??= {};
-            requestBody.output_config.effort = budgetTokens;
+            requestBody.output_config.effort = resolveReasoningEffort(budgetTokens, caps) ?? budgetTokens;
             delete requestBody.temperature;
             delete requestBody.top_p;
             delete requestBody.top_k;
@@ -279,7 +281,7 @@ export async function dispatchClaude(ctx) {
             delete requestBody.top_p;
             delete requestBody.top_k;
         } else if (effectiveUseThinking && includeReasoning && (reasoningToken === 'auto' || reasoningToken === 'off')
-            && caps.defaultThinkingRequiresDisplay) {
+            && caps.reasoning.defaultRequiresDisplay) {
             // These families think by default; readable summaries require an explicit display request.
             fixThinkingPrefill = true;
             requestBody.thinking = { type: 'adaptive', display: 'summarized' };
@@ -290,13 +292,18 @@ export async function dispatchClaude(ctx) {
             : null;
         const isPauseTurnResume = Boolean(body.claude_pause_turn_continuation);
         if ((fixThinkingPrefill || noPrefillModel) && !isPauseTurnResume && lastClaudeMessage?.role === 'assistant') {
-            lastClaudeMessage.role = 'user';
+            convertTrailingClaudeAssistantToUser(convertedPrompt.messages);
         }
 
         if (useVerbosity && body.verbosity && !requestBody.output_config?.effort) {
-            betaHeaders.push('effort-2025-11-24');
+            if (caps.reasoning.requiresEffortBetaHeader) {
+                betaHeaders.push('effort-2025-11-24');
+            }
             requestBody.output_config ??= {};
-            requestBody.output_config.effort = body.verbosity;
+            const supportsXhigh = Boolean(caps.reasoning.effortLevels?.includes('xhigh'));
+            requestBody.output_config.effort = (body.verbosity === 'xhigh' && !supportsXhigh)
+                ? 'high'
+                : body.verbosity;
         }
 
         if (betaHeaders.length) {
@@ -305,7 +312,8 @@ export async function dispatchClaude(ctx) {
 
         applyAdditionalParameters(requestBody, additionalHeaders, body);
 
-        const capabilityConflict = validateClaudeRequestCapabilities({
+        const capabilityConflict = validateChatRequest({
+            source: 'claude',
             model: body.model,
             thinking: requestBody.thinking,
             toolChoice: requestBody.tool_choice,

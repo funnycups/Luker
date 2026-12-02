@@ -15,6 +15,7 @@ import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI } from '../_lib/page.js';
+import { readCodeEditorText } from '../_lib/code-editor.js';
 import { openOrchestratorSkillManager } from '../_lib/ui-orchestrator.js';
 
 let server, mock;
@@ -56,7 +57,8 @@ test.describe('#144 — skill editor "+ New file" with an existing path', () => 
         await row.waitFor({ state: 'visible', timeout: 15_000 });
         await row.locator('[data-skill-action="edit"]').click();
 
-        await expect(page.locator('.popup:visible [data-editor-textarea]').last()).toHaveValue(SKILL_MD, { timeout: 15_000 });
+        const editor = page.locator('.popup:visible [data-editor-code]').last();
+        await expect.poll(() => readCodeEditorText(editor), { timeout: 15_000 }).toBe(SKILL_MD);
         await page.locator('.popup:visible [data-editor-action="new-file"]').last().click();
 
         const input = page.locator('dialog.popup[open] .popup-input').last();

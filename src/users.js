@@ -26,6 +26,8 @@ import { getStorageEngine } from './storage/index.js';
 import { ENGINE_META_ENTRY, ENGINE_DUMP_ENTRY } from './storage/engine-backup-entries.js';
 import { classifyBackupDirEntry } from './storage/migration/selection-mapping.js';
 import { getInitialSeenVersionFields } from './whats-new.js';
+import { appendExtensionDirectoryToArchive } from './git/safe-git-archive.js';
+import { isStagingEntryName } from './sync/staging.js';
 
 export const KEY_PREFIX = 'user:';
 const AVATAR_PREFIX = 'avatar:';
@@ -1486,7 +1488,7 @@ function collectMatchingDirectoryFiles(rootDirectory, match) {
     const walk = (currentDir, relPrefix) => {
         const entries = fs.readdirSync(currentDir, { withFileTypes: true });
         for (const entry of entries) {
-            if (entry.isSymbolicLink()) {
+            if (entry.isSymbolicLink() || isStagingEntryName(entry.name)) {
                 continue;
             }
             const fullPath = path.join(currentDir, entry.name);
@@ -1547,15 +1549,30 @@ export async function createBackupArchive(handle, response, selectionInput = und
     console.info('Backup requested for', handle, selection);
     const archive = archiver('zip');
 
+    const onResponseClose = () => {
+        if (!response.writableFinished) {
+            archive.unpipe(response);
+            archive.destroy();
+        }
+    };
+
     archive.on('error', function (err) {
-        response.status(500).send({ error: err.message });
+        response.off?.('close', onResponseClose);
+        if (!response.headersSent) {
+            response.status(500).send({ error: err.message });
+        } else if (!response.destroyed && !response.writableEnded) {
+            response.destroy(err);
+        }
     });
 
     // Log archive size when the source stream has been fully drained.
     // Do not force-close the HTTP response here; the pipe lifecycle handles it.
     archive.on('end', function () {
+        response.off?.('close', onResponseClose);
         console.info(`Archive wrote ${archive.pointer()} bytes`);
     });
+
+    response.once?.('close', onResponseClose);
 
     const timestamp = generateTimestamp();
 
@@ -1609,15 +1626,25 @@ export async function createBackupArchive(handle, response, selectionInput = und
         archive.file(filePath, { name: archivePath });
     }
 
+    const extensionDirectories = new Set([
+        path.resolve(directories.extensions),
+        path.resolve(PUBLIC_DIRECTORIES.globalExtensions),
+    ]);
+
     for (const directoryPath of targets.directories) {
         if (!fs.existsSync(directoryPath) || !fs.statSync(directoryPath).isDirectory()) {
             continue;
         }
 
         const archivePath = getBackupArchivePath(directories.root, directoryPath);
-        archive.directory(directoryPath, archivePath, (entry) => (
-            hasGitMetadataSegment(entry.name) ? false : entry
-        ));
+        if (extensionDirectories.has(path.resolve(directoryPath))) {
+            appendExtensionDirectoryToArchive(archive, directoryPath, archivePath);
+        } else {
+            archive.directory(directoryPath, archivePath, (entry) => {
+                const segments = String(entry.name || '').split(/[\\/]+/);
+                return (hasGitMetadataSegment(entry.name) || segments.some(isStagingEntryName)) ? false : entry;
+            });
+        }
     }
 
     for (const { directory, match } of targets.filteredDirectories) {
@@ -1656,6 +1683,40 @@ async function getAllUsers() {
 export async function getAllEnabledUsers() {
     const users = await getAllUsers();
     return users.filter(x => x.enabled);
+}
+
+/**
+ * Strips credential fields from a user record.
+ * @param {User} user Raw user record
+ * @returns {{ handle: string, name: string, created: number, enabled: boolean, admin: boolean }}
+ */
+function sanitizeUserProfile(user) {
+    return {
+        handle: user.handle,
+        name: user.name,
+        created: user.created,
+        enabled: Boolean(user.enabled),
+        admin: Boolean(user.admin),
+    };
+}
+
+/**
+ * Looks up a sanitized user profile by handle without returning password or salt fields.
+ * @param {string} handle User handle
+ * @returns {Promise<{ handle: string, name: string, created: number, enabled: boolean, admin: boolean } | null>}
+ */
+export async function getUserByHandle(handle) {
+    if (typeof handle !== 'string' || !handle.trim()) {
+        return null;
+    }
+
+    if (!ENABLE_ACCOUNTS) {
+        return handle === DEFAULT_USER.handle ? sanitizeUserProfile(DEFAULT_USER) : null;
+    }
+
+    /** @type {User | undefined} */
+    const user = await storage.getItem(toKey(handle));
+    return user ? sanitizeUserProfile(user) : null;
 }
 
 /**

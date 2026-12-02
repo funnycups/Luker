@@ -11,9 +11,8 @@ import {
     switchControl,
 } from '../../../../lens-shared/ui.js';
 import {
-    appendStandardToolRoundMessages,
-    makeRuntimeToolCallId,
-    requestToolCallsWithRetry,
+    executeToolTurn,
+    requestToolTurn,
 } from '../../../../lib/iter-tool-calling.js';
 import { hydrateMessagesForLlm } from '../../../../lib/multimodal-messages.js';
 import {
@@ -30,6 +29,7 @@ import {
     formatCharacterProfileForAgent,
 } from '../../character-archive/store.js';
 import { filterReplayReferences, resolveCharacterReferenceMode } from '../../capabilities.js';
+import { resolveIllustrationLlmPreset } from '../../preset-ref.js';
 import { defaultLoadVisualPreviewDataUrl } from '../../exploration/agent.js';
 import { makeIllustrationId } from '../../illustration/presets.js';
 import { getPresetById, selectPreset } from '../../illustration/settings.js';
@@ -597,14 +597,11 @@ export function createStudioView(app) {
                 });
 
                 while (true) {
-                    const response = await requestToolCallsWithRetry(ctx, { toolCallRetryMax: 1 }, {
+                    const response = await requestToolTurn(ctx, { toolCallRetryMax: 1 }, {
                         taskMessages,
                         apiPresetName: preset.llm?.apiPresetName || '',
-                        llmPresetName: preset.llm?.llmPresetName || '',
+                        llmPresetName: resolveIllustrationLlmPreset(preset, ctx),
                         tools,
-                        allowedNames,
-                        allowNoToolCalls: true,
-                        includeAssistantText: true,
                         substituteMacros: true,
                         abortSignal: abortController.signal,
                     });
@@ -632,57 +629,44 @@ export function createStudioView(app) {
                     }
 
                     const roundImages = [];
-                    const toolResultsForPersist = [];
-                    const executedForHistory = [];
                     const generatedPathsForPreview = [];
-
-                    for (const call of calls) {
-                        const callId = String(call?.id || '').trim() || makeRuntimeToolCallId();
-                        let toolResult;
-                        let generatedImage = null;
-                        try {
+                    const { assistantMessage, toolMessages, outcomes } = await executeToolTurn(response, {
+                        tools,
+                        allowedNames,
+                        abortSignal: abortController.signal,
+                        formatValidationError: (msg) => ({ status: 'failed', error: msg }),
+                        formatExecutionError: (toolErr) => ({ status: 'failed', error: String(toolErr?.message || toolErr) }),
+                        execute: async (call) => {
                             const out = await executeSingleStudioTool(call, {
                                 loraState,
                                 capabilities,
                                 imageBackend,
                                 signal: abortController.signal,
                             });
-                            toolResult = out.toolResult;
-                            generatedImage = out.generatedImage;
-                        } catch (toolErr) {
-                            if (abortController.signal.aborted) {
-                                throw toolErr;
+                            if (out.generatedImage) {
+                                roundImages.push(out.generatedImage);
+                                if (out.generatedImage.status === 'ready' && out.generatedImage.imageUrl && turnSession.visualReview) {
+                                    generatedPathsForPreview.push(out.generatedImage.imageUrl);
+                                }
                             }
-                            toolResult = { status: 'failed', error: String(toolErr?.message || toolErr) };
-                        }
-                        const serialized = typeof toolResult === 'string' ? toolResult : JSON.stringify(toolResult);
-                        toolResultsForPersist.push({ tool_call_id: callId, content: serialized });
-                        executedForHistory.push({
-                            id: callId,
-                            name: call.name,
-                            args: call.args,
-                            result: toolResult,
-                            raw: call?.raw,
-                            signature: call?.signature,
-                            extra_content: call?.extra_content,
-                        });
-                        if (generatedImage) {
-                            roundImages.push(generatedImage);
-                            if (generatedImage.status === 'ready' && generatedImage.imageUrl && turnSession.visualReview) {
-                                generatedPathsForPreview.push(generatedImage.imageUrl);
-                            }
-                        }
-                    }
+                            return out.toolResult;
+                        },
+                    });
+
+                    const toolResultsForPersist = outcomes.map(outcome => ({
+                        tool_call_id: outcome.id,
+                        content: outcome.content,
+                    }));
 
                     appendStudioAssistantTurn(turnSession, {
                         text: assistantText,
-                        toolCalls: calls.map((c, idx) => ({
-                            id: toolResultsForPersist[idx].tool_call_id,
-                            name: c.name,
-                            arguments: c.args,
-                            raw: c?.raw,
-                            signature: c?.signature,
-                            extra_content: c?.extra_content,
+                        toolCalls: outcomes.map(outcome => ({
+                            id: outcome.id,
+                            name: outcome.name,
+                            arguments: outcome.call?.args,
+                            raw: outcome.call?.raw,
+                            signature: outcome.call?.signature,
+                            extra_content: outcome.call?.extra_content,
                         })),
                         toolResults: toolResultsForPersist,
                         images: roundImages,
@@ -699,15 +683,7 @@ export function createStudioView(app) {
                         selectedImageId = roundImages.at(-1).id;
                     }
 
-                    appendStandardToolRoundMessages(taskMessages, executedForHistory, assistantText, {
-                        reasoning: response?.reasoning,
-                        signature: response?.signature,
-                        reasoningBlocks: response?.reasoningBlocks,
-                        reasoningDetails: response?.reasoningDetails,
-                        nativeParts: response?.nativeParts,
-                        nativeContentBlocks: response?.nativeContentBlocks,
-                        responsesOutputItems: response?.responsesOutputItems,
-                    });
+                    taskMessages.push(assistantMessage, ...toolMessages);
 
                     if (turnSession.visualReview && generatedPathsForPreview.length > 0) {
                         const previewParts = [];
@@ -1109,6 +1085,8 @@ export function createStudioView(app) {
                     ? h('img', {
                         src: selected.imageUrl,
                         alt: selected.prompt,
+                        loading: 'lazy',
+                        decoding: 'async',
                         style: { width: '100%', borderRadius: 'var(--lw-r)', border: '1px solid var(--lw-border-strong)' },
                     })
                     : h('div', { class: 'sdlens-pre', text: selected.error || i18n('Failed') }),
@@ -1152,7 +1130,7 @@ export function createStudioView(app) {
                     },
                 },
                 img.status === 'ready' && img.imageUrl
-                    ? h('img', { src: img.imageUrl, alt: img.prompt })
+                    ? h('img', { src: img.imageUrl, alt: img.prompt, loading: 'lazy', decoding: 'async' })
                     : h('div', { style: { padding: '8px', fontSize: '11px', color: 'var(--lw-danger)' }, text: img.error || i18n('Failed') })))));
     }
 

@@ -3,7 +3,7 @@
 .wbench .wb-src-head { position: relative; padding: 10px 12px 4px; }
 .wbench .wb-src-title { font-size: 12.5px; font-weight: 650; }
 .wbench .wb-src-close { position: absolute; right: 6px; top: 6px; }
-.wbench .wb-src-list { flex: 1; overflow: auto; padding: 2px 6px 6px; }
+.wbench .wb-src-list { flex: 1; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 2px 6px 6px; }
 .wbench .wb-src-group { padding: 7px 8px 2px; font-size: 11px; color: var(--wb-faint); }
 .wbench .wb-src-item { display: flex; align-items: center; gap: 8px; padding: 3.5px 8px; border-radius: var(--wb-r-sm); font-size: 12px; }
 .wbench .wb-src-st { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--wb-accent); }
@@ -15,13 +15,13 @@
 .wbench .wb-src-foot { padding: 6px 8px 10px; }
 .wbench .wb-src-toggle { display: none; }
 
-.wbench .wb-chat { flex: 1 1 0%; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow-x: hidden; overflow-y: auto; }
-.wbench .wb-chat-head { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 9px 14px; border-bottom: 1px solid var(--wb-border); }
+.wbench .wb-chat { flex: 1 1 0%; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--wb-surface); }
+.wbench .wb-chat-head { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 9px 14px; border-bottom: 1px solid var(--wb-border); background: var(--wb-surface); }
 .wbench .wb-chat-title { font-weight: 650; }
 .wbench .wb-chat-hist { width: auto; max-width: 200px; }
 .wbench .wb-chat-del { color: var(--wb-faint); }
 .wbench .wb-chat-del:hover { color: var(--wb-danger); background: var(--wb-danger-soft); }
-.wbench .wb-chat-body { flex: 1 1 0%; min-height: 0; overflow: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+.wbench .wb-chat-body { flex: 1 1 0%; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; background: var(--wb-surface); padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
 .wbench .wb-chat-body > * { flex-shrink: 0; }
 .wbench .wb-msg-me { align-self: flex-end; max-width: 78%; padding: 9px 13px; border-radius: 12px 12px 4px 12px; background: var(--wb-accent-soft); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .wbench .wb-msg-ai { max-width: 94%; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; line-height: 1.7; }
@@ -50,7 +50,7 @@
 .wbench .wb-md th { text-align: left; font-weight: 500; color: var(--wb-faint); background: var(--wb-surface-2); padding: 6px 10px; }
 .wbench .wb-md td { padding: 6px 10px; border-top: 1px solid var(--wb-border); font-variant-numeric: tabular-nums; }
 
-.wbench .wb-composer { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 12px; border-top: 1px solid var(--wb-border); }
+.wbench .wb-composer { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 12px; border-top: 1px solid var(--wb-border); background: var(--wb-surface); }
 .wbench .wb-chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
 .wbench .wb-chip { flex: none; height: 26px; padding: 0 10px; border: 1px solid var(--wb-border); border-radius: 999px; background: var(--wb-surface); color: var(--wb-muted); font-size: 12px; cursor: pointer; white-space: nowrap; }
 .wbench .wb-chip:hover { color: var(--wb-text); border-color: var(--wb-border-strong); }
@@ -78,6 +78,7 @@
 .wbench.is-compact .wb-chat-new { padding: 0 8px; }
 .wbench.is-compact .wb-composer { gap: 6px; padding: 8px 10px 10px; }
 
+.wbench.is-short .wb-chat { overflow-y: auto; overscroll-behavior: contain; }
 .wbench.is-compact.is-short .wb-chat-head { padding: 4px 8px; gap: 4px 6px; }
 .wbench.is-compact.is-short .wb-chat-head .lw-seg-btn { height: 28px; padding: 0 9px; font-size: 12px; }
 .wbench.is-compact.is-short .wb-chat-head .lw-btn.is-sm { height: 28px; padding: 0 9px; font-size: 12px; }

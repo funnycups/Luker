@@ -1,6 +1,9 @@
 name: ✅ Pull Request Checks
 
 on:
+  push:
+    branches:
+      - release
   pull_request:
     types: [opened, synchronize, reopened]
 

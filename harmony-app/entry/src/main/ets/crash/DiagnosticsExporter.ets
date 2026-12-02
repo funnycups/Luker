@@ -7,6 +7,7 @@ import { fileUri } from '@kit.CoreFileKit';
 import { common, bundleManager } from '@kit.AbilityKit';
 import { getBackendStatus } from 'libnode_ctl.so';
 import { readAll, StoredReport } from './CrashReportStore';
+import { readStartupDiagnostics, STARTUP_DIAGNOSTICS_FILE } from './StartupDiagnosticsStore';
 import { BackendManager } from '../BackendManager';
 
 const TAIL_BYTES: number = 512 * 1024;
@@ -131,6 +132,18 @@ export async function exportTo(context: common.UIAbilityContext): Promise<string
   ensureDir(staging + '/node');
 
   writeText(staging + '/summary.txt', buildSummary(filesDir));
+
+  const startupSnapshot: string | null = readStartupDiagnostics(filesDir);
+  const stagedStartupPath: string = staging + '/' + STARTUP_DIAGNOSTICS_FILE;
+  if (startupSnapshot !== null) {
+    writeText(stagedStartupPath, startupSnapshot);
+  } else {
+    try {
+      fs.unlinkSync(stagedStartupPath);
+    } catch {
+      // absent
+    }
+  }
 
   const reports: StoredReport[] = readAll(filesDir);
   for (let i = 0; i < reports.length; i++) {

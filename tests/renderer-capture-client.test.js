@@ -41,6 +41,21 @@ describe('renderer capture client', () => {
         expect(fetchMock).toHaveBeenCalledWith('/api/debug/capture/heap', { method: 'POST', headers });
     });
 
+    test('posts a backend node heap capture and reads node memory stats', async () => {
+        fetchMock
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ name: 'luker-node-heap-1.heapsnapshot', bytes: 100 }) })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ memoryUsage: { rss: 1024 } }) });
+
+        const client = await loadClient();
+        const snap = await client.requestNodeHeapSnapshot();
+        const mem = await client.readNodeMemoryStats();
+
+        expect(snap).toEqual({ name: 'luker-node-heap-1.heapsnapshot', bytes: 100 });
+        expect(mem).toEqual({ memoryUsage: { rss: 1024 } });
+        expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/debug/capture/node-heap', { method: 'POST', headers });
+        expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/debug/capture/memory', { headers });
+    });
+
     test('posts the trace start and the trace stop', async () => {
         fetchMock.mockResolvedValue({ ok: true, json: async () => ({ name: 't.json' }) });
 

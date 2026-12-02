@@ -140,7 +140,7 @@ export async function buildOrchSnapshot(ctx, deps = {}) {
         presetName,
         agents,
         hasCapsule: Boolean(capsule?.injectedText),
-        capsuleFloor: capsule?.anchorPlayableFloor || 0,
+        capsuleFloor: capsule?.anchorFloor || 0,
         lastRun: latestView ? {
             runId: latestView.runId,
             status: displayStatus(latest.status, latest.error),
@@ -221,7 +221,7 @@ export function createOrchAskProvider(getCtx = () => globalThis.Luker?.getContex
                 if (!settings) return { error: i18n('Orchestrator is not installed') };
                 if (part === 'capsule') {
                     const entry = deps.getLatestOrchestrationEntry?.(c);
-                    return entry ? { floor: entry.anchorPlayableFloor, text: entry.injectedText } : { empty: true };
+                    return entry ? { floor: entry.anchorFloor, text: entry.injectedText } : { empty: true };
                 }
                 if (part === 'profile') {
                     return resolveProfileSummary(c, settings, deps);

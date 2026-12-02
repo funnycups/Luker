@@ -32,8 +32,6 @@ export async function dispatchSdDrawthings(ctx) {
     ctx.inspection.startImage(extractImageMeta('drawthings', body));
 
     try {
-        console.debug('SD DrawThings API request:', body);
-
         const url = new URL(body.url);
         url.pathname = '/sdapi/v1/txt2img';
 
@@ -42,6 +40,8 @@ export async function dispatchSdDrawthings(ctx) {
         delete upstream.url;
         delete upstream.auth;
         const authHeader = getBasicAuthHeader(body.auth);
+
+        console.debug('SD DrawThings API request:', upstream);
 
         ctx.inspection.attach(url, body.auth || '');
         const result = await ctx.fetch(url, {

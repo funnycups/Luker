@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FsEngine } from '../../../src/storage/engines/fs-engine.js';
+import { ChatRepo } from '../../../src/storage/repositories/chat-repo.js';
+import { parseChatDocument } from '../../../src/storage/engines/chat-record.js';
+import { ConflictError, UnreadableResourceError } from '../../../src/storage/errors.js';
 import { currentScopeForResources } from '../../harness/storage-scope.js';
 
 describe('FsEngine chat handler — selected document validation', () => {
@@ -422,5 +425,224 @@ describe('FsEngine chat handler — filesystems that deny hard links', () => {
             movedMessages: [{ name: 'U', is_user: true, mes: 'route message' }],
             movedState: { version: 1 },
         });
+    });
+});
+
+describe('ChatRepo unreadable recovery, BOM, and patchState', () => {
+    let tmpDir, userDir, chatsDir, engine, repo;
+    const handle = 'u';
+
+    beforeEach(async () => {
+        tmpDir = (await currentScopeForResources().directory('luker-fs-chat-recovery')).path;
+        userDir = path.join(tmpDir, handle);
+        chatsDir = path.join(userDir, 'chats', 'TestChar');
+        fs.mkdirSync(chatsDir, { recursive: true });
+        engine = new FsEngine({
+            directoriesByHandle: () => ({
+                root: userDir,
+                chats: path.join(userDir, 'chats'),
+                groupChats: path.join(userDir, 'group chats'),
+            }),
+        });
+        repo = new ChatRepo({ engine });
+    });
+
+    const chatKey = (overrides = {}) => ({
+        kind: 'chat', handle, charDir: 'TestChar', name: 'chat1',
+        isGroup: false, groupId: undefined, ...overrides,
+    });
+    const chatFile = (name) => path.join(chatsDir, `${name}.jsonl`);
+    const plant = (name, raw) => fs.writeFileSync(chatFile(name), raw);
+
+    test('getResource throws UnreadableResourceError for corrupt or empty chat files without altering bytes', async () => {
+        const cases = [
+            ['corrupt-header', '{not json\n', /corrupt-header\.jsonl line 1: invalid JSON$/],
+            ['empty-file', '', /empty-file\.jsonl: empty file$/],
+            ['header-array', `${JSON.stringify([1, 2, 3])}\n`, /header-array\.jsonl line 1: expected an object$/],
+            ['corrupt-body', `${JSON.stringify({ chat_metadata: {} })}\n{not json\n`, /corrupt-body\.jsonl line 2: invalid JSON$/],
+        ];
+        for (const [name, raw] of cases) plant(name, raw);
+
+        for (const [name, , msgPattern] of cases) {
+            const filePath = chatFile(name);
+            const original = fs.readFileSync(filePath);
+            const error = await engine.withTransaction(handle, tx => tx.getResource(chatKey({ name }))).catch(e => e);
+            expect(error).toBeInstanceOf(UnreadableResourceError);
+            expect(error.code).toBe('unreadable_resource');
+            expect(error.kind).toBe('chat');
+            expect(error.message).toMatch(msgPattern);
+            expect(fs.readFileSync(filePath)).toEqual(original);
+        }
+    });
+
+    test('parseChatDocument throws UnreadableResourceError for malformed JSON or invalid document shape', () => {
+        const key = chatKey({ name: 'bad-doc' });
+        for (const raw of ['{not json', JSON.stringify({ header: [1], body: [] }), JSON.stringify({ header: {}, body: 'not-array' })]) {
+            let caught;
+            try {
+                parseChatDocument(raw, key);
+            } catch (e) {
+                caught = e;
+            }
+            expect(caught).toBeInstanceOf(UnreadableResourceError);
+            expect(caught.code).toBe('unreadable_resource');
+            expect(caught.kind).toBe('chat');
+        }
+    });
+
+    test('repo.get parses valid JSONL chat files with a leading UTF-8 BOM', async () => {
+        const header = { user_name: 'U', character_name: 'TestChar', chat_metadata: { integrity: 'bom-int-1' } };
+        const message = { name: 'U', is_user: true, mes: 'hello with bom' };
+        plant('bom-chat', `\uFEFF${JSON.stringify(header)}\n${JSON.stringify(message)}\n`);
+
+        const got = await repo.get(handle, 'TestChar', 'bom-chat');
+        expect(got).not.toBeNull();
+        expect(got.header).toEqual(header);
+        expect(got.body).toEqual([message]);
+        expect(got.integrity).toBe('bom-int-1');
+    });
+
+    test('repo.save overwrites empty and corrupt-header files when expectedIntegrity is null, and refuses with UnreadableResourceError when non-null', async () => {
+        plant('empty-file', '');
+        plant('corrupt-header', '{not json\n');
+        const fixedNow = 1700000000000;
+        const putRecords = [];
+        const recordingEngine = {
+            withTransaction: (h, fn) => engine.withTransaction(h, (tx) => fn({
+                getResource: (k) => tx.getResource(k),
+                putResource: (k, record) => {
+                    putRecords.push(record);
+                    return tx.putResource(k, record);
+                },
+            })),
+        };
+        const clockedRepo = new ChatRepo({ engine: recordingEngine, now: () => fixedNow });
+
+        for (const name of ['empty-file', 'corrupt-header']) {
+            const filePath = chatFile(name);
+            const original = fs.readFileSync(filePath);
+            const err = await clockedRepo.save(
+                handle, 'TestChar', name,
+                { user_name: 'U', chat_metadata: {} },
+                [{ name: 'U', mes: 'should not overwrite' }],
+                'some-slug',
+            ).catch(e => e);
+            expect(err).toBeInstanceOf(UnreadableResourceError);
+            expect(fs.readFileSync(filePath)).toEqual(original);
+
+            putRecords.length = 0;
+            const { integrity } = await clockedRepo.save(
+                handle, 'TestChar', name,
+                { user_name: 'U', chat_metadata: {} },
+                [{ name: 'U', mes: `recovered ${name}` }],
+                null,
+            );
+            expect(typeof integrity).toBe('string');
+            expect(integrity.length).toBeGreaterThan(0);
+            expect(putRecords).toHaveLength(1);
+            expect(putRecords[0].createdAt).toBe(fixedNow);
+            expect(putRecords[0].updatedAt).toBe(fixedNow);
+
+            const recovered = await clockedRepo.get(handle, 'TestChar', name);
+            expect(recovered.header.user_name).toBe('U');
+            expect(recovered.body).toEqual([{ name: 'U', mes: `recovered ${name}` }]);
+            expect(recovered.integrity).toBe(integrity);
+            expect(recovered.updatedAt).toBe(fixedNow);
+        }
+    });
+
+    test('repo.save rejects non-null expectedIntegrity (including empty string) when existing chat has empty integrity, and succeeds with null', async () => {
+        plant('legacy-no-integrity', `${JSON.stringify({ user_name: 'U', chat_metadata: {} })}\n${JSON.stringify({ name: 'U', mes: 'legacy' })}\n`);
+        const loaded = await repo.get(handle, 'TestChar', 'legacy-no-integrity');
+        expect(loaded.integrity).toBe('');
+
+        const filePath = chatFile('legacy-no-integrity');
+        const original = fs.readFileSync(filePath);
+        for (const expected of ['some-slug', '']) {
+            const err = await repo.save(
+                handle, 'TestChar', 'legacy-no-integrity',
+                { user_name: 'U', chat_metadata: {} },
+                [{ name: 'U', mes: 'blocked' }],
+                expected,
+            ).catch(e => e);
+            expect(err).toBeInstanceOf(ConflictError);
+            expect(err.code).toBe('integrity_mismatch');
+            expect(err.details).toEqual({ expected, actual: '' });
+            expect(fs.readFileSync(filePath)).toEqual(original);
+        }
+
+        const { integrity } = await repo.save(
+            handle, 'TestChar', 'legacy-no-integrity',
+            { user_name: 'U', chat_metadata: {} },
+            [{ name: 'U', mes: 'upgraded' }],
+            null,
+        );
+        expect(typeof integrity).toBe('string');
+        expect(integrity.length).toBeGreaterThan(0);
+
+        const after = await repo.get(handle, 'TestChar', 'legacy-no-integrity');
+        expect(after.body).toEqual([{ name: 'U', mes: 'upgraded' }]);
+        expect(after.integrity).toBe(integrity);
+    });
+
+    test('repo.save with null expectedIntegrity rethrows non-UnreadableResourceError (e.g. unsafe symlink)', async () => {
+        const outside = path.join(tmpDir, 'outside.jsonl');
+        fs.writeFileSync(outside, 'keep-me');
+        fs.symlinkSync(outside, chatFile('linked-chat'));
+
+        await expect(
+            repo.save(handle, 'TestChar', 'linked-chat', { chat_metadata: {} }, [], null),
+        ).rejects.toThrow(/Unsafe chat entry/);
+        expect(fs.readFileSync(outside, 'utf8')).toBe('keep-me');
+    });
+
+    test('repo.patchState creates and updates sidecar state permissively even when parent chat does not exist', async () => {
+        const first = await repo.patchState(
+            handle, 'TestChar', 'orphan-chat', 'notes',
+            (seed) => ({ state: { ...seed, ok: true }, applied: 1 }),
+        );
+        expect(first).toEqual({
+            created: true,
+            state: { ok: true },
+            meta: { applied: 1 },
+        });
+        expect(await repo.getState(handle, 'TestChar', 'orphan-chat', 'notes')).toEqual({ ok: true });
+
+        const second = await repo.patchState(
+            handle, 'TestChar', 'orphan-chat', 'notes',
+            (seed) => ({ state: { ...seed, count: 2 }, applied: 1 }),
+        );
+        expect(second).toEqual({
+            created: false,
+            state: { ok: true, count: 2 },
+            meta: { applied: 1 },
+        });
+        expect(await repo.getState(handle, 'TestChar', 'orphan-chat', 'notes')).toEqual({ ok: true, count: 2 });
+    });
+
+    test('repo.patchState seeds {} for non-object existing sidecar and supports group chats', async () => {
+        fs.writeFileSync(path.join(chatsDir, 'orphan-chat.luker-state.arr.json'), '[1, 2, 3]');
+        const patchedArr = await repo.patchState(
+            handle, 'TestChar', 'orphan-chat', 'arr',
+            (seed) => ({ state: { ...seed, reset: true }, applied: 1 }),
+        );
+        expect(patchedArr).toEqual({
+            created: false,
+            state: { reset: true },
+            meta: { applied: 1 },
+        });
+        expect(await repo.getState(handle, 'TestChar', 'orphan-chat', 'arr')).toEqual({ reset: true });
+
+        const groupPatch = await repo.patchState(
+            handle, '', 'orphan-group', 'notes',
+            (seed) => ({ state: { ...seed, pinned: true }, applied: 1 }),
+            { isGroup: true, groupId: 'orphan-group' },
+        );
+        expect(groupPatch).toEqual({
+            created: true,
+            state: { pinned: true },
+            meta: { applied: 1 },
+        });
+        expect(await repo.getState(handle, '', 'orphan-group', 'notes', { isGroup: true, groupId: 'orphan-group' })).toEqual({ pinned: true });
     });
 });

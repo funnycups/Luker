@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, expect, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 import {
     createChatIntegrityStore,
     decideChatConflictRecovery,
@@ -279,5 +279,55 @@ describe('chat integrity snapshot & conflict recovery primitives', () => {
             { op: 'replace', path: '/3' },
         ])).toBe('replace /0, add /1, remove /2, +1 more');
         expect(summarizeAppendedMessages([{ is_user: true, mes: 'hi' }, { is_user: false, mes: 'yo' }])).toBe('append 2× (first: user)');
+    });
+
+    test('pruneInactiveSnapshots evicts inactive chats while retaining active and pending-force-overwrite targets', () => {
+        let active = soloTarget;
+        const store = createChatIntegrityStore({
+            getActiveTarget: () => active,
+            getLiveChatMetadata: () => ({ integrity: 'tok-active' }),
+        });
+
+        store.rememberMessageSnapshot(soloTarget, [{ mes: 'solo-msg' }]);
+        store.rememberMetadataSnapshot(soloTarget, { integrity: 'tok-solo' });
+        store.rememberMessageSnapshot(branchTarget, [{ mes: 'branch-msg' }]);
+        store.rememberMetadataSnapshot(branchTarget, { integrity: 'tok-branch' });
+        store.rememberMessageSnapshot(groupTarget, [{ mes: 'group-msg' }]);
+        store.rememberMetadataSnapshot(groupTarget, { integrity: 'tok-group' });
+        store.markTargetForForceOverwriteOnNextSave(groupTarget, 'conflict-pending');
+
+        active = branchTarget;
+        store.pruneInactiveSnapshots();
+
+        expect(store.getRawMessageSnapshot(branchTarget)).toEqual([{ mes: 'branch-msg' }]);
+        expect(store.getRawMetadataSnapshot(branchTarget)).toEqual({ integrity: 'tok-branch' });
+        expect(store.getRawMessageSnapshot(groupTarget)).toEqual([{ mes: 'group-msg' }]);
+        expect(store.getRawMetadataSnapshot(groupTarget)).toEqual({ integrity: 'tok-group' });
+        expect(store.getRawMessageSnapshot(soloTarget)).toBeNull();
+        expect(store.getRawMetadataSnapshot(soloTarget)).toBeNull();
+    });
+
+    test('takeOwnership stores detached wire-form snapshots without invoking clone while default mode still clones defensively', () => {
+        const cloneSpy = jest.fn((value) => JSON.parse(JSON.stringify(value)));
+        const store = createChatIntegrityStore({
+            getActiveTarget: () => soloTarget,
+            getLiveChatMetadata: () => ({ integrity: 'tok-active' }),
+            clone: cloneSpy,
+        });
+
+        const ownedMessages = [{ name: 'Alice', is_user: false, mes: 'hello' }];
+        const ownedMeta = { integrity: 'tok-owned', note: 'v1' };
+        store.rememberMessageSnapshot(soloTarget, ownedMessages, { takeOwnership: true });
+        store.rememberMetadataSnapshot(soloTarget, ownedMeta, { takeOwnership: true });
+
+        expect(cloneSpy).not.toHaveBeenCalled();
+        expect(store.getRawMessageSnapshot(soloTarget)).toBe(ownedMessages);
+        expect(store.getRawMetadataSnapshot(soloTarget)).toBe(ownedMeta);
+
+        const liveMessages = [{ name: 'Bob', is_user: true, mes: 'mutated-later' }];
+        store.rememberMessageSnapshot(branchTarget, liveMessages);
+        expect(cloneSpy).toHaveBeenCalledTimes(1);
+        expect(store.getRawMessageSnapshot(branchTarget)).not.toBe(liveMessages);
+        expect(store.getRawMessageSnapshot(branchTarget)).toEqual(liveMessages);
     });
 });

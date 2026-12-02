@@ -410,6 +410,21 @@ export async function createLanMigrationLink(handle, selection) {
     return response.json();
 }
 
+export async function selectLanMigrationAddress(token, address) {
+    const response = await fetch('/api/users/lan-migration/address', {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({ token, address }),
+    });
+
+    if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw Object.assign(new Error(data.error || 'Could not select migration listener address'), { code: data.code });
+    }
+
+    return response.json();
+}
+
 export function isLocalOnlyHostName(hostname) {
     const normalized = String(hostname || '').trim().toLowerCase();
     return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1' || normalized === '[::1]';
@@ -1093,6 +1108,25 @@ export async function requestSaveBackupConfig(config) {
         if (localized) error.message = localized;
         throw error;
     }
+}
+
+/**
+ * Prunes existing native backup files across all users using the active retention limits.
+ * @param {{ dryRun?: boolean }} [options] Prune options
+ * @returns {Promise<{
+ *   ok: boolean,
+ *   dryRun: boolean,
+ *   deletedCount: number,
+ *   freedBytes: number,
+ *   chatDeletedCount: number,
+ *   settingsDeletedCount: number,
+ *   usersProcessed: number,
+ *   limits: { numberOfBackups: number, maxTotalChatBackups: number },
+ * }>}
+ */
+export async function requestPruneBackups({ dryRun = false } = {}) {
+    const response = await postUserApi('/api/users/backups/prune', { dryRun: Boolean(dryRun) });
+    return response.json();
 }
 
 /**

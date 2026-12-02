@@ -179,3 +179,29 @@ test.each([false, true])('pre-snapshot preparation validates the main pack indep
         expect(await git.resolveRef({ ...args, ref: 'main' })).toBe(commit);
     } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test('pre-snapshot preparation resolves cross-pack REF_DELTA bases on demand without loose duplicates', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 's3-cross-pack-'));
+    try {
+        const paths = await ensureShadowRepo({ userRoot: root, peerId: 's3-one' });
+        const baseBody = Buffer.from('hello');
+        const baseOid = objectOid('blob', baseBody);
+        const packA = await buildPackFixture({ objects: [{ body: baseBody }] });
+        const packB = await buildPackFixture({
+            deltas: [refDelta(baseOid, Buffer.from([5, 6, 0x90, 5, 1, 33]))],
+            externalObjects: [{ type: 'blob', body: baseBody }],
+        });
+        const packdir = path.join(paths.gitDir, 'objects/pack');
+        const nameA = `pack-${packA.pack.subarray(-20).toString('hex')}`;
+        const nameB = `pack-${packB.pack.subarray(-20).toString('hex')}`;
+        await fs.writeFile(path.join(packdir, `${nameA}.pack`), packA.pack);
+        await fs.writeFile(path.join(packdir, `${nameA}.idx`), packA.index);
+        await fs.writeFile(path.join(packdir, `${nameB}.pack`), packB.pack);
+        await fs.writeFile(path.join(packdir, `${nameB}.idx`), packB.index);
+
+        await prepareLocalPackStore({ paths, withLocal: fn => fn() });
+
+        const installed = (await fs.readdir(packdir)).sort();
+        expect(installed).toEqual([`${nameA}.idx`, `${nameA}.pack`, `${nameB}.idx`, `${nameB}.pack`].sort());
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

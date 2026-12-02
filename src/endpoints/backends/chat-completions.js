@@ -18,6 +18,7 @@ import {
     trimTrailingSlash,
 } from '../../util.js';
 import { normalizeProviderBaseUrl } from '../../util/base-url.js';
+import { redactError, redactText, sanitizeUrl } from '../../util/redact.js';
 import { createProxyBoundFetch, createRequestProxyAgent } from '../../request-proxy.js';
 import {
     getPromptNames,
@@ -478,7 +479,7 @@ router.post('/status', async function (request, statusResponse) {
                     return statusResponse.send({ error: true, bypass: true, data: { data: [] } });
                 }
 
-                console.error('Error fetching Vertex AI models:', error);
+                console.error('Error fetching Vertex AI models:', redactError(error));
                 return statusResponse.send({ error: true, bypass: true, data: { data: [] } });
             }
         } else if (request.body.chat_completion_source === CHAT_COMPLETION_SOURCES.MAKERSUITE) {
@@ -504,7 +505,7 @@ router.post('/status', async function (request, statusResponse) {
                     return statusResponse.send({ error: true, bypass: true, data: { data: [] } });
                 }
 
-                console.error('Error fetching Google AI Studio models:', error);
+                console.error('Error fetching Google AI Studio models:', redactError(error));
                 return statusResponse.send({ error: true, bypass: true, data: { data: [] } });
             }
         } else if (request.body.chat_completion_source === CHAT_COMPLETION_SOURCES.AZURE_OPENAI) {
@@ -723,14 +724,14 @@ router.post('/status', async function (request, statusResponse) {
                 bodySnippet = bodyText.length > 500 ? bodyText.slice(0, 500) + '…' : bodyText;
             } catch { /* body may already be consumed or unreadable */ }
             console.error(
-                `Chat Completion status check failed (GET ${modelsUrl.toString()} -> ${response.status} ${response.statusText}).`,
+                `Chat Completion status check failed (GET ${sanitizeUrl(modelsUrl)} -> ${response.status} ${response.statusText}).`,
                 'Either Access Token is incorrect or API endpoint is down.',
-                bodySnippet ? `Response body: ${bodySnippet}` : '',
+                bodySnippet ? `Response body: ${redactText(bodySnippet)}` : '',
             );
             statusResponse.send({ error: true, data: { data: [] } });
         }
     } catch (e) {
-        console.error(e);
+        console.error(redactError(e));
 
         if (!statusResponse.headersSent) {
             statusResponse.send({ error: true });

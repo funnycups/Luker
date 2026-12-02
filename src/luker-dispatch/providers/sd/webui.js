@@ -77,6 +77,8 @@ export async function dispatchSdWebui(ctx) {
         /** @type {any} */
         const outgoing = { ...body };
         delete outgoing.references;
+        delete outgoing.auth;
+        delete outgoing.url;
         const isImg2Img = loadedRefs.length > 0;
         if (isImg2Img) {
             outgoing.init_images = loadedRefs.map(ref => ref.base64);

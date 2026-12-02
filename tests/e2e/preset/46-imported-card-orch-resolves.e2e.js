@@ -32,6 +32,7 @@
 //     local preset — the whole set is self-contained on the card.
 
 import { test, expect } from '../../harness/playwright.js';
+import { getGroupedPresetTrigger } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
@@ -136,7 +137,7 @@ test.describe('#46 — imported card with orchestrator loop override + card-embe
         const presetSel = lens.locator('.ol-inspector dl.ol-routing dt').filter({
             hasText: /Generation preset|生成预设/i,
         }).locator('+ dd select.ol-select').first();
-        await expect(presetSel).toBeVisible({ timeout: 10_000 });
+        await expect(getGroupedPresetTrigger(presetSel)).toBeVisible({ timeout: 10_000 });
         await expect(presetSel).toHaveValue(CARD_PROMPT_PRESET);
 
         const globalOptions = await page.evaluate(() => {

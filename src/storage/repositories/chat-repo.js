@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import _ from 'lodash';
-import { ConflictError, NotFoundError } from '../errors.js';
+import { ConflictError, NotFoundError, UnreadableResourceError } from '../errors.js';
 import { assertWritable } from '../read-only-mode.js';
 import { applyJsonPatch } from './json-patch.js';
 
@@ -28,15 +28,18 @@ export class ChatRepo {
         const newIntegrity = randomUUID();
         const now = this._now();
         return this._engine.withTransaction(handle, async (tx) => {
-            const existing = await tx.getResource(key);
-            if (expectedIntegrity !== null && expectedIntegrity !== undefined) {
-                if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
-                if (existing.integrity !== expectedIntegrity) {
-                    throw new ConflictError('integrity_mismatch', {
-                        expected: expectedIntegrity,
-                        actual: existing.integrity,
-                    });
+            let existing;
+            if (expectedIntegrity == null) {
+                try {
+                    existing = await tx.getResource(key);
+                } catch (err) {
+                    if (!(err instanceof UnreadableResourceError)) throw err;
+                    existing = null;
                 }
+            } else {
+                existing = await tx.getResource(key);
+                if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
+                assertIntegrityMatches(existing.integrity, expectedIntegrity);
             }
             await tx.putResource(key, {
                 header,
@@ -70,12 +73,7 @@ export class ChatRepo {
             const existing = await tx.getResource(key);
             if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
             if (expectedIntegrity !== null && expectedIntegrity !== undefined) {
-                if (existing.integrity !== expectedIntegrity) {
-                    throw new ConflictError('integrity_mismatch', {
-                        expected: expectedIntegrity,
-                        actual: existing.integrity,
-                    });
-                }
+                assertIntegrityMatches(existing.integrity, expectedIntegrity);
             }
             const seenGenIds = new Set(
                 existing.body
@@ -113,12 +111,7 @@ export class ChatRepo {
             const existing = await tx.getResource(key);
             if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
             if (expectedIntegrity !== null && expectedIntegrity !== undefined) {
-                if (existing.integrity !== expectedIntegrity) {
-                    throw new ConflictError('integrity_mismatch', {
-                        expected: expectedIntegrity,
-                        actual: existing.integrity,
-                    });
-                }
+                assertIntegrityMatches(existing.integrity, expectedIntegrity);
             }
             const docBefore = { header: existing.header, body: existing.body };
             const rewrittenOps = makeIdempotent(ops, docBefore);
@@ -154,6 +147,19 @@ export class ChatRepo {
             const existing = await tx.getResource(key);
             if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
             await tx.putChatState(key, namespace, doc);
+        });
+    }
+
+    async patchState(handle, charDir, name, namespace, patchFn, { isGroup = false, groupId } = {}) {
+        assertWritable();
+        const key = this._key(handle, charDir, name, { isGroup, groupId });
+        return this._engine.withTransaction(handle, async (tx) => {
+            const existing = await tx.getChatState(key, namespace);
+            const existed = existing !== null && existing !== undefined;
+            const seed = (_.isObjectLike(existing) && !Array.isArray(existing)) ? existing : {};
+            const { state, ...meta } = await patchFn(seed);
+            await tx.putChatState(key, namespace, state);
+            return { state, created: !existed, meta };
         });
     }
 
@@ -345,12 +351,7 @@ export class ChatRepo {
             const existing = await tx.getResource(key);
             if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
             if (expectedIntegrity !== null && expectedIntegrity !== undefined) {
-                if (existing.integrity !== expectedIntegrity) {
-                    throw new ConflictError('integrity_mismatch', {
-                        expected: expectedIntegrity,
-                        actual: existing.integrity,
-                    });
-                }
+                assertIntegrityMatches(existing.integrity, expectedIntegrity);
             }
             const header = existing.header ?? {};
             const merged = {
@@ -423,6 +424,15 @@ export class ChatRepo {
 
     _key(handle, charDir, name, { isGroup, groupId }) {
         return { kind: 'chat', handle, charDir, name, isGroup, groupId };
+    }
+}
+
+function assertIntegrityMatches(actualIntegrity, expectedIntegrity) {
+    if (!actualIntegrity || actualIntegrity !== expectedIntegrity) {
+        throw new ConflictError('integrity_mismatch', {
+            expected: expectedIntegrity,
+            actual: actualIntegrity,
+        });
     }
 }
 

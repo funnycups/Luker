@@ -32,6 +32,7 @@ import {
 } from '../_lib/account-window.js';
 import { createBlankCharacter } from '../_lib/ui-character.js';
 import { loginAs } from '../_lib/sync.js';
+import { readCodeEditorText, replaceCodeEditorText } from '../_lib/code-editor.js';
 
 /** Lists chat backup filenames for default-user on disk. */
 function listChatBackups(dataRoot) {
@@ -134,12 +135,12 @@ test.describe.serial('admin backup settings UI', () => {
             // 6. Opening raw Config page shows the newly saved YAML (cache invalidated),
             // and re-enabling allowFullDataBackup there immediately unblocks Account → Backup.
             await openAdminPage(page, 'adminConfig');
-            const rawConfigInput = win.locator('[data-model="top.content"]');
-            const rawConfigText = await rawConfigInput.inputValue();
+            const rawConfigEditor = win.locator('[data-adm-code="config"]');
+            const rawConfigText = await readCodeEditorText(rawConfigEditor);
             expect(rawConfigText).toMatch(/numberOfBackups:\s*2/);
             expect(rawConfigText).toMatch(/maxTotalBackups:\s*3/);
 
-            await rawConfigInput.fill(rawConfigText.replace(/allowFullDataBackup:\s*false/, 'allowFullDataBackup: true'));
+            await replaceCodeEditorText(page, rawConfigEditor, rawConfigText.replace(/allowFullDataBackup:\s*false/, 'allowFullDataBackup: true'));
             await win.locator('[data-act="adm-config-save"]').click();
             await expect(windowToast(page)).toBeVisible();
 

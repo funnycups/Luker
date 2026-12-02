@@ -1,11 +1,10 @@
+import { jest } from '@jest/globals';
 import assert from 'node:assert/strict';
 
 import {
     assembleCharacterRaw,
-    buildCharacterProjection,
     buildCharacterSourceView,
 } from '../src/character-resource-view.js';
-import { applyPatch } from '../public/scripts/util/fast-json-patch.js';
 
 function roundTrip(raw) {
     const view = buildCharacterSourceView({ raw, account: 'u', avatar: 'Alice.png' });
@@ -48,55 +47,6 @@ describe('character resource source views', () => {
         ]);
     });
 
-    test('reconstructs legacy runtime objects from a lossless projection', () => {
-        const raw = '{"spec":"chara_card_v2","data":{"name":"A","description":"d","tags":["navigation","coastal"],"extensions":{"keep":{"x":1}}}}';
-        const data = JSON.parse(raw).data;
-        const legacy = {
-            avatar: 'A.png',
-            spec: 'chara_card_v2',
-            data,
-            name: 'A',
-            description: 'd',
-            tags: data.tags,
-            json_data: raw,
-            date_added: 123,
-            create_date: '2026-01-01T00:00:00.000Z',
-            chat_size: 4,
-            date_last_chat: 5,
-            data_size: 6,
-        };
-        const projection = buildCharacterProjection({ raw, character: legacy });
-        const runtime = applyPatch(JSON.parse(raw), projection.patch).newDocument;
-        runtime.json_data = raw;
-        const ordered = {};
-        for (const key of projection.keyOrder) {
-            if (Object.prototype.hasOwnProperty.call(runtime, key)) ordered[key] = runtime[key];
-        }
-        for (const key of Object.keys(runtime)) {
-            if (!Object.prototype.hasOwnProperty.call(ordered, key)) ordered[key] = runtime[key];
-        }
-        expect(ordered).toEqual(legacy);
-        expect(Object.keys(ordered)).toEqual(Object.keys(legacy));
-    });
-
-    test('keeps a root field whose value is shared with a nested field', () => {
-        const raw = '{"spec":"chara_card_v2","data":{"name":"A","tags":[]}}';
-        const tags = [];
-        const legacy = {
-            avatar: 'A.png',
-            spec: 'chara_card_v2',
-            data: { name: 'A', tags },
-            name: 'A',
-            tags,
-            json_data: raw,
-        };
-        const projection = buildCharacterProjection({ raw, character: legacy });
-        const runtime = applyPatch(JSON.parse(raw), projection.patch).newDocument;
-        expect(runtime.tags).toEqual([]);
-        expect(runtime.data.tags).toEqual([]);
-        expect(projection.patch).toEqual(expect.arrayContaining([{ op: 'add', path: '/tags', value: [] }]));
-    });
-
     test('rejects missing field values in a layout', () => {
         assert.throws(
             () => assembleCharacterRaw([{ literal: '{"x":' }, { path: '/x' }, { literal: '}' }], new Map()),
@@ -107,6 +57,67 @@ describe('character resource source views', () => {
         const raw = ' \n{"name":"x","data":{}}\n ';
         const view = buildCharacterSourceView({ raw });
         expect(assembleCharacterRaw(view.rawLayout, view.values)).toBe(raw);
+    });
+
+    test('handles escaped quotes, backslashes, braces in strings, primitives, duplicate data, and pointer escapes losslessly', () => {
+        const raw = [
+            '{\n',
+            '  "data": {"ignored": "{[}]"},\n',
+            '  "spec": "chara_card_v3",\n',
+            '  "num": -12.5e+2,\n',
+            '  "flag": true,\n',
+            '  "off": false,\n',
+            '  "empty": null,\n',
+            '  "a/b~c": "escaped\\\\\\"quote\\"\\\\",\n',
+            '  "data": {\n',
+            '    "name": "Card {1} [2]",\n',
+            '    "tags": ["x\\\\", "y\\"z"],\n',
+            '    "extensions": {\n',
+            '      "ns/1~2": {"html": "<script>var s = \\"{}\\"</script>", "arr": [1, 2, {"k": "\\\\"}]},\n',
+            '      "empty_obj": {},\n',
+            '      "empty_arr": []\n',
+            '    }\n',
+            '  }\n',
+            '}',
+        ].join('');
+        const view = roundTrip(raw);
+        expect(view.values.get('/a~1b~0c')).toBe('"escaped\\\\\\"quote\\"\\\\"');
+        expect(view.values.get('/num')).toBe('-12.5e+2');
+        expect(view.values.get('/flag')).toBe('true');
+        expect(view.values.get('/off')).toBe('false');
+        expect(view.values.get('/empty')).toBe('null');
+        expect(view.values.get('/data/name')).toBe('"Card {1} [2]"');
+        expect(view.values.get('/data/extensions/ns~11~02')).toBe('{"html": "<script>var s = \\"{}\\"</script>", "arr": [1, 2, {"k": "\\\\"}]}');
+        expect(view.values.get('/data/extensions/empty_obj')).toBe('{}');
+        expect(view.values.get('/data/extensions/empty_arr')).toBe('[]');
+        expect(view.values.has('/data/ignored')).toBe(false);
+    });
+
+    test('treats non-object data or extensions as leaf values and rejects invalid roots', () => {
+        const leafRaw = '{"data":null,"other":1}';
+        const leafView = roundTrip(leafRaw);
+        expect(leafView.values.get('/data')).toBe('null');
+
+        const nonObjExt = '{"data":{"extensions":[1,2,3]}}';
+        const nonObjExtView = roundTrip(nonObjExt);
+        expect(nonObjExtView.values.get('/data/extensions')).toBe('[1,2,3]');
+
+        for (const bad of ['', '   ', '{invalid', '[]', '"str"', '42', 'null']) {
+            expect(() => buildCharacterSourceView({ raw: bad })).toThrow();
+        }
+    });
+
+    test('buildCharacterSourceView parses JSON once and preserves field segments losslessly', () => {
+        const raw = '{"spec":"chara_card_v2","data":{"name":"A","tags":["t1"],"extensions":{"big":{"items":[1,2,3]}}}}';
+        const parseSpy = jest.spyOn(JSON, 'parse');
+        try {
+            const view = buildCharacterSourceView({ raw });
+            expect(parseSpy).toHaveBeenCalledTimes(1);
+            expect(assembleCharacterRaw(view.rawLayout, view.values)).toBe(raw);
+            expect(view.values.get('/data/extensions/big')).toBe('{"items":[1,2,3]}');
+        } finally {
+            parseSpy.mockRestore();
+        }
     });
 
 });

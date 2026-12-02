@@ -102,6 +102,7 @@ export function mountWorkbench({
     let destroyed = false;
     let toastTimer = 0;
     let shown = !startCollapsed;
+    let dirtyWhileCollapsed = startCollapsed;
     let current = null;
     let chrome = 'full';
     let returnTo = null;
@@ -109,6 +110,29 @@ export function mountWorkbench({
     let focusedExplicitWs = '';
     let moreOpen = false;
     let preserveReturnToOnce = false;
+    let lastRailSignature = '';
+    let lastScrolledActiveTab = '';
+    let railScrollRaf = 0;
+    const nodeIconIds = new WeakMap();
+    let nextNodeIconId = 1;
+
+    function iconSignature(value) {
+        if (value instanceof Node) {
+            let id = nodeIconIds.get(value);
+            if (!id) {
+                id = nextNodeIconId++;
+                nodeIconIds.set(value, id);
+            }
+            return `node:${id}`;
+        }
+        return String(value || 'mark');
+    }
+
+    function cancelRailScrollRaf() {
+        if (!railScrollRaf) return;
+        globalThis.cancelAnimationFrame?.(railScrollRaf);
+        railScrollRaf = 0;
+    }
 
     function resolvePillVisible() {
         if (settings?.entryMode === 'topbar' || settings?.entryMode === 'pill' || settings?.entryMode === 'menu') {
@@ -158,13 +182,21 @@ export function mountWorkbench({
             registry.setUiMode(nextMode);
         },
         onExpand: () => {
-            if (!shown) { shown = true; showPage(); }
+            if (!shown) {
+                shown = true;
+                showPage();
+            } else {
+                current?.show?.();
+            }
+            paintRail({ scrollActive: true });
+            dirtyWhileCollapsed = false;
             load();
         },
         onLayout: (info) => {
             current?.onLayout?.(info);
         },
         onCollapse: () => {
+            current?.hide?.();
             for (const p of Object.values(corePages)) p.onCollapse?.();
             const dirtyList = dirtyWorkspaces();
             if (dirtyList.length > 0) {
@@ -295,7 +327,7 @@ export function mountWorkbench({
                 lastAdvancedTab = id;
                 savePrefs({ page: id });
             }
-            paintRail();
+            paintRail({ scrollActive: true });
             syncTitlebar();
             return showPage(opts);
         },
@@ -471,8 +503,7 @@ export function mountWorkbench({
         return out;
     }
 
-    function railMoreFeatures() {
-        const features = app.quickFeatures();
+    function railMoreFeatures(features = app.quickFeatures()) {
         if (!features.length) return null;
         return h('details', {
             class: 'wb-rail-more',
@@ -497,50 +528,76 @@ export function mountWorkbench({
             f.advanced ? h('span', { class: 'wb-rail-more-badge', text: i18n('Expert') }) : null))));
     }
 
-    function paintRail() {
-        clear(rail);
-        const coreTab = (def) => h('button', {
-            type: 'button',
-            role: 'tab',
-            class: 'wb-tab',
-            'aria-selected': String(activeTab === def.id),
-            onClick: () => app.go(def.id),
-        },
-        icon(def.iconName),
-        h('span', { class: 'wb-tab-label', text: def.label() }),
-        def.id === 'ai' && pendingCount() ? h('span', { class: 'wb-tab-count', text: String(pendingCount()) }) : null);
+    function paintRail({ scrollActive = false } = {}) {
+        const enabledWorkspaces = registry.getWorkspaces({ enabledOnly: true });
+        const quickFeatures = app.quickFeatures();
+        const aiPending = pendingCount();
+        const railSignature = [
+            activeTab,
+            String(aiPending),
+            ...CORE_PAGES.map(p => `${p.id}\0${p.label()}`),
+            `${API_PAGE.id}\0${API_PAGE.label()}`,
+            `${FOOTER_PAGE.id}\0${FOOTER_PAGE.label()}`,
+            ...enabledWorkspaces.map((ws) => {
+                const unsaved = Number(workspaceViews.get(ws.id)?.unsavedCount?.() || 0);
+                return `${ws.id}\0${ws.title || ''}\0${iconSignature(ws.icon)}\0${ws.badge ?? ''}\0${unsaved}`;
+            }),
+            ...quickFeatures.map(f => `${f.id}\0${f.label}\0${Boolean(f.enabled)}\0${Boolean(f.advanced)}`),
+        ].join('\x01');
 
-        const wsTab = (ws) => {
-            const tabId = `ws:${ws.id}`;
-            const unsaved = Number(workspaceViews.get(ws.id)?.unsavedCount?.() || 0);
-            return h('button', {
+        if (railSignature !== lastRailSignature || rail.childNodes.length === 0) {
+            const prevRailScrollLeft = rail.scrollLeft;
+            clear(rail);
+            const coreTab = (def) => h('button', {
                 type: 'button',
                 role: 'tab',
-                class: `wb-tab ${unsaved > 0 ? 'is-dirty' : ''}`.trim(),
-                'aria-selected': String(activeTab === tabId),
-                title: unsaved > 0 ? i18nFormat('"${0}" has unsaved changes', ws.title || ws.id) : null,
-                onClick: () => app.go(tabId, { ws: ws.id }),
+                class: 'wb-tab',
+                'aria-selected': String(activeTab === def.id),
+                onClick: () => app.go(def.id),
             },
-            ws.icon instanceof Node ? ws.icon.cloneNode(true) : icon(ws.icon || 'mark'),
-            h('span', { class: 'wb-tab-label', text: ws.title || ws.id }),
-            unsaved > 0
-                ? h('span', { class: 'wb-tab-dirty', title: i18n('Unsaved changes'), text: String(unsaved) })
-                : (ws.badge ? h('span', { class: 'wb-tab-count', text: String(ws.badge) }) : null));
-        };
+            icon(def.iconName),
+            h('span', { class: 'wb-tab-label', text: def.label() }),
+            def.id === 'ai' && aiPending ? h('span', { class: 'wb-tab-count', text: String(aiPending) }) : null);
 
-        const enabledWorkspaces = registry.getWorkspaces({ enabledOnly: true });
-        put(
-            rail,
-            CORE_PAGES.map(coreTab),
-            enabledWorkspaces.length ? h('div', { class: 'wb-rail-sep', 'aria-hidden': 'true' }) : null,
-            enabledWorkspaces.length ? h('div', { class: 'wb-rail-sec', text: i18n('Enabled features') }) : null,
-            enabledWorkspaces.map(wsTab),
-            h('div', { class: 'wb-rail-foot' }, railMoreFeatures(), coreTab(API_PAGE), coreTab(FOOTER_PAGE)),
-        );
-        if (win.isCompact()) {
-            globalThis.requestAnimationFrame?.(() => {
-                scrollChildIntoView(rail, rail.querySelector('[aria-selected="true"]'), { inline: 'center' });
-            });
+            const wsTab = (ws) => {
+                const tabId = `ws:${ws.id}`;
+                const unsaved = Number(workspaceViews.get(ws.id)?.unsavedCount?.() || 0);
+                return h('button', {
+                    type: 'button',
+                    role: 'tab',
+                    class: `wb-tab ${unsaved > 0 ? 'is-dirty' : ''}`.trim(),
+                    'aria-selected': String(activeTab === tabId),
+                    title: unsaved > 0 ? i18nFormat('"${0}" has unsaved changes', ws.title || ws.id) : null,
+                    onClick: () => app.go(tabId, { ws: ws.id }),
+                },
+                ws.icon instanceof Node ? ws.icon.cloneNode(true) : icon(ws.icon || 'mark'),
+                h('span', { class: 'wb-tab-label', text: ws.title || ws.id }),
+                unsaved > 0
+                    ? h('span', { class: 'wb-tab-dirty', title: i18n('Unsaved changes'), text: String(unsaved) })
+                    : (ws.badge ? h('span', { class: 'wb-tab-count', text: String(ws.badge) }) : null));
+            };
+
+            put(
+                rail,
+                CORE_PAGES.map(coreTab),
+                enabledWorkspaces.length ? h('div', { class: 'wb-rail-sep', 'aria-hidden': 'true' }) : null,
+                enabledWorkspaces.length ? h('div', { class: 'wb-rail-sec', text: i18n('Enabled features') }) : null,
+                enabledWorkspaces.map(wsTab),
+                h('div', { class: 'wb-rail-foot' }, railMoreFeatures(quickFeatures), coreTab(API_PAGE), coreTab(FOOTER_PAGE)),
+            );
+            rail.scrollLeft = prevRailScrollLeft;
+            lastRailSignature = railSignature;
+        }
+        if (win.isCompact() && (scrollActive || activeTab !== lastScrolledActiveTab)) {
+            lastScrolledActiveTab = activeTab;
+            cancelRailScrollRaf();
+            if (typeof globalThis.requestAnimationFrame === 'function') {
+                railScrollRaf = globalThis.requestAnimationFrame(() => {
+                    railScrollRaf = 0;
+                    if (destroyed) return;
+                    scrollChildIntoView(rail, rail.querySelector('[aria-selected="true"]'), { inline: 'center' });
+                });
+            }
         }
         paintPill();
     }
@@ -618,7 +675,7 @@ export function mountWorkbench({
             } else {
                 activeTab = 'home';
                 next = corePages.home;
-                paintRail();
+                paintRail({ scrollActive: true });
                 syncTitlebar();
             }
         }
@@ -666,7 +723,14 @@ export function mountWorkbench({
         for (const w of workspaceViews.values()) w.onSnapshot?.();
     }
 
-    const scheduleLoad = debounce(() => load(), 400);
+    const scheduleLoad = debounce(() => {
+        if (destroyed) return;
+        if (win.isCollapsed()) {
+            dirtyWhileCollapsed = true;
+            return;
+        }
+        void load();
+    }, 400);
     const unsubscribeSource = activeSource.subscribe?.(() => scheduleLoad()) || (() => {});
 
     const unsubscribeRegistry = registry.subscribe(() => {
@@ -744,6 +808,7 @@ export function mountWorkbench({
         if (destroyed) return;
         destroyed = true;
         clearTimeout(toastTimer);
+        cancelRailScrollRaf();
         unsubscribeSource();
         unsubscribeRegistry();
         unsubscribeUiMode();
@@ -760,12 +825,17 @@ export function mountWorkbench({
     });
     syncTitlebar();
     win.refresh();
-    paintRail();
+    paintRail({ scrollActive: true });
     if (shown) {
         showPage();
         win.focus();
     }
-    load();
+    if (!win.isCollapsed()) {
+        dirtyWhileCollapsed = false;
+        load();
+    } else if (!dirtyWhileCollapsed) {
+        dirtyWhileCollapsed = true;
+    }
 
     return {
         close,

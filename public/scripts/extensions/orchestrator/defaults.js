@@ -120,7 +120,7 @@ export const AUTO_INJECTED_PLACEHOLDER_RUNTIME_NOTE = '(auto-injected above)';
 export const AUTO_INJECTED_PLACEHOLDER_AI_NOTE = '(auto-injected by runtime before this template)';
 export const AUTO_INJECTED_PLACEHOLDER_REGEX = new RegExp(`{{\\s*(${AUTO_INJECTED_CONTEXT_VARS.join('|')})\\s*}}`, 'gi');
 export const LEGACY_REMOVED_PLACEHOLDER_REGEX = new RegExp(`{{\\s*(${LEGACY_REMOVED_CONTEXT_VARS.join('|')})\\s*}}`, 'gi');
-export const ORCH_ALLOWED_GENERATION_TYPES = new Set(['normal', 'continue', 'regenerate', 'swipe', 'impersonate']);
+export const ORCH_ALLOWED_GENERATION_TYPES = new Set(['normal', 'continue', 'regenerate', 'swipe']);
 export const CAPSULE_INJECT_POSITION_SCHEMA_VERSION = 2;
 export const ORCH_NODE_TYPE_WORKER = 'worker';
 export const ORCH_NODE_TYPE_REVIEW = 'review';
@@ -269,7 +269,7 @@ export function getDefaultRequestSystemPrompt() {
         'Each preset / agent may optionally set apiPresetName to route through a specific Connection Manager profile. Leave empty unless the user explicitly asks for per-agent routing. Empty means fallback to the global orchestration API preset.',
         'Before setting apiPresetName, call `luker_orch_list_preset_routing` and use only a name from its available_connection_profiles.',
         'Each preset / agent may optionally set promptPresetName to route through a specific chat completion preset. Leave empty unless the user explicitly asks for per-agent routing. Empty means fallback to the global orchestration chat completion preset.',
-        'Before setting promptPresetName, call `luker_orch_list_preset_routing` and use only a name from its available_local_global_chat_completion_presets or available_card_bound_chat_completion_presets. Card-bound names only resolve on the currently active character card and travel with the card on export; local-global names live in the user preset library and are safe to reference from any card. Prefer local-global names for portable profiles; use a card-bound name only when the profile is meant to ship with the same card.',
+        'Before setting promptPresetName, call `luker_orch_list_preset_routing` and use only a value from its available_builtin_chat_completion_presets, current_preset_sentinel (`luker:current-preset`), available_local_global_chat_completion_presets, or available_card_bound_chat_completion_presets. Empty falls back to the global orchestration preset (or when that is also empty, the mode built-in: `luker:builtin:agent-director` in director mode and `luker:builtin:plugin-only` otherwise). Card-bound names only resolve on the currently active character card and travel with the card on export; local-global names live in the user preset library and are safe to reference from any card. Prefer local-global names for portable profiles; use a card-bound name only when the profile is meant to ship with the same card.',
         'Do NOT hardcode any fixed narrator persona / identity / roleplay character in system prompts.',
         'Do NOT mirror long single-prompt identity blocks; focus on process quality and constraints.',
         'Runtime context guarantee: orchestration agents and final generation already see assembled preset / character card / world-info context.',

@@ -4,8 +4,13 @@
 import { getChatCompletionConnectionProfiles } from '../connection-manager/profile-resolver.js';
 import {
     renderConnectionProfileOptions as renderSharedConnectionProfileOptions,
-    renderOpenAIPresetOptions as renderSharedOpenAIPresetOptions,
+    renderPluginOpenAIPresetOptions,
 } from '../../lens-shared/preset-selectors.js';
+import {
+    isGroupedPresetSelectActive,
+    syncGroupedPresetSelect,
+} from '../../lens-shared/grouped-preset-select.js';
+import { BUILTIN_PRESET_IDS } from '../../lib/builtin-presets.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { initializePromptDefaults } from '../../lib/prompt-values.js';
 import {
@@ -49,10 +54,12 @@ export function getSettings() {
     return extension_settings[MODULE_NAME];
 }
 
-function renderOpenAIPresetOptions(context, selectedName = '') {
-    return renderSharedOpenAIPresetOptions(context, selectedName, {
-        emptyLabel: i18n('(Current preset)'),
+export function renderOpenAIPresetOptions(context, selectedName = '') {
+    return renderPluginOpenAIPresetOptions(context, selectedName, {
+        mode: 'root',
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
         missingLabel: i18n('(missing)'),
+        translate: i18n,
     });
 }
 
@@ -68,11 +75,10 @@ export function refreshPresetSelectors(root, context, settings) {
     // A focused select is being operated by the user; rebuilding its options
     // would reset the choice in progress.
     const llmSelect = root.find('#cea_sync_llm_preset');
-    if (llmSelect.length && llmSelect[0] !== document.activeElement) {
+    if (llmSelect.length && llmSelect[0] !== document.activeElement && !isGroupedPresetSelectActive(llmSelect[0])) {
         llmSelect.html(renderOpenAIPresetOptions(context, settings.requestLlmPresetName));
         llmSelect.val(String(settings.requestLlmPresetName || '').trim());
-        const installed = [...llmSelect[0].options].some(option => option.value === 'plugin-only');
-        root.find('#cea_import_preset_example').text(installed ? i18n('Re-import example') : i18n('Import example'));
+        syncGroupedPresetSelect(llmSelect[0]);
     }
     const apiSelect = root.find('#cea_sync_api_preset');
     if (apiSelect.length && apiSelect[0] !== document.activeElement) {

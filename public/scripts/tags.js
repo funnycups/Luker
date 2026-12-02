@@ -2,6 +2,8 @@ import { DOMPurify } from '../lib.js';
 
 import {
     characters,
+    getCharacterName,
+    getCharacterTags,
     saveSettingsDebounced,
     this_chid,
     menu_type,
@@ -999,7 +1001,7 @@ async function importTags(character, { importSetting = null } = {}) {
 async function handleTagImport(character, { importSetting = null } = {}) {
     /** @type {string[]} */
     const alreadyAssignedTags = tag_map[character.avatar] ?? [];
-    const importTags = character.tags.map(t => t.trim()).filter(t => t)
+    const importTags = getCharacterTags(character).map(t => t.trim()).filter(t => t)
         .filter(t => !IMPORT_EXLCUDED_TAGS.includes(t))
         .filter(t => {
             const existingTag = getTag(t);
@@ -1055,7 +1057,7 @@ async function showTagImportPopup(character, existingTags, newTags, folderTags) 
         [importButtons.EXISTING.result]: tag_import_setting.ONLY_EXISTING,
     };
 
-    const popupContent = $(await renderTemplateAsync('charTagImport', { charName: character.name }));
+    const popupContent = $(await renderTemplateAsync('charTagImport', { charName: getCharacterName(character) }));
 
     // Print tags after popup is shown, so that events can be added
     printTagList(popupContent.find('#import_existing_tags_list'), { tags: existingTags, tagOptions: { removable: true, removeAction: tag => removeFromArray(existingTags, tag) } });

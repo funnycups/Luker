@@ -2,11 +2,22 @@
 
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
-import { loadCharacterResource } from '../../public/scripts/character/resource-read.js';
+import { invalidateCharacterResource, loadCharacterResource } from '../../public/scripts/character/resource-read.js';
 import { resetResourceReads } from '../../public/scripts/resource-read.js';
 import { BULK_RESOURCE_READ_CONCURRENCY } from '../../public/scripts/util/concurrent-map.js';
 
-describe('loadCharacterResource bounded concurrency and conflict abort', () => {
+function jsonResponse(body, { status = 200, etag = 'W/"ok"' } = {}) {
+    return {
+        ok: status >= 200 && status < 300,
+        status,
+        statusText: status === 200 ? 'OK' : 'Error',
+        headers: new Headers({ 'content-type': 'application/json', etag }),
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+    };
+}
+
+describe('loadCharacterResource 2-RTT parallel fields+meta, local projection, and error handling', () => {
     const origFetch = globalThis.fetch;
 
     afterEach(() => {
@@ -14,78 +25,281 @@ describe('loadCharacterResource bounded concurrency and conflict abort', () => {
         resetResourceReads();
     });
 
-    test('bounds concurrent character field GETs to BULK_RESOURCE_READ_CONCURRENCY', async () => {
-        const fieldCount = BULK_RESOURCE_READ_CONCURRENCY + 20;
-        const fields = Array.from({ length: fieldCount }, (_, index) => ({
-            path: `/f${index}`,
-            etag: `W/"e${index}"`,
-        }));
-        const rawLayout = ['{'];
-        fields.forEach((field, index) => {
+    test('fetches /fields and /meta in parallel on RTT 1, bounds /field concurrency, and projects V2 card locally', async () => {
+        const extraFieldCount = BULK_RESOURCE_READ_CONCURRENCY + 20;
+        const fields = [
+            { path: '/spec', etag: 'W/"spec"' },
+            { path: '/spec_version', etag: 'W/"ver"' },
+            { path: '/data/name', etag: 'W/"name"' },
+            { path: '/data/description', etag: 'W/"desc"' },
+            { path: '/data/first_mes', etag: 'W/"first"' },
+            ...Array.from({ length: extraFieldCount }, (_, index) => ({
+                path: `/data/extensions/ext_${index}`,
+                etag: `W/"e${index}"`,
+            })),
+        ];
+        const rawLayout = [
+            '{"spec":', { path: '/spec' },
+            ',"spec_version":', { path: '/spec_version' },
+            ',"data":{"name":', { path: '/data/name' },
+            ',"description":', { path: '/data/description' },
+            ',"first_mes":', { path: '/data/first_mes' },
+            ',"extensions":{',
+        ];
+        for (let index = 0; index < extraFieldCount; index++) {
             if (index > 0) rawLayout.push(',');
-            rawLayout.push(`"f${index}":`, { path: field.path });
+            rawLayout.push(`"ext_${index}":`, { path: `/data/extensions/ext_${index}` });
+        }
+        rawLayout.push('}}}');
+
+        let fieldsRequested = false;
+        let metaRequested = false;
+        let bothStartedBeforeEitherResolved = false;
+        let releaseRound1;
+        const round1Gate = new Promise((resolve) => {
+            releaseRound1 = resolve;
         });
-        rawLayout.push('}');
 
         let inFlightFields = 0;
         let maxInFlightFields = 0;
+        const requestedPaths = [];
 
         globalThis.fetch = jest.fn(async (url) => {
             const urlText = String(url);
-            if (urlText.startsWith('/api/bootstrap/metadata')) {
-                return {
-                    ok: true,
-                    status: 200,
-                    headers: new Headers({ 'content-type': 'application/json' }),
-                    json: async () => ({ account: 'default-user' }),
-                };
+            const parsedUrl = new URL(urlText, 'http://127.0.0.1');
+            requestedPaths.push(parsedUrl.pathname);
+
+            if (parsedUrl.pathname === '/api/bootstrap/metadata') {
+                return jsonResponse({ account: 'default-user' });
             }
-            if (urlText.startsWith('/api/characters/fields?')) {
-                return {
-                    ok: true,
-                    status: 200,
-                    headers: new Headers({ 'content-type': 'application/json', etag: 'W/"dir"' }),
-                    text: async () => JSON.stringify({
-                        rawLayout,
-                        fields,
-                        projection: { etag: 'W/"proj"' },
-                    }),
-                };
+            if (parsedUrl.pathname === '/api/characters/fields') {
+                fieldsRequested = true;
+                if (metaRequested) {
+                    bothStartedBeforeEitherResolved = true;
+                    releaseRound1();
+                }
+                await round1Gate;
+                return jsonResponse({ rawLayout, fields }, { etag: 'W/"dir"' });
             }
-            if (urlText.startsWith('/api/characters/field?')) {
-                const parsed = new URL(urlText, 'http://127.0.0.1');
-                const path = parsed.searchParams.get('path');
-                const index = Number(path.slice(2));
+            if (parsedUrl.pathname === '/api/characters/meta') {
+                metaRequested = true;
+                if (fieldsRequested) {
+                    bothStartedBeforeEitherResolved = true;
+                    releaseRound1();
+                }
+                await round1Gate;
+                return jsonResponse({
+                    date_added: 1700000000100,
+                    date_last_chat: 1700000009000,
+                    chat_size: 0,
+                }, { etag: 'W/"meta"' });
+            }
+            if (parsedUrl.pathname === '/api/characters/field') {
+                const fieldPath = parsedUrl.searchParams.get('path');
                 inFlightFields += 1;
                 maxInFlightFields = Math.max(maxInFlightFields, inFlightFields);
                 await new Promise((resolve) => setTimeout(resolve, 2));
                 inFlightFields -= 1;
-                return {
-                    ok: true,
-                    status: 200,
-                    headers: new Headers({ 'content-type': 'application/json', etag: `W/"e${index}"` }),
-                    text: async () => JSON.stringify(index),
-                };
-            }
-            if (urlText.startsWith('/api/characters/projection?')) {
-                return {
-                    ok: true,
-                    status: 200,
-                    headers: new Headers({ 'content-type': 'application/json', etag: 'W/"proj"' }),
-                    text: async () => JSON.stringify({
-                        patch: [],
-                        keyOrder: ['f0', 'json_data'],
-                    }),
-                };
+
+                if (fieldPath === '/spec') return jsonResponse('chara_card_v2', { etag: 'W/"spec"' });
+                if (fieldPath === '/spec_version') return jsonResponse('2.0', { etag: 'W/"ver"' });
+                if (fieldPath === '/data/name') return jsonResponse('Sample', { etag: 'W/"name"' });
+                if (fieldPath === '/data/description') return jsonResponse('Sample desc', { etag: 'W/"desc"' });
+                if (fieldPath === '/data/first_mes') return jsonResponse('Hello there', { etag: 'W/"first"' });
+                const index = Number(fieldPath.slice('/data/extensions/ext_'.length));
+                return jsonResponse(index, { etag: `W/"e${index}"` });
             }
             throw new Error(`Unexpected fetch URL: ${urlText}`);
         });
 
         const character = await loadCharacterResource('sample.png');
-        expect(character.f0).toBe(0);
-        expect(character[`f${fieldCount - 1}`]).toBe(fieldCount - 1);
+
+        expect(bothStartedBeforeEitherResolved).toBe(true);
+        expect(new Set(requestedPaths)).toEqual(new Set([
+            '/api/bootstrap/metadata',
+            '/api/characters/fields',
+            '/api/characters/meta',
+            '/api/characters/field',
+        ]));
+        expect(character.avatar).toBe('sample.png');
+        expect(character.name).toBe('Sample');
+        expect(character.description).toBe('Sample desc');
+        expect(character.first_mes).toBe('Hello there');
+        expect(character.data.name).toBe('Sample');
+        expect(character.data.extensions[`ext_${extraFieldCount - 1}`]).toBe(extraFieldCount - 1);
+        expect(character.date_added).toBe(1700000000100);
+        expect(character.date_last_chat).toBe(1700000009000);
+        expect(character.chat_size).toBe(0);
+        expect(character.create_date).toBe(new Date(1700000000100).toISOString());
+        expect(JSON.parse(character.json_data).data.description).toBe('Sample desc');
         expect(maxInFlightFields).toBeGreaterThan(1);
         expect(maxInFlightFields).toBeLessThanOrEqual(BULK_RESOURCE_READ_CONCURRENCY);
+    });
+
+    test('projects a V1 card locally from /fields + /field + /meta', async () => {
+        const fields = [
+            { path: '/name', etag: 'W/"n"' },
+            { path: '/description', etag: 'W/"d"' },
+            { path: '/first_mes', etag: 'W/"f"' },
+            { path: '/extensions', etag: 'W/"e"' },
+        ];
+        const rawLayout = [
+            '{"name":', { path: '/name' },
+            ',"description":', { path: '/description' },
+            ',"first_mes":', { path: '/first_mes' },
+            ',"extensions":', { path: '/extensions' },
+            '}',
+        ];
+
+        globalThis.fetch = jest.fn(async (url) => {
+            const parsedUrl = new URL(String(url), 'http://127.0.0.1');
+            if (parsedUrl.pathname === '/api/bootstrap/metadata') {
+                return jsonResponse({ account: 'default-user' });
+            }
+            if (parsedUrl.pathname === '/api/characters/fields') {
+                return jsonResponse({ rawLayout, fields }, { etag: 'W/"dir"' });
+            }
+            if (parsedUrl.pathname === '/api/characters/meta') {
+                return jsonResponse({ date_added: 1700000001000, date_last_chat: 0, chat_size: 0 }, { etag: 'W/"meta"' });
+            }
+            if (parsedUrl.pathname === '/api/characters/field') {
+                const fieldPath = parsedUrl.searchParams.get('path');
+                if (fieldPath === '/name') return jsonResponse('Legacy', { etag: 'W/"n"' });
+                if (fieldPath === '/description') return jsonResponse('V1 body', { etag: 'W/"d"' });
+                if (fieldPath === '/first_mes') return jsonResponse('Hi V1', { etag: 'W/"f"' });
+                if (fieldPath === '/extensions') return jsonResponse({ keep: true }, { etag: 'W/"e"' });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        const character = await loadCharacterResource('legacy.png');
+        expect(character.spec).toBe('chara_card_v2');
+        expect(character.data.name).toBe('Legacy');
+        expect(character.data.description).toBe('V1 body');
+        expect(character.data.extensions.keep).toBe(true);
+        expect(character.name).toBe('Legacy');
+        expect(character.description).toBe('V1 body');
+        expect(character.first_mes).toBe('Hi V1');
+        expect(JSON.parse(character.json_data)).toEqual({
+            name: 'Legacy',
+            description: 'V1 body',
+            first_mes: 'Hi V1',
+            extensions: { keep: true },
+        });
+    });
+
+    test('aborts pending /meta request immediately when /fields fails on RTT 1', async () => {
+        let metaAborted = false;
+
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const parsedUrl = new URL(String(url), 'http://127.0.0.1');
+            if (parsedUrl.pathname === '/api/bootstrap/metadata') {
+                return jsonResponse({ account: 'default-user' });
+            }
+            if (parsedUrl.pathname === '/api/characters/fields') {
+                return jsonResponse({ code: 'not_found' }, { status: 404 });
+            }
+            if (parsedUrl.pathname === '/api/characters/meta') {
+                return new Promise((_resolve, reject) => {
+                    init.signal?.addEventListener('abort', () => {
+                        metaAborted = true;
+                        reject(new DOMException('Aborted', 'AbortError'));
+                    }, { once: true });
+                });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        await expect(loadCharacterResource('missing.png')).rejects.toMatchObject({
+            code: 'http_error',
+            status: 404,
+        });
+        expect(metaAborted).toBe(true);
+    });
+
+    test('aborts pending /fields request immediately when /meta fails on RTT 1', async () => {
+        let fieldsAborted = false;
+
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const parsedUrl = new URL(String(url), 'http://127.0.0.1');
+            if (parsedUrl.pathname === '/api/bootstrap/metadata') {
+                return jsonResponse({ account: 'default-user' });
+            }
+            if (parsedUrl.pathname === '/api/characters/meta') {
+                return jsonResponse({ code: 'not_found' }, { status: 404 });
+            }
+            if (parsedUrl.pathname === '/api/characters/fields') {
+                return new Promise((_resolve, reject) => {
+                    init.signal?.addEventListener('abort', () => {
+                        fieldsAborted = true;
+                        reject(new DOMException('Aborted', 'AbortError'));
+                    }, { once: true });
+                });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        await expect(loadCharacterResource('missing.png')).rejects.toMatchObject({
+            code: 'http_error',
+            status: 404,
+        });
+        expect(fieldsAborted).toBe(true);
+    });
+
+    test('rejects invalid /meta payload with invalid_resource and aborts pending /fields immediately', async () => {
+        let fieldsAborted = false;
+
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const parsedUrl = new URL(String(url), 'http://127.0.0.1');
+            if (parsedUrl.pathname === '/api/bootstrap/metadata') {
+                return jsonResponse({ account: 'default-user' });
+            }
+            if (parsedUrl.pathname === '/api/characters/fields') {
+                return new Promise((_resolve, reject) => {
+                    init.signal?.addEventListener('abort', () => {
+                        fieldsAborted = true;
+                        reject(new DOMException('Aborted', 'AbortError'));
+                    }, { once: true });
+                });
+            }
+            if (parsedUrl.pathname === '/api/characters/meta') {
+                return jsonResponse({ date_added: 'not-a-number', date_last_chat: 0, chat_size: 0 }, { etag: 'W/"meta"' });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        await expect(loadCharacterResource('bad-meta.png')).rejects.toMatchObject({
+            code: 'invalid_resource',
+        });
+        expect(fieldsAborted).toBe(true);
+    });
+
+    test('rejects incomplete /fields directory with invalid_resource and aborts pending /meta immediately', async () => {
+        let metaAborted = false;
+
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const parsedUrl = new URL(String(url), 'http://127.0.0.1');
+            if (parsedUrl.pathname === '/api/bootstrap/metadata') {
+                return jsonResponse({ account: 'default-user' });
+            }
+            if (parsedUrl.pathname === '/api/characters/fields') {
+                return jsonResponse({ rawLayout: null, fields: [] }, { etag: 'W/"dir"' });
+            }
+            if (parsedUrl.pathname === '/api/characters/meta') {
+                return new Promise((_resolve, reject) => {
+                    init.signal?.addEventListener('abort', () => {
+                        metaAborted = true;
+                        reject(new DOMException('Aborted', 'AbortError'));
+                    }, { once: true });
+                });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        await expect(loadCharacterResource('bad-dir.png')).rejects.toMatchObject({
+            code: 'invalid_resource',
+        });
+        expect(metaAborted).toBe(true);
     });
 
     test('aborts in-flight sibling field fetches when one field returns a validator conflict', async () => {
@@ -97,37 +311,20 @@ describe('loadCharacterResource bounded concurrency and conflict abort', () => {
         let slowAborted = false;
 
         globalThis.fetch = jest.fn(async (url, init = {}) => {
-            const urlText = String(url);
-            if (urlText.startsWith('/api/bootstrap/metadata')) {
-                return {
-                    ok: true,
-                    status: 200,
-                    headers: new Headers({ 'content-type': 'application/json' }),
-                    json: async () => ({ account: 'default-user' }),
-                };
+            const parsedUrl = new URL(String(url), 'http://127.0.0.1');
+            if (parsedUrl.pathname === '/api/bootstrap/metadata') {
+                return jsonResponse({ account: 'default-user' });
             }
-            if (urlText.startsWith('/api/characters/fields?')) {
-                return {
-                    ok: true,
-                    status: 200,
-                    headers: new Headers({ 'content-type': 'application/json', etag: 'W/"dir"' }),
-                    text: async () => JSON.stringify({
-                        rawLayout,
-                        fields,
-                        projection: { etag: 'W/"proj"' },
-                    }),
-                };
+            if (parsedUrl.pathname === '/api/characters/fields') {
+                return jsonResponse({ rawLayout, fields }, { etag: 'W/"dir"' });
             }
-            if (urlText.startsWith('/api/characters/field?')) {
-                const parsed = new URL(urlText, 'http://127.0.0.1');
-                const path = parsed.searchParams.get('path');
-                if (path === '/bad') {
-                    return {
-                        ok: true,
-                        status: 200,
-                        headers: new Headers({ 'content-type': 'application/json', etag: 'W/"stale"' }),
-                        text: async () => '"mismatch"',
-                    };
+            if (parsedUrl.pathname === '/api/characters/meta') {
+                return jsonResponse({ date_added: 1700000000000, date_last_chat: 0, chat_size: 0 }, { etag: 'W/"meta"' });
+            }
+            if (parsedUrl.pathname === '/api/characters/field') {
+                const fieldPath = parsedUrl.searchParams.get('path');
+                if (fieldPath === '/bad') {
+                    return jsonResponse('mismatch', { etag: 'W/"stale"' });
                 }
                 return new Promise((_resolve, reject) => {
                     init.signal?.addEventListener('abort', () => {
@@ -136,7 +333,7 @@ describe('loadCharacterResource bounded concurrency and conflict abort', () => {
                     }, { once: true });
                 });
             }
-            throw new Error(`Unexpected fetch URL: ${urlText}`);
+            throw new Error(`Unexpected fetch URL: ${url}`);
         });
 
         await expect(loadCharacterResource('sample.png')).rejects.toMatchObject({
@@ -146,5 +343,41 @@ describe('loadCharacterResource bounded concurrency and conflict abort', () => {
             actual: 'W/"stale"',
         });
         expect(slowAborted).toBe(true);
+    });
+
+    test('invalidateCharacterResource aborts in-flight /meta alongside /fields', async () => {
+        let metaAborted = false;
+        let fieldsAborted = false;
+        let bothStartedResolve;
+        const bothStarted = new Promise((resolve) => {
+            bothStartedResolve = resolve;
+        });
+        let startedCount = 0;
+
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const parsedUrl = new URL(String(url), 'http://127.0.0.1');
+            if (parsedUrl.pathname === '/api/bootstrap/metadata') {
+                return jsonResponse({ account: 'default-user' });
+            }
+            if (parsedUrl.pathname === '/api/characters/fields' || parsedUrl.pathname === '/api/characters/meta') {
+                startedCount += 1;
+                if (startedCount === 2) bothStartedResolve();
+                return new Promise((_resolve, reject) => {
+                    init.signal?.addEventListener('abort', () => {
+                        if (parsedUrl.pathname === '/api/characters/meta') metaAborted = true;
+                        if (parsedUrl.pathname === '/api/characters/fields') fieldsAborted = true;
+                        reject(new DOMException('Aborted', 'AbortError'));
+                    }, { once: true });
+                });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        const loadPromise = loadCharacterResource('invalidate-me.png');
+        await bothStarted;
+        await invalidateCharacterResource('invalidate-me.png');
+        await expect(loadPromise).rejects.toThrow();
+        expect(fieldsAborted).toBe(true);
+        expect(metaAborted).toBe(true);
     });
 });

@@ -18,7 +18,10 @@ beforeAll(async () => {
     baseUrl = `http://127.0.0.1:${server.address().port}`;
 });
 
-afterAll(() => new Promise(resolve => server.close(resolve)));
+afterAll(() => {
+    server.closeAllConnections?.();
+    return new Promise(resolve => server.close(resolve));
+});
 
 function query(body) {
     return fetch(`${baseUrl}/api/search/query`, {

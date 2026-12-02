@@ -4,6 +4,7 @@ import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { appendConnectionProfile, bootstrapCustomBackend, markOnboarded } from '../_lib/fixtures.js';
+import { expectCodeEditorReadOnly, isCodeEditorReadOnly, readCodeEditorText, replaceCodeEditorText, waitForCodeEditor } from '../_lib/code-editor.js';
 import {
     awaitMainUI,
     closeExtensionsDrawer,
@@ -70,9 +71,10 @@ async function ensureEditableDarkLiteTheme(page) {
     const themeSelect = page.locator('#themes');
     await themeSelect.selectOption('Dark Lite');
     const customCssInput = page.locator('#customCSS');
-    if (await customCssInput.isDisabled()) {
+    await waitForCodeEditor(customCssInput, { timeout: 10_000 });
+    if (await isCodeEditorReadOnly(customCssInput)) {
         await page.locator('#ui_preset_derive_button').click();
-        await expect(customCssInput).toBeEnabled({ timeout: 5000 });
+        await expectCodeEditorReadOnly(customCssInput, false, { timeout: 5000 });
     }
     return customCssInput;
 }
@@ -453,8 +455,8 @@ test.describe('live behavior summary UI', () => {
         await expect.poll(() => page.evaluate(() => getComputedStyle(document.getElementById('rm_extensions_block')).backdropFilter))
             .toContain('blur(');
 
-        const originalCustomCss = await customCssInput.inputValue();
-        await customCssInput.fill(`${originalCustomCss}\n#chat { backdrop-filter: blur(5px); }`);
+        const originalCustomCss = await readCodeEditorText(customCssInput);
+        await replaceCodeEditorText(page, customCssInput, `${originalCustomCss}\n#chat { backdrop-filter: blur(5px); }`);
         await blurSlider.fill('0');
 
         await expect.poll(() => page.evaluate(() => ({
@@ -469,7 +471,7 @@ test.describe('live behavior summary UI', () => {
             backdrop2xVar: 'none',
         });
 
-        await customCssInput.fill(originalCustomCss);
+        await replaceCodeEditorText(page, customCssInput, originalCustomCss);
         await closeTopDrawer(page, 'user-settings-button');
     });
 

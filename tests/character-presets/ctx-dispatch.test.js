@@ -222,10 +222,11 @@ jest.unstable_mockModule('../../public/scripts/preset-persistence.js', () => ({
 // openai.js — st-context.js imports many names; Layer 1 also imports
 // stripOpenAIConnectionFieldsFromPreset.  Provide both.
 // -------------------------------------------------------------------------
+const mockOpenAiSettings = [];
 jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
     getChatCompletionModel: () => 'test-model',
     oai_settings: {},
-    openai_settings: [],
+    openai_settings: mockOpenAiSettings,
     openai_setting_names: {},
     sendOpenAIRequest: () => Promise.resolve(''),
     proxies: [],
@@ -648,4 +649,30 @@ test('lukerContext.js sets globalThis.lukerContext to the same object as getCont
     expect(typeof globalThis.lukerContext.character.presets.add).toBe('function');
     // Sanity check: the two access paths reach the same Layer 1 fn.
     expect(globalThis.lukerContext.character.presets.add).toBe(getContext().character.presets.add);
+});
+
+test('ctx.openai.settings remains directly readable but is non-enumerable so context serialization skips lazy slots', async () => {
+    const { installLazyPresetSlots } = await import('../../public/scripts/util/lazy-preset-slots.js');
+    const loadSync = jest.fn(() => {
+        throw new Error('lazy slot must not hydrate when enumerating ctx.openai');
+    });
+    mockOpenAiSettings.length = 0;
+    mockOpenAiSettings.push({ temperature: 0.5 }, null);
+    installLazyPresetSlots(mockOpenAiSettings, {
+        apiId: 'openai',
+        nameForIndex: (index) => (index === 0 ? 'Active' : 'Deferred'),
+        loadSync,
+    });
+
+    try {
+        const ctx = getContext();
+        expect(ctx.openai.settings).toBe(mockOpenAiSettings);
+        expect(Object.getOwnPropertyDescriptor(ctx.openai, 'settings')?.enumerable).toBe(false);
+        expect(Object.keys(ctx.openai)).not.toContain('settings');
+        expect('settings' in { ...ctx.openai }).toBe(false);
+        expect(() => JSON.stringify(ctx.openai)).not.toThrow();
+        expect(loadSync).not.toHaveBeenCalled();
+    } finally {
+        mockOpenAiSettings.length = 0;
+    }
 });

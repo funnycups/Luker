@@ -4,7 +4,8 @@ import path from 'node:path';
 import express from 'express';
 import mime from 'mime-types';
 import { getSettingsBackupFilePrefix } from './settings.js';
-import { CHAT_BACKUPS_PREFIX } from './chats.js';
+import { CHAT_BACKUPS_PREFIX } from '../chats/backups.js';
+import { parseChatBackupFileName, parseSettingsBackupFileName } from '../backup-prune.js';
 import { isPathUnderParent, tryParse } from '../util.js';
 import { extractLocalMediaPaths, resolveUserImagePath } from '../media-references.js';
 import { SETTINGS_FILE } from '../constants.js';
@@ -33,6 +34,8 @@ const sha256 = str => crypto.createHash('sha256').update(str).digest('hex');
  * @property {string} [parent] - The name of the parent directory, if applicable.
  * @property {number} [size] - The size of the file in bytes, if available.
  * @property {number} [mtime] - The last modification time of the file, if available.
+ * @property {string} [backupGroup] - Logical backup group key for native backup files.
+ * @property {string} [backupTimestamp] - Parsed timestamp suffix for native backup files.
  */
 
 /**
@@ -133,16 +136,20 @@ export class DataMaidService {
      * Additionally, adds metadata like size and modification time.
      * @param {string} name The file or directory name to sanitize.
      * @param {boolean} withParent If the model should include the parent directory name.
+     * @param {(fileName: string) => ({ groupKey: string, timestamp: string } | null)} [backupParser] Optional native backup filename parser.
      * @returns {Promise<DataMaidSanitizedRecord>} A sanitized record with the file name, hash, parent directory name, size, and modification time.
      */
-    async #sanitizeRecord(name, withParent) {
+    async #sanitizeRecord(name, withParent, backupParser) {
         const stat = fs.existsSync(name) ? await fs.promises.stat(name) : null;
+        const baseName = path.basename(name);
+        const parsedBackup = typeof backupParser === 'function' ? backupParser(baseName) : null;
         return {
-            name: path.basename(name),
+            name: baseName,
             hash: sha256(name),
             parent: withParent ? path.basename(path.dirname(name)) : void 0,
             size: stat?.size,
             mtime: stat?.mtimeMs,
+            ...(parsedBackup ? { backupGroup: parsedBackup.groupKey, backupTimestamp: parsedBackup.timestamp } : {}),
         };
     }
 
@@ -152,6 +159,7 @@ export class DataMaidService {
      * @returns {Promise<DataMaidSanitizedReport>} A sanitized report with sensitive paths removed.
      */
     async sanitizeReport(report) {
+        const parseSettings = fileName => parseSettingsBackupFileName(fileName, this.handle);
         const sanitizedReport = {
             images: await Promise.all(report.images.map(i => this.#sanitizeRecord(i, true))),
             files: await Promise.all(report.files.map(i => this.#sanitizeRecord(i, false))),
@@ -160,8 +168,8 @@ export class DataMaidService {
             avatarThumbnails: await Promise.all(report.avatarThumbnails.map(i => this.#sanitizeRecord(i, false))),
             backgroundThumbnails: await Promise.all(report.backgroundThumbnails.map(i => this.#sanitizeRecord(i, false))),
             personaThumbnails: await Promise.all(report.personaThumbnails.map(i => this.#sanitizeRecord(i, false))),
-            chatBackups: await Promise.all(report.chatBackups.map(i => this.#sanitizeRecord(i, false))),
-            settingsBackups: await Promise.all(report.settingsBackups.map(i => this.#sanitizeRecord(i, false))),
+            chatBackups: await Promise.all(report.chatBackups.map(i => this.#sanitizeRecord(i, false, parseChatBackupFileName))),
+            settingsBackups: await Promise.all(report.settingsBackups.map(i => this.#sanitizeRecord(i, false, parseSettings))),
         };
 
         return sanitizedReport;
@@ -335,8 +343,8 @@ export class DataMaidService {
             const knownChatFolders = new Set();
             const characters = await fs.promises.readdir(this.directories.characters, { withFileTypes: true });
             for (const file of characters) {
-                if (file.isFile() && path.parse(file.name).ext === '.png') {
-                    knownChatFolders.add(file.name.replace('.png', ''));
+                if (file.isFile() && path.extname(file.name).toLowerCase() === '.png') {
+                    knownChatFolders.add(file.name.replace(/\.png$/i, ''));
                 }
             }
             const chatFolders = await fs.promises.readdir(this.directories.chats, { withFileTypes: true });

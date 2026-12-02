@@ -106,6 +106,12 @@ describe('private resource representations', () => {
             enable_extensions: expect.any(Boolean),
             enable_extensions_auto_update: expect.any(Boolean),
             enable_accounts: expect.any(Boolean),
+            request_compression: {
+                enabled: expect.any(Boolean),
+                minPayloadSize: expect.any(Number),
+                maxPayloadSize: expect.any(Number),
+                timeout: expect.any(Number),
+            },
             secret_state: expect.any(Object),
         });
         expect(response.body).not.toHaveProperty('settings');

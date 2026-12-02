@@ -217,6 +217,31 @@ describe('normalizeResponse — openai', () => {
             .toThrow(expect.objectContaining({ name: 'GenerateTaskError', code: 'json_schema_violation' }));
     });
 
+    test('json mode strips leading <think> reasoning blocks before JSON.parse without altering JSON string values', () => {
+        const chatRaw = {
+            choices: [{
+                message: {
+                    content: '<think>step 1\nstep 2</think>\n{"answer":42,"note":"<think>keep</think>"}',
+                },
+            }],
+        };
+        const r1 = normalizeResponse({ requestApi: 'openai', mode: 'json', raw: chatRaw });
+        expect(r1.jsonData).toEqual({ answer: 42, note: '<think>keep</think>' });
+
+        const r2 = normalizeResponse({
+            requestApi: 'openai',
+            mode: 'json',
+            raw: '  <THINK>plan</THINK> <think>verify</think> {"ok":true}',
+        });
+        expect(r2.jsonData).toEqual({ ok: true });
+
+        expect(() => normalizeResponse({
+            requestApi: 'openai',
+            mode: 'json',
+            raw: '<think>unclosed {"ok":true}',
+        })).toThrow(expect.objectContaining({ name: 'GenerateTaskError', code: 'json_schema_violation' }));
+    });
+
     test('json mode extracts usage and finishReason from chat-completion shape', () => {
         const raw = {
             choices: [{

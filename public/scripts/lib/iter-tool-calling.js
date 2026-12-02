@@ -10,18 +10,14 @@
  *
  * Two related concerns live here:
  *
- *   1. Outbound requests — `requestToolCallWithRetry` (single forced
- *      function) and `requestToolCallsWithRetry` (multi tool, allowed
- *      names list). Both wrap `context.generateTask` from the Luker
- *      extension API: the helper resolves the connection profile + LLM
- *      preset internally, so callers pass `apiPresetName` /
- *      `llmPresetName` strings and a pre-resolved `runtimeWorldInfo`
- *      snapshot rather than a full `promptMessages` envelope. Both
- *      retry on transient failures up to `settings.toolCallRetryMax`,
- *      and gate every call through `waitForRpmSlot` to enforce
- *      `settings.rpmLimit`. Aborts are wired through whatever signal
- *      the caller passes (typically the user's stop-generation button);
- *      no time-triggered deadline.
+ *   1. Outbound single-turn protocol — `requestToolTurn` (stateless single
+ *      LLM turn with transport retries, RPM throttling, and ID deduplication),
+ *      `buildAssistantTurnMessage` (provider-native replay serialization), and
+ *      `executeToolTurn` (per-call JSON Schema validation + execution).
+ *      `requestToolCallsWithRetry` remains exported as a deprecated
+ *      compatibility wrapper over `requestToolTurn` for external callers.
+ *      Aborts are wired through whatever signal the caller passes (typically
+ *      the user's stop-generation button); no time-triggered deadline.
  *
  *   2. Persistent tool-call message construction — the AI iteration
  *      session stores assistant turns with `tool_calls` / `tool_results`
@@ -49,6 +45,12 @@ import {
     isAbortSignalLike,
     throwIfAborted,
 } from './abort-utils.js';
+import {
+    buildToolSchemaMap,
+    validateToolCall,
+} from './tool-call-validation.js';
+
+export { validateToolCall };
 
 const MODULE_NAME = 'orchestrator';
 
@@ -110,166 +112,65 @@ function isNonRetryableToolError(error) {
     );
 }
 
-export async function requestToolCallWithRetry(context, settings, {
-    taskMessages = [],
-    runtimeWorldInfo = null,
-    apiPresetName = '',
-    llmPresetName = '',
-    functionName = '',
-    functionDescription = '',
-    parameters = {},
-    abortSignal = null,
-    includeCharacterCard = true,
-    promptContext = null,
-    transientSessionId = undefined,
-    onPreparedRequest = null,
-    activity = undefined,
-} = {}) {
-    const fnName = String(functionName || '').trim();
-    if (!fnName) {
-        throw new Error('Function name is required.');
-    }
-    if (!context || typeof context.generateTask !== 'function') {
-        throw new Error('context.generateTask is unavailable.');
-    }
-
-    const retries = normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0);
-    const tools = [{
-        type: 'function',
-        function: {
-            name: fnName,
-            description: String(functionDescription || `Function output for ${fnName}`),
-            parameters: parameters && typeof parameters === 'object' ? parameters : { type: 'object', additionalProperties: true },
-        },
-    }];
-    const toolChoice = {
-        type: 'function',
-        function: { name: fnName },
-    };
-    let lastError = null;
-    for (let attempt = 0; attempt <= retries; attempt++) {
-        const attemptSignal = isAbortSignalLike(abortSignal) ? abortSignal : null;
-        try {
-            throwIfAborted(abortSignal, 'Tool-call request aborted.');
-            await waitForRpmSlot(settings, abortSignal);
-            const generateTaskOpts = {
-                taskMessages,
-                includeCharacterCard: includeCharacterCard !== false,
-                worldInfoSource: 'none',
-                runtimeWorldInfo: runtimeWorldInfo || {},
-                apiPresetName: String(apiPresetName || '').trim(),
-                llmPresetName: String(llmPresetName || '').trim(),
-                tools,
-                toolChoice,
-                functionCallMode: 'auto',
-                functionCallOptions: {
-                    requiredFunctionName: fnName,
-                    protocolStyle: TOOL_PROTOCOL_STYLE.JSON_SCHEMA,
-                },
-                abortSignal: attemptSignal,
-                ...(promptContext !== null && promptContext !== undefined ? { promptContext } : {}),
-                ...(transientSessionId !== undefined ? { transientSessionId } : {}),
-                ...(typeof onPreparedRequest === 'function' ? { onPreparedRequest } : {}),
-                ...(activity !== undefined ? { activity } : {}),
-            };
-            const result = await context.generateTask(generateTaskOpts);
-            throwIfAborted(abortSignal, 'Tool-call request aborted.');
-            const calls = Array.isArray(result?.toolCalls) ? result.toolCalls : [];
-            const validationError = validateParsedToolCalls(calls, tools);
-            if (validationError) {
-                throw new Error(validationError);
-            }
-            const matched = calls.find(call => String(call?.name || '') === fnName);
-            if (!matched) {
-                throw new Error(`Model returned tool call, but not '${fnName}'.`);
-            }
-            return matched.args && typeof matched.args === 'object' ? matched.args : {};
-        } catch (error) {
-            if (isAbortError(error, abortSignal) || isNonRetryableToolError(error)) {
-                throw error;
-            }
-            lastError = error;
-            if (attempt >= retries) {
-                throw error;
-            }
-            console.warn(`[${MODULE_NAME}] Tool call '${fnName}' failed. Retrying (${attempt + 1}/${retries})...`, error);
-        }
-    }
-
-    throw lastError || new Error(`Tool call '${fnName}' failed.`);
+function extractCallSignature(call) {
+    if (typeof call?.signature === 'string' && call.signature.length > 0) return call.signature;
+    if (typeof call?.raw?.signature === 'string' && call.raw.signature.length > 0) return call.raw.signature;
+    if (typeof call?.raw?.thoughtSignature === 'string' && call.raw.thoughtSignature.length > 0) return call.raw.thoughtSignature;
+    if (typeof call?.thoughtSignature === 'string' && call.thoughtSignature.length > 0) return call.thoughtSignature;
+    return undefined;
 }
 
-// Control-flow tool calls do not represent edits to apply; they steer the
-// runner / iteration loop itself and are routed to `onControlCall` instead
-// of `onToolCall` so popups can update their state machine without treating
-// them as user-visible operations.
-//
-// Detection is delegated to the caller via `opts.isControlCall` because
-// every popup uses its own namespaced control tool names — orchestrator
-// emits `luker_orch_reset_live_to_blank` / `luker_orch_reset_live_to_global`,
-// memory-graph schema iteration emits `luker_mg_schema_reset_live_to_blank`
-// / `luker_mg_schema_reset_live_to_global`, CPA and CEA popups have none.
-// A single hardcoded allowlist in the shared runner would silently misroute
-// calls. When `isControlCall` is omitted the runner treats every call as
-// non-control, so popups without control tools opt out by simply not
-// passing it.
-export async function requestToolCallsWithRetry(context, settings, {
+function extractCallExtraContent(call) {
+    if (call?.extra_content && typeof call.extra_content === 'object') return structuredClone(call.extra_content);
+    if (call?.raw?.extra_content && typeof call.raw.extra_content === 'object') return structuredClone(call.raw.extra_content);
+    return undefined;
+}
+
+function stringifyReplayToolArguments(args) {
+    // Strict upstream providers reject non-object arguments in historical
+    // tool_calls entries; replay '{}' while the paired role:'tool' error
+    // explains the actual non-object arguments failure.
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+        return '{}';
+    }
+    try {
+        return JSON.stringify(args);
+    } catch {
+        return '{}';
+    }
+}
+
+/**
+ * Pure single-turn LLM transport primitive.
+ *
+ * Handles RPM gating, streaming vs non-streaming dispatch, transport-only
+ * retries, blank-name placeholder removal, and optional tool_call_id
+ * deduplication with native replay envelope synchronization. Never performs
+ * JSON Schema validation, never filters unknown tool names, and never throws
+ * on empty toolCalls.
+ */
+export async function requestToolTurn(context, settings, {
     taskMessages = [],
     runtimeWorldInfo = null,
     apiPresetName = '',
     llmPresetName = '',
     tools = [],
-    allowedNames = null,
     retriesOverride = null,
     abortSignal = null,
-    includeAssistantText = false,
-    allowNoToolCalls = false,
     substituteMacros = false,
-    onAssistantText = null,
-    onToolCall = null,
-    onControlCall = null,
-    onUsage = null,
-    // Receives { error, attemptIndex, maxRetries } before a retry begins.
-    onRetry = null,
-    isControlCall = null,
     includeCharacterCard = true,
     promptContext = null,
     transientSessionId = undefined,
     onPreparedRequest = null,
     activity = undefined,
-    // Fires once per attempt on the FIRST upstream stream chunk (text or
-    // reasoning). Streaming path only — a non-streaming preset never
-    // produces incremental chunks so the callback stays silent. Barrier
-    // consumers (spec parallel, agenda round) wire this to their
-    // cache-warmup slot's signalFirstChunk so followers can proceed the
-    // moment the lead's upstream request commits — see
-    // extensions/orchestrator/dispatch-barrier.js. Callback errors are
-    // swallowed with a console.warn, matching the other observer hooks.
     onFirstChunk = null,
-    // Iteration studios pass the tool-call ids their session already uses
-    // (`collectIterToolCallIds(session.messages)`). The proposal bus
-    // selects a turn's proposals by tool-call id, so a call whose id is
-    // reserved, already in `taskMessages`, or repeated within the response
-    // gets a fresh id. Omitted (runtime agents): provider ids pass through.
+    onUsage = null,
+    onRetry = null,
     reservedToolCallIds = null,
-    // Wire-level tool choice, forwarded verbatim. Memory-graph forces a
-    // single function with { type: 'function', function: { name } }.
     toolChoice = 'auto',
-    // Added to functionCallOptions only when non-empty, so the default
-    // wire stays { protocolStyle }.
     requiredFunctionName = '',
-    // Optional semantic argument validator invoked per matched tool call
-    // after schema validation. Returning a non-empty string throws a
-    // retryable validation error.
-    validateArgs = null,
-    // Zero allowed tool calls normally throws and retries. Callers whose
-    // own loop treats "no calls" as an answer (memory-graph extraction's
-    // semantic retry, crawl exploration end) receive the empty result
-    // instead — for empty, text-only and filtered-out responses alike.
-    allowEmptyResponse = false,
     rpmBucket = DEFAULT_RPM_BUCKET,
-    // Prefix for the retry console.warn.
-    logLabel = MODULE_NAME,
+    logLabel = 'tool-turn',
 } = {}) {
     if (!Array.isArray(tools) || tools.length === 0) {
         throw new Error('Tools are required.');
@@ -279,11 +180,9 @@ export async function requestToolCallsWithRetry(context, settings, {
     }
 
     const retries = normalizeToolCallRetryMax(retriesOverride ?? settings?.toolCallRetryMax, 0);
-    const allowedSet = Array.isArray(allowedNames)
-        ? new Set(allowedNames.map(name => String(name || '').trim()).filter(Boolean))
-        : (allowedNames instanceof Set ? allowedNames : null);
     const requiredName = String(requiredFunctionName || '').trim();
     let lastError = null;
+
     for (let attempt = 0; attempt <= retries; attempt++) {
         const attemptSignal = isAbortSignalLike(abortSignal) ? abortSignal : null;
         try {
@@ -302,14 +201,6 @@ export async function requestToolCallsWithRetry(context, settings, {
                 functionCallOptions: requiredName
                     ? { protocolStyle: TOOL_PROTOCOL_STYLE.JSON_SCHEMA, requiredFunctionName: requiredName }
                     : { protocolStyle: TOOL_PROTOCOL_STYLE.JSON_SCHEMA },
-                // Default false preserves the iter-studio behavior: CPA /
-                // MG schema / Orch / CEA editor popups are EDITING source
-                // text that still contains literal {{user}} / {{char}} /
-                // {{getvar::}} macros, and the model must see those
-                // templates verbatim so str_replace anchors land rather
-                // than "fixing" placeholders into rendered names. Callers
-                // reading resolved content (e.g. a runtime agent reading
-                // chat text) opt in by passing substituteMacros: true.
                 substituteMacros: Boolean(substituteMacros),
                 abortSignal: attemptSignal,
                 ...(promptContext !== null && promptContext !== undefined ? { promptContext } : {}),
@@ -317,15 +208,6 @@ export async function requestToolCallsWithRetry(context, settings, {
                 ...(typeof onPreparedRequest === 'function' ? { onPreparedRequest } : {}),
                 ...(activity !== undefined ? { activity } : {}),
             };
-            // Streaming path (when the caller's preset has stream_openai
-            // enabled AND the context exposes generateTaskStream): drain
-            // chunks so we can fire onFirstChunk on the first upstream
-            // delta. iter-studio popups don't actually consume the chunks
-            // for rendering — they only need the terminal result — but
-            // the barrier consumers (spec/agenda) DO need first-chunk
-            // timing, and taking the stream path uniformly for both
-            // keeps the wire behavior consistent (see director-tools.js
-            // runOneRound for the same pattern on the main-agent path).
             const streamEnabled = typeof context.isStreamingPresetEnabled === 'function'
                 && typeof context.generateTaskStream === 'function'
                 && context.isStreamingPresetEnabled(generateTaskOpts.llmPresetName || '');
@@ -334,11 +216,6 @@ export async function requestToolCallsWithRetry(context, settings, {
                 const { stream, result: resultPromise } = context.generateTaskStream(generateTaskOpts);
                 let firstChunkFired = false;
                 for await (const chunk of stream) {
-                    // Any chunk (text or reasoning) means upstream has
-                    // committed to processing — fire the barrier signal
-                    // exactly once per attempt. The check-and-set is
-                    // safe under JS's single-threaded consumer because
-                    // for-await serializes chunk delivery.
                     if (!firstChunkFired && chunk && typeof chunk === 'object' && typeof chunk.delta === 'string') {
                         firstChunkFired = true;
                         if (typeof onFirstChunk === 'function') {
@@ -349,66 +226,383 @@ export async function requestToolCallsWithRetry(context, settings, {
                             }
                         }
                     }
-                    // We intentionally do NOT forward chunks anywhere —
-                    // iter-studio consumers work off the terminal result,
-                    // and the stream is just a plumbing detail for the
-                    // first-chunk signal. Draining prevents back-pressure.
                 }
                 result = await resultPromise;
             } else {
                 result = await context.generateTask(generateTaskOpts);
             }
             throwIfAborted(abortSignal, 'Tool-call request aborted.');
+
             const rawCalls = Array.isArray(result?.toolCalls) ? result.toolCalls : [];
-            const normalizedCalls = rawCalls.map(call => {
-                const callSig = typeof call?.signature === 'string' && call.signature.length > 0
-                    ? call.signature
-                    : (typeof call?.raw?.signature === 'string' && call.raw.signature.length > 0
-                        ? call.raw.signature
-                        : (typeof call?.raw?.thoughtSignature === 'string' && call.raw.thoughtSignature.length > 0 ? call.raw.thoughtSignature : undefined));
-                const callExtra = call?.extra_content && typeof call.extra_content === 'object'
-                    ? structuredClone(call.extra_content)
-                    : (call?.raw?.extra_content && typeof call.raw.extra_content === 'object' ? structuredClone(call.raw.extra_content) : undefined);
-                return {
-                    name: String(call?.name || ''),
-                    args: call?.args && typeof call.args === 'object' ? call.args : {},
-                    id: String(call?.id || call?.raw?.id || '').trim(),
+            const normalizedCalls = [];
+            let droppedBlankName = false;
+            for (const call of rawCalls) {
+                const name = String(call?.name || '').trim();
+                if (!name) {
+                    droppedBlankName = true;
+                    continue;
+                }
+                const callSig = extractCallSignature(call);
+                const callExtra = extractCallExtraContent(call);
+                const id = String(call?.id || call?.raw?.id || '').trim() || makeRuntimeToolCallId();
+                const args = call && Object.hasOwn(call, 'args') && call.args !== undefined
+                    ? call.args
+                    : {};
+                normalizedCalls.push({
+                    id,
+                    name,
+                    args,
                     ...(callSig ? { signature: callSig } : {}),
                     ...(callExtra ? { extra_content: callExtra } : {}),
                     raw: call?.raw || null,
-                };
-            });
+                });
+            }
+
             const rewrittenIds = reservedToolCallIds
                 ? assignUniqueToolCallIds(normalizedCalls, [
                     ...reservedToolCallIds,
                     ...collectIterToolCallIds(taskMessages),
                 ])
                 : new Map();
-            const filteredCalls = allowedSet && allowedSet.size > 0
-                ? normalizedCalls.filter(call => allowedSet.has(call.name))
-                : normalizedCalls;
-            const callsFilteredOut = filteredCalls.length !== normalizedCalls.length;
-            const assistantText = String(result?.assistantText || '');
-            const reasoning = String(result?.reasoning || '');
-            const signature = typeof result?.signature === 'string' && result.signature.length > 0 ? result.signature : null;
-            const reasoningBlocks = Array.isArray(result?.reasoningBlocks) && result.reasoningBlocks.length > 0
-                ? result.reasoningBlocks
-                : null;
-            const reasoningDetails = Array.isArray(result?.reasoningDetails) && result.reasoningDetails.length > 0
-                ? result.reasoningDetails
-                : null;
             const syncedEnvelopes = syncNativeEnvelopesWithToolCalls({
                 nativeParts: Array.isArray(result?.nativeParts) && result.nativeParts.length > 0 ? result.nativeParts : null,
                 nativeContentBlocks: Array.isArray(result?.nativeContentBlocks) && result.nativeContentBlocks.length > 0 ? result.nativeContentBlocks : null,
                 responsesOutputItems: Array.isArray(result?.responsesOutputItems) && result.responsesOutputItems.length > 0 ? result.responsesOutputItems : null,
                 rewrittenIds,
-                callsFilteredOut,
+                callsFilteredOut: droppedBlankName,
             });
+
+            if (typeof onUsage === 'function' && result?.usage) {
+                try {
+                    onUsage(result.usage);
+                } catch (cbErr) {
+                    console.warn('[iter-tool-calling] onUsage threw', cbErr);
+                }
+            }
+
+            return {
+                assistantText: String(result?.assistantText || ''),
+                toolCalls: normalizedCalls,
+                reasoning: String(result?.reasoning || ''),
+                signature: typeof result?.signature === 'string' && result.signature.length > 0 ? result.signature : null,
+                reasoningBlocks: Array.isArray(result?.reasoningBlocks) && result.reasoningBlocks.length > 0 ? result.reasoningBlocks : null,
+                reasoningDetails: Array.isArray(result?.reasoningDetails) && result.reasoningDetails.length > 0 ? result.reasoningDetails : null,
+                nativeParts: syncedEnvelopes.nativeParts,
+                nativeContentBlocks: syncedEnvelopes.nativeContentBlocks,
+                responsesOutputItems: syncedEnvelopes.responsesOutputItems,
+                finishReason: typeof result?.finishReason === 'string' && result.finishReason.length > 0 ? result.finishReason : null,
+                usage: result?.usage && typeof result.usage === 'object' ? result.usage : null,
+            };
+        } catch (error) {
+            if (isAbortError(error, abortSignal) || isNonRetryableToolError(error)) {
+                throw error;
+            }
+            lastError = error;
+            if (attempt >= retries) {
+                throw error;
+            }
+            if (typeof onRetry === 'function') {
+                onRetry({ error, attemptIndex: attempt, maxRetries: retries });
+            }
+            console.warn(`[${logLabel}] Tool turn request failed. Retrying (${attempt + 1}/${retries})...`, error);
+        }
+    }
+    throw lastError || new Error('Tool turn request failed.');
+}
+
+/**
+ * Build a replayable OpenAI-shaped assistant message from a normalized turn,
+ * preserving all provider-native replay envelopes, thinking signatures, and
+ * call-level signatures/extra_content.
+ */
+export function buildAssistantTurnMessage(turn, { includeToolCalls = true, extra = null } = {}) {
+    const safeTurn = turn && typeof turn === 'object' ? turn : {};
+    const content = String(safeTurn.assistantText ?? safeTurn.text ?? safeTurn.content ?? '');
+    const reasoning = typeof safeTurn.reasoning === 'string' && safeTurn.reasoning.length > 0 ? safeTurn.reasoning : '';
+    const signature = typeof safeTurn.signature === 'string' && safeTurn.signature.length > 0 ? safeTurn.signature : null;
+    const reasoningBlocks = Array.isArray(safeTurn.reasoningBlocks) && safeTurn.reasoningBlocks.length > 0
+        ? safeTurn.reasoningBlocks
+        : (Array.isArray(safeTurn.reasoning_blocks) && safeTurn.reasoning_blocks.length > 0 ? safeTurn.reasoning_blocks : null);
+    const reasoningDetails = Array.isArray(safeTurn.reasoningDetails) && safeTurn.reasoningDetails.length > 0
+        ? safeTurn.reasoningDetails
+        : (Array.isArray(safeTurn.reasoning_details) && safeTurn.reasoning_details.length > 0 ? safeTurn.reasoning_details : null);
+    const nativeParts = Array.isArray(safeTurn.nativeParts) && safeTurn.nativeParts.length > 0
+        ? safeTurn.nativeParts
+        : (Array.isArray(safeTurn.native_parts) && safeTurn.native_parts.length > 0 ? safeTurn.native_parts : null);
+    const nativeContentBlocks = Array.isArray(safeTurn.nativeContentBlocks) && safeTurn.nativeContentBlocks.length > 0
+        ? safeTurn.nativeContentBlocks
+        : (Array.isArray(safeTurn.native_content_blocks) && safeTurn.native_content_blocks.length > 0 ? safeTurn.native_content_blocks : null);
+    const responsesOutputItems = Array.isArray(safeTurn.responsesOutputItems) && safeTurn.responsesOutputItems.length > 0
+        ? safeTurn.responsesOutputItems
+        : (Array.isArray(safeTurn.responses_output_items) && safeTurn.responses_output_items.length > 0 ? safeTurn.responses_output_items : null);
+
+    const rawCalls = Array.isArray(safeTurn.toolCalls)
+        ? safeTurn.toolCalls
+        : (Array.isArray(safeTurn.calls) ? safeTurn.calls : []);
+    const toolCalls = includeToolCalls && rawCalls.length > 0
+        ? rawCalls.map((call) => {
+            const id = String(call?.id || call?.raw?.id || '').trim() || makeRuntimeToolCallId();
+            const name = String(call?.name || '').trim().replace(/\./g, '_');
+            const callSig = extractCallSignature(call);
+            const callExtra = extractCallExtraContent(call);
+            return {
+                id,
+                type: 'function',
+                function: {
+                    name,
+                    arguments: stringifyReplayToolArguments(call?.args),
+                },
+                ...(callSig ? { signature: callSig } : {}),
+                ...(callExtra ? { extra_content: callExtra } : {}),
+            };
+        })
+        : null;
+
+    return {
+        role: 'assistant',
+        content,
+        ...(reasoning ? { reasoning } : {}),
+        ...(signature ? { signature } : {}),
+        ...(reasoningBlocks ? { reasoning_blocks: reasoningBlocks } : {}),
+        ...(reasoningDetails ? { reasoning_details: reasoningDetails } : {}),
+        ...(nativeParts ? { native_parts: nativeParts } : {}),
+        ...(nativeContentBlocks ? { native_content_blocks: nativeContentBlocks } : {}),
+        ...(responsesOutputItems ? { responses_output_items: responsesOutputItems } : {}),
+        ...(toolCalls ? { tool_calls: toolCalls } : {}),
+        ...(extra && typeof extra === 'object' ? extra : {}),
+    };
+}
+
+/**
+ * Stateless single-turn tool validation and execution helper.
+ *
+ * Validates each call independently against `tools` (and optional `allowedNames`),
+ * executes valid calls in order, turns schema failures and recoverable handler
+ * errors into 1:1 `role: 'tool'` messages, and returns the paired
+ * `{ assistantMessage, toolMessages, outcomes }`.
+ */
+export async function executeToolTurn(turn, {
+    tools = [],
+    allowedNames = null,
+    execute,
+    formatValidationError = null,
+    formatExecutionError = null,
+    serializeResult = serializeToolResultContent,
+    abortSignal = null,
+    beforeCall = null,
+    afterCall = null,
+    assistantExtra = null,
+    toolMessageExtra = null,
+} = {}) {
+    if (typeof execute !== 'function') {
+        throw new Error('executeToolTurn requires an execute function.');
+    }
+
+    const safeTurn = turn && typeof turn === 'object' ? turn : {};
+    const rawCalls = Array.isArray(safeTurn.toolCalls)
+        ? safeTurn.toolCalls
+        : (Array.isArray(safeTurn.calls) ? safeTurn.calls : []);
+    const normalizedCalls = rawCalls.map((call) => {
+        const id = String(call?.id || call?.raw?.id || '').trim() || makeRuntimeToolCallId();
+        return {
+            ...call,
+            id,
+            name: String(call?.name || '').trim(),
+            args: call && Object.hasOwn(call, 'args') && call.args !== undefined ? call.args : {},
+        };
+    });
+    const normalizedTurn = {
+        ...safeTurn,
+        toolCalls: normalizedCalls,
+    };
+
+    const assistantMessage = buildAssistantTurnMessage(normalizedTurn, {
+        includeToolCalls: true,
+        extra: assistantExtra,
+    });
+    const schemaMap = buildToolSchemaMap(tools);
+    const toolMessages = [];
+    const outcomes = [];
+
+    for (let index = 0; index < normalizedCalls.length; index += 1) {
+        const call = normalizedCalls[index];
+        throwIfAborted(abortSignal, 'Tool turn aborted.');
+        if (typeof beforeCall === 'function') {
+            await beforeCall(call, index);
+        }
+
+        const validationError = validateToolCall(call, schemaMap, { allowedNames });
+        let outcome;
+        if (validationError) {
+            const rawResult = typeof formatValidationError === 'function'
+                ? formatValidationError(validationError, call)
+                : { error: validationError };
+            outcome = {
+                call,
+                id: call.id,
+                name: call.name,
+                ok: false,
+                validationFailed: true,
+                error: validationError,
+                result: rawResult,
+                content: serializeResult(rawResult),
+            };
+        } else {
+            let executionErr = null;
+            let rawResult;
+            try {
+                rawResult = await execute(call, {
+                    index,
+                    turn: normalizedTurn,
+                    calls: normalizedCalls,
+                    abortSignal,
+                });
+            } catch (err) {
+                if (isAbortError(err, abortSignal)) {
+                    throw err;
+                }
+                executionErr = err;
+            }
+            if (executionErr !== null) {
+                const formatted = typeof formatExecutionError === 'function'
+                    ? formatExecutionError(executionErr, call)
+                    : { error: String(executionErr?.message || executionErr) };
+                outcome = {
+                    call,
+                    id: call.id,
+                    name: call.name,
+                    ok: false,
+                    validationFailed: false,
+                    error: String(executionErr?.message || executionErr),
+                    rawError: executionErr,
+                    result: formatted,
+                    content: serializeResult(formatted),
+                };
+            } else {
+                outcome = {
+                    call,
+                    id: call.id,
+                    name: call.name,
+                    ok: true,
+                    validationFailed: false,
+                    error: null,
+                    result: rawResult,
+                    content: serializeResult(rawResult),
+                };
+            }
+        }
+
+        const toolMessage = {
+            role: 'tool',
+            tool_call_id: call.id,
+            content: outcome.content,
+            ...(toolMessageExtra && typeof toolMessageExtra === 'object' ? toolMessageExtra : {}),
+        };
+        toolMessages.push(toolMessage);
+        outcomes.push(outcome);
+
+        if (typeof afterCall === 'function') {
+            await afterCall(outcome, index);
+        }
+    }
+
+    return {
+        assistantMessage,
+        toolMessages,
+        outcomes,
+    };
+}
+
+/**
+ * @deprecated Prefer `requestToolTurn` + `executeToolTurn` so schema validation
+ * errors and unknown tool names return per-call `role: 'tool'` error messages
+ * instead of throwing and retrying the whole turn.
+ */
+export async function requestToolCallsWithRetry(context, settings, {
+    taskMessages = [],
+    runtimeWorldInfo = null,
+    apiPresetName = '',
+    llmPresetName = '',
+    tools = [],
+    allowedNames = null,
+    retriesOverride = null,
+    abortSignal = null,
+    includeAssistantText = false,
+    allowNoToolCalls = false,
+    substituteMacros = false,
+    onAssistantText = null,
+    onToolCall = null,
+    onControlCall = null,
+    onUsage = null,
+    onRetry = null,
+    isControlCall = null,
+    includeCharacterCard = true,
+    promptContext = null,
+    transientSessionId = undefined,
+    onPreparedRequest = null,
+    activity = undefined,
+    onFirstChunk = null,
+    reservedToolCallIds = null,
+    toolChoice = 'auto',
+    requiredFunctionName = '',
+    validateArgs = null,
+    allowEmptyResponse = false,
+    rpmBucket = DEFAULT_RPM_BUCKET,
+    logLabel = MODULE_NAME,
+} = {}) {
+    if (!Array.isArray(tools) || tools.length === 0) {
+        throw new Error('Tools are required.');
+    }
+    if (!context || typeof context.generateTask !== 'function') {
+        throw new Error('context.generateTask is unavailable.');
+    }
+
+    const retries = normalizeToolCallRetryMax(retriesOverride ?? settings?.toolCallRetryMax, 0);
+    const allowedSet = Array.isArray(allowedNames)
+        ? new Set(allowedNames.map(name => String(name || '').trim()).filter(Boolean))
+        : (allowedNames instanceof Set ? allowedNames : null);
+    let lastError = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+            const turn = await requestToolTurn(context, settings, {
+                taskMessages,
+                runtimeWorldInfo,
+                apiPresetName,
+                llmPresetName,
+                tools,
+                retriesOverride: 0,
+                abortSignal,
+                substituteMacros,
+                includeCharacterCard,
+                promptContext,
+                transientSessionId,
+                onPreparedRequest,
+                activity,
+                onFirstChunk,
+                reservedToolCallIds,
+                toolChoice,
+                requiredFunctionName,
+                rpmBucket,
+                logLabel,
+            });
+            const normalizedCalls = turn.toolCalls;
+            const filteredCalls = allowedSet && allowedSet.size > 0
+                ? normalizedCalls.filter(call => allowedSet.has(call.name))
+                : normalizedCalls;
+            const callsFilteredOut = filteredCalls.length !== normalizedCalls.length;
+            const assistantText = turn.assistantText;
+            const syncedEnvelopes = callsFilteredOut
+                ? { nativeParts: null, nativeContentBlocks: null, responsesOutputItems: null }
+                : {
+                    nativeParts: turn.nativeParts,
+                    nativeContentBlocks: turn.nativeContentBlocks,
+                    responsesOutputItems: turn.responsesOutputItems,
+                };
             const turnMeta = {
-                reasoning,
-                reasoningBlocks,
-                reasoningDetails,
-                ...(signature ? { signature } : {}),
+                reasoning: turn.reasoning,
+                reasoningBlocks: turn.reasoningBlocks,
+                reasoningDetails: turn.reasoningDetails,
+                ...(turn.signature ? { signature: turn.signature } : {}),
                 ...(syncedEnvelopes.nativeParts ? { nativeParts: syncedEnvelopes.nativeParts } : {}),
                 ...(syncedEnvelopes.nativeContentBlocks ? { nativeContentBlocks: syncedEnvelopes.nativeContentBlocks } : {}),
                 ...(syncedEnvelopes.responsesOutputItems ? { responsesOutputItems: syncedEnvelopes.responsesOutputItems } : {}),
@@ -440,11 +634,6 @@ export async function requestToolCallsWithRetry(context, settings, {
                     : filteredCalls;
             }
 
-            // Per-round callbacks fire AFTER validation and BEFORE return, so
-            // a popup can rely on having seen the assistant turn and its
-            // tool calls in order before applying anything to the live
-            // target. A callback that throws must not derail the runner —
-            // these are observers, not gating hooks.
             if (typeof onAssistantText === 'function' && assistantText) {
                 try {
                     onAssistantText(assistantText);
@@ -452,9 +641,9 @@ export async function requestToolCallsWithRetry(context, settings, {
                     console.warn('[iter-tool-calling] onAssistantText threw', cbErr);
                 }
             }
-            if (typeof onUsage === 'function' && result?.usage) {
+            if (typeof onUsage === 'function' && turn.usage) {
                 try {
-                    onUsage(result.usage);
+                    onUsage(turn.usage);
                 } catch (cbErr) {
                     console.warn('[iter-tool-calling] onUsage threw', cbErr);
                 }
@@ -897,7 +1086,6 @@ export function appendStandardToolRoundMessages(targetMessages, executedCalls, a
     const toolCalls = executedCalls.map((call) => {
         const id = String(call?.id || '').trim() || makeRuntimeToolCallId();
         const name = String(call?.name || '').trim().replace(/\./g, '_');
-        const args = call?.args && typeof call.args === 'object' ? call.args : {};
         const callSig = typeof call?.signature === 'string' && call.signature.length > 0
             ? call.signature
             : (typeof call?.raw?.signature === 'string' && call.raw.signature.length > 0
@@ -911,7 +1099,7 @@ export function appendStandardToolRoundMessages(targetMessages, executedCalls, a
             type: 'function',
             function: {
                 name,
-                arguments: JSON.stringify(args),
+                arguments: stringifyReplayToolArguments(call?.args),
             },
             ...(callSig ? { signature: callSig } : {}),
             ...(callExtra ? { extra_content: callExtra } : {}),

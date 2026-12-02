@@ -37,7 +37,7 @@ import request from 'supertest';
 import { initStorage, getStorageEngine } from '../../../src/storage/index.js';
 import { acquireMysqlDatabase, acquirePostgresDatabase, MYSQL_ROOT_URL, PG_ROOT_URL } from '../../harness/database.js';
 import { currentScopeForResources } from '../../harness/storage-scope.js';
-import { flushChatBackups } from '../../../src/endpoints/chats.js';
+import { flushChatBackups } from '../../../src/chats/backups.js';
 import { flushSettingsBackups } from '../../../src/endpoints/settings.js';
 
 // Mirror src/constants.js USER_DIRECTORY_TEMPLATE — must stay in sync.

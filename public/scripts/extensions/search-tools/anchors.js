@@ -1,14 +1,11 @@
 /**
  * Pure helpers shared between main.js and persistence.js.
  *
- * Search-tools tracks anchors at the "playable floor" granularity — the
- * 1-based count of non-system messages up to and including a given user
- * turn. The persistence layer keys snapshots in its data namespace by
- * playable floor (because that is what consumers reason about externally)
- * but commits each one at the underlying chat-array index of the anchored
- * user message so floor-state's swipe / delete / branch handlers see the
- * right key. The playable-floor primitives live in
- * `public/scripts/lib/playable-anchor.js`; this module owns the
+ * Search-tools tracks anchors by 0-based `chatIndex` in the live `chat[]`
+ * array — the exact coordinate floor-state uses for `commit.floor`, so
+ * `/hide` toggling `is_system` on earlier messages never drifts manual
+ * edits, in-flight commits, or regenerate reuse. Shared primitives live
+ * in `public/scripts/lib/playable-anchor.js`; this module owns the
  * search-tools anchor shape.
  *
  * Pure module: no I/O, no chat-state interaction, no event subscriptions.
@@ -16,17 +13,15 @@
 
 import {
     computeLastUserAnchorCore,
-    getPlayableMessageAt,
-    normalizeAnchorPlayableFloor,
+    getAnchorMessageAt,
+    normalizeAnchorChatIndex,
 } from '../../lib/playable-anchor.js';
 
-export { getPlayableMessageAt, normalizeAnchorPlayableFloor };
+export { getAnchorMessageAt, normalizeAnchorChatIndex };
 
 /**
- * Build a content-hashed anchor at the last user turn in `messages`. The
- * shape is intentionally minimal — the persistence layer derives chatIndex
- * + swipeId from the live chat at commit time, so anchors can travel
- * through layers that don't know the live chat.
+ * Build a content-hashed anchor at the last user turn in `messages`.
+ * Carries 0-based `chatIndex`, 1-based `floor`, and content `hash`.
  */
 export function buildLastUserAnchorFromMessages(messages) {
     const core = computeLastUserAnchorCore(messages);
@@ -34,8 +29,8 @@ export function buildLastUserAnchorFromMessages(messages) {
         return null;
     }
     return {
+        chatIndex: core.index,
         floor: core.index + 1,
-        playableFloor: normalizeAnchorPlayableFloor(core.playableFloor),
         hash: core.hash,
     };
 }

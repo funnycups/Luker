@@ -3,9 +3,9 @@
 import { throwIfAborted } from '../../../lib/abort-utils.js';
 import { requireStoredPrompt } from '../../../lib/prompt-values.js';
 import {
-    appendStandardToolRoundMessages,
-    makeRuntimeToolCallId,
-    requestToolCallsWithRetry,
+    buildAssistantTurnMessage,
+    executeToolTurn,
+    requestToolTurn,
 } from '../../../lib/iter-tool-calling.js';
 import {
     hydrateMessagesForLlm,
@@ -197,7 +197,7 @@ export async function runCharacterBuilderTurn({
         capabilities,
     });
     const allowedNames = tools.map(t => t.function.name);
-    const { apiPresetName, llmPresetName } = resolveExplorationLlm(preset);
+    const { apiPresetName, llmPresetName } = resolveExplorationLlm(preset, context);
     const visualInspection = Boolean(preset?.visualInspection);
     const resolvedSessionId = transientSessionId !== undefined
         ? transientSessionId
@@ -277,7 +277,7 @@ export async function runCharacterBuilderTurn({
 
         let response;
         try {
-            response = await requestToolCallsWithRetry(
+            response = await requestToolTurn(
                 context,
                 { toolCallRetryMax: 2 },
                 {
@@ -285,10 +285,7 @@ export async function runCharacterBuilderTurn({
                     apiPresetName,
                     llmPresetName,
                     tools,
-                    allowedNames,
                     includeCharacterCard: false,
-                    includeAssistantText: true,
-                    allowNoToolCalls: true,
                     abortSignal,
                     ...(promptContext ? { promptContext } : {}),
                     ...(resolvedSessionId !== undefined ? { transientSessionId: resolvedSessionId } : {}),
@@ -332,178 +329,172 @@ export async function runCharacterBuilderTurn({
 
         if (calls.length === 0) {
             finalText = assistantText;
-            nextHistory.push({
-                role: 'assistant',
-                content: finalText,
-                ...(reasoning ? { reasoning } : {}),
-                ...(response?.signature ? { signature: response.signature } : {}),
-                ...(Array.isArray(response?.reasoningBlocks) && response.reasoningBlocks.length > 0 ? { reasoning_blocks: response.reasoningBlocks } : {}),
-                ...(Array.isArray(response?.reasoningDetails) && response.reasoningDetails.length > 0 ? { reasoning_details: response.reasoningDetails } : {}),
-                ...(Array.isArray(response?.nativeParts) && response.nativeParts.length > 0 ? { native_parts: response.nativeParts } : {}),
-                ...(Array.isArray(response?.nativeContentBlocks) && response.nativeContentBlocks.length > 0 ? { native_content_blocks: response.nativeContentBlocks } : {}),
-                ...(Array.isArray(response?.responsesOutputItems) && response.responsesOutputItems.length > 0 ? { responses_output_items: response.responsesOutputItems } : {}),
-            });
+            nextHistory.push(buildAssistantTurnMessage(response, { includeToolCalls: false }));
             trace.rounds.push(roundRecord);
             onTrace?.({ type: 'round_end', roundIndex, status: 'done' });
             break;
         }
 
-        const executedCalls = [];
         const imagesForPreview = [];
         const inspectedImages = [];
+        let executedTurn;
+        try {
+            executedTurn = await executeToolTurn(response, {
+                tools,
+                allowedNames,
+                abortSignal,
+                formatValidationError: (msg) => ({ ok: false, error: msg }),
+                formatExecutionError: (error) => ({ ok: false, error: String(error?.message || error) }),
+                execute: async (call) => {
+                    const callId = call.id;
+                    const callName = call.name;
+                    const callArgs = call.args;
+                    if (callName === EXPLORATION_TOOL_NAMES.SAVE_CHARACTER_PROFILE) {
+                        throw new Error(`${callName}: not_allowed — use stage_character_profile to update the draft`);
+                    }
+                    if (callName === INSPECT_IMAGE_TOOL_NAME) {
+                        const rawPaths = callArgs.image_paths;
+                        if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
+                            throw new Error('inspect_image: invalid_args — image_paths must be a non-empty array of local image paths');
+                        }
+                        const resolvedPaths = [];
+                        const seenInspect = new Set();
+                        for (const token of rawPaths) {
+                            const raw = typeof token === 'string' ? token.trim() : '';
+                            if (!raw) {
+                                throw new Error('inspect_image: invalid_args — every image_paths entry must be a non-empty string');
+                            }
+                            const resolved = resolveBuilderImageToken(raw, generatedById, sourcePolicy, INSPECT_IMAGE_TOOL_NAME);
+                            if (!seenInspect.has(resolved)) {
+                                seenInspect.add(resolved);
+                                resolvedPaths.push(resolved);
+                                inspectedImages.push(resolved);
+                            }
+                        }
+                        return {
+                            ok: true,
+                            image_paths: resolvedPaths,
+                        };
+                    }
+                    if (callName === GENERATE_IMAGE_TOOL.function.name) {
+                        if (typeof media?.generate !== 'function') {
+                            throw new Error('generate_image: unavailable — image generation media port is missing');
+                        }
+                        const validation = validateGenerateImageArgs(callArgs, {
+                            availableLoras: availableLoras.names,
+                            includeWeight: availableLoras.includeWeight,
+                            capabilities,
+                        });
+                        if (!validation.ok) {
+                            throw new Error(`generate_image: invalid_args — ${validation.error}`);
+                        }
+                        const val = validation.value;
+                        const references = [];
+                        if (val.sourceImageId) {
+                            const resolvedSource = resolveBuilderImageToken(val.sourceImageId, generatedById, sourcePolicy, 'generate_image');
+                            references.push({ imagePath: resolvedSource, role: 'source' });
+                        }
+                        for (const token of val.characterImageIds || []) {
+                            const resolvedRef = resolveBuilderImageToken(token, generatedById, sourcePolicy, 'generate_image');
+                            references.push({ imagePath: resolvedRef, role: 'character' });
+                        }
+                        const genOpts = {
+                            loras: val.loras,
+                            signal: abortSignal,
+                        };
+                        if (val.negativePrompt) genOpts.negativePrompt = val.negativePrompt;
+                        if (val.aspectRatio) genOpts.aspectRatio = val.aspectRatio;
+                        if (references.length > 0) genOpts.references = references;
 
-        for (const rawCall of calls) {
-            throwIfAborted(abortSignal, 'Character builder turn aborted.');
-            const callId = String(rawCall?.id || '').trim() || makeRuntimeToolCallId();
-            const callName = String(rawCall?.name || '').trim();
-            const callArgs = rawCall?.args && typeof rawCall.args === 'object' ? rawCall.args : {};
-
-            let toolResult;
-            let isError = false;
-            try {
-                if (callName === EXPLORATION_TOOL_NAMES.SAVE_CHARACTER_PROFILE) {
-                    throw new Error(`${callName}: not_allowed — use stage_character_profile to update the draft`);
-                } else if (callName === INSPECT_IMAGE_TOOL_NAME) {
-                    const rawPaths = callArgs.image_paths;
-                    if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
-                        throw new Error('inspect_image: invalid_args — image_paths must be a non-empty array of local image paths');
-                    }
-                    const resolvedPaths = [];
-                    const seenInspect = new Set();
-                    for (const token of rawPaths) {
-                        const raw = typeof token === 'string' ? token.trim() : '';
-                        if (!raw) {
-                            throw new Error('inspect_image: invalid_args — every image_paths entry must be a non-empty string');
+                        const imageId = makeIllustrationId('img');
+                        const imagePath = await media.generate(val.prompt, genOpts);
+                        generatedById.set(imageId, imagePath);
+                        const record = {
+                            id: imageId,
+                            imagePath,
+                            prompt: val.prompt,
+                            negativePrompt: val.negativePrompt || '',
+                            aspectRatio: val.aspectRatio || '',
+                            loras: val.loras,
+                        };
+                        trace.generatedImages.push(record);
+                        onTrace?.({ type: 'generated_image', roundIndex, ...record });
+                        if (visualInspection && imagePath) {
+                            imagesForPreview.push(imagePath);
                         }
-                        const resolved = resolveBuilderImageToken(raw, generatedById, sourcePolicy, INSPECT_IMAGE_TOOL_NAME);
-                        if (!seenInspect.has(resolved)) {
-                            seenInspect.add(resolved);
-                            resolvedPaths.push(resolved);
-                            inspectedImages.push(resolved);
+                        return {
+                            ok: true,
+                            status: 'ready',
+                            image_id: imageId,
+                            imagePath,
+                            prompt: val.prompt,
+                        };
+                    }
+                    if (callName === STAGE_CHARACTER_PROFILE_TOOL_NAME) {
+                        const patch = {};
+                        for (const key of [
+                            'name',
+                            'aliases',
+                            'source_work',
+                            'description',
+                        ]) {
+                            if (Object.hasOwn(callArgs, key)) {
+                                patch[key] = callArgs[key];
+                            }
                         }
-                    }
-                    toolResult = {
-                        ok: true,
-                        image_paths: resolvedPaths,
-                    };
-                } else if (callName === GENERATE_IMAGE_TOOL.function.name) {
-                    if (typeof media?.generate !== 'function') {
-                        throw new Error('generate_image: unavailable — image generation media port is missing');
-                    }
-                    const validation = validateGenerateImageArgs(callArgs, {
-                        availableLoras: availableLoras.names,
-                        includeWeight: availableLoras.includeWeight,
-                        capabilities,
-                    });
-                    if (!validation.ok) {
-                        throw new Error(`generate_image: invalid_args — ${validation.error}`);
-                    }
-                    const val = validation.value;
-                    const references = [];
-                    if (val.sourceImageId) {
-                        const resolvedSource = resolveBuilderImageToken(val.sourceImageId, generatedById, sourcePolicy, 'generate_image');
-                        references.push({ imagePath: resolvedSource, role: 'source' });
-                    }
-                    for (const token of val.characterImageIds || []) {
-                        const resolvedRef = resolveBuilderImageToken(token, generatedById, sourcePolicy, 'generate_image');
-                        references.push({ imagePath: resolvedRef, role: 'character' });
-                    }
-                    const genOpts = {
-                        loras: val.loras,
-                        signal: abortSignal,
-                    };
-                    if (val.negativePrompt) genOpts.negativePrompt = val.negativePrompt;
-                    if (val.aspectRatio) genOpts.aspectRatio = val.aspectRatio;
-                    if (references.length > 0) genOpts.references = references;
-
-                    const imageId = makeIllustrationId('img');
-                    const imagePath = await media.generate(val.prompt, genOpts);
-                    generatedById.set(imageId, imagePath);
-                    const record = {
-                        id: imageId,
-                        imagePath,
-                        prompt: val.prompt,
-                        negativePrompt: val.negativePrompt || '',
-                        aspectRatio: val.aspectRatio || '',
-                        loras: val.loras,
-                    };
-                    trace.generatedImages.push(record);
-                    onTrace?.({ type: 'generated_image', roundIndex, ...record });
-                    if (visualInspection && imagePath) {
-                        imagesForPreview.push(imagePath);
-                    }
-                    toolResult = {
-                        ok: true,
-                        status: 'ready',
-                        image_id: imageId,
-                        imagePath,
-                        prompt: val.prompt,
-                    };
-                } else if (callName === STAGE_CHARACTER_PROFILE_TOOL_NAME) {
-                    const patch = {};
-                    for (const key of [
-                        'name',
-                        'aliases',
-                        'source_work',
-                        'description',
-                    ]) {
-                        if (Object.hasOwn(callArgs, key)) {
-                            patch[key] = callArgs[key];
-                        }
-                    }
-                    const hasRefImages = Object.hasOwn(callArgs, 'referenceImages') || Object.hasOwn(callArgs, 'reference_images');
-                    if (hasRefImages) {
-                        const rawRefs = Object.hasOwn(callArgs, 'referenceImages')
-                            ? callArgs.referenceImages
-                            : callArgs.reference_images;
-                        if (!Array.isArray(rawRefs)) {
-                            throw new Error('stage_character_profile: invalid_args — reference_images must be an array');
-                        }
-                        patch.referenceImages = rawRefs.map(entry => {
-                            if (typeof entry === 'string') {
-                                const str = entry.trim();
+                        const hasRefImages = Object.hasOwn(callArgs, 'referenceImages') || Object.hasOwn(callArgs, 'reference_images');
+                        if (hasRefImages) {
+                            const rawRefs = Object.hasOwn(callArgs, 'referenceImages')
+                                ? callArgs.referenceImages
+                                : callArgs.reference_images;
+                            if (!Array.isArray(rawRefs)) {
+                                throw new Error('stage_character_profile: invalid_args — reference_images must be an array');
+                            }
+                            patch.referenceImages = rawRefs.map(entry => {
+                                if (typeof entry === 'string') {
+                                    const str = entry.trim();
+                                    const resolved = generatedById.get(str) || str;
+                                    assertSourceImagePath({ kind: 'none' }, resolved, STAGE_CHARACTER_PROFILE_TOOL_NAME);
+                                    return { path: resolved, label: '' };
+                                }
+                                if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+                                    throw new Error('stage_character_profile: invalid_args — each reference_images entry must be an object with path');
+                                }
+                                const str = String(entry.path ?? '').trim();
                                 const resolved = generatedById.get(str) || str;
                                 assertSourceImagePath({ kind: 'none' }, resolved, STAGE_CHARACTER_PROFILE_TOOL_NAME);
-                                return { path: resolved, label: '' };
-                            }
-                            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-                                throw new Error('stage_character_profile: invalid_args — each reference_images entry must be an object with path');
-                            }
-                            const str = String(entry.path ?? '').trim();
-                            const resolved = generatedById.get(str) || str;
-                            assertSourceImagePath({ kind: 'none' }, resolved, STAGE_CHARACTER_PROFILE_TOOL_NAME);
-                            return {
-                                path: resolved,
-                                label: String(entry.label ?? '').trim(),
-                            };
+                                return {
+                                    path: resolved,
+                                    label: String(entry.label ?? '').trim(),
+                                };
+                            });
+                        }
+                        const patchResult = draft.applyAgentPatch(patch, turnSnapshot);
+                        const snapshot = draft.getSnapshot();
+                        const allConflicts = draft.getConflicts();
+                        trace.draftChanges.push(...patchResult.changes);
+                        trace.draftConflicts.push(...patchResult.conflicts);
+                        onDraftChange?.({
+                            patchResult,
+                            snapshot,
+                            conflicts: allConflicts,
                         });
+                        onTrace?.({
+                            type: 'draft_staged',
+                            roundIndex,
+                            patch,
+                            changes: patchResult.changes,
+                            conflicts: patchResult.conflicts,
+                            snapshot,
+                        });
+                        return {
+                            ok: true,
+                            changes: patchResult.changes.map(item => item.path),
+                            conflicts: patchResult.conflicts.map(item => ({ id: item.id, path: item.path })),
+                            draft: snapshot,
+                        };
                     }
-                    const patchResult = draft.applyAgentPatch(patch, turnSnapshot);
-                    const snapshot = draft.getSnapshot();
-                    const allConflicts = draft.getConflicts();
-                    trace.draftChanges.push(...patchResult.changes);
-                    trace.draftConflicts.push(...patchResult.conflicts);
-                    onDraftChange?.({
-                        patchResult,
-                        snapshot,
-                        conflicts: allConflicts,
-                    });
-                    onTrace?.({
-                        type: 'draft_staged',
-                        roundIndex,
-                        patch,
-                        changes: patchResult.changes,
-                        conflicts: patchResult.conflicts,
-                        snapshot,
-                    });
-                    toolResult = {
-                        ok: true,
-                        changes: patchResult.changes.map(item => item.path),
-                        conflicts: patchResult.conflicts.map(item => ({ id: item.id, path: item.path })),
-                        draft: snapshot,
-                    };
-                } else {
-                    toolResult = await executeExplorationToolCall(
+                    const toolResult = await executeExplorationToolCall(
                         { id: callId, name: callName, args: callArgs },
                         { context, profileStore, sourcePolicy, media, abortSignal },
                     );
@@ -516,60 +507,42 @@ export async function runCharacterBuilderTurn({
                             imagesForPreview.push(toolResult.imagePath);
                         }
                     }
-                }
-            } catch (error) {
-                if (abortSignal?.aborted) {
-                    onTrace?.({
-                        type: 'round_end',
-                        roundIndex,
-                        status: 'aborted',
-                        error: String(error?.message || error),
+                    return toolResult;
+                },
+                afterCall: (outcome) => {
+                    const isError = !outcome.ok;
+                    roundRecord.toolResults.push({
+                        callId: outcome.id,
+                        name: outcome.name,
+                        args: outcome.call?.args ?? {},
+                        result: outcome.result,
+                        isError,
                     });
-                    throw error;
-                }
-                isError = true;
-                toolResult = { ok: false, error: String(error?.message || error) };
+                    onTrace?.({
+                        type: 'tool_result',
+                        roundIndex,
+                        callId: outcome.id,
+                        name: outcome.name,
+                        args: outcome.call?.args ?? {},
+                        result: outcome.result,
+                        isError,
+                    });
+                },
+            });
+        } catch (error) {
+            if (abortSignal?.aborted) {
+                onTrace?.({
+                    type: 'round_end',
+                    roundIndex,
+                    status: 'aborted',
+                    error: String(error?.message || error),
+                });
             }
-
-            roundRecord.toolResults.push({
-                callId,
-                name: callName,
-                args: callArgs,
-                result: toolResult,
-                isError,
-            });
-            onTrace?.({
-                type: 'tool_result',
-                roundIndex,
-                callId,
-                name: callName,
-                args: callArgs,
-                result: toolResult,
-                isError,
-            });
-
-            executedCalls.push({
-                id: callId,
-                name: callName,
-                args: callArgs,
-                result: toolResult,
-                raw: rawCall?.raw,
-                signature: rawCall?.signature,
-                extra_content: rawCall?.extra_content,
-            });
+            throw error;
         }
 
-        const roundMeta = {
-            reasoning,
-            signature: response?.signature,
-            reasoningBlocks: response?.reasoningBlocks,
-            reasoningDetails: response?.reasoningDetails,
-            nativeParts: response?.nativeParts,
-            nativeContentBlocks: response?.nativeContentBlocks,
-            responsesOutputItems: response?.responsesOutputItems,
-        };
-        appendStandardToolRoundMessages(taskMessages, executedCalls, assistantText, roundMeta);
-        appendStandardToolRoundMessages(nextHistory, executedCalls, assistantText, roundMeta);
+        taskMessages.push(executedTurn.assistantMessage, ...executedTurn.toolMessages);
+        nextHistory.push(structuredClone(executedTurn.assistantMessage), ...executedTurn.toolMessages.map(m => structuredClone(m)));
 
         const previewQueue = [];
         const seenPreviewPaths = new Set();

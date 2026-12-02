@@ -1,0 +1,735 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ * Unified Update Center modals built on lens-shared tokens (.lw-dialog).
+ *
+ * Selectors qualify `.lw-dialog-backdrop.uc-backdrop` (specificity >= 0,3,0) so
+ * modal overrides stay authoritative even when Workbench / lens stylesheets
+ * `@import` lens-shared/tokens.css later in document order.
+ */
+
+body > .lw-dialog-backdrop.lw-surface.uc-backdrop {
+    z-index: 2147482000;
+    align-items: center;
+    align-items: safe center;
+    padding:
+        max(20px, env(safe-area-inset-top, 0px))
+        max(16px, env(safe-area-inset-right, 0px))
+        max(20px, env(safe-area-inset-bottom, 0px))
+        max(16px, env(safe-area-inset-left, 0px));
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-dialog {
+    width: min(640px, 100%);
+    max-height: min(100%, 84vh, 760px);
+    max-height: min(100%, 84dvh, 760px);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-dialog.uc-onboarding-dialog {
+    width: min(540px, 100%);
+}
+
+/* ---- Header ---- */
+
+.lw-dialog-backdrop.uc-backdrop .uc-head {
+    flex: none;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+    padding: 14px 14px 14px 18px;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-head-badge {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: var(--lw-accent-soft);
+    color: var(--lw-accent);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-head-badge.is-warn {
+    background: var(--lw-amber-soft);
+    color: var(--lw-amber);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-head-badge.is-danger {
+    background: var(--lw-danger-soft);
+    color: var(--lw-danger);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-head-badge.is-info {
+    background: var(--lw-blue-soft);
+    color: var(--lw-blue);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-head-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    flex: 1 1 180px;
+    min-width: 0;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-title {
+    flex: 0 1 auto;
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.3;
+    color: var(--lw-text);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-meta-pills {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-range-pill {
+    font-family: var(--lw-mono);
+    font-size: 11px;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-head-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    margin-left: auto;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-ring-select {
+    width: auto;
+    min-width: 112px;
+    max-width: 156px;
+    height: 28px;
+    font-size: 12px;
+}
+
+/* ---- Environment strip ---- */
+
+.lw-dialog-backdrop.uc-backdrop .uc-env-strip {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+    padding: 8px 18px;
+    background: var(--lw-surface-2);
+    border-bottom: 1px solid var(--lw-border);
+    font-size: 12px;
+    color: var(--lw-muted);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-env-shell {
+    font-weight: 600;
+    color: var(--lw-text);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-env-identity {
+    font-family: var(--lw-mono);
+    font-size: 11.5px;
+    color: var(--lw-muted);
+    overflow-wrap: anywhere;
+}
+
+/* ---- Body ---- */
+
+.lw-dialog-backdrop.uc-backdrop .uc-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px 18px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+}
+
+/* ---- Modal 1: Ring Onboarding ---- */
+
+.lw-dialog-backdrop.uc-backdrop .uc-onboarding-intro {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--lw-muted);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-radio-group {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-ring-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    width: 100%;
+    padding: 13px 15px;
+    border: 1px solid var(--lw-border);
+    border-radius: var(--lw-r);
+    background: var(--lw-surface-2);
+    color: var(--lw-text);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color var(--lw-dur), background var(--lw-dur);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-ring-card:hover:not(:disabled) {
+    border-color: var(--lw-border-strong);
+    background: var(--lw-hover);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-ring-card[aria-checked="true"] {
+    border-color: var(--lw-accent);
+    background: var(--lw-accent-soft);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-ring-card:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-ring-card-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-ring-card-dot {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1.5px solid var(--lw-border-strong);
+    background: var(--lw-surface);
+    position: relative;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-ring-card[aria-checked="true"] .uc-ring-card-dot {
+    border-color: var(--lw-accent);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-ring-card[aria-checked="true"] .uc-ring-card-dot::after {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    border-radius: 50%;
+    background: var(--lw-accent);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-ring-card-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--lw-text);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-ring-card-desc {
+    margin: 0;
+    padding-left: 25px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--lw-muted);
+}
+
+/* ---- Callouts & Status ---- */
+
+.lw-dialog-backdrop.uc-backdrop .uc-callout {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 11px 13px;
+    border-radius: var(--lw-r);
+    border: 1px solid var(--lw-border);
+    background: var(--lw-surface-2);
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--lw-text);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-callout.is-info {
+    border-color: var(--lw-blue);
+    background: var(--lw-blue-soft);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-callout.is-warn {
+    border-color: var(--lw-amber);
+    background: var(--lw-amber-soft);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-callout.is-danger {
+    border-color: var(--lw-danger);
+    background: var(--lw-danger-soft);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-callout.is-ok {
+    border-color: var(--lw-accent);
+    background: var(--lw-accent-soft);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-callout-icon {
+    flex: none;
+    margin-top: 1px;
+    color: var(--lw-muted);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-callout.is-info .uc-callout-icon { color: var(--lw-blue); }
+.lw-dialog-backdrop.uc-backdrop .uc-callout.is-warn .uc-callout-icon { color: var(--lw-amber); }
+.lw-dialog-backdrop.uc-backdrop .uc-callout.is-danger .uc-callout-icon { color: var(--lw-danger); }
+.lw-dialog-backdrop.uc-backdrop .uc-callout.is-ok .uc-callout-icon { color: var(--lw-accent); }
+
+.lw-dialog-backdrop.uc-backdrop .uc-callout-content {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-callout-title {
+    font-weight: 600;
+    color: var(--lw-text);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-callout-msg {
+    color: var(--lw-text);
+    overflow-wrap: anywhere;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-callout-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-status-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 8px;
+    padding: 24px 16px;
+    border-radius: var(--lw-r);
+    border: 1px solid var(--lw-border);
+    background: var(--lw-surface-2);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-status-icon {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: var(--lw-accent-soft);
+    color: var(--lw-accent);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-status-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--lw-text);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-status-meta {
+    font-size: 12.5px;
+    color: var(--lw-muted);
+}
+
+/* ---- Release Notes & Markdown ---- */
+
+.lw-dialog-backdrop.uc-backdrop .uc-release-card,
+.lw-dialog-backdrop.uc-backdrop .uc-commits-card,
+.lw-dialog-backdrop.uc-backdrop .uc-docker-card,
+.lw-dialog-backdrop.uc-backdrop .uc-progress-card,
+.lw-dialog-backdrop.uc-backdrop .uc-log-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 13px 15px;
+    border-radius: var(--lw-r);
+    background: var(--lw-surface-2);
+    border: 1px solid var(--lw-border);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-release-head,
+.lw-dialog-backdrop.uc-backdrop .uc-commits-head,
+.lw-dialog-backdrop.uc-backdrop .uc-docker-head,
+.lw-dialog-backdrop.uc-backdrop .uc-progress-head,
+.lw-dialog-backdrop.uc-backdrop .uc-log-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--lw-border);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-release-tag,
+.lw-dialog-backdrop.uc-backdrop .uc-commits-title,
+.lw-dialog-backdrop.uc-backdrop .uc-docker-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--lw-text);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-release-tag {
+    font-family: var(--lw-mono);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-release-date {
+    font-size: 11.5px;
+    color: var(--lw-faint);
+    font-variant-numeric: tabular-nums;
+}
+
+.lw-dialog-backdrop.uc-backdrop .wn-md {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--lw-text);
+}
+
+.lw-dialog-backdrop.uc-backdrop .wn-md h4 {
+    margin: 4px 0 0;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--lw-muted);
+}
+
+.lw-dialog-backdrop.uc-backdrop .wn-md h4:first-child {
+    margin-top: 0;
+}
+
+.lw-dialog-backdrop.uc-backdrop .wn-md p {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.lw-dialog-backdrop.uc-backdrop .wn-md ul,
+.lw-dialog-backdrop.uc-backdrop .wn-md ol {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.lw-dialog-backdrop.uc-backdrop .wn-md li {
+    overflow-wrap: anywhere;
+}
+
+.lw-dialog-backdrop.uc-backdrop .wn-md code {
+    padding: 1px 5px;
+    border-radius: var(--lw-r-xs);
+    background: var(--lw-hover);
+    border: 1px solid var(--lw-border);
+    color: var(--lw-text);
+    line-height: inherit;
+    font-family: var(--lw-mono);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.lw-dialog-backdrop.uc-backdrop .wn-md a.lw-link {
+    display: inline;
+    font-size: inherit;
+    font-weight: 500;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+.lw-dialog-backdrop.uc-backdrop .wn-md a.lw-link:hover,
+.lw-dialog-backdrop.uc-backdrop .uc-foot-links a.lw-link:hover,
+.lw-dialog-backdrop.uc-backdrop .uc-commit-sha:hover {
+    text-decoration: underline;
+    filter: none;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-empty-note,
+.lw-dialog-backdrop.uc-backdrop .uc-note {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--lw-muted);
+}
+
+/* ---- Dev Commits ---- */
+
+.lw-dialog-backdrop.uc-backdrop .uc-commit-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-commit-item {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    font-size: 12.5px;
+    line-height: 1.45;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-commit-sha {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: var(--lw-r-xs);
+    background: var(--lw-hover);
+    border: 1px solid var(--lw-border);
+    font-family: var(--lw-mono);
+    font-size: 11px;
+    color: var(--lw-accent);
+    text-decoration: none;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-commit-msg {
+    flex: 1;
+    min-width: 0;
+    color: var(--lw-text);
+    overflow-wrap: anywhere;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-commit-date {
+    flex: none;
+    font-size: 11px;
+    color: var(--lw-faint);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---- Asset & Docker ---- */
+
+.lw-dialog-backdrop.uc-backdrop .uc-asset-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border-radius: var(--lw-r);
+    border: 1px solid var(--lw-border);
+    background: var(--lw-surface-2);
+    font-size: 12.5px;
+    color: var(--lw-muted);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-asset-name {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--lw-mono);
+    font-size: 12px;
+    color: var(--lw-text);
+    overflow-wrap: anywhere;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-asset-size {
+    flex: none;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-code-block {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: var(--lw-r-sm);
+    border: 1px solid var(--lw-border);
+    background: var(--lw-surface);
+    font-family: var(--lw-mono);
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--lw-text);
+    overflow-x: auto;
+    user-select: all;
+}
+
+/* ---- Desktop Progress ---- */
+
+.lw-dialog-backdrop.uc-backdrop .uc-progress-file {
+    font-family: var(--lw-mono);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--lw-text);
+    overflow-wrap: anywhere;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-progress-track {
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--lw-border);
+    overflow: hidden;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--lw-accent);
+    transition: width 120ms linear;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-progress-fill.is-indeterminate {
+    width: 35%;
+    animation: uc-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes uc-indeterminate {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(300%); }
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-progress-meta {
+    font-family: var(--lw-mono);
+    font-size: 12px;
+    color: var(--lw-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---- Node Streaming Log Viewer ---- */
+
+.lw-dialog-backdrop.uc-backdrop .uc-log-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--lw-text);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-log-viewer {
+    min-height: 160px;
+    max-height: 280px;
+    padding: 10px 12px;
+    border-radius: var(--lw-r-sm);
+    border: 1px solid var(--lw-border);
+    background: var(--lw-surface);
+    font-family: var(--lw-mono);
+    font-size: 11.5px;
+    line-height: 1.55;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-log-line {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--lw-text);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-log-line.is-warn {
+    color: var(--lw-amber);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-log-line.is-error {
+    color: var(--lw-danger);
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-log-time {
+    color: var(--lw-faint);
+    margin-right: 6px;
+}
+
+/* ---- Footer ---- */
+
+.lw-dialog-backdrop.uc-backdrop .uc-foot {
+    flex: none;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+    padding: 12px 18px 14px;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-foot-links {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-foot-links a.lw-link {
+    text-decoration: none;
+    font-size: 12.5px;
+}
+
+.lw-dialog-backdrop.uc-backdrop .uc-foot-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+}
+
+/* ---- Mobile safe-area & touch targets ---- */
+
+@media (max-width: 720px) {
+    body > .lw-dialog-backdrop.lw-surface.uc-backdrop {
+        padding:
+            calc(12px + env(safe-area-inset-top, 0px))
+            calc(12px + env(safe-area-inset-right, 0px))
+            calc(12px + env(safe-area-inset-bottom, 0px))
+            calc(12px + env(safe-area-inset-left, 0px));
+    }
+
+    .lw-dialog-backdrop.uc-backdrop .uc-dialog {
+        max-height: 100%;
+    }
+
+    .lw-dialog-backdrop.uc-backdrop .uc-head {
+        padding: 12px 10px 12px 14px;
+    }
+
+    .lw-dialog-backdrop.uc-backdrop .uc-head .lw-ibtn {
+        width: 36px;
+        height: 36px;
+    }
+
+    .lw-dialog-backdrop.uc-backdrop .uc-ring-select {
+        height: 36px;
+        font-size: 13px;
+    }
+
+    .lw-dialog-backdrop.uc-backdrop .uc-env-strip {
+        padding: 8px 14px;
+    }
+
+    .lw-dialog-backdrop.uc-backdrop .uc-body {
+        padding: 12px 14px;
+    }
+
+    .lw-dialog-backdrop.uc-backdrop .uc-ring-card {
+        padding: 12px 13px;
+    }
+
+    .lw-dialog-backdrop.uc-backdrop .uc-release-card,
+    .lw-dialog-backdrop.uc-backdrop .uc-commits-card,
+    .lw-dialog-backdrop.uc-backdrop .uc-docker-card,
+    .lw-dialog-backdrop.uc-backdrop .uc-progress-card,
+    .lw-dialog-backdrop.uc-backdrop .uc-log-panel {
+        padding: 11px 12px;
+    }
+
+    .lw-dialog-backdrop.uc-backdrop .uc-foot {
+        padding: 10px 14px 12px;
+    }
+
+    .lw-dialog-backdrop.uc-backdrop .uc-foot .lw-btn {
+        height: 36px;
+        padding: 0 16px;
+        font-size: 13px;
+    }
+}

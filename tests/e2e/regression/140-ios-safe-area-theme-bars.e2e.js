@@ -1,6 +1,7 @@
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
+import { expectCodeEditorReadOnly, replaceCodeEditorText } from '../_lib/code-editor.js';
 
 test.use({ browserName: 'webkit', viewport: { width: 430, height: 932 }, isMobile: true, hasTouch: true });
 
@@ -56,6 +57,16 @@ test('the iOS shell syncs top and bottom bar colors and keeps layout inside the 
     expect(sheld?.y ?? 0).toBeCloseTo(holder?.height ?? 0, 0);
     expect(Math.round((sheld?.y ?? 0) + (sheld?.height ?? 0))).toBe(932);
 
+    const initialSendFormBottom = await page.locator('#send_form').evaluate((el) => Math.round(el.getBoundingClientRect().bottom));
+    expect(initialSendFormBottom).toBeLessThanOrEqual(932);
+
+    // Classic docked themes drop the composer's bottom border and corners so it meets
+    // the iOS bottom safe area seamlessly; deriving an editable copy enables #customCSS.
+    await page.locator('#user-settings-button').click();
+    await expect(page.locator('#user-settings-block')).toHaveClass(/openDrawer/);
+    await page.locator('#themes').selectOption('Dark Lite');
+    await expect(page.locator('#themes')).toHaveValue('Dark Lite');
+
     const sendFormStyle = await page.locator('#send_form').evaluate((el) => {
         const cs = getComputedStyle(el);
         return {
@@ -72,8 +83,9 @@ test('the iOS shell syncs top and bottom bar colors and keeps layout inside the 
 
     // Opening User Settings -> Custom CSS updates top and bottom bar colors
     // independently and preserves safe-area geometry even when CSS uses !important.
-    await page.locator('#user-settings-button').click();
-    await expect(page.locator('#user-settings-block')).toHaveClass(/openDrawer/);
+    await page.locator('#ui_preset_derive_button').click();
+    const customCssEditor = page.locator('#customCSS');
+    await expectCodeEditorReadOnly(customCssEditor, false, { timeout: 10_000 });
 
     const customCss = [
         ':root { --topBarBlockSize: 30px !important; }',
@@ -84,7 +96,7 @@ test('the iOS shell syncs top and bottom bar colors and keeps layout inside the 
         '#left-nav-panel, #user-settings-block { position: fixed !important; top: 30px !important; max-height: calc(100dvh - 30px) !important; }',
     ].join('\n');
 
-    await page.locator('#customCSS').fill(customCss);
+    await replaceCodeEditorText(page, customCssEditor, customCss);
     await expect.poll(() => page.evaluate(() => window.__lukerSystemBarCalls.at(-1)))
         .toEqual({ top: 'rgb(239, 236, 230)', bottom: 'rgb(30, 41, 59)' });
 
@@ -97,7 +109,7 @@ test('the iOS shell syncs top and bottom bar colors and keeps layout inside the 
     expect(Math.round((themedSheld?.y ?? 0) + (themedSheld?.height ?? 0))).toBe(932);
 
     // Translucent bar colors composite against the underlying opaque body color.
-    await page.locator('#customCSS').fill([
+    await replaceCodeEditorText(page, customCssEditor, [
         'html, body { background-color: rgb(20, 20, 25) !important; }',
         '#top-bar { display: none !important; }',
         '#top-settings-holder { background-color: rgba(255, 255, 255, 0.15) !important; }',

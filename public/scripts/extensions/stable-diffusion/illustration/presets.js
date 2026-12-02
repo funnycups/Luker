@@ -125,7 +125,6 @@ export function createDefaultPresets({ llm = {}, now = 0, names = {} } = {}) {
         {
             id: 'preset_default_tag',
             name: tagName,
-            promptStyle: 'tag',
             promptDefaultsInitialized: true,
             createdAt: now,
             updatedAt: now,
@@ -137,7 +136,6 @@ export function createDefaultPresets({ llm = {}, now = 0, names = {} } = {}) {
         {
             id: 'preset_default_natural',
             name: naturalName,
-            promptStyle: 'natural',
             promptDefaultsInitialized: true,
             createdAt: now,
             updatedAt: now,

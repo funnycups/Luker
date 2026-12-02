@@ -172,6 +172,55 @@ describe('workbench Ask model & source readers', () => {
         expect(plain.answer).toBe('Direct answer');
     });
 
+    test('askTools emits only non-empty enum values across all tool schemas and runAsk accepts omitted suggest', async () => {
+        const collectEnums = (schema, path, out = []) => {
+            if (!schema || typeof schema !== 'object') return out;
+            if (Array.isArray(schema.enum)) out.push({ path, values: schema.enum });
+            if (schema.properties && typeof schema.properties === 'object') {
+                for (const [k, v] of Object.entries(schema.properties)) {
+                    collectEnums(v, `${path}.properties.${k}`, out);
+                }
+            }
+            if (schema.items) collectEnums(schema.items, `${path}.items`, out);
+            for (const key of ['anyOf', 'oneOf', 'allOf']) {
+                if (Array.isArray(schema[key])) {
+                    schema[key].forEach((entry, idx) => collectEnums(entry, `${path}.${key}[${idx}]`, out));
+                }
+            }
+            return out;
+        };
+
+        const tools = askTools();
+        const allEnums = tools.flatMap(t => collectEnums(t.function?.parameters, t.function?.name || 'unknown'));
+        expect(allEnums.length).toBeGreaterThan(0);
+        for (const { path, values } of allEnums) {
+            expect({ path, length: values.length }).toEqual({ path, length: expect.any(Number) });
+            expect(values.length).toBeGreaterThan(0);
+            for (const value of values) {
+                expect(typeof value).toBe('string');
+                expect(value.length).toBeGreaterThan(0);
+            }
+        }
+
+        const answerTool = tools.find(t => t.function.name === 'wb_answer');
+        expect(answerTool.function.parameters.properties.suggest.enum).toEqual([
+            'memory', 'memory_graph', 'orch', 'sd', 'preset', 'card', 'world',
+        ]);
+        expect(answerTool.function.parameters.required).toEqual(['text']);
+
+        const res = await runAsk({
+            question: 'No edit needed',
+            overview: {},
+            readers: {},
+            request: async () => ({
+                text: '',
+                calls: [{ id: 'c1', name: 'wb_answer', args: { text: 'Everything looks fine.' } }],
+            }),
+        });
+        expect(res.answer).toBe('Everything looks fine.');
+        expect(res.suggest).toBe('');
+    });
+
     test('request attribution, grouping, clip, and tools filtering', () => {
         expect(askTools({ inspector: false }).map(t => t.function.name)).not.toContain('wb_list_requests');
         const answerTool = askTools().find(t => t.function.name === 'wb_answer');
@@ -239,6 +288,16 @@ describe('workbench Ask model & source readers', () => {
             searchText: '【工作台说明】你在 Luker「工作台」里帮用户修改「预设」 cpa_list_entries',
         }).kind).toBe('iterate');
         expect(attribute({ id: 'a' }, { mainReplyIds: new Set(['a']) }).guessed).toBe(false);
+        expect(attribute({
+            id: 'srv-attr-1',
+            type: 'chat',
+            attribution: { kind: 'memory', label: '记忆图 · 召回规划', guessed: true },
+        })).toEqual({ kind: 'memory', label: '记忆图 · 召回规划', guessed: true });
+        expect(attribute({
+            id: 'srv-main-1',
+            type: 'chat',
+            attribution: { kind: 'other', label: '其他', guessed: true },
+        }, { mainReplyIds: new Set(['srv-main-1']) })).toEqual({ kind: 'main', label: '主模型回复', guessed: false });
         expect(attribute({ messageCount: 30 }).kind).toBe('main');
         expect(attribute({ messageCount: 2 }).kind).toBe('other');
 
@@ -265,7 +324,6 @@ describe('workbench Ask model & source readers', () => {
         const choices = await listAiChoices();
         expect(choices.connections).toEqual([]);
         expect(choices.presets).toEqual(['plugin-only', 'Default']);
-        expect(choices.hasPluginOnly).toBe(true);
         expect(choices.errors?.connections).toContain('Connection resolver failed');
     });
 
@@ -449,7 +507,7 @@ describe('workbench Ask model & source readers', () => {
         }));
         globalThis.Luker = {
             getContext: () => ({
-                iterationLibrary: { runner: { requestToolCallsWithRetry: runnerMock } },
+                iterationLibrary: { runner: { requestToolTurn: runnerMock } },
                 extensionSettings: {},
             }),
         };
@@ -527,6 +585,71 @@ describe('workbench Ask model & source readers', () => {
             readers: {},
             request: async () => { throw apiErr; },
         })).rejects.toBe(apiErr);
+    });
+
+    test('runAsk returns per-call schema error for include_tools: null while running valid siblings, and rejects invalid wb_answer', async () => {
+        const seen = [];
+        const listSpy = jest.fn(async () => [{ id: 'r1' }]);
+        const logSpy = jest.fn(async () => ['err line']);
+        const readReqSpy = jest.fn(async (args) => ({ id: args.id, status: 'ok' }));
+        const script = [
+            {
+                text: '',
+                calls: [
+                    { id: 'c1', name: 'wb_list_requests', args: { limit: 5 } },
+                    { id: 'c2', name: 'wb_read_frontend_logs', args: { level: 'error' } },
+                    { id: 'c3', name: 'wb_read_request', args: { id: 'r1', include_tools: null } },
+                ],
+            },
+            {
+                text: '',
+                calls: [
+                    { id: 'c4', name: 'wb_read_request', args: { id: 'r1', include_tools: false } },
+                ],
+            },
+            {
+                text: '',
+                calls: [
+                    { id: 'c5', name: 'wb_answer', args: { text: 'Bad suggest', suggest: 'bad_target' } },
+                ],
+            },
+            {
+                text: '',
+                calls: [
+                    { id: 'c6', name: 'wb_answer', args: { text: 'Fixed answer', request_ids: ['r1'] } },
+                ],
+            },
+        ];
+
+        const res = await runAsk({
+            question: 'Why did req fail?',
+            overview: {},
+            readers: {
+                wb_list_requests: listSpy,
+                wb_read_frontend_logs: logSpy,
+                wb_read_request: readReqSpy,
+            },
+            request: async (messages) => {
+                seen.push(structuredClone(messages));
+                return script.shift();
+            },
+        });
+
+        expect(listSpy).toHaveBeenCalledTimes(1);
+        expect(logSpy).toHaveBeenCalledTimes(1);
+        expect(readReqSpy).toHaveBeenCalledTimes(1);
+        expect(readReqSpy).toHaveBeenCalledWith({ id: 'r1', include_tools: false });
+
+        const c3ToolMsg = seen[1].find(m => m.role === 'tool' && m.tool_call_id === 'c3');
+        expect(c3ToolMsg).toBeDefined();
+        expect(JSON.parse(c3ToolMsg.content).error).toContain('expected type \'boolean\', got \'null\'');
+
+        const c5ToolMsg = seen[3].find(m => m.role === 'tool' && m.tool_call_id === 'c5');
+        expect(c5ToolMsg).toBeDefined();
+        expect(JSON.parse(c5ToolMsg.content).error).toContain('wb_answer.suggest');
+
+        expect(res.answer).toBe('Fixed answer');
+        expect(res.requestIds).toEqual(['r1']);
     });
 
     test('wb_read_request reads real inspector responseParts, wireRequest tools, image/embedding types, and rejects empty/boolean message_index', async () => {

@@ -203,6 +203,13 @@ CardApp 的上下文对象提供以下 API：
 | `ctx.updateWorldBookEntry(bookName, uid, patch)` | 更新世界书条目（浅合并） |
 | `ctx.deleteWorldBookEntry(bookName, uid)` | 删除世界书条目 |
 
+#### 内置预设
+
+| API | 说明 |
+|-----|------|
+| `ctx.builtinPresets` | [`getContext().presets.builtins`](/zh-CN/development/extension-api/presets-and-prompts#presets-builtins) 的只读镜像，暴露 `IDS`、`REFS`、`CURRENT_PRESET_SENTINEL`、`list()`、`getMeta(refOrId)`、`isBuiltinRef(value)`、`isCurrentPresetSentinel(value)`、`resolvePluginPreset(rawValue, opts?)`、`load(refOrId, opts?)`、`getSync(refOrId)` 与 `ensureLoaded(refOrId, opts?)`（不包含 `copyToLibrary`）。 |
+| `ctx.listPresetGroups(collection?)` | [`getContext().presets.getGroups`](/zh-CN/development/extension-api/presets-and-prompts#presets-getgroups) 的只读镜像，返回指定集合的 `{ id, name, parentId, presets }` 分组克隆列表。 |
+
 #### 事件与生命周期
 
 | API | 说明 |

@@ -15,6 +15,7 @@ import {
 import { diffUnits } from '../../../public/scripts/workbench/model/units.js';
 import { LOREBOOK_READ_TOOL_NAMES } from '../../../public/scripts/iteration-library/tools/lorebook-reads.js';
 import { LOREBOOK_WRITE_TOOL_NAMES } from '../../../public/scripts/iteration-library/tools/lorebook-writes.js';
+import { CUSTOM_TOOL_ITER_STUDIO_TOOL_DEFS } from '../../../public/scripts/extensions/orchestrator/custom-tool-iter-studio.js';
 import {
     createOrchIterateTarget,
     orchUnits,
@@ -167,8 +168,16 @@ function makeHarness({
             agenda: 'Default agenda block',
         },
         getIterationDefaultScope: (c) => (c?.characters?.[c?.characterId]?.avatar ? 'character' : 'global'),
-        getRuntimePresetScope: (c, av, m) => (c?.characters?.find(ch => ch.avatar === av)?.data?.extensions?.orchestrator?.activePresetIds?.[m] ? 'character' : 'global'),
-        getCharacterActivePresetId: (c, av, m) => c?.characters?.find(ch => ch.avatar === av)?.data?.extensions?.orchestrator?.activePresetIds?.[m] || '',
+        getRuntimePresetScope: (c, av, m) => {
+            const ext = c?.characters?.find(ch => ch.avatar === av)?.data?.extensions?.orchestrator || {};
+            const id = ext.activePresetIds?.[m];
+            return (id && ext.presetLibraries?.[m]?.[id]) ? 'character' : 'global';
+        },
+        getCharacterActivePresetId: (c, av, m) => {
+            const ext = c?.characters?.find(ch => ch.avatar === av)?.data?.extensions?.orchestrator || {};
+            const id = ext.activePresetIds?.[m];
+            return (id && ext.presetLibraries?.[m]?.[id]) ? String(id) : '';
+        },
         getCharacterDisplayNameByAvatar: (c, av) => c?.characters?.find(ch => ch.avatar === av)?.name || av,
         getCharacterExtensionDataByAvatar: (c, av) => c?.characters?.find(ch => ch.avatar === av)?.data?.extensions?.orchestrator || {},
         getCharacterIndexByAvatar: (c, av) => (c?.characters || []).findIndex(ch => ch.avatar === av),
@@ -229,6 +238,7 @@ function makeHarness({
                 { type: 'function', function: { name: 'luker_orch_set_preset', description: 'set preset', parameters: { type: 'object', properties: { preset_id: { type: 'string' }, systemPrompt: { type: 'string' } }, required: ['preset_id'] } } },
                 { type: 'function', function: { name: 'luker_orch_set_loop_profile', description: 'set loop', parameters: { type: 'object', properties: { system_prompt: { type: 'string' }, max_rounds: { type: 'integer' } } } } },
                 { type: 'function', function: { name: 'luker_orch_simulate', description: 'simulate', parameters: { type: 'object', properties: {} } } },
+                ...CUSTOM_TOOL_ITER_STUDIO_TOOL_DEFS,
             ];
         },
         buildAiIterationSystemPrompt: (_s, session) => `System for ${session?.mode || mode}`,
@@ -896,5 +906,72 @@ describe('orchestrator/lens/iterate-target.js', () => {
         const persisted = h.ctx.characters[0].data.extensions.orchestrator.presetLibraries.loop.default;
         const names = (persisted.customTools || []).map(t => t.name).sort();
         expect(names).toEqual(['tool_alpha', 'tool_beta']);
+    });
+
+    test('commit() resolves live character override owner when a stale targetRef still carries hasOverride: false', async () => {
+        const gSpec = makeSpecProfile({
+            presets: {
+                distiller: { systemPrompt: 'Global distiller', userPromptTemplate: '', apiPresetName: '', promptPresetName: '' },
+                synthesizer: { systemPrompt: 'Global synth', userPromptTemplate: '', apiPresetName: '', promptPresetName: '' },
+            },
+        });
+        const h = makeHarness({ mode: 'spec', hasCharOverride: false, globalProfile: gSpec });
+        const loaded = await h.target.load('character', h.ctx);
+        expect(loaded.target.hasOverride).toBe(false);
+
+        // Turn 1 commits distiller edit -> creates and activates character 'default' override
+        const draft1Ai = clone(loaded.live);
+        draft1Ai.presets.distiller.systemPrompt = 'Char distiller from turn 1';
+        await h.target.commit(clone(loaded.target), clone(loaded.live), draft1Ai, ['preset:distiller']);
+
+        // Turn 2 still holds a stale targetRef (hasOverride: false) captured before Turn 1 committed
+        const draft2Ai = clone(loaded.live);
+        draft2Ai.presets.synthesizer.systemPrompt = 'Char synth from turn 2';
+        const outcome2 = await h.target.commit(clone(loaded.target), clone(loaded.live), draft2Ai, ['preset:synthesizer']);
+
+        const extAfterTurn2 = h.ctx.characters[0].data.extensions.orchestrator;
+        expect(extAfterTurn2.activePresetIds.spec).toBe('default');
+        expect(extAfterTurn2.presetLibraries.spec.default.presets.distiller.systemPrompt).toBe('Char distiller from turn 1');
+        expect(extAfterTurn2.presetLibraries.spec.default.presets.synthesizer.systemPrompt).toBe('Char synth from turn 2');
+
+        // Undoing Turn 2 must revert only synthesizer and keep Turn 1's character override intact
+        await outcome2.undo();
+        const extAfterUndo2 = h.ctx.characters[0].data.extensions.orchestrator;
+        expect(extAfterUndo2.activePresetIds.spec).toBe('default');
+        expect(extAfterUndo2.presetLibraries.spec.default.presets.distiller.systemPrompt).toBe('Char distiller from turn 1');
+        expect(extAfterUndo2.presetLibraries.spec.default.presets.synthesizer.systemPrompt).toBe('Global synth');
+    });
+
+    test('activates newly written default override when activePresetIds holds a dangling preset ID', async () => {
+        const gSpec = makeSpecProfile({
+            presets: {
+                distiller: { systemPrompt: 'Global distiller', userPromptTemplate: '', apiPresetName: '', promptPresetName: '' },
+                synthesizer: { systemPrompt: 'Global synth', userPromptTemplate: '', apiPresetName: '', promptPresetName: '' },
+            },
+        });
+        const h = makeHarness({ mode: 'spec', hasCharOverride: false, globalProfile: gSpec });
+        // Card points to a deleted preset ID that is absent from presetLibraries.spec
+        h.ctx.characters[0].data.extensions.orchestrator = {
+            presetLibraries: { spec: {} },
+            activePresetIds: { spec: 'deleted-preset-id' },
+        };
+
+        const loaded = await h.target.load('character', h.ctx);
+        expect(loaded.target.hasOverride).toBe(false);
+        expect(loaded.live.presets.distiller.systemPrompt).toBe('Global distiller');
+
+        const edited = clone(loaded.live);
+        edited.presets.distiller.systemPrompt = 'Edited override distiller';
+        const outcome = await h.target.commit(loaded.target, loaded.live, edited, ['preset:distiller']);
+
+        const persistedExt = h.ctx.characters[0].data.extensions.orchestrator;
+        expect(persistedExt.activePresetIds.spec).toBe('default');
+        expect(persistedExt.presetLibraries.spec.default.presets.distiller.systemPrompt).toBe('Edited override distiller');
+        expect(persistedExt.presetLibraries.spec.default.presets.synthesizer.systemPrompt).toBe('Global synth');
+
+        await outcome.undo();
+        const revertedExt = h.ctx.characters[0].data.extensions.orchestrator;
+        expect(revertedExt.presetLibraries.spec.default).toBeUndefined();
+        expect(revertedExt.activePresetIds.spec).toBe('deleted-preset-id');
     });
 });

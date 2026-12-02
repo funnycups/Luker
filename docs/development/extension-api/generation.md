@@ -505,7 +505,7 @@ The first argument `'quiet'` means this is a background request that won't appea
 
 | Parameter | Purpose |
 |-----------|---------|
-| `llmPresetName` | Load a chat completion preset to override **generation parameters** (temperature, top_p, frequency_penalty, max_tokens, etc.). Does not affect connection fields. |
+| `llmPresetName` | Load a chat completion preset to override **generation parameters** (temperature, top_p, frequency_penalty, max_tokens, etc.). Accepts a user preset name, a built-in ref (`context.presets.builtins.REFS.*`), or `context.presets.builtins.CURRENT_PRESET_SENTINEL`. Does not affect connection fields. |
 | `apiPresetName` | Connection profile name. Resolved internally. If both this and `apiSettingsOverride` are provided, the explicit override wins. |
 | `apiSettingsOverride` | Directly override connection settings with an object (typically from `connectionProfiles.resolve`). Takes precedence over `apiPresetName`. |
 | `requestScope` | Set to `'extension_internal'` to skip main chat CHAT_COMPLETION hooks. |

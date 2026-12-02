@@ -10,6 +10,8 @@ import { createWindow } from '../../public/scripts/workbench/ui/window.js';
 import { createAskPage } from '../../public/scripts/workbench/pages/ask.js';
 import { createHomePage } from '../../public/scripts/workbench/pages/home.js';
 import { createIteratePage } from '../../public/scripts/workbench/pages/iterate.js';
+import { mountWorkbench } from '../../public/scripts/workbench/app.js';
+import { createWorkbenchRegistry } from '../../public/scripts/workbench/registry.js';
 import { confirmDialog } from '../../public/scripts/lens-shared/ui.js';
 import { createDock } from '../../public/scripts/run-panel/dock.js';
 import { createRecorder, createMemoryStorage } from '../../public/scripts/run-panel/recorder.js';
@@ -516,5 +518,256 @@ describe('workbench mobile viewport & preventScroll focus', () => {
 
         // findLocalScrollContainer stops before body/documentElement
         expect(findLocalScrollContainer(tab, rail)).toBeNull();
+    });
+
+    test('Iterate page skips redundant snapshot teardown and preserves scrolled-up position across snapshot, option toggle, and live rounds', async () => {
+        const flush = async () => {
+            for (let i = 0; i < 6; i++) await Promise.resolve();
+            await new Promise((r) => requestAnimationFrame(r));
+        };
+        let settings = { reviewChanges: true, builtinPrompt: true };
+        const stored = {
+            id: 'it_scroll_1',
+            kind: 'iterate',
+            ws: 'memory',
+            scope: 'global',
+            scopeName: 'Global',
+            title: 'Long answer',
+            targetId: JSON.stringify({ scope: 'global' }),
+            messages: [
+                { role: 'user', content: 'Why does scrolling snap back?' },
+                { role: 'assistant', content: 'Detailed answer '.repeat(120) },
+            ],
+            turns: [
+                { role: 'user', text: 'Why does scrolling snap back?', at: 1 },
+                { role: 'ai', text: 'Detailed answer '.repeat(120), changes: [], at: 2 },
+            ],
+            updatedAt: 2,
+        };
+        const sessions = {
+            list: jest.fn(async () => [{ ...stored }]),
+            get: jest.fn(async () => JSON.parse(JSON.stringify(stored))),
+            create: jest.fn(async (data) => ({ ...stored, ...data })),
+            update: jest.fn(async (_id, patch) => {
+                Object.assign(stored, patch);
+                return JSON.parse(JSON.stringify(stored));
+            }),
+        };
+        let resolveRound1;
+        let resolveRound2;
+        let aiCallCount = 0;
+        const target = {
+            id: 'memory',
+            label: () => 'Memory graph config',
+            tone: 'memory',
+            scopes: async () => ({ global: true, character: false }),
+            load: async () => ({ live: { v: 1 }, target: { scope: 'global' }, title: 'Global' }),
+            units: () => [],
+            rebuild: (base) => base,
+            prompt: async () => 'sys',
+            tools: async () => [{ type: 'function', function: { name: 'read_cfg', parameters: { type: 'object', properties: {} } } }],
+            isRead: () => true,
+            runRead: async () => ({ ok: true }),
+            runEdit: async () => [],
+        };
+        const app = {
+            sessions,
+            history: { canUndo: () => false, record: () => 'h1' },
+            snapshot: () => ({ chat: { label: 'Ash', floors: 2 }, card: { name: 'Ash', avatar: 'ash.png' } }),
+            settings: () => settings,
+            saveSettings: (next) => { settings = next; },
+            iterateTargets: () => [target],
+            isOpen: () => true,
+            isCompact: () => true,
+            refreshBadges: jest.fn(),
+            toast: jest.fn(),
+            source: {
+                lastReply: async () => '',
+                aiRequest: jest.fn(() => {
+                    aiCallCount++;
+                    if (aiCallCount === 1) return new Promise((r) => { resolveRound1 = r; });
+                    return new Promise((r) => { resolveRound2 = r; });
+                }),
+            },
+        };
+
+        const page = createIteratePage(app);
+        document.body.appendChild(page.el);
+        await page.show({ ws: 'memory', scope: 'global', sessionId: stored.id });
+        await flush();
+
+        const body = page.el.querySelector('.wb-chat-body');
+        const head = page.el.querySelector('.wb-chat-head');
+        Object.defineProperty(body, 'scrollHeight', { configurable: true, value: 2000 });
+        Object.defineProperty(body, 'clientHeight', { configurable: true, value: 400 });
+
+        // User scrolls up to read earlier text.
+        body.scrollTop = 250;
+        body.dispatchEvent(new Event('scroll'));
+
+        const firstMsgNode = body.firstElementChild;
+        const firstHeadNode = head.firstElementChild;
+
+        // 1) Background onSnapshot with unchanged scope/state must neither tear down DOM nor snap scroll back.
+        page.onSnapshot();
+        await flush();
+        expect(body.firstElementChild).toBe(firstMsgNode);
+        expect(head.firstElementChild).toBe(firstHeadNode);
+        expect(body.scrollTop).toBe(250);
+
+        // 2) Toggling "Apply automatically" while scrolled up must preserve scrollTop.
+        const autoApplyBox = page.el.querySelectorAll('.wb-composer-opts [role="checkbox"]')[1];
+        autoApplyBox.click();
+        await flush();
+        expect(body.scrollTop).toBe(250);
+
+        // 3) Starting a follow-up send scrolls to bottom, then scrolling up mid-flight stays pinned where user scrolled across onRound and completion.
+        const input = page.el.querySelector('.wb-input');
+        input.value = 'Follow-up check';
+        page.el.querySelector('.wb-send').click();
+        await flush();
+        expect(body.scrollTop).toBe(2000);
+
+        body.scrollTop = 310;
+        body.dispatchEvent(new Event('scroll'));
+
+        resolveRound1({ text: '', calls: [{ id: 'c1', name: 'read_cfg', args: {} }] });
+        await flush();
+        expect(body.scrollTop).toBe(310);
+
+        resolveRound2({ text: 'Second detailed reply', calls: [] });
+        await flush();
+        expect(body.scrollTop).toBe(310);
+
+        page.destroy();
+    });
+
+    test('Ask page preserves scrolled-up position across mid-flight tool reads and answer completion', async () => {
+        const flush = async () => {
+            for (let i = 0; i < 6; i++) await Promise.resolve();
+            await new Promise((r) => requestAnimationFrame(r));
+        };
+        const stored = {
+            id: 'ask_scroll_1',
+            kind: 'ask',
+            title: 'Scroll check',
+            turns: [
+                { role: 'user', text: 'First question', at: 1 },
+                { role: 'ai', answer: 'Long prior answer '.repeat(80), reads: [], at: 2 },
+            ],
+            updatedAt: 2,
+        };
+        const sessions = {
+            list: jest.fn(async () => [{ ...stored }]),
+            get: jest.fn(async () => JSON.parse(JSON.stringify(stored))),
+            create: jest.fn(async (data) => ({ ...stored, ...data })),
+            update: jest.fn(async (_id, patch) => {
+                Object.assign(stored, patch);
+                return JSON.parse(JSON.stringify(stored));
+            }),
+        };
+        let resolveCall1;
+        let resolveCall2;
+        let calls = 0;
+        const app = {
+            sessions,
+            snapshot: () => ({ chat: { chatId: 'c1', label: 'Ash', floors: 2 }, card: { name: 'Ash', avatar: 'ash.png', books: [] } }),
+            settings: () => ({ ask: { sources: {}, redact: true } }),
+            saveSettings: jest.fn(),
+            suggestions: () => [],
+            askProviders: () => [],
+            iterateTargets: () => [],
+            isOpen: () => true,
+            toast: jest.fn(),
+            go: jest.fn(),
+            source: {
+                listRequests: async () => [],
+                frontendLogCount: async () => 0,
+                debugLoggingOn: () => true,
+                askOverview: async () => ({ chat: 'Ash' }),
+                askReaders: () => ({
+                    wb_list_requests: async () => [],
+                }),
+                aiRequest: jest.fn(() => {
+                    calls++;
+                    if (calls === 1) return new Promise((r) => { resolveCall1 = r; });
+                    return new Promise((r) => { resolveCall2 = r; });
+                }),
+            },
+        };
+
+        const page = createAskPage(app);
+        document.body.appendChild(page.el);
+        await page.show();
+        await flush();
+
+        // Select stored session from Earlier chats
+        const histSel = page.el.querySelector('.wb-chat-hist');
+        histSel.value = stored.id;
+        histSel.dispatchEvent(new Event('change'));
+        await flush();
+
+        const body = page.el.querySelector('.wb-chat-body');
+        Object.defineProperty(body, 'scrollHeight', { configurable: true, value: 2000 });
+        Object.defineProperty(body, 'clientHeight', { configurable: true, value: 400 });
+
+        const input = page.el.querySelector('.wb-input');
+        input.value = 'Check requests';
+        page.el.querySelector('.wb-send').click();
+        await flush();
+        expect(body.scrollTop).toBe(2000);
+
+        // User scrolls up while Ask is running.
+        body.scrollTop = 220;
+        body.dispatchEvent(new Event('scroll'));
+
+        resolveCall1({ text: '', calls: [{ id: 'a1', name: 'wb_list_requests', args: {} }] });
+        await flush();
+        expect(body.scrollTop).toBe(220);
+
+        resolveCall2({ text: '', calls: [{ id: 'a2', name: 'wb_answer', args: { text: 'Done reading' } }] });
+        await flush();
+        expect(body.scrollTop).toBe(220);
+
+        page.destroy();
+    });
+
+    test('Workbench shell keeps mobile rail DOM and scrollLeft intact on background reload when tabs are unchanged', async () => {
+        const flush = async () => {
+            for (let i = 0; i < 6; i++) await Promise.resolve();
+            await new Promise((r) => requestAnimationFrame(r));
+        };
+        Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+        Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true });
+
+        const registry = createWorkbenchRegistry();
+        const wb = mountWorkbench({
+            registry,
+            source: {
+                readSettings: () => ({ pill: false }),
+                writeSettings: () => {},
+                loadSnapshot: async () => ({ chat: { label: 'Ash', floors: 2 }, card: { name: 'Ash' }, at: Date.now() }),
+                subscribe: () => () => {},
+                runRules: () => [],
+                createSessions: () => null,
+            },
+            startCollapsed: false,
+        });
+        try {
+            await flush();
+            const rail = document.querySelector('.wbench .wb-rail');
+            Object.defineProperty(rail, 'scrollWidth', { configurable: true, value: 900 });
+            Object.defineProperty(rail, 'clientWidth', { configurable: true, value: 360 });
+            rail.scrollLeft = 240;
+            const firstTab = rail.firstElementChild;
+
+            await wb.reload();
+            await flush();
+
+            expect(rail.firstElementChild).toBe(firstTab);
+            expect(rail.scrollLeft).toBe(240);
+        } finally {
+            wb.close();
+        }
     });
 });

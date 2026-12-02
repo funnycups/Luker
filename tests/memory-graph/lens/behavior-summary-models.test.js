@@ -376,11 +376,12 @@ describe('buildMgRecallSectionModel', () => {
 });
 
 describe('buildMgTechnicalSectionModel', () => {
-    test('covers concurrency, retries, rpmLimit, recallQueryMessages, and omits recallMaxIterations in RAG mode', () => {
+    test('covers concurrency, follow-up rounds, retries, rpmLimit, recallQueryMessages, and omits recallMaxIterations in RAG mode', () => {
         const llmModel = buildMgTechnicalSectionModel({
             values: { recallMethod: 'llm' },
             advanced: {
                 extractConcurrent: true,
+                extractMaxContinuations: 4,
                 toolCallRetryMax: 3,
                 rpmLimit: 0,
                 recallQueryMessages: 4,
@@ -390,12 +391,27 @@ describe('buildMgTechnicalSectionModel', () => {
         expect(llmModel.tone).toBe('active');
         expect(tokenFieldKeys(llmModel)).toEqual(new Set([
             'extractConcurrent',
+            'extractMaxContinuations',
             'toolCallRetryMax',
             'rpmLimit',
             'recallQueryMessages',
             'recallMaxIterations',
         ]));
         renderModelText(llmModel);
+
+        const defaultContModel = buildMgTechnicalSectionModel({
+            values: { recallMethod: 'llm' },
+            advanced: {},
+        });
+        expect(defaultContModel.rows[0].tokens.extractMaxContinuations.text).toBe('3');
+        expect(defaultContModel.rows[0].tokens.extractMaxContinuations.tone).toBe('active');
+
+        const zeroContModel = buildMgTechnicalSectionModel({
+            values: { recallMethod: 'llm' },
+            advanced: { extractMaxContinuations: 0 },
+        });
+        expect(zeroContModel.rows[0].tokens.extractMaxContinuations.text).toBe('0');
+        expect(zeroContModel.rows[0].tokens.extractMaxContinuations.tone).toBe('off');
 
         const ragModel = buildMgTechnicalSectionModel({
             values: { recallMethod: 'rag' },
@@ -413,12 +429,14 @@ describe('buildMgTechnicalSectionModel', () => {
         const uncappedModel = buildMgTechnicalSectionModel({
             values: { recallMethod: 'llm' },
             advanced: {
+                extractMaxContinuations: 15,
                 toolCallRetryMax: 25,
                 rpmLimit: 1200,
                 recallQueryMessages: 2,
                 recallMaxIterations: 3,
             },
         });
+        expect(uncappedModel.rows[0].tokens.extractMaxContinuations.text).toBe('15');
         expect(uncappedModel.rows[0].tokens.toolCallRetryMax.text).toBe('25');
         expect(uncappedModel.rows[0].tokens.rpmLimit.text).toContain('1200');
     });

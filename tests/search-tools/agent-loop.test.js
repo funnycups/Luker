@@ -138,4 +138,47 @@ describe('search agent program-driven loop', () => {
         const names = mod.buildAgentTools().map((t) => t.function.name);
         expect(names).not.toContain('luker_search_agent_finalize');
     });
+
+    test('validates tool calls per-call: executes valid sibling and feeds schema error back via role:tool', async () => {
+        const captured = [];
+        const { context, getFloorState } = makeLorebookContext();
+        context.chat = structuredClone(payload.coreChat);
+        const responses = [
+            {
+                assistantText: '',
+                toolCalls: [
+                    { id: 'st_ok', name: 'luker_search_agent_upsert_lorebook_entry', args: { entry_id: 'x', title: 'X', content: 'body', always_inject: true } },
+                    { id: 'st_bad', name: 'luker_search_agent_get_lorebook_entries', args: { entry_ids: null } },
+                ],
+            },
+            { assistantText: 'done', toolCalls: [] },
+        ];
+        context.generateTask = jest.fn(async (opts) => {
+            captured.push(structuredClone(opts.taskMessages));
+            return responses.shift();
+        });
+
+        const result = await mod.runPreRequestSearchAgent(context, settings, payload);
+
+        expect(result.mutationCount).toBe(1);
+        expect(getFloorState().entries.x).toBeTruthy();
+        expect(captured).toHaveLength(2);
+        const badToolMsg = captured[1].find(m => m.role === 'tool' && m.tool_call_id === 'st_bad');
+        expect(badToolMsg).toBeDefined();
+        expect(JSON.parse(badToolMsg.content).error).toContain('expected type \'array\', got \'null\'');
+    });
+
+    test('runPreRequestSearchAgent resolves agentPresetName default and luker:current-preset sentinel', async () => {
+        const defaultRun = scriptedContext([{ toolCalls: [], assistantText: 'done' }]);
+        await mod.runPreRequestSearchAgent(defaultRun.context, { ...settings, agentPresetName: '' }, payload);
+        expect(defaultRun.context.generateTask.mock.calls[0][0].llmPresetName).toBe('luker:builtin:plugin-only');
+
+        const currentRun = scriptedContext([{ toolCalls: [], assistantText: 'done' }]);
+        await mod.runPreRequestSearchAgent(currentRun.context, { ...settings, agentPresetName: 'luker:current-preset' }, payload);
+        expect(currentRun.context.generateTask.mock.calls[0][0].llmPresetName).toBe('');
+
+        const namedRun = scriptedContext([{ toolCalls: [], assistantText: 'done' }]);
+        await mod.runPreRequestSearchAgent(namedRun.context, { ...settings, agentPresetName: 'MySearchPreset' }, payload);
+        expect(namedRun.context.generateTask.mock.calls[0][0].llmPresetName).toBe('MySearchPreset');
+    });
 });

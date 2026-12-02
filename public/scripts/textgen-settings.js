@@ -32,7 +32,8 @@ import { attachStreamingResponseMeta } from './lib/response-meta-subscription.js
 import { getCurrentDreamGenModelTokenizer, getCurrentOpenRouterModelTokenizer, loadAphroditeModels, loadDreamGenModels, loadFeatherlessModels, loadGenericModels, loadInfermaticAIModels, loadLlamaCppModels, loadMancerModels, loadOllamaModels, loadOpenRouterModels, loadTabbyModels, loadTogetherAIModels, loadVllmModels, updateOpenRouterProvidersWarning } from './textgen-models.js';
 import { TOKENIZER_SUPPORTED_KEY, getEncodingTokenizerType, getTextTokens, getTokenizerBestMatch, tokenizers } from './tokenizers.js';
 import { AbortReason } from './util/AbortReason.js';
-import { hydrateOrderedPresetEntries } from './util/preset-hydration.js';
+import { peekPresetSlot, readPresetDocumentSync } from './util/lazy-preset-slots.js';
+import { hydrateOrderedPresetEntries, trackPresetApplication } from './util/preset-hydration.js';
 import { getSortableDelay, onlyUnique, arraysEqual, isObject } from './utils.js';
 
 export const textgen_types = {
@@ -338,6 +339,7 @@ export function hydrateTextGenPresetData(data = {}, options = {}) {
         nextNamesInput: data.textgenerationwebui_preset_names,
         nextBodiesInput: data.textgenerationwebui_presets,
         preserveExisting: options?.preserveExisting === true,
+        lazy: { apiId: 'textgenerationwebui', loadSync: readPresetDocumentSync },
     });
     textgenerationwebui_preset_names = hydrated.names;
     textgenerationwebui_presets = hydrated.bodies;
@@ -397,7 +399,7 @@ export async function ensureTextGenPresetHydrated(name, { signal } = {}) {
     const existingIdx = Array.isArray(textgenerationwebui_preset_names)
         ? textgenerationwebui_preset_names.indexOf(presetName)
         : -1;
-    const existing = existingIdx !== -1 ? textgenerationwebui_presets?.[existingIdx] : null;
+    const existing = existingIdx !== -1 ? peekPresetSlot(textgenerationwebui_presets, existingIdx) : null;
     if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
         return existing;
     }
@@ -410,7 +412,7 @@ export async function ensureTextGenPresetHydrated(name, { signal } = {}) {
         ? textgenerationwebui_preset_names.indexOf(presetName)
         : -1;
     if (idx !== -1) {
-        const current = textgenerationwebui_presets?.[idx];
+        const current = peekPresetSlot(textgenerationwebui_presets, idx);
         if (!current || typeof current !== 'object' || Array.isArray(current)) {
             textgenerationwebui_presets[idx] = fetched;
         }
@@ -421,7 +423,7 @@ export async function ensureTextGenPresetHydrated(name, { signal } = {}) {
 
 async function selectPreset(name) {
     const selectionToken = ++textGenPresetSelectionToken;
-    let preset = textgenerationwebui_presets[textgenerationwebui_preset_names.indexOf(name)];
+    let preset = peekPresetSlot(textgenerationwebui_presets, textgenerationwebui_preset_names.indexOf(name));
 
     if (!preset) {
         try {
@@ -429,15 +431,15 @@ async function selectPreset(name) {
         } catch (error) {
             console.error(`Failed to load TextGen preset "${name}"`, error);
             toastr.error(t`Failed to load preset.`);
-            return;
+            return false;
         }
         if (selectionToken !== textGenPresetSelectionToken) {
-            return;
+            return false;
         }
     }
 
     if (!preset) {
-        return;
+        return false;
     }
 
     textgenerationwebui_settings.preset = name;
@@ -449,6 +451,7 @@ async function selectPreset(name) {
     BIAS_CACHE.delete(BIAS_KEY);
     displayLogitBias(preset.logit_bias, BIAS_KEY);
     saveSettingsDebounced();
+    return true;
 }
 
 export function formatTextGenURL(value) {
@@ -1012,10 +1015,14 @@ export function initTextGenSettings() {
         saveSettingsDebounced();
     });
 
-    $('#settings_preset_textgenerationwebui').on('change', async function () {
+    $('#settings_preset_textgenerationwebui').on('change', function () {
         const presetName = $(this).val();
-        await selectPreset(presetName);
-        await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'textgenerationwebui', name: presetName });
+        return trackPresetApplication('textgenerationwebui', (async () => {
+            const applied = await selectPreset(presetName);
+            if (applied) {
+                await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'textgenerationwebui', name: presetName });
+            }
+        })());
     });
 
     $('#samplerResetButton').off('click').on('click', function () {
@@ -1197,37 +1204,59 @@ export function initTextGenSettings() {
     });
 }
 
+function syncAdaptivePBlockVisibility() {
+    const block = document.getElementById('adaptive_p_block');
+    if (!block) return;
+
+    const target = block.querySelector('[data-tg-samplers="adaptive_target"]');
+    const decay = block.querySelector('[data-tg-samplers="adaptive_decay"]');
+    const allHidden = Boolean(
+        target && decay
+        && target.style.display === 'none'
+        && decay.style.display === 'none',
+    );
+    if (allHidden) {
+        block.setAttribute('data-all-samplers-hidden', 'true');
+    } else {
+        block.removeAttribute('data-all-samplers-hidden');
+    }
+}
+
 /**
  * Hides and shows preset samplers from the left panel.
  * @param {string?} apiType API Type selected in API Connections - Currently selected one by default
  * @returns void
  */
 function showSamplerControls(apiType = null) {
-    $('#textgenerationwebui_api-settings [data-tg-samplers], #textgenerationwebui_api [data-tg-samplers]').each(function (idx, elem) {
-        const typeSpecificControlled = $(elem).data('tg-type') !== undefined;
+    try {
+        $('#textgenerationwebui_api-settings [data-tg-samplers], #textgenerationwebui_api [data-tg-samplers]').each(function (idx, elem) {
+            const typeSpecificControlled = $(elem).data('tg-type') !== undefined;
 
-        if (!typeSpecificControlled) $(this).show();
-    });
+            if (!typeSpecificControlled) $(this).show();
+        });
 
-    showTypeSpecificControls(apiType ?? textgenerationwebui_settings.type);
+        showTypeSpecificControls(apiType ?? textgenerationwebui_settings.type);
 
-    const prioritizeManualSamplerSelect = isSamplerManualPriorityEnabled(apiType ?? textgenerationwebui_settings.type);
-    const samplersActivatedManually = getActiveManualApiSamplers(apiType ?? textgenerationwebui_settings.type);
+        const prioritizeManualSamplerSelect = isSamplerManualPriorityEnabled(apiType ?? textgenerationwebui_settings.type);
+        const samplersActivatedManually = getActiveManualApiSamplers(apiType ?? textgenerationwebui_settings.type);
 
-    if (!samplersActivatedManually?.length || !prioritizeManualSamplerSelect) return;
+        if (!samplersActivatedManually?.length || !prioritizeManualSamplerSelect) return;
 
-    $('#textgenerationwebui_api-settings [data-tg-samplers], #textgenerationwebui_api [data-tg-samplers]').each(function () {
-        const tgSamplers = $(this).attr('data-tg-samplers').split(',').map(x => x.trim()).filter(str => str !== '');
+        $('#textgenerationwebui_api-settings [data-tg-samplers], #textgenerationwebui_api [data-tg-samplers]').each(function () {
+            const tgSamplers = $(this).attr('data-tg-samplers').split(',').map(x => x.trim()).filter(str => str !== '');
 
-        for (const tgSampler of tgSamplers) {
-            if (samplersActivatedManually.includes(tgSampler)) {
-                $(this).show();
-                return;
-            } else {
-                $(this).hide();
+            for (const tgSampler of tgSamplers) {
+                if (samplersActivatedManually.includes(tgSampler)) {
+                    $(this).show();
+                    return;
+                } else {
+                    $(this).hide();
+                }
             }
-        }
-    });
+        });
+    } finally {
+        syncAdaptivePBlockVisibility();
+    }
 }
 
 function showTypeSpecificControls(apiType) {

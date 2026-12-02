@@ -22,8 +22,8 @@ import {
     relayUpstreamResponse,
 } from './upstream-relay.js';
 import {
-    openAIResponsesSupportsSampling,
-    resolveOpenAIModelCapabilities,
+    isParamAllowed,
+    resolveModelCapabilities,
 } from '../../../../public/scripts/lib/provider-capabilities.js';
 
 const DEFAULT_RESPONSES_BASE_URL = 'https://api.openai.com/v1';
@@ -86,8 +86,8 @@ function applyResponsesEncryptedReasoningInclude(requestBody, body) {
         return;
     }
     const model = requestBody.model ?? body?.model;
-    const caps = resolveOpenAIModelCapabilities(model);
-    if (caps.isKnownNonReasoningModel) {
+    const caps = resolveModelCapabilities(model, { source: 'openai_responses' });
+    if (caps.reasoning.mode === 'none') {
         return;
     }
     const effort = requestBody.reasoning && typeof requestBody.reasoning === 'object'
@@ -96,7 +96,7 @@ function applyResponsesEncryptedReasoningInclude(requestBody, body) {
     if (effort === 'none') {
         return;
     }
-    const reasoningActive = Boolean(requestBody.reasoning) || caps.supportsReasoningEffort;
+    const reasoningActive = Boolean(requestBody.reasoning) || caps.reasoning.mode === 'effort';
     if (!reasoningActive) {
         return;
     }
@@ -236,15 +236,15 @@ export function buildResponsesRequestBody(body, { applyEncryptedInclude = true }
         requestBody.max_output_tokens = maxTokens;
     }
 
-    const caps = resolveOpenAIModelCapabilities(body.model);
+    const caps = resolveModelCapabilities(body.model, { source: 'openai_responses' });
     const responsesEffort = resolveOpenAIEffort(body.reasoning_effort, body.model, { responsesApi: true });
-    if (!caps.isKnownNonReasoningModel && (responsesEffort || body.include_reasoning)) {
+    if (caps.reasoning.mode !== 'none' && (responsesEffort || body.include_reasoning)) {
         requestBody.reasoning = {};
         if (responsesEffort) requestBody.reasoning.effort = responsesEffort;
         if (body.include_reasoning && responsesEffort !== 'none') requestBody.reasoning.summary = 'auto';
     }
 
-    if (openAIResponsesSupportsSampling(body.model, responsesEffort)) {
+    if (isParamAllowed(caps, 'temperature', { resolvedEffort: responsesEffort, apiFlavor: 'responses' })) {
         const temperature = Number(body.temperature);
         if (Number.isFinite(temperature)) requestBody.temperature = temperature;
         const topP = Number(body.top_p);
@@ -263,7 +263,7 @@ export function buildResponsesRequestBody(body, { applyEncryptedInclude = true }
         };
     }
 
-    if (body.verbosity && caps.supportsVerbosity) {
+    if (body.verbosity && caps.params.verbosity === 'supported') {
         requestBody.text ??= {};
         requestBody.text.verbosity = body.verbosity;
     }

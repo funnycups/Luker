@@ -76,3 +76,13 @@ export class RestoreDumpInvalidError extends Error {
         this.code = 'restore_dump_invalid';
     }
 }
+
+export class UnreadableResourceError extends Error {
+    constructor(kind, message, details = undefined) {
+        super(message);
+        this.name = 'UnreadableResourceError';
+        this.code = 'unreadable_resource';
+        this.kind = kind;
+        this.details = details;
+    }
+}

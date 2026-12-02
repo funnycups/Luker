@@ -1,5 +1,6 @@
 import git from 'isomorphic-git';
 
+import { isLoopbackBaseUrl } from '../../../util.js';
 import { syncError } from '../../errors.js';
 import { fetchMissingObjects, listObjectsChildrenFirst, readObjectForWire } from '../../objects.js';
 import { atomicFs } from '../../pipeline/atomic-fs.js';
@@ -43,7 +44,9 @@ export function describeFetchFailure(error) {
  * @returns {string}
  */
 export function peerErrorCode(status, body) {
+    if (status === 401 && body?.code === 'PAIR_CODE_EXPIRED') return 'PAIR_CODE_EXPIRED';
     if (status === 401) return 'PEER_AUTH_FAILED';
+    if (status === 403) return typeof body?.code === 'string' && body.code ? body.code : 'PEER_FORBIDDEN';
     if (status === 404 && body?.code === 'PEER_FORGOTTEN') return 'PEER_FORGOTTEN';
     if (status === 412) return body?.code || 'HANDLE_MISMATCH';
     if (status === 426) return 'PEER_PROTOCOL_OUTDATED';
@@ -114,18 +117,22 @@ export class LanBackend {
      *   entry: { lan: { peerBaseUrl?: string, peerAuth?: { username?: string, password?: string } | null, syncSecret?: string | null } },
      *   deviceLabel: string,
      *   callback: import('./callback.js').SyncCallback | null,
+     *   getCallback?: () => import('./callback.js').SyncCallback | null,
+     *   prepareForPeer?: (peerBaseUrl: string) => Promise<(() => Promise<void>) | { error?: unknown, release?: () => Promise<void> } | null | undefined>,
      *   owner: import('../../pipeline/sync-hooks.js').SyncOwner,
      *   network?: import('../../net-guard.js').NetworkFixtureOptions,
      *   fetchImpl?: typeof globalThis.fetch,
      * }} args
      */
-    constructor({ id, owner, userRoot, entry, deviceLabel, callback, network, fetchImpl }) {
+    constructor({ id, owner, userRoot, entry, deviceLabel, callback, getCallback, prepareForPeer, network, fetchImpl }) {
         assertSafeBackendId(id);
         this.id = id;
         this.kind = 'lan';
         this.entry = entry;
         this.deviceLabel = deviceLabel;
         this.callback = callback;
+        this.getCallback = getCallback ?? null;
+        this.prepareForPeer = prepareForPeer ?? null;
         this.fetchImpl = fetchImpl ?? guardedLanFetch(owner, network);
         this.userRoot = userRoot;
         this.local = getShadowPaths({ userRoot, peerId: id });
@@ -166,19 +173,46 @@ export class LanBackend {
     async openSession() {
         if (this.token) return;
         if (!this.entry.lan.peerBaseUrl) throw syncError('NO_BASE_URL', 'The other device has not reported its address yet');
-        assertProtocol(await readJson(await this.request('/health', { headers: this.basicAuth() })));
-        const response = await this.request('/session/offer', {
-            method: 'POST',
-            headers: { ...this.basicAuth(), 'Content-Type': 'application/json', [PEER_SECRET_HEADER]: this.entry.lan.syncSecret },
-            body: JSON.stringify({ peerId: this.id, label: this.deviceLabel, protocol: LAN_PROTOCOL, callback: this.callback }),
-        });
-        const body = await readJson(response);
-        assertProtocol(body);
-        if (!TOKEN_PATTERN.test(String(body?.token))) throw syncError('PEER_ERROR', 'The other device returned no session token');
-        this.token = body.token;
-        const storeLabel = () => setLanPeerDeviceLabel({ userRoot: this.userRoot, backendId: this.id, peerDeviceLabel: body.deviceLabel });
-        if (this.lease) await this.lease.withLocal(storeLabel);
-        else await storeLabel();
+        let release = null;
+        if (this.prepareForPeer && !isLoopbackBaseUrl(this.entry.lan.peerBaseUrl)) {
+            try {
+                const prepared = await this.prepareForPeer(this.entry.lan.peerBaseUrl);
+                if (typeof prepared === 'function') {
+                    release = prepared;
+                } else if (prepared && typeof prepared === 'object') {
+                    if (prepared.error) {
+                        console.error(`[sync] local LAN listener bind failed for ${this.id}:`, prepared.error);
+                    }
+                    if (typeof prepared.release === 'function') {
+                        release = prepared.release;
+                    }
+                }
+            } catch (error) {
+                console.error(`[sync] failed to prepare local LAN listener for ${this.id}:`, error);
+            }
+            if (typeof this.getCallback === 'function') {
+                this.callback = this.getCallback() ?? this.callback;
+            }
+        }
+        try {
+            assertProtocol(await readJson(await this.request('/health', { headers: this.basicAuth() })));
+            const response = await this.request('/session/offer', {
+                method: 'POST',
+                headers: { ...this.basicAuth(), 'Content-Type': 'application/json', [PEER_SECRET_HEADER]: this.entry.lan.syncSecret },
+                body: JSON.stringify({ peerId: this.id, label: this.deviceLabel, protocol: LAN_PROTOCOL, callback: this.callback }),
+            });
+            const body = await readJson(response);
+            assertProtocol(body);
+            if (!TOKEN_PATTERN.test(String(body?.token))) throw syncError('PEER_ERROR', 'The other device returned no session token');
+            this.token = body.token;
+            const storeLabel = () => setLanPeerDeviceLabel({ userRoot: this.userRoot, backendId: this.id, peerDeviceLabel: body.deviceLabel });
+            if (this.lease) await this.lease.withLocal(storeLabel);
+            else await storeLabel();
+        } finally {
+            if (release) {
+                await release();
+            }
+        }
     }
 
     async readHead() {

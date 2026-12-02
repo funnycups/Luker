@@ -24,6 +24,15 @@ import {
     UNSET_VALUE,
     createExtensionFieldWriter,
 } from './lib/extension-field-writer.js';
+import {
+    compareManifestsByName,
+    compareManifestsByOrder,
+    findLoadedExtensionScript,
+    groupExtensionsByLoadingOrder,
+    loadExtensionStylesheet,
+    normalizeExtensionLoadingOrder,
+} from './lib/extension-loading.js';
+import { startupDiagnostics } from './lib/startup-diagnostics.js';
 
 export {
     UNSET_VALUE,
@@ -82,8 +91,8 @@ const activeExtensions = new Set();
  */
 const extensionLoadErrors = new Set();
 
-const sortManifestsByOrder = (a, b) => parseInt(a.loading_order) - parseInt(b.loading_order) || String(a.display_name).localeCompare(String(b.display_name));
-const sortManifestsByName = (a, b) => String(a.display_name).localeCompare(String(b.display_name)) || parseInt(a.loading_order) - parseInt(b.loading_order);
+const sortManifestsByOrder = compareManifestsByOrder;
+const sortManifestsByName = compareManifestsByName;
 let pendingExtensionBootstrap = null;
 let extensionBootstrapPromise = null;
 
@@ -617,26 +626,54 @@ async function activateExtensions() {
         }
 
         const isDisabled = extension_settings.disabledExtensions.includes(name);
+        const normalizedOrder = normalizeExtensionLoadingOrder(manifest);
 
         if (meetsExtensionDeps && meetsClientMinimumVersion && !isDisabled) {
+            startupDiagnostics.extensionStart(name, normalizedOrder);
             try {
                 console.debug('Activating extension', name);
-                return addExtensionLocale(name, manifest)
-                    .finally(() =>
-                        Promise.all([addExtensionScript(name, manifest), addExtensionStyle(name, manifest)]),
-                    )
-                    .then(() => {
-                        activeExtensions.add(name);
-                        return callExtensionHook(name, 'activate');
-                    })
-                    .catch(err => {
-                        console.log('Could not activate extension', name, err);
-                        extensionLoadErrors.add(t`Extension "${displayName}" failed to load: ${formatExtensionLoadError(err)}`);
+                await addExtensionLocale(name, manifest);
+
+                const hasJs = Boolean(manifest.js);
+                const hasCss = Boolean(manifest.css);
+                if (hasJs && hasCss) {
+                    let scriptSettled = false;
+                    let styleSettled = false;
+                    startupDiagnostics.extensionStep(name, 'script+style');
+                    const scriptPromise = addExtensionScript(name, manifest).finally(() => {
+                        scriptSettled = true;
+                        if (!styleSettled) {
+                            startupDiagnostics.extensionStep(name, 'style');
+                        }
                     });
-            } catch (error) {
-                console.error('Could not activate extension', name, error);
+                    const stylePromise = addExtensionStyle(name, manifest).finally(() => {
+                        styleSettled = true;
+                        if (!scriptSettled) {
+                            startupDiagnostics.extensionStep(name, 'script');
+                        }
+                    });
+                    await Promise.all([scriptPromise, stylePromise]);
+                } else if (hasJs) {
+                    startupDiagnostics.extensionStep(name, 'script');
+                    await addExtensionScript(name, manifest);
+                } else if (hasCss) {
+                    startupDiagnostics.extensionStep(name, 'style');
+                    await addExtensionStyle(name, manifest);
+                }
+
+                activeExtensions.add(name);
+                startupDiagnostics.extensionStep(name, 'activate-hook');
+                await callExtensionHook(name, 'activate');
+                startupDiagnostics.extensionDone(name);
+            } catch (err) {
+                console.error('Could not activate extension', name, err);
+                startupDiagnostics.extensionFailed(name, err);
+                extensionLoadErrors.add(t`Extension "${displayName}" failed to load: ${formatExtensionLoadError(err)}`);
             }
+        } else if (isDisabled) {
+            startupDiagnostics.extensionSkipped(name, normalizedOrder, 'disabled');
         } else if (!meetsExtensionDeps && !isDisabled) {
+            startupDiagnostics.extensionSkipped(name, normalizedOrder, disabledDependencies.length > 0 ? 'disabled_dependencies' : 'missing_dependencies');
             if (disabledDependencies.length > 0) {
                 console.warn(t`Extension "${name}" did not load. Required extensions exist but are disabled: "${disabledDependencies.join(', ')}". Enable them first, then reload.`);
                 extensionLoadErrors.add(t`Extension "${displayName}" did not load. Required extensions exist but are disabled: "${disabledDependencies.join(', ')}". Enable them first, then reload.`);
@@ -645,29 +682,21 @@ async function activateExtensions() {
                 extensionLoadErrors.add(t`Extension "${displayName}" did not load. Missing required extensions: "${missingDependencies.join(', ')}"`);
             }
         } else if (!meetsClientMinimumVersion && !isDisabled) {
+            startupDiagnostics.extensionSkipped(name, normalizedOrder, 'minimum_client_version');
             console.warn(t`Extension "${name}" did not load. Requires ST client version ${minClientVersion}, but current version is ${clientVersion}.`);
             extensionLoadErrors.add(t`Extension "${displayName}" did not load. Requires ST client version ${minClientVersion}, but current version is ${clientVersion}.`);
         }
     }
 
-    // Walk the (already loading_order-sorted) list and flush each
-    // same-order run as a parallel batch before starting the next.
-    let groupStart = 0;
-    while (groupStart < extensions.length) {
-        const groupOrder = parseInt(extensions[groupStart][1].loading_order);
-        let groupEnd = groupStart + 1;
-        while (
-            groupEnd < extensions.length &&
-            parseInt(extensions[groupEnd][1].loading_order) === groupOrder
-        ) {
-            groupEnd++;
-        }
-        const groupPromises = extensions
-            .slice(groupStart, groupEnd)
+    // Walk the loading_order-sorted list and flush each same-order run as a
+    // parallel batch before starting the next. Manifests without an explicit
+    // numeric loading_order normalize to +Infinity and batch together at the end.
+    const groups = groupExtensionsByLoadingOrder(extensions);
+    for (const group of groups) {
+        const groupPromises = group
             .map(([name, manifest]) => activateOne(name, manifest))
             .filter(Boolean);
         await Promise.allSettled(groupPromises);
-        groupStart = groupEnd;
     }
 
     $('#extensions_details').toggleClass('warning', extensionLoadErrors.size > 0);
@@ -771,24 +800,13 @@ function addExtensionStyle(name, manifest) {
         return Promise.resolve();
     }
 
-    return new Promise((resolve, reject) => {
-        const url = `/scripts/extensions/${name}/${manifest.css}`;
-        const id = sanitizeSelector(`${name}-css`);
-
-        if ($(`link[id="${id}"]`).length === 0) {
-            const link = document.createElement('link');
-            link.id = id;
-            link.rel = 'stylesheet';
-            link.type = 'text/css';
-            link.href = url;
-            link.onload = function () {
-                resolve();
-            };
-            link.onerror = function (e) {
-                reject(new Error(formatExtensionLoadError(e, url)));
-            };
-            document.head.appendChild(link);
-        }
+    const url = `/scripts/extensions/${name}/${manifest.css}`;
+    const id = sanitizeSelector(`${name}-css`);
+    return loadExtensionStylesheet({
+        doc: document,
+        url,
+        id,
+        formatError: formatExtensionLoadError,
     });
 }
 
@@ -806,7 +824,7 @@ function addExtensionScript(name, manifest) {
     const url = `/scripts/extensions/${name}/${manifest.js}`;
     const id = sanitizeSelector(`${name}-js`);
 
-    if ($(`script[id="${id}"]`).length !== 0) {
+    if (findLoadedExtensionScript({ doc: document, url })) {
         return Promise.resolve();
     }
 
@@ -823,7 +841,13 @@ function addExtensionScript(name, manifest) {
     marker.dataset.extensionSrc = url;
     document.body.appendChild(marker);
 
-    return import(new URL(url, window.location.href).href).then(() => undefined);
+    return import(new URL(url, window.location.href).href).then(
+        () => undefined,
+        (err) => {
+            marker.remove();
+            throw err;
+        },
+    );
 }
 
 /**
@@ -1337,19 +1361,22 @@ async function updateExtension(extensionName, quiet, timeout = null, force = fal
 
         if (!response.ok) {
             const text = await response.text();
+            if (response.status === 422 && quiet) {
+                nonGitExtensions.add(extensionName);
+                return 'skipped_non_git';
+            }
             if (response.status === 409 && !force && !quiet) {
                 const confirmForce = await callGenericPopup(
                     t`Extension update conflict detected. Force update will discard local extension changes and reinstall from remote. Continue?`,
                     POPUP_TYPE.CONFIRM,
                 );
                 if (confirmForce === POPUP_RESULT.AFFIRMATIVE) {
-                    await updateExtension(extensionName, quiet, timeout, true);
-                    return;
+                    return await updateExtension(extensionName, quiet, timeout, true);
                 }
             }
             toastr.error(text || response.statusText, t`Extension update failed`, { timeOut: 5000 });
             console.error('Extension update failed', response.status, response.statusText, text);
-            return;
+            return 'error';
         }
 
         const data = await response.json();
@@ -1835,12 +1862,27 @@ export async function bootstrapExtensions(options = null) {
             namesWithoutManifest.forEach(name => delete extensionTypes[name]);
         }
 
+        startupDiagnostics.recordExtensionDiscovery({
+            discoveredCount: extensions.length,
+            manifestCount: Object.keys(manifests).length,
+            missingManifests: namesWithoutManifest,
+        });
+
         if (versionChanged && enableAutoUpdate) {
-            await autoUpdateExtensions(false);
+            startupDiagnostics.setExtensionAutoUpdateStatus('running');
+            try {
+                await autoUpdateExtensions(false);
+                startupDiagnostics.setExtensionAutoUpdateStatus('done');
+            } catch (error) {
+                console.error('[extensions] autoUpdateExtensions failed:', error);
+                startupDiagnostics.setExtensionAutoUpdateStatus('failed', error);
+            }
         }
 
         await activateExtensions();
+        startupDiagnostics.markExtensionsActivated();
         await eventSource.emit(event_types.EXTENSION_SETTINGS_LOADED);
+        startupDiagnostics.markExtensionSettingsLoaded();
     })();
 
     try {
@@ -1867,6 +1909,7 @@ export function doDailyExtensionUpdatesCheck() {
 const concurrencyLimit = 5;
 let activeRequestsCount = 0;
 const versionCheckQueue = [];
+const nonGitExtensions = new Set();
 
 function enqueueVersionCheck(fn) {
     return new Promise((resolve, reject) => {
@@ -1894,6 +1937,7 @@ function processVersionCheckQueue() {
  * @returns {Promise<any[]>}
  */
 async function checkForUpdatesManual(sortFn, abortSignal) {
+    nonGitExtensions.clear();
     const promises = [];
     for (const id of Object.keys(manifests).filter(x => x.startsWith('third-party')).sort((a, b) => sortFn(manifests[a], manifests[b]))) {
         const externalId = id.replace('third-party', '');
@@ -1906,6 +1950,23 @@ async function checkForUpdatesManual(sortFn, abortSignal) {
                 const selector = getNameSelector(externalId, { prefix: '' });
                 const extensionBlock = document.querySelector(`.extension_block[data-name="${selector}"]`);
                 if (extensionBlock && data) {
+                    if (data.isGitRepo === false) {
+                        nonGitExtensions.add(externalId);
+                        const branchButton = extensionBlock.querySelector('.btn_branch');
+                        if (branchButton) {
+                            branchButton.classList.add('displayNone');
+                        }
+                        const versionElement = extensionBlock.querySelector('.extension_version');
+                        if (versionElement) {
+                            const notice = t`Not a Git repository (reinstall to enable updates)`;
+                            versionElement.textContent = versionElement.textContent
+                                ? `${versionElement.textContent} · ${notice}`
+                                : notice;
+                        }
+                        return;
+                    }
+                    nonGitExtensions.delete(externalId);
+
                     if (data.isUpToDate === false) {
                         const buttonElement = extensionBlock.querySelector('.btn_update');
                         if (buttonElement) {
@@ -1921,7 +1982,7 @@ async function checkForUpdatesManual(sortFn, abortSignal) {
                     let origin = data.remoteUrl;
 
                     const originLink = extensionBlock.querySelector('a');
-                    if (originLink) {
+                    if (originLink && origin) {
                         try {
                             const url = new URL(origin);
                             if (!['https:', 'http:'].includes(url.protocol)) {
@@ -2039,6 +2100,7 @@ async function autoUpdateExtensions(forceAll) {
     const banner = toastr.info(t`Auto-updating extensions. This may take several minutes.`, t`Please wait...`, { timeOut: 10000, extendedTimeOut: 10000 });
     const isCurrentUserAdmin = isAdmin();
     const promises = [];
+    let skippedNonGitCount = 0;
     const autoUpdateTimeout = 60 * 1000;
     for (const [id, manifest] of Object.entries(manifests)) {
         const isDisabled = extension_settings.disabledExtensions.includes(id);
@@ -2052,12 +2114,26 @@ async function autoUpdateExtensions(forceAll) {
             continue;
         }
         if ((forceAll || manifest.auto_update) && id.startsWith('third-party')) {
+            const externalId = id.replace('third-party', '');
+            if (nonGitExtensions.has(externalId)) {
+                skippedNonGitCount += 1;
+                continue;
+            }
             console.debug(`Auto-updating 3rd-party extension: ${manifest.display_name} (${id})`);
-            promises.push(updateExtension(id.replace('third-party', ''), true, autoUpdateTimeout));
+            promises.push(
+                updateExtension(externalId, true, autoUpdateTimeout).then((outcome) => {
+                    if (outcome === 'skipped_non_git') {
+                        skippedNonGitCount += 1;
+                    }
+                }),
+            );
         }
     }
     await Promise.allSettled(promises);
     toastr.clear(banner);
+    if (skippedNonGitCount > 0) {
+        toastr.info(t`Skipped ${skippedNonGitCount} non-Git extension(s). Reinstall them from their repository URL to enable updates.`);
+    }
 }
 
 /**

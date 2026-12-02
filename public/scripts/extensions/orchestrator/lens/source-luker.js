@@ -25,12 +25,14 @@ import { DEFAULT_CUSTOM_TOOLS } from '../default-custom-tools.js';
 import { mountSkillChips } from '../../../skills/skill-chips.js';
 import { createFactoryPresetForMode } from '../defaults.js';
 import { getLoadedAnchorMap } from '../snapshot-cache.js';
+import { normalizeAnchorChatIndex } from '../anchors.js';
 import { invalidateSkillInventory } from '../skill-resolution.js';
 import { createProfileAccess, createPresetAccess, createSettingsAccess, persistHostSettings } from './source-write.js';
 
 const MODES = ['loop', 'director', 'agenda', 'spec', 'single'];
 const CHAT_EVENTS = ['CHAT_CHANGED', 'CHAT_DELETED', 'GROUP_CHAT_DELETED'];
 const CONFIG_EVENTS = ['SETTINGS_UPDATED', 'CHARACTER_EDITED', 'CHARACTER_REPLACED', 'CHARACTER_FIELDS_UPDATED'];
+const PRESET_EVENTS = ['PRESET_CHANGED', 'PRESET_DELETED', 'PRESET_RENAMED', 'PRESET_GROUPS_CHANGED', 'OAI_PRESET_CHANGED_AFTER'];
 const MESSAGE_EVENTS = ['MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED'];
 const RESULT_EVENT = 'luker.orchestrator.result';
 const CONFIG_CHANGED_EVENT = 'luker.orchestrator.config-changed';
@@ -158,28 +160,17 @@ function resolveProfile(ctx, settings, seeded = false, overrides = {}) {
 function lastUserFloor(ctx) {
     const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
     for (let i = chat.length - 1; i >= 0; i--) {
-        if (chat[i]?.is_user && !chat[i]?.is_system) return i;
-    }
-    return -1;
-}
-
-/** playableFloor (1-based among non-system messages) → mesid. */
-function playableToIndex(ctx, playable) {
-    const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
-    let seq = 0;
-    for (let i = 0; i < chat.length; i++) {
-        if (!chat[i] || chat[i].is_system) continue;
-        seq += 1;
-        if (seq === playable) return i;
+        if (chat[i]?.is_user) return i;
     }
     return -1;
 }
 
 function readAnchors(ctx, readAnchorMap = getLoadedAnchorMap) {
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
     const map = readAnchorMap(ctx) || {};
     return Object.entries(map)
-        .map(([key, entry]) => ({ floor: playableToIndex(ctx, Number(key)), capsuleText: String(entry?.capsuleText || ''), stageOutputs: Array.isArray(entry?.stageOutputs) ? entry.stageOutputs : [] }))
-        .filter(item => item.floor >= 0 && item.capsuleText)
+        .map(([key, entry]) => ({ floor: normalizeAnchorChatIndex(key), capsuleText: String(entry?.capsuleText || ''), stageOutputs: Array.isArray(entry?.stageOutputs) ? entry.stageOutputs : [] }))
+        .filter(item => item.floor >= 0 && item.floor < chat.length && item.capsuleText)
         .sort((a, b) => b.floor - a.floor);
 }
 
@@ -275,6 +266,7 @@ export function createLukerSource(opts = {}) {
                 };
                 for (const key of CHAT_EVENTS) on(types[key], 'chat');
                 for (const key of CONFIG_EVENTS) on(types[key], 'config');
+                for (const key of PRESET_EVENTS) on(types[key], 'presets');
                 for (const key of MESSAGE_EVENTS) on(types[key], 'message');
                 on(RESULT_EVENT, 'result');
                 on(CONFIG_CHANGED_EVENT, 'config');

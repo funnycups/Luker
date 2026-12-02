@@ -14,7 +14,7 @@ Open **Preset** editing in any of these ways:
 
 Configure the AI connection and generation preset in **Workbench → Settings** (either using the shared default or an override for **Preset**).
 
-At the top of the **Preset** iteration view, you can switch **Editing mode**, pick **Compare with reference** to inspect differences against another preset, or fork the active preset into a new preset.
+At the top of the **Preset** iteration view, you can switch **Editing mode**, pick **Compare with reference** to inspect differences against **Built-in · plugin-only**, **Built-in · agent-director**, or another preset, or fork the active preset into a new preset.
 
 Ask in natural language:
 

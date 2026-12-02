@@ -107,3 +107,23 @@ test('a profile proxy overrides the configured global proxy', async () => {
     expect(await response.text()).toBe('target-ok');
     expect(profileProxy.requests).toHaveLength(1);
 });
+
+test('a profile proxy overrides a host-provided system proxy', async () => {
+    http.globalAgent = originalHttpAgent;
+    https.globalAgent = originalHttpsAgent;
+    initRequestProxy({
+        enabled: false,
+        url: '',
+        bypass: [],
+        systemProxyUrl: 'http://127.0.0.1:1',
+        systemProxyBypass: [],
+        enableKeepAlive: false,
+        privateRequestFilterEnabled: false,
+    });
+
+    const ctx = contextFor('profile-over-system-proxy-test', profileProxy.baseURL);
+    const response = await ctx.fetch(targetUrl);
+
+    expect(await response.text()).toBe('target-ok');
+    expect(profileProxy.requests).toHaveLength(1);
+});

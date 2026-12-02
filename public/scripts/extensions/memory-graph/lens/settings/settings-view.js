@@ -8,6 +8,7 @@
 
 import { h, clear, put } from '../../../../lens-shared/util.js';
 import { escapeHtml } from '../../../../lib/html-escape.js';
+import { createCodeEditor } from '../../../../lib/code-editor.js';
 import { renderFieldHelpButtonElement } from '../../../../lib/field-help-button.js';
 import { createBehaviorSummary, createExternalFieldFocuser } from '../../../../lens-shared/behavior-summary.js';
 import { CONFIG_FIELDS } from '../../config-iteration/fields.js';
@@ -57,7 +58,10 @@ import {
     setSimpleFilterExtraTags,
 } from '../simple-presets.js';
 import { createCadenceVisualizer } from './cadence-visualizer.js';
-import { importPresetExample, openPresetDerivation, PRESET_EXAMPLES } from '../../../../lens-shared/preset-examples.js';
+import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../../../lib/builtin-presets.js';
+import { buildPluginGroupedPresetModel } from '../../../../lens-shared/preset-selectors.js';
+import { createGroupedPresetSelect, isGroupedPresetSelectActive } from '../../../../lens-shared/grouped-preset-select.js';
+import { openBuiltinPresetViewer, openPresetDerivation } from '../../../../lens-shared/preset-examples.js';
 
 const REPAINT_KEYS = new Set(['recallMethod', 'ragUseRerank', 'ragUseQueryRewrite', 'recallInjectPosition']);
 const CUSTOM_MODAL_KEYS = [
@@ -299,8 +303,8 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         const field = fieldWrap(key, formField(label, selectInput(options, view.values[key], (value) => setValue(key, value))));
         if (help) {
             field.querySelector('.lw-field-label').append(renderFieldHelpButtonElement({
-                title: i18n(help.title),
-                bodyHtml: escapeHtml(i18n(help.body)),
+                title: help.title,
+                bodyHtml: escapeHtml(help.body),
             }));
         }
         return field;
@@ -337,26 +341,39 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
     }));
 
     const connectionOptions = (key) => withMissing(view.options.connections, view.values[key], i18n('(Current API config)'), i18n('(missing)'));
-    const presetOptions = (key) => withMissing(view.options.presets, view.values[key], i18n('(Current preset)'), i18n('(missing)'));
     const embeddingProfileOptions = () => withMissingProfiles(view.options.embeddingProfiles, view.values.embeddingProfileId, i18n('(unset)'), i18n('(missing)'));
     const rerankProfileOptions = () => withMissingProfiles(view.options.rerankProfiles, view.values.rerankProfileId, i18n('(unset)'), i18n('(missing)'));
 
-    const presetActions = (key) => {
-        const exampleName = PRESET_EXAMPLES.pluginOnly;
-        const installed = Boolean(view?.options?.presets?.includes(exampleName));
-        return h('div', { class: 'ml-preset-actions' },
-            button(installed ? i18n('Re-import example') : i18n('Import example'), () => run(async () => {
-                const ok = await importPresetExample(exampleName);
-                if (!ok) return;
-                refreshOptionsOnly();
-                setValue(key, exampleName);
-            }), { className: 'ml-btn-ghost ml-btn-sm', disabled: busy }),
-            button(i18n('Derive from an existing preset'), () => {
-                openPresetDerivation('jailbreak-only').catch(surfaceError);
-            }, { className: 'ml-btn-ghost ml-btn-sm', disabled: busy }));
-    };
+    const presetActions = (key) => h('div', { class: 'ml-preset-actions' },
+        button(i18n('View built-in plugin-only'), () => {
+            openBuiltinPresetViewer(BUILTIN_PRESET_REFS.pluginOnly, {
+                deriveMode: 'jailbreak-only',
+                onCopied: (savedName) => {
+                    setValue(key, savedName);
+                    refreshOptionsOnly();
+                },
+            }).catch(surfaceError);
+        }, { className: 'ml-btn-ghost ml-btn-sm', disabled: busy }),
+        button(i18n('Derive from an existing preset'), () => {
+            openPresetDerivation('jailbreak-only', { referencePreset: BUILTIN_PRESET_REFS.pluginOnly }).catch(surfaceError);
+        }, { className: 'ml-btn-ghost ml-btn-sm', disabled: busy }));
     const presetField = (key, label) => h('div', { class: 'ml-preset-field' },
-        pick(key, label, presetOptions(key)),
+        fieldWrap(key, formField(label, createGroupedPresetSelect({
+            resolveModel: (val) => buildPluginGroupedPresetModel(
+                globalThis.Luker?.getContext?.() ?? null,
+                view?.options?.presets || [],
+                {
+                    selectedName: val,
+                    mode: 'root',
+                    defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                    translate: i18n,
+                },
+            ),
+            value: view.values[key],
+            onChange: (value) => setValue(key, value),
+            ariaLabel: label,
+            translate: i18n,
+        }))),
         presetActions(key));
 
     const group = (...children) => h('section', { class: 'ml-aiset-group' }, children);
@@ -616,7 +633,10 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                     [p.ANTop, 'Before Author\'s Note'], [p.ANBottom, 'After Author\'s Note'],
                     [p.EMTop, 'Before Example Messages'], [p.EMBottom, 'After Example Messages'],
                     [p.atDepth, 'At Chat Depth'],
-                ].map(([value, label]) => ({ value: String(value), label: i18n(label) })), { title: 'About Injection position', body: 'Injection position help body' }),
+                ].map(([value, label]) => ({ value: String(value), label: i18n(label) })), {
+                    title: i18n('About Injection position'),
+                    body: i18n('Memory Graph writes recalled memories and always-inject snapshots into managed world info entries for the main model. This setting controls where those entries are inserted (Before/After Character Definitions, Author\'s Note, Example Messages, or at a chat depth).'),
+                }),
                 atDepth ? fields(
                     number('recallInjectDepth', i18n('Injection depth'), 0, 10000),
                     pick('recallInjectRole', i18n('Injection role'), [
@@ -944,19 +964,33 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
     function askRawEdit() {
         clearError();
         void source.ops.readRawEdit().then((base) => {
-            const area = h('textarea', { class: 'ml-schema-input ml-settings-json', rows: 22, text: base.text });
+            const host = h('div', { class: 'ml-settings-json-editor', dataset: { mlSettingsJson: 'true' } });
             const error = h('div', { class: 'ml-settings-error', role: 'alert', hidden: true });
+            const controller = new AbortController();
+            let editorHandle = null;
+            let mountError = null;
             let applying = false;
+            const themeElement = app.root.closest?.('[data-theme]') || app.root;
+
             openModal(app, {
                 title: i18n('Edit graph JSON'),
-                content: h('div', null, area, error),
+                content: h('div', null, host, error),
                 okLabel: i18n('Apply Graph'),
+                onClose() {
+                    controller.abort();
+                    editorHandle?.destroy();
+                    editorHandle = null;
+                },
                 async onOk() {
                     if (applying) return false;
                     applying = true;
                     error.hidden = true;
                     try {
-                        const saved = await source.ops.applyRawJson(area.value.trim(), base);
+                        await mountPromise;
+                        if (mountError || !editorHandle) {
+                            throw mountError || new Error('Code editor failed to initialize');
+                        }
+                        const saved = await source.ops.applyRawJson(editorHandle.getValue().trim(), base);
                         if (saved) app.refresh();
                         return saved;
                     } catch (err) {
@@ -967,6 +1001,29 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                         applying = false;
                     }
                 },
+            });
+
+            const mountPromise = createCodeEditor(host, {
+                value: String(base.text || ''),
+                language: 'json',
+                tabSize: 2,
+                theme: 'auto',
+                themeElement,
+                ariaLabel: i18n('Edit graph JSON'),
+                signal: controller.signal,
+            }).then((handle) => {
+                if (!handle || controller.signal.aborted) {
+                    handle?.destroy();
+                    return null;
+                }
+                editorHandle = handle;
+                return handle;
+            }).catch((err) => {
+                if (controller.signal.aborted) return null;
+                mountError = err;
+                error.textContent = String(err?.message || err);
+                error.hidden = false;
+                return null;
             });
         }).catch(surfaceError);
     }
@@ -1036,7 +1093,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                     onAdvancedFieldMutated();
                 }, { className: 'ml-btn-ghost' })));
         }
-        return fieldWrap(field.key, formField(label, h('input', {
+        const control = formField(label, h('input', {
             class: 'ml-schema-input',
             type: 'number',
             min: field.min,
@@ -1047,7 +1104,14 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                 advanced[field.key] = event.target.value === '' ? '' : Number(event.target.value);
                 onAdvancedFieldMutated();
             },
-        })));
+        }));
+        if (field.help) {
+            control.querySelector('.lw-field-label').append(renderFieldHelpButtonElement({
+                title: i18n(field.help.title),
+                bodyHtml: escapeHtml(i18n(field.help.body)),
+            }));
+        }
+        return fieldWrap(field.key, control);
     }
 
     function technicalSection() {
@@ -1608,7 +1672,8 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         el.scrollTop = scroll;
     }
 
-    const editingHere = () => el.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+    const editingHere = () => isGroupedPresetSelectActive(el, { includeFocus: true })
+        || (el.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName));
 
     return {
         id: 'settings',

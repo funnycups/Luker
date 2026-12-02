@@ -4,6 +4,19 @@
 
 import { createIncrementalJsonStringExtractor } from '../lib/protocol-parser/parsers/json-argument-preview.js';
 import { formatArgumentPathKey, parseArgumentPath } from '../lib/streaming-tool-reply.js';
+import {
+    buildToolSchemaMap,
+    validateParsedToolCalls,
+    validateToolCall,
+    validateValueAgainstSchema,
+} from '../lib/tool-call-validation.js';
+
+export {
+    buildToolSchemaMap,
+    validateParsedToolCalls,
+    validateToolCall,
+    validateValueAgainstSchema,
+};
 
 const RANDOM_SIGNAL_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 const DEFAULT_REASONING_TAGS = Object.freeze(['thought', 'think']);
@@ -1559,199 +1572,6 @@ export function mergeSystemAddendumIntoPromptMessages(promptMessages, addendumTe
 
     messages.splice(insertIndex, 0, { role: 'system', content: payload });
     return messages;
-}
-
-function schemaTypeName(value) {
-    if (value === null) return 'null';
-    if (typeof value === 'boolean') return 'boolean';
-    if (typeof value === 'number') return Number.isInteger(value) ? 'integer' : 'number';
-    if (typeof value === 'string') return 'string';
-    if (Array.isArray(value)) return 'array';
-    if (typeof value === 'object') return 'object';
-    return typeof value;
-}
-
-function validateValueAgainstSchema(value, schema, path = 'args', depth = 0) {
-    const safeSchema = schema && typeof schema === 'object' ? schema : {};
-    const errors = [];
-    if (depth > 8) {
-        return errors;
-    }
-
-    if (Array.isArray(safeSchema.allOf)) {
-        for (let index = 0; index < safeSchema.allOf.length; index += 1) {
-            errors.push(...validateValueAgainstSchema(value, safeSchema.allOf[index], `${path}.allOf[${index}]`, depth + 1));
-        }
-        return errors;
-    }
-
-    if (Array.isArray(safeSchema.anyOf)) {
-        const result = safeSchema.anyOf.map(item => validateValueAgainstSchema(value, item, path, depth + 1));
-        if (!result.some(item => item.length === 0)) {
-            errors.push(`${path}: value does not satisfy anyOf options`);
-        }
-        return errors;
-    }
-
-    if (Array.isArray(safeSchema.oneOf)) {
-        const result = safeSchema.oneOf.map(item => validateValueAgainstSchema(value, item, path, depth + 1));
-        const matchCount = result.filter(item => item.length === 0).length;
-        if (matchCount !== 1) {
-            errors.push(`${path}: value must satisfy exactly one oneOf option (matched ${matchCount})`);
-        }
-        return errors;
-    }
-
-    if (Object.hasOwn(safeSchema, 'const') && value !== safeSchema.const) {
-        errors.push(`${path}: expected const=${JSON.stringify(safeSchema.const)}, got ${JSON.stringify(value)}`);
-        return errors;
-    }
-
-    if (Array.isArray(safeSchema.enum) && !safeSchema.enum.includes(value)) {
-        errors.push(`${path}: expected one of ${JSON.stringify(safeSchema.enum)}, got ${JSON.stringify(value)}`);
-        return errors;
-    }
-
-    let expectedType = safeSchema.type;
-    if (!expectedType && (safeSchema.properties || safeSchema.required || Object.hasOwn(safeSchema, 'additionalProperties'))) {
-        expectedType = 'object';
-    }
-
-    const typeCheck = (typeName) => {
-        if (typeName === 'object') return value && typeof value === 'object' && !Array.isArray(value);
-        if (typeName === 'array') return Array.isArray(value);
-        if (typeName === 'string') return typeof value === 'string';
-        if (typeName === 'boolean') return typeof value === 'boolean';
-        if (typeName === 'integer') return Number.isInteger(value);
-        if (typeName === 'number') return typeof value === 'number';
-        if (typeName === 'null') return value === null;
-        return true;
-    };
-
-    if (typeof expectedType === 'string') {
-        if (!typeCheck(expectedType)) {
-            errors.push(`${path}: expected type '${expectedType}', got '${schemaTypeName(value)}'`);
-            return errors;
-        }
-    } else if (Array.isArray(expectedType)) {
-        if (!expectedType.some(typeName => typeCheck(typeName))) {
-            errors.push(`${path}: expected type in ${JSON.stringify(expectedType)}, got '${schemaTypeName(value)}'`);
-            return errors;
-        }
-    }
-
-    if (typeof value === 'string') {
-        if (Number.isInteger(safeSchema.minLength) && value.length < safeSchema.minLength) {
-            errors.push(`${path}: string shorter than minLength=${safeSchema.minLength}`);
-        }
-        if (Number.isInteger(safeSchema.maxLength) && value.length > safeSchema.maxLength) {
-            errors.push(`${path}: string longer than maxLength=${safeSchema.maxLength}`);
-        }
-        if (typeof safeSchema.pattern === 'string') {
-            try {
-                if (!new RegExp(safeSchema.pattern).test(value)) {
-                    errors.push(`${path}: string does not match pattern ${safeSchema.pattern}`);
-                }
-            } catch {
-                // Ignore invalid schema regex.
-            }
-        }
-    }
-
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-        const properties = safeSchema.properties && typeof safeSchema.properties === 'object'
-            ? safeSchema.properties
-            : {};
-        const required = Array.isArray(safeSchema.required)
-            ? safeSchema.required.filter(item => typeof item === 'string')
-            : [];
-        const additional = Object.hasOwn(safeSchema, 'additionalProperties')
-            ? safeSchema.additionalProperties
-            : true;
-
-        for (const key of required) {
-            if (!Object.hasOwn(value, key)) {
-                errors.push(`${path}: missing required property '${key}'`);
-            }
-        }
-        for (const [key, childValue] of Object.entries(value)) {
-            if (Object.hasOwn(properties, key)) {
-                errors.push(...validateValueAgainstSchema(childValue, properties[key], `${path}.${key}`, depth + 1));
-                continue;
-            }
-            if (additional === false) {
-                errors.push(`${path}: unexpected property '${key}'`);
-                continue;
-            }
-            if (additional && typeof additional === 'object') {
-                errors.push(...validateValueAgainstSchema(childValue, additional, `${path}.${key}`, depth + 1));
-            }
-        }
-    }
-
-    if (Array.isArray(value)) {
-        if (Number.isInteger(safeSchema.minItems) && value.length < safeSchema.minItems) {
-            errors.push(`${path}: array shorter than minItems=${safeSchema.minItems}`);
-        }
-        if (Number.isInteger(safeSchema.maxItems) && value.length > safeSchema.maxItems) {
-            errors.push(`${path}: array longer than maxItems=${safeSchema.maxItems}`);
-        }
-        if (safeSchema.uniqueItems === true) {
-            const seen = new Set(value.map(item => JSON.stringify(item)));
-            if (seen.size !== value.length) {
-                errors.push(`${path}: array contains duplicate items but uniqueItems=true`);
-            }
-        }
-        if (safeSchema.items && typeof safeSchema.items === 'object') {
-            for (let index = 0; index < value.length; index += 1) {
-                errors.push(...validateValueAgainstSchema(value[index], safeSchema.items, `${path}[${index}]`, depth + 1));
-            }
-        }
-    }
-
-    return errors;
-}
-
-export function validateParsedToolCalls(parsedCalls = [], tools = []) {
-    const safeTools = normalizeTools(tools);
-    if (safeTools.length === 0) {
-        return null;
-    }
-    const schemaByName = new Map();
-    for (const tool of safeTools) {
-        const name = normalizeToolName(tool?.function?.name);
-        if (!name) {
-            continue;
-        }
-        schemaByName.set(name, normalizeSchemaFromTool(tool));
-    }
-    if (schemaByName.size === 0) {
-        return null;
-    }
-
-    const safeCalls = Array.isArray(parsedCalls) ? parsedCalls : [];
-    for (let index = 0; index < safeCalls.length; index += 1) {
-        const call = safeCalls[index] || {};
-        const name = normalizeToolName(call.name);
-        const args = call.args;
-
-        if (!name) {
-            return `Tool call #${index + 1}: missing tool name.`;
-        }
-        if (!schemaByName.has(name)) {
-            return `Tool call #${index + 1}: unknown tool '${name}'.`;
-        }
-        if (!args || typeof args !== 'object' || Array.isArray(args)) {
-            return `Tool call #${index + 1} '${name}': arguments must be a JSON object.`;
-        }
-        const schema = schemaByName.get(name) || {};
-        const errors = validateValueAgainstSchema(args, schema, name);
-        if (errors.length > 0) {
-            return `Tool call #${index + 1} '${name}': schema validation failed: ${errors.slice(0, 6).join('; ')}`;
-        }
-    }
-
-    return null;
 }
 
 export function buildToolCallIndexFromMessages(messages = []) {

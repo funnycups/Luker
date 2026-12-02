@@ -1,13 +1,14 @@
 import _ from 'lodash';
 
 import { PatchTestFailedError, PatchMissingParentError, UnsupportedPatchOpError, UnsafePatchPathError } from '../errors.js';
+import { fingerprintJsonValue, isJsonFingerprint } from '../../../public/scripts/lib/json-fingerprint.js';
 
 function isPlainObjectDoc(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function applyJsonPatch(doc, ops) {
-    let result = _.cloneDeep(doc);
+export function applyJsonPatch(doc, ops, { mutate = false } = {}) {
+    let result = mutate ? doc : _.cloneDeep(doc);
     for (const op of ops) {
         if (typeof op?.path !== 'string' || (op.path !== '' && !op.path.startsWith('/'))) {
             throw new UnsafePatchPathError(op?.path);
@@ -15,7 +16,12 @@ export function applyJsonPatch(doc, ops) {
         const segs = op.path === '' ? [] : op.path.split('/').slice(1).map(decode);
         assertSafePath(result, segs, op.path);
         if (op.op === 'test') {
-            if (!_.isEqual(getAt(result, segs), op.value)) {
+            const current = getAt(result, segs);
+            if (Object.hasOwn(op, 'hash')) {
+                if (!isJsonFingerprint(op.hash) || fingerprintJsonValue(current) !== op.hash) {
+                    throw new PatchTestFailedError(op.path);
+                }
+            } else if (!_.isEqual(current, op.value)) {
                 throw new PatchTestFailedError(op.path);
             }
             continue;

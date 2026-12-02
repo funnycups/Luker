@@ -157,10 +157,20 @@ import {
 } from './character/post-replace-actions.js';
 import { decodeCardBoundOptionValue } from './lib/preset-ref-codec.js';
 import {
-    BUILTIN_TOOL_CLEAN_PRESET_ID,
-    getBuiltinVirtualPreset,
-    isBuiltinVirtualPreset,
-} from './lib/builtin-virtual-presets.js';
+    BUILTIN_PRESET_IDS,
+    BUILTIN_PRESET_REFS,
+    CURRENT_PRESET_SENTINEL,
+    copyBuiltinPresetToLibrary,
+    ensureBuiltinPresetLoaded,
+    getBuiltinPresetMeta,
+    getBuiltinPresetSync,
+    isAnyBuiltinPresetRefSyntax,
+    isBuiltinPresetRef,
+    isCurrentPresetSentinel,
+    listBuiltinPresetMetas,
+    loadBuiltinPreset,
+    resolvePluginPresetRef,
+} from './lib/builtin-presets.js';
 import {
     STATE_ERROR_REASONS,
     CONFLICT_CODES,
@@ -237,6 +247,7 @@ import { getKoboldGenerationData, kai_settings, koboldai_settings, koboldai_sett
 import { getNovelGenerationData, nai_settings, novelai_settings, novelai_setting_names } from './nai-settings.js';
 import * as EDITS_API from './lib/edits/index.js';
 import { applyPluginLaneRegex } from './lib/plugin-prompt-regex.js';
+import { normalizePromptMessages } from './lib/prompt-messages.js';
 import { readPluginFloors, floorRecordToTaskMessage } from './lib/plugin-floors.js';
 import * as ITERATION_LIBRARY_API_NS from './iteration-library/index.js';
 import * as LUKER_TABS_API from './extensions/luker-tabs.js';
@@ -329,6 +340,25 @@ const ACTIVITY_GUARD_API = Object.freeze({
     subscribe: subscribeActivityGuard,
 });
 
+const BUILTIN_PRESETS_API = Object.freeze({
+    IDS: BUILTIN_PRESET_IDS,
+    REFS: BUILTIN_PRESET_REFS,
+    CURRENT_PRESET_SENTINEL,
+    list: listBuiltinPresetMetas,
+    getMeta: getBuiltinPresetMeta,
+    isBuiltinRef: isBuiltinPresetRef,
+    isCurrentPresetSentinel,
+    resolvePluginPreset: resolvePluginPresetRef,
+    load: loadBuiltinPreset,
+    getSync: getBuiltinPresetSync,
+    ensureLoaded: ensureBuiltinPresetLoaded,
+    copyToLibrary: (refOrId, targetName, opts = {}) => copyBuiltinPresetToLibrary(
+        refOrId,
+        targetName,
+        { context: getContext(), ...(opts && typeof opts === 'object' ? opts : {}) },
+    ),
+});
+
 function safeClone(value, fallback = {}) {
     try {
         return structuredClone(value);
@@ -361,29 +391,26 @@ function isPresetAvailable(manager, presetName) {
 
 function getPresetSnapshot(apiId, presetName = '', { strict = false } = {}) {
     const api = normalizePresetApi(apiId);
-    const trimmedRequested = String(presetName || '').trim();
-    // 首行拦截内置只读虚拟预设（含 strict: true 路径），直接返回内存深拷贝快照
-    if (api === 'openai' && trimmedRequested && isBuiltinVirtualPreset(trimmedRequested)) {
-        const virtualBody = getBuiltinVirtualPreset(trimmedRequested);
-        if (isPlainObject(virtualBody)) {
-            return {
-                apiId: api,
-                name: trimmedRequested,
-                settings: safeClone(virtualBody, {}),
-            };
+    const effectiveInputName = isCurrentPresetSentinel(presetName) ? '' : String(presetName ?? '').trim();
+    if (api === 'openai' && isAnyBuiltinPresetRefSyntax(effectiveInputName)) {
+        const builtinSettings = getBuiltinPresetSync(effectiveInputName);
+        if (!isPlainObject(builtinSettings)) {
+            throw new Error(`Built-in preset "${effectiveInputName}" is not loaded.`);
         }
-        if (strict) {
-            throw new Error(`Prompt preset "${presetName}" was not found for "${api}".`);
-        }
+        return {
+            apiId: api,
+            name: effectiveInputName,
+            settings: JSON.parse(JSON.stringify(builtinSettings)),
+        };
     }
     const manager = getPresetManager(api);
     const selectedName = manager?.getSelectedPresetName?.() || '';
-    const requestedName = findCanonicalNameInList(manager?.getAllPresets?.() || [], presetName) || trimmedRequested;
+    const requestedName = findCanonicalNameInList(manager?.getAllPresets?.() || [], effectiveInputName) || effectiveInputName;
     const targetName = requestedName || String(selectedName || '');
     if (strict) {
         if (!manager) throw new Error(`Prompt preset manager "${api}" is not initialized.`);
-        if (presetName && !isPresetAvailable(manager, requestedName)) {
-            throw new Error(`Prompt preset "${presetName}" was not found for "${api}".`);
+        if (effectiveInputName && !isPresetAvailable(manager, requestedName)) {
+            throw new Error(`Prompt preset "${effectiveInputName}" was not found for "${api}".`);
         }
         const settings = requestedName
             ? manager.getStoredPreset(requestedName)
@@ -431,12 +458,11 @@ function getStoredPresetNames(collection = '') {
     const manager = getPresetManager(normalizedCollection);
     const presetNames = manager?.getPresetList?.()?.preset_names;
 
-    const list = Array.isArray(presetNames)
-        ? [...presetNames]
-        : (isPlainObject(presetNames) ? Object.keys(presetNames) : []);
+    if (Array.isArray(presetNames)) {
+        return [...presetNames];
+    }
 
-    // 内置虚拟预设绝不出现在持久化预设列表中
-    return list.filter(name => !isBuiltinVirtualPreset(name));
+    return isPlainObject(presetNames) ? Object.keys(presetNames) : [];
 }
 
 function normalizePresetRef(target = null, options = {}) {
@@ -504,6 +530,33 @@ function buildPresetBodySnapshot(collection, name, body, source, { stored = true
         selected,
         stored,
     };
+}
+
+function listPresetGroups(collection = '') {
+    const normalizedCollection = normalizePresetApi(collection);
+    const raw = power_user?.preset_groups?.[normalizedCollection];
+    if (!Array.isArray(raw)) {
+        return [];
+    }
+    const out = [];
+    for (const group of raw) {
+        if (!group || typeof group !== 'object') {
+            continue;
+        }
+        const id = typeof group.id === 'string' ? group.id.trim() : '';
+        const name = typeof group.name === 'string' ? group.name.trim() : '';
+        if (!id || !name) {
+            continue;
+        }
+        const parentId = typeof group.parentId === 'string' && group.parentId.trim().length > 0
+            ? group.parentId.trim()
+            : null;
+        const presets = Array.isArray(group.presets)
+            ? group.presets.map((p) => String(p ?? '').trim()).filter(Boolean)
+            : [];
+        out.push({ id, name, parentId, presets });
+    }
+    return out;
 }
 
 function listPresetRefs(collection = '') {
@@ -929,14 +982,6 @@ function normalizeLayoutRole(role) {
     return 'system';
 }
 
-function normalizePromptMessageRole(role) {
-    const value = String(role || 'system').trim().toLowerCase();
-    if (['system', 'user', 'assistant', 'tool'].includes(value)) {
-        return value;
-    }
-    return 'system';
-}
-
 function normalizeLayoutPhase(phase) {
     const value = String(phase || 'any').trim().toLowerCase();
     if (['before', 'after', 'any', '*'].includes(value)) {
@@ -1010,7 +1055,9 @@ function getActivePromptPresetEnvelope({
     capturedContext = null,
 } = {}) {
     const completionApi = normalizePresetApi(api);
-    const requestedCompletionPreset = String(promptPresetName || completionPresetName || '').trim();
+    const requestedCompletionPreset = isCurrentPresetSentinel(promptPresetName)
+        ? ''
+        : String(promptPresetName || (isCurrentPresetSentinel(completionPresetName) ? '' : completionPresetName) || '').trim();
     const snapshotOptions = { strict: Boolean(capturedContext) };
     const completionPreset = getPresetSnapshot(completionApi, requestedCompletionPreset, snapshotOptions);
     const contextPreset = getPresetSnapshot('context', contextPresetName, snapshotOptions);
@@ -1078,81 +1125,6 @@ function getActivePromptPresetEnvelope({
     }
 
     return envelope;
-}
-
-function normalizePromptMessages(messages) {
-    if (!Array.isArray(messages)) {
-        return [];
-    }
-    const result = [];
-    for (const message of messages) {
-        if (!message || typeof message !== 'object') {
-            continue;
-        }
-        const role = normalizePromptMessageRole(message.role);
-        const hasToolCalls = Array.isArray(message.tool_calls) && message.tool_calls.length > 0;
-        const toolCallId = String(message.tool_call_id || '').trim();
-        const hasToolPayload = hasToolCalls || (role === 'tool' && toolCallId);
-        const hasRawContent = Object.hasOwn(message, 'content') && message.content !== undefined && message.content !== null;
-        const content = typeof message.content === 'string'
-            ? message.content.trim()
-            : message.content;
-
-        if (!hasToolPayload && !hasRawContent) {
-            continue;
-        }
-
-        if (!hasToolPayload && typeof content === 'string' && !content) {
-            continue;
-        }
-
-        const normalized = {
-            role,
-            content: hasRawContent ? content : '',
-        };
-
-        const name = String(message.name || '').trim();
-        if (name) {
-            normalized.name = name;
-        }
-
-        if (hasToolCalls) {
-            normalized.tool_calls = structuredClone(message.tool_calls);
-        }
-
-        if (role === 'tool' && toolCallId) {
-            normalized.tool_call_id = toolCallId;
-        }
-
-        const signature = String(message.signature || '').trim();
-        if (signature) {
-            normalized.signature = signature;
-        }
-
-        const reasoning = typeof message.reasoning === 'string' ? message.reasoning : '';
-        if (reasoning) {
-            normalized.reasoning = reasoning;
-        }
-
-        if (Array.isArray(message.reasoning_blocks) && message.reasoning_blocks.length > 0) {
-            normalized.reasoning_blocks = structuredClone(message.reasoning_blocks);
-        }
-
-        if (Array.isArray(message.reasoning_details) && message.reasoning_details.length > 0) {
-            normalized.reasoning_details = structuredClone(message.reasoning_details);
-        }
-
-        // Internal-only floor provenance (see lib/plugin-prompt-regex.js):
-        // messages converted from chat floors by floorRecordToTaskMessage
-        // carry it so applyPluginLaneRegex skips their already-done regex
-        // pass. Stripped again before any network payload leaves.
-        if (typeof message.sourceFloorIndex === 'number' && Number.isFinite(message.sourceFloorIndex)) {
-            normalized.sourceFloorIndex = message.sourceFloorIndex;
-        }
-
-        result.push(normalized);
-    }
-    return result;
 }
 
 // Plugin-lane regex cooking for prompt-message arrays lives in
@@ -2052,21 +2024,39 @@ function buildGenerateTaskSenders() {
             openai_setting_names,
         }),
         ensurePresetHydrated: async (apiId, presetName, options) => {
-            if (normalizePresetApi(apiId) === 'openai' && isBuiltinVirtualPreset(presetName)) {
-                return getBuiltinVirtualPreset(presetName);
-            }
             const pm = getPresetManager(apiId);
             return pm ? await pm.ensurePresetHydrated(presetName, options) : null;
         },
     };
 }
 
+function buildOpenAIContextNamespace() {
+    const namespace = {
+        get proxies() { return proxies; },
+        ZAI_ENDPOINT,
+        stripPresetConnectionFields: stripOpenAIConnectionFieldsFromPreset,
+        savePreset: saveOpenAIPreset,
+        applyByName: applyPresetByName,
+        hasUnsavedChanges: hasUnsavedOpenAIPresetChanges,
+        get settingNames() { return openai_setting_names; },
+        get promptManager() { return promptManager; },
+    };
+    // Keep `settings` non-enumerable so generic context enumeration or
+    // serialization does not walk lazy-hydrated OpenAI preset slots.
+    Object.defineProperty(namespace, 'settings', {
+        get() { return openai_settings; },
+        enumerable: false,
+        configurable: true,
+    });
+    return namespace;
+}
+
 /**
  * 统一解析后台辅助任务（auxiliary）与主笔任务（main）的模型连接与提示词预设。
  *
  * - role === 'auxiliary'：按「单任务覆写 → 插件默认 → 回退项 → 全局后台打杂模型 → 当前主对话」解析连接；
- *   预设按「单任务覆写 → 插件默认 → 回退项 → 全局后台预设覆写 → 内置干净工具模板」解析，彻底避免留空误吃主 RP 预设。
- * - role === 'main'：按「单任务覆写 → 插件默认 → 当前主对话」解析，不吃全局后台打杂模型与内置工具模板。
+ *   预设按「单任务覆写 → 插件默认 → 回退项 → 全局后台预设覆写 → 官方内置预设（默认 plugin-only）」解析，彻底避免留空误吃主 RP 预设。
+ * - role === 'main'：按「单任务覆写 → 插件默认 → 当前主对话（或指定的 defaultBuiltin）」解析，不吃全局后台打杂模型。
  *
  * @param {object} [options]
  * @param {'auxiliary'|'main'} [options.role='auxiliary']
@@ -2076,6 +2066,7 @@ function buildGenerateTaskSenders() {
  * @param {string} [options.pluginPreset='']
  * @param {string} [options.fallbackConnection='']
  * @param {string} [options.fallbackPreset='']
+ * @param {string} [options.defaultBuiltin]
  * @returns {{ apiPresetName: string, llmPresetName: string, connectionSource: string, presetSource: string }}
  */
 export function resolveTaskAi({
@@ -2086,6 +2077,7 @@ export function resolveTaskAi({
     pluginPreset = '',
     fallbackConnection = '',
     fallbackPreset = '',
+    defaultBuiltin,
 } = {}) {
     const ownConn = cleanText(ownConnection);
     const pluginConn = cleanText(pluginConnection);
@@ -2093,8 +2085,15 @@ export function resolveTaskAi({
     const ownPre = cleanText(ownPreset);
     const pluginPre = cleanText(pluginPreset);
     const fbPre = cleanText(fallbackPreset);
+    const resolveExplicitPreset = (raw, fallbackId = BUILTIN_PRESET_IDS.pluginOnly) => (
+        isCurrentPresetSentinel(raw)
+            ? ''
+            : resolvePluginPresetRef(raw, { defaultBuiltin: fallbackId })
+    );
 
     if (role === 'main') {
+        const mainDefaultBuiltin = cleanText(defaultBuiltin);
+        const mainFallbackId = mainDefaultBuiltin || BUILTIN_PRESET_IDS.agentDirector;
         let apiPresetName = '';
         let connectionSource = 'main';
         if (ownConn) {
@@ -2105,13 +2104,15 @@ export function resolveTaskAi({
             connectionSource = 'plugin';
         }
 
-        let llmPresetName = '';
-        let presetSource = 'main';
+        let llmPresetName = mainDefaultBuiltin
+            ? resolvePluginPresetRef('', { defaultBuiltin: mainDefaultBuiltin })
+            : '';
+        let presetSource = mainDefaultBuiltin ? 'builtin' : 'main';
         if (ownPre) {
-            llmPresetName = ownPre;
+            llmPresetName = resolveExplicitPreset(ownPre, mainFallbackId);
             presetSource = 'own';
         } else if (pluginPre) {
-            llmPresetName = pluginPre;
+            llmPresetName = resolveExplicitPreset(pluginPre, mainFallbackId);
             presetSource = 'plugin';
         }
 
@@ -2121,6 +2122,7 @@ export function resolveTaskAi({
     const cm = extension_settings?.connectionManager;
     const globalConn = cleanText(cm?.auxiliaryProfile);
     const globalPre = cleanText(cm?.auxiliaryPreset);
+    const auxDefaultBuiltin = cleanText(defaultBuiltin) || BUILTIN_PRESET_IDS.pluginOnly;
 
     let apiPresetName = '';
     let connectionSource = 'main';
@@ -2138,19 +2140,19 @@ export function resolveTaskAi({
         connectionSource = 'global';
     }
 
-    let llmPresetName = BUILTIN_TOOL_CLEAN_PRESET_ID;
+    let llmPresetName = resolvePluginPresetRef('', { defaultBuiltin: auxDefaultBuiltin });
     let presetSource = 'builtin';
     if (ownPre) {
-        llmPresetName = ownPre;
+        llmPresetName = resolveExplicitPreset(ownPre, auxDefaultBuiltin);
         presetSource = 'own';
     } else if (pluginPre) {
-        llmPresetName = pluginPre;
+        llmPresetName = resolveExplicitPreset(pluginPre, auxDefaultBuiltin);
         presetSource = 'plugin';
     } else if (fbPre) {
-        llmPresetName = fbPre;
+        llmPresetName = resolveExplicitPreset(fbPre, auxDefaultBuiltin);
         presetSource = 'fallback';
     } else if (globalPre) {
-        llmPresetName = globalPre;
+        llmPresetName = resolveExplicitPreset(globalPre, auxDefaultBuiltin);
         presetSource = 'global';
     }
 
@@ -2299,7 +2301,9 @@ export function getContext() {
             return mod.readFloorStateSnapshot(opts);
         },
         presets: {
+            builtins: BUILTIN_PRESETS_API,
             list: listPresetRefs,
+            getGroups: listPresetGroups,
             listDocuments: listPresetDocuments,
             readDocument: readPresetDocument,
             resolve: normalizePresetRef,
@@ -2645,17 +2649,7 @@ export function getContext() {
             const mod = await import('./request-inspector.js');
             return mod.openRequestInspector(requestId);
         },
-        openai: {
-            get proxies() { return proxies; },
-            ZAI_ENDPOINT,
-            stripPresetConnectionFields: stripOpenAIConnectionFieldsFromPreset,
-            savePreset: saveOpenAIPreset,
-            applyByName: applyPresetByName,
-            hasUnsavedChanges: hasUnsavedOpenAIPresetChanges,
-            get settings() { return openai_settings; },
-            get settingNames() { return openai_setting_names; },
-            get promptManager() { return promptManager; },
-        },
+        openai: buildOpenAIContextNamespace(),
         textCompletion: {
             types: textgen_types,
         },

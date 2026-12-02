@@ -17,6 +17,7 @@ import {
 } from './desktop-artifact.js';
 import { failureFrom, failureGroup } from '../../harness/resources/errors.js';
 import { materializeSeed } from '../../harness/seed.js';
+import { SETTINGS_ONBOARDING_IDS } from '../../../public/scripts/lib/settings-onboarding-state.js';
 
 export {
     DesktopRuntimeError,
@@ -268,7 +269,13 @@ export async function launchLukerDesktop({
 
     if (!userData && seed !== false) {
         const seeded = await materializeSeed(scope, {
-            settingsOverrides: { firstRun: false, power_user: { auto_connect: false } },
+            settingsOverrides: {
+                firstRun: false,
+                power_user: {
+                    auto_connect: false,
+                    luker_onboarding_completed: [...SETTINGS_ONBOARDING_IDS.ALL_V1_IDS],
+                },
+            },
         });
         renameSync(seeded.dataRoot, resolve(resolvedUserData, 'data'));
     }

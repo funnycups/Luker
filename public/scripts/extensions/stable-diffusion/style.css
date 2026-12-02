@@ -93,6 +93,7 @@ img[data-illustration-id] {
     display: block;
     margin-left: auto;
     margin-right: auto;
+    cursor: pointer;
 }
 
 .sd_illustration_block {
@@ -155,6 +156,182 @@ img[data-illustration-id] {
     flex-wrap: wrap;
     gap: 6px;
     justify-content: center;
+}
+
+.popup:has(.sd_illustration_viewer) {
+    width: min(1100px, 90dvw);
+}
+
+.popup:has(.sd_illustration_viewer) .popup-content {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    margin-top: 4px;
+    padding: 4px 6px 8px;
+}
+
+.sd_illustration_viewer {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    gap: 10px;
+}
+
+.sd_illustration_viewer_stage {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    overflow: hidden;
+}
+
+.sd_illustration_viewer_media {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.22);
+}
+
+.sd_illustration_viewer_media.is-zoomed {
+    overflow: auto;
+    align-items: flex-start;
+    justify-content: flex-start;
+}
+
+.sd_illustration_viewer_img {
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: 6px;
+    cursor: zoom-in;
+    user-select: none;
+    -webkit-user-drag: none;
+}
+
+.sd_illustration_viewer_img.is-zoomed {
+    max-width: none;
+    max-height: none;
+    width: auto;
+    height: auto;
+    margin: auto;
+    cursor: zoom-out;
+}
+
+.sd_illustration_viewer_nav {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    background: rgba(0, 0, 0, 0.45);
+    color: var(--SmartThemeBodyColor, #ffffff);
+    cursor: pointer;
+    transition: opacity 140ms ease, background-color 140ms ease;
+}
+
+.sd_illustration_viewer_nav:hover:not(:disabled) {
+    background: rgba(0, 0, 0, 0.72);
+    color: #ffffff;
+}
+
+.sd_illustration_viewer_nav:focus-visible {
+    outline: 2px solid var(--SmartThemeQuoteColor, #ffffff);
+    outline-offset: 2px;
+}
+
+.sd_illustration_viewer_nav:disabled {
+    opacity: 0.28;
+    cursor: not-allowed;
+}
+
+.sd_illustration_viewer_counter {
+    position: absolute;
+    top: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    padding: 2px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(0, 0, 0, 0.58);
+    color: #ffffff;
+    font-size: calc(var(--mainFontSize) * 0.85);
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+}
+
+.sd_illustration_viewer_footer {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--SmartThemeBorderColor);
+}
+
+.sd_illustration_viewer .sd_illustration_actions_prompt {
+    text-align: left;
+    max-height: 18vh;
+    max-height: 18dvh;
+    padding: 4px 6px;
+    line-height: 1.45;
+    user-select: text;
+}
+
+@media (max-width: 720px) {
+    .popup:has(.sd_illustration_viewer) {
+        width: calc(100dvw - 16px);
+        padding: 4px 8px;
+    }
+
+    .sd_illustration_viewer_stage {
+        gap: 0;
+    }
+
+    .sd_illustration_viewer_nav {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        z-index: 2;
+        width: 38px;
+        height: 38px;
+        background: rgba(0, 0, 0, 0.62);
+        color: #ffffff;
+    }
+
+    .sd_illustration_viewer_prev {
+        left: 6px;
+    }
+
+    .sd_illustration_viewer_next {
+        right: 6px;
+    }
+
+    .sd_illustration_viewer .sd_illustration_actions_prompt {
+        max-height: 15dvh;
+        font-size: calc(var(--mainFontSize) * 0.85);
+    }
 }
 
 .sd_illustration_history_list {

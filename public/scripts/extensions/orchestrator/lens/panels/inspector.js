@@ -12,7 +12,10 @@ import { agentAvatar, toneOf } from '../views/flow-view.js';
 import { renderSections } from '../views/sections.js';
 import { textField, routingField } from './field-editor.js';
 import { fieldLabel } from '../model/edit.js';
-import { importPresetExample, openPresetDerivation, exampleNameForMode } from '../../../../lens-shared/preset-examples.js';
+import { openBuiltinPresetViewer, openPresetDerivation, builtinIdForMode, builtinRefForMode } from '../../../../lens-shared/preset-examples.js';
+import { buildPluginGroupedPresetModel, formatPluginPresetDisplayName } from '../../../../lens-shared/preset-selectors.js';
+import { isGroupedPresetSelectActive } from '../../../../lens-shared/grouped-preset-select.js';
+import { BUILTIN_PRESET_IDS } from '../../../../lib/builtin-presets.js';
 import { defaultAgendaPlanner, DEFAULT_SINGLE_AGENT_SYSTEM_PROMPT, DEFAULT_SINGLE_AGENT_USER_PROMPT_TEMPLATE } from '../../defaults.js';
 import { DEFAULT_LOOP_SYSTEM_PROMPT } from '../../loop-default-prompt.js';
 
@@ -66,32 +69,80 @@ export function createInspector(app) {
         const fields = app.fieldsOf(id);
         if (!fields.includes('api') && !fields.includes('preset')) return routing(agent);
         const opts = app.modelOptions();
-        const rows = ['api', 'preset'].filter(key => fields.includes(key)).map(key => ({
-            field: key,
-            label: key === 'api' ? i18n('Connection profile') : i18n('Generation preset'),
-            value: app.drafts.get(id, key),
-            original: app.drafts.changeFor(id, key)?.before ?? app.drafts.get(id, key),
-            options: key === 'api' ? opts.connections : opts.presets,
-        }));
+        const mode = app.snapshot()?.mode;
+        const builtinId = builtinIdForMode(mode);
+        const builtinRef = builtinRefForMode(mode);
+        const buildPresetModel = (value, original) => {
+            const livePresets = app.modelOptions()?.presets || opts.presets || [];
+            const model = buildPluginGroupedPresetModel(globalThis.Luker?.getContext?.() ?? null, livePresets, {
+                selectedName: value,
+                mode: 'inherit',
+                defaultBuiltin: builtinId,
+                inheritLabel: i18n('Follow orchestration default'),
+                includeBuiltinOverrides: [BUILTIN_PRESET_IDS.pluginOnly, BUILTIN_PRESET_IDS.agentDirector],
+                missingLabel: i18n('(missing)'),
+                translate: i18n,
+            });
+            if (original && original !== value && !model.flatOptions.some(opt => opt.value === original)) {
+                const formatted = formatPluginPresetDisplayName(original, {
+                    userNames: livePresets,
+                    translate: i18n,
+                });
+                const extra = { value: original, label: formatted.text, ...(formatted.missing ? { missing: true } : {}) };
+                model.ungrouped.push(extra);
+                model.flatOptions.push(extra);
+            }
+            return model;
+        };
+        const rows = ['api', 'preset'].filter(key => fields.includes(key)).map((key) => {
+            const value = app.drafts.get(id, key);
+            const original = app.drafts.changeFor(id, key)?.before ?? value;
+            if (key === 'preset') {
+                return {
+                    field: key,
+                    label: i18n('Generation preset'),
+                    value,
+                    original,
+                    options: opts.presets,
+                    resolveGroupedModel: (val) => buildPresetModel(val, original),
+                    displayText: formatPluginPresetDisplayName(value, {
+                        inheritLabel: i18n('Follow orchestration default'),
+                        translate: i18n,
+                    }).text,
+                };
+            }
+            return {
+                field: key,
+                label: i18n('Connection profile'),
+                value,
+                original,
+                options: opts.connections,
+            };
+        });
         const node = routingField({ rows, editable: app.canEdit(), fallback: i18n('Follow orchestration default'), onChange: (key, value) => app.drafts.set(id, key, value) });
         if (!app.canEdit() || !fields.includes('preset')) return node;
-        const exampleName = exampleNameForMode(app.snapshot()?.mode);
-        const installed = (app.modelOptions().presets || []).includes(exampleName);
+        const viewLabel = builtinId === BUILTIN_PRESET_IDS.agentDirector
+            ? i18n('View built-in agent-director')
+            : i18n('View built-in plugin-only');
         node.append(h('div', { class: 'ol-preset-actions' },
-            button(installed ? i18n('Re-import example') : i18n('Import example'), async () => {
+            button(viewLabel, async () => {
                 try {
-                    const ok = await importPresetExample(exampleName);
-                    if (!ok) return;
-                    app.drafts.set(id, 'preset', exampleName);
-                    await app.reloadModelOptions();
-                    render();
+                    await openBuiltinPresetViewer(builtinRef, {
+                        deriveMode: 'orchestrator-optimize',
+                        translate: i18n,
+                        onCopied: async (savedName) => {
+                            app.drafts.set(id, 'preset', savedName);
+                            await app.reloadModelOptions();
+                            render();
+                        },
+                    });
                 } catch (err) {
                     app.notify(String(err?.message || err), { error: true });
                 }
             }, { className: 'ol-btn-sm ol-btn-ghost' }),
             button(i18n('Derive from an existing preset'), async () => {
                 try {
-                    await openPresetDerivation('orchestrator-optimize');
+                    await openPresetDerivation('orchestrator-optimize', { referencePreset: builtinRef });
                 } catch (err) {
                     app.notify(String(err?.message || err), { error: true });
                 }
@@ -100,9 +151,13 @@ export function createInspector(app) {
     }
 
     function routing(agent) {
+        const presetText = formatPluginPresetDisplayName(agent.promptPreset, {
+            inheritLabel: i18n('Follow orchestration default'),
+            translate: i18n,
+        }).text;
         const rows = [
             [i18n('Connection profile'), agent.apiPreset || i18n('Follow orchestration default'), !agent.apiPreset],
-            [i18n('Generation preset'), agent.promptPreset || i18n('Follow orchestration default'), !agent.promptPreset],
+            [i18n('Generation preset'), presetText, !agent.promptPreset],
         ];
         return h('section', { class: 'ol-insp-section' },
             h('div', { class: 'ol-section-title' }, h('span', { text: i18n('AI model') })),
@@ -177,8 +232,8 @@ export function createInspector(app) {
         const snapshot = app.snapshot();
         const target = snapshot?.target;
         const targetKey = JSON.stringify([id, snapshot?.mode, target?.scope, target?.presetId, target?.avatar, target?.chatKey]);
-        // Keep an open prompt edit through refreshes of the same target.
-        if (targetKey === renderedTarget && bodyEl.querySelector('.ol-field-input')) return;
+        // Keep an open prompt edit or preset picker through refreshes of the same target.
+        if (targetKey === renderedTarget && (bodyEl.querySelector('.ol-field-input') || isGroupedPresetSelectActive(bodyEl))) return;
         renderedTarget = targetKey;
         clear(bodyEl);
         const flow = app.flow();

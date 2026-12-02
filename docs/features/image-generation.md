@@ -38,6 +38,8 @@ Explicit reference inputs passed through `/imagine` or the developer API validat
 
 Expand **AI Illustration** inside **Extensions → Image Generation** and enable **Enable AI illustration**. Check **Illustrate assistant messages automatically** to illustrate new replies automatically, or trigger illustration manually via **Illustrate the last message** in the wand menu or **AI Illustration** in a message's action menu.
 
+Each illustration preset binds its **Connection profile** and **Completion preset**, defaulting **Completion preset** to **Default (Built-in plugin-only)** alongside **View built-in plugin-only** and **Derive from an existing preset** actions. **Character profile agent completion preset** defaults to **(Inherit illustration preset)**, inheriting the illustration preset when paired with **(Inherit illustration connection)** or resolving to built-in `plugin-only` when the connection is overridden, and also provides **Built-in · plugin-only**, **Follow active main preset**, and saved preset options.
+
 ### Character Consistency and Exploration
 
 When **Enable character references** is turned on, the illustration agent coordinates character visuals according to character familiarity and archive state:

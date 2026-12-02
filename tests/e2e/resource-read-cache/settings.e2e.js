@@ -148,12 +148,16 @@ test('lazy-loads non-selected formatting templates and movingUI at bootstrap and
 
     await awaitMainUI(page, server.baseURL);
 
-    // Non-selected templates and MovingUI presets must NOT be fetched at bootstrap.
+    // Non-selected context/instruct/sysprompt templates and MovingUI presets must NOT be fetched at bootstrap.
     expect(requests.some(url => url.includes('/api/moving-ui/get?'))).toBe(false);
     expect(requests.some(url => url.includes('LazyContext_E2E'))).toBe(false);
     expect(requests.some(url => url.includes('LazyInstruct_E2E'))).toBe(false);
     expect(requests.some(url => url.includes('LazySysprompt_E2E'))).toBe(false);
-    expect(requests.some(url => url.includes('LazyReasoning_E2E'))).toBe(false);
+    // Reasoning templates preload in background after APP_READY, never before welcomePanel.html.
+    const welcomePanelIndex = requests.findIndex(url => url.includes('welcomePanel.html'));
+    expect(welcomePanelIndex).toBeGreaterThanOrEqual(0);
+    expect(requests.slice(0, welcomePanelIndex).some(url =>
+        url.includes('/api/presets/get?') && url.includes('apiId=reasoning') && url.includes('LazyReasoning_E2E'))).toBe(false);
 
     // Open Advanced Formatting drawer and select each lazy template through the real UI.
     const drawer = page.locator('#advanced-formatting-button');

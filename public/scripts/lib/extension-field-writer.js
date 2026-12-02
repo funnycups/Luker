@@ -13,6 +13,8 @@
  *     when a newer single write queues behind them.
  */
 
+import { fingerprintJsonValue } from './json-fingerprint.js';
+
 export const UNSET_VALUE = '__@@UNSET@@__';
 
 export function stripUnsetSentinels(node) {
@@ -65,32 +67,9 @@ export function createExtensionFieldWriter({
         try { return await next; } finally { if (persists.get(key) === next) persists.delete(key); }
     }
 
-    async function persistExtensionField(characterId, character, key, value, writes, token, previous, { isCurrent, ifMatch, onAcknowledged, requireSaved = false, isWriteOwned = () => writes.get(key) === token }) {
-        const summary = Array.isArray(value)
-            ? {
-                kind: 'array',
-                length: value.length,
-                sampleIds: value.slice(0, 5).map(item => String(item?.id || '')),
-                serializedLength: JSON.stringify(value).length,
-            }
-            : {
-                kind: typeof value,
-                serializedLength: JSON.stringify(value ?? null).length,
-            };
-
+    async function persistExtensionField(characterId, character, key, value, writes, token, previousFingerprint, { isCurrent, ifMatch, onAcknowledged, requireSaved = false, isWriteOwned = () => writes.get(key) === token }) {
         const extensionPath = `data.extensions.${key}`;
         const isUnset = value === UNSET_VALUE;
-        console.info('[Extensions] writeExtensionField requested', {
-            characterId,
-            contextCharacterId: getContext().characterId,
-            avatar: character.avatar || null,
-            key,
-            path: extensionPath,
-            hasJsonData: Boolean(character.json_data),
-            valueSummary: summary,
-            isUnset,
-        });
-
         const saveDataRequest = {
             avatar: character.avatar,
             data: {
@@ -103,10 +82,29 @@ export function createExtensionFieldWriter({
         if (ifMatch !== undefined) saveDataRequest.ifMatch = ifMatch;
 
         const body = JSON.stringify(saveDataRequest);
-        const parsedWrittenValue = JSON.parse(body).data.extensions[key];
-        const writtenValue = !isUnset && parsedWrittenValue && typeof parsedWrittenValue === 'object'
-            ? stripUnsetSentinels(parsedWrittenValue)
-            : parsedWrittenValue;
+        const summary = Array.isArray(value)
+            ? {
+                kind: 'array',
+                length: value.length,
+                sampleIds: value.slice(0, 5).map(item => String(item?.id || '')),
+                bodyLength: body.length,
+            }
+            : {
+                kind: typeof value,
+                bodyLength: body.length,
+            };
+
+        console.info('[Extensions] writeExtensionField requested', {
+            characterId,
+            contextCharacterId: getContext().characterId,
+            avatar: character.avatar || null,
+            key,
+            path: extensionPath,
+            hasJsonData: Boolean(character.json_data),
+            valueSummary: summary,
+            isUnset,
+        });
+
         const mergeResponse = await fetch('/api/characters/merge-attributes', {
             method: 'POST',
             headers: getRequestHeaders(),
@@ -132,7 +130,11 @@ export function createExtensionFieldWriter({
         if (!isCurrent()) return false;
 
         const live = getContext();
-        if (isWriteOwned() && isCharacterPresent(live, character) && JSON.stringify(character.data?.extensions?.[key]) === previous) {
+        if (isWriteOwned() && isCharacterPresent(live, character) && fingerprintJsonValue(character.data?.extensions?.[key]) === previousFingerprint) {
+            const parsedWrittenValue = JSON.parse(body).data.extensions[key];
+            const writtenValue = !isUnset && parsedWrittenValue && typeof parsedWrittenValue === 'object'
+                ? stripUnsetSentinels(parsedWrittenValue)
+                : parsedWrittenValue;
             if (isUnset) deleteValueByPath(character, extensionPath);
             else setValueByPath(character, extensionPath, writtenValue);
             if (character.json_data) {
@@ -174,13 +176,13 @@ export function createExtensionFieldWriter({
                 }
                 if (!isCharacterPresent(getContext(), character) || !isCurrent()) return false;
                 const current = character.data?.extensions?.[key];
-                const source = JSON.stringify(current);
+                const sourceFingerprint = fingerprintJsonValue(current);
                 const token = {};
                 writes.set(key, token);
                 const replacement = await value(cloneAsJsonWire(current));
-                if (!isCharacterPresent(getContext(), character) || writes.get(key) !== token || JSON.stringify(character.data?.extensions?.[key]) !== source || !isCurrent()) return false;
+                if (!isCharacterPresent(getContext(), character) || writes.get(key) !== token || fingerprintJsonValue(character.data?.extensions?.[key]) !== sourceFingerprint || !isCurrent()) return false;
                 return enqueueExtensionFieldPersist(persists, persistTokens, key, persistToken =>
-                    persistExtensionField(characterId, character, key, replacement, writes, token, source, {
+                    persistExtensionField(characterId, character, key, replacement, writes, token, sourceFingerprint, {
                         isCurrent,
                         ifMatch,
                         onAcknowledged,
@@ -198,7 +200,7 @@ export function createExtensionFieldWriter({
         writes.set(key, token);
         return enqueueExtensionFieldPersist(persists, persistTokens, key, persistToken => {
             if (!isCharacterPresent(getContext(), character) || !isCurrent()) return false;
-            return persistExtensionField(characterId, character, key, value, writes, token, JSON.stringify(character.data?.extensions?.[key]), {
+            return persistExtensionField(characterId, character, key, value, writes, token, fingerprintJsonValue(character.data?.extensions?.[key]), {
                 isCurrent,
                 ifMatch,
                 onAcknowledged,
@@ -232,10 +234,6 @@ export function createExtensionFieldWriter({
         }
 
         const body = JSON.stringify(requestBody);
-        const parsedWrittenValue = JSON.parse(body).data.data.extensions[key];
-        const writtenValue = !isUnset && parsedWrittenValue && typeof parsedWrittenValue === 'object'
-            ? stripUnsetSentinels(parsedWrittenValue)
-            : parsedWrittenValue;
 
         while (true) {
             const currentContext = getContext();
@@ -284,9 +282,16 @@ export function createExtensionFieldWriter({
             }
 
             const result = await mergeResponse.json();
+            const updatedSet = new Set(result.updated);
+            if (updatedSet.size === 0) {
+                return result;
+            }
+            const parsedWrittenValue = JSON.parse(body).data.data.extensions[key];
+            const writtenValue = !isUnset && parsedWrittenValue && typeof parsedWrittenValue === 'object'
+                ? stripUnsetSentinels(parsedWrittenValue)
+                : parsedWrittenValue;
 
             const live = getContext();
-            const updatedSet = new Set(result.updated);
             const locallyUpdated = new Set();
             for (const character of (Array.isArray(live.characters) ? live.characters : [])) {
                 if (!character || !updatedSet.has(character.avatar)) continue;

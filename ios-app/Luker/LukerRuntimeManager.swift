@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 
+import CFNetwork
 import Darwin
 import Foundation
 import UIKit
@@ -123,7 +124,7 @@ final class LukerRuntimeManager {
             serverPort = selectedPort
 
             let script = paths.runtimeRoot.appendingPathComponent("bootstrap.js")
-            let arguments: [String] = [
+            var arguments: [String] = [
                 "node",
                 "--preserve-symlinks",
                 "--preserve-symlinks-main",
@@ -137,6 +138,14 @@ final class LukerRuntimeManager {
                 "--configPath", paths.dataRoot.appendingPathComponent(Self.configFileName).path,
                 "--backupsPath", paths.dataRoot.appendingPathComponent("backups", isDirectory: true).path,
             ]
+            if let systemProxy = LukerSystemProxy.resolve() {
+                arguments.append(contentsOf: LukerSystemProxy.toNodeCliArguments(systemProxy))
+                NSLog("[LukerRuntime] Forwarding iOS system HTTP proxy to runtime: %@", systemProxy.url)
+                LukerDebugTrail.shared.append(
+                    category: "native",
+                    text: "system proxy configured url=\(systemProxy.url) bypassCount=\(systemProxy.bypass.count)"
+                )
+            }
             let rawArguments = arguments.map { strdup($0) }
             defer { rawArguments.forEach { free($0) } }
             let cArguments: [UnsafePointer<CChar>?] = rawArguments.map { $0.map { UnsafePointer($0) } }
@@ -655,21 +664,34 @@ final class LukerRuntimeManager {
     /// from --report-on-fatalerror and `*.heapsnapshot`, newest first.
     func listNodeDiagnosticArtifacts() -> [URL] {
         let manager = FileManager.default
-        guard let entries = try? manager.contentsOfDirectory(
-            at: runtimeRoot,
-            includingPropertiesForKeys: [.contentModificationDateKey]
-        ) else { return [] }
-        return entries
-            .filter { entry in
-                guard entry.hasDirectoryPath == false else { return false }
+        let dirs = [
+            runtimeRoot,
+            dataRoot.appendingPathComponent("diagnostic-reports", isDirectory: true),
+        ]
+        var seen = Set<String>()
+        var results: [URL] = []
+        for dir in dirs {
+            guard let entries = try? manager.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.contentModificationDateKey]
+            ) else { continue }
+            for entry in entries {
+                guard entry.hasDirectoryPath == false else { continue }
                 let name = entry.lastPathComponent
-                return (name.hasPrefix("report.") && name.hasSuffix(".json")) || name.hasSuffix(".heapsnapshot")
+                guard (name.hasPrefix("report.") && name.hasSuffix(".json")) || name.hasSuffix(".heapsnapshot") else {
+                    continue
+                }
+                let canonical = entry.standardizedFileURL.path
+                if seen.insert(canonical).inserted {
+                    results.append(entry)
+                }
             }
-            .sorted { lhs, rhs in
-                let lhsDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-                let rhsDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-                return lhsDate > rhsDate
-            }
+        }
+        return results.sorted { lhs, rhs in
+            let lhsDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            let rhsDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            return lhsDate > rhsDate
+        }
     }
 
     func collectDiagnostics(maxTailChars: Int = 6000) -> String {
@@ -712,5 +734,125 @@ final class LukerRuntimeManager {
             lines.append("bootstrap.log tail: <missing>")
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+struct LukerSystemProxyConfig: Equatable {
+    let url: String
+    let bypass: [String]
+}
+
+/// Reads the iOS system HTTP/HTTPS/SOCKS proxy settings from CFNetwork so the
+/// embedded Node.js runtime honors Wi-Fi and VPN proxy configurations.
+enum LukerSystemProxy {
+    static func resolve() -> LukerSystemProxyConfig? {
+        guard let unmanaged = CFNetworkCopySystemProxySettings(),
+              let settings = unmanaged.takeRetainedValue() as? [String: Any] else {
+            return nil
+        }
+        return parseSettings(settings)
+    }
+
+    static func parseSettings(_ settings: [String: Any]) -> LukerSystemProxyConfig? {
+        var bypass: [String] = []
+        if let exceptions = settings["ExceptionsList"] as? [String] {
+            for entry in exceptions {
+                let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty && !bypass.contains(trimmed) {
+                    bypass.append(trimmed)
+                }
+            }
+        }
+        if isEnabled(settings["ExcludeSimpleHostnames"]), !bypass.contains("<local>") {
+            bypass.append("<local>")
+        }
+
+        // CFNetwork's HTTPS/SOCKS/ExceptionsList C constants are annotated
+        // unavailable on iOS, while CFNetworkCopySystemProxySettings populates
+        // those string keys directly in the returned dictionary.
+        if let httpsProxy = extractProxy(
+            settings: settings,
+            enableKey: "HTTPSEnable",
+            hostKey: "HTTPSProxy",
+            portKey: "HTTPSPort",
+            scheme: "http",
+            bypass: bypass
+        ) {
+            return httpsProxy
+        }
+        if let httpProxy = extractProxy(
+            settings: settings,
+            enableKey: kCFNetworkProxiesHTTPEnable as String,
+            hostKey: kCFNetworkProxiesHTTPProxy as String,
+            portKey: kCFNetworkProxiesHTTPPort as String,
+            scheme: "http",
+            bypass: bypass
+        ) {
+            return httpProxy
+        }
+        if let socksProxy = extractProxy(
+            settings: settings,
+            enableKey: "SOCKSEnable",
+            hostKey: "SOCKSProxy",
+            portKey: "SOCKSPort",
+            scheme: "socks5",
+            bypass: bypass
+        ) {
+            return socksProxy
+        }
+        return nil
+    }
+
+    static func toNodeCliArguments(_ config: LukerSystemProxyConfig?) -> [String] {
+        guard let config else { return [] }
+        var args = ["--systemProxyUrl", config.url]
+        if !config.bypass.isEmpty {
+            args.append(contentsOf: ["--systemProxyBypass", config.bypass.joined(separator: ",")])
+        }
+        return args
+    }
+
+    private static func isEnabled(_ raw: Any?) -> Bool {
+        if let number = raw as? NSNumber {
+            return number.intValue != 0
+        }
+        if let flag = raw as? Bool {
+            return flag
+        }
+        return false
+    }
+
+    private static func extractProxy(
+        settings: [String: Any],
+        enableKey: String,
+        hostKey: String,
+        portKey: String,
+        scheme: String,
+        bypass: [String]
+    ) -> LukerSystemProxyConfig? {
+        guard isEnabled(settings[enableKey]),
+              let rawHost = settings[hostKey] as? String else {
+            return nil
+        }
+        let trimmedHost = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedHost.isEmpty,
+              trimmedHost.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            return nil
+        }
+        let port: Int
+        if let portNumber = settings[portKey] as? NSNumber {
+            port = portNumber.intValue
+        } else if let portString = settings[portKey] as? String, let parsed = Int(portString) {
+            port = parsed
+        } else {
+            return nil
+        }
+        guard (1...65535).contains(port) else {
+            return nil
+        }
+        let formattedHost = (trimmedHost.contains(":") && !trimmedHost.hasPrefix("["))
+            ? "[\(trimmedHost)]"
+            : trimmedHost
+        return LukerSystemProxyConfig(url: "\(scheme)://\(formattedHost):\(port)", bypass: bypass)
     }
 }

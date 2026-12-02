@@ -1,4 +1,5 @@
 import { applyCommittedSnapshotOperations, compare as compareJsonPatch } from '../util/fast-json-patch.js';
+import { createPatchTestOperation } from '../lib/json-fingerprint.js';
 
 export { applyCommittedSnapshotOperations };
 
@@ -82,11 +83,7 @@ function attachObjectPatchTests(previousState, operations) {
         if (shouldAddTest) {
             const resolved = getJsonPointerValue(previousState, path);
             if (resolved.found) {
-                guardedOperations.push({
-                    op: 'test',
-                    path,
-                    value: cloneAsJsonWire(resolved.value),
-                });
+                guardedOperations.push(createPatchTestOperation(path, resolved.value));
                 lastTestedPath = path;
             }
         }
@@ -223,6 +220,7 @@ export function handleObjectPatchWorkerMessage(workerState, data) {
         const operations = buildObjectPatchOperations(data?.previousState, data?.nextState, {
             maxOperations: normalizedMaxOperations,
             attachTests,
+            alreadyNormalized: data?.alreadyNormalized === true,
         });
         return { id, ok: true, operations };
     } catch (error) {

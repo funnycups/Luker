@@ -2,7 +2,9 @@ import express from 'express';
 import fs, { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
 import sanitize from 'sanitize-filename';
-import { CHAT_BACKUPS_PREFIX, getChatInfo } from './chats.js';
+import { pruneChatBackupsDirectory } from '../backup-prune.js';
+import { CHAT_BACKUPS_PREFIX } from '../chats/backups.js';
+import { getChatInfo } from '../chats/transforms.js';
 
 export const router = express.Router();
 
@@ -89,5 +91,26 @@ router.post('/chat/download', async (request, response) => {
     } catch (error) {
         console.error(error);
         return response.sendStatus(500);
+    }
+});
+
+router.post('/chat/prune', async (request, response) => {
+    try {
+        const rawDryRun = request.body?.dryRun;
+        if (rawDryRun !== undefined && typeof rawDryRun !== 'boolean') {
+            return response.status(400).json({ error: 'Field "dryRun" must be a boolean.' });
+        }
+        const dryRun = Boolean(rawDryRun);
+        const result = await pruneChatBackupsDirectory(request.user.directories.backups, {
+            keepPerGroup: 1,
+            dryRun,
+        });
+        return response.json({
+            ok: true,
+            ...result,
+        });
+    } catch (error) {
+        console.error('Failed to prune chat backups:', error);
+        return response.status(500).json({ error: error?.message || 'Failed to prune chat backups' });
     }
 });

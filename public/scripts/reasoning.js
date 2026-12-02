@@ -18,6 +18,7 @@ import { textgen_types, textgenerationwebui_settings } from './textgen-settings.
 import { applyStreamFadeIn } from './util/stream-fadein.js';
 import { copyText, escapeRegex, isFalseBoolean, isTrueBoolean, setDatasetProperty, stringToRange, trimSpaces } from './utils.js';
 import { isSummaryResourceEntry, readPresetDocument } from './named-resource-read.js';
+import { hydrateSummaryTemplateList, trackPresetApplication } from './util/preset-hydration.js';
 
 /**
  * @typedef {object} ReasoningTemplate
@@ -32,6 +33,48 @@ import { isSummaryResourceEntry, readPresetDocument } from './named-resource-rea
  */
 export const reasoning_templates = [];
 let reasoningSelectionToken = 0;
+let allReasoningTemplatesHydratePromise = null;
+
+/**
+ * Clears provider-native replay envelopes (`native_content_blocks`, `native_parts`,
+ * `responses_output_items`) from a message's `extra` and its active swipe's `extra`
+ * when the user edits message text or reasoning. Stale native envelopes would replay
+ * pre-edit content and prevent `mergeMessages` from merging consecutive same-role turns.
+ *
+ * @param {object} message Chat message object
+ */
+export function clearNativeReplayBlocks(message) {
+    if (!message || typeof message !== 'object') {
+        return;
+    }
+    const clearExtra = (extra) => {
+        if (!extra || typeof extra !== 'object') {
+            return;
+        }
+        delete extra.native_content_blocks;
+        delete extra.native_parts;
+        delete extra.responses_output_items;
+    };
+    clearExtra(message.extra);
+    if (typeof message.swipe_id === 'number' && Array.isArray(message.swipe_info)) {
+        clearExtra(message.swipe_info[message.swipe_id]?.extra);
+    }
+}
+
+export async function ensureAllReasoningTemplatesHydrated({ concurrency } = {}) {
+    if (!reasoning_templates.some(isSummaryResourceEntry)) {
+        return;
+    }
+    if (!allReasoningTemplatesHydratePromise) {
+        allReasoningTemplatesHydratePromise = hydrateSummaryTemplateList(reasoning_templates, {
+            readDocument: (name, opts) => readPresetDocument('reasoning', name, opts),
+            concurrency,
+        }).finally(() => {
+            allReasoningTemplatesHydratePromise = null;
+        });
+    }
+    await allReasoningTemplatesHydratePromise;
+}
 
 export const DEFAULT_REASONING_TEMPLATE = 'Think XML';
 
@@ -1045,47 +1088,49 @@ function loadReasoningSettings() {
     });
     $('#chat').attr('data-show-hidden-reasoning', power_user.reasoning.show_hidden ? 'true' : null);
 
-    UI.$select.on('change', async function () {
+    UI.$select.on('change', function () {
         const selectionToken = ++reasoningSelectionToken;
         const name = String($(this).val());
-        let template = reasoning_templates.find(p => p.name === name);
-        if (!template) {
-            return;
-        }
-        if (isSummaryResourceEntry(template)) {
-            try {
-                const fetched = await readPresetDocument('reasoning', name);
-                if (selectionToken !== reasoningSelectionToken) {
-                    return;
-                }
-                if (!fetched || typeof fetched !== 'object' || Array.isArray(fetched)) {
-                    throw new Error(`Reasoning template "${name}" payload is not a JSON object`);
-                }
-                const stamped = typeof fetched.name === 'string' && fetched.name
-                    ? fetched
-                    : { ...fetched, name };
-                const idx = reasoning_templates.findIndex(p => p.name === name);
-                if (idx !== -1) {
-                    reasoning_templates[idx] = stamped;
-                }
-                template = stamped;
-            } catch (error) {
-                console.error(`Failed to load reasoning template "${name}"`, error);
-                toastr.error(t`Failed to load template.`);
+        return trackPresetApplication('reasoning', (async () => {
+            let template = reasoning_templates.find(p => p.name === name);
+            if (!template) {
                 return;
             }
-        }
+            if (isSummaryResourceEntry(template)) {
+                try {
+                    const fetched = await readPresetDocument('reasoning', name);
+                    if (selectionToken !== reasoningSelectionToken) {
+                        return;
+                    }
+                    if (!fetched || typeof fetched !== 'object' || Array.isArray(fetched)) {
+                        throw new Error(`Reasoning template "${name}" payload is not a JSON object`);
+                    }
+                    const stamped = typeof fetched.name === 'string' && fetched.name
+                        ? fetched
+                        : { ...fetched, name };
+                    const idx = reasoning_templates.findIndex(p => p.name === name);
+                    if (idx !== -1) {
+                        reasoning_templates[idx] = stamped;
+                    }
+                    template = stamped;
+                } catch (error) {
+                    console.error(`Failed to load reasoning template "${name}"`, error);
+                    toastr.error(t`Failed to load template.`);
+                    return;
+                }
+            }
 
-        UI.$prefix.val(template.prefix);
-        UI.$suffix.val(template.suffix);
-        UI.$separator.val(template.separator);
+            UI.$prefix.val(template.prefix);
+            UI.$suffix.val(template.suffix);
+            UI.$separator.val(template.separator);
 
-        power_user.reasoning.name = name;
-        power_user.reasoning.prefix = template.prefix;
-        power_user.reasoning.suffix = template.suffix;
-        power_user.reasoning.separator = template.separator;
+            power_user.reasoning.name = name;
+            power_user.reasoning.prefix = template.prefix;
+            power_user.reasoning.suffix = template.suffix;
+            power_user.reasoning.separator = template.separator;
 
-        saveSettingsDebounced();
+            saveSettingsDebounced();
+        })());
     });
 }
 
@@ -1433,6 +1478,7 @@ function setReasoningEventHandlers() {
         const reasoning = getRegexedString(value, regex_placement.REASONING, { isEdit: true });
         message.extra.reasoning = reasoning;
         message.extra.reasoning_type = message.extra.reasoning_type ? ReasoningType.Edited : ReasoningType.Manual;
+        clearNativeReplayBlocks(message);
     }
 
     $(document).on('click', '.mes_reasoning_details', function (e) {
@@ -1613,6 +1659,7 @@ function setReasoningEventHandlers() {
         message.extra.reasoning = '';
         delete message.extra.reasoning_type;
         delete message.extra.reasoning_duration;
+        clearNativeReplayBlocks(message);
         await saveChatConditional();
         updateMessageBlock(messageId, message);
         const textarea = messageBlock.find('.reasoning_edit_textarea');
@@ -1671,6 +1718,9 @@ export function removeReasoningFromString(str) {
 export function getReasoningTemplateByName(name) {
     const template = reasoning_templates.find(p => p.name === name);
     if (!template) throw new Error(`Unknown reasoning template name: "${name}"`);
+    if (isSummaryResourceEntry(template)) {
+        throw new Error(`Reasoning template "${name}" is not hydrated yet.`);
+    }
     return template;
 }
 

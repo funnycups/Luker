@@ -4,7 +4,8 @@ import path from 'node:path';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
 import { ENDPOINT_HARNESSES, makeEndpointHarness } from '../harness/endpoint-harness.js';
-import { router as chatsRouter, invalidateRecentChatIndex } from '../../../src/endpoints/chats.js';
+import { router as chatsRouter } from '../../../src/endpoints/chats.js';
+import { invalidateRecentChatIndex } from '../../../src/chats/recent-index.js';
 import { router as groupsRouter } from '../../../src/endpoints/groups.js';
 import { getChatRepo, getGroupRepo } from '../../../src/storage/index.js';
 import { groupOptions as opts, seed, seedNative, ADMITTED_HEADERS, NATIVE_NUMBERS, insertNativeParent, insertNativeState, nativeSelected, numericPredicates, recordPayload, capture, expectMoved, disk, rawResources, chatPath, statePath, corruptDocument, onAsyncEntry, MESSAGES, HEADER } from '../harness/group-rename-fixtures.js';
@@ -97,7 +98,7 @@ describe.each(ENDPOINT_HARNESSES)('group rename route on $name', ({ mode }) => {
         const loaded = await getGroupRepo().get(h.handle, group.id);
         expect(loaded).toMatchObject({ ...group, chats: ['new'], chat_id: 'new' });
         expectMoved(await capture(getChatRepo(), h, 'new'), original, mode);
-        await invalidateRecentChatIndex({ user: { profile: { handle: h.handle }, directories: h.dirs } });
+        await invalidateRecentChatIndex({ handle: h.handle, directories: h.dirs });
         const cold = await request(h.server).post('/api/chats/recent').send({});
         expect(cold.body.map(e => e.file_id)).toEqual(['new']);
     });

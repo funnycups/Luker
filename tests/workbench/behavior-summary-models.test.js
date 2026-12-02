@@ -3,14 +3,24 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
+import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../../public/scripts/lib/builtin-presets.js';
 import { registerWorkbenchLocaleData } from '../../public/scripts/workbench/locale-data.js';
 import { createSettingsPage } from '../../public/scripts/workbench/pages/settings.js';
 import {
     buildWorkbenchAiSummary,
     buildWorkbenchQaSummary,
 } from '../../public/scripts/workbench/model/behavior-summary-models.js';
+
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const CORE_LOCALES = {
+    'zh-cn': JSON.parse(fs.readFileSync(path.join(ROOT, 'public/locales/zh-cn.json'), 'utf8')),
+    'zh-tw': JSON.parse(fs.readFileSync(path.join(ROOT, 'public/locales/zh-tw.json'), 'utf8')),
+};
 
 function flushMicrotasks() {
     return new Promise(resolve => setTimeout(resolve, 0));
@@ -78,7 +88,10 @@ function tokenFieldKeys(model) {
 }
 
 function installLocale(locale) {
-    const tables = {};
+    const tables = {
+        'zh-cn': { ...CORE_LOCALES['zh-cn'] },
+        'zh-tw': { ...CORE_LOCALES['zh-tw'] },
+    };
     registerWorkbenchLocaleData((loc, data) => {
         tables[loc] = { ...(tables[loc] || {}), ...data };
     });
@@ -137,9 +150,68 @@ describe('buildWorkbenchAiSummary', () => {
         expect(directModel.tone).toBe('active');
         const directRendered = renderModel(directModel);
         expect(directRendered.fullText).toContain('2');
+        expect(directRendered.fullText).toContain('Default (Built-in plugin-only)');
         expect(directRendered.fullText).not.toContain('OpenAI Main');
         expect(directRendered.fullText).not.toBe(previewRendered.fullText);
         expect(findTokenByField(directModel, 'reviewChanges')?.text).not.toBe(findTokenByField(previewModel, 'reviewChanges')?.text);
+    });
+
+    test('displays Default (Built-in plugin-only) when empty and Follow active main preset for luker:current-preset without missing warnings', () => {
+        const emptyModel = buildWorkbenchAiSummary({
+            sharedConnection: '',
+            sharedPreset: '',
+            userPresets: [],
+            reviewChanges: true,
+            targetOverrideCount: 0,
+        });
+        expect(emptyModel.tone).toBe('active');
+        expect(emptyModel.warnings).toEqual([]);
+        expect(findTokenByField(emptyModel, 'sharedPreset')).toEqual({
+            field: 'sharedPreset',
+            text: 'Default (Built-in plugin-only)',
+            tone: 'active',
+        });
+
+        const currentModel = buildWorkbenchAiSummary({
+            sharedConnection: '',
+            sharedPreset: CURRENT_PRESET_SENTINEL,
+            userPresets: [],
+            reviewChanges: true,
+            targetOverrideCount: 0,
+        });
+        expect(currentModel.tone).toBe('active');
+        expect(currentModel.warnings).toEqual([]);
+        expect(findTokenByField(currentModel, 'sharedPreset')).toEqual({
+            field: 'sharedPreset',
+            text: 'Follow active main preset',
+            tone: 'active',
+        });
+
+        const explicitBuiltinModel = buildWorkbenchAiSummary({
+            sharedConnection: '',
+            sharedPreset: BUILTIN_PRESET_REFS.pluginOnly,
+            userPresets: [],
+            reviewChanges: true,
+            targetOverrideCount: 0,
+        });
+        expect(findTokenByField(explicitBuiltinModel, 'sharedPreset')).toEqual({
+            field: 'sharedPreset',
+            text: 'Built-in · plugin-only',
+            tone: 'active',
+        });
+
+        const missingUserModel = buildWorkbenchAiSummary({
+            sharedConnection: '',
+            sharedPreset: 'DeletedPreset',
+            userPresets: ['OtherPreset'],
+            reviewChanges: true,
+            targetOverrideCount: 0,
+        });
+        expect(findTokenByField(missingUserModel, 'sharedPreset')).toEqual({
+            field: 'sharedPreset',
+            text: 'DeletedPreset (missing)',
+            tone: 'warn',
+        });
     });
 
     test('renders cleanly in zh-cn and zh-tw with matching placeholders and translated output', () => {
@@ -167,12 +239,26 @@ describe('buildWorkbenchAiSummary', () => {
             const m1 = buildWorkbenchAiSummary({
                 sharedConnection: '',
                 sharedPreset: '',
+                userPresets: [],
                 reviewChanges: false,
                 targetOverrideCount: 1,
             });
             const r1 = renderModel(m1);
             expect(r1.fullText).toContain('1');
+            expect(r1.fullText).toContain('plugin-only');
+            expect(r1.fullText).not.toContain('(missing)');
             expect(r1.fullText).not.toBe(r0.fullText);
+
+            const m2 = buildWorkbenchAiSummary({
+                sharedConnection: '',
+                sharedPreset: CURRENT_PRESET_SENTINEL,
+                userPresets: [],
+                reviewChanges: true,
+                targetOverrideCount: 0,
+            });
+            const r2 = renderModel(m2);
+            expect(r2.fullText).not.toContain('Follow active main preset');
+            expect(r2.fullText).not.toContain('（缺失）');
         }
     });
 });
@@ -313,9 +399,8 @@ describe('workbench settings page behavioral summary wiring', () => {
             source: {
                 listAiChoices: jest.fn(async () => ({
                     connections: ['ConnA', 'ConnB'],
-                    presets: ['plugin-only', 'PresetA'],
+                    presets: ['PresetA'],
                     native: {},
-                    hasPluginOnly: true,
                     errors: {},
                 })),
                 promptInfo: jest.fn(async () => ({ from: 'Built-in', custom: false, text: 'prompt' })),
@@ -349,7 +434,14 @@ describe('workbench settings page behavioral summary wiring', () => {
         expect(qaCard).toBeTruthy();
 
         const initialAiText = aiCard.textContent;
-        expect(initialAiText).toContain('plugin-only');
+        expect(initialAiText).toContain('Default (Built-in plugin-only)');
+
+        const presetSelect = page.el.querySelector('[data-field-key="sharedPreset"] select');
+        expect(presetSelect).toBeTruthy();
+        presetSelect.value = CURRENT_PRESET_SENTINEL;
+        presetSelect.dispatchEvent(new Event('change'));
+        expect(aiCard.textContent).toContain('Follow active main preset');
+        expect(aiCard.textContent).not.toContain('(missing)');
 
         // Changing shared connection select updates AI summary live
         const connSelect = page.el.querySelector('[data-field-key="sharedConnection"] select');

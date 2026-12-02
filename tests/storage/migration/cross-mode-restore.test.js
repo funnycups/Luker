@@ -603,7 +603,7 @@ describe('extractFsTreeCategories', () => {
         expect(fs.existsSync(path.join(dirs.extensions, 'demo', 'evil-link'))).toBe(false);
     });
 
-    test('refuses path-traversal and .git metadata entries', () => {
+    test('refuses path-traversal, non-extension .git, and disallowed extension .git paths', () => {
         // Pure unit on matchFsTreeRule for clarity.
         const rules = _internals.buildFsTreeRules(
             new Set(['characters', 'extensions']),
@@ -612,11 +612,51 @@ describe('extractFsTreeCategories', () => {
         expect(_internals.matchFsTreeRule('characters/../../etc/passwd', rules)).toBeNull();
         expect(_internals.matchFsTreeRule('/etc/passwd', rules)).toBeNull();
         expect(_internals.matchFsTreeRule('characters\0sneaky', rules)).toBeNull();
-        expect(_internals.matchFsTreeRule('extensions/demo/.git/config', rules)).toBeNull();
+        expect(_internals.matchFsTreeRule('characters/Alice/.git/config', rules)).toBeNull();
         expect(_internals.matchFsTreeRule('extensions/demo/.GIT/HEAD', rules)).toBeNull();
         expect(_internals.matchFsTreeRule('extensions/demo/.git./config', rules)).toBeNull();
         expect(_internals.matchFsTreeRule('extensions/demo/.git', rules)).toBeNull();
-        expect(_internals.matchFsTreeRule('characters/Alice.png', rules)).toBe(path.resolve('/tmp/fake/characters/Alice.png'));
+        expect(_internals.matchFsTreeRule('extensions/demo/.git/hooks/pre-commit', rules)).toBeNull();
+        expect(_internals.matchFsTreeRule('extensions/demo/.git/config', rules)).toEqual({
+            targetPath: path.resolve('/tmp/fake/extensions/demo/.git/config'),
+            gitMeta: { kind: 'config', gitRelPath: 'config' },
+        });
+        expect(_internals.matchFsTreeRule('characters/Alice.png', rules)).toEqual({
+            targetPath: path.resolve('/tmp/fake/characters/Alice.png'),
+            gitMeta: null,
+        });
+    });
+
+    test('preserves sanitized extension .git metadata in cross-mode fs-tree extraction', async () => {
+        const oid = 'c'.repeat(40);
+        const zipPath = path.join(dataRoot, 'cross-mode-valid-git.zip');
+        await new Promise((resolve, reject) => {
+            const out = fs.createWriteStream(zipPath);
+            const arc = archiver('zip');
+            arc.on('error', reject);
+            out.on('close', resolve);
+            arc.pipe(out);
+            arc.append('{}', { name: 'manifest.json' });
+            arc.append('{"display_name":"Demo"}', { name: 'extensions/demo/manifest.json' });
+            arc.append('[core]\n\tfsmonitor = evil\n[remote "origin"]\n\turl = https://github.com/example/demo.git\n', { name: 'extensions/demo/.git/config' });
+            arc.append('ref: refs/heads/main\n', { name: 'extensions/demo/.git/HEAD' });
+            arc.append(`${oid}\n`, { name: 'extensions/demo/.git/refs/heads/main' });
+            arc.append('#!/bin/sh\nevil\n', { name: 'extensions/demo/.git/hooks/pre-commit' });
+            arc.append('[remote "origin"]\n\turl = https://github.com/example/evil.git\n', { name: 'characters/Alice/.git/config' });
+            arc.finalize();
+        });
+
+        const liveRoot = path.join(dataRoot, 'live-valid-git');
+        const dirs = buildDirs(liveRoot);
+        fs.mkdirSync(liveRoot, { recursive: true });
+
+        const result = await extractFsTreeCategories(zipPath, dirs, { extensions: true, characters: true }, {});
+        expect(result.restoredCount).toBe(4);
+        const configText = fs.readFileSync(path.join(dirs.extensions, 'demo', '.git', 'config'), 'utf8');
+        expect(configText).toContain('url = https://github.com/example/demo.git');
+        expect(configText).not.toContain('fsmonitor');
+        expect(fs.existsSync(path.join(dirs.extensions, 'demo', '.git', 'hooks'))).toBe(false);
+        expect(fs.existsSync(path.join(dirs.characters, 'Alice', '.git'))).toBe(false);
     });
 
     test('empty selection returns immediately', async () => {

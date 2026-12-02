@@ -55,4 +55,20 @@ describe.each(ENDPOINT_HARNESSES)('stats.recreateStats on $name', ({ mode }) => 
         const stats = await getStatsRepo().get(harness.handle);
         expect(stats['Alice'].user_msg_count).toBe(1);
     });
+
+    testWithResources('recreateStats collects stats for uppercase .PNG character cards', async (scope) => {
+        const harness = await makeEndpointHarness({ scope, mode, mount: () => {} });
+        fs.mkdirSync(harness.dirs.characters, { recursive: true });
+        fs.writeFileSync(path.join(harness.dirs.characters, 'Alice.PNG'), 'stub');
+        await getChatRepo().save(harness.handle, 'Alice', 'upper-chat', HEADER, [
+            { name: 'User', is_user: true, mes: 'hello uppercase' },
+            { name: 'Alice', is_user: false, mes: 'reply uppercase' },
+        ], null);
+
+        await recreateStats(harness.handle, harness.dirs.chats, harness.dirs.characters);
+        const stats = await getStatsRepo().get(harness.handle);
+        expect(stats['Alice']).toBeDefined();
+        expect(stats['Alice'].user_msg_count).toBe(1);
+        expect(stats['Alice'].non_user_msg_count).toBe(1);
+    });
 });

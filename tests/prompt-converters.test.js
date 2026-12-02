@@ -266,7 +266,22 @@ describe('calculateGoogleBudgetTokens', () => {
 
         test('high returns high', () => expect(mod.calculateGoogleBudgetTokens(8192, 'high', 'gemini-4-argon')).toBe('high'));
 
-        test('max returns high', () => expect(mod.calculateGoogleBudgetTokens(8192, 'max', 'gemini-4-argon')).toBe('high'));
+        test('max returns high on argon and xhigh on neon/hydrogen', () => {
+            expect(mod.calculateGoogleBudgetTokens(8192, 'max', 'gemini-4-argon')).toBe('high');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'xhigh', 'gemini-4-argon')).toBe('high');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'xhigh', 'gemini-4-neon')).toBe('xhigh');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'xhigh', 'gemini-4-hydrogen')).toBe('xhigh');
+        });
+
+        test('gemini-3.8-flash degrades minimal to low while gemini-3.6-flash keeps minimal', () => {
+            expect(mod.calculateGoogleBudgetTokens(8192, 'minimal', 'gemini-3.8-flash')).toBe('low');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'minimal', 'gemini-3.6-flash')).toBe('minimal');
+        });
+
+        test('gemini-5+ uses thinkingLevel strings', () => {
+            expect(mod.calculateGoogleBudgetTokens(8192, 'high', 'gemini-5-pro')).toBe('high');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'minimal', 'gemini-5-pro')).toBe('low');
+        });
     });
 
     describe('flash (non-gemini-3)', () => {
@@ -1918,6 +1933,24 @@ describe('convertGooglePrompt', () => {
             thoughtSignature: 'real-call-signature',
         });
     });
+
+    test('does not attach thoughtSignature to trailing assistant turned user on noPrefill models', () => {
+        const messages = [
+            { role: 'user', content: 'first' },
+            { role: 'assistant', content: 'earlier reply', signature: 'sig-earlier' },
+            { role: 'user', content: 'second' },
+            { role: 'assistant', content: 'trailing prefill', signature: 'sig-trailing' },
+        ];
+        const result = mod.convertGooglePrompt(messages, 'gemini-3.7-flash', false, names);
+        const earlierModel = result.contents[1];
+        expect(earlierModel.role).toBe('model');
+        expect(earlierModel.parts[0]).toEqual({ text: 'earlier reply', thoughtSignature: 'sig-earlier' });
+
+        const trailingTurn = result.contents[result.contents.length - 1];
+        expect(trailingTurn.role).toBe('user');
+        expect(trailingTurn.parts[0]).toEqual({ text: 'trailing prefill' });
+        expect(trailingTurn.parts[0].thoughtSignature).toBeUndefined();
+    });
 });
 
 
@@ -2190,5 +2223,53 @@ describe('Gemini native_parts fallback tool-call id mapping and opaque metadata 
         ], 'gemini-2.5-pro', false, names);
         const modelEdited = contentEdited.contents.find(c => c.role === 'model');
         expect(modelEdited.parts).toEqual([{ text: 'Continued prefix + suffix' }]);
+    });
+
+    test('convertTrailingClaudeAssistantToUser loops across consecutive unmerged assistant turns when trailing turns have only assistant-only blocks', () => {
+        // Case 1: [user, assistant(thinking+text), assistant(only thinking)] -> pops last and flips preceding assistant to user with thinking stripped
+        const withPrecedingText = [
+            { role: 'user', content: [{ type: 'text', text: 'Question' }] },
+            {
+                role: 'assistant',
+                content: [
+                    { type: 'thinking', thinking: 'Earlier thought', signature: 'sig_1' },
+                    { type: 'text', text: 'Partial answer', citations: [{ type: 'web_search_result_location' }] },
+                ],
+            },
+            {
+                role: 'assistant',
+                content: [
+                    { type: 'thinking', thinking: 'Trailing thought only', signature: 'sig_2' },
+                ],
+            },
+        ];
+        mod.convertTrailingClaudeAssistantToUser(withPrecedingText);
+        expect(withPrecedingText).toEqual([
+            { role: 'user', content: [{ type: 'text', text: 'Question' }] },
+            { role: 'user', content: [{ type: 'text', text: 'Partial answer' }] },
+        ]);
+
+        // Case 2: [user, assistant(only thinking), assistant(only tool_use)] -> pops both, leaves trailing user turn
+        const twoAssistantOnly = [
+            { role: 'user', content: [{ type: 'text', text: 'Question' }] },
+            { role: 'assistant', content: [{ type: 'thinking', thinking: 'Thought', signature: 'sig_1' }] },
+            { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'lookup', input: {} }] },
+        ];
+        mod.convertTrailingClaudeAssistantToUser(twoAssistantOnly);
+        expect(twoAssistantOnly).toEqual([
+            { role: 'user', content: [{ type: 'text', text: 'Question' }] },
+        ]);
+
+        // Case 3: only assistant-only messages -> collapses to a single placeholder user message
+        const allAssistantOnly = [
+            { role: 'assistant', content: [{ type: 'thinking', thinking: 'First', signature: 'sig_1' }] },
+            { role: 'assistant', content: [{ type: 'redacted_thinking', data: 'opaque' }] },
+        ];
+        mod.convertTrailingClaudeAssistantToUser(allAssistantOnly);
+        expect(allAssistantOnly).toHaveLength(1);
+        expect(allAssistantOnly[0].role).toBe('user');
+        expect(allAssistantOnly[0].content).toHaveLength(1);
+        expect(allAssistantOnly[0].content[0].type).toBe('text');
+        expect(allAssistantOnly[0].content[0].text.trim().length).toBeGreaterThan(0);
     });
 });

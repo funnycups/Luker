@@ -104,6 +104,7 @@ describe('release lookup', () => {
             name: 'Luker 9.9.9',
             htmlUrl: 'https://example.invalid/releases/tag/9.9.9',
             publishedAt: '2026-01-02T03:04:05Z',
+            body: '',
             assets: [
                 {
                     name: 'Luker-9.9.9-mac-arm64.dmg',

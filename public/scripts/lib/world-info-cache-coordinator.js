@@ -20,7 +20,11 @@ function isPlainObject(value) {
         return false;
     }
     const prototype = Object.getPrototypeOf(value);
-    return prototype === Object.prototype || prototype === null;
+    if (prototype === Object.prototype || prototype === null) {
+        return true;
+    }
+    return Object.getPrototypeOf(prototype) === null
+        && Object.prototype.toString.call(value) === '[object Object]';
 }
 
 function cloneAsJsonWire(value) {
@@ -73,7 +77,21 @@ export function createWorldInfoPersistenceCoordinator({
     const worldInfoDeleteEpochs = new Map();
     let worldInfoSaveChain = Promise.resolve();
 
-    function rememberWorldInfoSnapshot(name, data) {
+    function peekCache(key) {
+        return typeof worldInfoCache.peek === 'function'
+            ? worldInfoCache.peek(key)
+            : worldInfoCache.get(key);
+    }
+
+    function setCacheOwned(key, value) {
+        if (typeof worldInfoCache.setOwned === 'function') {
+            worldInfoCache.setOwned(key, value);
+        } else {
+            worldInfoCache.set(key, value);
+        }
+    }
+
+    function rememberWorldInfoSnapshot(name, data, { alreadyOwned = false } = {}) {
         const key = String(name || '').trim();
         if (!key) {
             return;
@@ -82,7 +100,7 @@ export function createWorldInfoPersistenceCoordinator({
             worldInfoSnapshotCache.delete(key);
             return;
         }
-        const snapshot = cloneAsJsonWire(data);
+        const snapshot = alreadyOwned ? data : cloneAsJsonWire(data);
         if (isPlainObject(snapshot)) {
             worldInfoSnapshotCache.set(key, snapshot);
         } else {
@@ -96,7 +114,7 @@ export function createWorldInfoPersistenceCoordinator({
             return null;
         }
         const snapshot = worldInfoSnapshotCache.get(key);
-        return isPlainObject(snapshot) ? cloneAsJsonWire(snapshot) : null;
+        return isPlainObject(snapshot) ? structuredClone(snapshot) : null;
     }
 
     function getWorldInfoRequestGeneration(name) {
@@ -116,15 +134,24 @@ export function createWorldInfoPersistenceCoordinator({
         }
     }
 
-    function cacheWorldInfoData(name, data, { invalidateSearch = false } = {}) {
+    function cacheWorldInfoData(name, data, { invalidateSearch = false, alreadyOwned = false } = {}) {
         const key = String(name || '').trim();
         if (!key) {
             return;
         }
         worldInfoCacheWriteTokens.set(key, {});
         worldInfoCacheRollbackBaselines.delete(key);
-        worldInfoCache.set(key, data);
-        rememberWorldInfoSnapshot(key, data);
+        if (alreadyOwned) {
+            setCacheOwned(key, data);
+            rememberWorldInfoSnapshot(key, data, { alreadyOwned: true });
+        } else if (isPlainObject(data)) {
+            const owned = cloneAsJsonWire(data);
+            setCacheOwned(key, owned);
+            rememberWorldInfoSnapshot(key, owned, { alreadyOwned: true });
+        } else {
+            worldInfoCache.set(key, data);
+            worldInfoSnapshotCache.delete(key);
+        }
         if (invalidateSearch) {
             onInvalidateSearch();
         }
@@ -141,7 +168,7 @@ export function createWorldInfoPersistenceCoordinator({
             return;
         }
         if (baseline.hadCached) {
-            worldInfoCache.set(normalizedName, baseline.previousCached);
+            setCacheOwned(normalizedName, baseline.previousCached);
         } else {
             worldInfoCache.delete(normalizedName);
         }
@@ -161,13 +188,17 @@ export function createWorldInfoPersistenceCoordinator({
 
         let saved = false;
         invalidateWorldInfoRequestCache([name]);
-        const payload = cloneAsJsonWire(data);
-        const previousSnapshot = getWorldInfoSnapshot(name);
+        const payloadSerialized = JSON.stringify(data);
+        const payload = payloadSerialized === undefined ? undefined : JSON.parse(payloadSerialized);
+        const previousSnapshot = worldInfoSnapshotCache.get(name);
         const canPatch = isPlainObject(previousSnapshot) && isPlainObject(payload);
         const normalizedOptions = normalizeWorldInfoSaveOptions(options);
 
         if (canPatch && !normalizedOptions.onSaved) {
-            const operations = await buildObjectPatchOperationsAsync(previousSnapshot, payload, { maxOperations: 16000 });
+            const operations = await buildObjectPatchOperationsAsync(previousSnapshot, payload, {
+                maxOperations: 16000,
+                alreadyNormalized: true,
+            });
             if (isDeletedSinceStart()) {
                 return;
             }
@@ -192,7 +223,9 @@ export function createWorldInfoPersistenceCoordinator({
             const fullSaveResult = await fetch('/api/worldinfo/edit', {
                 method: 'POST',
                 headers: getRequestHeaders(),
-                body: JSON.stringify({ name, data: payload }),
+                body: payloadSerialized !== undefined
+                    ? `{"name":${JSON.stringify(name)},"data":${payloadSerialized}}`
+                    : JSON.stringify({ name, data: payload }),
             });
             if (!fullSaveResult.ok) {
                 throw new Error(`Failed to save world info: ${fullSaveResult.status}`);
@@ -207,23 +240,24 @@ export function createWorldInfoPersistenceCoordinator({
 
         const isLatestOwner = !cacheWriteToken || worldInfoCacheWriteTokens.get(name) === cacheWriteToken;
         if (isLatestOwner) {
-            cacheWorldInfoData(name, payload, { invalidateSearch: true });
+            cacheWorldInfoData(name, payload, { invalidateSearch: true, alreadyOwned: true });
         } else if (worldInfoCacheWriteTokens.has(name)) {
-            rememberWorldInfoSnapshot(name, payload);
+            rememberWorldInfoSnapshot(name, payload, { alreadyOwned: true });
             if (worldInfoCacheRollbackBaselines.has(name)) {
-                const persistedCopy = cloneAsJsonWire(payload);
+                const hasValidSnapshot = isPlainObject(payload);
                 worldInfoCacheRollbackBaselines.set(name, {
                     hadCached: true,
-                    previousCached: persistedCopy,
-                    hadSnapshot: true,
-                    previousSnapshot: cloneAsJsonWire(payload),
+                    previousCached: payload,
+                    hadSnapshot: hasValidSnapshot,
+                    previousSnapshot: hasValidSnapshot ? payload : undefined,
                 });
             }
             onInvalidateSearch();
         } else {
             onInvalidateSearch();
         }
-        await onWorldInfoUpdated(name, payload);
+        const updatePayload = payload !== null && typeof payload === 'object' ? structuredClone(payload) : payload;
+        await onWorldInfoUpdated(name, updatePayload);
 
         if (normalizedOptions.refreshEditor) {
             await onRefreshEditor(name);
@@ -280,7 +314,7 @@ export function createWorldInfoPersistenceCoordinator({
 
         if (!worldInfoCacheRollbackBaselines.has(normalizedName)) {
             const hadCached = worldInfoCache.has(normalizedName);
-            const previousCached = hadCached ? worldInfoCache.get(normalizedName) : undefined;
+            const previousCached = hadCached ? peekCache(normalizedName) : undefined;
             const hadSnapshot = worldInfoSnapshotCache.has(normalizedName);
             const previousSnapshot = hadSnapshot ? worldInfoSnapshotCache.get(normalizedName) : undefined;
             worldInfoCacheRollbackBaselines.set(normalizedName, {
@@ -293,12 +327,13 @@ export function createWorldInfoPersistenceCoordinator({
         const cacheWriteToken = { deleteEpoch: worldInfoDeleteEpochs.get(normalizedName) || 0 };
         worldInfoCacheWriteTokens.set(normalizedName, cacheWriteToken);
 
-        worldInfoCache.set(normalizedName, data);
+        const isolatedData = data !== null && typeof data === 'object' ? structuredClone(data) : data;
+        setCacheOwned(normalizedName, isolatedData);
         const normalizedOptions = normalizeWorldInfoSaveOptions(options);
 
         if (immediately) {
             try {
-                return await _save(normalizedName, data, normalizedOptions, cacheWriteToken);
+                return await _save(normalizedName, isolatedData, normalizedOptions, cacheWriteToken);
             } catch (error) {
                 restoreWorldInfoCacheIfOwned(normalizedName, cacheWriteToken);
                 throw error;
@@ -306,11 +341,11 @@ export function createWorldInfoPersistenceCoordinator({
         }
 
         pendingWorldInfoSaves.delete(normalizedName);
-        pendingWorldInfoSaves.set(normalizedName, { data, options: normalizedOptions, cacheWriteToken });
+        pendingWorldInfoSaves.set(normalizedName, { data: isolatedData, options: normalizedOptions, cacheWriteToken });
         saveWorldDebounced();
     }
 
-    async function loadWorldInfoBatch(names) {
+    async function loadWorldInfoBatch(names, { clone = true, prefetchOnly = false } = {}) {
         const uniqueNames = [...new Set((Array.isArray(names) ? names : []).map((name) => String(name || '').trim()).filter(Boolean))];
         const results = new Map();
         const awaitedRequests = [];
@@ -318,17 +353,22 @@ export function createWorldInfoPersistenceCoordinator({
 
         for (const name of uniqueNames) {
             if (worldInfoCache.has(name)) {
-                const cached = worldInfoCache.get(name);
+                const rawCached = peekCache(name);
                 if (!worldInfoSnapshotCache.has(name) && !worldInfoCacheRollbackBaselines.has(name)) {
-                    rememberWorldInfoSnapshot(name, cached);
+                    rememberWorldInfoSnapshot(name, rawCached, { alreadyOwned: true });
                 }
-                results.set(name, cached);
+                if (!prefetchOnly) {
+                    results.set(name, clone ? worldInfoCache.get(name) : rawCached);
+                }
                 continue;
             }
 
             if (worldInfoRequestCache.has(name)) {
                 awaitedRequests.push(worldInfoRequestCache.get(name).then((data) => {
-                    results.set(name, data && isPlainObject(data) ? cloneAsJsonWire(data) : data);
+                    if (prefetchOnly) {
+                        return;
+                    }
+                    results.set(name, clone && data && isPlainObject(data) ? structuredClone(data) : data);
                 }));
                 continue;
             }
@@ -371,10 +411,11 @@ export function createWorldInfoPersistenceCoordinator({
                             }
                         }
                         if (data && requestGenerationByName.get(name) === getWorldInfoRequestGeneration(name)) {
-                            cacheWorldInfoData(name, data);
-                            data = cloneAsJsonWire(data);
+                            cacheWorldInfoData(name, data, { alreadyOwned: true });
                         }
-                        batchResults.set(name, data);
+                        if (!prefetchOnly) {
+                            batchResults.set(name, clone && data && isPlainObject(data) ? structuredClone(data) : data);
+                        }
                         if (worldInfoRequestCache.get(name) === deferred.promise) {
                             worldInfoRequestCache.delete(name);
                         }
@@ -390,8 +431,10 @@ export function createWorldInfoPersistenceCoordinator({
                     }
                 }, { abortOnError: false });
 
-                for (const name of pendingNames) {
-                    results.set(name, batchResults.get(name) ?? null);
+                if (!prefetchOnly) {
+                    for (const name of pendingNames) {
+                        results.set(name, batchResults.get(name) ?? null);
+                    }
                 }
             } catch (error) {
                 batchError = error;

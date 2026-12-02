@@ -7,13 +7,24 @@ import crypto from 'node:crypto';
  * representation identifier, not a stored revision.
  */
 export function createPrivateRepresentation({ account, resource, text, contentType = 'application/json; charset=utf-8' }) {
+    const accountStr = String(account);
+    const resourceStr = String(resource);
+    const textStr = String(text);
     const digest = crypto.createHash('sha256')
-        .update(JSON.stringify([String(account), String(resource), String(text)]))
+        .update(String(Buffer.byteLength(accountStr)))
+        .update('\0')
+        .update(accountStr)
+        .update('\0')
+        .update(String(Buffer.byteLength(resourceStr)))
+        .update('\0')
+        .update(resourceStr)
+        .update('\0')
+        .update(textStr)
         .digest('hex');
     return {
-        account: String(account),
-        resource: String(resource),
-        text: String(text),
+        account: accountStr,
+        resource: resourceStr,
+        text: textStr,
         contentType,
         etag: `W/"${digest}"`,
     };

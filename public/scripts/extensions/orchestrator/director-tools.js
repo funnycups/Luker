@@ -35,7 +35,7 @@
 
 import { FINALIZE_TOOL_SCHEMA, getEnabledToolSchemas, resolveToolSource } from './loop-tools.js';
 import { resolveAgentToolFlags } from './persistence.js';
-import { resolveCardFirstPresetName, resolveOrchestratorTaskAi } from './agent-preset-resolver.js';
+import { resolveCardFirstPresetName, resolveModeAwarePromptPreset, resolveOrchestratorTaskAi } from './agent-preset-resolver.js';
 import {
     appendText,
     applyPatch,
@@ -43,7 +43,7 @@ import {
 } from './editor-ops.js';
 import { gatherGrepMatches } from './grep-tool.js';
 import { createAbortError, isAbortError, isAbortSignalLike, raceAbortSignal, throwIfAborted } from './abort-utils.js';
-import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
+import { normalizeToolCallRetryMax, validateToolCall } from '../../lib/iter-tool-calling.js';
 import { canonicalStringifyArgs } from './canonical-stringify.js';
 import {
     appendRound, appendToSection, ensureSection, setRoundStatus, setSectionStatus, addTokenUsage,
@@ -88,21 +88,19 @@ function resolveAgentApiPresetName(settings, agentConfig) {
 
 /**
  * 解析导演子代理的对话补全预设名：
- * 按 `role: 'auxiliary'` 接入 `resolveTaskAi`，留空时自动继承全局后台预设或
- * 内置干净虚拟预设（`luker:builtin-tool-clean`），避免子代理吃进主 RP 预设。
+ * 依次采用子代理显式配置 → 编排全局 `llmNodePresetName` → 全局后台预设 `auxiliaryPreset`，
+ * 均留空时默认回退至 `luker:builtin:agent-director`（支持 `luker:current-preset` 哨兵）。
  */
 function resolveAgentPromptPresetName(settings, agentConfig) {
     const ctx = (typeof Luker !== 'undefined') ? Luker.getContext() : null;
     const character = ctx?.characters?.[ctx?.characterId] ?? null;
     const resolveByName = ctx?.character?.presets?.resolveByName;
-    const routed = resolveOrchestratorTaskAi(ctx, {
-        role: 'auxiliary',
-        ownPreset: agentConfig?.promptPresetName,
-        pluginPreset: settings?.llmNodePresetName,
-    });
-    const resolved = resolveCardFirstPresetName({
-        explicitName: routed?.llmPresetName,
-        fallbackName: '',
+    const auxPreset = String(ctx?.extensionSettings?.connectionManager?.auxiliaryPreset || '').trim();
+    const fallbackName = String(settings?.llmNodePresetName || '').trim() || auxPreset;
+    const resolved = resolveModeAwarePromptPreset({
+        explicitName: agentConfig?.promptPresetName,
+        fallbackName,
+        mode: 'director',
         character,
         resolveByName,
     });
@@ -1291,7 +1289,10 @@ export function createSubagentDispatcher({
                         );
                         panelAppendToSection(roundId, toolCallSectionId, stringifyForSection(args));
                         let toolResult;
-                        if (name === 'get_draft') {
+                        const validationError = validateToolCall({ name, args }, subToolSchemas);
+                        if (validationError) {
+                            toolResult = { ok: false, code: 'INVALID_ARGS', error: validationError };
+                        } else if (name === 'get_draft') {
                             toolResult = await executeGetDraftTool(handle);
                         } else if (name === 'draft_search') {
                             toolResult = await executeDraftSearchTool(handle, args);

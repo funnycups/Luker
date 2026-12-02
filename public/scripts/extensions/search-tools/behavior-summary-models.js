@@ -4,8 +4,9 @@
 // Pure live behavioral summary models for Search Tools settings (Main Card +
 // Shared Lorebook Injection Card). No DOM dependencies.
 
+import { BUILTIN_PRESET_IDS } from '../../lib/builtin-presets.js';
+import { formatPluginPresetDisplayName } from '../../lens-shared/preset-selectors.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
-import { BUILTIN_TOOL_CLEAN_PRESET_ID } from '../../lib/builtin-virtual-presets.js';
 import { i18n as defaultTranslate } from './i18n.js';
 import { getSearchProviderDefinition } from './providers.js';
 
@@ -96,6 +97,11 @@ export function buildSearchToolsMainSummary(state = {}) {
     const presetName = String(state.agentPresetName || '').trim();
     const globalAuxProfile = String(state.globalAuxiliaryProfile || '').trim();
     const globalAuxPreset = String(state.globalAuxiliaryPreset || '').trim();
+    const presetDisplay = formatPluginPresetDisplayName(presetName || globalAuxPreset, {
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        userNames: Array.isArray(state.presets) ? state.presets : null,
+        translate: i18n,
+    });
     const includeWi = state.includeWorldInfoWithPreset !== false;
     const retries = normalizeToolCallRetryMax(state.toolCallRetryMax, 2);
     const agentPrompt = String(state.agentSystemPrompt ?? '');
@@ -164,11 +170,6 @@ export function buildSearchToolsMainSummary(state = {}) {
         || (globalAuxProfile
             ? `${i18n('Global auxiliary model')}: ${globalAuxProfile}`
             : i18n('Follow global auxiliary model (current API config)'));
-    const effectivePresetText = (presetName && presetName !== BUILTIN_TOOL_CLEAN_PRESET_ID)
-        ? presetName
-        : (globalAuxPreset && globalAuxPreset !== BUILTIN_TOOL_CLEAN_PRESET_ID
-            ? globalAuxPreset
-            : i18n('Built-in clean tool template (default, zero-config)'));
 
     const agentRow = preRequestEnabled
         ? {
@@ -187,8 +188,8 @@ export function buildSearchToolsMainSummary(state = {}) {
                 },
                 agentPresetName: {
                     field: 'agentPresetName',
-                    text: effectivePresetText,
-                    tone: 'active',
+                    text: presetDisplay.text,
+                    tone: presetDisplay.missing ? 'warn' : 'active',
                 },
                 includeWorldInfoWithPreset: {
                     field: 'includeWorldInfoWithPreset',

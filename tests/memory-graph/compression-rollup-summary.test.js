@@ -1152,3 +1152,79 @@ describe('orchestrator-tools memory_compact_nodes schema & exec', () => {
         mod.__setSessionForTest(ctx, null);
     });
 });
+
+describe('requestMgFunctionCall turn-primitive error feedback', () => {
+    test('feeds schema error and validateArgs error back via role:tool within shared toolCallRetryMax budget', async () => {
+        const captured = [];
+        const responses = [
+            // Round 1: schema violation (summary is null instead of string)
+            { toolCalls: [{ id: 'sum_bad_type', name: 'luker_rpg_summary', args: { summary: null } }] },
+            // Round 2: passes schema, fails semantic validateArgs (whitespace-only)
+            { toolCalls: [{ id: 'sum_blank', name: 'luker_rpg_summary', args: { summary: '   ' } }] },
+            // Round 3: valid summary
+            { toolCalls: [{ id: 'sum_ok', name: 'luker_rpg_summary', args: { summary: 'Synthesized rollup.' } }] },
+        ];
+        const context = {
+            chat: [],
+            characters: [],
+            characterId: null,
+            worldNames: [],
+            generateTask: jest.fn(async (opts) => {
+                captured.push(structuredClone(opts.taskMessages));
+                return responses.shift();
+            }),
+        };
+        const settings = {
+            ...structuredClone(defaultSettings),
+            toolCallRetryMax: 2,
+            rpmLimit: 0,
+        };
+        const spec = makeMomentSpec();
+        const store = createEmptyStore();
+        const group = [
+            createNode(store, { type: 'moment', title: 'M1', fields: { title: 'M1', detail: 'A' }, seqTo: 1 }),
+            createNode(store, { type: 'moment', title: 'M2', fields: { title: 'M2', detail: 'B' }, seqTo: 2 }),
+        ];
+
+        const summary = await summarizeRollupWithLLM(context, settings, spec, 'Compress.', group);
+
+        expect(summary).toBe('Synthesized rollup.');
+        expect(context.generateTask).toHaveBeenCalledTimes(3);
+        const r2Tool = captured[1].find(m => m.role === 'tool' && m.tool_call_id === 'sum_bad_type');
+        expect(r2Tool).toBeDefined();
+        expect(JSON.parse(r2Tool.content).error).toContain('expected type \'string\', got \'null\'');
+        const r3Tool = captured[2].find(m => m.role === 'tool' && m.tool_call_id === 'sum_blank');
+        expect(r3Tool).toBeDefined();
+        expect(JSON.parse(r3Tool.content).error).toContain('non-empty string');
+    });
+
+    test('aborts immediately when abortSignal fires without burning retries', async () => {
+        const controller = new AbortController();
+        const context = {
+            chat: [],
+            characters: [],
+            characterId: null,
+            worldNames: [],
+            generateTask: jest.fn(async () => {
+                controller.abort();
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                throw err;
+            }),
+        };
+        const settings = {
+            ...structuredClone(defaultSettings),
+            toolCallRetryMax: 3,
+            rpmLimit: 0,
+        };
+        const spec = makeMomentSpec();
+        const store = createEmptyStore();
+        const group = [
+            createNode(store, { type: 'moment', title: 'M1', fields: { title: 'M1' }, seqTo: 1 }),
+        ];
+
+        await expect(summarizeRollupWithLLM(context, settings, spec, 'Compress.', group, controller.signal))
+            .rejects.toThrow(/abort/i);
+        expect(context.generateTask).toHaveBeenCalledTimes(1);
+    });
+});

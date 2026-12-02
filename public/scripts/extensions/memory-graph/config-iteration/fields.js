@@ -57,6 +57,7 @@ const REGISTRY = [
     intField('extractContextTurns', 'extraction', 'Extract context assistant turns', 'Number of preceding assistant turns attached to each extraction batch as context.', 2, { min: 1, max: 32 }),
     intField('extractExcludeRecentTurns', 'extraction', 'Exclude latest N assistant turns from graph extraction', 'Number of newest assistant turns withheld from extraction.', 0, { min: 0 }),
     boolField('extractConcurrent', 'extraction', 'Concurrent extraction', 'Run extraction for different node types concurrently instead of sequentially.', false),
+    intField('extractMaxContinuations', 'extraction', 'Max follow-up rounds per extraction', 'Maximum number of follow-up tool rounds allowed within one extraction before failing. 0 requires single-round completion.', 3, { min: 0 }),
     intField('extractCrawlMaxRounds', 'extraction', 'Crawl max rounds', 'Maximum number of crawl read rounds before extraction starts.', 3, { min: 1, max: 5 }),
     intField('extractCrawlCandidateLimit', 'extraction', 'Crawl candidate limit', 'Maximum number of candidate nodes listed per crawl round. 0 means unlimited.', 40, { min: 0, max: 100 }),
     intField('extractCrawlMaxReads', 'extraction', 'Crawl read budget', 'Maximum number of node reads allowed in one crawl extraction.', 12, { min: 1, max: 30 }),
@@ -162,7 +163,7 @@ export function resolveSettingsForView(source = null) {
     return view;
 }
 
-/** The 25 code defaults, already resolved for display. */
+/** The 26 code defaults, already resolved for display. */
 export function getDefaultSettingsView() {
     const view = {};
     for (const def of Object.values(CONFIG_FIELDS)) {

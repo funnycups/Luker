@@ -51,7 +51,6 @@ export function createGroupGenerationController({
     shouldAutoContinue,
     activateSwipe,
     activateListOrder,
-    activateImpersonate,
     activateNaturalOrder,
     activatePooledOrder,
     shuffle,
@@ -192,8 +191,6 @@ export function createGroupGenerationController({
                         getToastr()?.warning(t`Deleted group member swiped. To get a reply, add them back to the group.`);
                         throw new Error('Deleted group member swiped');
                     }
-                } else if (type === 'impersonate') {
-                    activatedMembers = activateImpersonate(group.members);
                 } else if (activationStrategy === group_activation_strategy.NATURAL) {
                     activatedMembers = activateNaturalOrder(enabledMembers, activationText, lastMessage, group.allow_self_responses, isUserInput);
                 } else if (activationStrategy === group_activation_strategy.LIST) {
@@ -234,13 +231,13 @@ export function createGroupGenerationController({
                     await eventSource.emit(event_types.GROUP_MEMBER_DRAFTED, chId);
                     throwIfAborted();
 
-                    const generateType = ['swipe', 'impersonate', 'quiet', 'continue'].includes(type) ? type : 'normal';
+                    const generateType = ['swipe', 'quiet', 'continue'].includes(type) ? type : 'normal';
                     textResult = await Generate(generateType, { automatic_trigger: byAutoMode, ...(params || {}), signal: groupAbortController.signal });
                     throwIfAborted();
                     let messageChunk = textResult?.messageChunk;
 
                     if (messageChunk) {
-                        while (shouldAutoContinue(messageChunk, type === 'impersonate')) {
+                        while (shouldAutoContinue(messageChunk, false)) {
                             throwIfAborted();
                             textResult = await Generate('continue', { automatic_trigger: byAutoMode, ...(params || {}), signal: groupAbortController.signal });
                             throwIfAborted();

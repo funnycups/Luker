@@ -1,12 +1,44 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups
 
-import { isBuiltinVirtualPreset } from '../../lib/builtin-virtual-presets.js';
+import { isAnyBuiltinPresetRefSyntax, isCurrentPresetSentinel } from '../../lib/builtin-presets.js';
 
 /**
- * 收集编排方案中引用的、尚未嵌入当前角色卡的对话补全预设名。
- * 内置只读虚拟预设（`isBuiltinVirtualPreset`）视为 `origin: 'builtin'`，
- * 绝不误报为「未嵌入角色卡的全局预设」。
+ * Collect all chat-completion preset names referenced by an orchestrator
+ * profile that are NOT currently embedded in the active character card.
+ *
+ * Driven by the Save To Character Override summary popup — the classifier
+ * consults the injected `resolveByName` for each referenced name:
+ *
+ *   - `origin: 'card'` → the name is already embedded on the card; skip.
+ *   - `origin: 'global'` → the name exists as a local global preset only;
+ *     eligible for the "embed alongside the profile" prompt so recipients
+ *     who import the card get the preset too.
+ *   - `null` → the name is unknown to both card and global; skip (runtime
+ *     falls back to `settings.llmNodePresetName`).
+ *
+ * Deduplicates by preset name — the same preset referenced from multiple
+ * agent slots is surfaced once, with `usages` listing every referring
+ * site so the popup can describe *where* the name is used.
+ *
+ * Scope: covers `loop`, `agenda`, and `director` mode profiles.  Spec
+ * mode's per-node preset refs live inside a nested `presets` map that
+ * is edited via iter-studio and is out of scope here; the helper returns
+ * an empty list for `mode: 'spec'`.
+ *
+ * @param {object|null} profile   Editor draft (or sanitized profile);
+ *                                sanitizers keep preset names opaque
+ *                                (opaque-string contract), so either
+ *                                shape works.
+ * @param {object|null} character
+ * @param {(character: object, name: string) => ({origin: 'card'|'global', name: string, preset: object}|null)} resolveByName
+ *   Injected resolver, normally `ctx.character.presets.resolveByName`.
+ *   Injection is required (rather than imported straight from
+ *   `/scripts/character/presets.js`) because that module transitively
+ *   pulls `st-context.js` → `RossAscends-mods.js` → Bowser, which is
+ *   absent from the Jest lib bundle and would break every orchestrator
+ *   suite that transitively imports this file via main.js.
+ * @returns {Array<{name: string, usages: string[]}>}
  */
 export function collectUnembeddedPresets(profile, character, resolveByName) {
     if (!character || typeof resolveByName !== 'function') return [];
@@ -16,13 +48,11 @@ export function collectUnembeddedPresets(profile, character, resolveByName) {
 
     const addUsage = (name, usage) => {
         const trimmed = String(name || '').trim();
-        if (!trimmed) return;
-        // 内置虚拟预设无需且不应随角色卡嵌入
-        if (isBuiltinVirtualPreset(trimmed)) return;
+        if (!trimmed || isAnyBuiltinPresetRefSyntax(trimmed) || isCurrentPresetSentinel(trimmed)) return;
         const resolved = resolveByName(character, trimmed);
-        if (!resolved) return;                    // 未知预设交由运行时回退处理
-        if (resolved.origin === 'card') return;   // 已嵌入角色卡
-        if (resolved.origin !== 'global') return; // 仅提示本地全局预设
+        if (!resolved) return;                    // unknown → runtime fallback
+        if (resolved.origin === 'card') return;   // already embedded
+        if (resolved.origin !== 'global') return; // defensive: only global refs are prompt-able
         if (!usagesByName.has(trimmed)) usagesByName.set(trimmed, new Set());
         usagesByName.get(trimmed).add(usage);
     };

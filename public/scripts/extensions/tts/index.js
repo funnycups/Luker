@@ -47,6 +47,9 @@ import {
     defaultSettings,
 } from './defaults.js';
 import { createExternalFieldFocuser, mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
+import { BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
+import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
+import { getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
 import {
     buildTtsNarrationSummary,
     buildTtsNpcAttributionSummary,
@@ -1076,7 +1079,8 @@ export function mountTtsBehaviorSummaries() {
                     enabled: masterEnabledEl ? Boolean(masterEnabledEl.checked) : Boolean(extension_settings.tts?.enabled),
                     npcAttributionEnabled: Boolean(rootEl.querySelector('#tts_npc_attribution_enabled')?.checked),
                     apiPreset: readSelectDisplayLabel(apiSelect),
-                    preset: readSelectDisplayLabel(presetSelect),
+                    preset: presetSelect instanceof HTMLSelectElement ? String(presetSelect.value ?? '').trim() : String(extension_settings.tts?.npcAttributionPresetName ?? '').trim(),
+                    presets: getOpenAIPresetNames(getContext()),
                     retryMax: rootEl.querySelector('#tts_npc_attribution_retry_max')?.value,
                     multiVoiceEnabled: multiVoiceEl ? Boolean(multiVoiceEl.checked) : Boolean(extension_settings.tts?.multi_voice_enabled),
                     canActivateMultiVoice: Boolean(multiVoiceEl),
@@ -1253,6 +1257,34 @@ function onNpcAttributionPresetChange() {
     extension_settings.tts.npcAttributionPresetName = String($('#tts_npc_attribution_preset').val() || '').trim();
     saveSettingsDebounced();
     refreshTtsBehaviorSummaries();
+}
+
+async function onNpcAttributionViewBuiltinPresetClick() {
+    try {
+        await openBuiltinPresetViewer(BUILTIN_PRESET_REFS.pluginOnly, {
+            deriveMode: 'jailbreak-only',
+            context: getContext(),
+            onCopied: (savedName) => {
+                extension_settings.tts.npcAttributionPresetName = savedName;
+                saveSettingsDebounced();
+                renderTtsAttributionSelectors(getContext());
+                refreshTtsBehaviorSummaries();
+            },
+        });
+    } catch (err) {
+        if (typeof toastr !== 'undefined') toastr.error(String(err?.message || err));
+    }
+}
+
+async function onNpcAttributionDerivePresetClick() {
+    try {
+        await openPresetDerivation('jailbreak-only', {
+            referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
+            workbench: getContext()?.workbench,
+        });
+    } catch (err) {
+        if (typeof toastr !== 'undefined') toastr.error(String(err?.message || err));
+    }
 }
 
 function onNpcAttributionRetryMaxChange() {
@@ -1735,7 +1767,7 @@ export function getCharacters(unrestricted) {
         for (let member of group.members) {
             const character = context.characters.find(char => char.avatar == member);
             if (character) {
-                characters.push(character.name);
+                characters.push(character?.data?.name ?? character.name);
             }
         }
     }
@@ -1800,7 +1832,7 @@ export function isNpcVoiceMapKey(key) {
         for (const member of group?.members ?? []) {
             const character = (context.characters ?? []).find(char => char.avatar == member);
             if (character) {
-                participants.push(character.name);
+                participants.push(character?.data?.name ?? character.name);
             }
         }
     }
@@ -2037,6 +2069,8 @@ export async function init() {
         $('#tts_npc_attribution_enabled').on('click', onNpcAttributionEnabledClick);
         $('#tts_npc_attribution_api_preset').on('change', onNpcAttributionApiPresetChange);
         $('#tts_npc_attribution_preset').on('change', onNpcAttributionPresetChange);
+        $('#tts_npc_view_builtin_preset').on('click', onNpcAttributionViewBuiltinPresetClick);
+        $('#tts_npc_derive_preset').on('click', onNpcAttributionDerivePresetClick);
         $('#tts_npc_attribution_retry_max').on('input', onNpcAttributionRetryMaxChange);
         $('#tts_voicemap_manage').on('click', onVoicemapManageClick);
 
@@ -2064,6 +2098,18 @@ export async function init() {
     setInterval(wrapper.update.bind(wrapper), UPDATE_INTERVAL); // Init depends on all the things
     if (event_types?.APP_READY) {
         eventSource.on(event_types.APP_READY, refreshTtsBehaviorSummaries);
+    }
+    for (const evt of [
+        event_types?.PRESET_CHANGED,
+        event_types?.PRESET_DELETED,
+        event_types?.PRESET_RENAMED,
+        event_types?.PRESET_GROUPS_CHANGED,
+        event_types?.OAI_PRESET_CHANGED_AFTER,
+    ].filter(Boolean)) {
+        eventSource.on(evt, () => {
+            renderTtsAttributionSelectors(getContext());
+            refreshTtsBehaviorSummaries();
+        });
     }
     eventSource.on(event_types.MESSAGE_SWIPED, resetTtsPlayback);
     eventSource.on(event_types.CHAT_CHANGED, onChatChanged);

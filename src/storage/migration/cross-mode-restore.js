@@ -32,6 +32,12 @@ import { GroupRepo } from '../repositories/group-repo.js';
 import { StatsRepo } from '../repositories/stats-repo.js';
 import { ENGINE_DUMP_ENTRY, ENGINE_META_ENTRY, SCRATCH_HANDLE_PREFIX } from '../engine-backup-entries.js';
 import { hasGitMetadataSegment } from '../../util.js';
+import {
+    classifyExtensionGitPath,
+    hasNonCanonicalGitSegment,
+    readStreamUtf8,
+    sanitizeGitEntryContent,
+} from '../../git/safe-git-archive.js';
 import { setReadOnly } from '../read-only-mode.js';
 import { MigrationRunner } from './runner.js';
 import { snapshotUser, restoreFromSnapshot, removeSnapshot } from './backup.js';
@@ -370,21 +376,37 @@ export async function extractFsTreeCategories(zipPath, dirs, selection, opts = {
                         return;
                     }
                     const unixFileType = (entry.externalFileAttributes >> 16) & 0o170000;
-                    if (unixFileType === 0o120000 || hasGitMetadataSegment(name)) {
+                    if (unixFileType === 0o120000) {
                         zipfile.readEntry();
                         return;
                     }
-                    const target = matchFsTreeRule(name, rules);
-                    if (!target) {
+                    const matched = matchFsTreeRule(name, rules);
+                    if (!matched) {
                         zipfile.readEntry();
                         return;
                     }
-                    await fsPromises.mkdir(path.dirname(target), { recursive: true });
+                    const { targetPath: target, gitMeta } = matched;
+                    const isTextGitMetadata = Boolean(gitMeta && gitMeta.kind !== 'binary');
+                    if (!isTextGitMetadata) {
+                        await fsPromises.mkdir(path.dirname(target), { recursive: true });
+                    }
                     zipfile.openReadStream(entry, async (streamErr, readStream) => {
                         if (streamErr) return finish(streamErr);
                         try {
-                            await fsPromises.chmod(target, 0o644).catch(() => {});
-                            await pipeline(readStream, fs.createWriteStream(target, { mode: 0o644 }));
+                            if (isTextGitMetadata) {
+                                const rawText = await readStreamUtf8(readStream);
+                                const sanitized = sanitizeGitEntryContent(gitMeta.kind, rawText, gitMeta.gitRelPath);
+                                if (sanitized === null) {
+                                    zipfile.readEntry();
+                                    return;
+                                }
+                                await fsPromises.mkdir(path.dirname(target), { recursive: true });
+                                await fsPromises.chmod(target, 0o644).catch(() => {});
+                                await fsPromises.writeFile(target, sanitized, { encoding: 'utf8', mode: 0o644 });
+                            } else {
+                                await fsPromises.chmod(target, 0o644).catch(() => {});
+                                await pipeline(readStream, fs.createWriteStream(target, { mode: 0o644 }));
+                            }
                             const lastModDate = typeof entry.getLastModDate === 'function' ? entry.getLastModDate() : null;
                             if (lastModDate instanceof Date && Number.isFinite(lastModDate.getTime())) {
                                 await fsPromises.utimes(target, lastModDate, lastModDate).catch(() => {});
@@ -435,7 +457,7 @@ function buildFsTreeRules(enabled, dirs, selection = {}) {
         rules.push({ prefix: 'user/workflows/', targetDir: path.resolve(dirs.comfyWorkflows), exact: false });
     }
     if (enabled.has('extensions')) {
-        rules.push({ prefix: 'extensions/', targetDir: path.resolve(dirs.extensions), exact: false });
+        rules.push({ prefix: 'extensions/', targetDir: path.resolve(dirs.extensions), exact: false, allowSanitizedGit: true });
     }
     if (enabled.has('vectors')) {
         rules.push({ prefix: 'vectors/', targetDir: path.resolve(dirs.vectors), exact: false });
@@ -447,10 +469,10 @@ function buildFsTreeRules(enabled, dirs, selection = {}) {
         // to stay self-contained) we expose the rule via dirs.globalExtensions
         // if the caller passed it; otherwise skip silently.
         if (dirs.globalExtensions) {
-            rules.push({ prefix: 'public/scripts/extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false });
-            rules.push({ prefix: 'scripts/extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false });
-            rules.push({ prefix: 'extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false });
-            rules.push({ prefix: 'third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false });
+            rules.push({ prefix: 'public/scripts/extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true });
+            rules.push({ prefix: 'scripts/extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true });
+            rules.push({ prefix: 'extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true });
+            rules.push({ prefix: 'third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true });
         }
     }
     if (selection?.chats || selection?.settings || selection?.secrets) {
@@ -468,13 +490,16 @@ function buildFsTreeRules(enabled, dirs, selection = {}) {
 }
 
 function matchFsTreeRule(zipEntryName, rules) {
-    // Refuse traversal-style entries and Git metadata paths.
-    if (zipEntryName.includes('..') || zipEntryName.startsWith('/') || zipEntryName.includes('\0') || hasGitMetadataSegment(zipEntryName)) {
+    // Refuse traversal-style entries and non-canonical Git metadata segments.
+    if (zipEntryName.includes('..') || zipEntryName.startsWith('/') || zipEntryName.includes('\0') || hasNonCanonicalGitSegment(zipEntryName)) {
         return null;
     }
+    const containsGitSegment = hasGitMetadataSegment(zipEntryName);
     for (const rule of rules) {
         if (rule.exact) {
-            if (zipEntryName === rule.prefix) return rule.targetPath;
+            if (!containsGitSegment && zipEntryName === rule.prefix) {
+                return { targetPath: rule.targetPath, gitMeta: null };
+            }
             continue;
         }
         if (zipEntryName.startsWith(rule.prefix)) {
@@ -483,13 +508,24 @@ function matchFsTreeRule(zipEntryName, rules) {
             if (typeof rule.match === 'function' && !rule.match(suffix)) {
                 continue;
             }
+            let gitMeta = null;
+            if (containsGitSegment) {
+                if (!rule.allowSanitizedGit) {
+                    return null;
+                }
+                const classified = classifyExtensionGitPath(suffix);
+                if (classified.kind === 'reject' || classified.kind === 'normal') {
+                    return null;
+                }
+                gitMeta = classified;
+            }
             const resolved = path.resolve(rule.targetDir, suffix);
             const root = path.resolve(rule.targetDir);
             if (resolved !== root && !resolved.startsWith(root + path.sep)) {
                 // Sandbox check — refuse anything that resolves outside.
                 continue;
             }
-            return resolved;
+            return { targetPath: resolved, gitMeta };
         }
     }
     return null;

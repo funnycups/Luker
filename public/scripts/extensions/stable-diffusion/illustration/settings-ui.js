@@ -1,7 +1,20 @@
 import { renderExtensionTemplateAsync } from '../../../extensions.js';
 import { t, translate } from '../../../i18n.js';
-import { callGenericPopup, POPUP_TYPE } from '../../../popup.js';
+import { callGenericPopup, POPUP_RESULT, POPUP_TYPE } from '../../../popup.js';
 import { clamp } from '../../../utils.js';
+import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../../lib/builtin-presets.js';
+import { openBuiltinPresetViewer, openPresetDerivation } from '../../../lens-shared/preset-examples.js';
+import {
+    buildPluginGroupedPresetModel,
+    getOpenAIPresetNames,
+    renderPluginOpenAIPresetOptions,
+} from '../../../lens-shared/preset-selectors.js';
+import {
+    destroyGroupedPresetSelect,
+    enhanceGroupedPresetSelect,
+    isGroupedPresetSelectActive,
+    syncGroupedPresetSelect,
+} from '../../../lens-shared/grouped-preset-select.js';
 import { createExternalFieldFocuser, mountBehaviorSummary } from '../../../lens-shared/behavior-summary.js';
 import { computeImageCapabilities } from '../capabilities.js';
 import {
@@ -65,7 +78,6 @@ export async function initSettingsUi({
 
     const containerEl = document.getElementById(CONTAINER_ID);
     const presetSelect = $('#sd_illustration_preset');
-    const styleSelect = $('#sd_illustration_prompt_style');
     const legacyDesignNotice = $('#sd_illustration_legacy_design_notice');
     const reviewLegacyDesignBtn = $('#sd_illustration_review_legacy_design');
     const promptField = $('#sd_illustration_prompt');
@@ -83,7 +95,6 @@ export async function initSettingsUi({
         ['explorationPrompt', $('#sd_illustration_exploration_prompt_reset')],
     ];
     let presetSavePending = false;
-    let emptyPresetStyle = '';
     let mainSummary = null;
     let profileAgentSummary = null;
     const externalFieldFocuser = createExternalFieldFocuser();
@@ -130,6 +141,7 @@ export async function initSettingsUi({
             presetName: preset ? String(preset.name || '') : '',
             apiPresetName: preset ? readValue('#sd_illustration_api_preset', preset.llm?.apiPresetName || '') : '',
             llmPresetName: preset ? readValue('#sd_illustration_llm_preset', preset.llm?.llmPresetName || '') : '',
+            presets: getOpenAIPresetNames(context),
             contextMessageCount: readValue('#sd_illustration_context_count', settings.contextMessageCount),
             maxConcurrentGenerations: readValue('#sd_illustration_max_concurrent', settings.maxConcurrentGenerations),
             minGenerationInterval: readValue('#sd_illustration_min_interval', settings.minGenerationInterval),
@@ -162,6 +174,7 @@ export async function initSettingsUi({
             explorationLlmPreset: preset ? readValue('#sd_illustration_exploration_llm_preset', preset.explorationLlm?.llmPresetName || '') : '',
             illustrationApiPreset: preset ? readValue('#sd_illustration_api_preset', preset.llm?.apiPresetName || '') : '',
             illustrationLlmPreset: preset ? readValue('#sd_illustration_llm_preset', preset.llm?.llmPresetName || '') : '',
+            presets: getOpenAIPresetNames(context),
             translate,
         };
     };
@@ -174,10 +187,9 @@ export async function initSettingsUi({
         legacyDesignNotice.toggle(hasPendingLegacy);
         reviewLegacyDesignBtn.prop('disabled', presetSavePending);
         presetSelect.prop('disabled', presetSavePending);
-        styleSelect.prop('disabled', presetSavePending).val(preset ? (preset.promptStyle || '') : emptyPresetStyle);
         presetButtons.prop('disabled', presetSavePending).attr('aria-disabled', String(presetSavePending));
-        for (const [field, reset] of resetButtons) {
-            reset.prop('disabled', disabled || (field !== 'explorationPrompt' && !preset?.promptStyle));
+        for (const [, reset] of resetButtons) {
+            reset.prop('disabled', disabled);
         }
         promptField.prop('disabled', disabled);
         studioField.prop('disabled', disabled);
@@ -195,6 +207,8 @@ export async function initSettingsUi({
         llmPresetSelect.val(preset?.llm?.llmPresetName || '');
         expApiPresetSelect.val(preset?.explorationLlm?.apiPresetName || '');
         expLlmPresetSelect.val(preset?.explorationLlm?.llmPresetName || '');
+        syncGroupedPresetSelect(llmPresetSelect[0]);
+        syncGroupedPresetSelect(expLlmPresetSelect[0]);
         refreshSummaries();
     };
 
@@ -254,21 +268,50 @@ export async function initSettingsUi({
     const refreshLlmPresetOptions = () => {
         const selected = currentPreset(settings)?.llm?.llmPresetName || '';
         const expSelected = currentPreset(settings)?.explorationLlm?.llmPresetName || '';
-        const manager = context.getPresetManager?.('openai');
-        const presets = Array.isArray(manager?.getAllPresets?.()) ? manager.getAllPresets() : [];
-        const names = [...new Set(presets.map(name => String(name || '').trim()).filter(Boolean))];
-        const buildOpts = (sel, emptyLabel) => {
-            const opts = [`<option value="">${escapeOption(emptyLabel)}</option>`];
-            for (const name of names) {
-                opts.push(`<option value="${escapeOption(name)}">${escapeOption(name)}</option>`);
+        const llmEl = llmPresetSelect[0];
+        const expLlmEl = expLlmPresetSelect[0];
+        if (!isGroupedPresetSelectActive(llmEl)) {
+            llmPresetSelect.html(renderPluginOpenAIPresetOptions(context, selected, {
+                mode: 'root',
+                defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                missingLabel: translate('(missing)'),
+                translate,
+            })).val(selected);
+            if (typeof HTMLSelectElement !== 'undefined' && llmEl instanceof HTMLSelectElement) {
+                enhanceGroupedPresetSelect(llmEl, {
+                    resolveModel: (val) => buildPluginGroupedPresetModel(context, null, {
+                        selectedName: val,
+                        mode: 'root',
+                        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                        missingLabel: translate('(missing)'),
+                        translate,
+                    }),
+                    translate,
+                });
             }
-            if (sel && !names.includes(sel)) {
-                opts.push(`<option value="${escapeOption(sel)}">${escapeOption(sel)} ${escapeOption(t`(missing)`)}</option>`);
+        }
+        if (!isGroupedPresetSelectActive(expLlmEl)) {
+            expLlmPresetSelect.html(renderPluginOpenAIPresetOptions(context, expSelected, {
+                mode: 'inherit',
+                defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                inheritLabel: t`(Inherit illustration preset)`,
+                missingLabel: translate('(missing)'),
+                translate,
+            })).val(expSelected);
+            if (typeof HTMLSelectElement !== 'undefined' && expLlmEl instanceof HTMLSelectElement) {
+                enhanceGroupedPresetSelect(expLlmEl, {
+                    resolveModel: (val) => buildPluginGroupedPresetModel(context, null, {
+                        selectedName: val,
+                        mode: 'inherit',
+                        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                        inheritLabel: t`(Inherit illustration preset)`,
+                        missingLabel: translate('(missing)'),
+                        translate,
+                    }),
+                    translate,
+                });
             }
-            return opts.join('');
-        };
-        llmPresetSelect.html(buildOpts(selected, t`(Current preset)`)).val(selected);
-        expLlmPresetSelect.html(buildOpts(expSelected, t`(Inherit illustration preset)`)).val(expSelected);
+        }
         refreshSummaries();
     };
 
@@ -294,24 +337,47 @@ export async function initSettingsUi({
         refreshLlmPresetOptions();
     });
 
-    styleSelect.on('change', async function () {
-        const style = String($(this).val() || '');
-        const preset = currentPreset(settings);
-        if (!preset) {
-            emptyPresetStyle = style;
-            return;
-        }
-        await savePresetUpdate(preset, { promptStyle: style });
-    });
+    const choosePromptStyle = async () => {
+        const result = await callGenericPopup(
+            t`Choose a default prompt style`,
+            POPUP_TYPE.TEXT,
+            '',
+            {
+                okButton: false,
+                cancelButton: true,
+                defaultResult: POPUP_RESULT.CUSTOM1,
+                customButtons: [
+                    { text: t`Tag style`, result: POPUP_RESULT.CUSTOM1 },
+                    { text: t`Natural language style`, result: POPUP_RESULT.CUSTOM2 },
+                ],
+            },
+        );
+        if (result === POPUP_RESULT.CUSTOM1) return 'tag';
+        if (result === POPUP_RESULT.CUSTOM2) return 'natural';
+        return null;
+    };
+
     for (const [field, reset] of resetButtons) {
         reset.on('click', async () => {
+            if (presetSavePending) return;
             const preset = currentPreset(settings);
             if (!preset) {
                 return;
             }
-            const value = field === 'explorationPrompt'
-                ? DEFAULT_EXPLORATION_PROMPT
-                : getDefaultPromptValues(preset.promptStyle)[field];
+            let value;
+            if (field === 'explorationPrompt') {
+                value = DEFAULT_EXPLORATION_PROMPT;
+            } else {
+                const style = await choosePromptStyle();
+                if (!style) {
+                    return;
+                }
+                const activePreset = currentPreset(settings);
+                if (!activePreset || activePreset.id !== preset.id) {
+                    return;
+                }
+                value = getDefaultPromptValues(style)[field];
+            }
             await savePresetUpdate(preset, { [field]: value });
         });
     }
@@ -412,22 +478,66 @@ export async function initSettingsUi({
         saveSettings();
     });
 
+    $('#sd_illustration_view_builtin_preset').on('click', async () => {
+        try {
+            await openBuiltinPresetViewer(BUILTIN_PRESET_REFS.pluginOnly, {
+                deriveMode: 'jailbreak-only',
+                context,
+                onCopied: (savedName) => {
+                    const preset = currentPreset(settings);
+                    if (preset && !presetSavePending) {
+                        updatePreset(settings, preset.id, {
+                            llm: {
+                                apiPresetName: preset.llm?.apiPresetName || '',
+                                llmPresetName: savedName,
+                            },
+                        }, Date.now());
+                        saveSettings();
+                    }
+                    refreshLlmPresetOptions();
+                    refreshFields();
+                },
+            });
+        } catch (err) {
+            if (typeof toastr !== 'undefined') toastr.error(String(err?.message || err), t`Image Generation`);
+        }
+    });
+
+    $('#sd_illustration_derive_preset').on('click', async () => {
+        try {
+            await openPresetDerivation('jailbreak-only', {
+                referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
+                workbench: context?.workbench,
+            });
+        } catch (err) {
+            if (typeof toastr !== 'undefined') toastr.error(String(err?.message || err), t`Image Generation`);
+        }
+    });
+
     $('#sd_illustration_preset_new').on('click', async () => {
         if (presetSavePending) return;
         const template = currentPreset(settings);
-        const promptStyle = template ? template.promptStyle : emptyPresetStyle;
-        if (!promptStyle) {
-            toastr.info(t`Choose a default prompt style`, t`Image Generation`);
-            styleSelect.trigger('focus');
+        const needsStyle = !template
+            || !String(template.illustrationPrompt || '').trim()
+            || !String(template.studioPrompt || '').trim();
+        const promptStyle = needsStyle ? await choosePromptStyle() : undefined;
+        if (needsStyle && !promptStyle) {
             return;
         }
-        const name = t`Copy of ${template?.name || t`Preset`}`;
+        if (presetSavePending) return;
+        const currentTemplate = currentPreset(settings);
+        if ((template?.id || '') !== (currentTemplate?.id || '')) {
+            return;
+        }
+        const name = currentTemplate
+            ? t`Copy of ${currentTemplate.name || t`Preset`}`
+            : (promptStyle === 'natural' ? t`Natural language style` : t`Tag style`);
         const previousId = settings.currentPresetId;
         let preset;
         presetSavePending = true;
         try {
             preset = addPresetFromCurrent(settings, {
-                name, promptStyle, llm: template?.llm || {}, now: Date.now(),
+                name, promptStyle, llm: currentTemplate?.llm || {}, now: Date.now(),
             });
             selectPreset(settings, preset.id);
             refreshPresetOptions();
@@ -583,6 +693,8 @@ export async function initSettingsUi({
     const destroy = () => {
         summaryAbort.abort();
         externalFieldFocuser.clear();
+        destroyGroupedPresetSelect(llmPresetSelect[0]);
+        destroyGroupedPresetSelect(expLlmPresetSelect[0]);
         mainSummary?.destroy();
         profileAgentSummary?.destroy();
         mainSummary = null;

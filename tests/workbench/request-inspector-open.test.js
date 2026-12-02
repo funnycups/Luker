@@ -146,7 +146,7 @@ describe('request-inspector openRequestInspector security & 404 fallback', () =>
             throw new Error(`Unexpected detail fetch: ${url}`);
         });
 
-        for (const badId of ['../secrets', 'foo/bar', 'a\\b', 'req?x=1', 'req#hash', 'list', 'LIST', 'List', '.', '..', 'bad id']) {
+        for (const badId of ['../secrets', 'foo/bar', 'a\\b', 'req?x=1', 'req#hash', 'list', 'LIST', 'List', 'events', 'EVENTS', '.', '..', 'bad id']) {
             fetchedUrls.length = 0;
             globalThis.toastr.info.mockClear();
             callGenericPopupMock.mockClear();
@@ -407,5 +407,194 @@ describe('request-inspector openRequestInspector security & 404 fallback', () =>
         } finally {
             errorSpy.mockRestore();
         }
+    });
+
+    test('opens popup immediately with loading placeholder before list fetch resolves', async () => {
+        let resolveFetch;
+        globalThis.fetch = jest.fn(() => new Promise((resolve) => {
+            resolveFetch = resolve;
+        }));
+
+        const openPromise = openRequestInspector();
+
+        expect(callGenericPopupMock).toHaveBeenCalledTimes(1);
+        const content = callGenericPopupMock.mock.calls[0][0];
+        expect(content[0].querySelector('.ri-loading')).not.toBeNull();
+
+        resolveFetch({
+            ok: true,
+            json: async () => [{ id: 'req_async_1', type: 'chat', source: 'openai', model: 'gpt-4o', status: 'success', timestamp: Date.now() }],
+        });
+        await openPromise;
+
+        expect(content[0].querySelector('.ri-loading')).toBeNull();
+        expect(content[0].querySelector('.ri-row')?.getAttribute('data-id')).toBe('req_async_1');
+    });
+
+    test('searches server-side via /list?q=... without replacing search input and re-fetches list on Back', async () => {
+        const fetchedUrls = [];
+        globalThis.fetch = jest.fn(async (url) => {
+            const target = String(url);
+            fetchedUrls.push(target);
+            if (target === '/api/request-inspector/list') {
+                return {
+                    ok: true,
+                    json: async () => [
+                        { id: 'req_1', type: 'chat', source: 'openai', model: 'gpt-4o', status: 'success', timestamp: 2000 },
+                        { id: 'req_2', type: 'chat', source: 'anthropic', model: 'claude', status: 'success', timestamp: 1000 },
+                    ],
+                };
+            }
+            if (target === '/api/request-inspector/list?q=moonlight') {
+                return {
+                    ok: true,
+                    json: async () => [
+                        { id: 'req_2', type: 'chat', source: 'anthropic', model: 'claude', status: 'success', timestamp: 1000 },
+                    ],
+                };
+            }
+            if (target === '/api/request-inspector/req_2') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        id: 'req_2',
+                        type: 'chat',
+                        source: 'anthropic',
+                        model: 'claude',
+                        status: 'success',
+                        httpStatus: 200,
+                        durationMs: 120,
+                        timestamp: 1000,
+                        fullMessages: [{ role: 'user', content: 'moonlight sonata' }],
+                        responseText: 'reply',
+                    }),
+                };
+            }
+            throw new Error(`Unexpected fetch: ${target}`);
+        });
+
+        await openRequestInspector();
+        const content = callGenericPopupMock.mock.calls[0][0];
+        const searchInput = content[0].querySelector('.ri-search-input');
+        expect(searchInput).not.toBeNull();
+
+        searchInput.value = 'moonlight';
+        searchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 260));
+
+        // Same input node stays mounted so typing focus is preserved
+        expect(content[0].querySelector('.ri-search-input')).toBe(searchInput);
+        expect(Array.from(content[0].querySelectorAll('.ri-row')).map(r => r.getAttribute('data-id'))).toEqual(['req_2']);
+
+        // Open detail and click Back -> re-fetches list with current query
+        content[0].querySelector('.ri-row').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 15));
+        expect(content[0].querySelector('.ri-back')).not.toBeNull();
+
+        content[0].querySelector('.ri-back').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 15));
+
+        expect(fetchedUrls).toEqual([
+            '/api/request-inspector/list',
+            '/api/request-inspector/list?q=moonlight',
+            '/api/request-inspector/req_2',
+            '/api/request-inspector/list?q=moonlight',
+        ]);
+    });
+
+    test('subscribes to SSE /events for live list upserts and removals and closes on popup onClose', async () => {
+        const instances = [];
+        class FakeEventSource {
+            constructor(url) {
+                this.url = url;
+                this.closed = false;
+                this.listeners = new Map();
+                instances.push(this);
+            }
+            addEventListener(type, fn) {
+                if (!this.listeners.has(type)) this.listeners.set(type, []);
+                this.listeners.get(type).push(fn);
+            }
+            emit(type, payload) {
+                if (this.closed) return;
+                const event = payload === undefined ? {} : { data: JSON.stringify(payload) };
+                for (const fn of this.listeners.get(type) || []) fn(event);
+            }
+            close() {
+                this.closed = true;
+            }
+        }
+
+        const ssePopupMock = jest.fn();
+        const sseInspector = createRequestInspector({
+            callGenericPopup: ssePopupMock,
+            POPUP_TYPE: { TEXT: 1 },
+            getRequestHeaders: () => ({ 'X-CSRF-Token': 'test' }),
+            EventSourceCtor: FakeEventSource,
+        });
+
+        const fetchedUrls = [];
+        globalThis.fetch = jest.fn(async (url) => {
+            const target = String(url);
+            fetchedUrls.push(target);
+            if (target === '/api/request-inspector/list') {
+                return {
+                    ok: true,
+                    json: async () => [
+                        { id: 'req_initial', type: 'chat', source: 'openai', model: 'gpt-4o', status: 'running', abortKind: 'job', timestamp: 1000 },
+                    ],
+                };
+            }
+            if (target === '/api/request-inspector/list?q=needle') {
+                return {
+                    ok: true,
+                    json: async () => [
+                        { id: 'req_new', type: 'chat', source: 'anthropic', model: 'claude-sonnet', status: 'success', timestamp: 2000 },
+                    ],
+                };
+            }
+            throw new Error(`Unexpected fetch: ${target}`);
+        });
+
+        await sseInspector.openRequestInspector();
+        expect(instances).toHaveLength(1);
+        expect(instances[0].url).toBe('/api/request-inspector/events');
+
+        const content = ssePopupMock.mock.calls[0][0];
+        const popupOpts = ssePopupMock.mock.calls[0][3];
+        expect(typeof popupOpts?.onClose).toBe('function');
+        const searchInput = content[0].querySelector('.ri-search-input');
+
+        // Live upsert inserts a new entry at top and updates existing status without recreating search input
+        instances[0].emit('upsert', { id: 'req_new', type: 'chat', source: 'anthropic', model: 'claude-sonnet', status: 'running', timestamp: 2000 });
+        instances[0].emit('upsert', { id: 'req_initial', type: 'chat', source: 'openai', model: 'gpt-4o', status: 'success', durationMs: 420, timestamp: 1000 });
+
+        expect(content[0].querySelector('.ri-search-input')).toBe(searchInput);
+        expect(Array.from(content[0].querySelectorAll('.ri-row')).map(r => r.getAttribute('data-id'))).toEqual([
+            'req_new',
+            'req_initial',
+        ]);
+        expect(content[0].querySelector('.ri-row[data-id="req_initial"]').textContent).toContain('420ms');
+
+        // Live remove drops evicted entry
+        instances[0].emit('remove', { id: 'req_initial' });
+        expect(Array.from(content[0].querySelectorAll('.ri-row')).map(r => r.getAttribute('data-id'))).toEqual([
+            'req_new',
+        ]);
+
+        // When search query is active, live upsert re-queries server with ?q= (debounced)
+        searchInput.value = 'needle';
+        searchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 260));
+        const countAfterSearch = fetchedUrls.filter(u => u === '/api/request-inspector/list?q=needle').length;
+        expect(countAfterSearch).toBe(1);
+
+        instances[0].emit('upsert', { id: 'req_another', type: 'chat', source: 'openai', model: 'gpt-4o', status: 'success', timestamp: 3000 });
+        await new Promise(r => setTimeout(r, 320));
+        expect(fetchedUrls.filter(u => u === '/api/request-inspector/list?q=needle').length).toBe(2);
+
+        // Closing popup tears down the EventSource
+        popupOpts.onClose();
+        expect(instances[0].closed).toBe(true);
     });
 });

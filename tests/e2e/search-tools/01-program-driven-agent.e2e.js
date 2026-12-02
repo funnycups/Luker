@@ -17,6 +17,7 @@
 // from the scripted sequence, not from the live search results.
 
 import { test, expect } from '../../harness/playwright.js';
+import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import {
@@ -210,7 +211,7 @@ async function enablePreRequestAgent(page) {
     // preset that routes the agent LLM away from the e2e mock; the "(Current
     // ...)" options clear both through the same selects a user drives.
     await page.locator('#search_tools_agent_api_preset_name').selectOption('');
-    await page.locator('#search_tools_agent_preset_name').selectOption('');
+    await selectGroupedPresetOption(page, page.locator('#search_tools_agent_preset_name'), '');
 
     const checkbox = page.locator('#search_tools_pre_request_enabled');
     await checkbox.check();

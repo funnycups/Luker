@@ -381,9 +381,9 @@ export function createRegexDebuggerController({
             const scopedRefs = readOrderedRefs('#regex_debugger_rules_scoped');
             const presetRefs = readOrderedRefs('#regex_debugger_rules_preset');
 
-            const newGlobalScripts = mergeOrderedScripts(globalRefs, getScriptsByType(SCRIPT_TYPES.GLOBAL));
+            const newGlobalScripts = mergeOrderedScripts(globalRefs, getScriptsByType(SCRIPT_TYPES.GLOBAL, { clone: true }));
             const newPresetScripts = debuggerPresetTarget?.presetName
-                ? mergeOrderedScripts(presetRefs, getScriptsByType(SCRIPT_TYPES.PRESET, { target: debuggerPresetTarget }))
+                ? mergeOrderedScripts(presetRefs, getScriptsByType(SCRIPT_TYPES.PRESET, { target: debuggerPresetTarget, clone: true }))
                 : [];
 
             let failed = false;

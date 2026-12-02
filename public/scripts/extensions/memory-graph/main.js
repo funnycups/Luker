@@ -23,6 +23,7 @@ import './api.js';
 // isn't loaded — memory-graph stays independently functional.
 import { registerMemoryGraphOrchestrationTools } from './orchestrator-tools.js';
 import { i18n, i18nFormat } from './i18n.js';
+import { resolveMgPresetRef } from './preset-ref.js';
 import {
     DEFAULT_PER_TYPE_INSTRUCTIONS,
     computeActiveExtractionTypes,
@@ -72,6 +73,7 @@ import {
     normalizeAdvancedSettings,
     normalizeCrawlCandidateLimit,
     normalizeExtractExcludeRecentTurns,
+    normalizeExtractMaxContinuations,
     sanitizeRecallQueryMessages,
 } from './config-iteration/advanced-settings.js';
 export {
@@ -79,12 +81,20 @@ export {
     normalizeAdvancedSettings,
     normalizeCrawlCandidateLimit,
     normalizeExtractExcludeRecentTurns,
+    normalizeExtractMaxContinuations,
     sanitizeRecallQueryMessages,
 };
 import { computeDepthsFromEnd } from '../../lib/chat-regex.js';
 import { cookPluginFloorText } from '../../lib/plugin-floors.js';
 import { markPluginFloorMessage } from '../../lib/plugin-prompt-regex.js';
-import { normalizeToolCallRetryMax, requestToolCallsWithRetry } from '../../lib/iter-tool-calling.js';
+import {
+    buildAssistantTurnMessage,
+    executeToolTurn,
+    normalizeToolCallRetryMax,
+    requestToolTurn,
+    validateToolCall,
+} from '../../lib/iter-tool-calling.js';
+import { buildToolSchemaMap } from '../../lib/tool-call-validation.js';
 import { getConnectionProfileNames, getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
 import { runRagRecall, hasRecallableNodes } from './retriever.js';
 import {
@@ -125,6 +135,7 @@ import {
     resolveInFlightAnchor,
     seqToFloor,
 } from './persistence.js';
+import { evictInactiveMemoryCaches } from './cache-eviction.js';
 import { STATE_ERROR_REASONS } from '../../lib/state-errors.js';
 import {
     LEVEL,
@@ -157,7 +168,7 @@ const UI_BLOCK_ID = 'memory_graph_settings';
 const SHARED_LOREBOOK_NAME = '__MEMORY_GRAPH__';
 const RUNTIME_LOREBOOK_COMMENT_PREFIX = 'MEMORY_GRAPH_RUNTIME';
 const PERSISTENT_LOREBOOK_COMMENT_PREFIX = 'MEMORY_GRAPH_PERSISTENT';
-const RECALL_ALLOWED_GENERATION_TYPES = new Set(['normal', 'continue', 'regenerate', 'swipe', 'impersonate']);
+const RECALL_ALLOWED_GENERATION_TYPES = new Set(['normal', 'continue', 'regenerate', 'swipe']);
 const RECALL_REUSE_GENERATION_TYPES = new Set(['continue', 'regenerate', 'swipe']);
 const GENERATION_VISIBLE_HISTORY_REGEX_PROVIDER_ID = `${MODULE_NAME}_generation_visible_history`;
 const GENERATION_VISIBLE_HISTORY_REGEX_SCRIPT_ID = `${MODULE_NAME}_generation_visible_history_runtime_script`;
@@ -227,7 +238,7 @@ let pendingMutationInvalidation = Promise.resolve();
 // without exercising the real LLM / lorebook stack.
 let __testSafeInjectMemoryPromptsHook = null;
 let __testPersistentDrainHook = null;
-// 统一解析记忆图辅助任务模型（提取/压缩/召回/改写）：优先单槽覆写，其次继承全局后台打杂模型与内置干净工具模板
+// 统一解析记忆图辅助任务模型（提取/压缩/召回/改写）：优先单槽覆写，其次继承全局后台打杂模型与官方内置 plugin-only 预设
 function resolveAuxTaskAi(context, ownConnection = '', ownPreset = '') {
     const conn = String(ownConnection || '').trim();
     const preset = String(ownPreset || '').trim();
@@ -246,9 +257,10 @@ function resolveAuxTaskAi(context, ownConnection = '', ownPreset = '') {
         }
     }
     const cm = context?.extensionSettings?.connectionManager || getContext()?.extensionSettings?.connectionManager;
+    const rawPreset = preset || String(cm?.auxiliaryPreset || '').trim();
     return {
         apiPresetName: conn || String(cm?.auxiliaryProfile || '').trim(),
-        llmPresetName: preset || String(cm?.auxiliaryPreset || '').trim(),
+        llmPresetName: resolveMgPresetRef(context, rawPreset),
     };
 }
 
@@ -565,6 +577,10 @@ function ensureSettings() {
     extension_settings[MODULE_NAME].toolCallRetryMax = normalizeToolCallRetryMax(
         extension_settings[MODULE_NAME].toolCallRetryMax,
         defaultSettings.toolCallRetryMax,
+    );
+    extension_settings[MODULE_NAME].extractMaxContinuations = normalizeExtractMaxContinuations(
+        extension_settings[MODULE_NAME].extractMaxContinuations,
+        defaultSettings.extractMaxContinuations,
     );
     extension_settings[MODULE_NAME].rpmLimit = Math.max(
         0,
@@ -2039,24 +2055,37 @@ export function findAffectedAssistantSeqFromMessageIndex(context, messageIndex) 
     // Extractable-walk miss on an assistant-role target: the slot's body was
     // wiped before MESSAGE_SWIPED fired (overswipe REGENERATE clears
     // chat[mesId].mes before animateSwipe emits), so the walk above skips it
-    // and would return null — which applyMutationInvalidationImpl feeds to
-    // shouldPreserveLatestRecallSnapshotForAssistantMutation as fromSeq=null,
-    // killing the recall snapshot and forcing a fresh RAG recall on every
-    // swipe retry. Fall back to role-based counting (!is_user && !is_system),
-    // the same coordinate system buildLastUserAnchorFromMessages uses for
-    // anchorAssistantFloor, so the preserve check compares like with like.
+    // and would return null. Count assistant-role messages up to targetIndex
+    // without skipping `is_system` so `/hide` on earlier turns never drifts
+    // the fallback seq relative to extractable seq.
     const target = source[targetIndex];
     if (target && !target.is_user && !target.is_system) {
         let roleAssistantSeq = 0;
         for (let i = 0; i <= targetIndex && i < source.length; i++) {
             const message = source[i];
-            if (message && !message.is_user && !message.is_system) {
+            if (message && !message.is_user) {
                 roleAssistantSeq += 1;
             }
         }
         return roleAssistantSeq;
     }
     return null;
+}
+
+export function findFirstAffectedAssistantSeqAfterDeletion(context, deletedFromIndex) {
+    const idx = Number(deletedFromIndex);
+    if (!Number.isInteger(idx) || idx < 0) {
+        return null;
+    }
+    const source = Array.isArray(context?.chat) ? context.chat : [];
+    const limit = Math.min(idx, source.length);
+    let priorExtractable = 0;
+    for (let i = 0; i < limit; i += 1) {
+        if (isExtractableAssistantMessage(source[i])) {
+            priorExtractable += 1;
+        }
+    }
+    return priorExtractable + 1;
 }
 
 function getNodeTypeSchemaMap(settings, context = null) {
@@ -2351,10 +2380,116 @@ function appendUniqueWorldInfoEntries(payload, field, incomingEntries = []) {
     return changed;
 }
 
+function isManagedMemoryLorebookEntry(entry) {
+    if (!entry || typeof entry !== 'object') {
+        return false;
+    }
+    if (String(entry.world || '').trim() === SHARED_LOREBOOK_NAME) {
+        return true;
+    }
+    const comment = String(entry.comment || '').trim();
+    return comment.startsWith(`${PERSISTENT_LOREBOOK_COMMENT_PREFIX}::`)
+        || comment.startsWith(`${RUNTIME_LOREBOOK_COMMENT_PREFIX}::`);
+}
+
+function collectManagedWorldInfoContentsFromPayload(payload = null) {
+    const activated = payload?.worldInfoResolution?.activatedEntries;
+    if (!Array.isArray(activated) || activated.length === 0) {
+        return [];
+    }
+    const out = [];
+    for (const entry of activated) {
+        if (!isManagedMemoryLorebookEntry(entry)) {
+            continue;
+        }
+        const content = normalizeMultilineText(entry.content || '');
+        if (content) {
+            out.push(content);
+        }
+    }
+    return out;
+}
+
+async function loadManagedLorebookContents(context) {
+    if (typeof context?.loadWorldInfo !== 'function') {
+        return [];
+    }
+    const data = await context.loadWorldInfo(SHARED_LOREBOOK_NAME);
+    if (!data || typeof data !== 'object' || !data.entries || typeof data.entries !== 'object') {
+        return [];
+    }
+    return [
+        ...getManagedLorebookEntries(data, PERSISTENT_LOREBOOK_COMMENT_PREFIX),
+        ...getManagedLorebookEntries(data, RUNTIME_LOREBOOK_COMMENT_PREFIX),
+    ]
+        .map(entry => entry.content)
+        .filter(Boolean);
+}
+
+function collectManagedLorebookContentVariants(rawContents = [], context = null) {
+    const excluded = new Set();
+    const substitute = typeof context?.substituteParams === 'function' ? context.substituteParams : null;
+    for (const raw of rawContents) {
+        const normalized = normalizeMultilineText(raw || '');
+        if (!normalized) {
+            continue;
+        }
+        excluded.add(normalized);
+        if (substitute) {
+            const substituted = normalizeMultilineText(substitute(normalized, { skipSideEffects: true }) || '');
+            if (substituted) {
+                excluded.add(substituted);
+            }
+        }
+    }
+    return excluded;
+}
+
+function stripWorldInfoEntriesByContent(runtimeWorldInfo, excludedContents) {
+    if (!runtimeWorldInfo || typeof runtimeWorldInfo !== 'object' || !(excludedContents instanceof Set) || excludedContents.size === 0) {
+        return runtimeWorldInfo;
+    }
+    const shouldDrop = (text) => {
+        const normalized = normalizeMultilineText(text || '');
+        return Boolean(normalized) && excludedContents.has(normalized);
+    };
+    const nextOutletEntries = {};
+    for (const [key, list] of Object.entries(runtimeWorldInfo.outletEntries || {})) {
+        if (!Array.isArray(list)) {
+            continue;
+        }
+        const kept = list.filter(item => !shouldDrop(item));
+        if (kept.length > 0) {
+            nextOutletEntries[key] = kept;
+        }
+    }
+    return {
+        worldInfoBeforeEntries: (runtimeWorldInfo.worldInfoBeforeEntries || []).filter(item => !shouldDrop(item)),
+        worldInfoAfterEntries: (runtimeWorldInfo.worldInfoAfterEntries || []).filter(item => !shouldDrop(item)),
+        worldInfoDepth: (runtimeWorldInfo.worldInfoDepth || [])
+            .map(bucket => {
+                if (!bucket || typeof bucket !== 'object' || !Array.isArray(bucket.entries)) {
+                    return null;
+                }
+                const kept = bucket.entries.filter(item => !shouldDrop(item));
+                return kept.length > 0 ? { ...bucket, entries: kept } : null;
+            })
+            .filter(Boolean),
+        outletEntries: nextOutletEntries,
+        worldInfoExamples: (runtimeWorldInfo.worldInfoExamples || []).filter(example => {
+            const content = example && typeof example === 'object' ? example.content : example;
+            return !shouldDrop(content);
+        }),
+        anBefore: (runtimeWorldInfo.anBefore || []).filter(item => !shouldDrop(item)),
+        anAfter: (runtimeWorldInfo.anAfter || []).filter(item => !shouldDrop(item)),
+    };
+}
+
 async function resolveMemoryGraphWorldInfo(context, {
     includeWorldInfo = true,
     worldInfoMessages = null,
     runtimeWorldInfo = null,
+    excludedWorldInfoContents = null,
     forceWorldInfoResimulate = false,
     worldInfoType = 'quiet',
     abortSignal = null,
@@ -2363,20 +2498,29 @@ async function resolveMemoryGraphWorldInfo(context, {
     if (includeWorldInfo === false) {
         return {};
     }
+    let resolved;
     if (!forceWorldInfoResimulate && hasEffectiveRuntimeWorldInfo(runtimeWorldInfo)) {
-        return normalizeRuntimeWorldInfo(runtimeWorldInfo);
+        resolved = normalizeRuntimeWorldInfo(runtimeWorldInfo);
+    } else {
+        if (!Array.isArray(worldInfoMessages) || worldInfoMessages.length === 0 || typeof context?.resolveWorldInfoForMessages !== 'function') {
+            return {};
+        }
+        throwIfRecallRunInvalid(recallRunToken, abortSignal, 'Memory recall aborted.');
+        const simulated = await context.resolveWorldInfoForMessages(worldInfoMessages, {
+            type: String(worldInfoType || 'quiet'),
+            fallbackToCurrentChat: false,
+            postActivationHook: rewriteDepthWorldInfoToAfter,
+        });
+        throwIfRecallRunInvalid(recallRunToken, abortSignal, 'Memory recall aborted.');
+        resolved = normalizeRuntimeWorldInfo(simulated);
     }
-    if (!Array.isArray(worldInfoMessages) || worldInfoMessages.length === 0 || typeof context?.resolveWorldInfoForMessages !== 'function') {
-        return {};
-    }
+    const persistedManagedContents = await loadManagedLorebookContents(context);
     throwIfRecallRunInvalid(recallRunToken, abortSignal, 'Memory recall aborted.');
-    const resolved = await context.resolveWorldInfoForMessages(worldInfoMessages, {
-        type: String(worldInfoType || 'quiet'),
-        fallbackToCurrentChat: false,
-        postActivationHook: rewriteDepthWorldInfoToAfter,
-    });
-    throwIfRecallRunInvalid(recallRunToken, abortSignal, 'Memory recall aborted.');
-    return normalizeRuntimeWorldInfo(resolved);
+    const excludedSet = collectManagedLorebookContentVariants([
+        ...(Array.isArray(excludedWorldInfoContents) ? excludedWorldInfoContents : []),
+        ...persistedManagedContents,
+    ], context);
+    return stripWorldInfoEntriesByContent(resolved, excludedSet);
 }
 
 function normalizeRuntimeWorldInfo(runtimeWorldInfo = null) {
@@ -2579,7 +2723,19 @@ async function runRecallScoped(recallRunToken, abortSignal, run) {
     }
 }
 
-// Single-function request on the shared runner. The function is forced
+function isNonRetryableMgRequestError(error, abortSignal) {
+    if (isAbortError(error, abortSignal)) {
+        return true;
+    }
+    return Boolean(
+        error?.nonRetryable === true
+        || error?.code === 'capability_conflict'
+        || error?.cause?.nonRetryable === true
+        || error?.cause?.code === 'capability_conflict',
+    );
+}
+
+// Single-function request on the shared turn primitives. The function is forced
 // (tool_choice + requiredFunctionName) unless the caller allows a preamble.
 // Requests count against memory-graph's own RPM window and render macros
 // in the task messages, as memory-graph requests always have.
@@ -2609,24 +2765,86 @@ async function requestMgFunctionCall(context, settings, {
             parameters: parameters && typeof parameters === 'object' ? parameters : { type: 'object', additionalProperties: true },
         },
     }];
-    const calls = await runRecallScoped(recallRunToken, abortSignal, signal => requestToolCallsWithRetry(context, settings, {
-        taskMessages,
-        runtimeWorldInfo,
-        apiPresetName: String(apiPresetName || '').trim(),
-        llmPresetName: String(llmPresetName || '').trim(),
-        tools,
-        allowedNames: [fnName],
-        retriesOverride,
-        toolChoice: allowPreamble ? 'auto' : { type: 'function', function: { name: fnName } },
-        requiredFunctionName: allowPreamble ? '' : fnName,
-        validateArgs,
-        substituteMacros: true,
-        rpmBucket: MODULE_NAME,
-        logLabel: `${MODULE_NAME}:${fnName}`,
-        abortSignal: signal,
-        onRetry: ({ attemptIndex, maxRetries }) => notifyExtractionRetry('request', attemptIndex, maxRetries),
-    }));
-    return calls[0].args;
+    const maxRetries = retriesOverride === null || retriesOverride === undefined
+        ? normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0)
+        : normalizeToolCallRetryMax(retriesOverride, 0);
+    const emptyMsg = `Model response did not contain a '${fnName}' tool call.`;
+
+    return await runRecallScoped(recallRunToken, abortSignal, async (signal) => {
+        const activeMessages = [...taskMessages];
+        const usedToolCallIds = new Set();
+
+        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+            throwIfRecallRunInvalid(recallRunToken, signal, 'Memory recall aborted.');
+            let turn;
+            try {
+                turn = await requestToolTurn(context, settings, {
+                    taskMessages: activeMessages,
+                    runtimeWorldInfo,
+                    apiPresetName: String(apiPresetName || '').trim(),
+                    llmPresetName: String(llmPresetName || '').trim(),
+                    tools,
+                    retriesOverride: 0,
+                    toolChoice: allowPreamble ? 'auto' : { type: 'function', function: { name: fnName } },
+                    requiredFunctionName: allowPreamble ? '' : fnName,
+                    substituteMacros: true,
+                    reservedToolCallIds: usedToolCallIds,
+                    rpmBucket: MODULE_NAME,
+                    logLabel: `${MODULE_NAME}:${fnName}`,
+                    abortSignal: signal,
+                });
+            } catch (error) {
+                throwIfRecallRunInvalid(recallRunToken, signal, 'Memory recall aborted.');
+                if (isNonRetryableMgRequestError(error, signal) || attempt >= maxRetries) {
+                    throw error;
+                }
+                notifyExtractionRetry('request', attempt, maxRetries);
+                continue;
+            }
+            throwIfRecallRunInvalid(recallRunToken, signal, 'Memory recall aborted.');
+            const calls = Array.isArray(turn?.toolCalls) ? turn.toolCalls : [];
+            if (calls.length === 0) {
+                if (attempt >= maxRetries) {
+                    throw new Error(emptyMsg);
+                }
+                notifyExtractionRetry('request', attempt, maxRetries);
+                continue;
+            }
+
+            let matchedArgs = null;
+            const { assistantMessage, toolMessages, outcomes } = await executeToolTurn(turn, {
+                tools,
+                allowedNames: [fnName],
+                abortSignal: signal,
+                assistantExtra: { substituteMacros: false, applyPluginRegex: false },
+                toolMessageExtra: { substituteMacros: false, applyPluginRegex: false },
+                execute: (call) => {
+                    if (typeof validateArgs === 'function') {
+                        const invalidReason = validateArgs(call.args, call);
+                        if (invalidReason) {
+                            throw new Error(String(invalidReason));
+                        }
+                    }
+                    if (matchedArgs === null) {
+                        matchedArgs = call.args;
+                    }
+                    return { ok: true };
+                },
+            });
+            if (matchedArgs !== null) {
+                return matchedArgs;
+            }
+            if (attempt >= maxRetries) {
+                throw new Error(outcomes.find(o => !o.ok)?.error || emptyMsg);
+            }
+            for (const outcome of outcomes) {
+                if (outcome.id) usedToolCallIds.add(outcome.id);
+            }
+            activeMessages.push(assistantMessage, ...toolMessages);
+            notifyExtractionRetry('invalid', attempt, maxRetries);
+        }
+        throw new Error(emptyMsg);
+    });
 }
 
 async function runFunctionCallTask(context, settings, {
@@ -2646,6 +2864,7 @@ async function runFunctionCallTask(context, settings, {
     includeWorldInfo = false,
     worldInfoMessages = null,
     runtimeWorldInfo = null,
+    excludedWorldInfoContents = null,
     forceWorldInfoResimulate = false,
     worldInfoType = 'quiet',
     functionName = '',
@@ -2666,6 +2885,7 @@ async function runFunctionCallTask(context, settings, {
         includeWorldInfo,
         worldInfoMessages,
         runtimeWorldInfo,
+        excludedWorldInfoContents,
         forceWorldInfoResimulate,
         worldInfoType,
         abortSignal,
@@ -3286,32 +3506,12 @@ export function getSchemaProjectionColumns(spec = null) {
         : [];
 }
 
-function buildProjectedRowValues(node, spec = null) {
-    const rowValues = {};
-    const columns = getSchemaProjectionColumns(spec);
-    for (const column of columns) {
-        const value = toDisplayScalar(getTableCellValueFromNode(node, column));
-        if (!value) {
-            continue;
-        }
-        rowValues[column] = value;
-    }
-    return rowValues;
-}
-
 function buildProjectedKeyValues(node, spec = null) {
-    const keyColumns = Array.from(new Set([
-        ...(
-            Array.isArray(spec?.primaryKeyColumns)
-                ? spec.primaryKeyColumns.map(column => String(column || '').trim()).filter(Boolean)
-                : []
-        ),
-        ...(
-            Array.isArray(spec?.requiredColumns)
-                ? spec.requiredColumns.map(column => String(column || '').trim()).filter(Boolean)
-                : []
-        ),
-    ]));
+    const keyColumns = Array.from(new Set(
+        Array.isArray(spec?.primaryKeyColumns)
+            ? spec.primaryKeyColumns.map(column => String(column || '').trim()).filter(Boolean)
+            : [],
+    ));
     const keyValues = {};
     for (const column of keyColumns) {
         const value = toDisplayScalar(getTableCellValueFromNode(node, column));
@@ -3323,17 +3523,48 @@ function buildProjectedKeyValues(node, spec = null) {
     return keyValues;
 }
 
+function buildProjectedRowValues(node, spec = null, { keyValues = null, summary = '', title = '' } = {}) {
+    const rowValues = {};
+    const emittedKeys = new Set(
+        keyValues && typeof keyValues === 'object'
+            ? Object.keys(keyValues).map(column => column.trim().toLowerCase())
+            : [],
+    );
+    const normalizedTitle = toDisplayScalar(title);
+    const columns = getSchemaProjectionColumns(spec);
+    for (const column of columns) {
+        const normalizedColumn = column.toLowerCase();
+        if (emittedKeys.has(normalizedColumn)) {
+            continue;
+        }
+        const value = toDisplayScalar(getTableCellValueFromNode(node, column));
+        if (!value) {
+            continue;
+        }
+        if (normalizedColumn === 'summary' && value === summary) {
+            continue;
+        }
+        if (normalizedColumn === 'title' && value === normalizedTitle) {
+            continue;
+        }
+        rowValues[column] = value;
+    }
+    return rowValues;
+}
+
 function buildLlmFriendlyNodeProjection(node, spec = null) {
-    const rowValues = buildProjectedRowValues(node, spec);
+    const title = String(node?.title || '');
+    const summary = getNodeSummary(node);
     const keyValues = buildProjectedKeyValues(node, spec);
+    const rowValues = buildProjectedRowValues(node, spec, { keyValues, summary, title });
     const seqTo = Number.isFinite(Number(node?.seqTo)) ? Number(node.seqTo) : null;
     return {
         id: String(node?.id || ''),
         level: String(node?.level || ''),
         type: String(node?.type || ''),
         table_name: String(spec?.tableName || node?.type || '').trim(),
-        title: String(node?.title || ''),
-        summary: getNodeSummary(node),
+        title,
+        summary,
         key_values: keyValues,
         row_values: rowValues,
         to_seq: seqTo,
@@ -3612,6 +3843,227 @@ function buildRecallFinalizeInputTail({
     ].join('\n');
 }
 
+function markExtractionRetriesExhausted(error) {
+    const err = error instanceof Error ? error : new Error(String(error || 'Extraction failed.'));
+    err.__extractionRetriesExhausted = true;
+    return err;
+}
+
+function resolveValidEditableTarget(editableNodes, deletedNodeIds, nodeId, expectedTypeId) {
+    const mappedNodeId = String(nodeId || '').trim();
+    const targetNode = editableNodes.get(mappedNodeId);
+    if (!targetNode) {
+        return {
+            ok: false,
+            nodeId: mappedNodeId,
+            reason: `Unknown node_id "${mappedNodeId}". Use only ids from graph_data.nodes (editable nodes only).`,
+        };
+    }
+    if (deletedNodeIds.has(mappedNodeId)) {
+        return {
+            ok: false,
+            nodeId: mappedNodeId,
+            reason: `Node "${mappedNodeId}" was already deleted in an earlier round of this extraction.`,
+        };
+    }
+    const safeExpected = String(expectedTypeId || '').trim().toLowerCase();
+    if (String(targetNode?.type || '').trim().toLowerCase() !== safeExpected) {
+        return {
+            ok: false,
+            nodeId: mappedNodeId,
+            reason: `node_id "${mappedNodeId}" type mismatch: expected "${expectedTypeId}".`,
+        };
+    }
+    return { ok: true, nodeId: mappedNodeId, targetNode };
+}
+
+function evaluateExtractionToolRound(calls, {
+    tools = [],
+    allowedNames = null,
+    specByToolName,
+    editableNodes,
+    requiredTypes,
+    includeLinks,
+    accumulatedOps,
+    calledTypes,
+    deletedNodeIds,
+}) {
+    const executedCalls = [];
+    const schemaMap = buildToolSchemaMap(tools);
+    let roundInvalidReason = '';
+    let roundFailure = null;
+    let doneAccepted = false;
+
+    const recordInvalid = (call, reason) => {
+        if (!roundInvalidReason) {
+            roundInvalidReason = reason;
+        }
+        executedCalls.push({ ...call, result: `Error: ${reason}` });
+    };
+
+    for (let idx = 0; idx < calls.length; idx++) {
+        const call = calls[idx];
+        const toolName = String(call?.name || '').trim();
+        const schemaError = validateToolCall(call, schemaMap, { allowedNames });
+        if (schemaError) {
+            recordInvalid(call, schemaError);
+            continue;
+        }
+        if (toolName === 'luker_rpg_extract_done') {
+            if (roundInvalidReason) {
+                executedCalls.push({
+                    ...call,
+                    result: 'Error: Cannot complete because earlier tool call(s) in this turn failed validation. Do not repeat already-recorded calls. In your next response, emit ALL corrected and remaining tool calls together in one turn, ending with luker_rpg_extract_done.',
+                });
+                roundFailure = { reason: roundInvalidReason, category: 'invalid' };
+            } else if (idx !== calls.length - 1) {
+                executedCalls.push({
+                    ...call,
+                    result: 'Error: luker_rpg_extract_done must be the last tool call.',
+                });
+                roundFailure = { reason: 'luker_rpg_extract_done must be the last call.', category: 'incomplete' };
+            } else {
+                const missingForceTypes = [...requiredTypes].filter(typeId => !calledTypes.has(typeId));
+                if (missingForceTypes.length > 0) {
+                    executedCalls.push({
+                        ...call,
+                        result: `Error: Missing required type tool call(s): ${missingForceTypes.join(', ')}. Do not repeat already-recorded calls. In your next response, emit ALL remaining required create/edit tool calls together in one turn, ending with luker_rpg_extract_done.`,
+                    });
+                    roundFailure = {
+                        reason: `Missing force-update type tool calls: ${missingForceTypes.join(', ')}.`,
+                        category: 'incomplete',
+                    };
+                } else {
+                    doneAccepted = true;
+                    executedCalls.push({ ...call, result: 'Extraction completed.' });
+                }
+            }
+            continue;
+        }
+
+        const specEntry = specByToolName.get(toolName);
+        if (!specEntry) {
+            recordInvalid(call, `Unknown extraction tool "${toolName}".`);
+            continue;
+        }
+        const spec = { ...specEntry };
+        const safeTypeId = String(spec.id || '').trim().toLowerCase();
+
+        if (spec.op === 'delete') {
+            const deletion = buildDeleteFromDynamicToolCall(call, spec);
+            if (!deletion.payload) {
+                recordInvalid(call, `Delete call invalid for "${spec.id}": ${deletion.invalidReason}`);
+                continue;
+            }
+            const targetCheck = resolveValidEditableTarget(editableNodes, deletedNodeIds, deletion.payload.nodeId, spec.id);
+            if (!targetCheck.ok) {
+                recordInvalid(call, targetCheck.reason);
+                continue;
+            }
+            deletedNodeIds.add(targetCheck.nodeId);
+            accumulatedOps.push(deletion.payload);
+            executedCalls.push({ ...call, result: `Recorded delete ${safeTypeId} (${targetCheck.nodeId}).` });
+            continue;
+        }
+
+        if (spec.op === 'link_upsert') {
+            const linkOp = buildLinkUpsertFromToolCall(call);
+            if (!linkOp.payload) {
+                recordInvalid(call, `Link call invalid: ${linkOp.invalidReason}`);
+                continue;
+            }
+            accumulatedOps.push(linkOp.payload);
+            executedCalls.push({ ...call, result: `Recorded link_upsert (${linkOp.payload.links.length} link(s)).` });
+            continue;
+        }
+
+        if (spec.op === 'link_delete') {
+            const linkOp = buildLinkDeleteFromToolCall(call);
+            if (!linkOp.payload) {
+                recordInvalid(call, `Link delete call invalid: ${linkOp.invalidReason}`);
+                continue;
+            }
+            accumulatedOps.push(linkOp.payload);
+            executedCalls.push({
+                ...call,
+                result: `Recorded link_delete (${linkOp.payload.sourceNodeId} -> ${linkOp.payload.targetNodeId}, ${linkOp.payload.relation}).`,
+            });
+            continue;
+        }
+
+        if (spec.op === 'edit') {
+            const editOp = buildEditFromDynamicToolCall(call, spec);
+            if (!editOp.payload) {
+                recordInvalid(call, `Edit call invalid for "${spec.id}": ${editOp.invalidReason}`);
+                continue;
+            }
+            const targetCheck = resolveValidEditableTarget(editableNodes, deletedNodeIds, editOp.payload.nodeId, spec.id);
+            if (!targetCheck.ok) {
+                recordInvalid(call, targetCheck.reason);
+                continue;
+            }
+            calledTypes.add(safeTypeId);
+            accumulatedOps.push(editOp.payload);
+            executedCalls.push({ ...call, result: `Recorded edit ${safeTypeId} (${targetCheck.nodeId}).` });
+            continue;
+        }
+
+        const mapped = buildCreateFromDynamicToolCall(call, spec);
+        if (mapped.missingRequired.length > 0) {
+            recordInvalid(call, `Type "${spec.id}" missing required columns: ${mapped.missingRequired.join(', ')}.`);
+            continue;
+        }
+        // The link surface only exists when this request carries it; a node
+        // request has no `links` property on the create tool at all.
+        if (includeLinks && safeTypeId === 'event') {
+            if (!mapped.payload?.hasLinksProp) {
+                recordInvalid(call, 'Event create must include links. Use links: [] with no_link_reason if no relation is grounded.');
+                continue;
+            }
+            const eventLinkCount = Array.isArray(mapped.payload?.links) ? mapped.payload.links.length : 0;
+            const eventNoLinkReason = normalizeText(mapped.payload?.noLinkReason || '');
+            if (eventLinkCount === 0 && !eventNoLinkReason) {
+                recordInvalid(call, 'Event create has empty links. Provide no_link_reason when no links are grounded.');
+                continue;
+            }
+        }
+        if (!mapped.payload) {
+            recordInvalid(call, `Create call invalid for "${spec.id}".`);
+            continue;
+        }
+        calledTypes.add(safeTypeId);
+        accumulatedOps.push({
+            op: 'create',
+            ...mapped.payload,
+        });
+        const refSuffix = mapped.payload.ref ? ` (ref: ${mapped.payload.ref})` : '';
+        executedCalls.push({ ...call, result: `Recorded create ${safeTypeId}${refSuffix}.` });
+    }
+
+    if (doneAccepted) {
+        return { executedCalls, doneAccepted: true, roundFailure: null };
+    }
+    if (roundInvalidReason) {
+        roundFailure = { reason: roundInvalidReason, category: 'invalid' };
+    } else if (!roundFailure) {
+        roundFailure = { reason: 'luker_rpg_extract_done was not called.', category: 'incomplete' };
+    }
+    const lastExecuted = executedCalls[executedCalls.length - 1];
+    if (lastExecuted && String(lastExecuted.name || '').trim() !== 'luker_rpg_extract_done') {
+        const missingForceTypes = [...requiredTypes].filter(typeId => !calledTypes.has(typeId));
+        const missingNote = missingForceTypes.length > 0
+            ? ` Missing required type(s): ${missingForceTypes.join(', ')}.`
+            : '';
+        const continuationDirective = roundInvalidReason
+            ? `Extraction is not finished yet.${missingNote} Do not repeat already-recorded calls. In your next response, fix any failed call(s) and emit ALL remaining tool calls together in one turn, ending with luker_rpg_extract_done.`
+            : missingForceTypes.length > 0
+                ? `Extraction is not finished yet.${missingNote} Do not repeat already-recorded calls. In your next response, emit ALL remaining tool calls together in one turn, ending with luker_rpg_extract_done.`
+                : 'Extraction is not finished yet. Do not repeat already-recorded calls. In your next response, emit ALL remaining tool calls together in one turn, ending with luker_rpg_extract_done (if no further updates are needed, call luker_rpg_extract_done now).';
+        lastExecuted.result = `${lastExecuted.result}\n${continuationDirective}`;
+    }
+    return { executedCalls, doneAccepted: false, roundFailure };
+}
+
 async function extractNodesWithLLM(context, store, settings, schema, messageBatch, options = {}) {
     const messages = (Array.isArray(messageBatch) ? messageBatch : [])
         .map(item => ({
@@ -3736,6 +4188,10 @@ async function extractNodesWithLLM(context, store, settings, schema, messageBatc
     });
     const allowedNames = new Set(['luker_rpg_extract_done', ...specByToolName.keys()]);
     const semanticRetries = normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0);
+    const maxContinuations = normalizeExtractMaxContinuations(
+        settings?.extractMaxContinuations,
+        defaultSettings.extractMaxContinuations,
+    );
     const editableNodes = new Map(
         listNodesByLevel(store, LEVEL.SEMANTIC)
             .filter((node) => {
@@ -3756,7 +4212,6 @@ async function extractNodesWithLLM(context, store, settings, schema, messageBatc
             })
             .map(node => [String(node.id), node]),
     );
-    let validatedOps = [];
     let retryReason = '';
     let retryCategory = 'incomplete';
     let lastRetryableError = null;
@@ -3765,186 +4220,103 @@ async function extractNodesWithLLM(context, store, settings, schema, messageBatc
             notifyExtractionRetry(retryCategory, attempt - 1, semanticRetries);
         }
         const reminderText = attempt > 0
-            ? `Previous response was incomplete. Return COMPLETE extraction tool calls in one response: exactly one final luker_rpg_extract_done as the last call.${retryReason ? ` Fix: ${retryReason}` : ''}`
+            ? `Previous extraction attempt failed. Emit all required extraction tool calls together in one response and finish with luker_rpg_extract_done as the final call.${retryReason ? ` Fix: ${retryReason}` : ''}`
             : '';
         const tailParts = [extractInputTail];
         if (reminderText) tailParts.push(reminderText);
-        const taskMessages = [
+        const roundMessages = [
             { role: 'system', content: extractSystemPrompt },
             { role: 'system', content: extractInputHead },
             ...roleSplitChatMessages,
             { role: 'user', content: tailParts.join('\n\n') },
         ];
-        let calls = [];
-        try {
-            calls = await requestToolCallsWithRetry(context, settings, {
-                taskMessages,
-                runtimeWorldInfo: resolvedExtractWorldInfo,
-                apiPresetName,
-                llmPresetName: promptPresetName,
-                tools,
-                allowedNames,
-                retriesOverride: 0,
-                abortSignal: options?.abortSignal || null,
-                // An empty or text-only reply returns [] so the semantic
-                // retry loop below re-prompts with its reminder.
-                substituteMacros: true,
-                allowEmptyResponse: true,
-                rpmBucket: MODULE_NAME,
-                logLabel: `${MODULE_NAME}:extract`,
-            });
-        } catch (error) {
-            if (isAbortError(error, options?.abortSignal || null)) {
-                throw error;
-            }
-            if (attempt >= semanticRetries) {
-                throw error;
-            }
-            lastRetryableError = error;
-            retryReason = `request_error: ${String(error?.message || error)}`;
-            retryCategory = error?.__toolCallValidation ? 'invalid' : 'request';
-            console.warn(`[${MODULE_NAME}] Extract request failed. Retrying semantic pass (${attempt + 1}/${semanticRetries})...`, error);
-            continue;
-        }
-        if (!Array.isArray(calls) || calls.length < 1) {
-            retryReason = 'Tool calls are missing or incomplete.';
-            retryCategory = 'incomplete';
-            continue;
-        }
-        const names = calls.map(call => String(call?.name || '').trim()).filter(Boolean);
-        const doneCount = names.filter(name => name === 'luker_rpg_extract_done').length;
-        if (doneCount < 1) {
-            retryReason = 'luker_rpg_extract_done was not called.';
-            retryCategory = 'incomplete';
-            continue;
-        }
-        if (names[names.length - 1] !== 'luker_rpg_extract_done') {
-            retryReason = 'luker_rpg_extract_done must be the last call.';
-            retryCategory = 'incomplete';
-            continue;
-        }
-        const typeCalls = calls.filter(call => specByToolName.has(String(call?.name || '')));
-        const ops = [];
+        const accumulatedOps = [];
         const calledTypes = new Set();
-        let invalid = false;
-        for (const call of typeCalls) {
-            const toolName = String(call?.name || '');
-            const specEntry = specByToolName.get(toolName);
-            if (!specEntry) {
-                continue;
-            }
-            const spec = { ...specEntry };
-            if (spec.op === 'delete') {
-                const deletion = buildDeleteFromDynamicToolCall(call, spec);
-                if (!deletion.payload) {
-                    invalid = true;
-                    retryReason = `Delete call invalid for "${spec.id}": ${deletion.invalidReason}`;
-                    break;
+        const deletedNodeIds = new Set();
+        const usedToolCallIds = new Set();
+
+        for (let continuation = 0; continuation <= maxContinuations; continuation++) {
+            let response = null;
+            try {
+                response = await requestToolTurn(context, settings, {
+                    taskMessages: roundMessages,
+                    runtimeWorldInfo: resolvedExtractWorldInfo,
+                    apiPresetName,
+                    llmPresetName: promptPresetName,
+                    tools,
+                    retriesOverride: 0,
+                    abortSignal: options?.abortSignal || null,
+                    substituteMacros: true,
+                    reservedToolCallIds: usedToolCallIds,
+                    rpmBucket: MODULE_NAME,
+                    logLabel: `${MODULE_NAME}:extract`,
+                });
+            } catch (error) {
+                if (isAbortError(error, options?.abortSignal || null)) {
+                    throw error;
                 }
-                const mappedNodeId = String(deletion.payload.nodeId || '').trim();
-                const targetNode = editableNodes.get(mappedNodeId);
-                if (!targetNode) {
-                    invalid = true;
-                    retryReason = `Unknown node_id "${mappedNodeId}". Use only ids from graph_data.nodes (editable nodes only).`;
-                    break;
+                if (attempt >= semanticRetries) {
+                    throw markExtractionRetriesExhausted(error);
                 }
-                if (String(targetNode?.type || '').trim().toLowerCase() !== String(spec.id || '').trim().toLowerCase()) {
-                    invalid = true;
-                    retryReason = `node_id "${mappedNodeId}" type mismatch: expected "${spec.id}".`;
-                    break;
-                }
-                ops.push(deletion.payload);
-                continue;
-            }
-            if (spec.op === 'link_upsert') {
-                const linkOp = buildLinkUpsertFromToolCall(call);
-                if (!linkOp.payload) {
-                    invalid = true;
-                    retryReason = `Link call invalid: ${linkOp.invalidReason}`;
-                    break;
-                }
-                ops.push(linkOp.payload);
-                continue;
-            }
-            if (spec.op === 'link_delete') {
-                const linkOp = buildLinkDeleteFromToolCall(call);
-                if (!linkOp.payload) {
-                    invalid = true;
-                    retryReason = `Link delete call invalid: ${linkOp.invalidReason}`;
-                    break;
-                }
-                ops.push(linkOp.payload);
-                continue;
-            }
-            if (spec.op === 'edit') {
-                const editOp = buildEditFromDynamicToolCall(call, spec);
-                if (!editOp.payload) {
-                    invalid = true;
-                    retryReason = `Edit call invalid for "${spec.id}": ${editOp.invalidReason}`;
-                    break;
-                }
-                const mappedNodeId = String(editOp.payload.nodeId || '').trim();
-                const targetNode = editableNodes.get(mappedNodeId);
-                if (!targetNode) {
-                    invalid = true;
-                    retryReason = `Unknown node_id "${mappedNodeId}". Use only ids from graph_data.nodes (editable nodes only).`;
-                    break;
-                }
-                if (String(targetNode?.type || '').trim().toLowerCase() !== String(spec.id || '').trim().toLowerCase()) {
-                    invalid = true;
-                    retryReason = `node_id "${mappedNodeId}" type mismatch: expected "${spec.id}".`;
-                    break;
-                }
-                calledTypes.add(String(spec.id || '').trim().toLowerCase());
-                ops.push(editOp.payload);
-                continue;
-            }
-            const mapped = buildCreateFromDynamicToolCall(call, spec);
-            if (mapped.missingRequired.length > 0) {
-                invalid = true;
-                retryReason = `Type "${spec.id}" missing required columns: ${mapped.missingRequired.join(', ')}.`;
+                lastRetryableError = error;
+                retryReason = `request_error: ${String(error?.message || error)}`;
+                retryCategory = 'request';
+                console.warn(`[${MODULE_NAME}] Extract request failed. Retrying semantic pass (${attempt + 1}/${semanticRetries})...`, error);
                 break;
             }
-            const safeTypeId = String(spec.id || '').trim().toLowerCase();
-            // The link surface only exists when this request carries it; a node
-            // request has no `links` property on the create tool at all.
-            if (includeLinks && safeTypeId === 'event') {
-                if (!mapped.payload?.hasLinksProp) {
-                    invalid = true;
-                    retryReason = 'Event create must include links. Use links: [] with no_link_reason if no relation is grounded.';
-                    break;
-                }
-                const eventLinkCount = Array.isArray(mapped.payload?.links) ? mapped.payload.links.length : 0;
-                const eventNoLinkReason = normalizeText(mapped.payload?.noLinkReason || '');
-                if (eventLinkCount === 0 && !eventNoLinkReason) {
-                    invalid = true;
-                    retryReason = 'Event create has empty links. Provide no_link_reason when no links are grounded.';
-                    break;
-                }
+
+            const calls = Array.isArray(response?.toolCalls) ? response.toolCalls : [];
+            if (calls.length === 0) {
+                retryReason = 'Model returned no tool calls.';
+                retryCategory = 'incomplete';
+                break;
             }
-            if (mapped.payload) {
-                calledTypes.add(safeTypeId);
-                ops.push({
-                    op: 'create',
-                    ...mapped.payload,
+
+            const { executedCalls, doneAccepted, roundFailure } = evaluateExtractionToolRound(calls, {
+                tools,
+                allowedNames,
+                specByToolName,
+                editableNodes,
+                requiredTypes,
+                includeLinks,
+                accumulatedOps,
+                calledTypes,
+                deletedNodeIds,
+            });
+            if (doneAccepted) {
+                return accumulatedOps;
+            }
+
+            if (continuation < maxContinuations) {
+                for (const executed of executedCalls) {
+                    const id = String(executed?.id || '').trim();
+                    if (id) {
+                        usedToolCallIds.add(id);
+                    }
+                }
+                const assistantMessage = buildAssistantTurnMessage(response, {
+                    extra: { substituteMacros: false, applyPluginRegex: false },
                 });
+                const toolMessages = executedCalls.map(executed => ({
+                    role: 'tool',
+                    tool_call_id: executed.id,
+                    content: typeof executed.result === 'string'
+                        ? executed.result
+                        : JSON.stringify(executed.result ?? {}),
+                    substituteMacros: false,
+                    applyPluginRegex: false,
+                }));
+                roundMessages.push(assistantMessage, ...toolMessages);
+                continue;
             }
+
+            retryReason = roundFailure.reason;
+            retryCategory = roundFailure.category;
+            break;
         }
-        if (invalid) {
-            retryCategory = 'invalid';
-            continue;
-        }
-        const missingForceTypes = [...requiredTypes].filter(typeId => !calledTypes.has(typeId));
-        if (missingForceTypes.length > 0) {
-            retryReason = `Missing force-update type tool calls: ${missingForceTypes.join(', ')}.`;
-            retryCategory = 'incomplete';
-            continue;
-        }
-        validatedOps = ops;
-        return validatedOps;
     }
     const failureReason = normalizeText(retryReason || String(lastRetryableError?.message || '')) || 'No valid extraction tool calls after retries.';
-    throw new Error(failureReason);
+    throw markExtractionRetriesExhausted(new Error(failureReason));
 }
 
 function upsertSemanticNode(store, item, settings = null, options = {}) {
@@ -4940,29 +5312,32 @@ async function buildExtractionCrawlGraph(context, store, settings, schema, messa
             'Call one or more read tools, or call luker_rpg_extract_crawl_done.',
         ].filter(Boolean).join('\n\n');
         const crawlAi = resolveAuxTaskAi(context, settings.extractApiPresetName, settings.extractPresetName);
-        const calls = await requestToolCallsWithRetry(context, settings, {
+        const turn = await requestToolTurn(context, settings, {
             taskMessages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: prompt }],
             apiPresetName: crawlAi.apiPresetName,
             llmPresetName: crawlAi.llmPresetName,
             tools,
-            allowedNames: CRAWL_READ_TOOL_NAMES,
             // Crawl is a read-only warm-up; unlike the extract pass there is no
-            // semantic-retry loop around this call, so transient tool-parse
+            // semantic-retry loop around this call, so transient transport/parse
             // failures fall back to the user's toolCallRetryMax instead of
             // hard-failing the whole extraction.
             retriesOverride: normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0),
             abortSignal: options?.abortSignal || null,
-            // A reply without read calls ends exploration (the
-            // `calls.length === 0` break below) instead of retrying.
             substituteMacros: true,
-            allowEmptyResponse: true,
             rpmBucket: MODULE_NAME,
             logLabel: `${MODULE_NAME}:crawl`,
             onRetry: ({ attemptIndex, maxRetries }) => notifyExtractionRetry('request', attemptIndex, maxRetries),
         });
+        const calls = Array.isArray(turn?.toolCalls) ? turn.toolCalls : [];
+        const crawlSchemaMap = buildToolSchemaMap(tools);
         let done = false;
         for (const call of calls) {
             const name = String(call?.name || '');
+            const schemaErr = validateToolCall(call, crawlSchemaMap, { allowedNames: CRAWL_READ_TOOL_NAMES });
+            if (schemaErr) {
+                observations.push({ tool: name, args: call?.args, result: null, error: schemaErr });
+                continue;
+            }
             const args = call?.args && typeof call.args === 'object' ? call.args : {};
             if (name === 'luker_rpg_extract_crawl_done') {
                 done = true;
@@ -5698,6 +6073,9 @@ async function runExtractionForStore(context, store, {
                 if (isAbortError(error, abortSignal)) {
                     throw error;
                 }
+                if (error?.__extractionRetriesExhausted === true) {
+                    throw error;
+                }
                 lastFrameError = error;
                 if (attempt >= frameErrorRetries) {
                     throw error;
@@ -5985,6 +6363,9 @@ function getRecallQueryBundle(payload, context, settings = null) {
 async function runQueryRewrite(context, settings, queryBundle, opts = {}) {
     const rewriteAi = resolveAuxTaskAi(context, settings?.ragRewriteApiPresetName, settings?.ragRewriteLlmPresetName);
     const apiPresetName = rewriteAi.apiPresetName;
+    if (!apiPresetName) {
+        return null;
+    }
     const llmPresetName = rewriteAi.llmPresetName;
     const systemPrompt = readStoredPrompt(settings?.ragRewriteSystemPrompt, 'Query rewrite system prompt');
     const recentMessages = Array.isArray(queryBundle?.recent_messages) ? queryBundle.recent_messages : [];
@@ -6047,22 +6428,19 @@ function buildLastUserAnchorFromMessages(messages) {
     }
     for (let i = messages.length - 1; i >= 0; i--) {
         const message = messages[i];
-        if (!message || message.is_system) {
+        if (!message || !message.is_user) {
             continue;
         }
-        if (!message.is_user) {
-            continue;
+        let assistantFloor = 0;
+        for (let j = 0; j <= i; j += 1) {
+            if (isExtractableAssistantMessage(messages[j])) {
+                assistantFloor += 1;
+            }
         }
-        const playableFloor = messages
-            .slice(0, i + 1)
-            .reduce((count, item) => count + (item && !item.is_system ? 1 : 0), 0);
-        const assistantFloor = messages
-            .slice(0, i + 1)
-            .reduce((count, item) => count + (item && !item.is_system && !item.is_user ? 1 : 0), 0);
         const text = String(message.mes ?? '');
         return {
+            chatIndex: i,
             floor: i + 1,
-            playableFloor,
             assistantFloor,
             hash: String(getStringHash(text)),
         };
@@ -6096,22 +6474,25 @@ function canReuseLatestRecallSnapshot(chatKey, anchor) {
     }
     const storedFloor = Number(latestRecallSnapshot.anchorFloor);
     const incomingFloor = Number(anchor.floor);
-    const storedPlayableFloor = Number(latestRecallSnapshot.anchorPlayableFloor);
-    const incomingPlayableFloor = Number(anchor.playableFloor);
-    const floorMatched = Number.isFinite(storedPlayableFloor) && Number.isFinite(incomingPlayableFloor)
-        ? storedPlayableFloor === incomingPlayableFloor
-        : storedFloor === incomingFloor;
-    return floorMatched
+    return Number.isFinite(storedFloor)
+        && storedFloor > 0
+        && storedFloor === incomingFloor
         && String(latestRecallSnapshot.anchorHash || '') === String(anchor.hash || '');
 }
 
-function shouldPreserveLatestRecallSnapshotForAssistantMutation(context, fromSeq) {
+function shouldPreserveLatestRecallSnapshotForAssistantMutation(context, fromSeq, fromChatIndex = null) {
     if (!latestRecallSnapshot || typeof latestRecallSnapshot !== 'object') {
         return false;
     }
     const chatKey = getChatKey(context);
     if (String(latestRecallSnapshot.chatKey || '') !== String(chatKey || '')) {
         return false;
+    }
+    const anchorChatIndex = Number.isInteger(latestRecallSnapshot.anchorChatIndex)
+        ? latestRecallSnapshot.anchorChatIndex
+        : (Number.isInteger(latestRecallSnapshot.anchorFloor) ? latestRecallSnapshot.anchorFloor - 1 : -1);
+    if (Number.isInteger(fromChatIndex) && fromChatIndex >= 0 && anchorChatIndex >= 0) {
+        return fromChatIndex > anchorChatIndex;
     }
     const anchorAssistantFloor = Number(latestRecallSnapshot.anchorAssistantFloor);
     const affectedAssistantSeq = Number(fromSeq);
@@ -6476,6 +6857,9 @@ async function chooseRecallRoute(context, settings, recallState) {
             runtimeWorldInfo: recallState?.runtimeWorldInfo && typeof recallState.runtimeWorldInfo === 'object'
                 ? recallState.runtimeWorldInfo
                 : null,
+            excludedWorldInfoContents: Array.isArray(recallState?.excludedWorldInfoContents)
+                ? recallState.excludedWorldInfoContents
+                : null,
             forceWorldInfoResimulate: Boolean(recallState?.forceWorldInfoResimulate),
             worldInfoType: 'quiet',
             functionName: 'luker_rpg_recall_plan',
@@ -6680,6 +7064,9 @@ async function chooseFocusNodes(context, settings, recallState) {
             worldInfoMessages: Array.isArray(recallState?.worldInfoMessages) ? recallState.worldInfoMessages : null,
             runtimeWorldInfo: recallState?.runtimeWorldInfo && typeof recallState.runtimeWorldInfo === 'object'
                 ? recallState.runtimeWorldInfo
+                : null,
+            excludedWorldInfoContents: Array.isArray(recallState?.excludedWorldInfoContents)
+                ? recallState.excludedWorldInfoContents
                 : null,
             forceWorldInfoResimulate: Boolean(recallState?.forceWorldInfoResimulate),
             worldInfoType: 'quiet',
@@ -7455,6 +7842,7 @@ async function runLLMDrivenRecall(context, store, payload) {
     const queryBundle = getRecallQueryBundle(payload, context, settings);
     const query = normalizeText(queryBundle.fullText || '');
     const runtimeWorldInfo = buildRuntimeWorldInfoFromPayload(payload);
+    const excludedWorldInfoContents = collectManagedWorldInfoContentsFromPayload(payload);
     const forceWorldInfoResimulate = Boolean(payload?.forceWorldInfoResimulate);
     const worldInfoMessages = Array.isArray(payload?.coreChat) ? payload.coreChat : [];
     // Recall-side always-inject set is horizon-adjusted (seqCutoffFrom)
@@ -7509,6 +7897,7 @@ async function runLLMDrivenRecall(context, store, payload) {
             alwaysInjectIds,
             worldInfoMessages,
             runtimeWorldInfo,
+            excludedWorldInfoContents,
             forceWorldInfoResimulate,
             abortSignal,
             recallRunToken,
@@ -7575,6 +7964,7 @@ async function runLLMDrivenRecall(context, store, payload) {
             alwaysInjectIds,
             worldInfoMessages,
             runtimeWorldInfo,
+            excludedWorldInfoContents,
             forceWorldInfoResimulate,
             abortSignal,
             recallRunToken,
@@ -8288,8 +8678,8 @@ async function injectMemoryPrompts(context, payload) {
     latestRecallSnapshot = anchor
         ? {
             chatKey,
+            anchorChatIndex: anchor.chatIndex,
             anchorFloor: anchor.floor,
-            anchorPlayableFloor: anchor.playableFloor,
             anchorAssistantFloor: anchor.assistantFloor,
             anchorHash: anchor.hash,
             blocks: structuredClone(blocks),
@@ -9302,12 +9692,16 @@ export function getMemorySettingsView(context) {
 export async function saveMemoryAdvancedSettings(context, values, scope, expectedAvatar) {
     const settings = getSettings();
     const rawValues = values && typeof values === 'object' ? values : {};
-    const preparedValues = Object.prototype.hasOwnProperty.call(rawValues, 'toolCallRetryMax')
-        ? {
-            ...rawValues,
-            toolCallRetryMax: normalizeToolCallRetryMax(rawValues.toolCallRetryMax, defaultSettings.toolCallRetryMax),
-        }
-        : rawValues;
+    const preparedValues = { ...rawValues };
+    if (Object.prototype.hasOwnProperty.call(rawValues, 'toolCallRetryMax')) {
+        preparedValues.toolCallRetryMax = normalizeToolCallRetryMax(rawValues.toolCallRetryMax, defaultSettings.toolCallRetryMax);
+    }
+    if (Object.prototype.hasOwnProperty.call(rawValues, 'extractMaxContinuations')) {
+        preparedValues.extractMaxContinuations = normalizeExtractMaxContinuations(
+            rawValues.extractMaxContinuations,
+            defaultSettings.extractMaxContinuations,
+        );
+    }
     const normalized = normalizeAdvancedSettings(preparedValues, settings);
     if (scope === 'character') {
         const info = getAdvancedScopeInfo(context, settings);
@@ -10185,7 +10579,7 @@ async function refreshMemoryStoreCacheFromFloorState(runtimeContext, chatKey) {
  * `eventSource.emit`), so `refreshMemoryStoreCacheFromFloorState` replays
  * the post-truncate / post-swipe log.
  */
-async function applyMutationInvalidationImpl(fromSeq = null, { scheduleReplay = false, kind = 'delete' } = {}) {
+async function applyMutationInvalidationImpl(fromSeq = null, { scheduleReplay = false, kind = 'delete', fromChatIndex = null } = {}) {
     const liveContext = getContext();
     const chatKey = getChatKey(liveContext);
     if (!chatKey || chatKey === 'invalid_target') {
@@ -10195,8 +10589,15 @@ async function applyMutationInvalidationImpl(fromSeq = null, { scheduleReplay = 
     const normalizedFromSeq = Number.isFinite(Number(fromSeq)) && Number(fromSeq) > 0
         ? Math.max(1, Math.floor(Number(fromSeq)))
         : null;
+    const normalizedFromChatIndex = Number.isInteger(fromChatIndex) && fromChatIndex >= 0
+        ? fromChatIndex
+        : null;
     const isCurrentChat = getChatKey(liveContext) === chatKey;
-    const preserveLatestRecallSnapshot = shouldPreserveLatestRecallSnapshotForAssistantMutation(liveContext, normalizedFromSeq);
+    const preserveLatestRecallSnapshot = shouldPreserveLatestRecallSnapshotForAssistantMutation(
+        liveContext,
+        normalizedFromSeq,
+        normalizedFromChatIndex,
+    );
     if (!preserveLatestRecallSnapshot) {
         latestRecallSnapshot = null;
     }
@@ -10336,9 +10737,9 @@ function applyMutationInvalidation(fromSeq = null, opts = {}) {
 //   'refresh': fromSeq's content changed in place (swipe / continue /
 //              append / appendfinal). That seq needs to be re-extracted
 //              against the new text, so we also flag a rerun.
-function scheduleMutationInvalidation(fromSeq, kind = 'delete') {
+function scheduleMutationInvalidation(fromSeq, kind = 'delete', fromChatIndex = null) {
     queueMicrotask(() => {
-        applyMutationInvalidation(fromSeq, { scheduleReplay: true, kind })
+        applyMutationInvalidation(fromSeq, { scheduleReplay: true, kind, fromChatIndex })
             .catch(error => {
                 console.error(`[${MODULE_NAME}] applyMutationInvalidation failed`, error);
             });
@@ -10659,12 +11060,20 @@ jQuery(async () => {
     // `pendingMutationInvalidation` — see `_handleWiBeforeScan`.
     context.eventSource.on(context.eventTypes.MESSAGE_DELETED, (_messageCount, mutationMeta) => {
         const runtimeContext = getContext();
-        const assistantFromSeq = Number(mutationMeta?.deletedAssistantSeqFrom || 0);
-        const playableFromSeq = Number(mutationMeta?.deletedPlayableSeqFrom || 0);
-        const fromSeq = Number.isFinite(assistantFromSeq) && assistantFromSeq > 0
-            ? assistantFromSeq
-            : findAssistantSeqFromPlayableSeq(runtimeContext, playableFromSeq);
-        scheduleMutationInvalidation(fromSeq, 'delete');
+        const deletedFromIndex = Number.isInteger(mutationMeta?.deletedFromIndex) && mutationMeta.deletedFromIndex >= 0
+            ? mutationMeta.deletedFromIndex
+            : null;
+        let fromSeq = null;
+        if (deletedFromIndex !== null) {
+            fromSeq = findFirstAffectedAssistantSeqAfterDeletion(runtimeContext, deletedFromIndex);
+        } else {
+            const assistantFromSeq = Number(mutationMeta?.deletedAssistantSeqFrom || 0);
+            const playableFromSeq = Number(mutationMeta?.deletedPlayableSeqFrom || 0);
+            fromSeq = Number.isFinite(assistantFromSeq) && assistantFromSeq > 0
+                ? assistantFromSeq
+                : findAssistantSeqFromPlayableSeq(runtimeContext, playableFromSeq);
+        }
+        scheduleMutationInvalidation(fromSeq, 'delete', deletedFromIndex);
     });
     if (context.eventTypes.MESSAGE_SWIPED) {
         context.eventSource.on(context.eventTypes.MESSAGE_SWIPED, (messageId, _meta) => {
@@ -10674,7 +11083,8 @@ jQuery(async () => {
             // type='first_message' filter in the MESSAGE_RECEIVED branch below.
             if (Number(messageId) === 0) return;
             const fromSeq = findAffectedAssistantSeqFromMessageIndex(getContext(), messageId);
-            scheduleMutationInvalidation(fromSeq, 'refresh');
+            const fromChatIndex = Number.isInteger(Number(messageId)) && Number(messageId) >= 0 ? Number(messageId) : null;
+            scheduleMutationInvalidation(fromSeq, 'refresh', fromChatIndex);
         });
     }
     if (context.eventTypes.MESSAGE_RECEIVED) {
@@ -10684,7 +11094,8 @@ jQuery(async () => {
                 return;
             }
             const fromSeq = findAffectedAssistantSeqFromMessageIndex(getContext(), messageId);
-            scheduleMutationInvalidation(fromSeq, 'refresh');
+            const fromChatIndex = Number.isInteger(Number(messageId)) && Number(messageId) >= 0 ? Number(messageId) : null;
+            scheduleMutationInvalidation(fromSeq, 'refresh', fromChatIndex);
         });
     }
     context.eventSource.on(context.eventTypes.CHAT_CHANGED, async () => {
@@ -10696,6 +11107,16 @@ jQuery(async () => {
         // updates.
         const runtimeContext = getContext();
         const newChatKey = getChatKey(runtimeContext);
+        evictInactiveMemoryCaches({
+            activeChatKey: newChatKey,
+            memoryStoreCache,
+            memoryStoreTargets,
+            rollbackHistoryCache,
+            memoryLoadTasks,
+            extractionTimers,
+            scheduledExtractionSingleFlightStates,
+            clearCachedMeta,
+        });
         if (newChatKey && newChatKey !== 'invalid_target') {
             try {
                 await refreshMemoryStoreCacheFromFloorState(runtimeContext, newChatKey);

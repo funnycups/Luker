@@ -11,10 +11,11 @@ import multer from 'multer';
 import request from 'supertest';
 
 import { ENDPOINT_HARNESSES, makeEndpointHarness } from '../harness/endpoint-harness.js';
-import { router as charactersRouter, diskCache } from '../../../src/endpoints/characters.js';
+import { diskCache } from '../../../src/characters/cache.js';
+import { router as charactersRouter } from '../../../src/endpoints/characters.js';
 import { router as chatsRouter } from '../../../src/endpoints/chats.js';
 import { getChatRepo, getWorldInfoRepo } from '../../../src/storage/index.js';
-import { read as readCardChunk, write as writeCardChunk } from '../../../src/character-card-parser.js';
+import { read as readCardChunk, stripCharacterMetadata, write as writeCardChunk } from '../../../src/character-card-parser.js';
 import { getFileVersion } from '../../../src/storage/file-version.js';
 
 // Minimal PNG-with-V2-card payload — characters.js will accept whatever
@@ -241,6 +242,7 @@ describe.each(ENDPOINT_HARNESSES)('character endpoints coordination, ConflictErr
                 app.use('/api/characters/create', upload);
                 app.use('/api/characters/edit', upload);
                 app.use('/api/characters/edit-avatar', upload);
+                app.use('/api/characters/import', upload);
                 app.use('/api/characters', (_req, _res, next) => {
                     next();
                     if (onRouteEntered) {
@@ -621,5 +623,98 @@ describe.each(ENDPOINT_HARNESSES)('character endpoints coordination, ConflictErr
         } finally {
             fs.chmodSync(harness.dirs.characters, 0o700);
         }
+    });
+
+    test('/delete, /import, and /export preserve legacy error status codes and clean up temp uploads', async () => {
+        for (const badAvatar of ['.', '..', 'foo\\bar.png']) {
+            await request(harness.server)
+                .post('/api/characters/delete')
+                .send({ avatar_url: badAvatar })
+                .expect(403);
+        }
+        await request(harness.server)
+            .post('/api/characters/delete')
+            .send({ avatar_url: 'Missing.png' })
+            .expect(400);
+
+        const unsupportedImportRes = await request(harness.server)
+            .post('/api/characters/import')
+            .field('file_type', 'txt')
+            .attach('avatar', Buffer.from('plain text'), 'note.txt')
+            .expect(200);
+        expect(unsupportedImportRes.body).toEqual({ error: true });
+        expect(fs.readdirSync(uploadsDir)).toEqual([]);
+
+        const scalarYamlRes = await request(harness.server)
+            .post('/api/characters/import')
+            .field('file_type', 'yaml')
+            .attach('avatar', Buffer.from('just a scalar'), 'bad.yaml')
+            .expect(200);
+        expect(scalarYamlRes.body).toEqual({ error: true });
+        expect(fs.readdirSync(uploadsDir)).toEqual([]);
+
+        await request(harness.server)
+            .post('/api/characters/import')
+            .field('file_type', 'json')
+            .attach('avatar', Buffer.from('{}'), 'empty.json')
+            .expect(400);
+        expect(fs.readdirSync(uploadsDir)).toEqual([]);
+
+        fs.mkdirSync(harness.dirs.characters, { recursive: true });
+        fs.writeFileSync(path.join(harness.dirs.characters, 'Corrupt.png'), 'not-a-png');
+        const strippedPng = stripCharacterMetadata(fs.readFileSync(hygieneSeedPngPath));
+        fs.writeFileSync(path.join(harness.dirs.characters, 'NoMeta.png'), strippedPng);
+
+        await request(harness.server)
+            .post('/api/characters/export')
+            .send({ avatar_url: 'Corrupt.png', format: 'json' })
+            .expect(400);
+        await request(harness.server)
+            .post('/api/characters/export')
+            .send({ avatar_url: 'NoMeta.png', format: 'json' })
+            .expect(400);
+        await request(harness.server)
+            .post('/api/characters/export')
+            .send({ avatar_url: 'Missing.png', format: 'json' })
+            .expect(404);
+        await request(harness.server)
+            .post('/api/characters/export')
+            .send({ avatar_url: 'Corrupt.png', format: 'png' })
+            .expect(500);
+    });
+
+    test('/create and /import reject dot, whitespace, and unsanitizable stems with 400 and leave no files or uploads', async () => {
+        for (const badFileName of ['.', '..', '   ']) {
+            const createBadFileRes = await request(harness.server)
+                .post('/api/characters/create')
+                .field('ch_name', 'Alice')
+                .field('file_name', badFileName)
+                .attach('avatar', hygieneSeedPngPath);
+            expect(createBadFileRes.status).toBe(400);
+            expect(fs.readdirSync(uploadsDir)).toEqual([]);
+        }
+
+        for (const badChName of ['.', '..', '???']) {
+            const createBadChRes = await request(harness.server)
+                .post('/api/characters/create')
+                .send({ ch_name: badChName });
+            expect(createBadChRes.status).toBe(400);
+        }
+
+        for (const badJsonName of ['.', '..', '???']) {
+            const v2Payload = JSON.stringify({
+                spec: 'chara_card_v2',
+                spec_version: '2.0',
+                data: { name: badJsonName, description: 'invalid' },
+            });
+            const importBadRes = await request(harness.server)
+                .post('/api/characters/import')
+                .field('file_type', 'json')
+                .attach('avatar', Buffer.from(v2Payload, 'utf8'), 'bad.json');
+            expect(importBadRes.status).toBe(400);
+            expect(fs.readdirSync(uploadsDir)).toEqual([]);
+        }
+
+        expect(fs.existsSync(harness.dirs.characters) ? fs.readdirSync(harness.dirs.characters) : []).toEqual([]);
     });
 });

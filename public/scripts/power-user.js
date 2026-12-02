@@ -36,7 +36,18 @@ import {
 } from '../script.js';
 import { hasActiveSource, hasKeepAliveHold, subscribeActivityGuard } from './activity-guard.js';
 import { createMobileKeepAliveController, selectRandomCharacter } from './lib/mobile-keep-alive-controller.js';
+import { accountLocalStorage } from './lens-shared/current-account.js';
+import {
+    createSettingsPreferenceAppliers,
+    getNotificationEnvironment,
+    isOnboardingCompleted,
+    markOnboardingCompleted,
+    normalizeOnboardingCompleted,
+    NOTIFICATION_PERMISSION_STORAGE_KEY,
+} from './lib/settings-onboarding-state.js';
 import { getPipViewStatus, updatePipView } from './luker-pip-view.js';
+import { DEFAULT_IMPERSONATE_SETTINGS, normalizeImpersonateSettings } from './impersonate-core.js';
+import { initImpersonateSettingsUi, syncImpersonateSettingsUi } from './impersonate.js';
 import { isMobile, initMovingUI, favsToHotswap, shouldSendOnEnter, autoFitSendTextAreaDebounced } from './RossAscends-mods.js';
 import {
     getActiveKeepAliveMode,
@@ -78,8 +89,10 @@ import { ARGUMENT_TYPE, SlashCommandArgument, SlashCommandNamedArgument } from '
 import { AUTOCOMPLETE_SELECT_KEY, AUTOCOMPLETE_STATE, AUTOCOMPLETE_WIDTH } from './autocomplete/AutoComplete.js';
 import { didMobileLayoutWidthChange, isWorldInfoEditorInputFocused } from './browser-fixes.js';
 import { SlashCommandEnumValue, enumTypes } from './slash-commands/SlashCommandEnumValue.js';
+import { classifyThemeLuminance } from './theme-luminance.js';
 import { commonEnumProviders, enumIcons } from './slash-commands/SlashCommandCommonEnumsProvider.js';
-import { POPUP_TYPE, callGenericPopup, fixToastrForDialogs } from './popup.js';
+import { Popup, POPUP_TYPE, callGenericPopup, fixToastrForDialogs } from './popup.js';
+import { createCodeEditor } from './lib/code-editor.js';
 import { loadSystemPrompts } from './sysprompt.js';
 import { fuzzySearchCategories } from './filters.js';
 import { accountStorage } from './util/AccountStorage.js';
@@ -96,6 +109,7 @@ import { getBackgroundPath, isCustomBackgroundUrl } from './backgrounds.js';
 import { downloadCurrentSelfProfileReport, setSelfProfilerPreference, syncSelfProfilerEnabled } from './self-profiler.js';
 import { registerDebugMenuAction, setDebugMenuToggleState } from './debug-export.js';
 import { isSummaryResourceEntry, readNamedDocument, readPresetDocument } from './named-resource-read.js';
+import { hydrateSummaryTemplateList, trackPresetApplication } from './util/preset-hydration.js';
 import { persona_description_positions as _persona_description_positions } from './personas.js';
 
 export const toastPositionClasses = [
@@ -237,7 +251,7 @@ export const power_user = {
     luker_mobile_keep_alive_web_audio_enabled: false,
     luker_mobile_keep_alive_web_pip_enabled: false,
     luker_open_external_links_in_browser: true,
-    luker_check_beta_updates: true,
+    luker_onboarding_completed: [],
     hotswap_enabled: true,
     timer_enabled: true,
     timestamps_enabled: true,
@@ -253,6 +267,7 @@ export const power_user = {
     prefer_character_jailbreak: true,
     quick_continue: false,
     quick_impersonate: false,
+    impersonate: { ...DEFAULT_IMPERSONATE_SETTINGS },
     continue_on_send: false,
     trim_spaces: true,
     relaxed_api_urls: false,
@@ -416,14 +431,170 @@ async function patchThemeOnServer(name, patch) {
     return await response.json();
 }
 
+const customCssEditorController = {
+    value: '',
+    readOnly: false,
+    /** @type {any} */
+    handle: null,
+    /** @type {Promise<any> | null} */
+    mountPromise: null,
+    /** @type {any} */
+    maximizedHandle: null,
+
+    getHost() {
+        return typeof document !== 'undefined' ? document.getElementById('customCSS') : null;
+    },
+
+    syncHostAttrs() {
+        const host = this.getHost();
+        if (!host) return;
+        const flag = Boolean(this.readOnly);
+        host.dataset.readonly = String(flag);
+        host.setAttribute('aria-disabled', String(flag));
+        host.setAttribute('aria-readonly', String(flag));
+        host.classList.toggle('is-readonly', flag);
+    },
+
+    ensureMounted() {
+        if (this.handle) return Promise.resolve(this.handle);
+        if (this.mountPromise) return this.mountPromise;
+        const host = this.getHost();
+        if (!host) return Promise.resolve(null);
+        this.syncHostAttrs();
+        this.mountPromise = createCodeEditor(host, {
+            value: this.value,
+            language: 'css',
+            tabSize: 2,
+            readOnly: this.readOnly,
+            theme: 'auto',
+            ariaLabel: t`Custom CSS`,
+            onChange: (next) => {
+                if (themeManager.isBuiltin(power_user.theme) || themeManager.isActiveThemeBuiltin()) {
+                    return;
+                }
+                this.value = next;
+                power_user.custom_css = next;
+            },
+        }).then((handle) => {
+            if (!handle) {
+                this.mountPromise = null;
+                return null;
+            }
+            this.handle = handle;
+            handle.setValue(this.value, { resetHistory: true });
+            handle.setReadOnly(this.readOnly);
+            requestAnimationFrame(() => handle.requestMeasure());
+            return handle;
+        }).catch((err) => {
+            this.mountPromise = null;
+            console.error('[power-user] Failed to mount custom CSS CodeMirror editor:', err);
+            if (typeof toastr !== 'undefined') {
+                toastr.error(String(err?.message || err), t`Custom CSS`);
+            }
+            return null;
+        });
+        return this.mountPromise;
+    },
+
+    setValue(next, opts = {}) {
+        const str = String(next ?? '');
+        this.value = str;
+        const resetHistory = Boolean(opts?.resetHistory);
+        if (this.handle && (resetHistory || this.handle.getValue() !== str)) {
+            this.handle.setValue(str, opts);
+        }
+        if (this.maximizedHandle && (resetHistory || this.maximizedHandle.getValue() !== str)) {
+            this.maximizedHandle.setValue(str, opts);
+        }
+    },
+
+    setReadOnly(flag) {
+        this.readOnly = Boolean(flag);
+        this.syncHostAttrs();
+        this.handle?.setReadOnly(this.readOnly);
+        this.maximizedHandle?.setReadOnly(this.readOnly);
+    },
+
+    async focus() {
+        const handle = await this.ensureMounted();
+        handle?.focus();
+    },
+
+    onDrawerOpened() {
+        if (!this.handle) {
+            void this.ensureMounted();
+        } else {
+            requestAnimationFrame(() => this.handle?.requestMeasure());
+        }
+    },
+};
+
+function openCustomCssMaximizeModal() {
+    if (themeManager.isBuiltin(power_user.theme) || themeManager.isActiveThemeBuiltin()) {
+        return;
+    }
+    const wrapper = document.createElement('div');
+    wrapper.className = 'luker_custom_css_modal_editor';
+    const controller = new AbortController();
+    let modalHandle = null;
+
+    const cleanup = () => {
+        controller.abort();
+        if (modalHandle) {
+            if (customCssEditorController.maximizedHandle === modalHandle) {
+                customCssEditorController.maximizedHandle = null;
+            }
+            modalHandle.destroy();
+            modalHandle = null;
+        }
+    };
+
+    const popup = new Popup(wrapper, POPUP_TYPE.TEXT, '', {
+        wide: true,
+        large: true,
+        onOpen: () => {
+            void createCodeEditor(wrapper, {
+                value: String(power_user.custom_css ?? ''),
+                language: 'css',
+                tabSize: 2,
+                readOnly: false,
+                theme: 'auto',
+                ariaLabel: t`Custom CSS`,
+                signal: controller.signal,
+                onChange: (next) => {
+                    if (themeManager.isBuiltin(power_user.theme) || themeManager.isActiveThemeBuiltin()) {
+                        return;
+                    }
+                    customCssEditorController.value = next;
+                    power_user.custom_css = next;
+                },
+            }).then((handle) => {
+                if (!handle || controller.signal.aborted) {
+                    handle?.destroy();
+                    return;
+                }
+                modalHandle = handle;
+                customCssEditorController.maximizedHandle = handle;
+                handle.focus();
+            }).catch((err) => {
+                if (controller.signal.aborted) return;
+                console.error('[power-user] Failed to mount maximized custom CSS CodeMirror editor:', err);
+                if (typeof toastr !== 'undefined') {
+                    toastr.error(String(err?.message || err), t`Custom CSS`);
+                }
+            });
+        },
+        onClose: cleanup,
+    });
+
+    void popup.show().finally(cleanup);
+}
+
 const themeManager = createThemeManager({
     patchTheme: patchThemeOnServer,
     onCustomCssApplied: (cssText) => {
         const next = String(cssText ?? '');
-        const $textarea = $('#customCSS');
-        if ($textarea.length && $textarea.val() !== next) {
-            $textarea.val(next);
-        }
+        customCssEditorController.setValue(next);
         themeManager.applyCustomStyleTag(next);
         refreshComposerDraftLayout();
         syncIosSystemBarsColor();
@@ -709,7 +880,15 @@ function syncIosSystemBarsColor() {
     }
 }
 
+function syncThemeLuminance() {
+    if (typeof document === 'undefined' || !document.documentElement) {
+        return;
+    }
+    document.documentElement.dataset.themeLuminance = classifyThemeLuminance(getEffectiveThemeColor());
+}
+
 function syncThemeChromeColors() {
+    syncThemeLuminance();
     syncMetaThemeColor();
     syncAndroidSystemBarsColor();
     syncIosSystemBarsColor();
@@ -851,63 +1030,74 @@ async function chooseWebKeepAliveMode(onPipChosen) {
     return null;
 }
 
-async function applyMobileKeepAliveFromUser(checked) {
-    if (!checked) {
-        // A generation-scoped mode may already be held for an in-flight
-        // generation; shut it down explicitly so a generation that ends with
-        // the setting off doesn't leave the mode active.
-        cancelScopedKeepAliveDeactivateTimer();
-        // Clear the saved choice before the mode teardown so the PiP leave
-        // event cannot briefly surface the restore button.
-        const platform = getKeepAlivePlatform();
-        if (platform === 'android') {
-            power_user.luker_mobile_keep_alive_android_enabled = false;
-            saveSettingsDebounced();
-        } else if (platform === 'harmony') {
-            power_user.luker_mobile_keep_alive_harmony_enabled = false;
-            saveSettingsDebounced();
-        } else if (platform === 'ios') {
-            power_user.luker_mobile_keep_alive_ios_enabled = false;
-            saveSettingsDebounced();
-        } else if (platform === 'web') {
-            power_user.luker_mobile_keep_alive_web_audio_enabled = false;
-            power_user.luker_mobile_keep_alive_web_pip_enabled = false;
-            saveSettingsDebounced();
-        }
-        setPipPrimingEnabled(false);
-        try { await setKeepAliveMode('off'); } catch (_) { /* noop */ }
+export { getNotificationEnvironment, isOnboardingCompleted, markOnboardingCompleted };
+
+export function syncMessageNotificationUi() {
+    $('#message_complete_notification').prop('checked', !!power_user.message_complete_notification);
+    $('#message_complete_notification_detail_mode').val(power_user.message_complete_notification_detail_mode);
+    $('#message_complete_notification_detail_mode').prop('disabled', !power_user.message_complete_notification);
+}
+
+const settingsPreferenceAppliers = createSettingsPreferenceAppliers({
+    getPowerUser: () => power_user,
+    normalizeMessageNotificationDetailMode: (value) => normalizeMessageNotificationDetailMode(value),
+    syncMessageNotificationUi,
+    syncMobileKeepAliveUiControls: () => {
         syncMobileKeepAliveCheckbox();
         syncPipReopenBanner();
+    },
+    cancelScopedKeepAliveDeactivateTimer: () => cancelScopedKeepAliveDeactivateTimer(),
+    setKeepAliveMode: (...args) => setKeepAliveMode(...args),
+    setPipPrimingEnabled: (...args) => setPipPrimingEnabled(...args),
+    releasePipKeepAlive: (...args) => releasePipKeepAlive(...args),
+    saveSettings: (...args) => saveSettings(...args),
+    saveSettingsDebounced: (...args) => saveSettingsDebounced(...args),
+    notifyWarning: (message) => toastr.warning(message),
+    translate: (key) => translate(key),
+});
+
+export const applyMessageNotificationPreference = (options) =>
+    settingsPreferenceAppliers.applyMessageNotificationPreference(options);
+
+export const applyMobileKeepAliveChoice = (options) =>
+    settingsPreferenceAppliers.applyMobileKeepAliveChoice(options);
+
+async function applyMobileKeepAliveFromUser(checked) {
+    const platform = getKeepAlivePlatform();
+    if (!checked) {
+        await applyMobileKeepAliveChoice({
+            platform,
+            choice: 'off',
+            markCompleted: true,
+            persistMode: 'debounced',
+        });
         return;
     }
 
-    if (getKeepAlivePlatform() === 'android') {
+    if (platform === 'android') {
         try {
-            await setKeepAliveMode('android');
-            power_user.luker_mobile_keep_alive_android_enabled = true;
-            saveSettingsDebounced();
+            await applyMobileKeepAliveChoice({
+                platform: 'android',
+                choice: 'android',
+                markCompleted: true,
+                persistMode: 'debounced',
+            });
         } catch (error) {
             console.warn('[Luker] Failed to enable Android keep-alive', error);
             power_user.luker_mobile_keep_alive_android_enabled = false;
             saveSettingsDebounced();
+            syncMobileKeepAliveCheckbox();
         }
-        syncMobileKeepAliveCheckbox();
         return;
     }
 
-    if (getKeepAlivePlatform() === 'harmony') {
-        // Takes effect on the next generation, like web audio mode.
-        power_user.luker_mobile_keep_alive_harmony_enabled = true;
-        saveSettingsDebounced();
-        syncMobileKeepAliveCheckbox();
-        return;
-    }
-
-    if (getKeepAlivePlatform() === 'ios') {
-        // Takes effect on the next GENERATION_STARTED, like the HarmonyOS lease.
-        power_user.luker_mobile_keep_alive_ios_enabled = true;
-        saveSettingsDebounced();
-        syncMobileKeepAliveCheckbox();
+    if (platform === 'harmony' || platform === 'ios') {
+        await applyMobileKeepAliveChoice({
+            platform,
+            choice: platform,
+            markCompleted: true,
+            persistMode: 'debounced',
+        });
         return;
     }
 
@@ -918,7 +1108,7 @@ async function applyMobileKeepAliveFromUser(checked) {
     let pipAttempt = null;
     const desired = await chooseWebKeepAliveMode(() => {
         pipAttempt = setKeepAliveMode('pip');
-        // Rejection is handled below once the popup has closed.
+        // Rejection is handled inside applyMobileKeepAliveChoice once the popup closes.
         pipAttempt.catch(() => { /* noop */ });
     });
     if (!desired) {
@@ -926,32 +1116,13 @@ async function applyMobileKeepAliveFromUser(checked) {
         syncMobileKeepAliveCheckbox();
         return;
     }
-    if (desired === 'pip') {
-        try {
-            await (pipAttempt ?? setKeepAliveMode('pip'));
-            power_user.luker_mobile_keep_alive_web_audio_enabled = false;
-            power_user.luker_mobile_keep_alive_web_pip_enabled = true;
-            saveSettingsDebounced();
-        } catch (_error) {
-            // Keep the choice: the next trusted tap on a generation button
-            // retries, and the session now falls back to the silent video.
-            power_user.luker_mobile_keep_alive_web_audio_enabled = false;
-            power_user.luker_mobile_keep_alive_web_pip_enabled = true;
-            saveSettingsDebounced();
-            toastr.warning(t`Picture-in-Picture did not open. Send a message or tap the restore button to try again.`);
-        }
-        setPipPrimingEnabled(true);
-    } else {
-        // audio: just flag the setting on. The next generation enters
-        // audio mode automatically; nothing should happen right now.
-        power_user.luker_mobile_keep_alive_web_audio_enabled = true;
-        power_user.luker_mobile_keep_alive_web_pip_enabled = false;
-        setPipPrimingEnabled(false);
-        releasePipKeepAlive();
-        saveSettingsDebounced();
-    }
-    syncMobileKeepAliveCheckbox();
-    syncPipReopenBanner();
+    await applyMobileKeepAliveChoice({
+        platform: 'web',
+        choice: desired,
+        pipAttempt,
+        markCompleted: true,
+        persistMode: 'debounced',
+    });
 }
 
 function shouldSuppressBackgroundNotification() {
@@ -1016,7 +1187,7 @@ function resolveNotificationSpeakerName(explicitName = '') {
     return '';
 }
 
-async function ensureMessageNotificationPermission() {
+export async function ensureMessageNotificationPermission() {
     if (canUseIOSBridgeNotifications()) {
         try {
             return await window.LukerIOS.requestNotificationPermission() === true;
@@ -1996,18 +2167,13 @@ function syncThemeActionControls() {
         .toggleClass('disabled', builtin)
         .attr('aria-disabled', String(builtin));
     $('#customCSS_builtin_notice').toggleClass('displayNone', !builtin);
-    $('#customCSS')
-        .prop('disabled', builtin)
-        .prop('readonly', builtin);
-    $('.editor_maximize[data-for="customCSS"]').toggleClass('displayNone', builtin);
+    customCssEditorController.setReadOnly(builtin);
+    $('#customCSS_maximize').toggleClass('displayNone', builtin);
 }
 
 function applyCustomCSS() {
     const cssText = power_user.custom_css;
-    const $textarea = $('#customCSS');
-    if ($textarea.length && $textarea.val() !== cssText) {
-        $textarea.val(cssText);
-    }
+    customCssEditorController.setValue(cssText, { resetHistory: true });
     themeManager.applyCustomStyleTag(cssText);
     refreshComposerDraftLayout();
     syncThemeActionControls();
@@ -2342,6 +2508,22 @@ async function applyTheme(name) {
 
 let movingUIPresetSelectionToken = 0;
 let contextPresetSelectionToken = 0;
+let allContextPresetsHydratePromise = null;
+
+export async function ensureAllContextPresetsHydrated({ concurrency } = {}) {
+    if (!context_presets.some(isSummaryResourceEntry)) {
+        return;
+    }
+    if (!allContextPresetsHydratePromise) {
+        allContextPresetsHydratePromise = hydrateSummaryTemplateList(context_presets, {
+            readDocument: (name, opts) => readPresetDocument('context', name, opts),
+            concurrency,
+        }).finally(() => {
+            allContextPresetsHydratePromise = null;
+        });
+    }
+    await allContextPresetsHydratePromise;
+}
 
 async function applyMovingUIPreset(name) {
     const selectionToken = ++movingUIPresetSelectionToken;
@@ -2549,6 +2731,8 @@ export async function loadPowerUserSettings(settings, data) {
         Object.assign(power_user, powerUserSnapshot);
     }
     power_user.message_complete_notification_detail_mode = normalizeMessageNotificationDetailMode(power_user.message_complete_notification_detail_mode);
+    power_user.luker_onboarding_completed = normalizeOnboardingCompleted(power_user.luker_onboarding_completed);
+    power_user.impersonate = normalizeImpersonateSettings(power_user.impersonate);
 
     if (power_user.stscript === undefined) {
         power_user.stscript = defaultStscript;
@@ -2640,9 +2824,13 @@ export async function loadPowerUserSettings(settings, data) {
     $('#trim_spaces').prop('checked', power_user.trim_spaces);
     $('#continue_on_send').prop('checked', power_user.continue_on_send);
     $('#quick_continue').prop('checked', power_user.quick_continue);
-    $('#quick_impersonate').prop('checked', power_user.quick_continue);
+    $('#quick_impersonate').prop('checked', power_user.quick_impersonate);
     $('#mes_continue').css('display', power_user.quick_continue ? '' : 'none');
     $('#mes_impersonate').css('display', power_user.quick_impersonate ? '' : 'none');
+    syncImpersonateSettingsUi({
+        context: globalThis.Luker?.getContext?.() ?? null,
+        powerUser: power_user,
+    });
     $('#gestures-checkbox').prop('checked', power_user.gestures);
     $('#gestures-checkbox').closest('label.checkbox_label').toggle(isMobile());
     $('#arrow-key-swipes').prop('checked', power_user.arrow_key_swipes);
@@ -2699,9 +2887,7 @@ export async function loadPowerUserSettings(settings, data) {
     $('#auto_continue_target_length').val(power_user.auto_continue.target_length);
     $('#play_message_sound').prop('checked', power_user.play_message_sound);
     $('#play_sound_unfocused').prop('checked', power_user.play_sound_unfocused);
-    $('#message_complete_notification').prop('checked', power_user.message_complete_notification);
-    $('#message_complete_notification_detail_mode').val(power_user.message_complete_notification_detail_mode);
-    $('#message_complete_notification_detail_mode').prop('disabled', !power_user.message_complete_notification);
+    syncMessageNotificationUi();
     $('#never_resize_avatars').prop('checked', power_user.never_resize_avatars);
     $('#fast_token_preview').prop('checked', power_user.fast_token_preview);
     $('#show_card_avatar_urls').prop('checked', power_user.show_card_avatar_urls);
@@ -2712,7 +2898,6 @@ export async function loadPowerUserSettings(settings, data) {
     $('#hotswapEnabled').prop('checked', power_user.hotswap_enabled);
     $('#immersiveKeepTopBar').prop('checked', power_user.immersive_mode_keep_top_bar);
     syncMobileKeepAliveUi();
-    $('#luker_check_beta_updates').prop('checked', power_user.luker_check_beta_updates !== false);
     $('#messageTimerEnabled').prop('checked', power_user.timer_enabled);
     $('#messageTimestampsEnabled').prop('checked', power_user.timestamps_enabled);
     $('#messageModelIconEnabled').prop('checked', power_user.timestamp_model_icon);
@@ -3044,81 +3229,83 @@ async function loadContextSettings() {
         $('#context_presets').append(option);
     });
 
-    $('#context_presets').on('change', async function () {
+    $('#context_presets').on('change', function () {
         const selectionToken = ++contextPresetSelectionToken;
         const name = String($(this).find(':selected').text());
-        let preset = context_presets.find(x => x.name === name);
+        return trackPresetApplication('context', (async () => {
+            let preset = context_presets.find(x => x.name === name);
 
-        if (!preset) {
-            return;
-        }
-
-        if (isSummaryResourceEntry(preset)) {
-            try {
-                const fetched = await readPresetDocument('context', name);
-                if (selectionToken !== contextPresetSelectionToken) {
-                    return;
-                }
-                if (!fetched || typeof fetched !== 'object' || Array.isArray(fetched)) {
-                    throw new Error(`Context template "${name}" payload is not a JSON object`);
-                }
-                const stamped = typeof fetched.name === 'string' && fetched.name
-                    ? fetched
-                    : { ...fetched, name };
-                const idx = context_presets.findIndex(x => x.name === name);
-                if (idx !== -1) {
-                    context_presets[idx] = stamped;
-                }
-                preset = stamped;
-            } catch (error) {
-                console.error(`Failed to load context template "${name}"`, error);
-                toastr.error(t`Failed to load template.`);
+            if (!preset) {
                 return;
             }
-        }
 
-        // Migrate story string to add missing fields
-        autoFixStoryString(preset);
-
-        power_user.context.preset = name;
-
-        contextControls.forEach(control => {
-            const presetValue = preset[control.property] ?? control.defaultValue;
-
-            if (presetValue !== undefined) {
-                if (control.isGlobalSetting) {
-                    power_user[control.property] = presetValue;
-                } else {
-                    power_user.context[control.property] = presetValue;
-                }
-
-                const $element = $(`#${control.id}`);
-
-                if (control.isCheckbox) {
-                    $element
-                        .prop('checked', control.isGlobalSetting ? power_user[control.property] : power_user.context[control.property])
-                        .trigger('input');
-                } else {
-                    $element.val(control.isGlobalSetting ? power_user[control.property] : power_user.context[control.property]);
-                    $element.trigger('input');
+            if (isSummaryResourceEntry(preset)) {
+                try {
+                    const fetched = await readPresetDocument('context', name);
+                    if (selectionToken !== contextPresetSelectionToken) {
+                        return;
+                    }
+                    if (!fetched || typeof fetched !== 'object' || Array.isArray(fetched)) {
+                        throw new Error(`Context template "${name}" payload is not a JSON object`);
+                    }
+                    const stamped = typeof fetched.name === 'string' && fetched.name
+                        ? fetched
+                        : { ...fetched, name };
+                    const idx = context_presets.findIndex(x => x.name === name);
+                    if (idx !== -1) {
+                        context_presets[idx] = stamped;
+                    }
+                    preset = stamped;
+                } catch (error) {
+                    console.error(`Failed to load context template "${name}"`, error);
+                    toastr.error(t`Failed to load template.`);
+                    return;
                 }
             }
-        });
 
-        if (power_user.instruct.bind_to_context) {
-            // Select matching instruct preset
-            for (const instruct_preset of instruct_presets) {
-                // If instruct preset matches the context template
-                if (instruct_preset.name === name) {
-                    selectInstructPreset(instruct_preset.name, { isAuto: true });
-                    break;
+            // Migrate story string to add missing fields
+            autoFixStoryString(preset);
+
+            power_user.context.preset = name;
+
+            contextControls.forEach(control => {
+                const presetValue = preset[control.property] ?? control.defaultValue;
+
+                if (presetValue !== undefined) {
+                    if (control.isGlobalSetting) {
+                        power_user[control.property] = presetValue;
+                    } else {
+                        power_user.context[control.property] = presetValue;
+                    }
+
+                    const $element = $(`#${control.id}`);
+
+                    if (control.isCheckbox) {
+                        $element
+                            .prop('checked', control.isGlobalSetting ? power_user[control.property] : power_user.context[control.property])
+                            .trigger('input');
+                    } else {
+                        $element.val(control.isGlobalSetting ? power_user[control.property] : power_user.context[control.property]);
+                        $element.trigger('input');
+                    }
+                }
+            });
+
+            if (power_user.instruct.bind_to_context) {
+                // Select matching instruct preset
+                for (const instruct_preset of instruct_presets) {
+                    // If instruct preset matches the context template
+                    if (instruct_preset.name === name) {
+                        selectInstructPreset(instruct_preset.name, { isAuto: true });
+                        break;
+                    }
                 }
             }
-        }
 
-        updateBindModelTemplatesState();
+            updateBindModelTemplatesState();
 
-        saveSettingsDebounced();
+            saveSettingsDebounced();
+        })());
     });
 }
 
@@ -3576,10 +3763,7 @@ async function deriveTheme({ sourceName = power_user.theme, promptForName = true
     }
 
     if (focusCustomCss) {
-        const $textarea = $('#customCSS');
-        if ($textarea.length) {
-            $textarea.trigger('focus');
-        }
+        await customCssEditorController.focus();
     }
 
     toastr.success(t`Created editable copy "${targetName}".`);
@@ -4558,11 +4742,29 @@ jQuery(() => {
         saveSettingsDebounced();
     });
 
-    $('#customCSS').on('input', () => {
-        if (themeManager.isBuiltin(power_user.theme) || themeManager.isActiveThemeBuiltin()) {
-            return;
+    customCssEditorController.syncHostAttrs();
+    const userSettingsBlock = document.getElementById('user-settings-block');
+    if (userSettingsBlock) {
+        if (userSettingsBlock.classList.contains('openDrawer')) {
+            customCssEditorController.onDrawerOpened();
         }
-        power_user.custom_css = String($('#customCSS').val());
+        if (typeof MutationObserver === 'function') {
+            let wasOpen = userSettingsBlock.classList.contains('openDrawer');
+            const drawerObserver = new MutationObserver(() => {
+                const isOpen = userSettingsBlock.classList.contains('openDrawer');
+                if (isOpen && !wasOpen) {
+                    customCssEditorController.onDrawerOpened();
+                }
+                wasOpen = isOpen;
+            });
+            drawerObserver.observe(userSettingsBlock, { attributes: true, attributeFilter: ['class'] });
+        }
+    }
+
+    $('#customCSS_maximize').on('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openCustomCssMaximizeModal();
     });
 
     $('#ui_preset_derive_button').on('click', () => {
@@ -4793,12 +4995,21 @@ jQuery(() => {
     });
 
     $('#message_complete_notification').on('input', async function () {
-        power_user.message_complete_notification = !!$(this).prop('checked');
-        $('#message_complete_notification_detail_mode').prop('disabled', !power_user.message_complete_notification);
-        if (power_user.message_complete_notification) {
+        const enabled = !!$(this).prop('checked');
+        await applyMessageNotificationPreference({
+            enabled,
+            markCompleted: true,
+            persistMode: 'debounced',
+        });
+        if (enabled) {
             await ensureMessageNotificationPermission();
+            const deviceStorage = accountLocalStorage(null);
+            if (canUseIOSBridgeNotifications()) {
+                deviceStorage.setItem(NOTIFICATION_PERMISSION_STORAGE_KEY, 'handled');
+            } else if (deviceStorage.getItem(NOTIFICATION_PERMISSION_STORAGE_KEY) === 'dismissed') {
+                deviceStorage.removeItem(NOTIFICATION_PERMISSION_STORAGE_KEY);
+            }
         }
-        saveSettingsDebounced();
     });
 
     $('#message_complete_notification_detail_mode').on('input', function () {
@@ -5111,11 +5322,6 @@ jQuery(() => {
         pushExternalLinkPolicy(value);
     });
 
-    $('#luker_check_beta_updates').on('change', function () {
-        power_user.luker_check_beta_updates = !!$(this).prop('checked');
-        saveSettingsDebounced();
-    });
-
     $('#prefer_character_prompt').on('input', function () {
         const value = !!$(this).prop('checked');
         power_user.prefer_character_prompt = value;
@@ -5141,11 +5347,12 @@ jQuery(() => {
         saveSettingsDebounced();
     });
 
-    $('#quick_impersonate').on('input', function () {
-        const value = !!$(this).prop('checked');
-        power_user.quick_impersonate = value;
-        $('#mes_impersonate').css('display', value ? '' : 'none');
-        saveSettingsDebounced();
+    initImpersonateSettingsUi({
+        getContextFn: () => globalThis.Luker?.getContext?.() ?? null,
+        powerUser: power_user,
+        saveSettingsDebounced,
+        eventSource,
+        eventTypes: event_types,
     });
 
     $('#trim_spaces').on('input', function () {

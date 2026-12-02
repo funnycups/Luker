@@ -138,6 +138,8 @@ export function createRunView(app) {
                         ? h('img', {
                             src: sec.meta.imageUrl,
                             alt: sec.title || 'Generated image',
+                            loading: 'lazy',
+                            decoding: 'async',
                             style: { maxWidth: '280px', borderRadius: 'var(--lw-r-sm)', border: '1px solid var(--lw-border)' },
                         })
                         : null)))));

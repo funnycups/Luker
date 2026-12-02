@@ -30,7 +30,12 @@ beforeEach(() => {
             return true;
         }),
         getPresetManager: () => ({
-            getCompletionPresetByName: (name) => name === 'GlobalOnly' ? { temperature: 0.9 } : null,
+            getPresetListRaw: () => ({
+                presets: [{ temperature: 0.9, source: 'global' }],
+                preset_names: { GlobalOnly: 0 },
+                settings: {},
+            }),
+            getCompletionPresetByName: (name) => name === 'GlobalOnly' ? { temperature: 0.9, source: 'global' } : null,
         }),
     };
 });
@@ -131,6 +136,37 @@ test('resolveByName: card > global > null', () => {
         expect(resolveCharacterBoundPresetByName(c, 'GlobalOnly').origin).toBe('global');
         expect(resolveCharacterBoundPresetByName(c, 'NoSuch')).toBeNull();
     });
+});
+
+test('resolveByName reads raw global preset store and never leaks another character active card-bound ghost as global', () => {
+    const charB = mockCharacter('CharB.png');
+    const cardAGhostBody = { temperature: 0.35, source: 'card-A-ghost' };
+    const realGlobalBody = { temperature: 0.99, source: 'real-global' };
+
+    // Simulate Character A having active card-bound presets shadowing both a colliding global name
+    // and a card-only name in getCompletionPresetByName(), while getPresetListRaw() holds only true globals.
+    ctx.getPresetManager = () => ({
+        getPresetListRaw: () => ({
+            presets: [realGlobalBody],
+            preset_names: { CollidingName: 0 },
+            settings: {},
+        }),
+        getCompletionPresetByName: (name) => {
+            if (name === 'CollidingName') return cardAGhostBody;
+            if (name === 'CardAOnly') return cardAGhostBody;
+            return null;
+        },
+    });
+
+    const colliding = resolveCharacterBoundPresetByName(charB, 'CollidingName');
+    expect(colliding).toEqual({
+        name: 'CollidingName',
+        preset: realGlobalBody,
+        origin: 'global',
+    });
+
+    // Character A's card-only preset must NEVER appear as a global preset for Character B.
+    expect(resolveCharacterBoundPresetByName(charB, 'CardAOnly')).toBeNull();
 });
 
 test('sibling luker.* fields survive add/update/remove/setDefault writes', async () => {

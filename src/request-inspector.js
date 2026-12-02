@@ -5,6 +5,7 @@ import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { getConfigValue } from './util.js';
 import { ByteBudgetLedger } from './util/byte-budget.js';
+import { redactText, sanitizeUrl } from './util/redact.js';
 import { getGlobalProxyInfo } from './request-proxy.js';
 import {
     ProtocolParseError,
@@ -16,6 +17,7 @@ import {
     toInspectorUsage,
 } from '../public/scripts/lib/protocol-parser/index.js';
 import { getRequestTransientSession } from './transient-sessions.js';
+import { attribute as attributeInspectorEntry } from '../public/scripts/workbench/model/requests.js';
 
 const RING_BUFFER_SIZE = 200;
 // Completed records are diagnostic snapshots, not durable data — 2h covers
@@ -76,6 +78,53 @@ const inspectorLedger = new ByteBudgetLedger(REQUEST_INSPECTOR_BYTE_BUDGET_BYTES
 const buffers = new Map();
 
 /**
+ * Active SSE subscribers for live list updates, keyed by user handle.
+ * Connections live only while a user has the Request Inspector popup open.
+ * @type {Map<string, Set<import('express').Response>>}
+ */
+const sseClients = new Map();
+
+// Keep-alive comment interval for open SSE connections so intermediate
+// proxies / NATs do not drop an idle inspector stream while a user watches it.
+const SSE_HEARTBEAT_INTERVAL_MS = 25 * 1000;
+
+function emitInspectorEvent(handle, eventName, payload) {
+    const h = String(handle || '');
+    if (!h) return;
+    const clients = sseClients.get(h);
+    if (!clients || clients.size === 0) return;
+
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const res of [...clients]) {
+        if (res.writableEnded || res.destroyed) {
+            clients.delete(res);
+            continue;
+        }
+        try {
+            res.write(frame);
+            res.flush?.();
+        } catch {
+            clients.delete(res);
+        }
+    }
+    if (clients.size === 0) {
+        sseClients.delete(h);
+    }
+}
+
+function emitEntryUpsert(entry) {
+    if (!entry?.handle) return;
+    const clients = sseClients.get(entry.handle);
+    if (!clients || clients.size === 0) return;
+    emitInspectorEvent(entry.handle, 'upsert', buildSummary(entry));
+}
+
+function emitEntryRemove(handle, id) {
+    if (!handle || !id) return;
+    emitInspectorEvent(handle, 'remove', { id });
+}
+
+/**
  * AbortControllers for request types that do not run through the generation
  * job runner (embedding / rerank). Chat, text and image requests carry a
  * `generationJobId` and are aborted through the job's own controller.
@@ -118,6 +167,7 @@ function pushEntry(handle, entry) {
         removeEntry(handle, buf[0]);
     }
     enforceByteBudget();
+    emitEntryUpsert(entry);
 }
 
 function removeEntry(handle, entry) {
@@ -131,6 +181,7 @@ function removeEntry(handle, entry) {
     inspectorLedger.untrack(entry);
     releaseInspectionAbortController(entry);
     if (buffer.length === 0) buffers.delete(handle);
+    emitEntryRemove(handle, entry.id);
     return true;
 }
 
@@ -254,24 +305,6 @@ export function resolveEffectiveApiKey(headers, fallbackKey, preferredHeaderName
     return String(fallbackKey ?? '');
 }
 
-const REDACT_QUERY_KEYS = new Set(['key', 'api_key', 'apikey', 'access_token', 'token']);
-
-function sanitizeEndpointUrl(endpoint) {
-    const raw = String(endpoint || '');
-    if (!raw) return '';
-    try {
-        const url = new URL(raw);
-        for (const name of [...url.searchParams.keys()]) {
-            if (REDACT_QUERY_KEYS.has(name.toLowerCase())) {
-                url.searchParams.set(name, '***');
-            }
-        }
-        return url.toString();
-    } catch {
-        return raw;
-    }
-}
-
 /**
  * Attach the resolved upstream endpoint and a redacted key fingerprint to the
  * current inspection entry. Call this right before fetching the upstream
@@ -292,7 +325,7 @@ function sanitizeEndpointUrl(endpoint) {
 export function attachInspectionEndpoint(request, endpoint, apiKey, wirePayload) {
     const entry = findEntry(request);
     if (!entry) return;
-    entry.endpoint = sanitizeEndpointUrl(endpoint);
+    entry.endpoint = sanitizeUrl(endpoint);
     entry.apiKeyFingerprint = fingerprintApiKey(apiKey);
     if (wirePayload && typeof wirePayload === 'object') {
         try {
@@ -460,6 +493,7 @@ export function startInspection(request) {
         // safety category tripped; Claude `pause_turn` has no OAI equivalent).
         nativeFinishReason: null,
     };
+    entry.attribution = attributeInspectorEntry(entry);
 
     pushEntry(handle, entry);
     request.__inspectorId = entry.id;
@@ -516,6 +550,9 @@ function markEntryAborted(entry, reason) {
         entry.plainTextFunctionCall.error = entry.error;
         entry.plainTextFunctionCall.finalStatus = 'aborted';
     }
+    inspectorLedger.retouch(entry);
+    enforceByteBudget();
+    emitEntryUpsert(entry);
     return true;
 }
 
@@ -614,7 +651,7 @@ function applyParsedTurnToEntry(entry, turn) {
 
 function applyParseFailureToEntry(entry, err, rawDiagnostic) {
     entry.status = 'error';
-    entry.error = err.message;
+    entry.error = redactText(err.message);
     entry.parseError = err instanceof ProtocolParseError
         ? err.toDiagnostic()
         : { protocol: String(entry.source || 'unknown'), stage: 'payload', location: 'root', message: String(err?.message || err) };
@@ -667,7 +704,7 @@ export function completeInspection(request, payload, rawApiResponse) {
     if (!protocol) {
         if (payload && typeof payload === 'object' && payload.error != null) {
             entry.status = 'error';
-            entry.error = extractProviderErrorMessage(payload.error);
+            entry.error = redactText(extractProviderErrorMessage(payload.error));
         } else {
             const text = extractLegacyTextGenText(rawApiResponse ?? payload);
             entry.responseText = text;
@@ -675,6 +712,7 @@ export function completeInspection(request, payload, rawApiResponse) {
         }
         inspectorLedger.retouch(entry);
         enforceByteBudget();
+        emitEntryUpsert(entry);
         return;
     }
 
@@ -687,12 +725,12 @@ export function completeInspection(request, payload, rawApiResponse) {
         // passes an explicit error envelope alongside rawApiResponse.
         if (payload && typeof payload === 'object' && payload.error != null) {
             entry.status = 'error';
-            entry.error = extractProviderErrorMessage(payload.error);
+            entry.error = redactText(extractProviderErrorMessage(payload.error));
         }
     } catch (err) {
         if (err instanceof ProtocolParseError && err.stage === 'provider_error') {
             entry.status = 'error';
-            entry.error = err.message;
+            entry.error = redactText(err.message);
             if (entry.plainTextFunctionCall?.enabled
                 && (entry.plainTextFunctionCall.status === 'pending' || entry.plainTextFunctionCall.status === 'parsing')) {
                 entry.plainTextFunctionCall.status = 'network_error';
@@ -711,6 +749,7 @@ export function completeInspection(request, payload, rawApiResponse) {
 
     inspectorLedger.retouch(entry);
     enforceByteBudget();
+    emitEntryUpsert(entry);
 }
 
 /**
@@ -740,6 +779,7 @@ export function completeInspectionFromStream(request, events, _accumulatedText) 
         entry.responseParts = text ? [{ type: 'text', text }] : [];
         inspectorLedger.retouch(entry);
         enforceByteBudget();
+        emitEntryUpsert(entry);
         return;
     }
 
@@ -771,7 +811,7 @@ export function completeInspectionFromStream(request, events, _accumulatedText) 
             const partial = parser.getSnapshot();
             applyParsedTurnToEntry(entry, partial);
             entry.status = 'error';
-            entry.error = err.message;
+            entry.error = redactText(err.message);
             if (entry.plainTextFunctionCall?.enabled
                 && (entry.plainTextFunctionCall.status === 'pending' || entry.plainTextFunctionCall.status === 'parsing')) {
                 entry.plainTextFunctionCall.status = 'network_error';
@@ -790,6 +830,7 @@ export function completeInspectionFromStream(request, events, _accumulatedText) 
 
     inspectorLedger.retouch(entry);
     enforceByteBudget();
+    emitEntryUpsert(entry);
 }
 
 /**
@@ -810,6 +851,7 @@ export function failInspectionParseError(request, err, rawDiagnostic, httpStatus
     applyParseFailureToEntry(entry, err, rawDiagnostic);
     inspectorLedger.retouch(entry);
     enforceByteBudget();
+    emitEntryUpsert(entry);
 }
 
 /**
@@ -827,6 +869,7 @@ export function updateInspectionPlainTextState(request, patch) {
     }
     Object.assign(entry.plainTextFunctionCall, patch);
     inspectorLedger.retouch(entry);
+    emitEntryUpsert(entry);
 }
 
 /**
@@ -889,6 +932,7 @@ export function applyInspectionPlainTextResult(request, {
 
     inspectorLedger.retouch(entry);
     enforceByteBudget();
+    emitEntryUpsert(entry);
 }
 
 /**
@@ -916,6 +960,7 @@ export function linkInspectionRetry(handle, originalEntryId, retryEntryId, final
         original.plainTextFunctionCall.finalStatus = finalStatus || original.plainTextFunctionCall.finalStatus;
     }
     inspectorLedger.retouch(original);
+    emitEntryUpsert(original);
 }
 
 /**
@@ -932,7 +977,7 @@ export function failInspection(request, errorMessage, httpStatus) {
     entry.status = 'error';
     entry.durationMs = Date.now() - entry.timestamp;
     entry.httpStatus = httpStatus ?? null;
-    entry.error = String(errorMessage || 'Unknown error');
+    entry.error = redactText(errorMessage || 'Unknown error');
     if (entry.plainTextFunctionCall?.enabled
         && (entry.plainTextFunctionCall.status === 'pending' || entry.plainTextFunctionCall.status === 'parsing')) {
         entry.plainTextFunctionCall.status = 'network_error';
@@ -944,6 +989,7 @@ export function failInspection(request, errorMessage, httpStatus) {
     // error strings are bounded but can still carry a whole provider body.
     inspectorLedger.retouch(entry);
     enforceByteBudget();
+    emitEntryUpsert(entry);
 }
 
 /**
@@ -1256,6 +1302,7 @@ export function startImageInspection(request, meta) {
         outputSizeBytes: null,
         outputImage: null,
     };
+    entry.attribution = attributeInspectorEntry(entry);
 
     pushEntry(handle, entry);
     request.__inspectorId = entry.id;
@@ -1293,6 +1340,7 @@ export function completeImageInspection(request, resultMeta) {
     // before returning.
     inspectorLedger.retouch(entry);
     enforceByteBudget();
+    emitEntryUpsert(entry);
 }
 
 /**
@@ -1309,7 +1357,10 @@ export function failImageInspection(request, errorMessage, httpStatus) {
     entry.status = 'error';
     entry.durationMs = Date.now() - entry.timestamp;
     entry.httpStatus = httpStatus ?? null;
-    entry.error = String(errorMessage || 'Unknown error');
+    entry.error = redactText(errorMessage || 'Unknown error');
+    inspectorLedger.retouch(entry);
+    enforceByteBudget();
+    emitEntryUpsert(entry);
 }
 
 // ---- Embedding / Rerank Inspection ----
@@ -1465,13 +1516,14 @@ export function startEmbeddingInspection(request, meta) {
         vectorDim: null,
         hits: null,
     };
+    entry.attribution = attributeInspectorEntry(entry);
 
-    pushEntry(handle, entry);
     const abortController = new AbortController();
     inspectionAbortControllers.set(entry.id, abortController);
     request.__inspectorAbortController = abortController;
     request.__inspectorId = entry.id;
     request.__inspectorTimestamp = entry.timestamp;
+    pushEntry(handle, entry);
 }
 
 /**
@@ -1500,6 +1552,9 @@ export function completeEmbeddingInspection(request, resultMeta) {
         if (Number.isFinite(resultMeta.vectorDim)) entry.vectorDim = resultMeta.vectorDim;
         if (Array.isArray(resultMeta.hits)) entry.hits = resultMeta.hits;
     }
+    inspectorLedger.retouch(entry);
+    enforceByteBudget();
+    emitEntryUpsert(entry);
 }
 
 /**
@@ -1517,113 +1572,184 @@ export function failEmbeddingInspection(request, errorMessage, httpStatus) {
     entry.status = 'error';
     entry.durationMs = Date.now() - entry.timestamp;
     entry.httpStatus = httpStatus ?? null;
-    entry.error = String(errorMessage || 'Unknown error');
+    entry.error = redactText(errorMessage || 'Unknown error');
+    inspectorLedger.retouch(entry);
+    enforceByteBudget();
+    emitEntryUpsert(entry);
 }
 
 // ---- Express Router ----
 
 export const router = express.Router();
 
-function buildSearchSnippet(entry) {
+function stringIncludesLower(value, queryLower) {
+    return typeof value === 'string' && value.length > 0 && value.toLowerCase().includes(queryLower);
+}
+
+function entryMatchesQuery(entry, queryLower) {
+    if (!queryLower) return true;
+    const header = [entry.source, entry.model, entry.error].filter(Boolean).join(' ');
+    if (header.toLowerCase().includes(queryLower)) return true;
+
     if (entry.type === 'image') {
-        return [entry.source, entry.model, entry.prompt, entry.negativePrompt, entry.error].filter(Boolean).join(' ');
+        return stringIncludesLower(entry.prompt, queryLower)
+            || stringIncludesLower(entry.negativePrompt, queryLower);
     }
+
     if (entry.type === 'embedding') {
-        const inputText = Array.isArray(entry.inputTexts)
-            ? entry.inputTexts.map(s => s?.text || '').join(' ')
-            : '';
-        const hitsText = Array.isArray(entry.hits)
-            ? entry.hits.map(h => String(h?.text ?? '')).join(' ')
-            : '';
-        return [
-            entry.source,
-            entry.model,
-            entry.operation,
-            entry.collectionId,
-            Array.isArray(entry.collectionIds) ? entry.collectionIds.join(' ') : '',
-            entry.query,
-            inputText,
-            hitsText,
-            entry.error,
-        ].filter(Boolean).join(' ');
+        if (stringIncludesLower(entry.operation, queryLower)) return true;
+        if (stringIncludesLower(entry.collectionId, queryLower)) return true;
+        if (Array.isArray(entry.collectionIds) && entry.collectionIds.some(c => stringIncludesLower(c, queryLower))) return true;
+        if (stringIncludesLower(entry.query, queryLower)) return true;
+        if (Array.isArray(entry.inputTexts) && entry.inputTexts.some(s => stringIncludesLower(s?.text, queryLower))) return true;
+        if (Array.isArray(entry.hits) && entry.hits.some(h => stringIncludesLower(String(h?.text ?? ''), queryLower))) return true;
+        return false;
     }
-    const messageText = Array.isArray(entry.fullMessages)
-        ? entry.fullMessages.map(m => {
+
+    if (stringIncludesLower(entry.responseText, queryLower)) return true;
+    if (Array.isArray(entry.fullMessages)) {
+        for (const m of entry.fullMessages) {
             const c = m?.content;
-            if (typeof c === 'string') return c;
-            if (Array.isArray(c)) return c.map(p => (typeof p === 'string' ? p : (p?.text || ''))).join(' ');
-            return '';
-        }).join(' ')
-        : '';
-    return [entry.source, entry.model, entry.error, messageText, entry.responseText || ''].filter(Boolean).join(' ');
+            if (typeof c === 'string') {
+                if (c.toLowerCase().includes(queryLower)) return true;
+            } else if (Array.isArray(c)) {
+                for (const p of c) {
+                    const partText = typeof p === 'string' ? p : p?.text;
+                    if (stringIncludesLower(partText, queryLower)) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+function buildSummary(e) {
+    const base = {
+        id: e.id,
+        type: e.type || 'chat',
+        timestamp: e.timestamp,
+        source: e.source,
+        model: e.model,
+        durationMs: e.durationMs,
+        status: e.status,
+        httpStatus: e.httpStatus,
+        error: e.error,
+        generationJobId: e.generationJobId || '',
+        abortKind: getAbortKind(e),
+        attribution: e.attribution || attributeInspectorEntry(e),
+    };
+    if (e.type === 'image') {
+        base.prompt = (e.prompt || '').slice(0, 80);
+        base.width = e.width;
+        base.height = e.height;
+        base.outputFormat = e.outputFormat;
+        base.outputSizeBytes = e.outputSizeBytes;
+    } else if (e.type === 'embedding') {
+        base.operation = e.operation;
+        base.routeKind = e.routeKind;
+        base.collectionId = e.collectionId;
+        base.inputCount = e.inputCount;
+        base.inputCharTotal = e.inputCharTotal;
+        base.query = (e.query || '').slice(0, 80);
+        base.topK = e.topK;
+        base.resultCount = e.resultCount;
+        base.vectorDim = e.vectorDim;
+    } else {
+        base.stream = e.stream;
+        base.messageCount = e.messageCount;
+        base.promptCharLength = e.promptCharLength;
+        base.maxTokens = e.maxTokens;
+        base.usage = e.usage;
+        base.responseChars = (e.responseText || '').length;
+        if (e.plainTextFunctionCall?.enabled) {
+            base.plainTextFunctionCall = {
+                enabled: true,
+                status: e.plainTextFunctionCall.status,
+                callCount: Array.isArray(e.plainTextFunctionCall.calls) ? e.plainTextFunctionCall.calls.length : 0,
+                attempt: e.attempt || 1,
+                retryOf: e.retryOf || null,
+                finalStatus: e.plainTextFunctionCall.finalStatus || e.plainTextFunctionCall.status,
+            };
+        }
+        if (e.parseError) {
+            base.parseError = {
+                protocol: e.parseError.protocol,
+                stage: e.parseError.stage,
+                message: e.parseError.message,
+            };
+        }
+    }
+    return base;
 }
 
 router.get('/list', (req, res) => {
     const handle = String(req?.user?.profile?.handle || '');
     if (!handle) return res.status(401).send({ error: 'Unauthorized' });
 
-    const buf = getBuffer(handle);
-    const summaries = buf.map(e => {
-        const base = {
-            id: e.id,
-            type: e.type || 'chat',
-            timestamp: e.timestamp,
-            source: e.source,
-            model: e.model,
-            durationMs: e.durationMs,
-            status: e.status,
-            httpStatus: e.httpStatus,
-            error: e.error,
-            generationJobId: e.generationJobId || '',
-            abortKind: getAbortKind(e),
-            searchText: buildSearchSnippet(e),
-        };
-        if (e.type === 'image') {
-            base.prompt = (e.prompt || '').slice(0, 80);
-            base.width = e.width;
-            base.height = e.height;
-            base.outputFormat = e.outputFormat;
-            base.outputSizeBytes = e.outputSizeBytes;
-        } else if (e.type === 'embedding') {
-            base.operation = e.operation;
-            base.routeKind = e.routeKind;
-            base.collectionId = e.collectionId;
-            base.inputCount = e.inputCount;
-            base.inputCharTotal = e.inputCharTotal;
-            base.query = (e.query || '').slice(0, 80);
-            base.topK = e.topK;
-            base.resultCount = e.resultCount;
-            base.vectorDim = e.vectorDim;
-        } else {
-            base.stream = e.stream;
-            base.messageCount = e.messageCount;
-            base.promptCharLength = e.promptCharLength;
-            base.maxTokens = e.maxTokens;
-            base.usage = e.usage;
-            base.responseChars = (e.responseText || '').length;
-            if (e.plainTextFunctionCall?.enabled) {
-                base.plainTextFunctionCall = {
-                    enabled: true,
-                    status: e.plainTextFunctionCall.status,
-                    callCount: Array.isArray(e.plainTextFunctionCall.calls) ? e.plainTextFunctionCall.calls.length : 0,
-                    attempt: e.attempt || 1,
-                    retryOf: e.retryOf || null,
-                    finalStatus: e.plainTextFunctionCall.finalStatus || e.plainTextFunctionCall.status,
-                };
-            }
-            if (e.parseError) {
-                base.parseError = {
-                    protocol: e.parseError.protocol,
-                    stage: e.parseError.stage,
-                    message: e.parseError.message,
-                };
-            }
-        }
-        return base;
-    });
+    const typeFilter = typeof req.query?.type === 'string' ? req.query.type.trim().toLowerCase() : '';
+    const queryLower = typeof req.query?.q === 'string' ? req.query.q.trim().toLowerCase() : '';
 
-    summaries.reverse();
+    const buf = getBuffer(handle);
+    const summaries = [];
+    for (let i = buf.length - 1; i >= 0; i--) {
+        const entry = buf[i];
+        const entryType = entry.type || 'chat';
+        if (typeFilter && typeFilter !== 'all' && entryType !== typeFilter) continue;
+        if (queryLower && !entryMatchesQuery(entry, queryLower)) continue;
+        summaries.push(buildSummary(entry));
+    }
+
     return res.json(summaries);
+});
+
+router.get('/events', (req, res) => {
+    const handle = String(req?.user?.profile?.handle || '');
+    if (!handle) return res.status(401).send({ error: 'Unauthorized' });
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+    res.flush?.();
+
+    let clients = sseClients.get(handle);
+    if (!clients) {
+        clients = new Set();
+        sseClients.set(handle, clients);
+    }
+    clients.add(res);
+
+    const heartbeat = setInterval(() => {
+        if (res.writableEnded || res.destroyed) {
+            cleanup();
+            return;
+        }
+        try {
+            res.write(': ping\n\n');
+            res.flush?.();
+        } catch {
+            cleanup();
+        }
+    }, SSE_HEARTBEAT_INTERVAL_MS);
+    heartbeat.unref?.();
+
+    let cleaned = false;
+    function cleanup() {
+        if (cleaned) return;
+        cleaned = true;
+        clearInterval(heartbeat);
+        const set = sseClients.get(handle);
+        if (set) {
+            set.delete(res);
+            if (set.size === 0) sseClients.delete(handle);
+        }
+    }
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
 });
 
 router.post('/:id/abort', (req, res) => {

@@ -14,7 +14,15 @@ import { convertCohereMessages, getPromptNames } from '../../../prompt-converter
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
-import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
+import {
+    emitCapabilityConflict,
+    handleProviderDispatchError,
+    relayUpstreamResponse,
+} from './upstream-relay.js';
+import {
+    normalizeChatRequest,
+    validateChatRequest,
+} from '../../../../public/scripts/lib/provider-capabilities.js';
 
 const API_COHERE_V2 = 'https://api.cohere.ai/v2';
 
@@ -52,7 +60,6 @@ export async function dispatchCohere(ctx) {
             });
         }
 
-        // https://docs.cohere.com/reference/chat
         const requestBody = {
             stream: Boolean(body.stream),
             model: body.model,
@@ -62,7 +69,7 @@ export async function dispatchCohere(ctx) {
             k: body.top_k,
             p: body.top_p,
             seed: body.seed,
-            stop_sequences: body.stop,
+            stop_sequences: Array.isArray(body.stop) && body.stop.length > 0 ? body.stop : undefined,
             frequency_penalty: body.frequency_penalty,
             presence_penalty: body.presence_penalty,
             documents: [],
@@ -100,12 +107,25 @@ export async function dispatchCohere(ctx) {
             requestBody.thinking = { type: 'enabled' };
         }
 
+        normalizeChatRequest(requestBody, { source: 'cohere', model: body.model });
+
         const fetchUrl = API_COHERE_V2 + '/chat';
         const headers = {
             'Content-Type': 'application/json',
             'Authorization': 'Bearer ' + apiKey,
         };
         applyAdditionalParameters(requestBody, headers, body);
+
+        const capabilityConflict = validateChatRequest({
+            source: 'cohere',
+            model: body.model,
+            frequencyPenalty: requestBody.frequency_penalty,
+            presencePenalty: requestBody.presence_penalty,
+        });
+        if (capabilityConflict) {
+            emitCapabilityConflict(ctx, capabilityConflict, 'Cohere');
+            return;
+        }
         ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(headers, apiKey, ['authorization']), requestBody);
 
         console.debug('Cohere request:', requestBody);

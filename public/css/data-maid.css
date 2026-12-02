@@ -81,6 +81,12 @@
     padding: 0 5px;
 }
 
+.dataMaidCategoryActions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
 .dataMaidCategoryDetails {
     display: flex;
     flex-direction: column;

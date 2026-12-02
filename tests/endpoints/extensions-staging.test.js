@@ -295,5 +295,52 @@ describe('staged extension install and update', () => {
             expect(res.status).toBe(200);
             expect(fs.existsSync(marker)).toBe(false);
         });
+
+        test('returns 422 and isGitRepo: false for non-git extensions without staging copies', async () => {
+            setUpCase('non-git-ext');
+            const nonGitDir = path.join(extensionsDir, 'restored-ext');
+            fs.mkdirSync(nonGitDir, { recursive: true });
+            fs.writeFileSync(path.join(nonGitDir, 'manifest.json'), JSON.stringify({ display_name: 'Restored', version: '1.0.0' }));
+
+            const app = buildApp();
+            const verRes = await request(app).post('/version').send({ extensionName: 'restored-ext' });
+            expect(verRes.status).toBe(200);
+            expect(verRes.body).toEqual(expect.objectContaining({
+                isGitRepo: false,
+                isUpToDate: true,
+                currentBranchName: '',
+                currentCommitHash: '',
+                remoteUrl: '',
+            }));
+
+            const updRes = await request(app).post('/update').send({ extensionName: 'restored-ext' });
+            expect(updRes.status).toBe(422);
+            expect(updRes.text).toMatch(/not a Git repository/i);
+            expect(stagingEntries(extensionsDir)).toEqual([]);
+
+            const brRes = await request(app).post('/branches').send({ extensionName: 'restored-ext' });
+            expect(brRes.status).toBe(422);
+            expect(brRes.text).toMatch(/not a Git repository/i);
+
+            const swRes = await request(app).post('/switch').send({ extensionName: 'restored-ext', branch: 'main' });
+            expect(swRes.status).toBe(422);
+            expect(swRes.text).toMatch(/not a Git repository/i);
+        });
+
+        test('cleans up staged work directory when checkIsRepo returns false and responds 422', async () => {
+            setUpCase('invalid-git-metadata-ext');
+            const brokenGitDir = path.join(extensionsDir, 'broken-git-ext');
+            fs.mkdirSync(path.join(brokenGitDir, '.git'), { recursive: true });
+            fs.writeFileSync(path.join(brokenGitDir, 'manifest.json'), JSON.stringify({ display_name: 'Broken', version: '1.0.0' }));
+            // Presence of .git/HEAD passes the quick pre-staging check, while
+            // system git rejects the incomplete directory during checkIsRepo.
+            fs.writeFileSync(path.join(brokenGitDir, '.git', 'HEAD'), 'not a valid ref\n');
+
+            const res = await request(buildApp()).post('/update').send({ extensionName: 'broken-git-ext' });
+            expect(res.status).toBe(422);
+            expect(res.text).toMatch(/not a Git repository/i);
+            expect(stagingEntries(extensionsDir)).toEqual([]);
+            expect(dirtyCalls).toEqual([]);
+        });
     });
 });

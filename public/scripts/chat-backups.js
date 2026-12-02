@@ -1,6 +1,6 @@
 import { t } from './i18n.js';
 import { callGenericPopup, Popup, POPUP_TYPE } from './popup.js';
-import { getFileExtension, sortMoments, timestampToMoment } from './utils.js';
+import { getFileExtension, humanFileSize, sortMoments, timestampToMoment } from './utils.js';
 import { displayPastChats, getRequestHeaders, importCharacterChat } from '../script.js';
 import { importGroupChat } from './group-chats.js';
 
@@ -15,6 +15,8 @@ class BackupsBrowser {
     #loadingAbortController;
     /** @type {boolean} */
     #isOpen = false;
+    /** @type {boolean} */
+    #isPruning = false;
 
     get isOpen() {
         return this.#isOpen;
@@ -142,6 +144,73 @@ class BackupsBrowser {
     }
 
     /**
+     * Prunes older duplicate chat backups, keeping only the latest backup per character or group chat.
+     * @returns {Promise<void>}
+     */
+    async pruneBackups() {
+        if (this.#isPruning) {
+            return;
+        }
+        this.#isPruning = true;
+        const toolbarButton = this.#backupsListElement?.querySelector('.chatBackupsKeepLatestButton');
+        if (toolbarButton instanceof HTMLButtonElement) {
+            toolbarButton.disabled = true;
+        }
+        try {
+            const previewResponse = await fetch('/api/backups/chat/prune', {
+                method: 'POST',
+                headers: getRequestHeaders(),
+                body: JSON.stringify({ dryRun: true }),
+            });
+            if (!previewResponse.ok) {
+                throw new Error(previewResponse.statusText || `HTTP ${previewResponse.status}`);
+            }
+            const preview = await previewResponse.json();
+            if (!preview || typeof preview.deletedCount !== 'number') {
+                throw new Error('Unexpected response format for chat backups prune preview.');
+            }
+            if (preview.deletedCount === 0) {
+                toastr.info(t`Every chat already has at most one backup.`);
+                return;
+            }
+
+            const confirmText = t`This will keep the latest backup for each character or group chat and permanently delete ${preview.deletedCount} older backup(s) (${humanFileSize(preview.freedBytes)}). THIS CANNOT BE UNDONE!`;
+            const confirmed = await Popup.show.confirm(t`Keep only latest backups?`, confirmText);
+            if (!confirmed) {
+                return;
+            }
+
+            const pruneResponse = await fetch('/api/backups/chat/prune', {
+                method: 'POST',
+                headers: getRequestHeaders(),
+                body: JSON.stringify({ dryRun: false }),
+            });
+            if (!pruneResponse.ok) {
+                throw new Error(pruneResponse.statusText || `HTTP ${pruneResponse.status}`);
+            }
+            const result = await pruneResponse.json();
+            toastr.success(t`Removed ${result.deletedCount} older chat backup(s) (${humanFileSize(result.freedBytes)} freed).`);
+
+            if (this.#isOpen) {
+                if (this.#loadingAbortController) {
+                    this.#loadingAbortController.abort();
+                }
+                this.#loadingAbortController = new AbortController();
+                await this.loadBackupsIntoList(this.#loadingAbortController.signal);
+            }
+        } catch (error) {
+            console.error('Failed to prune chat backups:', error);
+            toastr.error(t`Failed to clean up chat backups, try again later.`);
+        } finally {
+            this.#isPruning = false;
+            const currentButton = this.#backupsListElement?.querySelector('.chatBackupsKeepLatestButton');
+            if (currentButton instanceof HTMLButtonElement) {
+                currentButton.disabled = false;
+            }
+        }
+    }
+
+    /**
      * Load backups and populate the list element.
      * @param {AbortSignal} signal Signal to abort loading.
      * @returns {Promise<void>}
@@ -196,6 +265,31 @@ class BackupsBrowser {
             return;
         }
 
+        if (backupsList.length > 1) {
+            const toolbar = document.createElement('div');
+            toolbar.classList.add('chatBackupsListToolbar');
+
+            const keepLatestButton = document.createElement('button');
+            keepLatestButton.type = 'button';
+            keepLatestButton.classList.add('menu_button', 'menu_button_icon', 'chatBackupsKeepLatestButton');
+            keepLatestButton.title = t`Keep only the latest backup for each character or group chat`;
+
+            const keepLatestIcon = document.createElement('i');
+            keepLatestIcon.classList.add('fa-solid', 'fa-fw', 'fa-compress');
+
+            const keepLatestText = document.createElement('span');
+            keepLatestText.textContent = t`Keep only latest`;
+
+            keepLatestButton.appendChild(keepLatestIcon);
+            keepLatestButton.appendChild(keepLatestText);
+            keepLatestButton.addEventListener('click', async () => {
+                await this.pruneBackups();
+            });
+
+            toolbar.appendChild(keepLatestButton);
+            this.#backupsListElement.appendChild(toolbar);
+        }
+
         for (const backup of backupsList.sort((a, b) => sortMoments(timestampToMoment(a.last_mes), timestampToMoment(b.last_mes)))) {
             const listItem = document.createElement('div');
             listItem.classList.add('chatBackupsListItem');
@@ -232,7 +326,11 @@ class BackupsBrowser {
                 const isDeleted = await this.deleteBackup(backup.file_name);
                 if (isDeleted) {
                     listItem.remove();
-                    if (this.#backupsListElement.children.length === 0) {
+                    const remainingItems = this.#backupsListElement.querySelectorAll('.chatBackupsListItem').length;
+                    if (remainingItems <= 1) {
+                        this.#backupsListElement.querySelector('.chatBackupsListToolbar')?.remove();
+                    }
+                    if (remainingItems === 0) {
                         const emptyElement = document.createElement('div');
                         emptyElement.classList.add('chatBackupsListEmpty');
                         emptyElement.textContent = t`No chat backups found.`;

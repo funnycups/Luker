@@ -14,6 +14,7 @@ import { t } from './i18n.js';
 import { showUndoToast } from './undo-toast.js';
 import { estimateTotalTokensFromCache } from './util/prompt-token-estimate.js';
 import { INJECTION_POSITION, getPromptInjectionPosition } from './prompt-injections.js';
+import { createSingleFlightCoalescer } from './lib/prompt-dry-run-coalescer.js';
 
 function debouncePromise(func, delay) {
     let timeoutId;
@@ -518,6 +519,9 @@ class PromptManager {
         this.renderRequestId = 0;
         this._listItemsPopulatedInShellRender = false;
         this.deferredTryGenerateRequestId = 0;
+        this._pendingDryRunOnVisible = false;
+        this._visibilityObserver = null;
+        this._tryGenerateCoalescer = createSingleFlightCoalescer(() => this.tryGenerate());
         /**
          * Schedules the dry-run Generate that powers token-count display.
          *
@@ -573,6 +577,7 @@ class PromptManager {
         this.tokenHandler = this.tokenHandler || new TokenHandler(() => { throw new Error('Token handler not set'); });
         this.serviceSettings = serviceSettings;
         this.containerElement = document.getElementById(this.configuration.containerIdentifier);
+        this.#observeContainerVisibility();
 
         if ('global' === this.configuration.promptOrder.strategy) this.activeCharacter = { id: this.configuration.promptOrder.dummyId };
 
@@ -1527,16 +1532,50 @@ class PromptManager {
         });
     }
 
+    #isContainerHidden() {
+        return typeof ResizeObserver === 'function'
+            && this.containerElement instanceof HTMLElement
+            && this.containerElement.isConnected
+            && this.containerElement.offsetParent === null;
+    }
+
+    #observeContainerVisibility() {
+        if (this._visibilityObserver) {
+            this._visibilityObserver.disconnect();
+            this._visibilityObserver = null;
+        }
+        if (typeof ResizeObserver !== 'function' || !(this.containerElement instanceof HTMLElement)) {
+            return;
+        }
+        this._visibilityObserver = new ResizeObserver((entries) => {
+            if (!this._pendingDryRunOnVisible) {
+                return;
+            }
+            const isVisible = entries.some((entry) => entry.contentRect.width > 0 && entry.contentRect.height > 0);
+            if (!isVisible) {
+                return;
+            }
+            this._pendingDryRunOnVisible = false;
+            this.scheduleDeferredTryGenerate(this.renderRequestId);
+        });
+        this._visibilityObserver.observe(this.containerElement);
+    }
+
     async runDeferredTryGenerate(requestId) {
         if (requestId !== this.renderRequestId) {
             return;
         }
+        if (this.#isContainerHidden()) {
+            this._pendingDryRunOnVisible = true;
+            return;
+        }
+        this._pendingDryRunOnVisible = false;
 
         const dryRunRequestId = ++this.deferredTryGenerateRequestId;
         const fillingProfileId = `prompt-manager-filling-context-${dryRunRequestId}`;
         this.profileStart(fillingProfileId);
         try {
-            await this.tryGenerate();
+            await this._tryGenerateCoalescer.trigger();
         } finally {
             this.profileEnd(fillingProfileId);
         }
@@ -1559,10 +1598,15 @@ class PromptManager {
     async scheduleTokenUpdate() {
         if (main_api !== 'openai') return;
         if ('character' === this.configuration.promptOrder.strategy && null === this.activeCharacter) return;
+        if (this.#isContainerHidden()) {
+            this._pendingDryRunOnVisible = true;
+            return;
+        }
+        this._pendingDryRunOnVisible = false;
 
         const tokenUpdateId = ++this.deferredTryGenerateRequestId;
         try {
-            await this.tryGenerate();
+            await this._tryGenerateCoalescer.trigger();
         } catch {
             // Ignore errors from dry run
         }
@@ -5019,7 +5063,8 @@ class PromptManager {
         $(listSelector).sortable({
             delay: this.configuration.sortableDelay,
             handle: '.prompt-manager-marker-handle',
-            items: `.${this.configuration.prefix}prompt_manager_prompt_draggable`,
+            // Measuring display:none rows makes jQuery temporarily change their styles.
+            items: `.${this.configuration.prefix}prompt_manager_prompt_draggable:not(.prompt-manager-group-child-hidden)`,
             helper: (_event, ui) => buildPromptManagerDragHelper(ui),
             appendTo: document.body,
             tolerance: 'pointer',
@@ -5048,14 +5093,10 @@ class PromptManager {
                     }
                 }
                 if (dragAutoExpandedGroupIds.size > 0) {
-                    // Expand visually without triggering a full re-render
-                    // (which would destroy the in-flight Sortable state).
-                    const $list = $(listSelector);
-                    for (const gid of dragAutoExpandedGroupIds) {
-                        const safeId = String(gid).replace(/"/g, '\\"');
-                        $list.find(`li.prompt-manager-group[data-pm-group-id="${safeId}"]`).addClass('expanded');
-                        $list.find(`li[data-pm-group-id="${safeId}"]`).removeClass('prompt-manager-group-child-hidden prompt-manager-group-hidden');
-                    }
+                    this.updateGroupCollapseInPlace(listNode);
+                    // Collect and measure the newly visible rows before the first drag hit test.
+                    // @ts-ignore
+                    $(listNode).sortable('refresh');
                 }
             },
             over: (_event, ui) => {
@@ -5095,14 +5136,23 @@ class PromptManager {
 
                 const shouldRerender = Boolean(this._dragDidMutate);
 
-                // Re-collapse any groups we auto-expanded that were not
-                // the actual drop target. The drop-target group stays
-                // open so the user can see where their item landed.
+                // Re-collapse any groups we auto-expanded that are neither
+                // the drop target nor an ancestor of it. The drop-target
+                // chain stays open so the user can see where their item landed.
                 if (dragAutoExpandedGroupIds && dragAutoExpandedGroupIds.size > 0) {
-                    const droppedInto = this._lastDragDropGroupId;
-                    for (const group of this.getPromptGroups()) {
+                    const groups = this.getPromptGroups();
+                    const keepOpenGroupIds = new Set();
+                    if (this._lastDragDropGroupId) {
+                        const groupMap = new Map(groups.map(group => [group.id, group]));
+                        let current = groupMap.get(this._lastDragDropGroupId);
+                        while (current && !keepOpenGroupIds.has(current.id)) {
+                            keepOpenGroupIds.add(current.id);
+                            current = current.parentId ? groupMap.get(current.parentId) : null;
+                        }
+                    }
+                    for (const group of groups) {
                         if (!dragAutoExpandedGroupIds.has(group.id)) continue;
-                        if (group.id === droppedInto) continue;
+                        if (keepOpenGroupIds.has(group.id)) continue;
                         group.collapsed = true;
                     }
                     this.saveServiceSettings();

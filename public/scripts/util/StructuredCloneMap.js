@@ -37,6 +37,30 @@ export class StructuredCloneMap extends Map {
     }
 
     /**
+     * Stores an already-isolated value without cloning it again.
+     * Callers must guarantee they will not mutate the stored reference later
+     * while expecting the map entry to remain unchanged.
+     *
+     * @param {K} key - The key to set
+     * @param {V} value - The value to store directly
+     * @returns {this} The updated map
+     */
+    setOwned(key, value) {
+        return super.set(key, value);
+    }
+
+    /**
+     * Returns the raw stored value without cloning.
+     * Intended strictly for read-only internal access; callers must not mutate it.
+     *
+     * @param {K} key - The key to look up
+     * @returns {V | undefined} The raw stored value, or undefined if absent
+     */
+    peek(key) {
+        return super.get(key);
+    }
+
+    /**
      * Returns a specified element from the Map object.
      * If the value that is associated to the provided key is an object, then you will get a reference to that object and any change made to that object will effectively modify it inside the Map.
      *

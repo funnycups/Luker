@@ -25,6 +25,7 @@ const ENDPOINTS = {
     schedule: '/api/sync/v1/schedule',
     pairStart: '/api/sync/v1/pair/start',
     pairAccept: '/api/sync/v1/pair/accept',
+    listenerSelect: '/api/sync/v1/listener/select',
     categories: '/api/sync/v1/categories',
     availability: '/api/sync/v1/availability',
 };
@@ -121,16 +122,22 @@ export async function loadCategories() {
 }
 
 /**
- * The sync backends, which of them are syncing now, and the schedule.
+ * The sync backends, which of them are syncing now, the schedule, and the LAN listener status.
  *
- * @returns {Promise<{ backends: Record<string, any>, running: Record<string, boolean>, schedule: { idleSeconds?: number, pollSeconds?: number } }>}
+ * @returns {Promise<{ backends: Record<string, any>, running: Record<string, boolean>, schedule: { idleSeconds?: number, pollSeconds?: number }, device: Record<string, any>, lanListener: any }>}
  */
 export async function loadBackends() {
     const res = await fetch(ENDPOINTS.backends, { headers: getRequestHeaders() });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const body = await res.json();
     if (![body?.backends, body?.running, body?.schedule, body?.device].every(value => value !== null && typeof value === 'object' && !Array.isArray(value))) throw new Error(t`Invalid sync backend response.`);
-    return { backends: body.backends, running: body.running, schedule: body.schedule, device: body.device };
+    return {
+        backends: body.backends,
+        running: body.running,
+        schedule: body.schedule,
+        device: body.device,
+        lanListener: body.lanListener ?? null,
+    };
 }
 
 /**
@@ -204,8 +211,22 @@ function syncErrorCodeMessage(code, body = {}) {
             return t`The other device could not apply the synced changes.`;
         case 'PEER_PROTOCOL_OUTDATED':
             return t`The peer's Luker version is too old. Upgrade it and sync again.`;
-        case 'PEER_CALLBACK_UNREACHABLE':
-            return t`The other device cannot connect back to this device. Enable LAN listening and check the firewall, then use the same pairing link again.`;
+        case 'PAIR_CODE_EXPIRED':
+            return t`The pairing code has expired or was already used. Ask the other device to generate a new link.`;
+        case 'PEER_FORBIDDEN':
+            return t`The other device rejected the connection (HTTP 403). Check its IP whitelist settings.`;
+        case 'PEER_CALLBACK_FORBIDDEN':
+            return t`The other device was blocked by this device's IP whitelist when connecting back (HTTP 403). Add the other device's network to the whitelist and retry.`;
+        case 'PEER_CALLBACK_UNREACHABLE': {
+            const detail = String(body?.detail || '').trim();
+            return detail
+                ? t`The other device cannot connect back to this device (${detail}). Check the firewall or hotspot client isolation and try again with the same pairing link.`
+                : t`The other device cannot connect back to this device. Check the firewall or hotspot client isolation and try again with the same pairing link.`;
+        }
+        case 'SELF_LOOPBACK_LINK':
+            return t`This pairing link points to this device's own local address. Make sure both devices are on the same Wi-Fi or hotspot, then generate a new link on the other device.`;
+        case 'LAN_LISTENER_FAILED':
+            return t`Could not open the temporary LAN sync listener (${String(body?.detail || body?.error || '')}). Check whether another program is using that port.`;
         case 'SYNC_PRIVATE_ADDRESS':
             return t`Outbound sync to private addresses is disabled for this account. Ask an administrator to enable it.`;
         case 'PEER_FORGOTTEN':

@@ -125,7 +125,7 @@ describe('skill-editor — pure helpers', () => {
         expect(html).not.toMatch(/data-editor-action="delete-file"[^>]*data-file-path="SKILL\.md"/);
     });
 
-    test('buildEditorHtml: textarea is present and pre-filled', () => {
+    test('buildEditorHtml: code editor mount slot and save button are present', () => {
         const html = mod.buildEditorHtml({
             content: 'hello world',
             path: 'SKILL.md',
@@ -133,9 +133,10 @@ describe('skill-editor — pure helpers', () => {
             t: (s) => s,
             esc: (s) => String(s).replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]),
         });
-        expect(html).toContain('hello world');
+        expect(html).toContain('SKILL.md');
         expect(html).toContain('data-editor-save');
-        expect(html).toMatch(/textarea/);
+        expect(html).toContain('data-editor-code');
+        expect(html).not.toMatch(/<textarea/);
     });
 
     test('buildEditorHtml: empty state when no path is selected', () => {
@@ -336,11 +337,17 @@ function makeStubContext({ files = [], readContent = '---\nname: x\ndescription:
     };
     const POPUP_TYPE = { TEXT: 1, CONFIRM: 2, INPUT: 3, DISPLAY: 4 };
     const POPUP_RESULT = { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null };
-    const callGenericPopup = jest.fn((content, type) => {
-        popupCalls.push({ content, type });
+    const callGenericPopup = jest.fn((content, type, _val, opts) => {
+        let resolveTextPopup = null;
+        popupCalls.push({ content, type, opts });
         if (type === POPUP_TYPE.TEXT) {
-            // Editor popup itself — never resolves during tests.
-            return new Promise(() => {});
+            return new Promise((resolve) => {
+                resolveTextPopup = () => {
+                    opts?.onClose?.();
+                    resolve(POPUP_RESULT.AFFIRMATIVE);
+                };
+                popupCalls[popupCalls.length - 1].close = resolveTextPopup;
+            });
         }
         const handler = scenarios[type === POPUP_TYPE.CONFIRM ? 'confirm' : 'input'];
         if (handler) return Promise.resolve(handler(content));
@@ -384,9 +391,47 @@ describe('openSkillEditor — integration scenarios', () => {
         global.toastr = origToastr;
     });
 
+    function makeStubCreateEditor() {
+        const created = [];
+        const createEditor = jest.fn(async (container, options = {}) => {
+            let value = String(options.value ?? '');
+            let lastLanguage = options.filePath || options.language || '';
+            const setValue = jest.fn((next, opts) => {
+                value = String(next ?? '');
+                handle.lastSetValueOpts = opts;
+            });
+            const setLanguage = jest.fn((spec) => {
+                lastLanguage = typeof spec === 'string' ? spec : (spec?.filePath || spec?.language || '');
+            });
+            const destroy = jest.fn();
+            const handle = {
+                container,
+                options,
+                lastSetValueOpts: null,
+                get lastLanguage() { return lastLanguage; },
+                getValue: () => value,
+                setValue,
+                setLanguage,
+                setReadOnly: jest.fn(),
+                setTheme: jest.fn(),
+                focus: jest.fn(),
+                requestMeasure: jest.fn(),
+                openSearch: jest.fn(),
+                destroy,
+                simulateUserEdit(next) { value = String(next ?? ''); },
+                triggerSave() { options.onSave?.(value); },
+            };
+            created.push(handle);
+            return handle;
+        });
+        createEditor.created = created;
+        return createEditor;
+    }
+
     async function bootstrap({ scope = { kind: 'global' }, name = 'demo', ctxOpts = {}, mode = 'edit' } = {}) {
         const { openSkillEditor } = await import('../../public/scripts/skills/skill-editor.js');
         const ctx = makeStubContext(ctxOpts);
+        const createEditor = makeStubCreateEditor();
         const stub = new StubElement('div');
         // The editor module computes a mountId with Date.now(); intercept any
         // luker_skill_editor_* lookup and return the same stub.
@@ -397,9 +442,9 @@ describe('openSkillEditor — integration scenarios', () => {
             if (String(id).startsWith('luker_skill_editor_')) return stub;
             return null;
         };
-        const promise = openSkillEditor({ context: ctx, scope, name, mode });
-        for (let i = 0; i < 6; i++) await Promise.resolve();
-        return { ctx, mount: stub, promise };
+        const promise = openSkillEditor({ context: ctx, scope, name, mode, createEditor });
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+        return { ctx, mount: stub, promise, createEditor, editor: createEditor.created[0] };
     }
 
     test('initial render: listFiles is called and tree shows every file', async () => {
@@ -407,18 +452,19 @@ describe('openSkillEditor — integration scenarios', () => {
             { path: 'SKILL.md', size: 50, isBinary: false },
             { path: 'references/notes.md', size: 12, isBinary: false },
         ];
-        const { ctx, mount } = await bootstrap({ ctxOpts: { files } });
+        const { ctx, mount, createEditor } = await bootstrap({ ctxOpts: { files } });
         expect(ctx.__skillsApi.listFiles).toHaveBeenCalledTimes(1);
         expect(mount.innerHTML).toContain('SKILL.md');
         expect(mount.innerHTML).toContain('references/notes.md');
+        expect(createEditor).toHaveBeenCalledTimes(1);
     });
 
-    test('clicking a file in the tree loads its content into the textarea', async () => {
+    test('clicking a file in the tree reuses the mounted editor with resetHistory and updated language', async () => {
         const files = [
             { path: 'SKILL.md', size: 50, isBinary: false },
             { path: 'references/notes.md', size: 12, isBinary: false },
         ];
-        const { ctx, mount } = await bootstrap({
+        const { ctx, mount, createEditor, editor } = await bootstrap({
             ctxOpts: {
                 files,
                 readContent: '---\nname: demo\ndescription: d\n---\noriginal body\n',
@@ -427,10 +473,8 @@ describe('openSkillEditor — integration scenarios', () => {
         // SKILL.md should be auto-loaded on initial render.
         expect(ctx.__skillsApi.readFile).toHaveBeenCalledTimes(1);
         expect(ctx.__skillsApi.readFile.mock.calls[0][0].path).toBe('SKILL.md');
+        expect(editor).toBeTruthy();
 
-        // Click the references/notes.md row. Note the file tree contains both
-        // a row element AND a delete-x span carrying data-file-path; we skip
-        // the delete glyph and pick the row.
         const fileButtons = mount.querySelectorAll('[data-file-path]');
         let target = null;
         for (const btn of fileButtons) {
@@ -442,27 +486,25 @@ describe('openSkillEditor — integration scenarios', () => {
             }
         }
         expect(target).toBeTruthy();
-        // Set up read mock to return new content for the second call.
         ctx.__skillsApi.readFile.mockImplementationOnce(async () => ({
             content: 'NOTES BODY',
             sha256: 'sha-notes',
             totalLines: 1,
         }));
         target.click();
-        for (let i = 0; i < 6; i++) await Promise.resolve();
+        for (let i = 0; i < 8; i++) await Promise.resolve();
 
-        // The second readFile call should target the new path.
         expect(ctx.__skillsApi.readFile).toHaveBeenCalledTimes(2);
         expect(ctx.__skillsApi.readFile.mock.calls[1][0].path).toBe('references/notes.md');
-        // The editor's textarea must now show NOTES BODY.
-        const textarea = mount.querySelector('textarea');
-        expect(textarea).toBeTruthy();
-        expect(textarea.value).toContain('NOTES BODY');
+        expect(createEditor).toHaveBeenCalledTimes(1);
+        expect(editor.setValue).toHaveBeenCalledWith('NOTES BODY', { resetHistory: true });
+        expect(editor.setLanguage).toHaveBeenCalledWith({ filePath: 'references/notes.md' });
+        expect(editor.getValue()).toBe('NOTES BODY');
     });
 
-    test('save flow: writeFile called with expectedSha256 from initial read', async () => {
+    test('save flow: writeFile called with expectedSha256 from initial read and onSave callback works', async () => {
         const files = [{ path: 'SKILL.md', size: 50, isBinary: false }];
-        const { ctx, mount } = await bootstrap({
+        const { ctx, editor } = await bootstrap({
             ctxOpts: {
                 files,
                 readContent: '---\nname: demo\ndescription: d\n---\nbody\n',
@@ -470,15 +512,9 @@ describe('openSkillEditor — integration scenarios', () => {
             },
         });
 
-        // Simulate user typing into the textarea.
-        const textarea = mount.querySelector('textarea');
-        expect(textarea).toBeTruthy();
-        textarea.value = '---\nname: demo\ndescription: d\n---\nupdated body\n';
-
-        const saveBtn = mount.querySelector('[data-editor-save]');
-        expect(saveBtn).toBeTruthy();
-        saveBtn.click();
-        for (let i = 0; i < 6; i++) await Promise.resolve();
+        editor.simulateUserEdit('---\nname: demo\ndescription: d\n---\nupdated body\n');
+        editor.triggerSave();
+        for (let i = 0; i < 8; i++) await Promise.resolve();
 
         expect(ctx.__skillsApi.writeFile).toHaveBeenCalledTimes(1);
         const args = ctx.__skillsApi.writeFile.mock.calls[0][0];
@@ -488,25 +524,31 @@ describe('openSkillEditor — integration scenarios', () => {
         expect(global.toastr.success).toHaveBeenCalled();
     });
 
+    test('closing popup destroys mounted CodeMirror handle', async () => {
+        const files = [{ path: 'SKILL.md', size: 50, isBinary: false }];
+        const { ctx, editor, promise } = await bootstrap({ ctxOpts: { files } });
+        const textPopupCall = ctx.__popupCalls.find(c => c.type === ctx.POPUP_TYPE.TEXT);
+        textPopupCall.close();
+        await promise;
+        expect(editor.destroy).toHaveBeenCalledTimes(1);
+    });
+
     test('optimistic-lock conflict: sha256 mismatch error surfaces to the user', async () => {
         const files = [{ path: 'SKILL.md', size: 50, isBinary: false }];
-        const { ctx, mount } = await bootstrap({
+        const { ctx, mount, editor } = await bootstrap({
             ctxOpts: {
                 files,
                 readContent: '---\nname: demo\ndescription: d\n---\nbody\n',
             },
         });
-        // Make writeFile throw a sha256-mismatch-shaped error.
         const conflict = new Error('sha256 mismatch (expected sha-server, got sha-other)');
         conflict.status = 409;
         ctx.__skillsApi.writeFile.mockRejectedValueOnce(conflict);
 
-        const textarea = mount.querySelector('textarea');
-        textarea.value = '---\nname: demo\ndescription: d\n---\nbody\n';
+        editor.simulateUserEdit('---\nname: demo\ndescription: d\n---\nbody\n');
         mount.querySelector('[data-editor-save]').click();
-        for (let i = 0; i < 6; i++) await Promise.resolve();
+        for (let i = 0; i < 8; i++) await Promise.resolve();
 
-        // User should see an error toast referencing the mismatch.
         expect(global.toastr.error).toHaveBeenCalled();
         const msg = global.toastr.error.mock.calls[0][0];
         expect(String(msg)).toMatch(/sha256|mismatch|changed/i);
@@ -514,19 +556,15 @@ describe('openSkillEditor — integration scenarios', () => {
 
     test('frontmatter parse error blocks save for SKILL.md', async () => {
         const files = [{ path: 'SKILL.md', size: 50, isBinary: false }];
-        const { ctx, mount } = await bootstrap({
+        const { ctx, mount, editor } = await bootstrap({
             ctxOpts: { files },
         });
-        // Replace the SKILL.md body with malformed frontmatter.
-        const textarea = mount.querySelector('textarea');
-        textarea.value = 'no frontmatter at all\n';
+        editor.simulateUserEdit('no frontmatter at all\n');
 
         mount.querySelector('[data-editor-save]').click();
-        for (let i = 0; i < 6; i++) await Promise.resolve();
+        for (let i = 0; i < 8; i++) await Promise.resolve();
 
-        // writeFile must NOT have been called.
         expect(ctx.__skillsApi.writeFile).not.toHaveBeenCalled();
-        // User must see an error.
         expect(global.toastr.error).toHaveBeenCalled();
     });
 
@@ -535,8 +573,7 @@ describe('openSkillEditor — integration scenarios', () => {
             { path: 'SKILL.md', size: 50, isBinary: false },
             { path: 'references/notes.md', size: 12, isBinary: false },
         ];
-        const { ctx, mount } = await bootstrap({ ctxOpts: { files } });
-        // Switch to the notes file
+        const { ctx, mount, editor } = await bootstrap({ ctxOpts: { files } });
         const fileButtons = mount.querySelectorAll('[data-file-path]');
         let target = null;
         for (const btn of fileButtons) {
@@ -547,12 +584,11 @@ describe('openSkillEditor — integration scenarios', () => {
         }
         ctx.__skillsApi.readFile.mockImplementationOnce(async () => ({ content: 'plain text', sha256: 'n1', totalLines: 1 }));
         target.click();
-        for (let i = 0; i < 6; i++) await Promise.resolve();
+        for (let i = 0; i < 8; i++) await Promise.resolve();
 
-        const textarea = mount.querySelector('textarea');
-        textarea.value = 'arbitrary content without frontmatter\n';
+        editor.simulateUserEdit('arbitrary content without frontmatter\n');
         mount.querySelector('[data-editor-save]').click();
-        for (let i = 0; i < 6; i++) await Promise.resolve();
+        for (let i = 0; i < 8; i++) await Promise.resolve();
 
         expect(ctx.__skillsApi.writeFile).toHaveBeenCalledTimes(1);
         expect(ctx.__skillsApi.writeFile.mock.calls[0][0].path).toBe('references/notes.md');
@@ -621,8 +657,9 @@ describe('openSkillEditor — integration scenarios', () => {
             return Promise.resolve(1);
         });
 
-        openSkillEditor({ context: ctx, scope: { kind: 'global' }, name: 'demo', mode: 'edit' });
-        for (let i = 0; i < 6; i++) await Promise.resolve();
+        const createEditor = makeStubCreateEditor();
+        openSkillEditor({ context: ctx, scope: { kind: 'global' }, name: 'demo', mode: 'edit', createEditor });
+        for (let i = 0; i < 8; i++) await Promise.resolve();
 
         // Click "+ New file" action
         const newFileBtn = stub.querySelector('[data-editor-action="new-file"]');
@@ -639,5 +676,55 @@ describe('openSkillEditor — integration scenarios', () => {
         expect(ctx.__skillsApi.writeFile.mock.calls[0][0].path).toBe('references/added.md');
         // After write, listFiles should have been re-invoked at least once.
         expect(ctx.__skillsApi.listFiles.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    test('transient code editor load failure allows retrying on next file selection', async () => {
+        const { openSkillEditor } = await import('../../public/scripts/skills/skill-editor.js');
+        const ctx = makeStubContext({
+            files: [
+                { path: 'SKILL.md', size: 60, isBinary: false },
+                { path: 'references/notes.md', size: 30, isBinary: false },
+            ],
+            readContent: '---\nname: x\ndescription: y\n---\n',
+            readSha: 'sha-1',
+        });
+        const stub = new StubElement('div');
+        const origGetById = global.document.getElementById.bind(global.document);
+        global.document.getElementById = function (id) {
+            const cached = origGetById(id);
+            // eslint-disable-next-line playwright/no-conditional-in-test
+            if (cached) return cached;
+            // eslint-disable-next-line playwright/no-conditional-in-test
+            if (String(id).startsWith('luker_skill_editor_')) return stub;
+            return null;
+        };
+
+        const okEditorFactory = makeStubCreateEditor();
+        const createEditor = jest.fn()
+            .mockRejectedValueOnce(new Error('bundle offline'))
+            .mockImplementation((container, options) => okEditorFactory(container, options));
+
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            openSkillEditor({ context: ctx, scope: { kind: 'global' }, name: 'demo', mode: 'edit', createEditor });
+            for (let i = 0; i < 8; i++) await Promise.resolve();
+
+            expect(createEditor).toHaveBeenCalledTimes(1);
+            expect(global.toastr.error).toHaveBeenCalledTimes(1);
+
+            ctx.__skillsApi.readFile.mockResolvedValueOnce({ content: '# Notes\n', sha256: 'sha-2', totalLines: 1 });
+            const notesBtn = Array.from(stub.querySelectorAll('.luker_skill_editor_file')).find(
+                b => b.getAttribute('data-file-path') === 'references/notes.md',
+            );
+            expect(notesBtn).toBeTruthy();
+            notesBtn.click();
+            for (let i = 0; i < 8; i++) await Promise.resolve();
+
+            expect(createEditor).toHaveBeenCalledTimes(2);
+            expect(okEditorFactory.created).toHaveLength(1);
+            expect(okEditorFactory.created[0].getValue()).toBe('# Notes\n');
+        } finally {
+            errSpy.mockRestore();
+        }
     });
 });

@@ -13,7 +13,7 @@ import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
-import { resolveMinimaxModelCapabilities } from '../../../../public/scripts/lib/provider-capabilities.js';
+import { normalizeChatRequest } from '../../../../public/scripts/lib/provider-capabilities.js';
 
 const API_MINIMAX = 'https://api.minimax.io/v1';
 const API_MINIMAX_CN = 'https://api.minimaxi.com/v1';
@@ -56,26 +56,28 @@ export async function dispatchMinimax(ctx) {
             bodyParams.tool_choice = body.tool_choice;
         }
 
-        const minimaxCaps = resolveMinimaxModelCapabilities(body.model);
-        const maxTokens = minimaxCaps.maxOutputTokens !== null && Number.isFinite(Number(body.max_tokens))
-            ? Math.min(Number(body.max_tokens), minimaxCaps.maxOutputTokens)
-            : body.max_tokens;
-
         const requestBody = {
             'messages': messages,
             'model': body.model,
             'temperature': body.temperature,
-            'max_tokens': maxTokens,
+            'max_tokens': body.max_tokens,
             'stream': body.stream,
             'top_p': body.top_p,
             'stop': body.stop,
             ...bodyParams,
         };
 
+        const minimaxCaps = normalizeChatRequest(requestBody, { source: 'minimax', model: body.model });
+
         const minimaxToken = normalizeReasoningToken(body.reasoning_effort);
-        if (minimaxToken !== 'auto') {
-            requestBody.thinking = { type: minimaxToken === 'off' ? 'disabled' : 'enabled' };
-            if (minimaxToken !== 'off') requestBody.reasoning_effort = minimaxToken;
+        if (minimaxToken === 'off') {
+            // Always-thinking models (e.g. MiniMax-M3.1-Flash) reject `thinking: { type: "disabled" }`.
+            if (!minimaxCaps.reasoning.alwaysOn && minimaxCaps.reasoning.canDisable) {
+                requestBody.thinking = { type: 'disabled' };
+            }
+        } else if (minimaxToken !== 'auto') {
+            requestBody.thinking = { type: 'enabled' };
+            requestBody.reasoning_effort = minimaxToken;
         }
 
         const fetchUrl = apiUrl + '/chat/completions';

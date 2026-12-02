@@ -93,4 +93,46 @@ describe('composer-draft-layout lifecycle', () => {
         expect(form.hasAttribute('data-composer-draft-layout')).toBe(false);
         expect(onWrapChange).toHaveBeenLastCalledWith(false);
     });
+
+    test('stays expanded when a wrapped draft shortens and collapses only when cleared', () => {
+        const onWrapChange = jest.fn();
+        const form = document.getElementById('send_form');
+        const input = document.getElementById('send_textarea');
+
+        applyComposerDraftLayout(true, { onWrapChange });
+        while (rafQueue.length > 0) rafQueue.shift()();
+        expect(form.hasAttribute('data-composer-draft-wrap')).toBe(false);
+
+        // Exceed single-row width (220px available -> 212px threshold; 25 chars * 10px = 250px).
+        input.value = 'woxiangyaoxieyiduanchangz';
+        input.dispatchEvent(new Event('input'));
+        while (rafQueue.length > 0) rafQueue.shift()();
+        expect(form.hasAttribute('data-composer-draft-wrap')).toBe(true);
+        expect(onWrapChange).toHaveBeenLastCalledWith(true);
+
+        // Shortening text (e.g. IME commit or backspace) keeps expanded layout without bouncing.
+        input.value = '我想要写一段话';
+        input.dispatchEvent(new Event('input'));
+        while (rafQueue.length > 0) rafQueue.shift()();
+        expect(form.hasAttribute('data-composer-draft-wrap')).toBe(true);
+
+        input.value = 'a';
+        input.dispatchEvent(new Event('input'));
+        while (rafQueue.length > 0) rafQueue.shift()();
+        expect(form.hasAttribute('data-composer-draft-wrap')).toBe(true);
+
+        // Clearing the input restores compact single-row layout.
+        input.value = '';
+        input.dispatchEvent(new Event('input'));
+        while (rafQueue.length > 0) rafQueue.shift()();
+        expect(form.hasAttribute('data-composer-draft-wrap')).toBe(false);
+        expect(form.hasAttribute('data-composer-draft-layout')).toBe(false);
+        expect(onWrapChange).toHaveBeenLastCalledWith(false);
+
+        // A fresh short draft after clearing stays compact.
+        input.value = '短草稿';
+        input.dispatchEvent(new Event('input'));
+        while (rafQueue.length > 0) rafQueue.shift()();
+        expect(form.hasAttribute('data-composer-draft-wrap')).toBe(false);
+    });
 });

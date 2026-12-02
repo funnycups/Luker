@@ -62,216 +62,211 @@ test.afterAll(async () => {
 });
 
 /**
- * Seed a prompt group whose members are two contiguous prompts near the
- * top of the current prompt_order. This is setup — the *tested* action
- * is the subsequent drag gesture. Uses the PromptManager's own group
- * creation API (same one the "create group from selection" toolbar
- * button calls), which enforces contiguity for a valid initial state.
+ * Seed two contiguous group members, optionally under a collapsed parent.
  */
-async function seedGroupWithContiguousPair(page) {
-    return page.evaluate(() => {
+async function seedGroupWithContiguousPair(page, hiddenByParent) {
+    return page.evaluate((hiddenByParent) => {
         const pm = window.SillyTavern?.getContext?.().openai?.promptManager;
         if (!pm) throw new Error('promptManager not reachable via SillyTavern.getContext().openai.promptManager');
         const order = pm.getPromptOrderForCharacter(pm.activeCharacter);
-        if (!order || order.length < 3) throw new Error(`unexpected prompt_order length ${order?.length}`);
+        const minOrderLength = hiddenByParent ? 4 : 3;
+        if (!order || order.length < minOrderLength) throw new Error(`unexpected prompt_order length ${order?.length}`);
         // Pick two contiguous middle prompts to group so there is at
         // least one ungrouped prompt both before and after the group in
         // the visual list (needed to have a drag source).
         const midIdx = Math.floor(order.length / 2);
         const identifiers = [order[midIdx].identifier, order[midIdx + 1].identifier];
-        const group = pm.createPromptGroup('Persona Tone', identifiers);
-        if (!group) throw new Error('createPromptGroup returned null');
-        // Force-expand the seeded group so its body is visible before
-        // drag starts (auto-expand-on-drag is what the fix adds; the
-        // seed itself should not depend on that behavior).
+        pm.ensurePromptGroups().length = 0;
+        const parent = hiddenByParent ? pm.createPromptGroup('Persona', [order[midIdx - 1].identifier]) : null;
+        const group = pm.createPromptGroup('Persona Tone', identifiers, parent?.id);
+        if (!group || (hiddenByParent && !parent)) throw new Error('createPromptGroup returned null');
         group.collapsed = false;
         pm.saveServiceSettings();
-        // Trigger a full re-render so the group header + child rows
-        // appear in the DOM, then re-bind the Sortable to the new <li>
-        // nodes (renderPromptManagerListItems wipes innerHTML but does
-        // not reattach jQuery UI Sortable on its own — the containing
-        // render() path does that; from evaluate we call it directly).
         return pm.renderPromptManagerListItems().then(() => {
             pm.makeDraggable();
             return {
                 groupId: group.id,
                 memberIds: identifiers,
-                allOrder: order.map(e => e.identifier),
             };
         });
-    });
+    }, hiddenByParent);
 }
 
 /**
  * Return the identifier of the first ungrouped prompt in visual order.
  * We'll drag this one into the seeded group.
  */
-async function pickUngroupedSource(page, seededMemberIds) {
-    return page.evaluate((memberIds) => {
+async function pickUngroupedSource(page) {
+    return page.evaluate(() => {
         const pm = window.SillyTavern?.getContext?.().openai?.promptManager;
         const order = pm.getPromptOrderForCharacter(pm.activeCharacter);
-        const memberSet = new Set(memberIds);
         for (const entry of order) {
-            if (memberSet.has(entry.identifier)) continue;
             // Skip system-only prompts that don't render a draggable row
             // (marker prompts). The DOM is the source of truth.
             const li = document.querySelector(`#completion_prompt_manager_list li[data-pm-identifier="${entry.identifier}"]`);
-            if (!li) continue;
-            if (!li.classList.contains('completion_prompt_manager_prompt_draggable')) continue;
-            return entry.identifier;
+            if (li?.classList.contains('completion_prompt_manager_prompt_draggable') && !li.hasAttribute('data-pm-group-id')) return entry.identifier;
         }
         throw new Error('no ungrouped draggable source prompt found');
-    }, seededMemberIds);
+    });
 }
 
 test.describe('#63 — drag a prompt INTO an existing group (real gesture)', () => {
-    test('dropped prompt joins the group and persists across reload', async ({ page }) => {
-        await awaitMainUI(page, server.baseURL);
-        await ensureOaiDrawerOpen(page);
+    for (const hiddenByParent of [false, true]) {
+        const groupState = hiddenByParent ? 'hidden by its parent' : 'already visible';
 
-        // Wait for the prompt manager list to be populated.
-        await page.waitForFunction(() => {
-            const list = document.getElementById('completion_prompt_manager_list');
-            return list && list.querySelectorAll('li.completion_prompt_manager_prompt_draggable').length >= 3;
-        }, null, { timeout: 15_000 });
+        test(`dropped prompt joins a group (${groupState}) and persists across reload`, async ({ page }) => {
+            await awaitMainUI(page, server.baseURL);
+            await ensureOaiDrawerOpen(page);
 
-        // Seed the target group.
-        const seeded = await seedGroupWithContiguousPair(page);
-        const sourceId = await pickUngroupedSource(page, seeded.memberIds);
+            // Wait for the prompt manager list to be populated.
+            await page.waitForFunction(() => {
+                const list = document.getElementById('completion_prompt_manager_list');
+                return list && list.querySelectorAll('li.completion_prompt_manager_prompt_draggable').length >= 3;
+            }, null, { timeout: 15_000 });
 
-        // Confirm precondition: sourceId is NOT yet in the group.
-        const before = await page.evaluate((gid) => {
-            const pm = window.SillyTavern?.getContext?.().openai?.promptManager;
-            const g = pm?.getPromptGroups().find(x => x.id === gid);
-            return g ? [...g.identifiers] : null;
-        }, seeded.groupId);
-        expect(before).not.toContain(sourceId);
-        expect(before?.length).toBe(2);
+            // Seed the target group.
+            const seeded = await seedGroupWithContiguousPair(page, hiddenByParent);
+            const sourceId = await pickUngroupedSource(page);
 
-        // Wait for the left drawer's CSS open transition to finish before
-        // measuring drag coordinates so bounding boxes do not shift mid-gesture.
-        await page.evaluate(async () => {
-            const panel = document.getElementById('left-nav-panel');
-            if (!panel || typeof panel.getAnimations !== 'function') return;
-            await Promise.all(panel.getAnimations({ subtree: false }).map(animation => animation.finished.catch(() => {})));
-        });
-
-        // Locate the drag source row and handle.
-        const sourceRow = page.locator(
-            `#completion_prompt_manager_list li[data-pm-identifier="${sourceId}"]`,
-        ).first();
-        const sourceHandle = sourceRow.locator('.prompt-manager-marker-handle').first();
-        await expect(sourceHandle).toBeVisible();
-
-        // Target: the LAST member row of the seeded group. Dropping
-        // just after the last member places the dragged prompt at the
-        // end of the group's visual span → walk assigns it to the group.
-        const lastMemberId = seeded.memberIds[seeded.memberIds.length - 1];
-        const targetRow = page.locator(
-            `#completion_prompt_manager_list li[data-pm-identifier="${lastMemberId}"]`,
-        ).first();
-        await expect(targetRow).toBeVisible();
-
-        // Perform the real drag with explicit mouse events so jQuery UI
-        // sortable (which listens for mousedown/mousemove/mouseup on the
-        // handle) sees a natural drag gesture. Playwright's dragTo can
-        // fall back to HTML5 dragstart/dragend depending on element
-        // attributes; explicit mouse steps sidestep that ambiguity.
-
-        // Ensure the source handle is visible in the viewport. The
-        // prompt-manager list lives inside a scrollable popup pane;
-        // Playwright's own scrollIntoViewIfNeeded/hover don't reliably
-        // bubble scrolling all the way up to the viewport for this
-        // nested layout, so scroll both container and window manually.
-        await sourceHandle.evaluate((el) => {
-            el.scrollIntoView({ block: 'center', inline: 'nearest' });
-        });
-        await page.waitForTimeout(50);
-        await sourceHandle.hover();
-        await page.waitForTimeout(30);
-
-        // Re-measure after scroll — bounding boxes shift.
-        const sourceRowBox = await sourceRow.boundingBox();
-        const sourceBox = await sourceHandle.boundingBox();
-        const targetBox = await targetRow.boundingBox();
-        if (!sourceRowBox || !sourceBox || !targetBox) throw new Error('missing bounding box for drag source/target');
-
-        // PromptManager shrinks the drag placeholder to 4px + 8px vertical margins (20px);
-        // lifting a row above the target shifts the target up by sourceRowBox.height so the
-        // post-swap placeholder sits at [targetBox.y + targetBox.height - sourceRowBox.height, +20],
-        // directly before the 1px .prompt-manager-group-end sentinel.
-        const startX = sourceBox.x + sourceBox.width / 2;
-        const startY = sourceBox.y + sourceBox.height / 2;
-        const endX = targetBox.x + targetBox.width / 2;
-        const endY = targetBox.y + targetBox.height - sourceRowBox.height + 8;
-
-        await page.mouse.move(startX, startY);
-        await page.mouse.down();
-        // Sortable's `delay` option (getSortableDelay() → 50ms desktop)
-        // requires a dwell before drag is recognized; over-shoot so the
-        // timer definitely elapses under Playwright timing jitter.
-        await page.waitForTimeout(200);
-        // Nudge to satisfy the `distance` threshold before the main move.
-        await page.mouse.move(startX + 3, startY + 3);
-        await page.waitForTimeout(20);
-        await page.mouse.move(startX + 8, startY + 4);
-        await page.waitForTimeout(20);
-        // Multi-step move so jQuery UI's mousemove threshold triggers
-        // and intermediate over/change callbacks have a chance to fire.
-        const steps = 25;
-        for (let i = 1; i <= steps; i++) {
-            const t = i / steps;
-            await page.mouse.move(startX + (endX - startX) * t, startY + (endY - startY) * t, { steps: 1 });
-            await page.waitForTimeout(10);
-        }
-        await page.waitForTimeout(100);
-        await page.mouse.up();
-        await page.waitForTimeout(200);
-
-        // Assert: source is now a member of the group.
-        await expect.poll(async () => {
-            return page.evaluate((gid) => {
+            // Confirm precondition: sourceId is NOT yet in the group.
+            const before = await page.evaluate((gid) => {
                 const pm = window.SillyTavern?.getContext?.().openai?.promptManager;
                 const g = pm?.getPromptGroups().find(x => x.id === gid);
                 return g ? [...g.identifiers] : null;
             }, seeded.groupId);
-        }, { timeout: 10_000 }).toEqual(expect.arrayContaining([...seeded.memberIds, sourceId]));
+            expect(before).not.toContain(sourceId);
+            expect(before?.length).toBe(2);
 
-        // Assert: DOM re-render places the source row inside the
-        // group's visual span (data-pm-group-id matches).
-        await expect.poll(async () => {
-            return page.evaluate((sid) => {
-                const li = document.querySelector(`#completion_prompt_manager_list li[data-pm-identifier="${sid}"]`);
-                return li ? li.getAttribute('data-pm-group-id') : null;
-            }, sourceId);
-        }, { timeout: 5_000 }).toBe(seeded.groupId);
+            // Wait for the left drawer's CSS open transition to finish before
+            // measuring drag coordinates so bounding boxes do not shift mid-gesture.
+            await page.evaluate(async () => {
+                const panel = document.getElementById('left-nav-panel');
+                if (!panel || typeof panel.getAnimations !== 'function') return;
+                await Promise.all(panel.getAnimations({ subtree: false }).map(animation => animation.finished.catch(() => {})));
+            });
 
-        // Flush the debounced saveSettings pipeline so the drag-updated
-        // group membership actually hits disk before we reload. The
-        // canonical trigger is a manual saveSettings() call; wait for
-        // the SETTINGS_UPDATED event to confirm the write completed.
-        await page.evaluate(() => new Promise((resolve, reject) => {
-            const ctx = window.SillyTavern?.getContext?.();
-            if (!ctx) return reject(new Error('no ST context'));
-            const timer = setTimeout(() => reject(new Error('SETTINGS_UPDATED timeout')), 10_000);
-            ctx.eventSource.once(ctx.eventTypes.SETTINGS_UPDATED, () => { clearTimeout(timer); resolve(); });
-            ctx.saveSettings();
-        }));
+            // Locate the drag source row and handle.
+            const sourceRow = page.locator(
+                `#completion_prompt_manager_list li[data-pm-identifier="${sourceId}"]`,
+            ).first();
+            const sourceHandle = sourceRow.locator('.prompt-manager-marker-handle').first();
+            await expect(sourceHandle).toBeVisible();
 
-        // Persistence: reload the page, ensure membership stays.
-        await reloadAndAwait(page, server.baseURL);
-        await ensureOaiDrawerOpen(page);
-        await page.waitForFunction(() => {
-            const list = document.getElementById('completion_prompt_manager_list');
-            return list && list.querySelectorAll('li.completion_prompt_manager_prompt_draggable').length >= 3;
-        }, null, { timeout: 15_000 });
+            // Target: the LAST member row of the seeded group. Dropping
+            // just after the last member places the dragged prompt at the
+            // end of the group's visual span → walk assigns it to the group.
+            const lastMemberId = seeded.memberIds[seeded.memberIds.length - 1];
+            const targetRow = page.locator(
+                `#completion_prompt_manager_list li[data-pm-identifier="${lastMemberId}"]`,
+            ).first();
+            await expect.poll(() => targetRow.isVisible()).toBe(!hiddenByParent);
 
-        const after = await page.evaluate((gid) => {
-            const pm = window.SillyTavern?.getContext?.().openai?.promptManager;
-            const g = pm?.getPromptGroups?.().find(x => x.id === gid);
-            return g ? [...g.identifiers] : null;
-        }, seeded.groupId);
-        expect(after).toContain(sourceId);
-        expect(after?.length).toBe(3);
-    });
+            // Perform the real drag with explicit mouse events so jQuery UI
+            // sortable (which listens for mousedown/mousemove/mouseup on the
+            // handle) sees a natural drag gesture. Playwright's dragTo can
+            // fall back to HTML5 dragstart/dragend depending on element
+            // attributes; explicit mouse steps sidestep that ambiguity.
+
+            // Ensure the source handle is visible in the viewport. The
+            // prompt-manager list lives inside a scrollable popup pane;
+            // Playwright's own scrollIntoViewIfNeeded/hover don't reliably
+            // bubble scrolling all the way up to the viewport for this
+            // nested layout, so scroll both container and window manually.
+            await sourceHandle.evaluate((el) => {
+                el.scrollIntoView({ block: 'center', inline: 'nearest' });
+            });
+            await page.waitForTimeout(50);
+            await sourceHandle.hover();
+            await page.waitForTimeout(30);
+
+            // Re-measure after scroll — bounding boxes shift.
+            const sourceBox = await sourceHandle.boundingBox();
+            if (!sourceBox) throw new Error('missing bounding box for drag source');
+            const startX = sourceBox.x + sourceBox.width / 2;
+            const startY = sourceBox.y + sourceBox.height / 2;
+
+            await page.mouse.move(startX, startY);
+            await page.mouse.down();
+            // Sortable's `delay` option (getSortableDelay() → 50ms desktop)
+            // requires a dwell before drag is recognized; over-shoot so the
+            // timer definitely elapses under Playwright timing jitter.
+            await page.waitForTimeout(200);
+            // Nudge to satisfy the `distance` threshold before the main move.
+            await page.mouse.move(startX + 3, startY + 3);
+            await page.waitForTimeout(20);
+            await page.mouse.move(startX + 8, startY + 4);
+            await page.waitForTimeout(20);
+            await expect(targetRow).toBeVisible();
+            expect(await targetRow.evaluate(el => {
+                const sortable = window.jQuery(el.parentElement).sortable('instance');
+                return sortable.items.some(item => item.item[0] === el && item.height > 0);
+            })).toBe(true);
+            const targetBox = await targetRow.boundingBox();
+            expect(targetBox).not.toBeNull();
+            // The drag has already lifted the original row. Aim at the lower part
+            // of the last member, immediately before the group's end marker.
+            const endX = targetBox.x + targetBox.width / 2;
+            const endY = targetBox.y + targetBox.height - 12;
+            // Multi-step move so jQuery UI's mousemove threshold triggers
+            // and intermediate over/change callbacks have a chance to fire.
+            const steps = 25;
+            for (let i = 1; i <= steps; i++) {
+                const t = i / steps;
+                await page.mouse.move(startX + (endX - startX) * t, startY + (endY - startY) * t, { steps: 1 });
+                await page.waitForTimeout(10);
+            }
+            await page.waitForTimeout(100);
+            await page.mouse.up();
+            await page.waitForTimeout(200);
+
+            // Assert: source is now a member of the group.
+            await expect.poll(async () => {
+                return page.evaluate((gid) => {
+                    const pm = window.SillyTavern?.getContext?.().openai?.promptManager;
+                    const g = pm?.getPromptGroups().find(x => x.id === gid);
+                    return g ? [...g.identifiers] : null;
+                }, seeded.groupId);
+            }, { timeout: 10_000 }).toEqual(expect.arrayContaining([...seeded.memberIds, sourceId]));
+
+            // Assert: DOM re-render places the source row inside the
+            // group's visual span (data-pm-group-id matches) and keeps
+            // the target group (including any auto-expanded ancestor) open.
+            await expect.poll(async () => {
+                return page.evaluate((sid) => {
+                    const li = document.querySelector(`#completion_prompt_manager_list li[data-pm-identifier="${sid}"]`);
+                    return li ? li.getAttribute('data-pm-group-id') : null;
+                }, sourceId);
+            }, { timeout: 5_000 }).toBe(seeded.groupId);
+            await expect(sourceRow).toBeVisible();
+            await expect(targetRow).toBeVisible();
+
+            // Flush the debounced saveSettings pipeline so the drag-updated
+            // group membership actually hits disk before we reload. The
+            // canonical trigger is a manual saveSettings() call; wait for
+            // the SETTINGS_UPDATED event to confirm the write completed.
+            await page.evaluate(() => new Promise((resolve, reject) => {
+                const ctx = window.SillyTavern?.getContext?.();
+                if (!ctx) return reject(new Error('no ST context'));
+                const timer = setTimeout(() => reject(new Error('SETTINGS_UPDATED timeout')), 10_000);
+                ctx.eventSource.once(ctx.eventTypes.SETTINGS_UPDATED, () => { clearTimeout(timer); resolve(); });
+                ctx.saveSettings();
+            }));
+
+            // Persistence: reload the page, ensure membership stays.
+            await reloadAndAwait(page, server.baseURL);
+            await ensureOaiDrawerOpen(page);
+            await page.waitForFunction(() => {
+                const list = document.getElementById('completion_prompt_manager_list');
+                return list && list.querySelectorAll('li.completion_prompt_manager_prompt_draggable').length >= 3;
+            }, null, { timeout: 15_000 });
+
+            const after = await page.evaluate((gid) => {
+                const pm = window.SillyTavern?.getContext?.().openai?.promptManager;
+                const g = pm?.getPromptGroups?.().find(x => x.id === gid);
+                return g ? [...g.identifiers] : null;
+            }, seeded.groupId);
+            expect(after).toContain(sourceId);
+            expect(after?.length).toBe(3);
+        });
+    }
 });

@@ -139,3 +139,167 @@ export class ByteBudgetLedger {
         this.#bytes = 0;
     }
 }
+
+/**
+ * Creates a native `Map` that notifies its owner whenever entries are added,
+ * replaced, deleted, or cleared so byte-bounded caches stay accurate as
+ * derived representations (e.g. serialized HTTP bodies) are attached lazily.
+ *
+ * Uses a real `Map` instance (rather than a subclass) so cross-realm checks
+ * and serializers see native `Map` behavior.
+ * @param {() => void} [onChange]
+ * @returns {Map<any, any>}
+ */
+export function createTrackedDerivedMap(onChange) {
+    const map = new Map();
+    const nativeSet = Map.prototype.set;
+    const nativeDelete = Map.prototype.delete;
+    const nativeClear = Map.prototype.clear;
+
+    Object.defineProperties(map, {
+        set: {
+            value(key, value) {
+                nativeSet.call(this, key, value);
+                onChange?.();
+                return this;
+            },
+            configurable: true,
+            writable: true,
+        },
+        delete: {
+            value(key) {
+                const removed = nativeDelete.call(this, key);
+                if (removed) {
+                    onChange?.();
+                }
+                return removed;
+            },
+            configurable: true,
+            writable: true,
+        },
+        clear: {
+            value() {
+                if (this.size === 0) return;
+                nativeClear.call(this);
+                onChange?.();
+            },
+            configurable: true,
+            writable: true,
+        },
+    });
+    return map;
+}
+
+/**
+ * Byte-bounded LRU cache keyed by arbitrary Map keys.
+ *
+ * Uses ES Map insertion order for O(1) LRU promotion (delete + set) and
+ * oldest-first eviction so retained heap bytes never exceed `budgetBytes`.
+ * An entry whose own estimated size exceeds `budgetBytes` is declined rather
+ * than truncating data or breaching the budget.
+ */
+export class ByteBoundedLruMap {
+    /** @type {Map<any, any>} */
+    #entries = new Map();
+    /** @type {Map<any, number>} */
+    #sizes = new Map();
+    /** @type {number} */
+    #totalBytes = 0;
+    /** @type {number} */
+    #budgetBytes;
+    /** @type {(value: any) => number} */
+    #sizeOf;
+
+    /**
+     * @param {number} budgetBytes maximum retained bytes before evicting LRU entries
+     * @param {{ sizeOf?: (value: any) => number }} [options]
+     */
+    constructor(budgetBytes, { sizeOf = estimateHeapBytes } = {}) {
+        this.#budgetBytes = Math.max(0, Math.floor(Number(budgetBytes) || 0));
+        this.#sizeOf = typeof sizeOf === 'function' ? sizeOf : estimateHeapBytes;
+    }
+
+    get size() { return this.#entries.size; }
+    get totalBytes() { return this.#totalBytes; }
+    get budgetBytes() { return this.#budgetBytes; }
+
+    has(key) { return this.#entries.has(key); }
+
+    peek(key) { return this.#entries.get(key); }
+
+    get(key) {
+        if (!this.#entries.has(key)) return undefined;
+        const value = this.#entries.get(key);
+        this.#entries.delete(key);
+        this.#entries.set(key, value);
+        return value;
+    }
+
+    set(key, value, explicitSize) {
+        this.delete(key);
+        if (this.#budgetBytes <= 0) return false;
+        const size = explicitSize !== undefined
+            ? Math.max(0, Number(explicitSize) || 0)
+            : this.#sizeOf(value);
+        if (size > this.#budgetBytes) {
+            return false;
+        }
+        while (this.#totalBytes + size > this.#budgetBytes && this.#entries.size > 0) {
+            const oldestKey = this.#entries.keys().next().value;
+            this.delete(oldestKey);
+        }
+        this.#entries.set(key, value);
+        this.#sizes.set(key, size);
+        this.#totalBytes += size;
+        return true;
+    }
+
+    /**
+     * Re-estimate a cached entry after an in-place mutation (e.g. attaching
+     * derived HTTP representations). Promotes `key` to MRU and evicts older
+     * entries as needed, or drops `key` if it now exceeds the whole budget.
+     * @param {any} key
+     * @param {number} [explicitSize]
+     * @returns {boolean} true if `key` remains cached
+     */
+    updateSize(key, explicitSize) {
+        if (!this.#entries.has(key)) return false;
+        const value = this.#entries.get(key);
+        const oldSize = this.#sizes.get(key) ?? 0;
+        const newSize = explicitSize !== undefined
+            ? Math.max(0, Number(explicitSize) || 0)
+            : this.#sizeOf(value);
+        if (newSize > this.#budgetBytes) {
+            this.delete(key);
+            return false;
+        }
+        this.#entries.delete(key);
+        this.#entries.set(key, value);
+        this.#sizes.set(key, newSize);
+        this.#totalBytes += newSize - oldSize;
+        while (this.#totalBytes > this.#budgetBytes && this.#entries.size > 1) {
+            const oldestKey = this.#entries.keys().next().value;
+            if (oldestKey === key) break;
+            this.delete(oldestKey);
+        }
+        return true;
+    }
+
+    delete(key) {
+        if (!this.#entries.has(key)) return false;
+        this.#entries.delete(key);
+        const size = this.#sizes.get(key) ?? 0;
+        this.#sizes.delete(key);
+        this.#totalBytes -= size;
+        return true;
+    }
+
+    clear() {
+        this.#entries.clear();
+        this.#sizes.clear();
+        this.#totalBytes = 0;
+    }
+
+    entries() { return this.#entries.entries(); }
+    keys() { return this.#entries.keys(); }
+}

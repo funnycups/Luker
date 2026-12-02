@@ -38,7 +38,7 @@ import { simulateSdExploration, simulateSdIllustration } from './simulate.js';
 export const DEFAULT_SD_ITERATE_PROMPT = `You are a configuration, visual-archive, and ComfyUI workflow editor for Luker's Image Generation and AI Illustration system.
 
 Capabilities:
-- Manage AI illustration prompt presets (name, promptStyle, illustrationPrompt, studioPrompt, explorationPrompt, visualInspection) via sd_list_presets, sd_read_preset, sd_create_preset, sd_update_preset, and sd_delete_preset.
+- Manage AI illustration prompt presets (name, illustrationPrompt, studioPrompt, explorationPrompt, visualInspection) via sd_list_presets, sd_read_preset, sd_create_preset, sd_update_preset, and sd_delete_preset.
 - Simulate unsaved prompt changes in an isolated sandbox and open the Simulation Review popup for user inspection and annotations via sd_simulate_illustration (for illustrationPrompt, optionally allowing sandbox character exploration) and sd_simulate_exploration (for explorationPrompt, choosing mode "background" with targets or mode "dialog" with user_turns).
 - Edit character visual archive profiles (description and reference_images) via sd_list_characters, sd_read_character, sd_upsert_character, and sd_delete_character, cross-checking bound lorebooks with world_book_list, lorebook_list, lorebook_query, and lorebook_get.
 - Edit ComfyUI API-format workflows and custom placeholders via sd_list_workflows, sd_read_workflow, sd_create_workflow, sd_upsert_workflow_nodes, sd_remove_workflow_nodes, sd_delete_workflow, and sd_update_comfy_config.
@@ -295,17 +295,12 @@ const SD_ITERATE_TOOLS = Object.freeze([
         type: 'function',
         function: {
             name: 'sd_create_preset',
-            description: 'Create a new AI illustration prompt preset in the draft, optionally cloning an existing preset or seeding defaults from prompt_style.',
+            description: 'Create a new AI illustration prompt preset in the draft, optionally cloning an existing preset.',
             parameters: {
                 type: 'object',
                 properties: {
                     preset_id: { type: 'string', description: 'Optional unique preset id. Omit to auto-generate one.' },
                     name: { type: 'string', description: 'Display name for the new prompt preset.' },
-                    prompt_style: {
-                        type: 'string',
-                        enum: ['tag', 'natural'],
-                        description: 'Default prompt style ("tag" or "natural"). Inherits from clone_from when omitted, or defaults to "tag".',
-                    },
                     clone_from: { type: 'string', description: 'Optional existing draft preset_id to clone prompts and options from.' },
                     illustration_prompt: { type: 'string' },
                     studio_prompt: { type: 'string' },
@@ -321,13 +316,12 @@ const SD_ITERATE_TOOLS = Object.freeze([
         type: 'function',
         function: {
             name: 'sd_update_preset',
-            description: 'Update prompt fields, promptStyle, or visualInspection on an existing illustration preset in the draft.',
+            description: 'Update prompt fields or visualInspection on an existing illustration preset in the draft.',
             parameters: {
                 type: 'object',
                 properties: {
                     preset_id: { type: 'string' },
                     name: { type: 'string' },
-                    prompt_style: { type: 'string', enum: ['tag', 'natural'] },
                     illustration_prompt: { type: 'string' },
                     studio_prompt: { type: 'string' },
                     exploration_prompt: { type: 'string' },
@@ -512,7 +506,6 @@ function normalizePlaceholdersList(list) {
 function formatPresetUnitText(fields) {
     const lines = [
         `name: ${fields.name || ''}`,
-        fields.promptStyle ? `promptStyle: ${fields.promptStyle}` : '',
         `visualInspection: ${Boolean(fields.visualInspection)}`,
         `--- illustrationPrompt ---\n${fields.illustrationPrompt || ''}`,
         `--- studioPrompt ---\n${fields.studioPrompt || ''}`,
@@ -631,7 +624,6 @@ export function buildSdUnits(doc) {
         if (!preset?.id) continue;
         const fields = {
             name: String(preset.name || ''),
-            promptStyle: (preset.promptStyle === 'tag' || preset.promptStyle === 'natural') ? preset.promptStyle : '',
             illustrationPrompt: String(preset.illustrationPrompt || ''),
             studioPrompt: String(preset.studioPrompt || ''),
             explorationPrompt: String(preset.explorationPrompt || ''),
@@ -712,16 +704,13 @@ function applyOpsToSdDoc(doc, ops, { defaultLlm = null, defaultExplorationLlm = 
             }
             let target = next.presets.find(p => p.id === id);
             if (!target) {
-                const styleChange = op.changes.find(c => c.field === 'promptStyle')?.after;
-                const style = styleChange === 'natural' ? 'natural' : 'tag';
-                const defaults = getDefaultPromptValues(style);
+                const defaults = getDefaultPromptValues('tag');
                 const fallbackTemplate = next.presets[0] || null;
                 const llmSource = defaultLlm || fallbackTemplate?.llm;
                 const expLlmSource = defaultExplorationLlm || fallbackTemplate?.explorationLlm;
                 target = {
                     id,
                     name: id,
-                    promptStyle: style,
                     promptDefaultsInitialized: true,
                     createdAt: Date.now(),
                     updatedAt: Date.now(),
@@ -744,14 +733,6 @@ function applyOpsToSdDoc(doc, ops, { defaultLlm = null, defaultExplorationLlm = 
                 if (op.kind === 'add'
                     && (c.field === 'illustrationPrompt' || c.field === 'studioPrompt' || c.field === 'explorationPrompt')
                     && !String(c.after ?? '').trim()) {
-                    continue;
-                }
-                if (c.field === 'promptStyle') {
-                    if (c.after === 'tag' || c.after === 'natural') {
-                        target.promptStyle = c.after;
-                    } else if (op.kind !== 'add') {
-                        delete target.promptStyle;
-                    }
                     continue;
                 }
                 target[c.field] = clone(c.after);
@@ -1067,7 +1048,6 @@ export function createSdIterateTarget(
                 return (live?.presets || []).map(p => ({
                     id: p.id,
                     name: p.name,
-                    promptStyle: p.promptStyle || '',
                     visualInspection: Boolean(p.visualInspection),
                 }));
             }
@@ -1422,12 +1402,7 @@ export function createSdIterateTarget(
                     }
                 }
 
-                if (args.prompt_style !== undefined && args.prompt_style !== 'tag' && args.prompt_style !== 'natural') {
-                    throw new SourceError('invalid_args', 'prompt_style must be "tag" or "natural".');
-                }
-                const style = args.prompt_style
-                    || (cloneTarget?.promptStyle === 'natural' ? 'natural' : 'tag');
-                const defaults = getDefaultPromptValues(style);
+                const defaults = getDefaultPromptValues('tag');
 
                 const resolvePromptField = (argVal, fieldName, clonedVal, defaultVal) => {
                     if (argVal !== undefined) {
@@ -1447,7 +1422,6 @@ export function createSdIterateTarget(
                 next.presets.push({
                     id: presetId,
                     name: presetName,
-                    promptStyle: style,
                     promptDefaultsInitialized: true,
                     createdAt: now,
                     updatedAt: now,
@@ -1488,12 +1462,6 @@ export function createSdIterateTarget(
                 const target = next.presets.find(p => p.id === String(args.preset_id || ''));
                 if (!target) {
                     throw new SourceError('not_found', `Preset not found: ${args.preset_id}`);
-                }
-                if (args.prompt_style !== undefined) {
-                    if (args.prompt_style !== 'tag' && args.prompt_style !== 'natural') {
-                        throw new SourceError('invalid_args', 'prompt_style must be "tag" or "natural".');
-                    }
-                    target.promptStyle = args.prompt_style;
                 }
                 if (args.name !== undefined) target.name = String(args.name);
                 if (args.illustration_prompt !== undefined) target.illustrationPrompt = String(args.illustration_prompt);

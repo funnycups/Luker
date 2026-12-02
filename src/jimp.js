@@ -1,13 +1,5 @@
 import { createJimp } from '@jimp/core';
 import { HAS_WASM } from './runtime-capabilities.js';
-import jsPng from '@jimp/js-png';
-import jsJpeg from '@jimp/js-jpeg';
-
-// Optimized image formats
-import webp from '@jimp/wasm-webp';
-import png from '@jimp/wasm-png';
-import jpeg from '@jimp/wasm-jpeg';
-import avif from '@jimp/wasm-avif';
 
 // Other image formats
 import bmp, { msBmp } from '@jimp/js-bmp';
@@ -47,11 +39,33 @@ const defaultPlugins = [
     quantize.methods,
 ];
 
-// WASM codecs need executable memory; without it (jitless), use the pure-JS
-// png/jpeg codecs. AVIF and WebP have no JS codec, so they are unsupported
-// on jitless runtimes and @jimp/core throws a generic error for an
-// unregistered format.
-const optimizedFormats = HAS_WASM ? [webp, png, jpeg, avif] : [jsPng, jsJpeg];
+// WASM codecs need executable memory; without it (jitless), dynamically load
+// only the pure-JS png/jpeg codecs so WASM binaries are never parsed into
+// memory (and skip the unused pure-JS codecs when WASM is available). AVIF and
+// WebP have no JS codec, so they are unsupported on jitless runtimes and
+// @jimp/core throws a generic error for an unregistered format.
+let optimizedFormats;
+let jpegFormat;
+let pngFormat;
+if (HAS_WASM) {
+    const [webpMod, pngMod, jpegMod, avifMod] = await Promise.all([
+        import('@jimp/wasm-webp'),
+        import('@jimp/wasm-png'),
+        import('@jimp/wasm-jpeg'),
+        import('@jimp/wasm-avif'),
+    ]);
+    pngFormat = pngMod.default;
+    jpegFormat = jpegMod.default;
+    optimizedFormats = [webpMod.default, pngFormat, jpegFormat, avifMod.default];
+} else {
+    const [jsPngMod, jsJpegMod] = await Promise.all([
+        import('@jimp/js-png'),
+        import('@jimp/js-jpeg'),
+    ]);
+    pngFormat = jsPngMod.default;
+    jpegFormat = jsJpegMod.default;
+    optimizedFormats = [pngFormat, jpegFormat];
+}
 
 const Jimp = createJimp({
     formats: [...optimizedFormats, bmp, msBmp, gif, tiff],
@@ -61,8 +75,8 @@ const Jimp = createJimp({
 const JimpMime = {
     bmp: bmp().mime,
     gif: gif().mime,
-    jpeg: jpeg().mime,
-    png: png().mime,
+    jpeg: jpegFormat().mime,
+    png: pngFormat().mime,
     tiff: tiff().mime,
 };
 

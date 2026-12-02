@@ -23,13 +23,14 @@ export function createRegexEngine(deps) {
 
     /**
      * @typedef {object} GetRegexScriptsOptions
-     * @property {boolean} allowedOnly Only return allowed scripts
+     * @property {boolean} [allowedOnly=false] Only return allowed scripts
+     * @property {boolean} [clone=false] Return isolated clones instead of backing references
      */
 
     /**
      * @type {Readonly<GetRegexScriptsOptions>}
      */
-    const DEFAULT_GET_REGEX_SCRIPTS_OPTIONS = Object.freeze({ allowedOnly: false });
+    const DEFAULT_GET_REGEX_SCRIPTS_OPTIONS = Object.freeze({ allowedOnly: false, clone: false });
     const REGEX_SCRIPT_TYPE_LABELS = Object.freeze({
         [SCRIPT_TYPES.GLOBAL]: 'global',
         [SCRIPT_TYPES.SCOPED]: 'scoped',
@@ -102,25 +103,54 @@ export function createRegexEngine(deps) {
         return current;
     }
 
+    function resolveScopedCharacterByAvatar(characters, preferredId, requestedAvatar) {
+        if (!requestedAvatar) {
+            return null;
+        }
+        if (preferredId !== null) {
+            const candidate = characters?.[preferredId] ?? null;
+            if (candidate && String(candidate.avatar || '').trim() === requestedAvatar) {
+                return {
+                    characterId: preferredId,
+                    character: candidate,
+                    avatar: requestedAvatar,
+                };
+            }
+        }
+        if (Array.isArray(characters)) {
+            const byAvatar = characters.findIndex(entry => String(entry?.avatar || '').trim() === requestedAvatar);
+            if (byAvatar !== -1) {
+                const candidate = characters[byAvatar];
+                return {
+                    characterId: byAvatar,
+                    character: candidate,
+                    avatar: String(candidate.avatar || '').trim(),
+                };
+            }
+        }
+        return null;
+    }
+
     function resolveScopedCharacterTarget(target = null) {
+        const characters = deps.getCharacters();
         if (target && Object.prototype.hasOwnProperty.call(target, 'character')) {
             const expectedCharacter = unwrapCharacterTarget(target.character);
             if (!expectedCharacter) {
                 return null;
             }
             const preferredId = normalizeCharacterId(target.characterId);
-            if (preferredId !== null && unwrapCharacterTarget(deps.getCharacters()?.[preferredId]) === expectedCharacter) {
-                const matched = deps.getCharacters()[preferredId];
+            if (preferredId !== null && unwrapCharacterTarget(characters?.[preferredId]) === expectedCharacter) {
+                const matched = characters[preferredId];
                 return {
                     characterId: preferredId,
                     character: matched,
                     avatar: String(matched.avatar || '').trim(),
                 };
             }
-            if (Array.isArray(deps.getCharacters())) {
-                const reindexed = deps.getCharacters().findIndex(entry => unwrapCharacterTarget(entry) === expectedCharacter);
+            if (Array.isArray(characters)) {
+                const reindexed = characters.findIndex(entry => unwrapCharacterTarget(entry) === expectedCharacter);
                 if (reindexed !== -1) {
-                    const matched = deps.getCharacters()[reindexed];
+                    const matched = characters[reindexed];
                     return {
                         characterId: reindexed,
                         character: matched,
@@ -128,28 +158,21 @@ export function createRegexEngine(deps) {
                     };
                 }
             }
-            return null;
+            const requestedAvatar = typeof target.avatar === 'string' ? target.avatar.trim() : '';
+            return resolveScopedCharacterByAvatar(characters, preferredId, requestedAvatar);
         }
 
         if (target && (Object.prototype.hasOwnProperty.call(target, 'characterId') || Object.prototype.hasOwnProperty.call(target, 'avatar'))) {
             const preferredId = normalizeCharacterId(target.characterId);
             const requestedAvatar = typeof target.avatar === 'string' ? target.avatar.trim() : '';
+            if (requestedAvatar) {
+                return resolveScopedCharacterByAvatar(characters, preferredId, requestedAvatar);
+            }
             if (preferredId !== null) {
-                const candidate = deps.getCharacters()?.[preferredId] ?? null;
-                if (candidate && (!requestedAvatar || String(candidate.avatar || '').trim() === requestedAvatar)) {
+                const candidate = characters?.[preferredId] ?? null;
+                if (candidate) {
                     return {
                         characterId: preferredId,
-                        character: candidate,
-                        avatar: String(candidate.avatar || '').trim(),
-                    };
-                }
-            }
-            if (requestedAvatar && Array.isArray(deps.getCharacters())) {
-                const byAvatar = deps.getCharacters().findIndex(entry => String(entry?.avatar || '').trim() === requestedAvatar);
-                if (byAvatar !== -1) {
-                    const candidate = deps.getCharacters()[byAvatar];
-                    return {
-                        characterId: byAvatar,
                         character: candidate,
                         avatar: String(candidate.avatar || '').trim(),
                     };
@@ -159,7 +182,7 @@ export function createRegexEngine(deps) {
         }
 
         const characterId = normalizeCharacterId(deps.getThisChid());
-        const character = characterId !== null ? (deps.getCharacters()?.[characterId] ?? null) : null;
+        const character = characterId !== null ? (characters?.[characterId] ?? null) : null;
         if (characterId === null || !character) {
             return null;
         }
@@ -183,16 +206,36 @@ export function createRegexEngine(deps) {
         };
     }
 
-    function sanitizePersistedRegexScriptList(scripts, scriptType, { clone = true, onInvalid = null } = {}) {
+    function sanitizePersistedRegexScriptList(scripts, scriptType, { clone = false, onInvalid = null } = {}) {
         if (!Array.isArray(scripts)) {
             return [];
         }
 
-        const validScripts = [];
         const invalidEntries = [];
+        if (!clone) {
+            for (let index = 0; index < scripts.length; index++) {
+                if (!isPersistedRegexScriptRecord(scripts[index])) {
+                    invalidEntries.push({ index, type: scripts[index] === null ? 'null' : typeof scripts[index] });
+                }
+            }
+
+            if (invalidEntries.length === 0) {
+                return scripts;
+            }
+
+            console.error('[Regex] Detected invalid persisted regex entries; skipping them', {
+                scriptType: REGEX_SCRIPT_TYPE_LABELS[scriptType] || String(scriptType),
+                invalidEntries,
+            });
+            onInvalid?.(invalidEntries);
+
+            return scripts.filter(isPersistedRegexScriptRecord);
+        }
+
+        const validScripts = [];
         for (let index = 0; index < scripts.length; index++) {
             if (isPersistedRegexScriptRecord(scripts[index])) {
-                validScripts.push(clone ? structuredClone(scripts[index]) : scripts[index]);
+                validScripts.push(structuredClone(scripts[index]));
                 continue;
             }
             invalidEntries.push({ index, type: scripts[index] === null ? 'null' : typeof scripts[index] });
@@ -669,12 +712,13 @@ export function createRegexEngine(deps) {
 
     /**
      * Retrieves the regex scripts for a specific type.
-     * Returned arrays and script records are isolated copies of the persisted entries.
+     * Returns the backing array reference when `clone` is false and all persisted entries are valid.
+     * Pass `{ clone: true }` when the caller needs isolated copies before mutation.
      * @param {SCRIPT_TYPES} scriptType The type of regex scripts to retrieve.
-     * @param {GetRegexScriptsOptions & { target?: ReturnType<typeof captureRegexTarget> | null }} options Options for retrieving the regex scripts
+     * @param {GetRegexScriptsOptions & { target?: ReturnType<typeof captureRegexTarget> | null, onInvalid?: ((invalidEntries: Array<{ index: number, type: string }>) => void) | null }} options Options for retrieving the regex scripts
      * @returns {RegexScript[]} An array of regex scripts for the specified type.
      */
-    function getScriptsByType(scriptType, { allowedOnly = false, target = null, clone = true, onInvalid = null } = DEFAULT_GET_REGEX_SCRIPTS_OPTIONS) {
+    function getScriptsByType(scriptType, { allowedOnly = false, target = null, clone = false, onInvalid = null } = DEFAULT_GET_REGEX_SCRIPTS_OPTIONS) {
         switch (scriptType) {
             case SCRIPT_TYPE_UNKNOWN:
                 return [];
@@ -1162,11 +1206,12 @@ export function createRegexEngine(deps) {
                     if (!isolated && deps.isRegexScriptPaused(script.id)) {
                         return;
                     }
+                    const __regexInput = trackPerformance ? finalString : '';
                     const __regexStart = trackPerformance ? performance.now() : 0;
                     finalString = runRegexScript(script, finalString, { characterOverride, substitute, isolated });
                     if (trackPerformance) {
                         const __regexElapsed = performance.now() - __regexStart;
-                        deps.recordRegexExecution(script, __regexElapsed);
+                        deps.recordRegexExecution(script, __regexElapsed, __regexInput);
                     }
                 }
             }

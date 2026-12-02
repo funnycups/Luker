@@ -32,6 +32,7 @@
 //      dropdown entry → confirm → card has null chat_completion_preset.
 
 import { test, expect } from '../../harness/playwright.js';
+import { getGroupedPresetTrigger, selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
@@ -467,8 +468,8 @@ test.describe('#43 — Bind (add + set-default) and Manage Bound Presets dialog'
         // ── Add-from-local: dialog should re-render after delete; add SlotA back. ──
         // The dialog re-renders in place. We select SlotA in the add dropdown.
         const addSelect = page.locator('#luker_manage_bound_presets_dialog #luker-mbp-add-select');
-        await addSelect.waitFor({ state: 'visible', timeout: 5000 });
-        await addSelect.selectOption(SLOT_A);
+        await getGroupedPresetTrigger(addSelect).waitFor({ state: 'visible', timeout: 5000 });
+        await selectGroupedPresetOption(page, addSelect, SLOT_A);
         await page.locator('#luker_manage_bound_presets_dialog .luker-mbp-add-button').click();
         await waitForCardSlotCount(page, 2);
         {

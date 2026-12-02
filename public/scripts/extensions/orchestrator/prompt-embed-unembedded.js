@@ -118,6 +118,7 @@ export async function promptEmbedUnembeddedPresetsForCharacterApply({
 
     let embeddedCount = 0;
     for (const entry of unembedded) {
+        await presetManager?.ensurePresetHydrated?.(entry.name);
         const body = presetManager?.getStoredPreset?.(entry.name);
         if (!body) {
             notifyError(i18nFormat('Local preset "${0}" not found, skipped.', entry.name));

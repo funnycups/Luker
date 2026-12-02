@@ -164,6 +164,31 @@ export function getBuiltinThemeStylesheetText(themeDoc) {
 }
 
 /**
+ * Checks whether a legacy `palettes` payload matches a built-in theme's palettes,
+ * including historically shipped defaults before the built-in theme switched its
+ * default palette mode.
+ * @param {string} name Built-in theme name
+ * @param {unknown} candidatePalettes
+ * @param {unknown} builtinPalettes
+ * @returns {boolean}
+ */
+export function isEquivalentBuiltinPalettes(name, candidatePalettes, builtinPalettes) {
+    if (deepEqualJson(candidatePalettes, builtinPalettes)) {
+        return true;
+    }
+    if (
+        name === 'Lens'
+        && isPlainObject(candidatePalettes)
+        && isPlainObject(builtinPalettes)
+        && candidatePalettes.default === 'night'
+        && typeof builtinPalettes.default === 'string'
+    ) {
+        return deepEqualJson({ ...candidatePalettes, default: builtinPalettes.default }, builtinPalettes);
+    }
+    return false;
+}
+
+/**
  * Checks whether a theme document stored inside a user's `themes` bucket with a
  * built-in theme's name is an unmodified copy of an older seeded built-in theme.
  * @param {string} name Built-in theme name
@@ -180,11 +205,19 @@ export function isUnmodifiedLegacyBuiltinTheme(name, userDoc) {
     const builtinComparable = stripInternalThemeFields(builtin);
     const userCss = typeof userComparable.custom_css === 'string' ? userComparable.custom_css : '';
     const builtinCss = typeof builtinComparable.custom_css === 'string' ? builtinComparable.custom_css : '';
+    const userPalettes = userComparable.palettes;
+    const builtinPalettes = builtinComparable.palettes;
 
     delete userComparable.custom_css;
     delete builtinComparable.custom_css;
+    delete userComparable.palettes;
+    delete builtinComparable.palettes;
 
     if (!deepEqualJson(userComparable, builtinComparable)) {
+        return false;
+    }
+
+    if (!isEquivalentBuiltinPalettes(name, userPalettes, builtinPalettes)) {
         return false;
     }
 

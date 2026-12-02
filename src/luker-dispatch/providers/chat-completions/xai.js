@@ -10,10 +10,13 @@ import { SECRET_KEYS } from '../../../endpoints/secrets.js';
 import { convertXAIMessages, getPromptNames, stripNonChatReplayFields } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';
-import { normalizeReasoningToken } from './reasoning-params.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
 import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
-import { resolveXaiModelCapabilities } from '../../../../public/scripts/lib/provider-capabilities.js';
+import {
+    normalizeChatRequest,
+    resolveModelCapabilities,
+    resolveReasoningEffort,
+} from '../../../../public/scripts/lib/provider-capabilities.js';
 
 const API_XAI = 'https://api.x.ai/v1';
 
@@ -53,6 +56,7 @@ export async function dispatchXai(ctx) {
     }
 
     try {
+        const xaiCaps = resolveModelCapabilities(body.model, { source: 'xai' });
         const bodyParams = {};
 
         if (body.logprobs > 0) {
@@ -69,13 +73,11 @@ export async function dispatchXai(ctx) {
             bodyParams.stop = body.stop;
         }
 
-        const xaiCaps = resolveXaiModelCapabilities(body.model);
-        const xaiToken = normalizeReasoningToken(body.reasoning_effort);
-        if (xaiCaps.supportsReasoningEffort !== false && xaiToken !== 'auto' && xaiToken !== 'off') {
-            // xAI accepts low/medium/high/xhigh; grok-4.5 treats xhigh as high.
-            // Minimal has no equivalent and max is represented by the highest level.
-            const xaiEffort = { minimal: 'low', max: 'xhigh' }[xaiToken] ?? xaiToken;
-            bodyParams.reasoning_effort = xaiEffort;
+        if (xaiCaps.reasoning.mode !== 'none') {
+            const xaiEffort = resolveReasoningEffort(body.reasoning_effort, xaiCaps);
+            if (xaiEffort) {
+                bodyParams.reasoning_effort = xaiEffort;
+            }
         }
 
         if (body.json_schema) {
@@ -105,6 +107,12 @@ export async function dispatchXai(ctx) {
             'n': body.n,
             ...bodyParams,
         };
+
+        normalizeChatRequest(requestBody, {
+            source: 'xai',
+            model: body.model,
+            resolvedEffort: bodyParams.reasoning_effort,
+        });
 
         const fetchUrl = apiUrl.endsWith('/') ? apiUrl + 'chat/completions' : apiUrl + '/chat/completions';
         const headers = {

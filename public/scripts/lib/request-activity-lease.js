@@ -85,6 +85,7 @@ export function normalizeGenerateRawArgs(args) {
                 apiPresetName,
                 apiSettingsOverride,
                 activity,
+                signal: null,
             },
         };
     }
@@ -102,6 +103,7 @@ export function normalizeGenerateRawArgs(args) {
         apiPresetName = '',
         apiSettingsOverride = null,
         activity = true,
+        signal = null,
     } = args[0] || {};
     return {
         positional: false,
@@ -119,6 +121,7 @@ export function normalizeGenerateRawArgs(args) {
             apiPresetName,
             apiSettingsOverride,
             activity,
+            signal,
         },
     };
 }

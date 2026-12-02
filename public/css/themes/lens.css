@@ -42,6 +42,7 @@
     --lt-field: color-mix(in srgb, var(--lt-ink) 4%, var(--lt-surface));
     --lt-shadow: 0 6px 18px -10px var(--SmartThemeShadowColor);
     --lt-shadow-lg: 0 14px 32px -12px var(--SmartThemeShadowColor);
+    --lt-composer-shadow: inset 0 1px 0 var(--lt-glass-hi), 0 6px 22px -6px var(--SmartThemeShadowColor), 0 1px 4px -1px color-mix(in srgb, var(--SmartThemeShadowColor) 55%, transparent);
     --lt-bad: #e0604f;
     --lt-bad-soft: color-mix(in srgb, #e0604f 14%, transparent);
     --lt-good: #2fae7a;
@@ -168,7 +169,6 @@ body {
 .drawer-content,
 #character_popup,
 #dialogue_popup,
-dialog.popup,
 #select_chat_popup,
 #options,
 #extensionsMenu,
@@ -185,6 +185,31 @@ dialog.popup,
     box-shadow: var(--lt-shadow-lg) !important;
 }
 
+/* Keep backdrop-filter off dialog.popup itself so reparented #toast-container
+ * (and its position:fixed detached cards / minimized capsules) remain positioned
+ * relative to the viewport rather than trapping inside the dialog box. */
+dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader)) {
+    color: var(--lt-ink);
+    background-color: transparent !important;
+    background-image: none !important;
+    border: 1px solid var(--lt-hair) !important;
+    border-radius: var(--lt-radius) !important;
+    box-shadow: var(--lt-shadow-lg) !important;
+}
+
+dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader))::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: calc(var(--lt-radius) - 1px);
+    pointer-events: none;
+    background-color: var(--lt-panel);
+    -webkit-backdrop-filter: var(--lt-backdrop);
+    backdrop-filter: var(--lt-backdrop);
+    box-shadow: inset 0 1px 0 var(--lt-glass-hi);
+}
+
 #options .options-content,
 #extensionsMenu .options-content {
     background: transparent !important;
@@ -193,6 +218,7 @@ dialog.popup,
 }
 
 #options .options-content a,
+#options .options-content #option_impersonate_settings,
 #extensionsMenu .list-group-item,
 #extensionsMenu > .extension_container > div,
 #extensionsMenu > div:not(.extension_container) {
@@ -201,6 +227,7 @@ dialog.popup,
 }
 
 #options .options-content a:hover,
+#options .options-content #option_impersonate_settings:hover,
 #extensionsMenu .list-group-item:hover,
 #extensionsMenu > .extension_container > div:hover,
 #extensionsMenu > div:not(.extension_container):hover {
@@ -678,32 +705,92 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
 }
 
 /* ====== 输入区 ====== */
-#send_form {
+#form_sheld {
+    margin: 0;
+    padding: 6px 12px 14px;
+}
+
+#form_sheld > #send_form {
+    margin: 0 !important;
+    padding: 8px;
     background-color: var(--lt-panel) !important;
     -webkit-backdrop-filter: var(--lt-backdrop);
     backdrop-filter: var(--lt-backdrop);
     border: 1px solid var(--lt-hair) !important;
-    border-radius: var(--lt-radius) var(--lt-radius) 0 0;
-    box-shadow: none !important;
+    border-radius: 27px;
+    box-shadow: var(--lt-composer-shadow) !important;
+    align-items: flex-end;
+    transition: border-color 0.18s var(--lt-ease), box-shadow 0.18s var(--lt-ease);
+}
+
+#form_sheld > #send_form[data-composer-draft-wrap] {
+    border-radius: 24px;
+}
+
+#form_sheld > #send_form:has(#send_textarea:focus-visible) {
+    outline: none;
+    border-color: color-mix(in srgb, var(--lt-accent) 42%, var(--lt-hair)) !important;
+    box-shadow: var(--lt-composer-shadow), 0 0 0 3px color-mix(in srgb, var(--lt-accent) 12%, transparent) !important;
+}
+
+#nonQRFormItems {
+    min-width: 0;
+    align-items: flex-end;
+    column-gap: 6px;
+}
+
+#send_form[data-composer-draft-wrap] > #nonQRFormItems {
+    row-gap: 8px;
+    padding-bottom: 0;
 }
 
 #send_textarea {
     background: transparent !important;
     border: 0 !important;
     box-shadow: none !important;
+    resize: none;
+    clip-path: none;
+    min-width: 0;
+    flex: 1 1 0;
+    min-height: 36px;
+    height: auto;
+    line-height: 22px;
+    padding: 7px 8px;
+}
+
+#form_sheld.isExecutingCommandsFromChatInput #send_textarea {
+    clip-path: polygon(0% calc(var(--progDone) * var(--progWidthClip)),
+            var(--prog) calc(var(--progDone) * var(--progWidthClip)),
+            var(--prog) var(--progWidthClip),
+            100% var(--progWidthClip),
+            100% 100%,
+            0% 100%);
+}
+
+#send_form[data-composer-draft-wrap] #send_textarea {
+    min-height: 32px;
+    padding: 6px 12px 4px;
 }
 
 /* 按钮：小圆钮，悬停有底色 */
 #leftSendForm,
 #rightSendForm {
     align-items: center;
-    gap: 2px;
+    gap: 4px;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    align-self: flex-end;
+    padding-inline: 0;
+}
+
+#send_form[data-composer-draft-wrap] :is(#leftSendForm, #rightSendForm) {
+    padding-inline: 0;
 }
 
 #leftSendForm > div,
 #rightSendForm > div:not(.mes_stop) {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     border-radius: 50%;
     font-size: 16px;
     color: var(--lt-dim);
@@ -730,8 +817,8 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
 }
 
 #send_form #mes_stop {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     border-radius: 50%;
     font-size: 15px;
     padding: 0;
@@ -766,68 +853,56 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
 #send_textarea::placeholder {
     color: var(--lt-faint);
     opacity: 1;
+    text-align: left;
 }
 
-/* 输入框贴底，不留缝；纯色模式下桌面聊天列两侧加 1px 细边收口 */
+/* 纯色模式下桌面聊天列两侧加 1px 细边收口，延展至悬浮输入区下方 */
 @media screen and (min-width: 1001px) {
     body:not(.movingUI) #sheld {
         height: calc(var(--doc-height) - var(--topBarBlockSize));
         max-height: calc(var(--doc-height) - var(--topBarBlockSize));
     }
 
-    #chat {
+    #chat,
+    #form_sheld {
         border-left: 1px solid var(--lt-chat-edge);
         border-right: 1px solid var(--lt-chat-edge);
     }
+
+    #form_sheld {
+        background-color: var(--SmartThemeChatTintColor);
+    }
 }
 
-#form_sheld {
-    margin-bottom: 0;
-    padding-bottom: 0;
-}
-
-#send_form {
-    margin-bottom: 0 !important;
-    border-bottom: 0 !important;
-}
-
-/* 手机：输入框做成离边 8px 的圆角矩形，跟屏幕圆角同心，角上的按钮不落进弧里 */
+/* 手机：输入框离边 8px，按钮触控目标更大，角上按钮与圆角同心 */
 @media screen and (max-width: 1000px) {
     #form_sheld {
-        padding: 0 8px max(8px, env(safe-area-inset-bottom, 0px)) !important;
+        padding: 4px 8px max(8px, env(safe-area-inset-bottom, 0px)) !important;
     }
 
-    #send_form {
-        margin: 0 !important;
-        padding: 6px !important;
-        border: 1px solid var(--lt-hair) !important;
-        border-radius: 28px !important;
-        box-shadow: inset 0 1px 0 var(--lt-glass-hi, transparent), 0 4px 16px rgba(0, 0, 0, 0.28) !important;
-        align-items: flex-end;
+    #form_sheld > #send_form {
+        padding: 6px;
+        border-radius: 28px;
     }
 
-    #nonQRFormItems {
-        min-width: 0;
-        align-items: flex-end;
+    #form_sheld > #send_form[data-composer-draft-wrap] {
+        border-radius: 24px;
     }
 
     #send_textarea {
-        min-width: 0;
-        flex: 1 1 0;
-        padding-top: 9px !important;
-        padding-bottom: 9px !important;
-        line-height: 22px !important;
+        min-height: 40px;
+        padding: 9px 8px;
+        line-height: 22px;
     }
 
     #send_form[data-composer-draft-wrap] #send_textarea {
-        padding-inline: 12px;
+        min-height: 34px;
+        padding: 8px 12px 4px;
     }
 
     #leftSendForm,
     #rightSendForm {
-        flex-wrap: nowrap;
-        flex-shrink: 0;
-        align-self: flex-end;
+        gap: 2px;
     }
 
     #leftSendForm > div,
@@ -1013,6 +1088,8 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
     --toast-accent: var(--lt-accent);
     --luker-toast-icon-color: var(--toast-accent);
     --luker-toast-icon-opacity: 1;
+    --luker-toast-progress-color: var(--toast-accent);
+    --luker-toast-progress-opacity: 0.72;
     border-radius: var(--lt-radius);
     border: 1px solid color-mix(in srgb, var(--toast-accent) 34%, var(--lt-hair-strong));
     border-left: 3px solid var(--toast-accent);
@@ -1041,6 +1118,8 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
     color: #ffffff;
     --luker-toast-icon-color: currentColor;
     --luker-toast-icon-opacity: 0.92;
+    --luker-toast-progress-color: currentColor;
+    --luker-toast-progress-opacity: 0.45;
 }
 
 #toast-container > .toast.luker-toast-minimized {
@@ -1108,7 +1187,7 @@ body.no-blur #send_form,
 body.no-blur .drawer-content,
 body.no-blur #character_popup,
 body.no-blur #dialogue_popup,
-body.no-blur dialog.popup,
+body.no-blur dialog.popup::before,
 body.no-blur #select_chat_popup,
 body.no-blur #options,
 body.no-blur #extensionsMenu,
@@ -1127,13 +1206,24 @@ body.no-blur #shadow_select_chat_popup {
     .drawer-content,
     #character_popup,
     #dialogue_popup,
-    dialog.popup,
     #select_chat_popup {
         -webkit-backdrop-filter: none !important;
         backdrop-filter: none !important;
         background-color: color-mix(in srgb, var(--lt-surface) 94%, transparent) !important;
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28) !important;
         contain: layout style;
+    }
+
+    /* Do not set contain:layout on dialog.popup so position:fixed #toast-container
+     * descendants stay viewport-anchored when reparented into open modal dialogs. */
+    dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader)) {
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28) !important;
+    }
+
+    dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader))::before {
+        -webkit-backdrop-filter: none !important;
+        backdrop-filter: none !important;
+        background-color: color-mix(in srgb, var(--lt-surface) 94%, transparent) !important;
     }
 
     dialog::backdrop,
@@ -1194,14 +1284,12 @@ body::before {
 
 /* 顶部细高光边（仅磨砂模式非透明，0 模糊开销） */
 .drawer-content,
-dialog.popup,
 #options,
 #extensionsMenu {
     box-shadow: inset 0 1px 0 var(--lt-glass-hi), var(--lt-shadow-lg) !important;
 }
 
-#top-bar,
-#send_form {
+#top-bar {
     box-shadow: inset 0 1px 0 var(--lt-glass-hi) !important;
 }
 

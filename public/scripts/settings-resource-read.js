@@ -183,5 +183,6 @@ export async function loadSettingsEnvelope({ bootstrap = false, signal } = {}) {
         enable_extensions: metadata.enable_extensions,
         enable_extensions_auto_update: metadata.enable_extensions_auto_update,
         enable_accounts: metadata.enable_accounts,
+        request_compression: metadata.request_compression,
     };
 }

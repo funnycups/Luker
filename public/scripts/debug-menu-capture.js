@@ -9,9 +9,17 @@
  */
 import { registerDebugMenuAction, setDebugMenuToggleState } from './debug-export.js';
 import { translate } from './i18n.js';
-import { downloadArtifact, readCaptureStatus, requestHeapSnapshot, requestTraceStart, requestTraceStop } from './renderer-capture-client.js';
+import {
+    downloadArtifact,
+    readCaptureStatus,
+    requestHeapSnapshot,
+    requestNodeHeapSnapshot,
+    requestTraceStart,
+    requestTraceStop,
+} from './renderer-capture-client.js';
 
 const HEAP_ACTION = 'capture-heap';
+const NODE_HEAP_ACTION = 'capture-node-heap';
 const RECORDING_ACTION = 'toggle-perf-recording';
 
 const START_LABEL = 'Start Performance Recording';
@@ -19,6 +27,7 @@ const STOP_LABEL = 'Stop Performance Recording';
 const RECORDING_INDICATOR = 'Recording performance';
 
 let heapCaptureInFlight = false;
+let nodeHeapCaptureInFlight = false;
 
 function getBridge() {
     if (typeof window === 'undefined') {
@@ -150,6 +159,27 @@ function captureHeapSnapshotOnServer() {
         });
 }
 
+function captureNodeHeapSnapshotOnServer() {
+    if (nodeHeapCaptureInFlight) {
+        toastr.warning(translate('A capture is already running.'), translate('Diagnostics'));
+        return;
+    }
+
+    nodeHeapCaptureInFlight = true;
+    requestNodeHeapSnapshot()
+        .then((result) => {
+            downloadArtifact(result.name);
+            toastr.success(translate('The capture is ready.'), translate('Diagnostics'));
+        })
+        .catch((error) => {
+            console.error('[debug-menu-capture] backend heap capture failed', error);
+            toastr.error(error.message, translate('Diagnostics'));
+        })
+        .finally(() => {
+            nodeHeapCaptureInFlight = false;
+        });
+}
+
 function togglePerformanceTraceOnServer() {
     // The server owns the session, so read the current state instead of
     // trusting the label the page last rendered.
@@ -212,11 +242,24 @@ function initBridgeCapture(bridge) {
     window.LukerDebugCapture = { onCaptureReady, onCaptureFailed };
 }
 
-function initServerCapture() {
-    readCaptureStatus()
+function initServerCapture({ allowRendererCapture = true } = {}) {
+    const statusPromise = readCaptureStatus();
+    if (!statusPromise || typeof statusPromise.then !== 'function') {
+        return;
+    }
+    statusPromise
         .then((status) => {
-            if (!status.available) {
-                console.debug('[debug-menu-capture] renderer capture unavailable', status.reason);
+            if (status?.nodeHeapAvailable) {
+                setItemVisible(NODE_HEAP_ACTION, true);
+                registerDebugMenuAction(NODE_HEAP_ACTION, captureNodeHeapSnapshotOnServer);
+            }
+
+            if (!allowRendererCapture) {
+                return;
+            }
+
+            if (!status?.available) {
+                console.debug('[debug-menu-capture] renderer capture unavailable', status?.reason);
                 return;
             }
 
@@ -241,8 +284,9 @@ export function initDebugMenuCapture() {
     if (bridge) {
         document.documentElement.classList.add('luker-native-client');
         initBridgeCapture(bridge);
+        initServerCapture({ allowRendererCapture: false });
         return;
     }
 
-    initServerCapture();
+    initServerCapture({ allowRendererCapture: true });
 }

@@ -355,56 +355,93 @@ router.post('/sd-next/upscalers', async (request, response) => {
 
 const comfy = express.Router();
 
+/**
+ * Creates an AbortController that aborts if the HTTP response closes before finishing.
+ * @param {express.Response} response Express response object.
+ * @returns {{ signal: AbortSignal, cleanup: () => void }}
+ */
+function createResponseAbortController(response) {
+    const controller = new AbortController();
+    const onClose = () => {
+        if (!response.writableEnded) {
+            controller.abort();
+        }
+    };
+    response.on('close', onClose);
+    return {
+        signal: controller.signal,
+        cleanup: () => response.off('close', onClose),
+    };
+}
+
+/**
+ * Fetches ComfyUI `/object_info/{nodeClass}` metadata for a single node class.
+ * @param {string} baseUrl ComfyUI server base URL.
+ * @param {string} nodeClass ComfyUI node class name.
+ * @param {AbortSignal} signal Abort signal tied to client connection.
+ * @returns {Promise<any>} Parsed node dictionary (`{ [nodeClass]: ... }` or `{}`).
+ */
+async function fetchComfyNodeObjectInfo(baseUrl, nodeClass, signal) {
+    const url = new URL(urlJoin(baseUrl, `/object_info/${encodeURIComponent(nodeClass)}`));
+    const result = await fetch(url, { signal });
+    if (!result.ok) {
+        throw new Error(`ComfyUI returned an error (${result.status}) for /object_info/${nodeClass}.`);
+    }
+    return await result.json();
+}
+
 comfy.post('/ping', async (request, response) => {
+    const { signal, cleanup } = createResponseAbortController(response);
     try {
         const url = new URL(urlJoin(request.body.url, '/system_stats'));
 
-        const result = await fetch(url);
+        const result = await fetch(url, { signal });
         if (!result.ok) {
             throw new Error('ComfyUI returned an error.');
         }
 
         return response.sendStatus(200);
     } catch (error) {
+        if (response.headersSent || response.writableEnded) {
+            return;
+        }
         console.error(error);
         return response.sendStatus(500);
+    } finally {
+        cleanup();
     }
 });
 
 comfy.post('/samplers', async (request, response) => {
+    const { signal, cleanup } = createResponseAbortController(response);
     try {
-        const url = new URL(urlJoin(request.body.url, '/object_info'));
-
-        const result = await fetch(url);
-        if (!result.ok) {
-            throw new Error('ComfyUI returned an error.');
-        }
-
-        /** @type {any} */
-        const data = await result.json();
+        const data = await fetchComfyNodeObjectInfo(request.body.url, 'KSampler', signal);
         return response.send(data.KSampler.input.required.sampler_name[0]);
     } catch (error) {
+        if (response.headersSent || response.writableEnded) {
+            return;
+        }
         console.error(error);
         return response.sendStatus(500);
+    } finally {
+        cleanup();
     }
 });
 
 comfy.post('/models', async (request, response) => {
+    const { signal, cleanup } = createResponseAbortController(response);
     try {
-        const url = new URL(urlJoin(request.body.url, '/object_info'));
+        const [ckptData, unetData, ggufData] = await Promise.all([
+            fetchComfyNodeObjectInfo(request.body.url, 'CheckpointLoaderSimple', signal),
+            fetchComfyNodeObjectInfo(request.body.url, 'UNETLoader', signal),
+            fetchComfyNodeObjectInfo(request.body.url, 'UnetLoaderGGUF', signal),
+        ]);
 
-        const result = await fetch(url);
-        if (!result.ok) {
-            throw new Error('ComfyUI returned an error.');
-        }
-        /** @type {any} */
-        const data = await result.json();
-
-        const ckpts = data.CheckpointLoaderSimple.input.required.ckpt_name[0].map(it => ({ value: it, text: it })) || [];
-        const unets = data.UNETLoader.input.required.unet_name[0].map(it => ({ value: it, text: `UNet: ${it}` })) || [];
+        const ckpts = ckptData.CheckpointLoaderSimple.input.required.ckpt_name[0].map(it => ({ value: it, text: it })) || [];
+        const unets = unetData.UNETLoader.input.required.unet_name[0].map(it => ({ value: it, text: `UNet: ${it}` })) || [];
 
         // load list of GGUF unets from diffusion_models if the loader node is available
-        const ggufs = data.UnetLoaderGGUF?.input.required.unet_name[0].map(it => ({ value: it, text: `GGUF: ${it}` })) || [];
+        const ggufs = ggufData.UnetLoaderGGUF?.input?.required?.unet_name?.[0]?.map(it => ({ value: it, text: `GGUF: ${it}` })) || [];
         const models = [...ckpts, ...unets, ...ggufs];
 
         // make the display names of the models somewhat presentable
@@ -412,22 +449,20 @@ comfy.post('/models', async (request, response) => {
 
         return response.send(models);
     } catch (error) {
+        if (response.headersSent || response.writableEnded) {
+            return;
+        }
         console.error(error);
         return response.sendStatus(500);
+    } finally {
+        cleanup();
     }
 });
 
 comfy.post('/loras', async (request, response) => {
+    const { signal, cleanup } = createResponseAbortController(response);
     try {
-        const url = new URL(urlJoin(request.body.url, '/object_info'));
-
-        const result = await fetch(url);
-        if (!result.ok) {
-            throw new Error('ComfyUI returned an error.');
-        }
-
-        /** @type {any} */
-        const data = await result.json();
+        const data = await fetchComfyNodeObjectInfo(request.body.url, 'LoraLoader', signal);
         const loraNames = data.LoraLoader?.input?.required?.lora_name?.[0];
         if (loraNames === undefined) {
             return response.send([]);
@@ -437,44 +472,45 @@ comfy.post('/loras', async (request, response) => {
         }
         return response.send(loraNames);
     } catch (error) {
+        if (response.headersSent || response.writableEnded) {
+            return;
+        }
         console.error(error);
         return response.sendStatus(500);
+    } finally {
+        cleanup();
     }
 });
 
 comfy.post('/schedulers', async (request, response) => {
+    const { signal, cleanup } = createResponseAbortController(response);
     try {
-        const url = new URL(urlJoin(request.body.url, '/object_info'));
-
-        const result = await fetch(url);
-        if (!result.ok) {
-            throw new Error('ComfyUI returned an error.');
-        }
-
-        /** @type {any} */
-        const data = await result.json();
+        const data = await fetchComfyNodeObjectInfo(request.body.url, 'KSampler', signal);
         return response.send(data.KSampler.input.required.scheduler[0]);
     } catch (error) {
+        if (response.headersSent || response.writableEnded) {
+            return;
+        }
         console.error(error);
         return response.sendStatus(500);
+    } finally {
+        cleanup();
     }
 });
 
 comfy.post('/vaes', async (request, response) => {
+    const { signal, cleanup } = createResponseAbortController(response);
     try {
-        const url = new URL(urlJoin(request.body.url, '/object_info'));
-
-        const result = await fetch(url);
-        if (!result.ok) {
-            throw new Error('ComfyUI returned an error.');
-        }
-
-        /** @type {any} */
-        const data = await result.json();
+        const data = await fetchComfyNodeObjectInfo(request.body.url, 'VAELoader', signal);
         return response.send(data.VAELoader.input.required.vae_name[0]);
     } catch (error) {
+        if (response.headersSent || response.writableEnded) {
+            return;
+        }
         console.error(error);
         return response.sendStatus(500);
+    } finally {
+        cleanup();
     }
 });
 

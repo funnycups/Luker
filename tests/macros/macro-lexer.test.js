@@ -439,17 +439,23 @@ describe('MacroLexer', () => {
                 { type: 'Macro.Identifier', text: 'doStuff' },
                 { type: 'Identifier', text: 'special' },
                 { type: 'Identifier', text: 'chars' },
-                { type: 'Unknown', text: '#' },
-                { type: 'Unknown', text: '!' },
-                { type: 'Unknown', text: '@' },
-                { type: 'Unknown', text: '&' },
-                { type: 'Unknown', text: '*' },
-                { type: 'Unknown', text: '(' },
-                { type: 'Unknown', text: ')' },
+                { type: 'Unknown', text: '#!@&*()' },
                 { type: 'Macro.End', text: '}}' },
             ];
 
             expect(tokens).toEqual(expectedTokens);
+        });
+        test('should coalesce contiguous CJK text in macro arguments into run-length Unknown tokens', async () => {
+            const cjk = '这是一段连续的中文注释与状态描述，包含标点符号和数字12345。'.repeat(100);
+            const input = `{{// ${cjk}}}`;
+            const tokens = await runLexerGetTokens(input);
+
+            expect(tokens).toEqual([
+                { type: 'Macro.Start', text: '{{' },
+                { type: 'Macro.DoubleSlash', text: '//' },
+                { type: 'Unknown', text: cjk },
+                { type: 'Macro.End', text: '}}' },
+            ]);
         });
         // {{longMacro arg1="value1" arg2="value2" arg3="value3"}}
         test('should handle long macros with multiple arguments', async () => {

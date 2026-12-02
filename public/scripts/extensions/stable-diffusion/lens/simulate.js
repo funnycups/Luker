@@ -477,7 +477,7 @@ export async function simulateSdExploration({
         }
     }
 
-    const expLlm = resolveExplorationLlm(preset);
+    const expLlm = resolveExplorationLlm(preset, context);
     const promptContext = typeof context?.captureTaskPromptContext === 'function'
         ? await context.captureTaskPromptContext({
             scope: 'preset',

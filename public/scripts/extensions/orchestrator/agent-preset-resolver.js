@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups
 
-import { BUILTIN_TOOL_CLEAN_PRESET_ID, isBuiltinVirtualPreset } from '../../lib/builtin-virtual-presets.js';
+import {
+    BUILTIN_PRESET_IDS,
+    BUILTIN_PRESET_REFS,
+    CURRENT_PRESET_SENTINEL,
+    isAnyBuiltinPresetRefSyntax,
+    isBuiltinPresetRef,
+    isCurrentPresetSentinel,
+    resolvePluginPresetRef,
+} from '../../lib/builtin-presets.js';
 
 /**
  * 统一封装 `context.resolveTaskAi`（同时兼容未注入 helper 的纯单测环境）：
@@ -15,6 +23,7 @@ import { BUILTIN_TOOL_CLEAN_PRESET_ID, isBuiltinVirtualPreset } from '../../lib/
  */
 export function resolveOrchestratorTaskAi(ctx, {
     role = 'auxiliary',
+    mode = '',
     ownConnection = '',
     ownPreset = '',
     pluginConnection = '',
@@ -22,6 +31,10 @@ export function resolveOrchestratorTaskAi(ctx, {
     fallbackConnection = '',
     fallbackPreset = '',
 } = {}) {
+    const normalizedMode = String(mode || '').trim();
+    const defaultBuiltinId = normalizedMode === 'director'
+        ? BUILTIN_PRESET_IDS.agentDirector
+        : BUILTIN_PRESET_IDS.pluginOnly;
     if (typeof ctx?.resolveTaskAi === 'function') {
         return ctx.resolveTaskAi({
             role,
@@ -31,6 +44,9 @@ export function resolveOrchestratorTaskAi(ctx, {
             pluginPreset,
             fallbackConnection,
             fallbackPreset,
+            defaultBuiltin: role === 'main'
+                ? (normalizedMode === 'director' ? BUILTIN_PRESET_IDS.agentDirector : undefined)
+                : defaultBuiltinId,
         });
     }
     const ownConn = String(ownConnection || '').trim();
@@ -39,45 +55,59 @@ export function resolveOrchestratorTaskAi(ctx, {
     const plugPre = String(pluginPreset || '').trim();
     const fbConn = String(fallbackConnection || '').trim();
     const fbPre = String(fallbackPreset || '').trim();
+    const normalizePre = (raw) => (isCurrentPresetSentinel(raw)
+        ? ''
+        : resolvePluginPresetRef(raw, { defaultBuiltin: defaultBuiltinId }));
     if (role === 'main') {
+        const chosenPre = ownPre || plugPre;
         return {
             apiPresetName: ownConn || plugConn || '',
-            llmPresetName: ownPre || plugPre || '',
+            llmPresetName: chosenPre
+                ? normalizePre(chosenPre)
+                : (normalizedMode === 'director' ? BUILTIN_PRESET_REFS.agentDirector : ''),
             connectionSource: ownConn ? 'own' : (plugConn ? 'plugin' : 'current'),
-            presetSource: ownPre ? 'own' : (plugPre ? 'plugin' : 'current'),
+            presetSource: ownPre ? 'own' : (plugPre ? 'plugin' : (normalizedMode === 'director' ? 'builtin' : 'current')),
         };
     }
     const cm = ctx?.extensionSettings?.connectionManager;
     const auxConn = String(cm?.auxiliaryProfile || '').trim();
     const auxPre = String(cm?.auxiliaryPreset || '').trim();
+    const chosenAuxPre = ownPre || plugPre || fbPre || auxPre;
     return {
         apiPresetName: ownConn || plugConn || fbConn || auxConn || '',
-        llmPresetName: ownPre || plugPre || fbPre || auxPre || BUILTIN_TOOL_CLEAN_PRESET_ID,
+        llmPresetName: chosenAuxPre ? normalizePre(chosenAuxPre) : getOrchestratorDefaultBuiltinRef(normalizedMode),
         connectionSource: ownConn ? 'own' : (plugConn ? 'plugin' : (fbConn ? 'fallback' : (auxConn ? 'auxiliary' : 'current'))),
         presetSource: ownPre ? 'own' : (plugPre ? 'plugin' : (fbPre ? 'fallback' : (auxPre ? 'auxiliary' : 'builtin'))),
     };
 }
 
 /**
- * 编排器纯函数：按「内置虚拟预设 → 角色卡内嵌预设 → 本地全局预设」顺序解析预设名。
+ * 编排器纯函数：按「内置预设/哨兵 → 角色卡内嵌预设 → 本地全局预设」顺序解析预设名。
  *
  * 本模块保持零 `st-context.js` / DOM 依赖，便于 Jest 单测直接导入。
  * 调用方自行注入 `resolveByName`（通常为 `Luker.getContext().character.presets.resolveByName`）
  * 与目标 `character`。
  *
- * 返回值形态：
- *   - 命中内置只读虚拟预设（如 `luker:builtin-tool-clean`）→ `{ name, preset: null, origin: 'builtin' }`
- *   - 命中角色卡内嵌预设 → `{ name, preset, origin: 'card' }`
- *   - 命中本地全局预设 → `{ name, preset, origin: 'global' }`
- *   - 两处均缺失 → `{ name, preset: null, origin: null }`
- *   - 显式值与回退值均为空 → `null`
+ * Return shape mirrors `resolveCharacterBoundPresetByName`:
+ *   - Built-in ref (`luker:builtin:plugin-only` / `agent-director`)
+ *                                              → `{name, preset: null, origin: 'builtin'}`
+ *   - Active-main sentinel (`luker:current-preset`)
+ *                                              → `{name, preset: null, origin: 'current'}`
+ *   - Explicit name found on card              → `{name, preset, origin: 'card'}`
+ *   - Explicit name found in local global      → `{name, preset, origin: 'global'}`
+ *   - Explicit name missing everywhere         → `{name: explicit, preset: null, origin: null}`
+ *     (name preserved for logging / display; `origin: null` marks "unknown"
+ *     so downstream classifiers — e.g. the Save-to-Character unembedded-
+ *     preset detector — do not misread the reference as a global preset.)
+ *   - No explicit, fallback resolves            → same shape, using fallback
+ *   - Neither explicit nor fallback given       → `null`
  *
  * @param {object} params
- * @param {string|null|undefined} params.explicitName 节点自身的 `apiPresetName` / `promptPresetName`
- * @param {string|null|undefined} params.fallbackName 编排全局回退值
- * @param {object|null|undefined} params.character 当前角色卡对象
- * @param {Function|null|undefined} params.resolveByName 角色卡优先查找器
- * @returns {{name: string, preset: object|null, origin: 'builtin'|'card'|'global'|null} | null}
+ * @param {string|null|undefined} params.explicitName
+ * @param {string|null|undefined} params.fallbackName
+ * @param {object|null|undefined} params.character
+ * @param {(character: object, name: string) => ({origin: 'card'|'global', name: string, preset: object}|null)|null|undefined} params.resolveByName
+ * @returns {{name: string, preset: object|null, origin: 'card'|'global'|'builtin'|'current'|null} | null}
  */
 export function resolveCardFirstPresetName({
     explicitName,
@@ -90,10 +120,19 @@ export function resolveCardFirstPresetName({
 
     const tryLookup = (name) => {
         if (!name) return null;
-        // 内置虚拟预设驻留内存，不属于全局预设文件，也无需随角色卡嵌入
-        if (isBuiltinVirtualPreset(name)) {
+        if (isCurrentPresetSentinel(name)) {
+            return { name: CURRENT_PRESET_SENTINEL, preset: null, origin: 'current' };
+        }
+        if (isBuiltinPresetRef(name)) {
             return { name, preset: null, origin: 'builtin' };
         }
+        if (isAnyBuiltinPresetRefSyntax(name)) {
+            return { name, preset: null, origin: null };
+        }
+        // resolveByName is expected to be card-first-then-global. When it
+        // is missing (bootstrap edge / test wiring gap) we cannot look
+        // anything up; return `{origin: null}` so callers still get the
+        // raw name for logging while explicitly marking it as unresolved.
         if (typeof resolveByName !== 'function' || !character) {
             return { name, preset: null, origin: null };
         }
@@ -111,4 +150,59 @@ export function resolveCardFirstPresetName({
     if (explicit) return tryLookup(explicit);
     if (fallback) return tryLookup(fallback);
     return null;
+}
+
+/**
+ * Return the built-in preset reference matching an orchestration execution mode.
+ * @param {string} [mode]
+ * @returns {'luker:builtin:agent-director' | 'luker:builtin:plugin-only'}
+ */
+export function getOrchestratorDefaultBuiltinRef(mode = '') {
+    return String(mode || '').trim() === 'director'
+        ? BUILTIN_PRESET_REFS.agentDirector
+        : BUILTIN_PRESET_REFS.pluginOnly;
+}
+
+/**
+ * Resolve an orchestration agent's runtime prompt preset with mode-aware built-in fallback.
+ * Empty explicit + empty fallback defaults to `luker:builtin:agent-director` in director mode
+ * and `luker:builtin:plugin-only` otherwise; `luker:current-preset` maps `name` to `''`.
+ *
+ * @param {{
+ *   explicitName?: string|null,
+ *   fallbackName?: string|null,
+ *   mode?: string,
+ *   character?: object|null,
+ *   resolveByName?: Function|null,
+ * }} [params]
+ * @returns {{name: string, preset: object|null, origin: 'card'|'global'|'builtin'|'current'|null}}
+ */
+export function resolveModeAwarePromptPreset({
+    explicitName,
+    fallbackName,
+    mode = '',
+    character,
+    resolveByName,
+} = {}) {
+    const resolved = resolveCardFirstPresetName({
+        explicitName,
+        fallbackName,
+        character,
+        resolveByName,
+    });
+    if (!resolved) {
+        return {
+            name: getOrchestratorDefaultBuiltinRef(mode),
+            preset: null,
+            origin: 'builtin',
+        };
+    }
+    if (resolved.origin === 'current') {
+        return {
+            name: '',
+            preset: null,
+            origin: 'current',
+        };
+    }
+    return resolved;
 }

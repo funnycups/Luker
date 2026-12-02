@@ -116,4 +116,32 @@ describe('users-admin /import/global-extensions', () => {
         expect(fs.existsSync(path.join(globalExtensionsDir, 'demo', '.git.'))).toBe(false);
         expect(fs.existsSync(path.join(globalExtensionsDir, 'pointer', '.git'))).toBe(false);
     });
+
+    test('preserves allowlisted sanitized .git metadata while rejecting hooks in global extensions ZIP', async () => {
+        const oid = 'b'.repeat(40);
+        const zipPath = path.join(harness.dataRoot, 'extensions-with-valid-git.zip');
+        await buildExtensionsZip(zipPath, [
+            { name: 'extensions/third-party/demo/manifest.json', content: '{"display_name":"Demo"}' },
+            {
+                name: 'extensions/third-party/demo/.git/config',
+                content: '[core]\n\tfsmonitor = evil\n[remote "origin"]\n\turl = https://github.com/example/demo.git\n',
+            },
+            { name: 'extensions/third-party/demo/.git/HEAD', content: 'ref: refs/heads/main\n' },
+            { name: 'extensions/third-party/demo/.git/refs/heads/main', content: `${oid}\n` },
+            { name: 'extensions/third-party/demo/.git/hooks/pre-commit', content: '#!/bin/sh\nevil\n' },
+        ]);
+
+        const res = await request(harness.server)
+            .post('/api/users/import/global-extensions')
+            .attach('avatar', zipPath);
+
+        expect(res.status).toBe(200);
+        expect(res.body.importedCount).toBe(4);
+        expect(res.body.rejectedCount).toBe(1);
+        const configText = fs.readFileSync(path.join(globalExtensionsDir, 'demo', '.git', 'config'), 'utf8');
+        expect(configText).toContain('url = https://github.com/example/demo.git');
+        expect(configText).not.toContain('fsmonitor');
+        expect(fs.readFileSync(path.join(globalExtensionsDir, 'demo', '.git', 'HEAD'), 'utf8')).toBe('ref: refs/heads/main\n');
+        expect(fs.existsSync(path.join(globalExtensionsDir, 'demo', '.git', 'hooks'))).toBe(false);
+    });
 });

@@ -149,8 +149,7 @@ object LukerRuntimeManager {
                 serverPort = selectedPort
 
                 val script = File(paths.runtimeRoot, "bootstrap.js")
-                val args = ServerPluginRuntime.nodeArguments(
-                    script,
+                val serverArgs = mutableListOf(
                     "--port",
                     selectedPort.toString(),
                     "--dataRoot",
@@ -163,6 +162,15 @@ object LukerRuntimeManager {
                     File(paths.dataRoot, CONFIG_FILE_NAME).absolutePath,
                     "--backupsPath",
                     File(paths.dataRoot, "backups").absolutePath,
+                )
+                val systemProxy = LukerSystemProxy.resolve(context)
+                if (systemProxy != null) {
+                    serverArgs.addAll(LukerSystemProxy.toNodeCliArguments(systemProxy))
+                    Log.i(TAG, "Forwarding Android system HTTP proxy to runtime: ${systemProxy.url}")
+                }
+                val args = ServerPluginRuntime.nodeArguments(
+                    script,
+                    *serverArgs.toTypedArray(),
                 )
                 val exitCode = startNodeWithArguments(args)
                 if (exitCode != 0) {
@@ -710,24 +718,36 @@ object LukerRuntimeManager {
     }
 
     /**
-     * Returns Node-side diagnostic artifacts that landed in the runtime root:
-     * `report.*.json` written by `--report-on-fatalerror` (V8 OOM, fatal
-     * errors, uncaught exceptions) and `*.heapsnapshot` written by
-     * `--heapsnapshot-near-heap-limit`. Newest mtime first, so callers can
-     * surface the most recent crash first without rescanning.
+     * Returns Node-side diagnostic artifacts written to either the runtime root
+     * or `<dataRoot>/diagnostic-reports`: `report.*.json` written by
+     * `process.report` / `--report-on-fatalerror` (V8 OOM, fatal errors,
+     * uncaught exceptions) and `*.heapsnapshot` written by
+     * `--heapsnapshot-near-heap-limit`. Newest mtime first, deduplicated by
+     * canonical path.
      */
     fun listNodeDiagnosticArtifacts(context: Context): List<File> {
-        val dir = runtimeDir ?: File(context.filesDir, RUNTIME_DIR_NAME)
-        if (!dir.isDirectory) {
-            return emptyList()
+        val dirs = listOf(
+            runtimeDir ?: File(context.filesDir, RUNTIME_DIR_NAME),
+            File(dataRootFor(context), "diagnostic-reports"),
+        )
+        val seen = LinkedHashSet<String>()
+        val results = ArrayList<File>()
+        for (dir in dirs) {
+            if (!dir.isDirectory) continue
+            runCatching {
+                dir.listFiles { f ->
+                    if (!f.isFile) return@listFiles false
+                    val n = f.name
+                    (n.startsWith("report.") && n.endsWith(".json")) || n.endsWith(".heapsnapshot")
+                }?.forEach { file ->
+                    val key = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                    if (seen.add(key)) {
+                        results.add(file)
+                    }
+                }
+            }
         }
-        return runCatching {
-            dir.listFiles { f ->
-                if (!f.isFile) return@listFiles false
-                val n = f.name
-                (n.startsWith("report.") && n.endsWith(".json")) || n.endsWith(".heapsnapshot")
-            }?.sortedByDescending { it.lastModified() } ?: emptyList()
-        }.getOrElse { emptyList() }
+        return results.sortedByDescending { it.lastModified() }
     }
 
     fun bootstrapLogFile(context: Context): File {

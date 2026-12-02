@@ -60,13 +60,12 @@ export async function initIllustration(bridge) {
     const currentProfileId = String(extension_settings.connectionManager?.selectedProfile || '');
     const currentProfile = (context.connectionProfiles?.list?.() || [])
         .find(profile => String(profile.id || '') === currentProfileId);
-    const currentLlmPreset = context.getPresetManager?.('openai')?.getSelectedPresetName?.() || '';
 
     const previousSettings = sdSettings.illustration;
     const { settings, changed } = migrateIllustrationPromptSettings(previousSettings, {
         llm: {
             apiPresetName: String(currentProfile?.name || ''),
-            llmPresetName: String(currentLlmPreset || ''),
+            llmPresetName: '',
         },
         now: 0,
         presetNames: {
@@ -201,7 +200,13 @@ export async function initIllustration(bridge) {
         actions?.cancelAll();
     });
 
-    for (const event of [event_types.PRESET_CHANGED, event_types.PRESET_RENAMED, event_types.PRESET_DELETED]) {
+    for (const event of [
+        event_types.PRESET_CHANGED,
+        event_types.PRESET_RENAMED,
+        event_types.PRESET_DELETED,
+        event_types.PRESET_GROUPS_CHANGED,
+        event_types.OAI_PRESET_CHANGED_AFTER,
+    ].filter(Boolean)) {
         eventSource.on(event, () => {
             settingsUi.refreshLlmPresetOptions();
         });

@@ -9,7 +9,7 @@ const projects = [
     {
         name: 'e2e',
         testMatch: ['e2e/**/*.e2e.js'],
-        testIgnore: ['**/_lib/**', '**/_fixtures/**', '**/.e2e-scratch/**', '**/node_modules/**', '**/e2e/desktop/**', '**/cross-mode-recovery/99-real-data-*.e2e.js'],
+        testIgnore: ['**/_lib/**', '**/_fixtures/**', '**/node_modules/**', '**/e2e/desktop/**', '**/cross-mode-recovery/99-real-data-*.e2e.js'],
     },
     {
         name: 'frontend',
@@ -28,7 +28,7 @@ if (INCLUDE_DESKTOP) {
     projects.push({
         name: 'desktop',
         testMatch: ['e2e/desktop/**/*.e2e.js'],
-        testIgnore: ['**/_lib/**', '**/.e2e-scratch/**', '**/node_modules/**', 'e2e/desktop/04-packaged.e2e.js'],
+        testIgnore: ['**/_lib/**', '**/node_modules/**', 'e2e/desktop/04-packaged.e2e.js'],
     });
 }
 
@@ -36,7 +36,7 @@ if (INCLUDE_DESKTOP_PACKAGED) {
     projects.push({
         name: 'desktop-packaged',
         testMatch: ['e2e/desktop/04-packaged.e2e.js'],
-        testIgnore: ['**/_lib/**', '**/.e2e-scratch/**', '**/node_modules/**'],
+        testIgnore: ['**/_lib/**', '**/node_modules/**'],
     });
 }
 

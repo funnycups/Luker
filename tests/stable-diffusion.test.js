@@ -174,7 +174,7 @@ describe('ComfyUI generation', () => {
     });
 });
 
-describe('ComfyUI LoRA catalog', () => {
+describe('ComfyUI metadata endpoints', () => {
     /** @type {import('node:http').Server} */
     let server;
     let baseUrl;
@@ -207,15 +207,155 @@ describe('ComfyUI LoRA catalog', () => {
         fetchMock.mockReset();
     });
 
-    async function postLoras(url = 'http://127.0.0.1:8188') {
-        return fetch(`${baseUrl}/comfy/loras`, {
+    async function postComfy(endpoint, url = 'http://127.0.0.1:8188') {
+        return fetch(`${baseUrl}/comfy/${endpoint}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url }),
         });
     }
 
-    test('returns the lora_name options from the upstream object info', async () => {
+    test('returns samplers from the KSampler object_info node endpoint', async () => {
+        fetchMock.mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({
+                KSampler: {
+                    input: { required: { sampler_name: [['euler', 'dpmpp_2m']] } },
+                },
+            }),
+        });
+
+        const response = await postComfy('samplers');
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual(['euler', 'dpmpp_2m']);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(String(fetchMock.mock.calls[0][0])).toBe('http://127.0.0.1:8188/object_info/KSampler');
+    });
+
+    test('returns schedulers from the KSampler object_info node endpoint', async () => {
+        fetchMock.mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({
+                KSampler: {
+                    input: { required: { scheduler: [['normal', 'karras']] } },
+                },
+            }),
+        });
+
+        const response = await postComfy('schedulers');
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual(['normal', 'karras']);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(String(fetchMock.mock.calls[0][0])).toBe('http://127.0.0.1:8188/object_info/KSampler');
+    });
+
+    test('returns VAEs from the VAELoader object_info node endpoint', async () => {
+        fetchMock.mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({
+                VAELoader: {
+                    input: { required: { vae_name: [['ae.safetensors']] } },
+                },
+            }),
+        });
+
+        const response = await postComfy('vaes');
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual(['ae.safetensors']);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(String(fetchMock.mock.calls[0][0])).toBe('http://127.0.0.1:8188/object_info/VAELoader');
+    });
+
+    test('returns checkpoints, UNets, and optional GGUF models from per-node object_info endpoints', async () => {
+        fetchMock.mockImplementation(async (url) => {
+            const pathname = new URL(String(url)).pathname;
+            if (pathname === '/object_info/CheckpointLoaderSimple') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        CheckpointLoaderSimple: {
+                            input: { required: { ckpt_name: [['base_model.safetensors']] } },
+                        },
+                    }),
+                };
+            }
+            if (pathname === '/object_info/UNETLoader') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        UNETLoader: {
+                            input: { required: { unet_name: [['flux_dev.safetensors']] } },
+                        },
+                    }),
+                };
+            }
+            if (pathname === '/object_info/UnetLoaderGGUF') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        UnetLoaderGGUF: {
+                            input: { required: { unet_name: [['flux_q8.gguf']] } },
+                        },
+                    }),
+                };
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+        });
+
+        const response = await postComfy('models');
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual([
+            { value: 'base_model.safetensors', text: 'base model' },
+            { value: 'flux_dev.safetensors', text: 'UNet: flux dev' },
+            { value: 'flux_q8.gguf', text: 'GGUF: flux q8' },
+        ]);
+        expect(fetchMock.mock.calls.map(call => String(call[0]))).toEqual([
+            'http://127.0.0.1:8188/object_info/CheckpointLoaderSimple',
+            'http://127.0.0.1:8188/object_info/UNETLoader',
+            'http://127.0.0.1:8188/object_info/UnetLoaderGGUF',
+        ]);
+    });
+
+    test('returns models cleanly when optional UnetLoaderGGUF node is absent', async () => {
+        fetchMock.mockImplementation(async (url) => {
+            const pathname = new URL(String(url)).pathname;
+            if (pathname === '/object_info/CheckpointLoaderSimple') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        CheckpointLoaderSimple: {
+                            input: { required: { ckpt_name: [['model_a.safetensors']] } },
+                        },
+                    }),
+                };
+            }
+            if (pathname === '/object_info/UNETLoader') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        UNETLoader: {
+                            input: { required: { unet_name: [[]] } },
+                        },
+                    }),
+                };
+            }
+            if (pathname === '/object_info/UnetLoaderGGUF') {
+                return {
+                    ok: true,
+                    json: async () => ({}),
+                };
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+        });
+
+        const response = await postComfy('models');
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual([
+            { value: 'model_a.safetensors', text: 'model a' },
+        ]);
+    });
+
+    test('returns the lora_name options from the LoraLoader object_info node endpoint', async () => {
         fetchMock.mockResolvedValueOnce({
             ok: true,
             json: async () => ({
@@ -225,20 +365,20 @@ describe('ComfyUI LoRA catalog', () => {
             }),
         });
 
-        const response = await postLoras();
+        const response = await postComfy('loras');
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual(['a.safetensors', 'b.safetensors']);
         expect(fetchMock).toHaveBeenCalledTimes(1);
-        expect(String(fetchMock.mock.calls[0][0])).toBe('http://127.0.0.1:8188/object_info');
+        expect(String(fetchMock.mock.calls[0][0])).toBe('http://127.0.0.1:8188/object_info/LoraLoader');
     });
 
     test('returns an empty list when the LoRA loader node is absent', async () => {
         fetchMock.mockResolvedValueOnce({
             ok: true,
-            json: async () => ({ KSampler: { input: { required: {} } } }),
+            json: async () => ({}),
         });
 
-        const response = await postLoras();
+        const response = await postComfy('loras');
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual([]);
     });
@@ -255,7 +395,7 @@ describe('ComfyUI LoRA catalog', () => {
                 }),
             });
 
-            const response = await postLoras();
+            const response = await postComfy('loras');
             expect(response.status).toBe(500);
         } finally {
             consoleError.mockRestore();
@@ -265,9 +405,9 @@ describe('ComfyUI LoRA catalog', () => {
     test('reports a server error when the upstream request fails', async () => {
         const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
         try {
-            fetchMock.mockResolvedValueOnce({ ok: false });
+            fetchMock.mockResolvedValueOnce({ ok: false, status: 502 });
 
-            const response = await postLoras();
+            const response = await postComfy('loras');
             expect(response.status).toBe(500);
         } finally {
             consoleError.mockRestore();

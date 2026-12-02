@@ -1,6 +1,13 @@
-import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { EventEmitter } from 'node:events';
+import http from 'node:http';
+import express from 'express';
+import request from 'supertest';
 
 import { startLanDevice, pair } from '../_lib/lan-devices.js';
+import { createManagedLanListener } from '../../../src/lan-listener.js';
+import { createSyncProtocolRouter } from '../../../src/endpoints/sync.js';
+import { isPrivateSyncPermitted } from '../../../src/sync/net-guard.js';
 import { readRegistry, upsertLanBackend } from '../../../src/sync/state.js';
 
 function barrier() {
@@ -129,5 +136,261 @@ describe('pair accept', () => {
                 expect((await readRegistry({ userRoot: B.userRoot })).backends[peerId]).toEqual(before);
             }
         } finally { held.release(); controlHeld.release(); await remote.close(); }
+    });
+
+    test.each([
+        [403, 'text/html', '<html><body>403 Forbidden</body></html>', 403, 'PEER_FORBIDDEN'],
+        [401, 'text/html', '<html><body>Unauthorized</body></html>', 401, 'PEER_AUTH_FAILED'],
+        [500, 'text/plain', 'Internal error', 502, 'PEER_ERROR'],
+    ])('peer /health HTTP %i (%s) yields %i %s instead of 426 PEER_PROTOCOL_OUTDATED', async (peerStatus, contentType, bodyText, expectedStatus, expectedCode) => {
+        const stub = http.createServer((_req, res) => {
+            res.writeHead(peerStatus, { 'Content-Type': contentType });
+            res.end(bodyText);
+        });
+        await new Promise(resolve => stub.listen(0, '127.0.0.1', resolve));
+        try {
+            const res = await B.call('POST', '/pair/accept', {
+                body: {
+                    peerBaseUrl: `http://127.0.0.1:${stub.address().port}`,
+                    remotePeerId: 'u@0a1b2c3d',
+                    label: 'Peer',
+                    categories: ['worlds'],
+                    pairCode: 'c'.repeat(64),
+                },
+            });
+            expect(res).toMatchObject({
+                status: expectedStatus,
+                body: { code: expectedCode, stage: 'offer' },
+            });
+        } finally {
+            await new Promise(resolve => stub.close(resolve));
+        }
+    });
+
+    test('self-loopback peerBaseUrl returns 400 SELF_LOOPBACK_LINK before any outbound request', async () => {
+        const beforeRequests = [...B.requests];
+        const port = new URL(B.baseUrl).port;
+        for (const loopbackUrl of [B.baseUrl, `http://localhost:${port}`, `http://[::1]:${port}`]) {
+            const res = await B.call('POST', '/pair/accept', {
+                body: {
+                    peerBaseUrl: loopbackUrl,
+                    remotePeerId: 'u@0a1b2c3d',
+                    label: 'Self',
+                    categories: ['worlds'],
+                    pairCode: 'c'.repeat(64),
+                },
+            });
+            expect(res).toMatchObject({
+                status: 400,
+                body: { code: 'SELF_LOOPBACK_LINK', stage: 'offer' },
+            });
+        }
+        // Only the /pair/accept admin requests themselves hit B; zero /health or /session/offer calls.
+        expect(B.requests.slice(beforeRequests.length)).toEqual([
+            'POST /api/sync/v1/pair/accept',
+            'POST /api/sync/v1/pair/accept',
+            'POST /api/sync/v1/pair/accept',
+        ]);
+    });
+
+    test('forwards PEER_CALLBACK_FORBIDDEN and detail from peer /session/offer', async () => {
+        const stub = http.createServer((req, res) => {
+            res.setHeader('Content-Type', 'application/json');
+            if (req.url === '/api/sync/v1/health') {
+                return res.end(JSON.stringify({ ok: true, protocol: 2 }));
+            }
+            res.statusCode = 502;
+            return res.end(JSON.stringify({
+                code: 'PEER_CALLBACK_FORBIDDEN',
+                error: 'The other device was rejected when connecting back (HTTP 403)',
+                detail: '192.168.43.2:8000',
+            }));
+        });
+        await new Promise(resolve => stub.listen(0, '127.0.0.1', resolve));
+        try {
+            const res = await B.call('POST', '/pair/accept', {
+                body: {
+                    peerBaseUrl: `http://127.0.0.1:${stub.address().port}`,
+                    remotePeerId: 'u@0a1b2c3d',
+                    label: 'Peer',
+                    categories: ['worlds'],
+                    pairCode: 'c'.repeat(64),
+                },
+            });
+            expect(res).toMatchObject({
+                status: 502,
+                body: {
+                    code: 'PEER_CALLBACK_FORBIDDEN',
+                    detail: '192.168.43.2:8000',
+                    stage: 'offer',
+                },
+            });
+        } finally {
+            await new Promise(resolve => stub.close(resolve));
+        }
+    });
+
+    test('short-circuits with 500 LAN_LISTENER_FAILED without contacting peer when accept hold fails to bind', async () => {
+        const peerHits = [];
+        const stub = http.createServer((req, res) => {
+            peerHits.push(req.url);
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: true, protocol: 2 }));
+        });
+        await new Promise(resolve => stub.listen(0, '127.0.0.1', resolve));
+        const previousArgs = globalThis.COMMAND_LINE_ARGS;
+        globalThis.COMMAND_LINE_ARGS = { listen: false, port: 8000 };
+        const releaseAcceptHold = jest.fn(async () => {});
+        const fakeListener = {
+            reconcile: jest.fn(async () => ({ mode: 'managed', active: false, endpoints: [], errors: [] })),
+            getStatusForOwner: jest.fn(async () => ({ mode: 'managed', active: false, endpoints: [], errors: [] })),
+            getBoundUrls: jest.fn(() => []),
+            registerPairingHold: jest.fn(async () => ({ mode: 'managed', active: false, endpoints: [], errors: [] })),
+            selectPairingHoldAddress: jest.fn(),
+            releasePairingHold: jest.fn(async () => ({ mode: 'managed', active: false, endpoints: [], errors: [] })),
+            acquireAcceptHold: jest.fn(async () => ({
+                address: null,
+                error: { address: '192.168.43.2', port: 8000, code: 'EADDRINUSE', message: 'in use' },
+                release: releaseAcceptHold,
+            })),
+        };
+        const acceptingDevice = await startLanDevice({ lanListener: fakeListener });
+        try {
+            const res = await acceptingDevice.call('POST', '/pair/accept', {
+                body: {
+                    peerBaseUrl: 'http://192.168.43.1:8000',
+                    remotePeerId: 'u@0a1b2c3d',
+                    label: 'Peer',
+                    categories: ['worlds'],
+                    pairCode: 'c'.repeat(64),
+                },
+            });
+            expect(res).toMatchObject({
+                status: 500,
+                body: {
+                    code: 'LAN_LISTENER_FAILED',
+                    stage: 'listener',
+                    detail: '192.168.43.2:8000 (EADDRINUSE)',
+                },
+            });
+            expect(peerHits).toEqual([]);
+            expect(releaseAcceptHold).toHaveBeenCalledTimes(1);
+        } finally {
+            globalThis.COMMAND_LINE_ARGS = previousArgs;
+            await acceptingDevice.close();
+            await new Promise(resolve => stub.close(resolve));
+        }
+    });
+
+    test('POST /listener/select validates hold ownership and IP eligibility and updates lanListener', async () => {
+        const fakeInterfaces = {
+            wlan0: [{ address: '192.168.254.10', family: 'IPv4', internal: false, cidr: '192.168.254.10/24' }],
+            utun9: [{ address: '100.64.250.2', family: 'IPv4', internal: false, cidr: '100.64.250.2/32' }],
+            rmnet0: [{ address: '10.254.254.7', family: 'IPv4', internal: false, cidr: '10.254.254.7/30' }],
+            pub0: [{ address: '203.0.113.9', family: 'IPv4', internal: false, cidr: '203.0.113.9/24' }],
+        };
+        const createFakeHttpServer = () => {
+            const server = new EventEmitter();
+            server.close = jest.fn();
+            server.closeIdleConnections = jest.fn();
+            server.closeAllConnections = jest.fn();
+            server.listen = jest.fn(({ host, port }) => {
+                server.address = () => ({ address: host, family: 'IPv4', port });
+                Promise.resolve().then(() => server.emit('listening'));
+            });
+            return server;
+        };
+        const previousArgs = globalThis.COMMAND_LINE_ARGS;
+        const previousAccounts = process.env.LUKER_ENABLE_USER_ACCOUNTS;
+        globalThis.COMMAND_LINE_ARGS = { listen: false, port: 8000 };
+        const listener = createManagedLanListener({
+            getCliArgs: () => globalThis.COMMAND_LINE_ARGS,
+            getInterfaces: () => fakeInterfaces,
+            createHttpServer: createFakeHttpServer,
+            isPermitted: isPrivateSyncPermitted,
+        });
+        const ownerDevice = await startLanDevice({ handle: 'alice', lanListener: listener });
+        const otherDevice = await startLanDevice({ handle: 'bob', lanListener: listener });
+        try {
+            const start = await ownerDevice.call('POST', '/pair/start', {
+                body: { label: 'Tablet', categories: ['worlds'] },
+            });
+            expect(start.status).toBe(200);
+            expect(Array.isArray(start.body.candidateDetails)).toBe(true);
+            expect(start.body.lanListener).toMatchObject({ mode: 'managed' });
+            const createdPeerId = start.body.peerId;
+            peerId = createdPeerId;
+
+            // Cellular and public IPs are rejected with 400.
+            expect(await ownerDevice.call('POST', '/listener/select', {
+                body: { peerId: createdPeerId, address: '10.254.254.7' },
+            })).toMatchObject({ status: 400, body: { code: 'INVALID_LAN_ADDRESS' } });
+            expect(await ownerDevice.call('POST', '/listener/select', {
+                body: { peerId: createdPeerId, address: '203.0.113.9' },
+            })).toMatchObject({ status: 400, body: { code: 'INVALID_LAN_ADDRESS' } });
+
+            // Wrong owner receives 403; unknown hold receives 404.
+            expect(await otherDevice.call('POST', '/listener/select', {
+                body: { peerId: createdPeerId, address: '100.64.250.2' },
+            })).toMatchObject({ status: 403, body: { code: 'FORBIDDEN' } });
+            expect(await ownerDevice.call('POST', '/listener/select', {
+                body: { peerId: 'alice@ffffffff', address: '100.64.250.2' },
+            })).toMatchObject({ status: 404, body: { code: 'HOLD_NOT_FOUND' } });
+
+            // Valid non-cellular overlay IP binds and returns 200 { lanListener }.
+            const switched = await ownerDevice.call('POST', '/listener/select', {
+                body: { peerId: createdPeerId, address: '100.64.250.2' },
+            });
+            expect(switched).toMatchObject({
+                status: 200,
+                body: {
+                    lanListener: {
+                        mode: 'managed',
+                        active: true,
+                        endpoints: [expect.objectContaining({ address: '100.64.250.2', port: 8000, iface: 'utun9' })],
+                        errors: [],
+                    },
+                },
+            });
+
+            // Switching to null unbinds.
+            const cleared = await ownerDevice.call('POST', '/listener/select', {
+                body: { peerId: createdPeerId, address: null },
+            });
+            expect(cleared).toMatchObject({
+                status: 200,
+                body: {
+                    lanListener: { mode: 'managed', active: false, endpoints: [], errors: [] },
+                },
+            });
+
+            // Non-admin under multi-user policy is refused with 403 SYNC_PRIVATE_ADDRESS.
+            process.env.LUKER_ENABLE_USER_ACCOUNTS = 'true';
+            ownerDevice.profile.admin = false;
+            expect(await ownerDevice.call('POST', '/listener/select', {
+                body: { peerId: createdPeerId, address: '192.168.254.10' },
+            })).toMatchObject({ status: 403, body: { code: 'SYNC_PRIVATE_ADDRESS' } });
+        } finally {
+            peerId = undefined;
+            if (previousAccounts === undefined) delete process.env.LUKER_ENABLE_USER_ACCOUNTS;
+            else process.env.LUKER_ENABLE_USER_ACCOUNTS = previousAccounts;
+            globalThis.COMMAND_LINE_ARGS = previousArgs;
+            await ownerDevice.close();
+            await otherDevice.close();
+            await listener.dispose();
+        }
+    });
+
+    test('createSyncProtocolRouter exposes only /health and /session/* while hiding admin routes', async () => {
+        const app = express();
+        app.use((req, _res, next) => {
+            req.user = { profile: A.profile, directories: A.directories };
+            next();
+        });
+        app.use('/api/sync/v1', createSyncProtocolRouter({ userStore: A.userStore }));
+        expect((await request(app).get('/api/sync/v1/health')).status).toBe(200);
+        expect((await request(app).get('/api/sync/v1/backends')).status).toBe(404);
+        expect((await request(app).post('/api/sync/v1/pair/start')).status).toBe(404);
+        expect((await request(app).post('/api/sync/v1/listener/select')).status).toBe(404);
     });
 });

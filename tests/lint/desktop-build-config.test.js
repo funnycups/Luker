@@ -8,8 +8,8 @@ import { copyBackendTree } from '../../desktop-app/scripts/prepare-backend.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DESKTOP_PACKAGE = path.join(REPO_ROOT, 'desktop-app', 'package.json');
-const ICON = path.join(REPO_ROOT, 'desktop-app', 'build', 'icon.png');
-const SOURCE_LOGO = path.join(REPO_ROOT, 'public', 'img', 'logo.png');
+const DESKTOP_DIR = path.join(REPO_ROOT, 'desktop-app');
+const ICON = path.join(DESKTOP_DIR, 'build', 'icon.png');
 
 function readBuild() {
     return JSON.parse(fs.readFileSync(DESKTOP_PACKAGE, 'utf8')).build;
@@ -46,6 +46,17 @@ test('both platforms ship an installer and a zip', () => {
     expect(targetNames(build.win?.target)).toEqual(expect.arrayContaining(['nsis', 'zip']));
 });
 
+test('the Windows NSIS installer allows choosing the installation directory without deleting app data on uninstall', () => {
+    const nsis = readBuild().nsis;
+    expect(nsis).toEqual(expect.objectContaining({
+        oneClick: false,
+        perMachine: false,
+        allowToChangeInstallationDirectory: true,
+        allowElevation: true,
+        deleteAppDataOnUninstall: false,
+    }));
+});
+
 test('the mac build is ad-hoc signed', () => {
     expect(readBuild().mac?.identity).toBe('-');
 });
@@ -55,9 +66,15 @@ test('the backend tree is shipped as an extra resource', () => {
     expect(extraResources.some(entry => entry?.to === 'luker')).toBe(true);
 });
 
-test('the packaged icon is the source logo at 512x512', () => {
-    expect(fs.readFileSync(ICON).equals(fs.readFileSync(SOURCE_LOGO))).toBe(true);
+test('the packaged icon is 512x512 and both light and dark tray icons are packaged', () => {
     expect(pngSize(ICON)).toEqual({ width: 512, height: 512 });
+
+    const files = readBuild().files ?? [];
+    for (const trayFile of ['tray-icon.png', 'tray-icon-dark.png']) {
+        expect(files).toContain(trayFile);
+        expect(pngSize(path.join(DESKTOP_DIR, trayFile))).toEqual({ width: 64, height: 64 });
+    }
+    expect(files).toEqual(expect.arrayContaining(['first-run.html', 'first-run-preload.js']));
 });
 
 // A checkout that satisfies the staging entry list, holding one shippable file

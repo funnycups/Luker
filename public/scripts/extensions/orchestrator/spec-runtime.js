@@ -41,7 +41,6 @@
 
 const extension_settings = Luker.getContext().extensionSettings;
 import { isAbortSignalLike, throwIfAborted } from './abort-utils.js';
-import { canonicalStringifyArgs } from './canonical-stringify.js';
 import { extractLastUserMessage, getRecentMessages } from './anchors.js';
 import { readPluginFloors } from '../../lib/plugin-floors.js';
 import { createFirstChunkBarrier } from './dispatch-barrier.js';
@@ -87,10 +86,11 @@ import {
     renderTemplate,
 } from './template-vars.js';
 import {
-    appendStandardToolRoundMessages,
-    requestToolCallsWithRetry,
-    serializeToolResultContent,
+    buildAssistantTurnMessage,
+    executeToolTurn,
     makeRuntimeToolCallId,
+    normalizeToolCallRetryMax,
+    requestToolTurn,
 } from './tool-calling.js';
 import { buildRuntimeWorldInfoFromPayload } from './world-info.js';
 import {
@@ -102,7 +102,7 @@ import {
     getEnabledToolSchemas,
     resolveToolSource,
 } from './loop-tools.js';
-import { attachToolContext, attachNotesFloorState, isStructuredToolError } from './loop-runtime.js';
+import { attachToolContext, attachNotesFloorState, isStructuredToolError, ToolError } from './loop-runtime.js';
 import { loadOpenNotesBlock } from './open-notes-injection.js';
 import { buildPerRunCustomToolRegistry } from './per-run-custom-tools.js';
 
@@ -639,6 +639,120 @@ function buildRecentChatAndLastUser(messages, maxRecent) {
     return { recentChatText, lastUserText };
 }
 
+function isNonRetryableOrchestratorError(error, abortSignal) {
+    if (isAbortSignalLike(abortSignal) && abortSignal.aborted) return true;
+    const name = String(error?.name || '');
+    const msg = String(error?.message || '').toLowerCase();
+    return Boolean(
+        name === 'AbortError'
+        || error?.code === 'aborted'
+        || msg.includes('abort')
+        || error?.nonRetryable === true
+        || error?.code === 'capability_conflict'
+        || error?.cause?.nonRetryable === true
+        || error?.cause?.code === 'capability_conflict',
+    );
+}
+
+async function requestMandatorySpecTurn(context, settings, turnOpts, emptyErrorMessage) {
+    const emptyRetries = normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0);
+    for (let attempt = 0; attempt <= emptyRetries; attempt += 1) {
+        throwIfAborted(turnOpts.abortSignal, 'Orchestration aborted.');
+        const turn = await requestToolTurn(context, settings, {
+            ...turnOpts,
+            onFirstChunk: attempt === 0 ? turnOpts.onFirstChunk : null,
+            logLabel: 'orchestrator:spec',
+        });
+        throwIfAborted(turnOpts.abortSignal, 'Orchestration aborted.');
+        if (Array.isArray(turn?.toolCalls) && turn.toolCalls.length > 0) {
+            return turn;
+        }
+        if (attempt >= emptyRetries) {
+            throw new Error(emptyErrorMessage);
+        }
+    }
+    throw new Error(emptyErrorMessage);
+}
+
+async function runBoundedSpecSingleTurn(context, settings, {
+    taskMessages,
+    runtimeWorldInfo,
+    apiPresetName,
+    llmPresetName,
+    tools,
+    allowedNames,
+    abortSignal,
+    onFirstChunk = null,
+    onUsage = null,
+    emptyErrorMessage,
+    handleCalls,
+}) {
+    const maxRetries = normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0);
+    const activeMessages = [...taskMessages];
+    const usedToolCallIds = new Set();
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        throwIfAborted(abortSignal, 'Orchestration aborted.');
+        let turn;
+        try {
+            turn = await requestToolTurn(context, settings, {
+                taskMessages: activeMessages,
+                runtimeWorldInfo,
+                apiPresetName,
+                llmPresetName,
+                tools,
+                retriesOverride: 0,
+                reservedToolCallIds: usedToolCallIds,
+                abortSignal,
+                onFirstChunk: attempt === 0 ? onFirstChunk : null,
+                onUsage,
+                logLabel: 'orchestrator:spec',
+            });
+        } catch (error) {
+            if (isNonRetryableOrchestratorError(error, abortSignal) || attempt >= maxRetries) {
+                throw error;
+            }
+            continue;
+        }
+        throwIfAborted(abortSignal, 'Orchestration aborted.');
+        const calls = Array.isArray(turn?.toolCalls) ? turn.toolCalls : [];
+        if (calls.length === 0) {
+            if (attempt >= maxRetries) {
+                throw new Error(emptyErrorMessage);
+            }
+            continue;
+        }
+
+        let accepted = null;
+        let hasAccepted = false;
+        const { assistantMessage, toolMessages, outcomes } = await executeToolTurn(turn, {
+            tools,
+            allowedNames,
+            abortSignal,
+            execute: async (call, meta) => {
+                const outcome = await handleCalls(call, meta);
+                if (outcome && outcome.accepted) {
+                    accepted = outcome.value;
+                    hasAccepted = true;
+                    return outcome.result ?? { ok: true };
+                }
+                return outcome?.result ?? { ok: true };
+            },
+        });
+        if (hasAccepted) {
+            return { value: accepted, turn };
+        }
+        if (attempt >= maxRetries) {
+            const firstErr = outcomes.find(o => !o.ok)?.error || emptyErrorMessage;
+            throw new Error(firstErr);
+        }
+        for (const outcome of outcomes) {
+            if (outcome.id) usedToolCallIds.add(outcome.id);
+        }
+        activeMessages.push(assistantMessage, ...toolMessages);
+    }
+    throw new Error(emptyErrorMessage);
+}
+
 export async function runWorkerNode(context, payload, nodeSpec, preset, messages, previousNodeOutputs, abortSignal = null, options = {}) {
     throwIfAborted(abortSignal, 'Orchestration aborted.');
     const isFinalStage = Boolean(options?.isFinalStage);
@@ -676,7 +790,7 @@ export async function runWorkerNode(context, payload, nodeSpec, preset, messages
         previous_orchestration: AUTO_INJECTED_PLACEHOLDER_RUNTIME_NOTE,
     });
 
-    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, preset)?.name || '';
+    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, preset, null, { mode: 'spec' })?.name || '';
     const apiPresetName = resolveOrchestrationAgentApiPresetName(settings, preset)?.name || '';
     const outputToolSchemas = buildNodeToolSet(nodeSpec, { isFinalStage });
 
@@ -793,190 +907,180 @@ export async function runWorkerNode(context, payload, nodeSpec, preset, messages
             ];
             conversation.messages.push({ role: 'user', content: iterationPromptWithNotes, _round: round });
 
-            const detailed = await requestToolCallsWithRetry(context, settings, {
+            const onUsage = options?.runtime?.runId
+                ? (usage) => {
+                    try { addTokenUsage({ runId: options.runtime.runId, usage }); } catch (_) { /* store may have been cleared */ }
+                }
+                : null;
+            const onFirstChunk = round === 1 && typeof options?.onFirstChunk === 'function'
+                ? options.onFirstChunk
+                : null;
+
+            if (!enableLoopTools) {
+                const { value: finalizedOutput, turn: detailed } = await runBoundedSpecSingleTurn(context, settings, {
+                    taskMessages,
+                    runtimeWorldInfo,
+                    apiPresetName,
+                    llmPresetName,
+                    tools,
+                    allowedNames,
+                    abortSignal,
+                    onFirstChunk,
+                    onUsage,
+                    emptyErrorMessage: `Node '${nodeSpec.id}' did not return tool calls.`,
+                    handleCalls: (call) => {
+                        if (call.name !== outputToolName) {
+                            throw new Error(`Node '${nodeSpec.id}' must call '${outputToolName}'.`);
+                        }
+                        if (isFinalStage) {
+                            const finalText = String(call.args?.text ?? '');
+                            if (!finalText.trim()) {
+                                throw new Error(`Node '${nodeSpec.id}' returned empty final guidance text.`);
+                            }
+                            return { accepted: true, value: finalText };
+                        }
+                        return { accepted: true, value: call.args };
+                    },
+                });
+                conversation.messages.push({
+                    role: 'assistant',
+                    content: String(detailed?.assistantText || ''),
+                    reasoning: String(detailed?.reasoning || ''),
+                    tool_calls: (detailed?.toolCalls || [])
+                        .filter(c => String(c?.name || '').trim() === outputToolName)
+                        .map(c => ({ id: c?.id || '', name: String(c?.name || ''), args: c?.args || {} })),
+                    _round: round,
+                });
+                finishRuntimeNodeAttempt(trace, traceAttempt, {
+                    status: 'completed',
+                    output: finalizedOutput,
+                    conversation,
+                });
+                return finalizedOutput;
+            }
+
+            const detailed = await requestMandatorySpecTurn(context, settings, {
                 taskMessages,
                 runtimeWorldInfo,
                 apiPresetName,
                 llmPresetName,
                 tools,
-                allowedNames,
                 abortSignal,
-                includeAssistantText: true,
-                allowNoToolCalls: false,
-                // Fire the cache-warmup barrier signal only on round 1
-                // — subsequent rounds of this same worker node don't
-                // race sibling worker nodes for the same cache slot
-                // (siblings warmed it on their own round 1 or moved
-                // past it). See dispatch-barrier.js and the
-                // Promise.all(nodes.map(...)) parallel-stage fan-out
-                // in runStage for the caller side.
-                onFirstChunk: round === 1 && typeof options?.onFirstChunk === 'function'
-                    ? options.onFirstChunk
-                    : null,
-                onUsage: options?.runtime?.runId
-                    ? (usage) => {
-                        try { addTokenUsage({ runId: options.runtime.runId, usage }); } catch (_) { /* store may have been cleared */ }
-                    }
-                    : null,
-            });
-            throwIfAborted(abortSignal, 'Orchestration aborted.');
-            const calls = Array.isArray(detailed?.toolCalls) ? detailed.toolCalls : [];
-            if (calls.length === 0) {
-                throw new Error(`Node '${nodeSpec.id}' did not return tool calls.`);
-            }
+                onFirstChunk,
+                onUsage,
+            }, `Node '${nodeSpec.id}' did not return tool calls.`);
+
+            const normalizedCalls = (Array.isArray(detailed?.toolCalls) ? detailed.toolCalls : []).map(tc => ({
+                ...tc,
+                id: String(tc?.id || makeRuntimeToolCallId()),
+                name: String(tc?.name || '').trim().replace(/\./g, '_'),
+            }));
+            const callSources = normalizedCalls.map(tc => resolveToolSource(tc.name, toolContext));
 
             let finalizedOutput = null;
-            const loopToolCalls = [];
-            for (const call of calls) {
-                const name = String(call?.name || '').trim();
-                if (!name) {
-                    continue;
-                }
-                if (name === outputToolName && finalizedOutput === null) {
-                    finalizedOutput = call?.args && typeof call.args === 'object' ? call.args : {};
-                    continue;
-                }
-                if (enableLoopTools) {
-                    loopToolCalls.push(call);
-                }
-            }
-
-            if (finalizedOutput !== null) {
-                // Record the terminal assistant turn carrying the output
-                // tool call so the trace popup can see what was emitted.
-                conversation.messages.push({
-                    role: 'assistant',
-                    content: String(detailed?.assistantText || ''),
-                    reasoning: String(detailed?.reasoning || ''),
-                    tool_calls: calls
-                        .filter(c => String(c?.name || '').trim() === outputToolName)
-                        .map(c => ({ id: c?.id || '', name: String(c?.name || ''), args: c?.args || {} })),
-                    _round: round,
-                });
-                if (isFinalStage) {
-                    const finalText = String(finalizedOutput?.text ?? '');
-                    if (!finalText.trim()) {
-                        throw new Error(`Node '${nodeSpec.id}' returned empty final guidance text.`);
-                    }
-                    finishRuntimeNodeAttempt(trace, traceAttempt, {
-                        status: 'completed',
-                        output: finalText,
-                        conversation,
-                    });
-                    return finalText;
-                }
-                if (finalizedOutput && typeof finalizedOutput === 'object') {
-                    finishRuntimeNodeAttempt(trace, traceAttempt, {
-                        status: 'completed',
-                        output: finalizedOutput,
-                        conversation,
-                    });
-                    return finalizedOutput;
-                }
-                throw new Error(`Node '${nodeSpec.id}' returned invalid tool call payload.`);
-            }
-
-            // No output tool this round. If loop tools were used, dispatch
-            // them and feed results back so the agent can continue in the
-            // next round. Otherwise the model failed to satisfy the
-            // contract — bail out.
-            if (enableLoopTools && loopToolCalls.length > 0) {
-                const assistantToolCallEntries = loopToolCalls.map(tc => {
-                    const normalizedName = String(tc?.name || '').replace(/\./g, '_');
-                    const callSig = typeof tc?.signature === 'string' && tc.signature.length > 0
-                        ? tc.signature
-                        : (typeof tc?.raw?.signature === 'string' && tc.raw.signature.length > 0
-                            ? tc.raw.signature
-                            : (typeof tc?.raw?.thoughtSignature === 'string' && tc.raw.thoughtSignature.length > 0 ? tc.raw.thoughtSignature : null));
-                    const callExtra = tc?.extra_content && typeof tc.extra_content === 'object'
-                        ? structuredClone(tc.extra_content)
-                        : (tc?.raw?.extra_content && typeof tc.raw.extra_content === 'object' ? structuredClone(tc.raw.extra_content) : null);
-                    return {
-                        id: String(tc?.id || makeRuntimeToolCallId()),
-                        type: 'function',
-                        function: {
-                            name: normalizedName,
-                            arguments: canonicalStringifyArgs(tc?.args),
-                        },
-                        ...(callSig ? { signature: callSig } : {}),
-                        ...(callExtra ? { extra_content: callExtra } : {}),
-                        source: resolveToolSource(normalizedName, toolContext),
-                    };
-                });
-                runtimeToolMessages.push({
-                    role: 'assistant',
-                    content: String(detailed?.assistantText || ''),
-                    ...(typeof detailed?.signature === 'string' && detailed.signature.length > 0 ? { signature: detailed.signature } : {}),
-                    ...(Array.isArray(detailed?.reasoningBlocks) && detailed.reasoningBlocks.length > 0 ? { reasoning_blocks: detailed.reasoningBlocks } : {}),
-                    ...(Array.isArray(detailed?.reasoningDetails) && detailed.reasoningDetails.length > 0 ? { reasoning_details: detailed.reasoningDetails } : {}),
-                    ...(Array.isArray(detailed?.nativeParts) && detailed.nativeParts.length > 0 ? { native_parts: detailed.nativeParts } : {}),
-                    ...(Array.isArray(detailed?.nativeContentBlocks) && detailed.nativeContentBlocks.length > 0 ? { native_content_blocks: detailed.nativeContentBlocks } : {}),
-                    ...(Array.isArray(detailed?.responsesOutputItems) && detailed.responsesOutputItems.length > 0 ? { responses_output_items: detailed.responsesOutputItems } : {}),
-                    ...(detailed?.reasoning ? { reasoning: String(detailed.reasoning) } : {}),
-                    tool_calls: assistantToolCallEntries,
-                });
-                conversation.messages.push({
-                    role: 'assistant',
-                    content: String(detailed?.assistantText || ''),
-                    reasoning: String(detailed?.reasoning || ''),
-                    tool_calls: loopToolCalls.map((tc, i) => ({
-                        id: assistantToolCallEntries[i].id,
-                        name: String(tc?.name || ''),
-                        args: tc?.args || {},
-                        source: assistantToolCallEntries[i].source,
-                    })),
-                    _round: round,
-                });
-                for (let i = 0; i < loopToolCalls.length; i += 1) {
-                    const tc = loopToolCalls[i];
-                    const callId = assistantToolCallEntries[i].id;
-                    let toolResult;
-                    try {
-                        toolResult = await executeLoopTool(
-                            String(tc?.name || ''),
-                            tc?.args && typeof tc.args === 'object' ? tc.args : {},
-                            toolContext,
-                        );
-                        // Post-execute abort check: surface user abort
-                        // immediately instead of waiting for the next
-                        // round boundary. Not gated pre-execute because
-                        // tool side-effects already committed in this
-                        // round belong to the completed round.
-                        throwIfAborted(abortSignal, 'Orchestration aborted.');
-                        toolResult = {
-                            ok: true,
-                            data: toolResult,
-                        };
-                    } catch (toolError) {
+            let hasFinalized = false;
+            const { assistantMessage, toolMessages, outcomes } = await executeToolTurn(
+                { ...detailed, toolCalls: normalizedCalls },
+                {
+                    tools,
+                    allowedNames,
+                    abortSignal,
+                    formatValidationError: (msg) => ({ ok: false, error: msg, code: 'INVALID_ARGS', hint: '' }),
+                    formatExecutionError: (toolError) => {
                         if (isStructuredToolError(toolError)) {
-                            toolResult = {
+                            return {
                                 ok: false,
                                 error: String(toolError.message || ''),
                                 code: String(toolError.code || 'TOOL_ERROR'),
                                 hint: String(toolError.hint || ''),
                             };
-                        } else {
-                            throw toolError;
                         }
-                    }
-                    const serialized = serializeToolResultContent(toolResult);
-                    runtimeToolMessages.push({
-                        role: 'tool',
-                        tool_call_id: callId,
-                        content: serialized,
-                    });
+                        throw toolError;
+                    },
+                    execute: async (call) => {
+                        if (hasFinalized) {
+                            return { ok: true, skipped: true };
+                        }
+                        if (call.name === outputToolName) {
+                            if (isFinalStage) {
+                                const finalText = String(call.args?.text ?? '');
+                                if (!finalText.trim()) {
+                                    throw new ToolError(`Node '${nodeSpec.id}' returned empty final guidance text.`, 'INVALID_ARGS');
+                                }
+                                finalizedOutput = finalText;
+                                hasFinalized = true;
+                            } else {
+                                finalizedOutput = call.args;
+                                hasFinalized = true;
+                            }
+                            return { ok: true };
+                        }
+                        const raw = await executeLoopTool(call.name, call.args, toolContext);
+                        throwIfAborted(abortSignal, 'Orchestration aborted.');
+                        return { ok: true, data: raw };
+                    },
+                },
+            );
+
+            if (hasFinalized) {
+                conversation.messages.push({
+                    role: 'assistant',
+                    content: String(detailed?.assistantText || ''),
+                    reasoning: String(detailed?.reasoning || ''),
+                    tool_calls: normalizedCalls.map((tc, i) => ({
+                        id: tc.id,
+                        name: tc.name,
+                        args: tc.args || {},
+                        source: callSources[i],
+                    })),
+                    _round: round,
+                });
+                for (const outcome of outcomes) {
                     conversation.messages.push({
                         role: 'tool',
-                        tool_call_id: callId,
-                        name: String(tc?.name || ''),
-                        content: serialized,
+                        tool_call_id: outcome.id,
+                        name: outcome.name,
+                        content: outcome.content,
                         _round: round,
                     });
                 }
-                continue;
+                finishRuntimeNodeAttempt(trace, traceAttempt, {
+                    status: 'completed',
+                    output: finalizedOutput,
+                    conversation,
+                });
+                return finalizedOutput;
             }
 
-            throw new Error(`Node '${nodeSpec.id}' did not return the required output tool '${outputToolName}'.`);
+            if (Array.isArray(assistantMessage.tool_calls)) {
+                assistantMessage.tool_calls = assistantMessage.tool_calls.map((entry, i) => ({
+                    ...entry,
+                    source: callSources[i],
+                }));
+            }
+            runtimeToolMessages.push(assistantMessage, ...toolMessages);
+            conversation.messages.push({
+                role: 'assistant',
+                content: String(detailed?.assistantText || ''),
+                reasoning: String(detailed?.reasoning || ''),
+                tool_calls: normalizedCalls.map((tc, i) => ({
+                    id: tc.id,
+                    name: tc.name,
+                    args: tc.args || {},
+                    source: callSources[i],
+                })),
+                _round: round,
+            });
+            for (const outcome of outcomes) {
+                conversation.messages.push({
+                    role: 'tool',
+                    tool_call_id: outcome.id,
+                    name: outcome.name,
+                    content: outcome.content,
+                    _round: round,
+                });
+            }
+            continue;
         }
 
         throw new Error(`Node '${nodeSpec.id}' exceeded max iteration rounds (${maxRounds}) without ${outputToolName}.`);
@@ -1090,7 +1194,7 @@ async function runReviewNode(context, payload, profile, nodeSpec, preset, messag
     const { recentChatText: recent, lastUserText } = buildRecentChatAndLastUser(messages, settings.maxRecentMessages);
     const previousOrchestration = await getPreviousOrchestrationCapsuleText(context, payload);
     const runtimeTemplate = normalizeTemplateForRuntime(nodeSpec.userPromptTemplate || preset.userPromptTemplate || '');
-    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, preset)?.name || '';
+    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, preset, null, { mode: 'spec' })?.name || '';
     const apiPresetName = resolveOrchestrationAgentApiPresetName(settings, preset)?.name || '';
     const tools = buildNodeToolSet(nodeSpec);
     const allowedNames = new Set(tools.map(tool => String(tool?.function?.name || '').trim()).filter(Boolean));
@@ -1177,7 +1281,7 @@ async function runReviewNode(context, payload, profile, nodeSpec, preset, messag
                 conversation.messages.push({ ...carried });
             }
             conversation.messages.push({ role: 'user', content: iterationPromptWithNotes, _round: round });
-            const detailed = await requestToolCallsWithRetry(context, settings, {
+            const { value: decision, turn: detailed } = await runBoundedSpecSingleTurn(context, settings, {
                 taskMessages,
                 runtimeWorldInfo,
                 apiPresetName,
@@ -1185,15 +1289,20 @@ async function runReviewNode(context, payload, profile, nodeSpec, preset, messag
                 tools,
                 allowedNames,
                 abortSignal,
-                includeAssistantText: true,
-                allowNoToolCalls: false,
                 onUsage: options?.runtime?.runId
                     ? (usage) => {
                         try { addTokenUsage({ runId: options.runtime.runId, usage }); } catch (_) { /* store may have been cleared */ }
                     }
                     : null,
+                emptyErrorMessage: `Review node '${nodeSpec.id}' did not return a review decision tool call.`,
+                handleCalls: (call, { calls }) => {
+                    if (calls.length !== 1) {
+                        throw new Error(`Review node '${nodeSpec.id}' must emit exactly one review decision call per turn.`);
+                    }
+                    const parsed = extractReviewDecision([call], nodeSpec.id);
+                    return { accepted: true, value: parsed };
+                },
             });
-            const decision = extractReviewDecision(detailed?.toolCalls || [], nodeSpec.id);
             // Record the assistant turn with the review decision tool call.
             conversation.messages.push({
                 role: 'assistant',
@@ -1256,36 +1365,26 @@ async function runReviewNode(context, payload, profile, nodeSpec, preset, messag
             });
             const rerunSourceCall = (Array.isArray(detailed?.toolCalls) ? detailed.toolCalls : [])
                 .find(c => String(c?.name || '').trim() === ORCH_REVIEW_TOOL_RERUN) || null;
-            appendStandardToolRoundMessages(runtimeToolMessages, [{
-                ...(rerunSourceCall?.id ? { id: rerunSourceCall.id } : {}),
-                name: ORCH_REVIEW_TOOL_RERUN,
-                args: {
-                    target_node_ids: targetEntries.map(entry => entry.nodeId),
-                    [ORCH_REVIEW_FEEDBACK_FIELD]: decision.reason,
+            const rerunCallId = String(rerunSourceCall?.id || '').trim() || makeRuntimeToolCallId();
+            runtimeToolMessages.push(
+                buildAssistantTurnMessage({
+                    ...detailed,
+                    toolCalls: [{
+                        ...(rerunSourceCall || {}),
+                        id: rerunCallId,
+                        name: ORCH_REVIEW_TOOL_RERUN,
+                        args: {
+                            target_node_ids: targetEntries.map(entry => entry.nodeId),
+                            [ORCH_REVIEW_FEEDBACK_FIELD]: decision.reason,
+                        },
+                    }],
+                }),
+                {
+                    role: 'tool',
+                    tool_call_id: rerunCallId,
+                    content: typeof replay.result === 'string' ? replay.result : JSON.stringify(replay.result ?? {}),
                 },
-                result: replay.result,
-                ...(rerunSourceCall?.raw ? { raw: rerunSourceCall.raw } : {}),
-                ...(rerunSourceCall?.signature ? { signature: rerunSourceCall.signature } : {}),
-                ...(rerunSourceCall?.extra_content ? { extra_content: rerunSourceCall.extra_content } : {}),
-            }], detailed?.assistantText || '', {
-                reasoning: String(detailed?.reasoning || ''),
-                signature: typeof detailed?.signature === 'string' && detailed.signature.length > 0 ? detailed.signature : null,
-                reasoningBlocks: Array.isArray(detailed?.reasoningBlocks) && detailed.reasoningBlocks.length > 0
-                    ? detailed.reasoningBlocks
-                    : null,
-                reasoningDetails: Array.isArray(detailed?.reasoningDetails) && detailed.reasoningDetails.length > 0
-                    ? detailed.reasoningDetails
-                    : null,
-                nativeParts: Array.isArray(detailed?.nativeParts) && detailed.nativeParts.length > 0
-                    ? detailed.nativeParts
-                    : null,
-                nativeContentBlocks: Array.isArray(detailed?.nativeContentBlocks) && detailed.nativeContentBlocks.length > 0
-                    ? detailed.nativeContentBlocks
-                    : null,
-                responsesOutputItems: Array.isArray(detailed?.responsesOutputItems) && detailed.responsesOutputItems.length > 0
-                    ? detailed.responsesOutputItems
-                    : null,
-            });
+            );
         } catch (error) {
             finishRuntimeNodeAttempt(trace, traceAttempt, {
                 status: 'failed',
@@ -1388,7 +1487,7 @@ async function executeStage(context, payload, messages, profile, runtime, stageI
                     // when the lead's whole response finishes, which
                     // is worse than the pre-barrier baseline.
                     const nodePreset = profile.presets[resolveStoredIdReference(profile.presets, nodeSpec.preset)] || {};
-                    const resolvedLlmPresetName = resolveOrchestrationAgentPromptPresetName(extension_settings[MODULE_NAME], nodePreset)?.name || '';
+                    const resolvedLlmPresetName = resolveOrchestrationAgentPromptPresetName(extension_settings[MODULE_NAME], nodePreset, null, { mode: 'spec' })?.name || '';
                     const resolvedApiPresetName = resolveOrchestrationAgentApiPresetName(extension_settings[MODULE_NAME], nodePreset)?.name || '';
                     const streamEnabledForBarrier = typeof context?.isStreamingPresetEnabled === 'function'
                         && context.isStreamingPresetEnabled(resolvedLlmPresetName);
