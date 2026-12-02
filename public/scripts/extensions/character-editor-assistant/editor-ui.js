@@ -1,6 +1,7 @@
-import { BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
+import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
-import { getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
+import { buildPluginGroupedPresetModel, getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
+import { enhanceGroupedPresetSelect } from '../../lens-shared/grouped-preset-select.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
 import { buildCeaSummaryModel } from './behavior-summary-model.js';
@@ -167,6 +168,20 @@ export function createCharacterEditorUi(deps) {
         }
 
         root.off('.cea');
+
+        const llmSelectEl = root.find('#cea_sync_llm_preset')[0];
+        if (typeof HTMLSelectElement !== 'undefined' && llmSelectEl instanceof HTMLSelectElement) {
+            enhanceGroupedPresetSelect(llmSelectEl, {
+                resolveModel: (val) => buildPluginGroupedPresetModel(getContext(), null, {
+                    selectedName: val,
+                    mode: 'root',
+                    defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                    missingLabel: i18n('(missing)'),
+                    translate: i18n,
+                }),
+                translate: i18n,
+            });
+        }
 
         root.on('click.cea', '#cea_view_builtin_preset', async () => {
             try {

@@ -40,6 +40,8 @@ jest.unstable_mockModule('../public/script.js', () => ({
         PRESET_CHANGED: 'PRESET_CHANGED',
         PRESET_RENAMED: 'PRESET_RENAMED',
         PRESET_DELETED: 'PRESET_DELETED',
+        PRESET_GROUPS_CHANGED: 'PRESET_GROUPS_CHANGED',
+        OAI_PRESET_CHANGED_AFTER: 'OAI_PRESET_CHANGED_AFTER',
         CONNECTION_PROFILE_CREATED: 'CONNECTION_PROFILE_CREATED',
         CONNECTION_PROFILE_UPDATED: 'CONNECTION_PROFILE_UPDATED',
         CONNECTION_PROFILE_DELETED: 'CONNECTION_PROFILE_DELETED',
@@ -574,6 +576,8 @@ describe('SD built-in plugin-only preset defaults', () => {
             referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
             workbench: context.workbench,
         });
+        expect(document.getElementById('sd_illustration_llm_preset').classList.contains('luker-gpselect-native')).toBe(true);
+        expect(document.getElementById('sd_illustration_exploration_llm_preset').classList.contains('luker-gpselect-native')).toBe(true);
     });
 
     test('initIllustration fresh init preserves active connection profile without seeding active OpenAI RP preset', async () => {

@@ -2099,6 +2099,18 @@ export async function init() {
     if (event_types?.APP_READY) {
         eventSource.on(event_types.APP_READY, refreshTtsBehaviorSummaries);
     }
+    for (const evt of [
+        event_types?.PRESET_CHANGED,
+        event_types?.PRESET_DELETED,
+        event_types?.PRESET_RENAMED,
+        event_types?.PRESET_GROUPS_CHANGED,
+        event_types?.OAI_PRESET_CHANGED_AFTER,
+    ].filter(Boolean)) {
+        eventSource.on(evt, () => {
+            renderTtsAttributionSelectors(getContext());
+            refreshTtsBehaviorSummaries();
+        });
+    }
     eventSource.on(event_types.MESSAGE_SWIPED, resetTtsPlayback);
     eventSource.on(event_types.CHAT_CHANGED, onChatChanged);
     eventSource.on(event_types.MESSAGE_DELETED, onMessageDeleted);

@@ -29,7 +29,7 @@
  */
 
 import { Popup, POPUP_TYPE, POPUP_RESULT } from '/scripts/popup.js';
-import { t } from '/scripts/i18n.js';
+import { t, translate } from '/scripts/i18n.js';
 import { getCharacterName } from '../../script.js';
 import { getContext } from '/scripts/st-context.js';
 import {
@@ -45,6 +45,8 @@ import {
 import { getCurrentPresetBodyForBinding, maybeApplyCharacterBoundPreset } from '/scripts/openai.js';
 import { decodeCardBoundOptionValue } from '../lib/preset-ref-codec.js';
 import { lookupPresetInRawList } from '../util/preset-hydration.js';
+import { buildGroupedPresetModel, getOpenAIPresetGroups } from '../lens-shared/preset-selectors.js';
+import { destroyGroupedPresetSelect, enhanceGroupedPresetSelect } from '../lens-shared/grouped-preset-select.js';
 
 const DIALOG_ID = 'luker_manage_bound_presets_dialog';
 const CLEAR_DIALOG_ID = 'luker_clear_bound_presets_dialog';
@@ -65,9 +67,10 @@ function getLocalPresetNames() {
         : Array.from(document.querySelectorAll('#settings_preset_openai option'));
     const names = [];
     for (const el of options) {
+        if (el.dataset?.presetGroupHeader === 'true') continue;
         const value = String(el.value ?? '');
         if (decodeCardBoundOptionValue(value)) continue;
-        const text = String(el.textContent ?? '').trim();
+        const text = String(el.textContent ?? '').replace(/^\u00A0+/, '').trim();
         if (text) names.push(text);
     }
     return names;
@@ -515,11 +518,37 @@ export async function openManageBoundPresetsDialog(character) {
     // don't need to rebind each event manually.
     const $dlg = window.jQuery(popup.dlg);
 
+    const enhanceAddSelect = () => {
+        const select = popup.dlg.querySelector(`#${DIALOG_ID} #luker-mbp-add-select`);
+        if (typeof HTMLSelectElement === 'undefined' || !(select instanceof HTMLSelectElement)) return;
+        enhanceGroupedPresetSelect(select, {
+            resolveModel: (val) => {
+                const boundItems = listCharacterBoundPresets(character);
+                const availableNames = getLocalPresetNames()
+                    .filter(n => !boundItems.some(it => it.name === n));
+                return buildGroupedPresetModel({
+                    pinned: [{ value: '', label: t`— select —` }],
+                    userItems: availableNames,
+                    groups: getOpenAIPresetGroups(getContext()),
+                    selectedValue: val,
+                    preserveMissing: false,
+                    translate,
+                });
+            },
+            translate,
+        });
+    };
+
     const rerender = () => {
+        const prevSelect = popup.dlg.querySelector(`#${DIALOG_ID} #luker-mbp-add-select`);
+        destroyGroupedPresetSelect(prevSelect);
         const outer = popup.dlg.querySelector('#' + DIALOG_ID);
         if (!outer) return;
         outer.outerHTML = renderDialogHtml(character);
+        enhanceAddSelect();
     };
+
+    enhanceAddSelect();
 
     const withRowName = (ev, fn) => {
         const row = ev.currentTarget.closest('.luker-mbp-row');
@@ -703,5 +732,9 @@ export async function openManageBoundPresetsDialog(character) {
         }
     });
 
-    await popup.show();
+    try {
+        await popup.show();
+    } finally {
+        destroyGroupedPresetSelect(popup.dlg.querySelector(`#${DIALOG_ID} #luker-mbp-add-select`));
+    }
 }

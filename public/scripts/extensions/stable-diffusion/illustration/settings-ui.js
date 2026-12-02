@@ -4,7 +4,17 @@ import { callGenericPopup, POPUP_RESULT, POPUP_TYPE } from '../../../popup.js';
 import { clamp } from '../../../utils.js';
 import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../../lib/builtin-presets.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../../lens-shared/preset-examples.js';
-import { getOpenAIPresetNames, renderPluginOpenAIPresetOptions } from '../../../lens-shared/preset-selectors.js';
+import {
+    buildPluginGroupedPresetModel,
+    getOpenAIPresetNames,
+    renderPluginOpenAIPresetOptions,
+} from '../../../lens-shared/preset-selectors.js';
+import {
+    destroyGroupedPresetSelect,
+    enhanceGroupedPresetSelect,
+    isGroupedPresetSelectActive,
+    syncGroupedPresetSelect,
+} from '../../../lens-shared/grouped-preset-select.js';
 import { createExternalFieldFocuser, mountBehaviorSummary } from '../../../lens-shared/behavior-summary.js';
 import { computeImageCapabilities } from '../capabilities.js';
 import {
@@ -197,6 +207,8 @@ export async function initSettingsUi({
         llmPresetSelect.val(preset?.llm?.llmPresetName || '');
         expApiPresetSelect.val(preset?.explorationLlm?.apiPresetName || '');
         expLlmPresetSelect.val(preset?.explorationLlm?.llmPresetName || '');
+        syncGroupedPresetSelect(llmPresetSelect[0]);
+        syncGroupedPresetSelect(expLlmPresetSelect[0]);
         refreshSummaries();
     };
 
@@ -256,19 +268,50 @@ export async function initSettingsUi({
     const refreshLlmPresetOptions = () => {
         const selected = currentPreset(settings)?.llm?.llmPresetName || '';
         const expSelected = currentPreset(settings)?.explorationLlm?.llmPresetName || '';
-        llmPresetSelect.html(renderPluginOpenAIPresetOptions(context, selected, {
-            mode: 'root',
-            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
-            missingLabel: translate('(missing)'),
-            translate,
-        })).val(selected);
-        expLlmPresetSelect.html(renderPluginOpenAIPresetOptions(context, expSelected, {
-            mode: 'inherit',
-            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
-            inheritLabel: t`(Inherit illustration preset)`,
-            missingLabel: translate('(missing)'),
-            translate,
-        })).val(expSelected);
+        const llmEl = llmPresetSelect[0];
+        const expLlmEl = expLlmPresetSelect[0];
+        if (!isGroupedPresetSelectActive(llmEl)) {
+            llmPresetSelect.html(renderPluginOpenAIPresetOptions(context, selected, {
+                mode: 'root',
+                defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                missingLabel: translate('(missing)'),
+                translate,
+            })).val(selected);
+            if (typeof HTMLSelectElement !== 'undefined' && llmEl instanceof HTMLSelectElement) {
+                enhanceGroupedPresetSelect(llmEl, {
+                    resolveModel: (val) => buildPluginGroupedPresetModel(context, null, {
+                        selectedName: val,
+                        mode: 'root',
+                        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                        missingLabel: translate('(missing)'),
+                        translate,
+                    }),
+                    translate,
+                });
+            }
+        }
+        if (!isGroupedPresetSelectActive(expLlmEl)) {
+            expLlmPresetSelect.html(renderPluginOpenAIPresetOptions(context, expSelected, {
+                mode: 'inherit',
+                defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                inheritLabel: t`(Inherit illustration preset)`,
+                missingLabel: translate('(missing)'),
+                translate,
+            })).val(expSelected);
+            if (typeof HTMLSelectElement !== 'undefined' && expLlmEl instanceof HTMLSelectElement) {
+                enhanceGroupedPresetSelect(expLlmEl, {
+                    resolveModel: (val) => buildPluginGroupedPresetModel(context, null, {
+                        selectedName: val,
+                        mode: 'inherit',
+                        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                        inheritLabel: t`(Inherit illustration preset)`,
+                        missingLabel: translate('(missing)'),
+                        translate,
+                    }),
+                    translate,
+                });
+            }
+        }
         refreshSummaries();
     };
 
@@ -650,6 +693,8 @@ export async function initSettingsUi({
     const destroy = () => {
         summaryAbort.abort();
         externalFieldFocuser.clear();
+        destroyGroupedPresetSelect(llmPresetSelect[0]);
+        destroyGroupedPresetSelect(expLlmPresetSelect[0]);
         mainSummary?.destroy();
         profileAgentSummary?.destroy();
         mainSummary = null;

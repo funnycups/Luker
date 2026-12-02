@@ -13,9 +13,15 @@ import { saveSettingsDebounced } from '../../../script.js';
 import { getStringHash } from '../../utils.js';
 import { BUILTIN_PRESET_IDS, resolvePluginPresetRef } from '../../lib/builtin-presets.js';
 import {
+    buildPluginGroupedPresetModel,
     renderConnectionProfileOptions as renderSharedConnectionProfileOptions,
     renderPluginOpenAIPresetOptions,
 } from '../../lens-shared/preset-selectors.js';
+import {
+    enhanceGroupedPresetSelect,
+    isGroupedPresetSelectActive,
+    syncGroupedPresetSelect,
+} from '../../lens-shared/grouped-preset-select.js';
 import {
     executeToolTurn,
     normalizeToolCallRetryMax,
@@ -379,8 +385,25 @@ export function renderTtsAttributionSelectors(context) {
         apiSelect.val(String(extension_settings.tts.npcAttributionApiPresetName || '').trim());
     }
     if (presetSelect.length) {
-        presetSelect.html(getTtsPresetOptions(context, extension_settings.tts.npcAttributionPresetName));
-        presetSelect.val(String(extension_settings.tts.npcAttributionPresetName || '').trim());
+        const presetEl = presetSelect[0];
+        if (!isGroupedPresetSelectActive(presetEl)) {
+            presetSelect.html(getTtsPresetOptions(context, extension_settings.tts.npcAttributionPresetName));
+            presetSelect.val(String(extension_settings.tts.npcAttributionPresetName || '').trim());
+            if (typeof HTMLSelectElement !== 'undefined' && presetEl instanceof HTMLSelectElement) {
+                enhanceGroupedPresetSelect(presetEl, {
+                    resolveModel: (val) => buildPluginGroupedPresetModel(context || getContext(), null, {
+                        selectedName: val,
+                        mode: 'root',
+                        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                        missingLabel: translate('(missing)'),
+                        translate,
+                    }),
+                    translate,
+                });
+            } else {
+                syncGroupedPresetSelect(presetEl);
+            }
+        }
     }
 }
 

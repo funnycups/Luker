@@ -200,7 +200,13 @@ export async function initIllustration(bridge) {
         actions?.cancelAll();
     });
 
-    for (const event of [event_types.PRESET_CHANGED, event_types.PRESET_RENAMED, event_types.PRESET_DELETED]) {
+    for (const event of [
+        event_types.PRESET_CHANGED,
+        event_types.PRESET_RENAMED,
+        event_types.PRESET_DELETED,
+        event_types.PRESET_GROUPS_CHANGED,
+        event_types.OAI_PRESET_CHANGED_AFTER,
+    ].filter(Boolean)) {
         eventSource.on(event, () => {
             settingsUi.refreshLlmPresetOptions();
         });

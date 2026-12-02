@@ -23,10 +23,17 @@ import { resolveOpenAiStreamFlag } from './generate-task.js';
 import { resolveModelCapabilities as defaultResolveModelCapabilities } from './lib/provider-capabilities.js';
 import { escapeHtml } from './lib/html-escape.js';
 import {
+    buildPluginGroupedPresetModel,
     getOpenAIPresetNames,
     renderConnectionProfileOptions,
     renderPluginOpenAIPresetOptions,
 } from './lens-shared/preset-selectors.js';
+import {
+    destroyGroupedPresetSelect,
+    enhanceGroupedPresetSelect,
+    isGroupedPresetSelectActive,
+    syncGroupedPresetSelect,
+} from './lens-shared/grouped-preset-select.js';
 import {
     openBuiltinPresetViewer,
     openPresetDerivation,
@@ -396,7 +403,7 @@ function refreshFormDropdowns(form, context, powerUser) {
         });
         form.apiSelect.value = settings.api_preset;
     }
-    if (form.llmSelect && form.llmSelect !== activeEl) {
+    if (form.llmSelect && form.llmSelect !== activeEl && !isGroupedPresetSelectActive(form.llmSelect)) {
         form.llmSelect.innerHTML = renderPluginOpenAIPresetOptions(context, settings.llm_preset, {
             mode: 'root',
             defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
@@ -404,6 +411,7 @@ function refreshFormDropdowns(form, context, powerUser) {
             translate,
         });
         form.llmSelect.value = settings.llm_preset;
+        syncGroupedPresetSelect(form.llmSelect);
     }
 }
 
@@ -461,6 +469,18 @@ function bindImpersonateForm(form, { getContextFn, powerUser, saveSettingsDeboun
     }
 
     if (form.llmSelect) {
+        if (typeof HTMLSelectElement !== 'undefined' && form.llmSelect instanceof HTMLSelectElement) {
+            enhanceGroupedPresetSelect(form.llmSelect, {
+                resolveModel: (val) => buildPluginGroupedPresetModel(getContextFn(), null, {
+                    selectedName: val,
+                    mode: 'root',
+                    defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                    missingLabel: translate('(missing)'),
+                    translate,
+                }),
+                translate,
+            });
+        }
         form.llmSelect.addEventListener('change', () => {
             const target = ensureImpersonateSettingsObject(powerUser);
             target.llm_preset = String(form.llmSelect.value || '').trim();
@@ -588,6 +608,7 @@ export function initImpersonateSettingsUi({
         eventTypes?.PRESET_CHANGED,
         eventTypes?.PRESET_DELETED,
         eventTypes?.PRESET_RENAMED,
+        eventTypes?.PRESET_GROUPS_CHANGED,
         eventTypes?.OAI_PRESET_CHANGED_AFTER,
         eventTypes?.SETTINGS_UPDATED,
     ].filter(Boolean);
@@ -667,11 +688,13 @@ export async function openImpersonateSettingsPopup({ context, powerUser, saveSet
         allowVerticalScrolling: true,
         leftAlign: true,
         onClosing: () => {
+            destroyGroupedPresetSelect(popupForm.llmSelect);
             mountedForms.delete(popupForm);
             return true;
         },
     });
     await popup.show();
+    destroyGroupedPresetSelect(popupForm.llmSelect);
     mountedForms.delete(popupForm);
 }
 

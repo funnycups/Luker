@@ -20,6 +20,39 @@
  */
 
 import { escapeHtml as esc } from '../lib/html-escape.js';
+import { buildGroupedPresetModel, getPresetGroups } from '../lens-shared/preset-selectors.js';
+import { destroyGroupedPresetSelect, enhanceGroupedPresetSelect } from '../lens-shared/grouped-preset-select.js';
+
+const PRESET_SCOPE_APIS = ['openai', 'claude', 'textgenerationwebui', 'kobold', 'novel'];
+
+export function buildScopePresetModel(context, presets, selectedPreset = '', t = (s) => s) {
+    if (!Array.isArray(presets) || presets.length === 0) {
+        return buildGroupedPresetModel({
+            pinned: [{ value: '', label: t('(no chat completion presets)'), disabled: true }],
+            userItems: [],
+            selectedValue: '',
+            preserveMissing: false,
+            translate: t,
+        });
+    }
+    const groupsByApi = {};
+    for (const api of PRESET_SCOPE_APIS) {
+        groupsByApi[api] = getPresetGroups(context, api);
+    }
+    return buildGroupedPresetModel({
+        pinned: [],
+        userItems: presets.map(p => ({
+            value: p.name,
+            label: p.api ? `${p.name} (${p.api})` : p.name,
+            matchName: p.name,
+            api: p.api,
+        })),
+        groupsByApi,
+        selectedValue: selectedPreset,
+        preserveMissing: false,
+        translate: t,
+    });
+}
 
 /**
  * Collect every chat-completion preset known to any preset manager. Each
@@ -347,8 +380,9 @@ export async function pickTargetScope(context, t = (s) => s, title = '', suggest
 
     const popupPromise = popup.show();
 
-    // After the popup renders, wire kind-radio show/hide.
+    // After the popup renders, wire kind-radio show/hide and enhance preset selector.
     const dlg = popup.dlg;
+    const presetSelect = dlg?.querySelector('[data-skill-scope-preset]') ?? null;
     if (dlg) {
         const presetRow = dlg.querySelector('[data-skill-scope-row="preset"]');
         const orchPresetRow = dlg.querySelector('[data-skill-scope-row="orch-preset"]');
@@ -364,9 +398,20 @@ export async function pickTargetScope(context, t = (s) => s, title = '', suggest
             });
         });
         applyKindVisibility(suggestKind);
+        if (typeof HTMLSelectElement !== 'undefined' && presetSelect instanceof HTMLSelectElement) {
+            enhanceGroupedPresetSelect(presetSelect, {
+                resolveModel: (val) => buildScopePresetModel(context, presets, val, t),
+                translate: t,
+            });
+        }
     }
 
-    const result = await popupPromise;
+    let result;
+    try {
+        result = await popupPromise;
+    } finally {
+        destroyGroupedPresetSelect(presetSelect);
+    }
     if (result !== POPUP_RESULT.AFFIRMATIVE) return null;
     return chosen;
 }

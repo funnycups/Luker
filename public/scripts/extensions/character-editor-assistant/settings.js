@@ -6,6 +6,10 @@ import {
     renderConnectionProfileOptions as renderSharedConnectionProfileOptions,
     renderPluginOpenAIPresetOptions,
 } from '../../lens-shared/preset-selectors.js';
+import {
+    isGroupedPresetSelectActive,
+    syncGroupedPresetSelect,
+} from '../../lens-shared/grouped-preset-select.js';
 import { BUILTIN_PRESET_IDS } from '../../lib/builtin-presets.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { initializePromptDefaults } from '../../lib/prompt-values.js';
@@ -71,9 +75,10 @@ export function refreshPresetSelectors(root, context, settings) {
     // A focused select is being operated by the user; rebuilding its options
     // would reset the choice in progress.
     const llmSelect = root.find('#cea_sync_llm_preset');
-    if (llmSelect.length && llmSelect[0] !== document.activeElement) {
+    if (llmSelect.length && llmSelect[0] !== document.activeElement && !isGroupedPresetSelectActive(llmSelect[0])) {
         llmSelect.html(renderOpenAIPresetOptions(context, settings.requestLlmPresetName));
         llmSelect.val(String(settings.requestLlmPresetName || '').trim());
+        syncGroupedPresetSelect(llmSelect[0]);
     }
     const apiSelect = root.find('#cea_sync_api_preset');
     if (apiSelect.length && apiSelect[0] !== document.activeElement) {

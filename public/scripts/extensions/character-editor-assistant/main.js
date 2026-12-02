@@ -91,11 +91,17 @@ jQuery(async () => {
     const eventSource = getContext().eventSource;
     const eventTypes = getContext().eventTypes;
 
-    eventSource.on(eventTypes.OAI_PRESET_CHANGED_AFTER, async () => {
-        await refreshUiState();
-    });
-
-    eventSource.on(eventTypes.SETTINGS_UPDATED, async () => {
-        await refreshUiState();
-    });
+    const presetEvents = [
+        eventTypes.OAI_PRESET_CHANGED_AFTER,
+        eventTypes.PRESET_CHANGED,
+        eventTypes.PRESET_DELETED,
+        eventTypes.PRESET_RENAMED,
+        eventTypes.PRESET_GROUPS_CHANGED,
+        eventTypes.SETTINGS_UPDATED,
+    ].filter(Boolean);
+    for (const evt of presetEvents) {
+        eventSource.on(evt, async () => {
+            await refreshUiState();
+        });
+    }
 });

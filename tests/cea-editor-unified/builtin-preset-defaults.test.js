@@ -309,6 +309,8 @@ describe('CEA built-in plugin-only preset defaults', () => {
         expect(getPresetTok().textContent).toBe('CustomPreset');
         expect(getPresetTok().classList.contains('is-warn')).toBe(false);
         expect(getPresetTok().classList.contains('is-active')).toBe(true);
+        expect(select.classList.contains('luker-gpselect-native')).toBe(true);
+        expect(select.closest('.luker-gpselect')?.querySelector('.luker-gpselect-trigger')?.textContent.trim()).toBe('CustomPreset');
     });
 
     test('resolveCeaPresetRef resolves empty, current-preset sentinel, and literal preset names', () => {

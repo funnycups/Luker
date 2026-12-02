@@ -2280,9 +2280,16 @@ jQuery(() => {
     registerSearchToolsChatChangedSync(context);
     registerSearchToolsStructuralSync(context);
 
-    if (context?.eventTypes?.PRESET_CHANGED) {
-        context.eventSource.on(context.eventTypes.PRESET_CHANGED, (event) => {
-            if (String(event?.apiId || '') === 'openai') {
+    const presetEvents = [
+        context?.eventTypes?.PRESET_CHANGED,
+        context?.eventTypes?.PRESET_DELETED,
+        context?.eventTypes?.PRESET_RENAMED,
+        context?.eventTypes?.PRESET_GROUPS_CHANGED,
+        context?.eventTypes?.OAI_PRESET_CHANGED_AFTER,
+    ].filter(Boolean);
+    for (const eventName of presetEvents) {
+        context.eventSource.on(eventName, (event) => {
+            if (!event?.apiId || String(event.apiId) === 'openai') {
                 ensureUi();
             }
         });

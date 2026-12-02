@@ -1,6 +1,12 @@
-import { BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
+import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
-import { getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
+import { buildPluginGroupedPresetModel, getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
+import {
+    destroyGroupedPresetSelect,
+    enhanceGroupedPresetSelect,
+    isGroupedPresetSelectActive,
+    syncGroupedPresetSelect,
+} from '../../lens-shared/grouped-preset-select.js';
 import { normalizeToolCallRetryMax } from '/scripts/lib/iter-tool-calling.js';
 import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
 import { buildSearchToolsLorebookSummary, buildSearchToolsMainSummary } from './behavior-summary-models.js';
@@ -677,7 +683,11 @@ export function createSearchToolsSettingsUi(deps) {
         }) || null;
         root.find('#search_tools_agent_api_preset_name').html(getConnectionProfileOptions(settings.agentApiPresetName));
         const presetSelect = root.find('#search_tools_agent_preset_name');
-        presetSelect.html(getOpenAIPresetOptions(context, settings.agentPresetName));
+        const presetSelectEl = presetSelect[0];
+        const presetSelectBusy = isGroupedPresetSelectActive(presetSelectEl);
+        if (!presetSelectBusy) {
+            presetSelect.html(getOpenAIPresetOptions(context, settings.agentPresetName));
+        }
         refreshProviderSettingsUi(root, settings);
         root.find('#search_tools_enabled').prop('checked', Boolean(settings.enabled));
         root.find('#search_tools_pre_request_enabled').prop('checked', Boolean(settings.preRequestEnabled));
@@ -685,7 +695,21 @@ export function createSearchToolsSettingsUi(deps) {
         root.find('#search_tools_default_max_results').val(String(settings.defaultMaxResults));
         root.find('#search_tools_default_visit_max_chars').val(String(settings.defaultVisitMaxChars));
         root.find('#search_tools_agent_api_preset_name').val(String(settings.agentApiPresetName || ''));
-        root.find('#search_tools_agent_preset_name').val(String(settings.agentPresetName || ''));
+        if (!presetSelectBusy) {
+            presetSelect.val(String(settings.agentPresetName || ''));
+            if (typeof HTMLSelectElement !== 'undefined' && presetSelectEl instanceof HTMLSelectElement) {
+                enhanceGroupedPresetSelect(presetSelectEl, {
+                    resolveModel: (val) => buildPluginGroupedPresetModel(getContext(), null, {
+                        selectedName: val,
+                        mode: 'root',
+                        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                        missingLabel: i18n('(missing)'),
+                        translate: i18n,
+                    }),
+                    translate: i18n,
+                });
+            }
+        }
         root.find('#search_tools_include_world_info_with_preset').prop('checked', Boolean(settings.includeWorldInfoWithPreset));
         root.find('#search_tools_tool_call_retry_max').val(String(settings.toolCallRetryMax));
         root.find('#search_tools_lorebook_position').val(String(settings.lorebookPosition));
@@ -763,6 +787,7 @@ export function createSearchToolsSettingsUi(deps) {
                         saveSettingsDebounced();
                         presetSelect.html(getOpenAIPresetOptions(getContext(), settings.agentPresetName));
                         presetSelect.val(settings.agentPresetName);
+                        syncGroupedPresetSelect(presetSelect[0]);
                         refreshSummaries();
                     },
                 });
@@ -884,6 +909,7 @@ export function createSearchToolsSettingsUi(deps) {
         teardownDockPrefsSubscription();
         const root = jQuery(`#${UI_BLOCK_ID}`);
         if (root.length) {
+            destroyGroupedPresetSelect(root.find('#search_tools_agent_preset_name')[0]);
             root.off('.searchTools');
         }
     }
