@@ -3,6 +3,7 @@ import { describe, test, expect, jest } from '@jest/globals';
 import {
     cloneLazyPresetArray,
     getLazyPresetSlotName,
+    hasLazyPresetSlots,
     installLazyPresetSlots,
     peekPresetSlot,
     readPresetDocumentSync,
@@ -30,6 +31,8 @@ describe('lazy preset slots', () => {
         expect(peekPresetSlot(bodies, 0)).toEqual({ temperature: 0.5 });
         expect(peekPresetSlot(bodies, 1)).toBeNull();
         expect(peekPresetSlot(bodies, 2)).toBeNull();
+        expect(hasLazyPresetSlots(bodies)).toBe(true);
+        expect(hasLazyPresetSlots([{ temperature: 0.5 }])).toBe(false);
         expect(getLazyPresetSlotName(bodies, 0)).toBeNull();
         expect(getLazyPresetSlotName(bodies, 1)).toBe('LazyA');
         expect(getLazyPresetSlotName(bodies, 2)).toBe('LazyB');

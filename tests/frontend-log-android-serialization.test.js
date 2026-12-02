@@ -73,4 +73,35 @@ describe('frontend-log-manager Android WebView console serialization', () => {
         expect(baseDebug).toHaveBeenCalledTimes(1);
         expect(baseDebug.mock.calls[0][2]).toBe(payload);
     });
+
+    test('serializes each object argument only once per console call in Android WebView', async () => {
+        const baseDebug = jest.fn();
+        console.debug = baseDebug;
+
+        globalThis.window = {
+            location: { href: 'http://127.0.0.1:8000/', origin: 'http://127.0.0.1:8000' },
+            addEventListener: jest.fn(),
+            LukerAndroid: { pushDebugTrail: jest.fn() },
+        };
+
+        const mod = await import('../public/scripts/frontend-log-manager.js');
+        mod.installFrontendLogCapture();
+        mod.setFrontendConsoleDebugLoggingEnabled(true, { announce: false });
+        mod.clearFrontendLogs();
+
+        let ownKeysCount = 0;
+        const tracked = new Proxy({ kind: 'probe', ok: true }, {
+            ownKeys(target) {
+                ownKeysCount += 1;
+                return Reflect.ownKeys(target);
+            },
+        });
+
+        console.debug('android-once', tracked);
+
+        expect(ownKeysCount).toBe(1);
+        expect(baseDebug).toHaveBeenCalledTimes(1);
+        expect(baseDebug.mock.calls[0][2]).toBe('{"kind":"probe","ok":true}');
+        expect(mod.getFrontendLogsSnapshot().entries[0].message).toBe('android-once {"kind":"probe","ok":true}');
+    });
 });
