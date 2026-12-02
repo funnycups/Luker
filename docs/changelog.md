@@ -18,6 +18,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Removed the branch restriction on Git updates and resolved the target remote and local branch dynamically.
 - Fixed the first settings save after page load triggering a full upload instead of an incremental patch.
 - Fixed request compression configuration in config.yaml not taking effect when saving large settings or chats.
+- Isolated Impersonate onto the Chat Completion task pipeline with built-in plugin-only as the default preset, global connection profile, preset, and prompt settings in User Settings and the options menu, and isolation from main-generation extension hooks.
 
 ### Presets
 
