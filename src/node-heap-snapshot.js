@@ -11,9 +11,22 @@ import { createWriteStream, mkdirSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import v8 from 'node:v8';
-import { captureDir } from './renderer-capture/index.js';
+
+const CAPTURE_DIR_NAME = 'renderer-capture';
 
 let nodeHeapInFlight = false;
+
+export function captureDir() {
+    return path.join(globalThis.DATA_ROOT, CAPTURE_DIR_NAME);
+}
+
+export function artifactPath(name) {
+    return path.join(captureDir(), name);
+}
+
+export function removeArtifact(name) {
+    rmSync(artifactPath(name), { force: true });
+}
 
 function formatStamp() {
     const now = new Date();
