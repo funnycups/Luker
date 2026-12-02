@@ -5,6 +5,7 @@ package com.luker.app
 
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import java.io.Closeable
 import java.io.DataInputStream
 import java.io.IOException
 import org.json.JSONArray
@@ -23,7 +24,6 @@ import org.json.JSONObject
 object LukerCdpTarget {
 
     const val SOCKET_NAME_PREFIX = "webview_devtools_remote_"
-    const val ALLOWED_URL_PREFIX = "http://127.0.0.1:"
 
     fun socketName(pid: Int): String = "$SOCKET_NAME_PREFIX$pid"
 
@@ -59,13 +59,18 @@ object LukerCdpTarget {
         return String(body, Charsets.UTF_8)
     }
 
-    /** Returns the first `page` target whose URL is served by our local server. */
-    fun selectTarget(json: String): JSONObject? {
+    /**
+     * Returns the first `page` target whose canonical origin matches
+     * [allowedOrigin]. Rejects empty canonical origins.
+     */
+    fun selectTarget(json: String, allowedOrigin: String): JSONObject? {
+        val expectedOrigin = LukerExternalLinkPolicy.originOf(allowedOrigin)
+        if (expectedOrigin.isEmpty()) return null
         val arr = JSONArray(json)
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
             if (obj.optString("type") == "page" &&
-                obj.optString("url").startsWith(ALLOWED_URL_PREFIX)
+                LukerExternalLinkPolicy.originOf(obj.optString("url")) == expectedOrigin
             ) {
                 return obj
             }
@@ -86,31 +91,53 @@ object LukerCdpTarget {
     }
 
     /** Performs an HTTP GET against [path] over the abstract devtools socket for [pid]. */
-    fun fetchHttpBody(pid: Int, path: String): String {
+    fun fetchHttpBody(pid: Int, path: String): String =
+        fetchHttpBody(pid, path, onSocketOpen = null)
+
+    internal fun fetchHttpBody(
+        pid: Int,
+        path: String,
+        onSocketOpen: ((Closeable?) -> Unit)?,
+    ): String {
         LocalSocket().use { sock ->
-            sock.connect(LocalSocketAddress(socketName(pid), LocalSocketAddress.Namespace.ABSTRACT))
-            val out = sock.outputStream
-            out.write("GET $path HTTP/1.1\r\nHost: localhost\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
-            out.flush()
-            val input = DataInputStream(sock.inputStream)
-            return readHttpBody(input)
+            onSocketOpen?.invoke(sock)
+            try {
+                sock.connect(LocalSocketAddress(socketName(pid), LocalSocketAddress.Namespace.ABSTRACT))
+                val out = sock.outputStream
+                out.write("GET $path HTTP/1.1\r\nHost: localhost\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                out.flush()
+                val input = DataInputStream(sock.inputStream)
+                return readHttpBody(input)
+            } finally {
+                onSocketOpen?.invoke(null)
+            }
         }
     }
 
     /**
      * Opens the abstract devtools socket for [pid] and returns the matching
-     * target, or `null` when the list holds no local page.
+     * target for [allowedOrigin], or `null` when the list holds no matching page.
      */
-    fun fetchTarget(pid: Int): JSONObject? =
-        selectTarget(fetchHttpBody(pid, "/json/list"))
+    fun fetchTarget(pid: Int, allowedOrigin: String): JSONObject? =
+        selectTarget(fetchHttpBody(pid, "/json/list"), allowedOrigin)
+
+    internal fun fetchTarget(
+        pid: Int,
+        allowedOrigin: String,
+        onSocketOpen: ((Closeable?) -> Unit)?,
+    ): JSONObject? =
+        selectTarget(fetchHttpBody(pid, "/json/list", onSocketOpen), allowedOrigin)
 
     /**
      * Opens the abstract devtools socket for [pid] and returns the browser-level
      * WebSocket path advertised by `/json/version`, or `null` when unavailable.
      */
     fun fetchBrowserPath(pid: Int): String? =
+        fetchBrowserPath(pid, onSocketOpen = null)
+
+    internal fun fetchBrowserPath(pid: Int, onSocketOpen: ((Closeable?) -> Unit)?): String? =
         try {
-            selectBrowserPath(fetchHttpBody(pid, "/json/version")).takeIf { it.isNotEmpty() }
+            selectBrowserPath(fetchHttpBody(pid, "/json/version", onSocketOpen)).takeIf { it.isNotEmpty() }
         } catch (t: Throwable) {
             LukerDebugTrail.append("native", "cdp-target version-probe-fail err=${t.message ?: t.javaClass.simpleName}")
             null

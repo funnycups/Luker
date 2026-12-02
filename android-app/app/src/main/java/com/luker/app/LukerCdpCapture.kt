@@ -6,6 +6,7 @@ package com.luker.app
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import java.io.BufferedOutputStream
+import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -27,6 +28,26 @@ internal class LukerWebSocketChannel(private val ws: LukerWebSocketClient) : Cdp
     override fun sendText(text: String) = ws.sendText(text)
     override fun readMessage(): String = ws.readMessage()
     override fun readMessageBytes(): ByteArray = ws.readMessageBytes()
+}
+
+internal data class TraceTargetEndpoints(
+    val pagePath: String,
+    val browserPath: String?,
+    val trackedTargetId: String?,
+)
+
+internal interface TraceTransport {
+    fun resolveEndpoints(
+        pid: Int,
+        allowedOrigin: String,
+        onSocketOpen: (Closeable?) -> Unit,
+    ): TraceTargetEndpoints
+
+    fun openChannel(
+        pid: Int,
+        wsPath: String,
+        onSocketOpen: (Closeable) -> Unit,
+    ): Pair<Closeable, CdpChannel>
 }
 
 /**
@@ -586,11 +607,55 @@ object LukerCdpCapture {
 
     private val traceLock = Any()
 
+    internal class PendingStart {
+        private val socketLock = Any()
+
+        @Volatile
+        var cancelled: Boolean = false
+            private set
+
+        private var socket: Closeable? = null
+
+        fun updateSocket(next: Closeable?) {
+            if (next == null) {
+                synchronized(socketLock) {
+                    socket = null
+                }
+                return
+            }
+            val alreadyCancelled = synchronized(socketLock) {
+                if (cancelled) {
+                    true
+                } else {
+                    socket = next
+                    false
+                }
+            }
+            if (alreadyCancelled) {
+                runCatching { next.close() }
+                throw StartCancelledException()
+            }
+        }
+
+        fun cancel(): Closeable? = synchronized(socketLock) {
+            cancelled = true
+            val sockToClose = socket
+            socket = null
+            sockToClose
+        }
+    }
+
+    @Volatile
+    private var pendingStart: PendingStart? = null
+
+    @Volatile
+    private var traceStateChangedListener: (() -> Unit)? = null
+
     @Volatile
     private var traceSession: TraceSession? = null
 
     @Volatile
-    private var traceSocket: LocalSocket? = null
+    private var traceSocket: Closeable? = null
 
     @Volatile
     private var traceSink: OutputStream? = null
@@ -598,17 +663,57 @@ object LukerCdpCapture {
     @Volatile
     private var traceTarget: File? = null
 
+    private val defaultTraceTransport = object : TraceTransport {
+        override fun resolveEndpoints(
+            pid: Int,
+            allowedOrigin: String,
+            onSocketOpen: (Closeable?) -> Unit,
+        ): TraceTargetEndpoints {
+            val targetInfo = LukerCdpTarget.fetchTarget(pid, allowedOrigin, onSocketOpen)
+                ?: throw IOException("cdp-capture: no devtools target for pid=$pid")
+            val pagePath = LukerCdpTarget.extractPath(targetInfo.optString("webSocketDebuggerUrl", ""))
+            if (pagePath.isEmpty()) throw IOException("cdp-capture: target has no websocket path pid=$pid")
+            val trackedTargetId = targetInfo.optString("id", "").takeIf { it.isNotEmpty() }
+            val browserPath = LukerCdpTarget.fetchBrowserPath(pid, onSocketOpen)
+            return TraceTargetEndpoints(pagePath, browserPath, trackedTargetId)
+        }
+
+        override fun openChannel(
+            pid: Int,
+            wsPath: String,
+            onSocketOpen: (Closeable) -> Unit,
+        ): Pair<Closeable, CdpChannel> {
+            val sock = LocalSocket()
+            onSocketOpen(sock)
+            try {
+                sock.connect(LocalSocketAddress(LukerCdpTarget.socketName(pid), LocalSocketAddress.Namespace.ABSTRACT))
+                val ws = LukerWebSocketClient(sock.inputStream, sock.outputStream, CAPTURE_MAX_MESSAGE_BYTES)
+                ws.handshake(wsPath)
+                return sock to LukerWebSocketChannel(ws)
+            } catch (t: Throwable) {
+                runCatching { sock.close() }
+                throw t
+            }
+        }
+    }
+
+    private class StartCancelledException : IOException("cdp-capture: trace start cancelled")
+
+    fun setOnTraceStateChanged(listener: (() -> Unit)?) {
+        traceStateChangedListener = listener
+    }
+
     /**
      * Connects to the renderer's devtools socket, takes a heap snapshot and
      * streams it to [target]. Returns [target] on success.
      *
      * Throws [IOException] when the socket is not up yet, when the target list
-     * holds no local page, or on any transport error. A failed capture deletes
-     * [target] before rethrowing so a partial snapshot is never handed out as
-     * a result.
+     * holds no matching page for [allowedOrigin], or on any transport error.
+     * A failed capture deletes [target] before rethrowing so a partial snapshot
+     * is never handed out as a result.
      */
-    fun captureHeapSnapshot(pid: Int, target: File): File {
-        val targetInfo = LukerCdpTarget.fetchTarget(pid)
+    fun captureHeapSnapshot(pid: Int, allowedOrigin: String, target: File): File {
+        val targetInfo = LukerCdpTarget.fetchTarget(pid, allowedOrigin)
             ?: throw IOException("cdp-capture: no devtools target for pid=$pid")
         val wsPath = LukerCdpTarget.extractPath(targetInfo.optString("webSocketDebuggerUrl", ""))
         if (wsPath.isEmpty()) throw IOException("cdp-capture: target has no websocket path pid=$pid")
@@ -630,62 +735,137 @@ object LukerCdpCapture {
         return target
     }
 
+    internal fun claimTraceStart(): PendingStart? = synchronized(traceLock) {
+        if (pendingStart != null || traceSession != null) return@synchronized null
+        PendingStart().also { pendingStart = it }
+    }
+
+    /**
+     * Claims the trace-start slot synchronously before launching a background
+     * start thread so rapid callers cannot race past [isTraceRecording].
+     */
+    fun tryBeginTraceStart(): Boolean = claimTraceStart() != null
+
+    internal fun cancelPendingTraceStart(attempt: PendingStart? = null) {
+        val sockToClose = synchronized(traceLock) {
+            val activePending = pendingStart ?: return
+            if (traceSession != null) return
+            if (attempt != null && activePending !== attempt) return
+            pendingStart = null
+            activePending.cancel()
+        }
+        runCatching { sockToClose?.close() }
+    }
+
     /**
      * Opens a trace session and leaves it recording: the connection stays
      * open until [stopTrace] or [finalizeTrace] ends it. Prefers the browser
      * CDP target (surviving renderer exit/navigation) and falls back to the
-     * local page target when unavailable or rejected.
+     * matching page target when unavailable or rejected.
+     *
+     * Returns `null` when cooperatively cancelled by [stopTrace] during connect
+     * or handshake; throws on genuine transport or protocol failures.
      */
-    fun startTrace(pid: Int, target: File): File = synchronized(traceLock) {
-        check(traceSession == null) { "cdp-capture: a trace is already recording" }
-        val targetInfo = LukerCdpTarget.fetchTarget(pid)
-            ?: throw IOException("cdp-capture: no devtools target for pid=$pid")
-        val pagePath = LukerCdpTarget.extractPath(targetInfo.optString("webSocketDebuggerUrl", ""))
-        if (pagePath.isEmpty()) throw IOException("cdp-capture: target has no websocket path pid=$pid")
-        val trackedTargetId = targetInfo.optString("id", "").takeIf { it.isNotEmpty() }
-        val browserPath = LukerCdpTarget.fetchBrowserPath(pid)
+    fun startTrace(pid: Int, allowedOrigin: String, target: File): File? =
+        startTrace(pid, allowedOrigin, target, defaultTraceTransport)
 
-        target.parentFile?.let { dir ->
-            dir.mkdirs()
-            pruneOldTraces(dir, keepCount = RETAINED_TRACE_LIMIT - 1)
+    internal fun startTrace(
+        pid: Int,
+        allowedOrigin: String,
+        target: File,
+        transport: TraceTransport,
+    ): File? {
+        val attempt = synchronized(traceLock) {
+            check(pendingStart == null && traceSession == null) { "cdp-capture: a trace is already recording" }
+            PendingStart().also { pendingStart = it }
         }
+        return executeTraceStart(attempt, pid, allowedOrigin, target, transport)
+    }
 
-        val out = BufferedOutputStream(FileOutputStream(target), IO_BUFFER_BYTES)
-        var activeSock: LocalSocket? = null
+    internal fun runTraceStart(
+        attempt: PendingStart,
+        pid: Int,
+        allowedOrigin: String,
+        target: File,
+    ): File? =
+        executeTraceStart(attempt, pid, allowedOrigin, target, defaultTraceTransport)
 
-        fun connectEndpoint(wsPath: String, discoverTargets: Boolean): Pair<LocalSocket, TraceSession> {
-            val sock = LocalSocket()
-            try {
-                sock.connect(LocalSocketAddress(LukerCdpTarget.socketName(pid), LocalSocketAddress.Namespace.ABSTRACT))
-                val ws = LukerWebSocketClient(sock.inputStream, sock.outputStream, CAPTURE_MAX_MESSAGE_BYTES)
-                ws.handshake(wsPath)
-                val s = TraceSession(
-                    channel = LukerWebSocketChannel(ws),
-                    sink = out,
-                    discoverTargets = discoverTargets,
-                    trackedTargetId = trackedTargetId,
-                    onTargetLost = {
-                        Thread({ finalizeTrace() }, "luker-trace-target-lost").apply { isDaemon = true }.start()
-                    },
-                )
-                s.begin()
-                return sock to s
-            } catch (t: Throwable) {
-                runCatching { sock.close() }
-                throw t
-            }
+    private fun cancelPendingStartLocked(): Pair<Boolean, Closeable?> {
+        val activePending = pendingStart
+        if (activePending == null || traceSession != null) {
+            return false to null
         }
+        pendingStart = null
+        return true to activePending.cancel()
+    }
 
+    private fun executeTraceStart(
+        attempt: PendingStart,
+        pid: Int,
+        allowedOrigin: String,
+        target: File,
+        transport: TraceTransport,
+    ): File? {
+        var out: OutputStream? = null
+        var activeSock: Closeable? = null
+        var createdTargetFile = false
         try {
+            if (attempt.cancelled) throw StartCancelledException()
+            val endpoints = transport.resolveEndpoints(pid, allowedOrigin) { sock ->
+                attempt.updateSocket(sock)
+            }
+            if (attempt.cancelled) throw StartCancelledException()
+
+            target.parentFile?.let { dir ->
+                dir.mkdirs()
+                pruneOldTraces(dir, keepCount = RETAINED_TRACE_LIMIT - 1)
+            }
+            if (attempt.cancelled) throw StartCancelledException()
+
+            val fileOut = BufferedOutputStream(FileOutputStream(target), IO_BUFFER_BYTES)
+            createdTargetFile = true
+            out = fileOut
+
+            fun connectEndpoint(wsPath: String, discoverTargets: Boolean): Pair<Closeable, TraceSession> {
+                if (attempt.cancelled) throw StartCancelledException()
+                val (sock, channel) = transport.openChannel(pid, wsPath) { opened ->
+                    attempt.updateSocket(opened)
+                }
+                try {
+                    val s = TraceSession(
+                        channel = channel,
+                        sink = fileOut,
+                        discoverTargets = discoverTargets,
+                        trackedTargetId = endpoints.trackedTargetId,
+                        onTargetLost = {
+                            Thread({
+                                if (finalizeActiveSession().second) {
+                                    traceStateChangedListener?.invoke()
+                                }
+                            }, "luker-trace-target-lost").apply { isDaemon = true }.start()
+                        },
+                    )
+                    s.begin()
+                    return sock to s
+                } catch (t: Throwable) {
+                    attempt.updateSocket(null)
+                    runCatching { sock.close() }
+                    throw t
+                }
+            }
+
             var targetMode = "page"
             var activeSession: TraceSession? = null
-            if (browserPath != null) {
+            if (endpoints.browserPath != null) {
                 try {
-                    val pair = connectEndpoint(browserPath, true)
+                    val pair = connectEndpoint(endpoints.browserPath, true)
                     activeSock = pair.first
                     activeSession = pair.second
                     targetMode = "browser"
                 } catch (browserError: Throwable) {
+                    if (attempt.cancelled) {
+                        throw browserError
+                    }
                     LukerDebugTrail.append(
                         "native",
                         "cdp-capture state=trace-browser-fallback err=${browserError.message ?: browserError.javaClass.simpleName}",
@@ -693,68 +873,112 @@ object LukerCdpCapture {
                 }
             }
             if (activeSession == null) {
-                val pair = connectEndpoint(pagePath, false)
+                val pair = connectEndpoint(endpoints.pagePath, false)
                 activeSock = pair.first
                 activeSession = pair.second
                 targetMode = "page"
             }
 
-            traceSession = activeSession
-            traceSocket = activeSock
-            traceSink = out
-            traceTarget = target
-            LukerDebugTrail.append("native", "cdp-capture state=trace-start targetMode=$targetMode file=${target.name}")
-
-            Thread({
-                try {
-                    activeSession.pumpUntilClosed()
-                } catch (_: Throwable) {
-                    // channel closed or read failed
-                } finally {
-                    if (activeSession.isOpen) {
-                        finalizeTrace()
-                    }
+            synchronized(traceLock) {
+                if (attempt.cancelled || pendingStart !== attempt) {
+                    throw StartCancelledException()
                 }
-            }, "luker-trace-reader").apply { isDaemon = true }.start()
+                traceSession = activeSession
+                traceSocket = activeSock
+                traceSink = fileOut
+                traceTarget = target
+                pendingStart = null
+                LukerDebugTrail.append("native", "cdp-capture state=trace-start targetMode=$targetMode file=${target.name}")
+
+                Thread({
+                    try {
+                        activeSession.pumpUntilClosed()
+                    } catch (_: Throwable) {
+                        // channel closed or read failed
+                    } finally {
+                        if (activeSession.isOpen) {
+                            if (finalizeActiveSession().second) {
+                                traceStateChangedListener?.invoke()
+                            }
+                        }
+                    }
+                }, "luker-trace-reader").apply { isDaemon = true }.start()
+            }
+            return target
         } catch (t: Throwable) {
-            runCatching { out.close() }
+            runCatching { out?.close() }
             runCatching { activeSock?.close() }
-            target.delete()
+            if (createdTargetFile) {
+                target.delete()
+            }
+            val wasCancelled = attempt.cancelled
+            val shouldNotify = synchronized(traceLock) {
+                if (pendingStart === attempt) {
+                    pendingStart = null
+                }
+                wasCancelled && pendingStart == null && traceSession == null
+            }
+            if (wasCancelled) {
+                LukerDebugTrail.append("native", "cdp-capture state=trace-start-cancelled file=${target.name}")
+                if (shouldNotify) {
+                    traceStateChangedListener?.invoke()
+                }
+                return null
+            }
             throw t
         }
-        target
     }
 
     /**
      * Ends the recording, writes the trace to the session's target file and
-     * returns it. The session is always torn down, even on failure.
+     * returns it. If called while a start is still connecting/handshaking,
+     * cooperatively cancels that start and returns `null`.
      */
-    fun stopTrace(): File = synchronized(traceLock) {
-        val session = traceSession ?: throw IllegalStateException("cdp-capture: no trace is recording")
-        val target = traceTarget ?: throw IllegalStateException("cdp-capture: trace has no target file")
-        try {
-            val written = session.finish()
-            LukerDebugTrail.append("native", "cdp-capture state=trace-write bytes=$written file=${target.name}")
-            target
-        } catch (t: Throwable) {
-            val sealedBytes = runCatching { session.sealIfOpen() }.getOrDefault(0L)
-            if (sealedBytes <= 0L || session.collectedEventCount == 0L) {
-                target.delete()
-                throw t
+    fun stopTrace(): File? {
+        var cancelPending = false
+        var cancelSocket: Closeable? = null
+
+        val stoppedFile: File? = synchronized(traceLock) {
+            val (cancelledPending, sock) = cancelPendingStartLocked()
+            if (cancelledPending) {
+                cancelPending = true
+                cancelSocket = sock
+                return@synchronized null
             }
-            LukerDebugTrail.append("native", "cdp-capture state=trace-partial bytes=$sealedBytes file=${target.name}")
-            target
-        } finally {
-            runCatching { traceSink?.close() }
-            runCatching { traceSocket?.close() }
-            traceSession = null
-            traceSocket = null
-            traceSink = null
-            traceTarget = null
+            val session = traceSession ?: throw IllegalStateException("cdp-capture: no trace is recording")
+            val target = traceTarget ?: throw IllegalStateException("cdp-capture: trace has no target file")
+            try {
+                val written = session.finish()
+                LukerDebugTrail.append("native", "cdp-capture state=trace-write bytes=$written file=${target.name}")
+                target
+            } catch (t: Throwable) {
+                val sealedBytes = runCatching { session.sealIfOpen() }.getOrDefault(0L)
+                if (sealedBytes <= 0L || session.collectedEventCount == 0L) {
+                    target.delete()
+                    throw t
+                }
+                LukerDebugTrail.append("native", "cdp-capture state=trace-partial bytes=$sealedBytes file=${target.name}")
+                target
+            } finally {
+                runCatching { traceSink?.close() }
+                runCatching { traceSocket?.close() }
+                traceSession = null
+                traceSocket = null
+                traceSink = null
+                traceTarget = null
+            }
         }
+
+        if (cancelPending) {
+            runCatching { cancelSocket?.close() }
+            LukerDebugTrail.append("native", "cdp-capture state=trace-start-cancel")
+            return null
+        }
+        return stoppedFile
     }
 
-    fun isTraceRecording(): Boolean = traceSession?.isActiveRecording == true
+    fun isTraceRecording(): Boolean =
+        pendingStart != null || (traceSession?.isActiveRecording == true)
 
     /**
      * Claims the single heap-snapshot slot. Returns false when a capture is
@@ -767,15 +991,9 @@ object LukerCdpCapture {
         heapInFlight.set(false)
     }
 
-    /**
-     * Finalizes a recording when the renderer exits or the page navigates away.
-     * Sends `Tracing.end` if the channel is still live (bounded timeout), or
-     * seals the already-streamed partial trace on disk. Deletes the file only
-     * when zero events/bytes were captured.
-     */
-    fun finalizeTrace(): File? = synchronized(traceLock) {
-        val session = traceSession ?: return@synchronized null
-        val target = traceTarget ?: return@synchronized null
+    private fun finalizeActiveSession(): Pair<File?, Boolean> = synchronized(traceLock) {
+        val session = traceSession ?: return@synchronized null to false
+        val target = traceTarget ?: return@synchronized null to false
         var saved: File? = null
         try {
             runCatching { session.finish(FINALIZE_WAIT_TIMEOUT_MS) }
@@ -795,7 +1013,25 @@ object LukerCdpCapture {
             traceSink = null
             traceTarget = null
         }
-        saved
+        saved to true
+    }
+
+    /**
+     * Finalizes a recording when the renderer exits or the page navigates away.
+     * Sends `Tracing.end` if the channel is still live (bounded timeout), or
+     * seals the already-streamed partial trace on disk. Deletes the file only
+     * when zero events/bytes were captured.
+     */
+    fun finalizeTrace(): File? {
+        val (cancellingPendingStart, cancelSocket) = synchronized(traceLock) {
+            cancelPendingStartLocked()
+        }
+        if (cancellingPendingStart) {
+            runCatching { cancelSocket?.close() }
+            LukerDebugTrail.append("native", "cdp-capture state=trace-start-cancel-finalize")
+            return null
+        }
+        return finalizeActiveSession().first
     }
 
     fun abortTrace(): Boolean = finalizeTrace() != null

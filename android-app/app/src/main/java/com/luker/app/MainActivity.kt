@@ -81,6 +81,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -322,6 +323,7 @@ class MainActivity : AppCompatActivity() {
         contentRootBasePaddingRight = contentRoot.paddingRight
         contentRootBasePaddingBottom = contentRoot.paddingBottom
         installImeInsetsHandling()
+        LukerCdpCapture.setOnTraceStateChanged { notifyDebugCapture("onCaptureStateChanged") }
         webView.addJavascriptInterface(LukerAndroidBridge(), "LukerAndroid")
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
@@ -523,6 +525,8 @@ class MainActivity : AppCompatActivity() {
                         )
                         if (saved != null) {
                             notifyDebugCapture("onCaptureReady", "trace")
+                        } else {
+                            notifyDebugCapture("onCaptureStateChanged")
                         }
                     }
                 }
@@ -1133,9 +1137,10 @@ class MainActivity : AppCompatActivity() {
         fun captureHeapSnapshot(): Boolean {
             if (!LukerCdpCapture.tryBeginHeapCapture()) return false
             val target = File(captureDir(), "luker-heap-${captureStamp()}.heapsnapshot")
+            val origin = resolveAppOrigin()
             startCaptureThread("luker-heap-capture") {
                 try {
-                    LukerCdpCapture.captureHeapSnapshot(Process.myPid(), target)
+                    LukerCdpCapture.captureHeapSnapshot(Process.myPid(), origin, target)
                     LukerCdpCapture.endHeapCapture()
                     enqueueLocalFileRequest(target, target.name, "application/octet-stream")
                     notifyDebugCapture("onCaptureReady", "heap")
@@ -1151,16 +1156,22 @@ class MainActivity : AppCompatActivity() {
         /** Starts a performance recording. Returns false when one is running. */
         @JavascriptInterface
         fun startPerformanceTrace(): Boolean {
-            if (LukerCdpCapture.isTraceRecording()) return false
-            val target = File(captureDir(), "luker-trace-${captureStamp()}.json")
-            startCaptureThread("luker-trace-start") {
-                try {
-                    LukerCdpCapture.startTrace(Process.myPid(), target)
-                    notifyDebugCapture("onCaptureReady", "trace")
-                } catch (t: Throwable) {
-                    LukerDebugTrail.append("native", "cdp-capture state=trace-start-fail err=${t.message ?: t.javaClass.simpleName}")
-                    notifyDebugCapture("onCaptureFailed", "trace", t.message ?: t.javaClass.simpleName)
+            val attempt = LukerCdpCapture.claimTraceStart() ?: return false
+            try {
+                val target = File(captureDir(), "luker-trace-${captureStamp()}.json")
+                val origin = resolveAppOrigin()
+                startCaptureThread("luker-trace-start") {
+                    try {
+                        LukerCdpCapture.runTraceStart(attempt, Process.myPid(), origin, target)
+                        notifyDebugCapture("onCaptureStateChanged")
+                    } catch (t: Throwable) {
+                        LukerDebugTrail.append("native", "cdp-capture state=trace-start-fail err=${t.message ?: t.javaClass.simpleName}")
+                        notifyDebugCapture("onCaptureFailed", "trace", t.message ?: t.javaClass.simpleName)
+                    }
                 }
+            } catch (t: Throwable) {
+                LukerCdpCapture.cancelPendingTraceStart(attempt)
+                throw t
             }
             return true
         }
@@ -1175,8 +1186,12 @@ class MainActivity : AppCompatActivity() {
             startCaptureThread("luker-trace-stop") {
                 try {
                     val file = LukerCdpCapture.stopTrace()
-                    enqueueLocalFileRequest(file, file.name, "application/json", deleteOnSuccess = false)
-                    notifyDebugCapture("onCaptureReady", "trace")
+                    if (file == null) {
+                        notifyDebugCapture("onCaptureStateChanged")
+                    } else {
+                        enqueueLocalFileRequest(file, file.name, "application/json", deleteOnSuccess = false)
+                        notifyDebugCapture("onCaptureReady", "trace")
+                    }
                 } catch (t: Throwable) {
                     LukerDebugTrail.append("native", "cdp-capture state=trace-stop-fail err=${t.message ?: t.javaClass.simpleName}")
                     notifyDebugCapture("onCaptureFailed", "trace", t.message ?: t.javaClass.simpleName)
@@ -1208,10 +1223,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val captureSequence = AtomicLong(0L)
+
     private fun captureDir(): File = File(filesDir, LukerCdpCollector.CDP_DIR_NAME)
 
-    private fun captureStamp(): String =
-        SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+    private fun captureStamp(): String {
+        val ts = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date())
+        val seq = captureSequence.incrementAndGet()
+        return "$ts-$seq"
+    }
 
     private fun startCaptureThread(name: String, body: () -> Unit) {
         Thread(body, name).apply { isDaemon = true }.start()
@@ -1222,15 +1242,19 @@ class MainActivity : AppCompatActivity() {
      * UI thread, so the call is posted there; the page may have navigated away
      * in the meantime, hence the `window.LukerDebugCapture &&` guard.
      */
-    private fun notifyDebugCapture(fn: String, kind: String, message: String? = null) {
-        if (!this::webView.isInitialized) return
-        val args = if (message == null) {
-            JSONObject.quote(kind)
-        } else {
-            "${JSONObject.quote(kind)}, ${JSONObject.quote(message)}"
+    private fun notifyDebugCapture(fn: String, kind: String? = null, message: String? = null) {
+        if (!this::webView.isInitialized || isDestroyed) return
+        val args = when {
+            kind == null -> ""
+            message == null -> JSONObject.quote(kind)
+            else -> "${JSONObject.quote(kind)}, ${JSONObject.quote(message)}"
         }
         val script = "window.LukerDebugCapture && window.LukerDebugCapture.$fn($args);"
-        webView.post { if (this::webView.isInitialized) webView.evaluateJavascript(script, null) }
+        webView.post {
+            if (!isDestroyed && this::webView.isInitialized) {
+                webView.evaluateJavascript(script, null)
+            }
+        }
     }
 
     private var lastAppliedStatusBarColor: Int? = null
@@ -2715,6 +2739,7 @@ class MainActivity : AppCompatActivity() {
         endpointFailureDialogShown = false
         pendingEndpointFailureUrl = null
         val selection = LukerEndpointConfig.load(applicationContext)
+        LukerCdpCollector.updateAllowedOrigin(resolveAppOrigin())
         val bootstrapToken = bootstrapSequence.incrementAndGet()
         runtimeFailureDialogShown = false
         loadingOverlay.visibility = View.VISIBLE
@@ -2814,6 +2839,7 @@ class MainActivity : AppCompatActivity() {
                 LukerBootWatchdog.markBootSucceeded(applicationContext)
                 runOnUiThread {
                     if (isBootstrapCurrent(bootstrapToken)) {
+                        LukerCdpCollector.updateAllowedOrigin(resolveAppOrigin())
                         webView.loadUrl(LukerRuntimeManager.SERVER_URL)
                     }
                 }
@@ -3163,6 +3189,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        LukerCdpCapture.setOnTraceStateChanged(null)
         if (this::webView.isInitialized) {
             webView.removeCallbacks(forceWebViewVisibleRunnable)
         }
