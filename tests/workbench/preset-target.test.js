@@ -479,6 +479,7 @@ describe('platform preset target (controls, modes, reference, proposal-bus, cust
         globalThis.Luker = { getContext: () => ctx };
 
         const target = createPresetTarget({ getContext: () => ctx });
+        target.applyLaunch({ presetMode: 'orchestrator-optimize' });
         const bus = createIterateBus({ proposalKinds: target.proposalKinds });
 
         expect(target.isRead('skill_list_visible')).toBe(true);

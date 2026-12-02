@@ -508,7 +508,7 @@ describe('workbench Ask model & source readers', () => {
         }));
         globalThis.Luker = {
             getContext: () => ({
-                iterationLibrary: { runner: { requestToolCallsWithRetry: runnerMock } },
+                iterationLibrary: { runner: { requestToolTurn: runnerMock } },
                 extensionSettings: {},
             }),
         };
@@ -586,6 +586,71 @@ describe('workbench Ask model & source readers', () => {
             readers: {},
             request: async () => { throw apiErr; },
         })).rejects.toBe(apiErr);
+    });
+
+    test('runAsk returns per-call schema error for include_tools: null while running valid siblings, and rejects invalid wb_answer', async () => {
+        const seen = [];
+        const listSpy = jest.fn(async () => [{ id: 'r1' }]);
+        const logSpy = jest.fn(async () => ['err line']);
+        const readReqSpy = jest.fn(async (args) => ({ id: args.id, status: 'ok' }));
+        const script = [
+            {
+                text: '',
+                calls: [
+                    { id: 'c1', name: 'wb_list_requests', args: { limit: 5 } },
+                    { id: 'c2', name: 'wb_read_frontend_logs', args: { level: 'error' } },
+                    { id: 'c3', name: 'wb_read_request', args: { id: 'r1', include_tools: null } },
+                ],
+            },
+            {
+                text: '',
+                calls: [
+                    { id: 'c4', name: 'wb_read_request', args: { id: 'r1', include_tools: false } },
+                ],
+            },
+            {
+                text: '',
+                calls: [
+                    { id: 'c5', name: 'wb_answer', args: { text: 'Bad suggest', suggest: 'bad_target' } },
+                ],
+            },
+            {
+                text: '',
+                calls: [
+                    { id: 'c6', name: 'wb_answer', args: { text: 'Fixed answer', request_ids: ['r1'] } },
+                ],
+            },
+        ];
+
+        const res = await runAsk({
+            question: 'Why did req fail?',
+            overview: {},
+            readers: {
+                wb_list_requests: listSpy,
+                wb_read_frontend_logs: logSpy,
+                wb_read_request: readReqSpy,
+            },
+            request: async (messages) => {
+                seen.push(structuredClone(messages));
+                return script.shift();
+            },
+        });
+
+        expect(listSpy).toHaveBeenCalledTimes(1);
+        expect(logSpy).toHaveBeenCalledTimes(1);
+        expect(readReqSpy).toHaveBeenCalledTimes(1);
+        expect(readReqSpy).toHaveBeenCalledWith({ id: 'r1', include_tools: false });
+
+        const c3ToolMsg = seen[1].find(m => m.role === 'tool' && m.tool_call_id === 'c3');
+        expect(c3ToolMsg).toBeDefined();
+        expect(JSON.parse(c3ToolMsg.content).error).toContain('expected type \'boolean\', got \'null\'');
+
+        const c5ToolMsg = seen[3].find(m => m.role === 'tool' && m.tool_call_id === 'c5');
+        expect(c5ToolMsg).toBeDefined();
+        expect(JSON.parse(c5ToolMsg.content).error).toContain('wb_answer.suggest');
+
+        expect(res.answer).toBe('Fixed answer');
+        expect(res.requestIds).toEqual(['r1']);
     });
 
     test('wb_read_request reads real inspector responseParts, wireRequest tools, image/embedding types, and rejects empty/boolean message_index', async () => {

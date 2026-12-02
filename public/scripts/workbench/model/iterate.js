@@ -23,6 +23,7 @@ import {
 import { registerTarget, resolveTarget } from '../../iteration-library/storage/target-registry.js';
 import { applyOps } from '../../iteration-library/storage/patch-codec.js';
 import { extractTextContent } from '../../lib/multimodal-messages.js';
+import { buildAssistantTurnMessage, executeToolTurn } from '../../lib/iter-tool-calling.js';
 
 const cloneValue = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 
@@ -180,64 +181,51 @@ export async function runIterateTurn({
         text = res?.text || text;
         const roundReasoning = typeof res?.reasoning === 'string' ? res.reasoning.trim() : '';
         if (roundReasoning) reasonings.push(roundReasoning);
-        const calls = Array.isArray(res?.calls) ? res.calls : [];
+        const calls = Array.isArray(res?.calls)
+            ? res.calls
+            : (Array.isArray(res?.toolCalls) ? res.toolCalls : []);
+        const turnInput = {
+            ...res,
+            assistantText: res?.text ?? res?.assistantText ?? '',
+            reasoning: roundReasoning,
+            toolCalls: calls,
+        };
         if (!calls.length) {
             if (res?.text) {
-                const finalMsg = {
-                    role: 'assistant',
-                    content: res.text,
-                    ...(res?.signature ? { signature: res.signature } : {}),
-                    ...(Array.isArray(res?.reasoningBlocks) && res.reasoningBlocks.length ? { reasoning_blocks: res.reasoningBlocks } : {}),
-                    ...(Array.isArray(res?.reasoningDetails) && res.reasoningDetails.length ? { reasoning_details: res.reasoningDetails } : {}),
-                    ...(Array.isArray(res?.nativeParts) && res.nativeParts.length ? { native_parts: res.nativeParts } : {}),
-                    ...(Array.isArray(res?.nativeContentBlocks) && res.nativeContentBlocks.length ? { native_content_blocks: res.nativeContentBlocks } : {}),
-                    ...(Array.isArray(res?.responsesOutputItems) && res.responsesOutputItems.length ? { responses_output_items: res.responsesOutputItems } : {}),
-                };
-                if (roundReasoning) finalMsg.reasoning = roundReasoning;
-                msgs.push(finalMsg);
+                msgs.push(buildAssistantTurnMessage(turnInput, { includeToolCalls: false }));
             }
             break;
         }
-        const assistantMsg = {
-            role: 'assistant',
-            content: res?.text || '',
-            ...(res?.signature ? { signature: res.signature } : {}),
-            ...(Array.isArray(res?.reasoningBlocks) && res.reasoningBlocks.length ? { reasoning_blocks: res.reasoningBlocks } : {}),
-            ...(Array.isArray(res?.reasoningDetails) && res.reasoningDetails.length ? { reasoning_details: res.reasoningDetails } : {}),
-            ...(Array.isArray(res?.nativeParts) && res.nativeParts.length ? { native_parts: res.nativeParts } : {}),
-            ...(Array.isArray(res?.nativeContentBlocks) && res.nativeContentBlocks.length ? { native_content_blocks: res.nativeContentBlocks } : {}),
-            ...(Array.isArray(res?.responsesOutputItems) && res.responsesOutputItems.length ? { responses_output_items: res.responsesOutputItems } : {}),
-            tool_calls: calls.map(c => ({
-                id: c.id,
-                type: 'function',
-                function: { name: c.name, arguments: JSON.stringify(c.args || {}) },
-                ...(c.signature ? { signature: c.signature } : {}),
-                ...(c.extra_content ? { extra_content: c.extra_content } : {}),
-            })),
-        };
-        if (roundReasoning) assistantMsg.reasoning = roundReasoning;
-        msgs.push(assistantMsg);
 
-        for (const call of calls) {
-            if (signal?.aborted) throw new Error(i18n('Stopped'));
-            let content;
-            let callError = null;
-            try {
-                const helpers = {
-                    bus: activeBus,
-                    sourceCallId: call.id,
-                    target: targetRef,
-                    signal: signal || null,
-                    propose: async (input) => {
-                        if (!activeBus) throw new SourceError('unsupported', 'ProposalBus is not configured for this target');
-                        const out = await activeBus.propose({ sourceCallId: call.id, ...input });
-                        return out;
-                    },
-                };
-                if (isRead(call.name)) {
-                    content = await runRead(call, current, helpers);
-                    reads.push({ name: call.name, args: call.args });
-                } else {
+        let executedTurn;
+        try {
+            executedTurn = await executeToolTurn(turnInput, {
+                tools,
+                abortSignal: signal,
+                serializeResult: (val) => (typeof val === 'string' ? val : JSON.stringify(val)),
+                beforeCall: () => {
+                    if (signal?.aborted) throw new Error(i18n('Stopped'));
+                },
+                formatExecutionError: (err) => ((err?.envelope && typeof err.envelope === 'object')
+                    ? err.envelope
+                    : { error: String(err?.message || err) }),
+                execute: async (call) => {
+                    const helpers = {
+                        bus: activeBus,
+                        sourceCallId: call.id,
+                        target: targetRef,
+                        signal: signal || null,
+                        propose: async (input) => {
+                            if (!activeBus) throw new SourceError('unsupported', 'ProposalBus is not configured for this target');
+                            const out = await activeBus.propose({ sourceCallId: call.id, ...input });
+                            return out;
+                        },
+                    };
+                    if (isRead(call.name)) {
+                        const readResult = await runRead(call, current, helpers);
+                        reads.push({ name: call.name, args: call.args });
+                        return readResult;
+                    }
                     const beforeIds = activeBus
                         ? new Set(activeBus.listEntries().map(e => e.id))
                         : new Set();
@@ -255,36 +243,33 @@ export async function runIterateTurn({
                     for (const e of newEntries) proposalIds.push(e.id);
                     const liveChanged = next !== current && JSON.stringify(next) !== JSON.stringify(current);
                     if (!liveChanged && !newEntries.length) {
-                        content = { status: 'noop', message: 'No change: the draft already matches. Re-read before retrying.' };
-                    } else {
-                        if (liveChanged) current = next;
-                        edits.push({ name: call.name, args: call.args });
-                        content = {
-                            status: 'pending_review',
-                            message: 'Applied to the draft. The user will review the change list and decide.',
-                            ...(newEntries.length ? { proposalIds: newEntries.map(e => e.id) } : {}),
-                        };
+                        return { status: 'noop', message: 'No change: the draft already matches. Re-read before retrying.' };
                     }
-                }
-            } catch (err) {
-                callError = String(err?.message || err);
-                failed.push({ name: call.name, error: callError });
-                content = (err?.envelope && typeof err.envelope === 'object')
-                    ? err.envelope
-                    : { error: callError };
-            }
-            toolCalls.push({
-                id: call.id,
-                name: call.name,
-                args: cloneValue(call.args ?? {}),
-                ...(callError != null ? { error: callError } : { result: cloneValue(content) }),
+                    if (liveChanged) current = next;
+                    edits.push({ name: call.name, args: call.args });
+                    return {
+                        status: 'pending_review',
+                        message: 'Applied to the draft. The user will review the change list and decide.',
+                        ...(newEntries.length ? { proposalIds: newEntries.map(e => e.id) } : {}),
+                    };
+                },
+                afterCall: (outcome) => {
+                    if (!outcome.ok) {
+                        failed.push({ name: outcome.name, error: outcome.error });
+                    }
+                    toolCalls.push({
+                        id: outcome.id,
+                        name: outcome.name,
+                        args: cloneValue(outcome.call.args ?? {}),
+                        ...(!outcome.ok ? { error: outcome.error } : { result: cloneValue(outcome.result) }),
+                    });
+                },
             });
-            msgs.push({
-                role: 'tool',
-                tool_call_id: call.id,
-                content: typeof content === 'string' ? content : JSON.stringify(content),
-            });
+        } catch (err) {
+            if (signal?.aborted) throw new Error(i18n('Stopped'));
+            throw err;
         }
+        msgs.push(executedTurn.assistantMessage, ...executedTurn.toolMessages);
         onRound?.({
             round,
             reads: reads.length,

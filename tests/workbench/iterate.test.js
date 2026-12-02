@@ -191,7 +191,66 @@ describe('workbench iterate engine', () => {
         warnSpy.mockRestore();
     });
 
-    test('aiRequest preserves reasoning fields returned by requestToolCallsWithRetry', async () => {
+    test('runIterateTurn applies valid sibling edits and feeds schema errors back as role:tool without calling runEdit', async () => {
+        const seen = [];
+        const editSpy = jest.fn(async (call, live) => ({ ...live, [call.args.key]: call.args.value }));
+        const tools = [{
+            type: 'function',
+            function: {
+                name: 'set_field',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        key: { type: 'string' },
+                        value: { type: 'string' },
+                    },
+                    required: ['key', 'value'],
+                    additionalProperties: false,
+                },
+            },
+        }];
+        let round = 0;
+        const turnRes = await runIterateTurn({
+            messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: 'update' }],
+            live: { a: 'old', b: 'old' },
+            tools,
+            isRead: () => false,
+            runRead: async () => ({}),
+            runEdit: editSpy,
+            request: async (messages) => {
+                seen.push(structuredClone(messages));
+                round += 1;
+                if (round === 1) {
+                    return {
+                        text: '',
+                        calls: [
+                            { id: 'e1', name: 'set_field', args: { key: 'a', value: 'newA' } },
+                            { id: 'e2', name: 'set_field', args: { key: 'b', value: null } },
+                        ],
+                    };
+                }
+                if (round === 2) {
+                    return {
+                        text: '',
+                        calls: [
+                            { id: 'e3', name: 'set_field', args: { key: 'b', value: 'newB' } },
+                        ],
+                    };
+                }
+                return { text: 'Updated both.', calls: [] };
+            },
+        });
+
+        expect(editSpy).toHaveBeenCalledTimes(2);
+        expect(turnRes.live).toEqual({ a: 'newA', b: 'newB' });
+        const e2ToolMsg = seen[1].find(m => m.role === 'tool' && m.tool_call_id === 'e2');
+        expect(e2ToolMsg).toBeDefined();
+        expect(JSON.parse(e2ToolMsg.content).error).toContain('expected type \'string\', got \'null\'');
+        expect(turnRes.failed).toHaveLength(1);
+        expect(turnRes.failed[0].error).toContain('expected type \'string\', got \'null\'');
+    });
+
+    test('aiRequest preserves reasoning fields returned by requestToolTurn', async () => {
         const runnerSpy = jest.fn(async () => ({
             toolCalls: [],
             assistantText: 'Answer text',
@@ -202,7 +261,7 @@ describe('workbench iterate engine', () => {
         globalThis.Luker = {
             getContext: () => ({
                 extensionSettings: { workbench: { ai: { default: { connection: 'c1', preset: 'p1' } } } },
-                iterationLibrary: { runner: { requestToolCallsWithRetry: runnerSpy } },
+                iterationLibrary: { runner: { requestToolTurn: runnerSpy } },
             }),
         };
         try {

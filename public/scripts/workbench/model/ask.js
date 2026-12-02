@@ -10,6 +10,7 @@ import {
     hydrateMessagesForLlm,
     normalizeImageAttachments,
 } from '../../lib/multimodal-messages.js';
+import { executeToolTurn } from '../../lib/iter-tool-calling.js';
 
 const fn = (name, description, properties = {}, required = []) => ({
     type: 'function',
@@ -251,74 +252,73 @@ export async function runAsk({
             : messages;
         const resp = await request(outbound, tools);
         if (signal?.aborted) throw new Error(i18n('Stopped'));
-        const text = String(resp?.text || '');
-        const calls = Array.isArray(resp?.calls) ? resp.calls : [];
-        const answer = calls.find(c => c.name === 'wb_answer');
-        const hasOtherCalls = calls.some(c => c.name !== 'wb_answer');
-        if (answer && !hasOtherCalls) {
-            return {
-                answer: String(answer.args?.text || text || '').trim(),
-                suggest: String(answer.args?.suggest || ''),
-                fixPrompt: String(answer.args?.fix_prompt || ''),
-                requestIds: Array.isArray(answer.args?.request_ids) ? answer.args.request_ids.map(String).filter(Boolean) : [],
-                reads,
-                sent,
-            };
-        }
+        const text = String(resp?.text ?? resp?.assistantText ?? '');
+        const calls = Array.isArray(resp?.calls)
+            ? resp.calls
+            : (Array.isArray(resp?.toolCalls) ? resp.toolCalls : []);
         if (!calls.length) {
             // 模型直接以纯文本作答。
             return { answer: text || i18n('(The AI gave no answer)'), suggest: '', fixPrompt: '', requestIds: [], reads, sent };
         }
-        // 同轮混调 wb_answer 与其他调用时保留原序全部写入 tool_calls（防止删掉首位调用破坏签名位置）。
-        const executedCalls = answer ? calls : calls.filter(c => c.name !== 'wb_answer');
-        if (!executedCalls.length) {
-            return { answer: text || i18n('(The AI gave no answer)'), suggest: '', fixPrompt: '', requestIds: [], reads, sent };
-        }
-        const assistantMsg = {
-            role: 'assistant',
-            content: text || '',
-            ...(typeof resp?.reasoning === 'string' && resp.reasoning.length > 0 ? { reasoning: resp.reasoning } : {}),
-            ...(resp?.signature ? { signature: resp.signature } : {}),
-            ...(Array.isArray(resp?.reasoningBlocks) && resp.reasoningBlocks.length ? { reasoning_blocks: resp.reasoningBlocks } : {}),
-            ...(Array.isArray(resp?.reasoningDetails) && resp.reasoningDetails.length ? { reasoning_details: resp.reasoningDetails } : {}),
-            ...(Array.isArray(resp?.nativeParts) && resp.nativeParts.length ? { native_parts: resp.nativeParts } : {}),
-            ...(Array.isArray(resp?.nativeContentBlocks) && resp.nativeContentBlocks.length ? { native_content_blocks: resp.nativeContentBlocks } : {}),
-            ...(Array.isArray(resp?.responsesOutputItems) && resp.responsesOutputItems.length ? { responses_output_items: resp.responsesOutputItems } : {}),
-            tool_calls: executedCalls.map(c => ({
-                id: c.id,
-                type: 'function',
-                function: { name: c.name, arguments: JSON.stringify(c.args || {}) },
-                ...(c.signature ? { signature: c.signature } : {}),
-                ...(c.extra_content ? { extra_content: c.extra_content } : {}),
-            })),
-        };
-        messages.push(assistantMsg);
-        for (const call of executedCalls) {
+        const hasOtherCalls = calls.some(c => c.name !== 'wb_answer');
+        const soleAnswer = calls.length === 1 && calls[0]?.name === 'wb_answer';
+        let executedTurn;
+        try {
+            executedTurn = await executeToolTurn(
+                { ...resp, assistantText: text, toolCalls: calls },
+                {
+                    tools,
+                    serializeResult: serializeToolResult,
+                    abortSignal: signal,
+                    beforeCall: () => {
+                        if (signal?.aborted) throw new Error(i18n('Stopped'));
+                    },
+                    execute: async (call) => {
+                        if (call.name === 'wb_answer') {
+                            if (soleAnswer && !hasOtherCalls) {
+                                return { ok: true };
+                            }
+                            return {
+                                deferred: true,
+                                note: 'Read tools executed first; now call wb_answer with the findings.',
+                            };
+                        }
+                        if (!allowedReadNames.has(call.name) || !readers[call.name]) {
+                            return { error: 'Source disabled or unavailable' };
+                        }
+                        const result = await readers[call.name](call.args || {});
+                        if (signal?.aborted) throw new Error(i18n('Stopped'));
+                        return result;
+                    },
+                    afterCall: (outcome) => {
+                        if (signal?.aborted) throw new Error(i18n('Stopped'));
+                        if (soleAnswer && outcome.name === 'wb_answer' && outcome.ok) {
+                            return;
+                        }
+                        sent += outcome.content.length;
+                        if (outcome.name !== 'wb_answer' && !outcome.validationFailed && allowedReadNames.has(outcome.name) && readers[outcome.name]) {
+                            reads.push({ name: outcome.name, args: outcome.call.args || {}, chars: outcome.content.length });
+                            onStep?.({ name: outcome.name, args: outcome.call.args || {} });
+                        }
+                    },
+                },
+            );
+        } catch (err) {
             if (signal?.aborted) throw new Error(i18n('Stopped'));
-            if (call.name === 'wb_answer') {
-                const deferredContent = JSON.stringify({
-                    deferred: true,
-                    note: 'Read tools executed first; now call wb_answer with the findings.',
-                });
-                sent += deferredContent.length;
-                messages.push({ role: 'tool', tool_call_id: call.id, content: deferredContent });
-                continue;
-            }
-            if (!allowedReadNames.has(call.name) || !readers[call.name]) {
-                const blockedContent = JSON.stringify({ error: 'Source disabled or unavailable' });
-                sent += blockedContent.length;
-                messages.push({ role: 'tool', tool_call_id: call.id, content: blockedContent });
-                continue;
-            }
-            let result;
-            try { result = await readers[call.name](call.args || {}); } catch (err) { result = { error: String(err?.message || err) }; }
-            if (signal?.aborted) throw new Error(i18n('Stopped'));
-            const content = serializeToolResult(result);
-            sent += content.length;
-            reads.push({ name: call.name, args: call.args || {}, chars: content.length });
-            onStep?.({ name: call.name, args: call.args || {} });
-            messages.push({ role: 'tool', tool_call_id: call.id, content });
+            throw err;
         }
+        if (soleAnswer && executedTurn.outcomes[0]?.ok) {
+            const answerCall = executedTurn.outcomes[0].call;
+            return {
+                answer: String(answerCall.args?.text || text || '').trim(),
+                suggest: String(answerCall.args?.suggest || ''),
+                fixPrompt: String(answerCall.args?.fix_prompt || ''),
+                requestIds: Array.isArray(answerCall.args?.request_ids) ? answerCall.args.request_ids.map(String).filter(Boolean) : [],
+                reads,
+                sent,
+            };
+        }
+        messages.push(executedTurn.assistantMessage, ...executedTurn.toolMessages);
     }
 }
 
