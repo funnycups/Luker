@@ -6,6 +6,11 @@
  */
 
 import { acquireActivityLease, resolveRequestActivityLeaseOptions, withActivityLease } from './activity-guard.js';
+import {
+    getBuiltinPresetSync,
+    isBuiltinPresetRef,
+    isCurrentPresetSentinel,
+} from './lib/builtin-presets.js';
 import { regexAgentPluginOutput } from './lib/chat-regex.js';
 import { transientSessionHeaders } from './lib/transient-session.js';
 import { peekPresetSlot } from './util/lazy-preset-slots.js';
@@ -139,7 +144,10 @@ export function resolveOpenAiStreamFlag(openAiRuntime, llmPresetName = '') {
     if (!openAiRuntime || typeof openAiRuntime !== 'object') {
         return false;
     }
-    const presetName = String(llmPresetName || '').trim();
+    const presetName = isCurrentPresetSentinel(llmPresetName) ? '' : String(llmPresetName || '').trim();
+    if (isBuiltinPresetRef(presetName)) {
+        return Boolean(getBuiltinPresetSync(presetName)?.stream_openai);
+    }
     if (presetName) {
         const settingNames = openAiRuntime.openai_setting_names || {};
         const settingsList = openAiRuntime.openai_settings || [];
@@ -432,7 +440,7 @@ export function assembleMessages({
             'assembleMessages requires a builder function (context.buildPresetAwarePromptMessages)',
         );
     }
-    const presetName = String(llmPresetName || '').trim();
+    const presetName = isCurrentPresetSentinel(llmPresetName) ? '' : String(llmPresetName || '').trim();
     const envelopeApi = presetName ? 'openai' : (String(requestApi || 'openai').trim() || 'openai');
     return builder({
         messages: Array.isArray(taskMessages) ? taskMessages : [],
@@ -538,7 +546,7 @@ export async function dispatchToSender({
             toolChoice,
             replaceTools: hasTools,
             jsonSchema,
-            llmPresetName: String(llmPresetName || '').trim(),
+            llmPresetName: isCurrentPresetSentinel(llmPresetName) ? '' : String(llmPresetName || '').trim(),
             // apiPresetName is forwarded (not just apiSettingsOverride) so
             // profile-scoped knobs read by name — RPM throttle
             // (openai.js:sendOpenAIRequest) and per-profile max-request-retries
@@ -713,7 +721,7 @@ export function dispatchToSenderStreaming({
                 toolChoice,
                 replaceTools: hasTools,
                 jsonSchema,
-                llmPresetName: String(llmPresetName || '').trim(),
+                llmPresetName: isCurrentPresetSentinel(llmPresetName) ? '' : String(llmPresetName || '').trim(),
                 // See dispatchToSender: forward apiPresetName so RPM throttle
                 // and per-profile max-request-retries resolve against the
                 // caller's target profile.
@@ -1262,10 +1270,14 @@ export async function generateTask({
             defaultSource: _injected?.defaultSource || '',
         });
 
-        // ── 3. llmPresetName cross-family check ──
-        let effectiveLlmPresetName = String(llmPresetName || '').trim();
+        // ── 3. llmPresetName normalization & cross-family check ──
+        let effectiveLlmPresetName = isCurrentPresetSentinel(llmPresetName)
+            ? ''
+            : String(llmPresetName || '').trim();
         if (effectiveLlmPresetName && profile.requestApi !== 'openai') {
-            console.warn(`[generate-task] llmPresetName='${effectiveLlmPresetName}' ignored on non-openai requestApi='${profile.requestApi}'`);
+            if (!isBuiltinPresetRef(effectiveLlmPresetName)) {
+                console.warn(`[generate-task] llmPresetName='${effectiveLlmPresetName}' ignored on non-openai requestApi='${profile.requestApi}'`);
+            }
             effectiveLlmPresetName = '';
         }
 
@@ -1467,8 +1479,10 @@ export function generateTaskStream({
         throw new GenerateTaskError('stream_unavailable', `streaming is not available for requestApi '${profile.requestApi}'`);
     }
 
-    // ── 3. llmPresetName trim ──
-    const effectiveLlmPresetName = String(llmPresetName || '').trim();
+    // ── 3. llmPresetName normalization & trim ──
+    const effectiveLlmPresetName = isCurrentPresetSentinel(llmPresetName)
+        ? ''
+        : String(llmPresetName || '').trim();
 
     const mode = hasJsonSchema ? RESPONSE_MODES.JSON : (hasTools ? RESPONSE_MODES.TOOL : RESPONSE_MODES.TEXT);
 

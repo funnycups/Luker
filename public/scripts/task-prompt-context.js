@@ -13,6 +13,12 @@ import { getGroupNames } from './group-chats.js';
 import { isMobile as isMobileDevice } from './RossAscends-mods.js';
 import { inject_ids } from './constants.js';
 import { resolveProfile } from './generate-task.js';
+import {
+    ensureBuiltinPresetLoaded,
+    getBuiltinPresetSync,
+    isAnyBuiltinPresetRefSyntax,
+    isCurrentPresetSentinel,
+} from './lib/builtin-presets.js';
 import { collectScriptInjectPromptFields, getContext, getPluginPromptOrderPreferredCharacterIds } from './st-context.js';
 
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -81,6 +87,9 @@ export async function captureTaskPromptContext({ scope, llmPresetName = '', apiP
     if (typeof llmPresetName !== 'string' || typeof apiPresetName !== 'string') {
         throw new TypeError('Task connection and completion preset names must be strings.');
     }
+    const effectiveLlmPresetName = isCurrentPresetSentinel(llmPresetName)
+        ? ''
+        : llmPresetName.trim();
     const context = getContext();
     const includeChat = scope === 'chat';
     const key = includeChat ? captureKey(context) : null;
@@ -115,26 +124,31 @@ export async function captureTaskPromptContext({ scope, llmPresetName = '', apiP
     macroEnv.contextSnapshot.formattedExamples = (isInstruct
         ? formatInstructModeExamples(examples, macroEnv.names.user, macroEnv.names.char, { substitute: exampleSubstitute })
         : examples).join('');
-    const completionApi = llmPresetName ? 'openai' : profile.requestApi;
-    if (llmPresetName) {
-        await context.getPresetManager(completionApi)?.ensurePresetHydrated?.(llmPresetName);
+    const isBuiltin = isAnyBuiltinPresetRefSyntax(effectiveLlmPresetName);
+    const completionApi = (isBuiltin || effectiveLlmPresetName) ? 'openai' : profile.requestApi;
+    if (isBuiltin) {
+        await ensureBuiltinPresetLoaded(effectiveLlmPresetName);
+    } else if (effectiveLlmPresetName) {
+        await context.getPresetManager(completionApi)?.ensurePresetHydrated?.(effectiveLlmPresetName);
     }
     const envelope = context.getActivePromptPresetEnvelope({
         includeCharacterCard: includeChat,
         api: completionApi,
-        promptPresetName: llmPresetName,
+        promptPresetName: effectiveLlmPresetName,
         capturedContext: { fields, character: includeChat ? { name: macroEnv.names.char } : null, macroEnv },
     });
     const manager = context.getPresetManager(envelope.completionApi);
-    if (llmPresetName && envelope.presetRefs.completion) {
+    if (!isBuiltin && effectiveLlmPresetName && envelope.presetRefs.completion) {
         await manager?.ensurePresetHydrated?.(envelope.presetRefs.completion);
     }
     const preset = {
         apiId: envelope.completionApi,
         name: envelope.presetRefs.completion,
-        settings: llmPresetName
-            ? manager.getStoredPreset(envelope.presetRefs.completion)
-            : manager.getPresetSettings(envelope.presetRefs.completion),
+        settings: isBuiltin
+            ? getBuiltinPresetSync(effectiveLlmPresetName)
+            : (effectiveLlmPresetName
+                ? manager.getStoredPreset(envelope.presetRefs.completion)
+                : manager.getPresetSettings(envelope.presetRefs.completion)),
     };
     const regexScripts = captureRegexScripts({ includeCharacter: includeChat, preset });
     const applyRegex = (text, placement, options) => getRegexedString(text, placement, {

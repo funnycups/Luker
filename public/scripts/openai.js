@@ -88,6 +88,13 @@ import {
 } from './lib/protocol-parser/index.js';
 import { resolveStreamingToolReplyTarget } from './lib/streaming-tool-reply.js';
 import { hasNativePartsInlineImage, matchesNativePartsImageRef } from './lib/native-parts-media.js';
+import {
+    ensureAllBuiltinPresetsLoaded,
+    ensureBuiltinPresetLoaded,
+    getBuiltinPresetSync,
+    isAnyBuiltinPresetRefSyntax,
+    isCurrentPresetSentinel,
+} from './lib/builtin-presets.js';
 import { readPresetDocument } from './named-resource-read.js';
 import { peekPresetSlot, readPresetDocumentSync, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
 import { hydrateIndexedPresetEntries } from './util/preset-hydration.js';
@@ -720,6 +727,16 @@ const settingsKeyToPresetKey = Object.entries(settingsToUpdate).reduce((acc, [pr
 }, {});
 
 function getOpenAIPresetByName(presetName) {
+    if (isCurrentPresetSentinel(presetName)) {
+        return null;
+    }
+    if (isAnyBuiltinPresetRefSyntax(presetName)) {
+        const builtinPreset = getBuiltinPresetSync(presetName);
+        if (!builtinPreset) {
+            throw new Error(`Built-in preset "${String(presetName).trim()}" is not loaded.`);
+        }
+        return builtinPreset;
+    }
     const targetName = resolveExistingOpenAIPresetName(presetName) || String(presetName || '').trim();
     if (!targetName) {
         return null;
@@ -4447,19 +4464,25 @@ async function sendOpenAIRequest(type, messages, signal, {
         }
     }
 
-    const requestedLlmPresetName = String(llmPresetName || '').trim();
+    const requestedLlmPresetName = isCurrentPresetSentinel(llmPresetName)
+        ? ''
+        : String(llmPresetName || '').trim();
     if (requestedLlmPresetName) {
-        const canonicalLlmPresetName = resolveExistingOpenAIPresetName(requestedLlmPresetName);
-        if (canonicalLlmPresetName) {
-            const presetIndex = openai_setting_names?.[canonicalLlmPresetName];
-            const presetBody = Number.isInteger(presetIndex) ? peekPresetSlot(openai_settings, presetIndex) : null;
-            if (!presetBody || typeof presetBody !== 'object') {
-                await ensureOpenAIPresetHydrated(canonicalLlmPresetName, { signal });
+        if (isAnyBuiltinPresetRefSyntax(requestedLlmPresetName)) {
+            await ensureBuiltinPresetLoaded(requestedLlmPresetName, { signal });
+        } else {
+            const canonicalLlmPresetName = resolveExistingOpenAIPresetName(requestedLlmPresetName);
+            if (canonicalLlmPresetName) {
+                const presetIndex = openai_setting_names?.[canonicalLlmPresetName];
+                const presetBody = Number.isInteger(presetIndex) ? peekPresetSlot(openai_settings, presetIndex) : null;
+                if (!presetBody || typeof presetBody !== 'object') {
+                    await ensureOpenAIPresetHydrated(canonicalLlmPresetName, { signal });
+                }
             }
         }
     }
 
-    const requestSettings = getSettingsForRequest({ llmPresetName, apiPresetName, apiSettingsOverride });
+    const requestSettings = getSettingsForRequest({ llmPresetName: requestedLlmPresetName, apiPresetName, apiSettingsOverride });
     const resolvedFunctionCallMode = resolveFunctionCallMode({
         requestedMode: functionCallMode,
         plainTextEnabled: Boolean(requestSettings?.function_calling_plain_text),
@@ -8147,8 +8170,11 @@ function getCachedOpenAIPresetClone(presetName) {
 
 export async function ensureOpenAIPresetHydrated(presetName, { signal } = {}) {
     const requested = String(presetName ?? '').trim();
-    if (!requested) {
+    if (!requested || isCurrentPresetSentinel(requested)) {
         return null;
+    }
+    if (isAnyBuiltinPresetRefSyntax(requested)) {
+        return await ensureBuiltinPresetLoaded(requested, { signal });
     }
 
     const canonicalBefore = resolveExistingOpenAIPresetName(requested) || requested;
@@ -10414,6 +10440,10 @@ function registerConnectionProfileAdditionalParameterSlashCommands() {
 }
 
 export function initOpenAI() {
+    void ensureAllBuiltinPresetsLoaded().catch((err) => {
+        console.warn('[openai] Built-in preset preload failed:', err);
+    });
+
     registerConnectionProfileAdditionalParameterSlashCommands();
 
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({

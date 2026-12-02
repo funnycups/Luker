@@ -29,6 +29,12 @@ import { ensureKoboldPresetHydrated, kai_settings } from './kai-settings.js';
 import { convertNovelPreset, ensureNovelPresetHydrated } from './nai-settings.js';
 import { applyPresetBodyChangesToSettings, captureCharacterBoundSettingsSave, ensureOpenAIPresetHydrated, persistCapturedCharacterBoundSettings, getActiveCardBoundGhostSnapshot, getChatCompletionPreset, getPresetApplicationPromise, maybeApplyCharacterBoundPreset, oai_settings, openai_setting_names, openai_settings } from './openai.js';
 import { decodeCardBoundOptionValue } from './lib/preset-ref-codec.js';
+import {
+    ensureBuiltinPresetLoaded,
+    getBuiltinPresetSync,
+    isAnyBuiltinPresetRefSyntax,
+    isCurrentPresetSentinel,
+} from './lib/builtin-presets.js';
 import { readCharacterBoundStateRaw, renameCharacterBoundPreset } from './character/presets.js';
 import { createPresetLineage } from './character/preset-mutation.js';
 import { getContext } from './st-context.js';
@@ -1318,6 +1324,15 @@ class PresetManager {
      * @returns {Promise<any>} Hydrated preset body, or null if not found
      */
     async ensurePresetHydrated(name, { signal } = {}) {
+        if (this.apiId === 'openai') {
+            if (isCurrentPresetSentinel(name)) {
+                return null;
+            }
+            if (isAnyBuiltinPresetRefSyntax(name)) {
+                return await ensureBuiltinPresetLoaded(name, { signal });
+            }
+        }
+
         const resolvedName = this.resolvePresetName(name);
         if (!resolvedName) {
             return null;
@@ -1402,6 +1417,14 @@ class PresetManager {
      * @returns {any} Preset object if found, otherwise undefined
      */
     getCompletionPresetByName(name) {
+        if (this.apiId === 'openai') {
+            if (isCurrentPresetSentinel(name)) {
+                return undefined;
+            }
+            if (isAnyBuiltinPresetRefSyntax(name)) {
+                return getBuiltinPresetSync(name);
+            }
+        }
         // Retrieve a completion preset by name. Return undefined if not found.
         let { presets, preset_names } = this.getPresetList();
         let preset;
@@ -1434,7 +1457,11 @@ class PresetManager {
      * @returns {any}
      */
     getStoredPreset(name) {
-        const presetName = this.resolvePresetName(name || this.getSelectedPresetName());
+        if (this.apiId === 'openai' && isAnyBuiltinPresetRefSyntax(name)) {
+            return getBuiltinPresetSync(name);
+        }
+        const requestedName = (this.apiId === 'openai' && isCurrentPresetSentinel(name)) ? '' : name;
+        const presetName = this.resolvePresetName(requestedName || this.getSelectedPresetName());
         const { presets, preset_names } = this.getPresetList();
 
         if (this.isKeyedApi()) {
