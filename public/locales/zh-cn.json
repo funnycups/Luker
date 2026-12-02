@@ -8768,5 +8768,18 @@
     "Impersonate requires a Chat Completion API. Switch to Chat Completion or select a connection profile in Impersonate settings.": "AI 帮答仅支持聊天补全 API。请切换至聊天补全，或在 AI 帮答设置中选择连接配置。",
     "Impersonate connection profile \"${0}\" not found. Select another profile in Impersonate settings.": "未找到 AI 帮答连接配置“${0}”。请在 AI 帮答设置中重新选择。",
     "Impersonate preset \"${0}\" not found. Select another preset in Impersonate settings.": "未找到 AI 帮答预设“${0}”。请在 AI 帮答设置中重新选择。",
-    "Impersonate configuration is invalid.": "AI 帮答配置无效。"
+    "Impersonate configuration is invalid.": "AI 帮答配置无效。",
+    "The pairing code has expired or was already used. Ask the other device to generate a new link.": "配对码已过期或已被使用。请让另一台设备重新生成配对链接。",
+    "The other device rejected the connection (HTTP 403). Check its IP whitelist settings.": "另一台设备拒绝了连接（HTTP 403）。请检查其 IP 白名单设置。",
+    "The other device was blocked by this device's IP whitelist when connecting back (HTTP 403). Add the other device's network to the whitelist and retry.": "另一台设备回连时被本机的 IP 白名单拦截（HTTP 403）。请将对方设备的网络加入白名单后重试。",
+    "The other device cannot connect back to this device (${0}). Check the firewall or hotspot client isolation and try again with the same pairing link.": "另一台设备无法回连当前设备（${0}）。请检查防火墙或热点客户端隔离设置，然后再次使用原配对链接重试。",
+    "The other device cannot connect back to this device. Check the firewall or hotspot client isolation and try again with the same pairing link.": "另一台设备无法回连当前设备。请检查防火墙或热点客户端隔离设置，然后再次使用原配对链接重试。",
+    "This pairing link points to this device's own local address. Make sure both devices are on the same Wi-Fi or hotspot, then generate a new link on the other device.": "这条配对链接指向了本机自己的本地地址。请确认两台设备连接到同一 Wi-Fi 或热点，然后在另一台设备上重新生成配对链接。",
+    "Could not open the temporary LAN sync listener (${0}). Check whether another program is using that port.": "无法开启临时局域网同步监听（${0}）。请检查端口是否被其他程序占用。",
+    " (this device only)": "（仅本机）",
+    "Failed to open the LAN sync listener (${0}). Check whether another program is using that port.": "无法开启局域网同步监听（${0}）。请检查端口是否被其他程序占用。",
+    "Failed to open the temporary LAN migration listener (${0}). Check whether another program is using that port.": "无法开启临时局域网迁移监听（${0}）。请检查端口是否被其他程序占用。",
+    "LAN sync protocol listener is active on ${0} (sync protocol only, web interface is not exposed). It closes automatically when all LAN devices are removed.": "局域网同步协议监听已开启于 ${0}（仅同步协议，不暴露网页界面）。移除所有局域网同步对象后会自动关闭。",
+    "Temporary LAN migration listener is active on ${0}. It closes automatically after the transfer finishes or expires.": "临时局域网迁移监听已开启于 ${0}。传输完成或链接过期后会自动关闭。",
+    "No LAN or hotspot network was detected. Connect both devices to the same Wi-Fi or hotspot, then generate the link again.": "未检测到局域网或热点网络。请将两台设备连接到同一 Wi-Fi 或热点，然后重新生成链接。"
 }

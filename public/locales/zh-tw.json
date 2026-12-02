@@ -8768,5 +8768,18 @@
     "Impersonate requires a Chat Completion API. Switch to Chat Completion or select a connection profile in Impersonate settings.": "AI 扮演僅支援聊天補全 API。請切換至聊天補全，或在 AI 扮演設定中選擇連線設定檔。",
     "Impersonate connection profile \"${0}\" not found. Select another profile in Impersonate settings.": "找不到 AI 扮演連線設定檔「${0}」。請在 AI 扮演設定中重新選擇。",
     "Impersonate preset \"${0}\" not found. Select another preset in Impersonate settings.": "找不到 AI 扮演預設「${0}」。請在 AI 扮演設定中重新選擇。",
-    "Impersonate configuration is invalid.": "AI 扮演設定無效。"
+    "Impersonate configuration is invalid.": "AI 扮演設定無效。",
+    "The pairing code has expired or was already used. Ask the other device to generate a new link.": "配對碼已過期或已被使用。請讓另一台裝置重新生成配對連結。",
+    "The other device rejected the connection (HTTP 403). Check its IP whitelist settings.": "另一台裝置拒絕了連線（HTTP 403）。請檢查其 IP 白名單設定。",
+    "The other device was blocked by this device's IP whitelist when connecting back (HTTP 403). Add the other device's network to the whitelist and retry.": "另一台裝置回連時被本機的 IP 白名單攔截（HTTP 403）。請將對方裝置的網路加入白名單後重試。",
+    "The other device cannot connect back to this device (${0}). Check the firewall or hotspot client isolation and try again with the same pairing link.": "另一台裝置無法回連目前裝置（${0}）。請檢查防火牆或熱點用戶端隔離設定，然後再次使用原配對連結重試。",
+    "The other device cannot connect back to this device. Check the firewall or hotspot client isolation and try again with the same pairing link.": "另一台裝置無法回連目前裝置。請檢查防火牆或熱點用戶端隔離設定，然後再次使用原配對連結重試。",
+    "This pairing link points to this device's own local address. Make sure both devices are on the same Wi-Fi or hotspot, then generate a new link on the other device.": "這條配對連結指向了本機自己的本地位址。請確認兩台裝置連線到同一 Wi-Fi 或熱點，然後在另一台裝置上重新生成配對連結。",
+    "Could not open the temporary LAN sync listener (${0}). Check whether another program is using that port.": "無法開啟臨時區域網路同步監聽（${0}）。請檢查連接埠是否被其他程式佔用。",
+    " (this device only)": "（僅本機）",
+    "Failed to open the LAN sync listener (${0}). Check whether another program is using that port.": "無法開啟區域網路同步監聽（${0}）。請檢查連接埠是否被其他程式佔用。",
+    "Failed to open the temporary LAN migration listener (${0}). Check whether another program is using that port.": "無法開啟臨時區域網路遷移監聽（${0}）。請檢查連接埠是否被其他程式佔用。",
+    "LAN sync protocol listener is active on ${0} (sync protocol only, web interface is not exposed). It closes automatically when all LAN devices are removed.": "區域網路同步協定監聽已開啟於 ${0}（僅同步協定，不暴露網頁介面）。移除所有區域網路同步物件後會自動關閉。",
+    "Temporary LAN migration listener is active on ${0}. It closes automatically after the transfer finishes or expires.": "臨時區域網路遷移監聽已開啟於 ${0}。傳輸完成或連結過期後會自動關閉。",
+    "No LAN or hotspot network was detected. Connect both devices to the same Wi-Fi or hotspot, then generate the link again.": "未偵測到區域網路或熱點網路。請將兩台裝置連線到同一 Wi-Fi 或熱點，然後重新生成連結。"
 }

@@ -410,6 +410,21 @@ export async function createLanMigrationLink(handle, selection) {
     return response.json();
 }
 
+export async function selectLanMigrationAddress(token, address) {
+    const response = await fetch('/api/users/lan-migration/address', {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({ token, address }),
+    });
+
+    if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw Object.assign(new Error(data.error || 'Could not select migration listener address'), { code: data.code });
+    }
+
+    return response.json();
+}
+
 export function isLocalOnlyHostName(hostname) {
     const normalized = String(hostname || '').trim().toLowerCase();
     return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1' || normalized === '[::1]';
