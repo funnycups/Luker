@@ -125,7 +125,7 @@ describe('workbench settings page', () => {
         expect(page.el.querySelector('.wb-ai-actions')).not.toBeNull();
         expect(page.el.querySelector('.wb-ai-targets')).not.toBeNull();
         const sharedPresetOption = page.el.querySelector('[data-field-key="sharedPreset"] select option:checked');
-        expect(sharedPresetOption?.textContent).toContain('plugin-only');
+        expect(sharedPresetOption?.textContent).toContain('bundled example preset');
         const targetRows = [...page.el.querySelectorAll('.wb-api-targets tbody tr')];
         expect(targetRows).toHaveLength(3);
         const rowLabels = targetRows.map(tr => tr.querySelector('td:first-child')?.textContent?.trim() || '');

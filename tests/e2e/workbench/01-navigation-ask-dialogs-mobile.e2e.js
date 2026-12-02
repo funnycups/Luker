@@ -111,7 +111,7 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
 
         // 2. Desktop navigation across Overview, Q&A, AI iteration, Change history, Memory graph, Orchestration, Settings.
         await switchWorkbenchTab(page, 'home');
-        await expect(win.locator('.wb-h2')).toHaveText(/^(Overview|总览|總覽)$/);
+        await expect(win.locator('.wb-h2')).toHaveText(/^(Home|首页|首頁)$/);
         await expect(win.locator('.wb-cards .wb-card')).toHaveCount(6);
 
         await switchWorkbenchTab(page, 'ai');
@@ -273,7 +273,7 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         expect(box.y + box.height).toBeLessThanOrEqual(844);
 
         await switchWorkbenchTab(page, 'home');
-        await expect(win.locator('.wb-h2')).toHaveText(/^(Overview|总览|總覽)$/);
+        await expect(win.locator('.wb-h2')).toHaveText(/^(Home|首页|首頁)$/);
         await expect(win.locator('.wb-cards .wb-card')).toHaveCount(6);
 
         const homeLayout = await page.evaluate(() => {
@@ -306,6 +306,12 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         }
 
         await switchWorkbenchTab(page, 'settings');
+        await expect(win.locator('.wb-more')).toBeVisible();
+        await expect(win.locator('.wb-rail-secondary')).toBeHidden();
+        const compactSettings = win.locator('.wb-settings-group');
+        await expect(compactSettings).toHaveCount(4);
+        await expect(compactSettings.locator('summary').first()).toBeVisible();
+        await compactSettings.locator('summary').first().click();
         const settingsLayout = await page.evaluate(() => {
             const main = document.querySelector('.wbench .wb-main');
             const api = document.querySelector('.wbench .wb-api');
@@ -488,23 +494,18 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         expect(afterClose.topBarLeft).toBe(0);
 
         // Regression: even when a theme custom-CSS element overflows horizontally, opening
-        // Workbench on the rightmost Settings tab (normal and maximised) must scroll only
-        // .wb-rail locally and never drift documentElement or #top-bar horizontally.
-        await page.locator('#user-settings-button .drawer-toggle').click();
-        await expect(page.locator('#customCSS')).toBeVisible({ timeout: 5_000 });
-        if (await page.locator('#customCSS').isDisabled()) {
-            await page.locator('#ui_preset_derive_button').click();
-            await expect(page.locator('#customCSS')).toBeEnabled({ timeout: 5_000 });
-        }
-        const originalCustomCss = await page.locator('#customCSS').inputValue();
-        await page.locator('#customCSS').fill(`${originalCustomCss}\nbody::after { content: ''; position: absolute; left: 360px; top: 120px; width: 160px; height: 24px; pointer-events: none; }`);
-        await page.locator('#user-settings-button .drawer-toggle').click();
+        // Workbench on the rightmost Settings tab (normal and maximised) keeps the compact navigation fixed
+        // and never drifts documentElement or #top-bar horizontally.
+        const overflowStyle = await page.addStyleTag({
+            content: "body::after { content: ''; position: absolute; left: 360px; top: 120px; width: 160px; height: 24px; pointer-events: none; }",
+        });
         const win2 = await openWorkbench(page, { via: 'wand' });
         await switchWorkbenchTab(page, 'settings');
         await win2.locator('.wb-ctl-max').click();
         await closeWorkbench(page);
         await openWorkbench(page, { via: 'wand' });
-        await expect.poll(() => page.evaluate(() => Math.round(document.querySelector('.wbench .wb-rail')?.scrollLeft ?? 0)), { timeout: 5_000 }).toBeGreaterThan(0);
+        await expect(win2.locator('.wb-more')).toBeVisible();
+        await expect(win2.locator('.wb-rail-secondary')).toBeHidden();
 
         const driftAfterSettingsReopen = await page.evaluate(() => {
             const rail = document.querySelector('.wbench .wb-rail');
@@ -526,10 +527,8 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         expect(driftAfterSettingsReopen.topBarLeft).toBe(0);
         expect(driftAfterSettingsReopen.winLeft).toBeGreaterThanOrEqual(0);
         expect(driftAfterSettingsReopen.winRight).toBeLessThanOrEqual(390);
-        expect(driftAfterSettingsReopen.railScrollLeft).toBeGreaterThan(0);
+        expect(driftAfterSettingsReopen.railScrollLeft).toBe(0);
         await closeWorkbench(page);
-        await page.locator('#user-settings-button .drawer-toggle').click();
-        await page.locator('#customCSS').fill(originalCustomCss);
-        await page.locator('#user-settings-button .drawer-toggle').click();
+        await overflowStyle.evaluate(style => style.remove());
     });
 });

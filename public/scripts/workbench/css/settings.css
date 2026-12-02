@@ -56,3 +56,9 @@
 .wbench .wb-prompt-text { margin: 0; padding: 10px 12px 12px; max-height: 280px; overflow: auto; font-family: var(--wb-mono); font-size: 11.5px; line-height: 1.6; color: var(--wb-muted); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--wb-surface-2); border-top: 1px dashed var(--wb-border); }
 .wbench.is-compact .wb-hint { flex-direction: column; align-items: stretch; }
 .wbench.is-compact .wb-prompt-from { text-align: left; }
+
+.wbench .wb-settings-group { border: 1px solid var(--wb-border); border-radius: var(--wb-r); }
+.wbench .wb-settings-group > summary { padding: 12px; cursor: pointer; color: var(--wb-text); }
+.wbench .wb-settings-group > summary > span { display: block; margin: 4px 0 0 18px; color: var(--wb-muted); overflow-wrap: anywhere; }
+.wbench .wb-settings-group-body { display: grid; gap: 14px; padding: 0 12px 12px; }
+.wbench .wb-settings-group-body > section { min-width: 0; }

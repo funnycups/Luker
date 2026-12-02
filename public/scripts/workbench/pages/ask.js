@@ -75,7 +75,7 @@ export function createAskPage(app) {
     const chatHead = h('div', { class: 'wb-chat-head' });
     const body = h('div', { class: 'wb-chat-body' });
     const bodyScroll = createChatScrollController(body);
-    const input = h('textarea', { class: 'wb-input', rows: 1, placeholder: i18n('Ask anything, for example: why did she suddenly forget yesterday?'), 'aria-label': i18n('Q&A') });
+    const input = h('textarea', { class: 'wb-input', rows: 1, placeholder: i18n('Ask a question'), 'aria-label': i18n('Q&A') });
     const sendBtn = button(i18n('Send'), () => send(), { iconName: 'send', className: 'is-primary wb-send' });
     const chipsRow = h('div', { class: 'wb-chips' });
     const opts = h('div', { class: 'wb-composer-opts' });
@@ -98,7 +98,7 @@ export function createAskPage(app) {
 
     function paintChips() {
         clear(chipsRow);
-        put(chipsRow, chips().map(c => h('button', { type: 'button', class: 'wb-chip', onClick: () => { input.value = c; grow(); input.focus({ preventScroll: true }); } }, c)));
+        put(chipsRow, chips().slice(0, 2).map(c => h('button', { type: 'button', class: 'wb-chip', onClick: () => { input.value = c; grow(); input.focus({ preventScroll: true }); } }, c)));
     }
     paintChips();
 
@@ -369,14 +369,9 @@ export function createAskPage(app) {
         const busy = currentBusy();
         const run = session?.id ? activeRunForSession(session.id) : null;
         const turns = session?.turns || [];
+        chipsRow.hidden = busy || Boolean(turns.length);
         bodyScroll.paint(() => {
             clear(body);
-            if (!turns.length && !busy) {
-                put(body, h('div', { class: 'wb-empty' },
-                    icon('ask', { size: 28 }),
-                    h('b', { text: i18n('Ask whatever you want to know') }),
-                    h('div', { text: i18n('For example: "why did this reply take so long", "why did she forget yesterday\'s promise", "which extension uses the most tokens". Ask looks through requests, logs, character cards and the memory graph by itself.') })));
-            }
             if (session?.forkedFrom) put(body, h('div', { class: 'wb-fork-note', text: i18nFormat('Branched from "${0}"', session.forkedFrom) }));
             turns.forEach((t, i) => put(body, t.role === 'user' ? userBlock(t, i, busy) : answerBlock(t, i, busy)));
             if (busy) {

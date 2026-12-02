@@ -222,23 +222,24 @@ test.describe('Mobile Workbench IME & Memory Graph layout', () => {
         const input = win.locator('.wb-chat .wb-input');
         await expect(input).toBeVisible();
 
-        // 1. Normal mobile height (412x915): target selector is single horizontal strip, preview hidden, no overlap
+        // 1. Normal mobile height (412x915): target picker is collapsed and its controls are one tap away
+        const chooser = win.locator('.wb-edit-target');
+        await expect(chooser).toBeVisible();
+        await expect(win.locator('.wb-ws-seg')).toBeHidden();
+        await expect(win.locator('.wb-apply-mode')).toBeVisible();
+        await chooser.click();
+        await expect(win.locator('.wb-ws-seg .lw-seg-btn').first()).toBeVisible();
+        await chooser.click();
         const beforeIme = await page.evaluate(() => {
             const winR = document.querySelector('.wbench .wb-win').getBoundingClientRect();
-            const seg = document.querySelector('.wbench .wb-ws-seg');
-            const segR = seg.getBoundingClientRect();
             const preview = document.querySelector('.wbench .wb-iter-preview');
             return {
                 winH: Math.round(winR.height),
-                segH: Math.round(segR.height),
-                segWrap: getComputedStyle(seg).flexWrap,
                 previewHidden: Boolean(preview?.hidden),
                 previewDisplay: preview ? getComputedStyle(preview).display : 'none',
             };
         });
         expect(beforeIme.winH).toBeGreaterThanOrEqual(500);
-        expect(beforeIme.segWrap).toBe('nowrap');
-        expect(beforeIme.segH).toBeLessThanOrEqual(46);
         expect(beforeIme.previewHidden).toBe(true);
         expect(beforeIme.previewDisplay).toBe('none');
 
@@ -416,10 +417,10 @@ test.describe('Mobile Workbench IME & Memory Graph layout', () => {
         expect(Math.abs(afterBackgroundEvents.top - scrolledBeforeEvents.top)).toBeLessThanOrEqual(2);
 
         // Toggling "Apply automatically" while scrolled up must also preserve scroll position.
-        const autoApplyBox = win.locator('.wb-composer-opts [role="checkbox"]').nth(1);
-        const beforeChecked = await autoApplyBox.getAttribute('aria-checked');
-        await autoApplyBox.click({ timeout: 10_000 });
-        await expect(autoApplyBox).toHaveAttribute('aria-checked', beforeChecked === 'true' ? 'false' : 'true', { timeout: 5_000 });
+        const mode = win.locator('.wb-apply-mode');
+        const nextMode = await mode.inputValue() === 'automatic' ? 'review' : 'automatic';
+        await mode.selectOption(nextMode);
+        await expect(mode).toHaveValue(nextMode);
         await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
         const afterToggleTop = await page.evaluate(() => Math.round(document.querySelector('.wbench .wb-chat-body').scrollTop));
         expect(Math.abs(afterToggleTop - scrolledBeforeEvents.top)).toBeLessThanOrEqual(2);

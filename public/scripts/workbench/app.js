@@ -4,7 +4,7 @@
 // switching, shared state (snapshot, settings), toasts, and live refresh.
 
 import { i18n, i18nFormat } from './i18n.js';
-import { h, put, clear, debounce, formatTokens, scrollChildIntoView } from '../lens-shared/util.js';
+import { h, put, clear, debounce, formatTokens } from '../lens-shared/util.js';
 import { emptyState } from '../lens-shared/ui.js';
 import { icon } from './icons.js';
 import { createWindow } from './ui/window.js';
@@ -22,9 +22,9 @@ const TOKENS_CSS_ID = 'luker-lens-shared-tokens-css';
 const WORKBENCH_CSS_ID = 'luker-workbench-style-css';
 
 const CORE_PAGES = [
-    { id: 'home', label: () => i18n('Overview'), iconName: 'home' },
+    { id: 'home', label: () => i18n('Home'), iconName: 'home' },
     { id: 'ask', label: () => i18n('Q&A'), iconName: 'ask' },
-    { id: 'ai', label: () => i18n('AI iteration'), iconName: 'spark' },
+    { id: 'ai', label: () => i18n('AI edits'), iconName: 'spark' },
     { id: 'hist', label: () => i18n('Change history'), iconName: 'history' },
 ];
 
@@ -98,8 +98,7 @@ export function mountWorkbench({
     let dirtyWhileCollapsed = startCollapsed;
     let current = null;
     let lastRailSignature = '';
-    let lastScrolledActiveTab = '';
-    let railScrollRaf = 0;
+    let moreOpen = false;
     const nodeIconIds = new WeakMap();
     let nextNodeIconId = 1;
 
@@ -113,12 +112,6 @@ export function mountWorkbench({
             return `node:${id}`;
         }
         return String(value || 'mark');
-    }
-
-    function cancelRailScrollRaf() {
-        if (!railScrollRaf) return;
-        globalThis.cancelAnimationFrame?.(railScrollRaf);
-        railScrollRaf = 0;
     }
 
     const win = createWindow({
@@ -135,7 +128,7 @@ export function mountWorkbench({
             } else {
                 current?.show?.();
             }
-            paintRail({ scrollActive: true });
+            paintRail();
             dirtyWhileCollapsed = false;
             load();
         },
@@ -143,6 +136,7 @@ export function mountWorkbench({
             current?.onLayout?.(info);
         },
         onCollapse: () => {
+            setMoreOpen(false);
             current?.hide?.();
             for (const p of Object.values(corePages)) p.onCollapse?.();
             const dirtyList = dirtyWorkspaces();
@@ -205,9 +199,12 @@ export function mountWorkbench({
                     });
                 }
             }
+            const restoreMoreFocus = moreOpen && rail.contains(document.activeElement);
+            setMoreOpen(false);
             activeTab = id;
             if (isKnownCore(id)) savePrefs({ page: id });
-            paintRail({ scrollActive: true });
+            paintRail();
+            if (restoreMoreFocus) rail.querySelector('.wb-more')?.focus({ preventScroll: true });
             return showPage(opts);
         },
         open(opts = {}) {
@@ -285,7 +282,13 @@ export function mountWorkbench({
         return out;
     }
 
-    function paintRail({ scrollActive = false } = {}) {
+    function setMoreOpen(open) {
+        moreOpen = open;
+        rail.classList.toggle('is-more-open', open);
+        rail.querySelector('.wb-more')?.setAttribute('aria-expanded', String(open));
+    }
+
+    function paintRail() {
         const enabledWorkspaces = registry.getWorkspaces({ enabledOnly: true });
         const aiPending = pendingCount();
         const railSignature = [
@@ -300,12 +303,13 @@ export function mountWorkbench({
         ].join('\x01');
 
         if (railSignature !== lastRailSignature || rail.childNodes.length === 0) {
-            const prevRailScrollLeft = rail.scrollLeft;
+            const focusedTab = rail.contains(document.activeElement) ? document.activeElement.dataset.nav : null;
             clear(rail);
             const coreTab = (def) => h('button', {
                 type: 'button',
                 role: 'tab',
                 class: 'wb-tab',
+                dataset: { nav: def.id },
                 'aria-selected': String(activeTab === def.id),
                 onClick: () => app.go(def.id),
             },
@@ -320,6 +324,7 @@ export function mountWorkbench({
                     type: 'button',
                     role: 'tab',
                     class: `wb-tab ${unsaved > 0 ? 'is-dirty' : ''}`.trim(),
+                    dataset: { nav: tabId },
                     'aria-selected': String(activeTab === tabId),
                     title: unsaved > 0 ? i18nFormat('"${0}" has unsaved changes', ws.title || ws.id) : null,
                     onClick: () => app.go(tabId, { ws: ws.id }),
@@ -331,25 +336,27 @@ export function mountWorkbench({
                     : (ws.badge ? h('span', { class: 'wb-tab-count', text: String(ws.badge) }) : null));
             };
 
-            put(
-                rail,
-                CORE_PAGES.map(coreTab),
+            const secondary = h('div', { class: 'wb-rail-secondary' },
+                coreTab(CORE_PAGES[3]),
                 enabledWorkspaces.map(wsTab),
-                h('div', { class: 'wb-rail-foot' }, coreTab(FOOTER_PAGE)),
-            );
-            rail.scrollLeft = prevRailScrollLeft;
-            lastRailSignature = railSignature;
-        }
-        if (win.isCompact() && (scrollActive || activeTab !== lastScrolledActiveTab)) {
-            lastScrolledActiveTab = activeTab;
-            cancelRailScrollRaf();
-            if (typeof globalThis.requestAnimationFrame === 'function') {
-                railScrollRaf = globalThis.requestAnimationFrame(() => {
-                    railScrollRaf = 0;
-                    if (destroyed) return;
-                    scrollChildIntoView(rail, rail.querySelector('[aria-selected="true"]'), { inline: 'center' });
-                });
+                h('div', { class: 'wb-rail-foot' }, coreTab(FOOTER_PAGE)));
+            const activeSecondary = secondary.querySelector('[aria-selected="true"] .wb-tab-label')?.textContent || '';
+            const secondaryDirty = Boolean(secondary.querySelector('.is-dirty'));
+            put(rail, CORE_PAGES.slice(0, 3).map(coreTab),
+                h('button', {
+                    type: 'button',
+                    class: 'wb-tab wb-more',
+                    dataset: { nav: 'more' },
+                    'aria-expanded': String(moreOpen),
+                    title: secondaryDirty ? i18n('Unsaved changes') : activeSecondary || null,
+                    onClick: () => setMoreOpen(!moreOpen),
+                }, h('span', { text: i18n('More') }), icon('chevronDown', { size: 13 }),
+                activeSecondary || secondaryDirty ? h('span', { class: 'wb-more-current', 'aria-hidden': 'true' }) : null),
+                secondary);
+            if (focusedTab) {
+                Array.from(rail.querySelectorAll('button')).find(button => button.dataset.nav === focusedTab)?.focus({ preventScroll: true });
             }
+            lastRailSignature = railSignature;
         }
         paintPill();
     }
@@ -424,7 +431,7 @@ export function mountWorkbench({
             } else {
                 activeTab = 'home';
                 next = corePages.home;
-                paintRail({ scrollActive: true });
+                paintRail();
             }
         }
         if (!next) {
@@ -504,16 +511,26 @@ export function mountWorkbench({
 
     function onKeydown(event) {
         if (event.key === 'Escape' && !win.isCollapsed() && win.layer.contains(document.activeElement)) {
-            if (current?.onEscape?.()) { event.preventDefault(); }
+            if (moreOpen) {
+                setMoreOpen(false);
+                rail.querySelector('.wb-more')?.focus({ preventScroll: true });
+                event.preventDefault();
+            } else if (current?.onEscape?.()) {
+                event.preventDefault();
+            }
         }
     }
     win.layer.addEventListener('keydown', onKeydown);
+    const closeMoreOnOutside = event => {
+        if (moreOpen && !rail.contains(event.target)) setMoreOpen(false);
+    };
+    container.ownerDocument.addEventListener('pointerdown', closeMoreOnOutside);
 
     function close() {
         if (destroyed) return;
         destroyed = true;
         clearTimeout(toastTimer);
-        cancelRailScrollRaf();
+        container.ownerDocument.removeEventListener('pointerdown', closeMoreOnOutside);
         unsubscribeSource();
         unsubscribeRegistry();
         scheduleLoad.cancel?.();
@@ -528,7 +545,7 @@ export function mountWorkbench({
         if (!destroyed) win.refresh();
     });
     win.refresh();
-    paintRail({ scrollActive: true });
+    paintRail();
     if (shown) {
         showPage();
         win.focus();

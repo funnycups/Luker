@@ -9,11 +9,11 @@ import { expect } from '@playwright/test';
 import { closeAnyOpenTopSettingsDrawer } from './page.js';
 
 const TAB_LABELS = {
-    home: /^(Overview|总览|總覽)$/i,
-    overview: /^(Overview|总览|總覽)$/i,
+    home: /^(Home|首页|首頁)$/i,
+    overview: /^(Home|首页|首頁)$/i,
     ask: /^(Q&A|问问|問問)$/i,
-    ai: /^(AI iteration|AI 迭代)$/i,
-    iterate: /^(AI iteration|AI 迭代)$/i,
+    ai: /^(AI edits|AI 修改)$/i,
+    iterate: /^(AI edits|AI 修改)$/i,
     hist: /^(Change history|改动记录|改動記錄)$/i,
     history: /^(Change history|改动记录|改動記錄)$/i,
     settings: /^(Settings|设置|設定)$/i,
@@ -203,6 +203,10 @@ export async function switchWorkbenchTab(page, tabId, { timeoutMs = 15_000 } = {
     const tab = win.locator('.wb-rail .wb-tab').filter({
         has: page.locator('.wb-tab-label', { hasText: pattern }),
     }).first();
+    const more = win.locator('.wb-more');
+    if (!await tab.isVisible() && await more.isVisible() && await more.getAttribute('aria-expanded') === 'false') {
+        await more.click();
+    }
     await tab.waitFor({ state: 'visible', timeout: timeoutMs });
     if ((await tab.getAttribute('aria-selected')) !== 'true') {
         await tab.click();
@@ -219,6 +223,9 @@ export async function switchWorkbenchTab(page, tabId, { timeoutMs = 15_000 } = {
         { source: pattern.source, flags: pattern.flags },
         { timeout: timeoutMs },
     );
+    if (await more.isVisible() && await more.getAttribute('aria-expanded') === 'true') {
+        await more.click();
+    }
     if (key === 'ws:memory' || key === 'memory') {
         await win.locator('.mlens').first().waitFor({ state: 'visible', timeout: timeoutMs });
     } else if (key === 'ws:orch' || key === 'orch') {
@@ -241,6 +248,9 @@ export async function selectIterateTarget(page, targetId, { timeoutMs = 15_000 }
     if (!pattern) throw new Error(`unknown iterate target: ${targetId}`);
     const win = workbenchWindow(page);
     const seg = win.locator('.wb-ws-seg .lw-seg-btn').filter({ hasText: pattern }).first();
+    const chooser = win.locator('.wb-edit-target');
+    const wasClosed = await chooser.isVisible() && await chooser.getAttribute('aria-expanded') === 'false';
+    if (wasClosed) await chooser.click();
     await seg.waitFor({ state: 'visible', timeout: timeoutMs });
     if ((await seg.getAttribute('aria-pressed')) !== 'true') {
         await seg.click();
@@ -254,6 +264,7 @@ export async function selectIterateTarget(page, targetId, { timeoutMs = 15_000 }
         { source: pattern.source, flags: pattern.flags },
         { timeout: timeoutMs },
     );
+    if (wasClosed) await chooser.click();
     return seg;
 }
 
@@ -267,6 +278,9 @@ export async function selectIterateScope(page, scope, { timeoutMs = 10_000 } = {
     if (!pattern) throw new Error(`unknown iterate scope: ${scope}`);
     const win = workbenchWindow(page);
     const seg = win.locator('.wb-scope-seg .lw-seg-btn').filter({ hasText: pattern }).first();
+    const chooser = win.locator('.wb-edit-target');
+    const wasClosed = await chooser.isVisible() && await chooser.getAttribute('aria-expanded') === 'false';
+    if (wasClosed) await chooser.click();
     await seg.waitFor({ state: 'visible', timeout: timeoutMs });
     if ((await seg.getAttribute('aria-pressed')) !== 'true') {
         await seg.click();
@@ -280,6 +294,7 @@ export async function selectIterateScope(page, scope, { timeoutMs = 10_000 } = {
         { source: pattern.source, flags: pattern.flags },
         { timeout: timeoutMs },
     );
+    if (wasClosed) await chooser.click();
     return seg;
 }
 
@@ -352,10 +367,7 @@ export async function openWorkbenchIterate(page, targetName, {
     }
 
     if (autoApply !== undefined) {
-        const box = win.locator('.wb-composer-opts button[role="checkbox"].lw-check').filter({
-            hasText: /Apply automatically|自动应用|自動套用/i,
-        }).first();
-        await setToggleState(box, autoApply);
+        await win.locator('.wb-apply-mode').selectOption(autoApply ? 'automatic' : 'review');
     }
 
     if (newSession) {

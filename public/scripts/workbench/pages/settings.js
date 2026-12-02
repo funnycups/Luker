@@ -71,6 +71,7 @@ export function createSettingsPage(app) {
     let prompts = null;
     let promptsVersion = 0;
     let targetsOpen = false;
+    const openGroups = new Map();
     let liveSettings = null;
     const currentSettings = () => liveSettings ?? app.settings() ?? {};
     const unsubDockPrefs = subscribeRunDockPrefs(() => {
@@ -201,10 +202,10 @@ export function createSettingsPage(app) {
 
     function firstOption(key, field, isShared) {
         if (isShared) {
-            if (field === 'connection') return i18n('Not selected, using Luker\'s current connection');
+            if (field === 'connection') return i18n('Follow the current connection');
             return choices.hasPluginOnly
-                ? i18n('Not selected, using the bundled example plugin-only')
-                : i18n('Not selected, using Luker\'s current preset');
+                ? i18n('Use the bundled example preset')
+                : i18n('Follow the current preset');
         }
         return choices.native?.[key]
             ? i18n('Follow plugin setting')
@@ -318,7 +319,7 @@ export function createSettingsPage(app) {
     function aiSection() {
         const errs = Object.values(choices?.errors || {}).filter(Boolean);
         return h('section', null,
-            sectionTitle(i18n('AI used inside Workbench'), testing ? h('span', { class: 'wb-note', text: i18n('Testing…') }) : link(i18n('Test default'), () => test())),
+            sectionTitle(i18n('AI used inside Workbench'), testing ? h('span', { class: 'wb-note', text: i18n('Testing…') }) : link(i18n('Test the Q&A connection'), () => test())),
             aiSummary.el,
             errs.length ? h('p', { class: 'wb-msg-error', text: errs.join(' · ') }) : null,
             !choices
@@ -362,37 +363,47 @@ export function createSettingsPage(app) {
                 fieldKey('qaRedact', checkRow({ checked: askCfg.redact !== false, label: i18n('Remove API keys and addresses before sending'), onChange: (v) => edit(n => { n.ask = n.ask || {}; n.ask.redact = v; }, qaSummary) }))));
     }
 
+    function settingsGroup(id, title, summary, ...sections) {
+        return h('details', {
+            class: 'wb-settings-group',
+            open: (openGroups.get(id) ?? !app.isCompact?.()) || null,
+            onToggle: (event) => {
+                if (event.currentTarget.isConnected) openGroups.set(id, event.currentTarget.open);
+            },
+        },
+        h('summary', null, h('strong', { text: title }), h('span', { text: summary })),
+        h('div', { class: 'wb-settings-group-body' }, sections));
+    }
+
     function paint() {
         clear(el);
         liveSettings = JSON.parse(JSON.stringify(app.settings() || {}));
         const s = currentSettings();
         const aiSec = aiSection();
         const qaSec = qaSection();
+        const rules = listRules(app.suggestRuleProviders?.() || []);
         put(el,
             h('div', null, h('h2', { class: 'wb-h2', text: i18n('Settings') })),
-            aiSec,
-            promptSection(),
-            qaSec,
-            h('section', null,
-                sectionTitle(i18n('Window')),
+            settingsGroup('ai', i18n('Models and presets'), s.ai?.default?.connection || i18n('Follow the current connection'), aiSec, promptSection()),
+            settingsGroup('reading', i18n('What AI can read'), i18nFormat('${0} data sources allowed', sourceDefs().filter(src => s.ask?.sources?.[src.key] !== false).length), qaSec),
+            settingsGroup('window', i18n('Window and appearance'), i18n(s.defaultSize === 'large' ? 'Large window' : 'Small window'), h('section', null,
                 h('div', { class: 'wb-list' },
                     setRow(i18n('Corner entry'), i18n('Stays in the corner, shows prompt usage and to-do count. Click to open, drag to move'), checkRow({ checked: s.pill !== false, label: i18n('Show'), onChange: (v) => edit(n => { n.pill = v; }) })),
                     setRow(i18n('Workbench default size'), null, select([{ value: 'small', label: i18n('Small window') }, { value: 'large', label: i18n('Large window') }], s.defaultSize === 'large' ? 'large' : 'small', (v) => { const next = v === 'large' ? 'large' : 'small'; edit(n => { n.defaultSize = next; }); app.setWindowSize?.(next); paint(); }, { ariaLabel: i18n('Workbench default size') })),
                     setRow(i18n('Run panel'), null, checkRow({ checked: getRunDockPrefs().autoOpen !== false, label: i18n('Open automatically on run'), onChange: (v) => { setRunDockPrefs({ autoOpen: Boolean(v) }); paint(); } })),
                     setRow(i18n('Run panel default size'), null, select([{ value: 'small', label: i18n('Small window') }, { value: 'large', label: i18n('Large window') }], getRunDockPrefs().defaultSize === 'large' ? 'large' : 'small', (v) => { setRunDockPrefs({ defaultSize: v === 'large' ? 'large' : 'small' }); paint(); }, { ariaLabel: i18n('Run panel default size') })),
                     setRow(i18n('Shortcut'), i18n('Can also be opened from the wand menu'), select([{ value: 'alt+w', label: 'Alt + W' }, { value: '', label: i18n('No shortcut') }], s.hotkey ?? 'alt+w', (v) => edit(n => { n.hotkey = v; }), { ariaLabel: i18n('Shortcut') })),
-                    setRow(i18n('Window and entry position'), i18n('Drag the title bar to move, the bottom-right corner to resize, double-click the title bar to maximize'), button(i18n('Reset position'), () => { app.resetWindowPosition?.(); resetRunDockPosition(); app.toast(i18n('Window position restored')); }, { className: 'is-sm' })))),
-            rulesSection());
+                    setRow(i18n('Window and entry position'), i18n('Drag the title bar to move, the bottom-right corner to resize, double-click the title bar to maximize'), button(i18n('Reset position'), () => { app.resetWindowPosition?.(); resetRunDockPosition(); app.toast(i18n('Window position restored')); }, { className: 'is-sm' }))))),
+            settingsGroup('rules', i18n('Notification rules'), i18nFormat('${0} checks enabled', rules.filter(rule => s.rules?.[rule.id] ?? rule.defaultOn).length), rulesSection(rules)));
         aiSummary.bindScope(aiSec);
         aiSummary.update();
         qaSummary.bindScope(qaSec);
         qaSummary.update();
     }
 
-    function rulesSection() {
+    function rulesSection(rules) {
         const s = app.settings();
         const dismissedCount = Object.keys(s.dismissed || {}).length;
-        const rules = listRules(app.suggestRuleProviders?.() || []);
         return h('section', { id: 'wb-rules' },
             sectionTitle(i18n('Suggestions'), dismissedCount ? link(i18nFormat('Restore ${0} ignored', dismissedCount), () => edit(n => { n.dismissed = {}; })) : null),
             h('p', { class: 'wb-sub wb-rules-intro' }, i18n('These are fixed rules that check memory graph, orchestration, preset and character card data locally. '), h('b', { text: i18n('No AI call, no tokens spent') }), i18n('. Checked when the workbench opens and after every reply. The AI is only called when you click "Have the AI look".')),
@@ -447,6 +458,7 @@ export function createSettingsPage(app) {
     return {
         el,
         show(opts = {}) {
+            if (opts.scrollTo === 'rules') openGroups.set('rules', true);
             paint();
             ensureChoices();
             if (!prompts) loadPrompts();

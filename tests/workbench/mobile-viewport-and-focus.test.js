@@ -616,8 +616,9 @@ describe('workbench mobile viewport & preventScroll focus', () => {
         expect(body.scrollTop).toBe(250);
 
         // 2) Toggling "Apply automatically" while scrolled up must preserve scrollTop.
-        const autoApplyBox = page.el.querySelectorAll('.wb-composer-opts [role="checkbox"]')[1];
-        autoApplyBox.click();
+        const mode = page.el.querySelector('.wb-apply-mode');
+        mode.value = mode.value === 'automatic' ? 'review' : 'automatic';
+        mode.dispatchEvent(new Event('change'));
         await flush();
         expect(body.scrollTop).toBe(250);
 

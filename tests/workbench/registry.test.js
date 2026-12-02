@@ -360,7 +360,7 @@ describe('workbench index bootstrap', () => {
         });
         await openWorkbench({ page: 'ai', ws: 'memory', scope: 'character' });
         expect(document.querySelector('.wbench .wb-win').hidden).toBe(false);
-        expect(document.querySelector('.wb-tab[aria-selected="true"]').textContent).toContain('AI iteration');
+        expect(document.querySelector('.wb-tab[aria-selected="true"]').textContent).toContain('AI edits');
         expect(memoryMountedOpts).toEqual([]);
 
         // openWorkbench({ ws: 'memory', subview: 'nodes', focusId: 'n1' }) mounts the workspace directly with opts

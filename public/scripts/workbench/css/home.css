@@ -41,3 +41,29 @@
 .wbench.is-compact .wb-budget-warn { margin-left: 0; width: 100%; }
 .wbench.is-compact .wb-tip { flex-wrap: wrap; }
 .wbench.is-compact .wb-tip-acts { width: 100%; padding-left: 18px; }
+
+.wbench .wb-budget > summary { cursor: pointer; font-weight: 600; }
+.wbench .wb-budget-recalc { display: flex; justify-content: flex-end; margin: 8px 0; }
+.wbench .wb-tool-row { display: none; }
+.wbench.is-compact .wb-cards { gap: 0; border: 1px solid var(--wb-border); border-radius: var(--wb-r); }
+.wbench.is-compact .wb-card { display: block; padding: 0; border: 0; border-radius: 0; background: transparent; }
+.wbench.is-compact .wb-card + .wb-card { border-top: 1px solid var(--wb-border); }
+.wbench.is-compact .wb-card::before,
+.wbench.is-compact .wb-card > :not(.wb-tool-row) { display: none; }
+.wbench.is-compact .wb-tool-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 48px;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: var(--wb-r);
+    background: transparent;
+    color: var(--wb-text);
+    text-align: start;
+}
+.wbench.is-compact button.wb-tool-row { cursor: pointer; }
+.wbench.is-compact button.wb-tool-row:hover { background: var(--wb-hover); }
+.wbench.is-compact .wb-tool-text { display: grid; flex: 1; min-width: 0; }
+.wbench.is-compact .wb-tool-row .wb-card-by { color: var(--wb-muted); }

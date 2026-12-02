@@ -96,19 +96,40 @@
 .wbench.is-compact .wb-chat-head { flex-wrap: wrap; }
 .wbench.is-compact .wb-chat-head .lw-ibtn,
 .wbench.is-compact .wb-composer .wb-send { min-width: 44px; min-height: 44px; }
-.wbench.is-compact .wb-ws-seg {
-    order: 3;
-    width: 100%;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
+.wbench .wb-edit-choices { display: contents; }
+.wbench .wb-edit-target { display: none; }
+.wbench.is-compact .wb-edit-target {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    gap: 8px;
+    padding: 5px 9px;
+    border: 1px solid var(--wb-border);
+    border-radius: var(--wb-r);
+    background: var(--wb-surface);
+    color: var(--wb-text);
+    text-align: start;
+    cursor: pointer;
 }
-.wbench.is-compact .wb-ws-seg::-webkit-scrollbar { display: none; }
-.wbench.is-compact .wb-ws-seg .lw-seg-btn,
-.wbench.is-compact .wb-ws-seg .wb-seg-btn { flex: none; justify-content: center; }
-.wbench.is-compact .wb-scope-note { display: none; }
+.wbench.is-compact .wb-edit-target-text { display: grid; min-width: 0; }
+.wbench.is-compact .wb-edit-target-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wbench.is-compact .wb-edit-target-text > span { color: var(--wb-muted); font-size: 12px; }
+.wbench.is-compact .wb-edit-choices { display: none; }
+.wbench.is-compact .is-choosing .wb-edit-choices {
+    order: 4;
+    display: grid;
+    flex: 1 0 100%;
+    gap: 6px;
+    max-height: min(195px, 38dvh);
+    overflow: auto;
+}
+.wbench.is-compact .wb-edit-choices .wb-ws-seg,
+.wbench.is-compact .wb-edit-choices .wb-scope-seg { flex-wrap: wrap; }
+.wbench.is-compact .wb-edit-choices .lw-seg-btn { min-height: 38px; }
+.wbench.is-compact .wb-scope-note { white-space: normal; }
 .wbench.is-compact .wb-scope-seg .lw-seg-btn span,
 .wbench.is-compact .wb-scope-seg .wb-seg-btn span { max-width: 150px; }
 .wbench.is-compact .wb-iter-preview,
@@ -118,3 +139,6 @@
 .wbench.is-compact .is-preview-open .wb-chat-body,
 .wbench.is-compact .is-preview-open .wb-composer { display: none; }
 .wbench.is-compact .is-preview-open .wb-iter-preview { display: block; flex: 1; width: auto; border-left: 0; border-top: 1px solid var(--wb-border); }
+
+.wbench .wb-composer .wb-apply-mode { width: auto; max-width: 100%; min-height: 36px; }
+.wbench.is-compact.is-short .wb-composer .wb-apply-mode { min-height: 32px; }

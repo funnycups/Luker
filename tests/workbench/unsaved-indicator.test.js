@@ -118,7 +118,7 @@ describe('Workbench shell unsaved-changes visibility', () => {
         expect(pill.querySelector('.wb-pill-unsaved')).not.toBeNull();
 
         // Switching away from dirty workspace shows amber warn toast with action to jump back
-        tabOf('Overview').click();
+        tabOf('Home').click();
         const toast = host.querySelector('.wb-toast');
         expect(toast.hidden).toBe(false);
         expect(toast.classList.contains('is-warn')).toBe(true);
@@ -143,7 +143,7 @@ describe('Workbench shell unsaved-changes visibility', () => {
         expect(tabOf('Memory graph').querySelector('.wb-tab-dirty')).toBeNull();
         expect(pill.classList.contains('has-unsaved')).toBe(false);
         toast.hidden = true;
-        tabOf('Overview').click();
+        tabOf('Home').click();
         expect(toast.hidden).toBe(true);
     });
 });

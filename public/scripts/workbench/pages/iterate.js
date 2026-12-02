@@ -11,10 +11,10 @@
 // views or hijack active sessions.
 
 import { i18n, i18nFormat, listSeparator } from '../i18n.js';
-import { h, put, clear, relativeTime, copyText, scrollChildIntoView } from '../../lens-shared/util.js';
+import { h, put, clear, relativeTime, copyText } from '../../lens-shared/util.js';
 import { confirmDialog } from '../../lens-shared/ui.js';
 import { icon } from '../icons.js';
-import { button, iconButton, checkRow, segmented, dot, msgActions, loading } from '../ui/components.js';
+import { button, iconButton, checkRow, segmented, select, dot, msgActions, loading } from '../ui/components.js';
 import { createChatScrollController } from '../ui/chat-scroll.js';
 import { renderMarkdown } from '../ui/markdown.js';
 import { changeList } from '../ui/change-list.js';
@@ -203,14 +203,14 @@ function shallowTupleEqual(a, b) {
 export function createIteratePage(app) {
     const store = app.sessions;
     const sess = h('aside', { class: 'wb-sess' });
-    const head = h('div', { class: 'wb-chat-head' });
+    const head = h('div', { class: 'wb-chat-head wb-edit-head' });
     const controlsSlot = h('div', { class: 'wb-iter-controls', hidden: true });
     const body = h('div', { class: 'wb-chat-body' });
     const bodyScroll = createChatScrollController(body);
     const input = h('textarea', {
         class: 'wb-input',
         rows: 1,
-        placeholder: i18n('What should change? Just describe it in your own words'),
+        placeholder: i18n('What should change?'),
         'aria-label': i18n('Tell the AI what to change'),
     });
     const sendBtn = button(i18n('Send'), () => send(), { iconName: 'send', className: 'is-primary wb-send' });
@@ -227,8 +227,8 @@ export function createIteratePage(app) {
         composer,
         chips,
         attachmentTray.trayEl,
-        h('div', { class: 'wb-input-row' }, attachmentTray.attachButton, attachmentTray.fileInput, input, sendBtn),
         opts,
+        h('div', { class: 'wb-input-row' }, attachmentTray.attachButton, attachmentTray.fileInput, input, sendBtn),
     );
     const chat = h('section', { class: 'wb-chat' }, head, body, composer);
     const previewPane = h('aside', { class: 'wb-iter-preview', hidden: true });
@@ -260,7 +260,7 @@ export function createIteratePage(app) {
     let previewDeps = null;
     let headDeps = null;
     let bodyDeps = null;
-    let lastCenteredWs = '';
+    let editChoicesOpen = false;
 
     // Saved copies per target+scope key: { base, target, title }
     const work = new Map();
@@ -771,6 +771,12 @@ export function createIteratePage(app) {
         }
     }
 
+    function setEditChoicesOpen(open) {
+        editChoicesOpen = open;
+        head.classList.toggle('is-choosing', open);
+        head.querySelector('.wb-edit-target')?.setAttribute('aria-expanded', String(open));
+    }
+
     function paintHead({ force = true } = {}) {
         const targets = getTargets();
         const locale = getCtx()?.getCurrentLocale?.() || '';
@@ -785,7 +791,7 @@ export function createIteratePage(app) {
                 h('span', { class: 'wb-chat-title', text: i18n('AI iteration') }));
             controlsSlot.hidden = true;
             headDeps = nextHeadDeps;
-            lastCenteredWs = '';
+            setEditChoicesOpen(false);
             return;
         }
         if (!targets.some(t => t.id === ws)) ws = targets[0].id;
@@ -826,7 +832,7 @@ export function createIteratePage(app) {
             paintControls();
             return;
         }
-        const prevWsSegLeft = head.querySelector('.wb-ws-seg')?.scrollLeft ?? 0;
+        const targetHadFocus = document.activeElement === head.querySelector('.wb-edit-target');
         clear(head);
 
         const scopeOptions = [
@@ -860,68 +866,71 @@ export function createIteratePage(app) {
             },
         ];
 
+        const selectedScope = scopeOptions.find(option => option.value === scope);
+        const targetToggle = h('button', {
+            type: 'button',
+            class: 'wb-edit-target',
+            'aria-expanded': String(editChoicesOpen),
+            onClick: () => setEditChoicesOpen(!editChoicesOpen),
+        },
+        h('span', { class: 'wb-edit-target-text' },
+            h('strong', { text: targetLabel(t) }),
+            selectedScope ? h('span', { text: selectedScope.label }) : null),
+        icon('chevronDown', { size: 14 }));
         put(head,
             iconButton('list', i18n('Chat list'), () => { sessOpen = true; paintSessions(); }, { className: 'wb-src-toggle' }),
-            segmented(
-                targets.map(item => ({
-                    value: item.id,
-                    label: targetLabel(item),
-                    tone: item.tone || item.id,
-                    disabled: locked && item.id !== ws,
-                })),
-                ws,
-                (v) => {
-                    void reviews.complete();
-                    selectionVersion++;
-                    ws = v;
-                    userPickedScope = false;
-                    session = null;
-                    fixScope();
-                    activeScopeKey = currentScopeKey();
-                    paintAll();
-                    void refreshSessions();
-                },
-                { ariaLabel: i18n('Which workbench to edit'), className: 'wb-ws-seg' },
-            ),
-            scopeOptions.some(o => !o.hidden) ? segmented(
-                scopeOptions,
-                scope,
-                (v) => {
-                    void reviews.complete();
-                    selectionVersion++;
-                    scope = v;
-                    userPickedScope = true;
-                    session = null;
-                    activeScopeKey = currentScopeKey();
-                    paintAll();
-                    void refreshSessions();
-                },
-                { ariaLabel: i18n('Which copy to edit'), className: 'wb-scope-seg' },
-            ) : null,
-            controlsSlot,
+            targetToggle,
+            h('div', { class: 'wb-edit-choices' },
+                segmented(
+                    targets.map(item => ({
+                        value: item.id,
+                        label: targetLabel(item),
+                        tone: item.tone || item.id,
+                        disabled: locked && item.id !== ws,
+                    })),
+                    ws,
+                    (v) => {
+                        void reviews.complete();
+                        selectionVersion++;
+                        ws = v;
+                        userPickedScope = false;
+                        session = null;
+                        fixScope();
+                        activeScopeKey = currentScopeKey();
+                        paintAll();
+                        void refreshSessions();
+                    },
+                    { ariaLabel: i18n('Which workbench to edit'), className: 'wb-ws-seg' },
+                ),
+                scopeOptions.some(o => !o.hidden) ? segmented(
+                    scopeOptions,
+                    scope,
+                    (v) => {
+                        void reviews.complete();
+                        selectionVersion++;
+                        scope = v;
+                        userPickedScope = true;
+                        session = null;
+                        activeScopeKey = currentScopeKey();
+                        paintAll();
+                        void refreshSessions();
+                    },
+                    { ariaLabel: i18n('Which copy to edit'), className: 'wb-scope-seg' },
+                ) : null,
+                controlsSlot,
+                h('span', { class: 'wb-scope-note', text: noteText })),
+
             typeof t.renderPreview === 'function' ? iconButton('eye', i18n('Preview'), async () => {
                 if (!await ensureWork()) return;
                 previewOpen = !previewOpen;
                 el.classList.toggle('is-preview-open', previewOpen);
                 paintHead();
                 paintPreview();
-            }, { className: 'wb-preview-toggle', pressed: previewOpen }) : null,
-            h('span', { class: 'wb-scope-note', text: noteText }));
+            }, { className: 'wb-preview-toggle', pressed: previewOpen }) : null);
 
         paintControls();
         headDeps = nextHeadDeps;
-        const seg = head.querySelector('.wb-ws-seg');
-        if (seg) {
-            if (ws === lastCenteredWs) {
-                seg.scrollLeft = prevWsSegLeft;
-            } else if (app.isCompact?.()) {
-                lastCenteredWs = ws;
-                globalThis.requestAnimationFrame?.(() => {
-                    const currentSeg = head.querySelector('.wb-ws-seg');
-                    scrollChildIntoView(currentSeg, currentSeg?.querySelector('[aria-pressed="true"]'), { inline: 'center' });
-                });
-            }
-        }
+        if (targetHadFocus) targetToggle.focus({ preventScroll: true });
     }
 
     // ----- body -----------------------------------------------------------
@@ -1002,9 +1011,7 @@ export function createIteratePage(app) {
                     icon('spark', { size: 28 }),
                     h('b', { text: i18nFormat('Edit ${0} with AI', targetName()) }),
                     h('div', {
-                        text: loadError || (w
-                            ? i18nFormat('Editing: ${0}. Say what you do not like. The AI puts its edits in a change list, and you tick what to apply.', w.title)
-                            : i18n('Say what you do not like. The AI puts its edits in a change list, and you tick what to apply.')),
+                        text: loadError || w?.title || '',
                     })));
             }
             if (session?.forkedFrom) {
@@ -1342,7 +1349,6 @@ export function createIteratePage(app) {
                 changes,
                 state: turn.state || 'pending',
                 target: turn.target || '',
-                note: app.settings().reviewChanges !== false ? '' : i18n('Applied automatically. You can undo it in Change history'),
                 onApply: (keys) => apply(owner, index, keys),
                 onDiscard: () => discard(owner, index),
                 onUndo: turn.historyId && app.history.canUndo(turn.historyId) ? () => undoTurn(owner, index) : null,
@@ -1359,22 +1365,24 @@ export function createIteratePage(app) {
         const chipList = t
             ? (typeof t.chips === 'function' ? t.chips() : (Array.isArray(t.chips) ? t.chips : (DEFAULT_CHIPS[t.id]?.() || [])))
             : [];
-        put(chips, chipList.map(c => h('button', { type: 'button', class: 'wb-chip', onClick: () => { input.value = c; grow(); input.focus({ preventScroll: true }); } }, c)));
+        chips.hidden = currentBusy() || Boolean(session?.turns?.length) || !chipList.length;
+        put(chips, chipList.slice(0, 2).map(c => h('button', { type: 'button', class: 'wb-chip', onClick: () => { input.value = c; grow(); input.focus({ preventScroll: true }); } }, c)));
         clear(opts);
         const s = app.settings();
         const busy = currentBusy();
         put(opts,
             checkRow({ checked: withReply, label: i18n('Include the latest reply'), onChange: (v) => { withReply = v; } }),
-            checkRow({
-                checked: s.reviewChanges === false,
-                label: i18n('Apply automatically'),
-                onChange: (v) => {
-                    const n = clone(app.settings());
-                    n.reviewChanges = !v;
-                    app.saveSettings(n);
-                    paintBody({ scroll: 'preserve' });
-                },
-            }));
+            select([
+                { value: 'review', label: i18n('Review edits first') },
+                { value: 'automatic', label: i18n('Apply automatically') },
+            ], s.reviewChanges === false ? 'automatic' : 'review', (mode) => {
+                const next = clone(app.settings());
+                next.reviewChanges = mode === 'review';
+                app.saveSettings(next);
+                paintBody({ scroll: 'preserve' });
+                paintOpts();
+                opts.querySelector('.wb-apply-mode')?.focus({ preventScroll: true });
+            }, { ariaLabel: i18n('Edit application mode'), className: 'wb-apply-mode', disabled: busy }));
         sendBtn.disabled = busy;
         input.disabled = busy;
         attachmentTray.setDisabled(busy);
@@ -1500,6 +1508,7 @@ export function createIteratePage(app) {
         const startingSession = session;
         const runWs = runTargetObj.id;
         const runScope = scope;
+        const applyAutomatically = app.settings().reviewChanges === false;
         const runScopeOpts = sessionScopes.get(startingSession?.id) || scopeOptsFor(runScope) || { scope: 'global' };
         const runKey = keyOf(runWs, runScope);
         const runScopeKey = currentScopeKey(runWs, runScope);
@@ -1510,6 +1519,7 @@ export function createIteratePage(app) {
         let ownerId = startingSession?.id || '';
         if (ownerId) pendingSessions.add(ownerId);
         else pendingNewSelection = selection;
+        setEditChoicesOpen(false);
         paintOpts();
 
         let runId = '';
@@ -1700,7 +1710,7 @@ export function createIteratePage(app) {
                 turns: [...latest.turns, turn],
                 ...(nextMessages ? { messages: nextMessages } : {}),
             });
-            if (turn.changes?.length && app.settings().reviewChanges === false && updatedSession) {
+            if (turn.changes?.length && applyAutomatically && updatedSession) {
                 await apply(ownerId, updatedSession.turns.length - 1, turn.changes.map(c => c.key));
             }
             return { persisted: turnPersisted };
@@ -2460,6 +2470,11 @@ export function createIteratePage(app) {
             return s ? { pending: pendingOf(s), sessionTitle: s.title, sessionId: s.id } : null;
         },
         onEscape() {
+            if (editChoicesOpen && app.isCompact?.()) {
+                setEditChoicesOpen(false);
+                head.querySelector('.wb-edit-target')?.focus({ preventScroll: true });
+                return true;
+            }
             if (sessOpen) { sessOpen = false; paintSessions(); return true; }
             const run = currentRun();
             if (run) { run.abort?.abort(); return true; }
@@ -2469,6 +2484,7 @@ export function createIteratePage(app) {
             paintPreview();
         },
         onCollapse() {
+            setEditChoicesOpen(false);
             loadedSessionsScopeKey = '';
             return reviews.complete();
         },

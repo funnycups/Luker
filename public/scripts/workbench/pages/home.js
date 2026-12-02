@@ -13,6 +13,7 @@ export function createHomePage(app) {
     const el = h('div', { class: 'wb-page' });
     const openWhy = new Set();
     let lastPaintSignature = null;
+    let budgetOpen = false;
 
     function computePaintSignature(snap) {
         const snapPart = snap ? (() => { const { at: _at, ...rest } = snap; return rest; })() : null;
@@ -29,40 +30,38 @@ export function createHomePage(app) {
         }
         lastPaintSignature = sig;
         clear(el);
-        const chat = snap?.chat;
-        put(el, h('div', null,
-            h('h2', { class: 'wb-h2', text: i18n('Overview') }),
-            h('p', { class: 'wb-sub', text: chat?.label ? i18nFormat('${0}. What takes up space and what needs attention are all here.', chat.label) : i18n('No chat open. Open one to see prompt usage and suggestions here.') })));
+        put(el, h('h2', { class: 'wb-h2', text: i18n('Home') }));
         if (!snap) {
-            put(el, app.loadError() ? h('p', { class: 'wb-note', text: i18nFormat('Failed to read: ${0}', app.loadError()) }) : loading());
+            put(el, app.loadError() ? h('p', { class: 'wb-note', text: i18nFormat('Failed to read: ${0}', app.loadError()) }) : loading(), cardsSection({}));
             return;
         }
-        put(el, budgetCard(snap), todoSection(), cardsSection(snap));
+        put(el, todoSection(), cardsSection(snap), snap.budget ? budgetCard(snap) : null);
     }
 
     function budgetCard(snap) {
         const b = snap.budget;
-        const head = sectionTitle(i18n('How much each part took in the latest prompt'), link(i18n('Recalculate'), () => app.reload(), { iconName: 'refresh' }));
-        if (!b) {
-            return h('section', { class: 'wb-budget' }, head,
-                h('p', { class: 'wb-note', text: i18n('No data yet. After a reply is generated, this shows how many tokens the preset, character card, world books, memory graph and chat history each take (chat completion APIs only).') }));
-        }
         const note = budgetNote(b, b.memoryHistory || []);
-        return h('section', { class: 'wb-budget' }, head,
-            h('div', { class: 'wb-budget-top' },
-                h('span', { class: 'wb-budget-total', text: formatTokens(b.total) }),
-                b.max ? h('span', { class: 'wb-budget-of', text: i18nFormat('/ context ${0} tokens', formatTokens(b.max)) }) : null,
-                note ? h('span', { class: 'wb-budget-warn', text: note }) : null),
-            h('div', { class: 'wb-bar', role: 'img', 'aria-label': b.parts.map(p => `${p.label} ${formatTokens(p.tokens)}`).join('，') },
-                b.parts.map(p => h('span', { style: { flexGrow: String(p.tokens), background: `var(--wb-t-${p.key})` }, title: `${p.label} ${p.tokens} token` }))),
-            h('div', { class: 'wb-legend' }, b.parts.map(p => h('span', null,
-                h('i', { style: { background: `var(--wb-t-${p.key})` } }), p.label, h('b', { text: formatTokens(p.tokens) })))));
+        return h('details', {
+            class: 'wb-budget',
+            open: budgetOpen || null,
+            onToggle: (event) => { budgetOpen = event.currentTarget.open; },
+        },
+        h('summary', { text: i18n('Prompt breakdown') }),
+        h('div', { class: 'wb-budget-recalc' }, link(i18n('Recalculate'), () => app.reload(), { iconName: 'refresh' })),
+        h('div', { class: 'wb-budget-top' },
+            h('span', { class: 'wb-budget-total', text: formatTokens(b.total) }),
+            b.max ? h('span', { class: 'wb-budget-of', text: i18nFormat('/ context ${0} tokens', formatTokens(b.max)) }) : null,
+            note ? h('span', { class: 'wb-budget-warn', text: note }) : null),
+        h('div', { class: 'wb-bar', role: 'img', 'aria-label': b.parts.map(p => `${p.label} ${formatTokens(p.tokens)}`).join('，') },
+            b.parts.map(p => h('span', { style: { flexGrow: String(p.tokens), background: `var(--wb-t-${p.key})` }, title: `${p.label} ${p.tokens} token` }))),
+        h('div', { class: 'wb-legend' }, b.parts.map(p => h('span', null,
+            h('i', { style: { background: `var(--wb-t-${p.key})` } }), p.label, h('b', { text: formatTokens(p.tokens) })))));
     }
 
     function todoSection() {
         const list = app.suggestions();
-        const head = sectionTitle(list.length ? i18nFormat('To do · ${0}', list.length) : i18n('To do'), link(i18n('Where suggestions come from'), () => app.go('settings', { scrollTo: 'rules' }), { iconName: 'info' }));
-        if (!list.length) return h('section', null, head, h('p', { class: 'wb-note', text: i18n('Nothing to do right now.') }));
+        if (!list.length) return null;
+        const head = sectionTitle(i18nFormat('To do · ${0}', list.length), link(i18n('Where suggestions come from'), () => app.go('settings', { scrollTo: 'rules' }), { iconName: 'info' }));
         return h('section', null, head, h('div', { class: 'wb-tips' }, list.map(tip)));
     }
 
@@ -154,7 +153,16 @@ export function createHomePage(app) {
         const askBtn = (ws) => button(i18n('Ask AI'), () => app.go('ai', { ws }), { iconName: 'spark' });
         const wsBtn = (ws) => button(i18nFormat('Open the ${0}', ws.title || ws.id), () => app.open({ ws: ws.id }), { iconName: 'lens', className: 'is-ghost' });
 
-        const card = (tone, iconName, name, by, pill, stats, acts) => h('article', { class: 'wb-card', style: { '--tone': `var(--wb-t-${tone})` } },
+        const card = (tone, iconName, name, by, pill, stats, acts, open) => h('article', { class: 'wb-card', style: { '--tone': `var(--wb-t-${tone})` } },
+            h(open ? 'button' : 'div', {
+                class: 'wb-tool-row',
+                ...(open ? { type: 'button', onClick: open } : {}),
+            },
+            h('span', { class: 'wb-card-icon' }, icon(iconName, { size: 17 })),
+            h('span', { class: 'wb-tool-text' },
+                h('span', { class: 'wb-card-name', text: name }),
+                by ? h('span', { class: 'wb-card-by', text: by }) : null),
+            open ? icon('chevronRight') : null),
             h('div', { class: 'wb-card-head' },
                 h('span', { class: 'wb-card-icon' }, icon(iconName, { size: 17 })),
                 h('div', { class: 'wb-card-title' }, h('div', { class: 'wb-card-name', text: name }), h('div', { class: 'wb-card-by', text: by })),
@@ -165,35 +173,49 @@ export function createHomePage(app) {
         const items = [];
         const workspaces = app.workspaces?.() || [];
         const workspaceById = new Map(workspaces.map(w => [w.id, w]));
+        const described = new Set();
+        const editTargets = new Set((app.iterateTargets?.() || []).map(target => target.id));
 
         for (const provider of app.askProviders?.() || []) {
             const pSnap = snap.providers?.[provider.id];
+            const workspace = workspaceById.get(provider.id);
+            const open = workspace ? () => app.open({ ws: workspace.id }) : null;
             if (typeof provider.renderHomeCard === 'function') {
-                const desc = provider.renderHomeCard(pSnap, { snap, warn, status, askBtn, wsBtn, workspace: workspaceById.get(provider.id) });
+                const desc = provider.renderHomeCard(pSnap, { snap, warn, status, askBtn, wsBtn, workspace });
                 if (desc) {
-                    items.push(card(desc.tone || 'other', desc.iconName || 'mark', desc.name || provider.label || provider.id, desc.by || '', desc.pill || status(desc.tone || provider.id, Boolean(pSnap)), desc.stats || [], desc.acts || []));
+                    described.add(provider.id);
+                    const edit = pSnap && editTargets.has(provider.id) ? () => app.go('ai', { ws: provider.id }) : null;
+                    items.push(card(
+                        desc.tone || 'other', desc.iconName || 'mark', desc.name || provider.label || provider.id,
+                        desc.by || '', desc.pill || status(desc.tone || provider.id, Boolean(pSnap)),
+                        desc.stats || [], desc.acts || [], open || edit,
+                    ));
                 }
             } else if (pSnap) {
+                described.add(provider.id);
                 const tone = provider.tone || 'other';
-                const ws = workspaceById.get(provider.id);
-                items.push(card(tone, provider.icon || 'mark', provider.label || provider.id, pSnap.subtitle || '', status(tone, true), pSnap.stats || [], [ws ? wsBtn(ws) : null]));
+                items.push(card(tone, provider.icon || 'mark', provider.label || provider.id, pSnap.subtitle || '', status(tone, true), pSnap.stats || [], [workspace ? wsBtn(workspace) : null], open));
             }
+        }
+
+        for (const workspace of workspaces) {
+            if (described.has(workspace.id)) continue;
+            items.push(card(workspace.tone || 'other', typeof workspace.icon === 'string' ? workspace.icon : 'mark', workspace.title || workspace.id, '', null, [], [wsBtn(workspace)], () => app.open({ ws: workspace.id })));
         }
 
         items.push(
             card('preset', 'preset', i18n('Preset'), p?.name || i18n('Chat completion preset'), status('preset', Boolean(p)),
                 p ? [[i18n('Enabled entries'), String(p.prompts.filter(x => x.enabled).length)], snap.budget ? [i18n('Prompt usage'), formatTokens(snap.budget.parts.find(x => x.key === 'preset')?.tokens || 0)] : null] : [],
-                [p ? askBtn('preset') : null]),
+                [p ? askBtn('preset') : null], p ? () => app.go('ai', { ws: 'preset' }) : null),
             card('card', 'card', i18n('Character card'), c?.name ? `${c.name}${c.books?.length ? i18nFormat(' · ${0} world books', c.books.length) : ''}` : i18n('No character card selected'), c?.name ? (warn('card') ? pillTag(i18n('To confirm'), 'warn') : pillTag(i18n('All good'), 'ok')) : pillTag(i18n('None selected'), ''),
                 c?.name && snap.budget ? [[i18n('Card description'), formatTokens(snap.budget.parts.find(x => x.key === 'card')?.tokens || 0)], [i18n('World book'), formatTokens(snap.budget.parts.find(x => x.key === 'world')?.tokens || 0)]] : [],
-                [c?.name ? askBtn('card') : null]),
+                [c?.name ? askBtn('card') : null], c?.name ? () => app.go('ai', { ws: 'card' }) : null),
             card('world', 'world', i18n('World book'), wb.length ? i18nFormat('${0} books · ${1}${2}', wb.length, wb.slice(0, 2).join(listSeparator()), wb.length > 2 ? i18n(' etc.') : '') : i18n('No active world books'), wb.length ? pillTag(i18n('All good'), 'ok') : pillTag(i18n('Not present'), ''),
                 snap.budget ? [[i18n('Injected this time'), formatTokens(snap.budget.parts.find(x => x.key === 'world')?.tokens || 0)]] : [],
-                [wb.length ? askBtn('world') : null]),
+                [wb.length ? askBtn('world') : null], wb.length ? () => app.go('ai', { ws: 'world' }) : null),
         );
 
-        const heading = items.length === 5 ? i18n('Five workbenches') : i18n('Workbenches');
-        return h('section', null, sectionTitle(heading), h('div', { class: 'wb-cards' }, items));
+        return h('section', null, sectionTitle(i18n('Tools')), h('div', { class: 'wb-cards' }, items));
     }
 
     return {
