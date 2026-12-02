@@ -1,0 +1,440 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Unified collapsible grouped preset selector — dual-themed for Classic ST & Workbench/Lens. */
+
+.luker-gpselect {
+    position: relative;
+    display: inline-flex;
+    align-items: stretch;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.luker-gpselect.flex1 {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+#luker_manage_bound_presets_dialog .luker-gpselect:has(> .luker-mbp-add-select) {
+    flex: 1 1 15em;
+    min-width: 0;
+}
+
+@media (max-width: 720px) {
+    #luker_manage_bound_presets_dialog .luker-gpselect:has(> .luker-mbp-add-select) {
+        flex: 0 0 auto;
+        width: 100%;
+    }
+}
+
+.luker-gpselect-native {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 1px !important;
+    height: 1px !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+    overflow: hidden !important;
+    clip-path: inset(50%) !important;
+}
+
+/* ---- Trigger button (Classic ST default theme) ---- */
+.luker-gpselect-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    min-height: 30px;
+    padding: 4px 8px;
+    margin: 0;
+    box-sizing: border-box;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.25));
+    border-radius: 5px;
+    background-color: var(--black30a, rgba(0, 0, 0, 0.3));
+    color: var(--SmartThemeBodyColor, inherit);
+    font: inherit;
+    font-size: inherit;
+    line-height: 1.3;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.luker-gpselect-trigger:hover:not(:disabled) {
+    border-color: var(--SmartThemeQuoteColor, var(--SmartThemeBorderColor));
+}
+
+.luker-gpselect-trigger:focus-visible,
+.luker-gpselect.is-open .luker-gpselect-trigger {
+    outline: none;
+    border-color: var(--SmartThemeQuoteColor, #3fd0b4);
+}
+
+.luker-gpselect-trigger:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.luker-gpselect-trigger__label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.luker-gpselect-trigger__caret {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    opacity: 0.7;
+    transition: transform 140ms ease;
+}
+
+.luker-gpselect.is-open .luker-gpselect-trigger__caret {
+    transform: rotate(180deg);
+}
+
+/* ---- Behavior-summary visual mirroring from hidden native <select> ---- */
+.luker-gpselect:has(> .luker-gpselect-native.luker-bsum-field-dormant) .luker-gpselect-trigger {
+    opacity: 0.6;
+    transition: opacity var(--lw-dur, 160ms) var(--lw-ease, ease);
+}
+
+.luker-gpselect:has(> .luker-gpselect-native.luker-bsum-field-linked) .luker-gpselect-trigger {
+    outline: 1.5px solid var(--lw-accent, var(--SmartThemeQuoteColor, #3fd0b4));
+    outline-offset: 2px;
+    border-radius: var(--lw-r-xs, 4px);
+    background-color: var(--lw-accent-soft, rgba(63, 208, 180, 0.08));
+}
+
+.luker-gpselect:has(> .luker-gpselect-native.luker-bsum-field-pulse) .luker-gpselect-trigger {
+    animation: luker-bsum-pulse 1200ms var(--lw-ease, ease-out);
+    border-radius: var(--lw-r-xs, 4px);
+}
+
+/* ---- Floating panel (Classic ST default theme) ---- */
+.luker-gpselect-panel {
+    inset: auto;
+    margin: 0;
+    padding: 0;
+    position: fixed;
+    z-index: 2147483000;
+    pointer-events: auto;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.25));
+    border-radius: 6px;
+    background-color: var(--SmartThemeBlurTintColor, #1c1d22);
+    color: var(--SmartThemeBodyColor, #e8e8ec);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+    overflow: hidden;
+    font-size: 13px;
+}
+
+.luker-gpselect-search {
+    flex: none;
+    position: relative;
+    display: flex;
+    align-items: center;
+    padding: 6px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+}
+
+.luker-gpselect-search__input {
+    width: 100%;
+    min-width: 0;
+    height: 30px;
+    padding: 0 26px 0 8px;
+    margin: 0;
+    box-sizing: border-box;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    border-radius: 4px;
+    background-color: var(--black30a, rgba(0, 0, 0, 0.28));
+    color: inherit;
+    font: inherit;
+    font-size: 12.5px;
+    outline: none;
+}
+
+.luker-gpselect-search__input:focus {
+    border-color: var(--SmartThemeQuoteColor, #3fd0b4);
+}
+
+.luker-gpselect-search__input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+.luker-gpselect-search__clear {
+    position: absolute;
+    right: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.7;
+    cursor: pointer;
+}
+
+.luker-gpselect-search__clear[hidden] {
+    display: none;
+}
+
+.luker-gpselect-search__clear:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.luker-gpselect-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: 4px 0;
+}
+
+.luker-gpselect-divider {
+    height: 1px;
+    margin: 4px 8px;
+    background: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+    opacity: 0.65;
+}
+
+.luker-gpselect-group,
+.luker-gpselect-option {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 30px;
+    padding: 5px 10px;
+    margin: 0;
+    box-sizing: border-box;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.luker-gpselect-group {
+    padding-inline-start: calc(10px + var(--gp-depth, 0) * 16px);
+    font-weight: 600;
+    opacity: 0.9;
+}
+
+.luker-gpselect-group:hover,
+.luker-gpselect-group[data-active="true"] {
+    background-color: rgba(255, 255, 255, 0.08);
+    opacity: 1;
+}
+
+.luker-gpselect-group__chevron {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    opacity: 0.72;
+    transition: transform 140ms ease;
+}
+
+.luker-gpselect-group.is-expanded .luker-gpselect-group__chevron {
+    transform: rotate(90deg);
+}
+
+.luker-gpselect-group__name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.luker-gpselect-group__count {
+    flex: none;
+    font-size: 0.85em;
+    font-weight: 400;
+    opacity: 0.65;
+}
+
+.luker-gpselect-option.is-grouped {
+    padding-inline-start: calc(14px + var(--gp-depth, 0) * 16px);
+}
+
+.luker-gpselect-option:hover:not(:disabled),
+.luker-gpselect-option[data-active="true"] {
+    background-color: rgba(255, 255, 255, 0.1);
+}
+
+.luker-gpselect-option.is-selected {
+    background-color: rgba(63, 208, 180, 0.14);
+    font-weight: 500;
+}
+
+.luker-gpselect-option.is-missing .luker-gpselect-option__label {
+    font-style: italic;
+    opacity: 0.85;
+}
+
+.luker-gpselect-option:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.luker-gpselect-option__label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.luker-gpselect-option__check {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    color: var(--SmartThemeQuoteColor, #3fd0b4);
+}
+
+.luker-gpselect-empty {
+    padding: 12px 10px;
+    text-align: center;
+    font-size: 12.5px;
+    opacity: 0.65;
+}
+
+/* ---- Workbench & Lens surface theme (--lw-* tokens) ---- */
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-trigger {
+    height: 30px;
+    min-height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--lw-border-strong);
+    border-radius: var(--lw-r-sm);
+    background-color: var(--lw-surface);
+    color: var(--lw-text);
+    font-size: 12.5px;
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-trigger.is-follow {
+    color: var(--lw-faint);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-trigger:hover:not(:disabled) {
+    border-color: var(--lw-accent);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-trigger:focus-visible,
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect.is-open .luker-gpselect-trigger {
+    border-color: var(--lw-accent);
+    outline: none;
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock).is-compact .luker-gpselect-trigger {
+    height: 38px;
+    min-height: 38px;
+    padding: 0 10px;
+    font-size: 13px;
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-panel {
+    border: 1px solid var(--lw-border-strong);
+    border-radius: var(--lw-r, 8px);
+    background-color: var(--lw-surface);
+    color: var(--lw-text);
+    box-shadow: var(--lw-shadow-pop, 0 12px 28px rgba(0, 0, 0, 0.35));
+    font-size: 12.5px;
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-search {
+    border-bottom-color: var(--lw-border);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-search__input {
+    border-color: var(--lw-border-strong);
+    border-radius: var(--lw-r-sm);
+    background-color: var(--lw-bg);
+    color: var(--lw-text);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-search__input:focus {
+    border-color: var(--lw-accent);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-divider {
+    background-color: var(--lw-border);
+    opacity: 1;
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-group {
+    color: var(--lw-muted);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-group:hover,
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-group[data-active="true"],
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-option:hover:not(:disabled),
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-option[data-active="true"] {
+    background-color: var(--lw-hover);
+    color: var(--lw-text);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-option.is-selected {
+    background-color: var(--lw-accent-soft, rgba(63, 208, 180, 0.14));
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-option__check {
+    color: var(--lw-accent);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-group__count,
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-gpselect-empty {
+    color: var(--lw-faint);
+    opacity: 1;
+}
+
+/* ---- Touch target sizing ---- */
+@media (hover: none) and (pointer: coarse) {
+    .luker-gpselect-group,
+    .luker-gpselect-option {
+        min-height: 38px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+    }
+
+    .luker-gpselect-search__input {
+        height: 36px;
+        font-size: 14px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .luker-gpselect-trigger,
+    .luker-gpselect-trigger__caret,
+    .luker-gpselect-group__chevron,
+    .luker-gpselect:has(> .luker-gpselect-native.luker-bsum-field-dormant) .luker-gpselect-trigger {
+        transition: none;
+    }
+
+    .luker-gpselect:has(> .luker-gpselect-native.luker-bsum-field-pulse) .luker-gpselect-trigger {
+        animation: none;
+        outline: 2px solid var(--lw-accent, var(--SmartThemeQuoteColor, #3fd0b4));
+        outline-offset: 2px;
+    }
+}

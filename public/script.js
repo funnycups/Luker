@@ -22726,6 +22726,7 @@ jQuery(async function () {
             '.text_pole',
             '#toast-container',
             '.select2-dropdown',
+            '.luker-gpselect-panel',
         ];
 
         for (const id of forbiddenTargets) {

@@ -7,7 +7,7 @@
 import { h, clear, put, prefersReducedMotion, findLocalScrollContainer, scrollChildIntoView } from './util.js';
 
 const PLACEHOLDER_RE = /\$\{([^{}]+)\}/g;
-const FOCUSABLE_SELECTOR = 'input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE_SELECTOR = 'input:not([type="hidden"]):not(:disabled), select:not(:disabled):not(.luker-gpselect-native), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 // Matches @keyframes luker-bsum-pulse (1.2s) in public/css/luker-studio.css.
 const PULSE_DURATION_MS = 1200;
@@ -183,6 +183,10 @@ export function createExternalFieldFocuser() {
 
 function resolveFocusable(targetEl) {
     if (!(targetEl instanceof Element)) return null;
+    if (targetEl.classList?.contains('luker-gpselect-native')) {
+        const trigger = targetEl.closest('.luker-gpselect')?.querySelector(':scope > .luker-gpselect-trigger');
+        if (trigger instanceof Element && trigger.matches(FOCUSABLE_SELECTOR)) return trigger;
+    }
     if (targetEl.matches(FOCUSABLE_SELECTOR)) return targetEl;
     return targetEl.querySelector(FOCUSABLE_SELECTOR)
         || (targetEl.matches('input, select, textarea, button') ? targetEl : null);
@@ -403,6 +407,10 @@ export function createBehaviorSummary({
             for (const entry of entries) {
                 group.add(entry.control);
                 group.add(entry.highlight);
+                if (entry.control.classList?.contains('luker-gpselect-native')) {
+                    const gpWrapper = entry.control.closest('.luker-gpselect');
+                    if (gpWrapper) group.add(gpWrapper);
+                }
             }
             hoverGroupsCache.set(key, group);
         }

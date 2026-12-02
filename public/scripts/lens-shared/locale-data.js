@@ -40,6 +40,9 @@ const ZH_CN = {
     'Copied built-in preset to "${0}".': '已复制内置预设为「${0}」。',
     '${0} (custom)': '${0}（自定义）',
     '${0} (custom ${1})': '${0}（自定义 ${1}）',
+    'Search presets...': '搜索预设…',
+    'Clear search': '清除搜索',
+    'No matching presets': '没有匹配的预设',
 };
 
 const ZH_TW = {
@@ -77,6 +80,9 @@ const ZH_TW = {
     'Copied built-in preset to "${0}".': '已複製內建預設為「${0}」。',
     '${0} (custom)': '${0}（自訂）',
     '${0} (custom ${1})': '${0}（自訂 ${1}）',
+    'Search presets...': '搜尋預設…',
+    'Clear search': '清除搜尋',
+    'No matching presets': '沒有符合的預設',
 };
 
 export function registerLensSharedLocaleData(addLocaleData) {

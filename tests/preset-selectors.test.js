@@ -10,6 +10,10 @@ import {
     buildPluginPresetSelectOptions,
     renderPluginOpenAIPresetOptions,
     formatPluginPresetDisplayName,
+    getPresetGroups,
+    getOpenAIPresetGroups,
+    buildGroupedPresetModel,
+    buildPluginGroupedPresetModel,
 } from '../public/scripts/lens-shared/preset-selectors.js';
 
 describe('preset-selectors plugin built-in helpers', () => {
@@ -194,5 +198,206 @@ describe('preset-selectors plugin built-in helpers', () => {
 
         expect(formatPluginPresetDisplayName('', { translate }).text).toBe('默认（内置 plugin-only）');
         expect(formatPluginPresetDisplayName(CURRENT_PRESET_SENTINEL, { translate }).text).toBe('跟随当前主预设');
+    });
+});
+
+describe('preset-selectors grouped model helpers', () => {
+    test('getPresetGroups prefers context.presets.getGroups, falls back to PresetManager, and clones safely', () => {
+        const raw = [{ id: 'g1', name: 'RP', parentId: null, presets: ['Alpha'] }];
+        const ctxWithApi = {
+            presets: { getGroups: (api) => (api === 'openai' ? raw : []) },
+        };
+        const out = getOpenAIPresetGroups(ctxWithApi);
+        expect(out).toEqual([{ id: 'g1', name: 'RP', parentId: null, presets: ['Alpha'] }]);
+        out[0].presets.push('Mutated');
+        expect(raw[0].presets).toEqual(['Alpha']);
+
+        const ctxWithManagerOnly = {
+            getPresetManager: (api) => (api === 'kobold'
+                ? { getPresetGroups: () => [{ id: 'k1', name: 'Kobold', presets: ['K1'] }] }
+                : null),
+        };
+        expect(getPresetGroups(ctxWithManagerOnly, 'kobold')).toEqual([
+            { id: 'k1', name: 'Kobold', parentId: null, presets: ['K1'] },
+        ]);
+        expect(getPresetGroups(null, 'openai')).toEqual([]);
+    });
+
+    test('buildGroupedPresetModel nests groups, computes recursive totalCount, prunes empty branches, and builds ancestor map', () => {
+        const model = buildGroupedPresetModel({
+            pinned: [{ value: '', label: 'Default' }],
+            userItems: ['Loose', 'DeepPreset', 'MidPreset', 'OrphanItem'],
+            groups: [
+                { id: 'root', name: 'Fiction', parentId: null, presets: [] },
+                { id: 'mid', name: 'Fantasy', parentId: 'root', presets: ['MidPreset'] },
+                { id: 'leaf', name: 'Dark Fantasy', parentId: 'mid', presets: ['DeepPreset'] },
+                { id: 'empty-root', name: 'Empty Root', parentId: null, presets: ['NotInList'] },
+                { id: 'empty-child', name: 'Empty Child', parentId: 'empty-root', presets: [] },
+                { id: 'orphan', name: 'Orphan Folder', parentId: 'deleted-parent', presets: ['OrphanItem'] },
+            ],
+        });
+
+        expect(model.pinned).toEqual([{ value: '', label: 'Default' }]);
+        expect(model.ungrouped).toEqual([{ value: 'Loose', label: 'Loose' }]);
+        expect(model.groups).toEqual([
+            {
+                id: 'root',
+                name: 'Fiction',
+                depth: 0,
+                totalCount: 2,
+                items: [],
+                children: [
+                    {
+                        id: 'mid',
+                        name: 'Fantasy',
+                        depth: 1,
+                        totalCount: 2,
+                        items: [{ value: 'MidPreset', label: 'MidPreset' }],
+                        children: [
+                            {
+                                id: 'leaf',
+                                name: 'Dark Fantasy',
+                                depth: 2,
+                                totalCount: 1,
+                                items: [{ value: 'DeepPreset', label: 'DeepPreset' }],
+                                children: [],
+                            },
+                        ],
+                    },
+                ],
+            },
+            {
+                id: 'orphan',
+                name: 'Orphan Folder',
+                depth: 0,
+                totalCount: 1,
+                items: [{ value: 'OrphanItem', label: 'OrphanItem' }],
+                children: [],
+            },
+        ]);
+
+        expect(model.ancestorGroupIdsByValue.get('DeepPreset')).toEqual(['root', 'mid', 'leaf']);
+        expect(model.ancestorGroupIdsByValue.get('MidPreset')).toEqual(['root', 'mid']);
+        expect(model.ancestorGroupIdsByValue.get('OrphanItem')).toEqual(['orphan']);
+        expect(model.ancestorGroupIdsByValue.has('Loose')).toBe(false);
+        expect(model.flatOptions.map(o => o.value)).toEqual(['', 'Loose', 'MidPreset', 'DeepPreset', 'OrphanItem']);
+    });
+
+    test('buildGroupedPresetModel rescues cyclic parentId groups without infinite recursion or preset loss', () => {
+        const model = buildGroupedPresetModel({
+            userItems: ['A1', 'B1'],
+            groups: [
+                { id: 'a', name: 'Cycle A', parentId: 'b', presets: ['A1'] },
+                { id: 'b', name: 'Cycle B', parentId: 'a', presets: ['B1'] },
+            ],
+        });
+
+        expect(model.flatOptions.map(o => o.value)).toEqual(['A1', 'B1']);
+        expect(model.groups).toHaveLength(1);
+        expect(model.groups[0].id).toBe('a');
+        expect(model.groups[0].depth).toBe(0);
+        expect(model.groups[0].totalCount).toBe(2);
+        expect(model.groups[0].children).toHaveLength(1);
+        expect(model.groups[0].children[0].id).toBe('b');
+        expect(model.groups[0].children[0].depth).toBe(1);
+        expect(model.ancestorGroupIdsByValue.get('B1')).toEqual(['a', 'b']);
+    });
+
+    test('buildGroupedPresetModel preserves missing selectedValue outside groups when enabled', () => {
+        const preserved = buildGroupedPresetModel({
+            pinned: [{ value: '', label: 'Default' }],
+            userItems: ['Alpha'],
+            groups: [{ id: 'g1', name: 'Folder', parentId: null, presets: ['Alpha'] }],
+            selectedValue: 'DeletedOne',
+            preserveMissing: true,
+        });
+        expect(preserved.ungrouped).toEqual([
+            { value: 'DeletedOne', label: 'DeletedOne (missing)', missing: true },
+        ]);
+        expect(preserved.ancestorGroupIdsByValue.has('DeletedOne')).toBe(false);
+
+        const omitted = buildGroupedPresetModel({
+            pinned: [{ value: '', label: 'Default' }],
+            userItems: ['Alpha'],
+            groups: [{ id: 'g1', name: 'Folder', parentId: null, presets: ['Alpha'] }],
+            selectedValue: 'DeletedOne',
+            preserveMissing: false,
+        });
+        expect(omitted.ungrouped).toEqual([]);
+    });
+
+    test('buildGroupedPresetModel supports multi-API groupsByApi with namespaced IDs and root disambiguation', () => {
+        const singleApiModel = buildGroupedPresetModel({
+            userItems: [
+                { value: 'Story', label: 'Story (openai)', matchName: 'Story', api: 'openai' },
+                { value: 'Loose', label: 'Loose (kobold)', matchName: 'Loose', api: 'kobold' },
+            ],
+            groupsByApi: {
+                openai: [{ id: 'g1', name: 'RP', parentId: null, presets: ['Story'] }],
+                kobold: [{ id: 'g1', name: 'Empty', parentId: null, presets: ['Other'] }],
+            },
+        });
+        // Only one API has non-empty groups -> no API suffix on root label
+        expect(singleApiModel.groups).toHaveLength(1);
+        expect(singleApiModel.groups[0].id).toBe('openai:g1');
+        expect(singleApiModel.groups[0].name).toBe('RP');
+        expect(singleApiModel.ungrouped).toEqual([
+            { value: 'Loose', label: 'Loose (kobold)', matchName: 'Loose', api: 'kobold' },
+        ]);
+
+        const multiApiModel = buildGroupedPresetModel({
+            userItems: [
+                { value: 'Story', label: 'Story (openai)', matchName: 'Story', api: 'openai' },
+                { value: 'Classic', label: 'Classic (kobold)', matchName: 'Classic', api: 'kobold' },
+            ],
+            groupsByApi: {
+                openai: [{ id: 'g1', name: 'RP', parentId: null, presets: ['Story'] }],
+                kobold: [{ id: 'g1', name: 'RP', parentId: null, presets: ['Classic'] }],
+            },
+        });
+        // Multiple APIs have non-empty groups -> root labels disambiguated with (api)
+        expect(multiApiModel.groups.map(g => ({ id: g.id, name: g.name }))).toEqual([
+            { id: 'openai:g1', name: 'RP (openai)' },
+            { id: 'kobold:g1', name: 'RP (kobold)' },
+        ]);
+        expect(multiApiModel.ancestorGroupIdsByValue.get('Story')).toEqual(['openai:g1']);
+        expect(multiApiModel.ancestorGroupIdsByValue.get('Classic')).toEqual(['kobold:g1']);
+    });
+
+    test('buildPluginGroupedPresetModel composes plugin pinned options with live OpenAI preset groups', () => {
+        const context = {
+            presets: {
+                getGroups: () => [
+                    { id: 'g1', name: 'Work', parentId: null, presets: ['Structured'] },
+                ],
+            },
+        };
+        const model = buildPluginGroupedPresetModel(context, ['Structured', 'Casual'], {
+            mode: 'inherit',
+            inheritLabel: 'Follow orchestration default',
+            includeBuiltinOverrides: ['plugin-only', 'agent-director'],
+            selectedName: 'GhostPreset',
+        });
+
+        expect(model.pinned).toEqual([
+            { value: '', label: 'Follow orchestration default' },
+            { value: BUILTIN_PRESET_REFS.pluginOnly, label: 'Built-in · plugin-only' },
+            { value: BUILTIN_PRESET_REFS.agentDirector, label: 'Built-in · agent-director' },
+            { value: CURRENT_PRESET_SENTINEL, label: 'Follow active main preset' },
+        ]);
+        expect(model.ungrouped).toEqual([
+            { value: 'Casual', label: 'Casual' },
+            { value: 'GhostPreset', label: 'GhostPreset (missing)', missing: true },
+        ]);
+        expect(model.groups).toEqual([
+            {
+                id: 'g1',
+                name: 'Work',
+                depth: 0,
+                totalCount: 1,
+                items: [{ value: 'Structured', label: 'Structured' }],
+                children: [],
+            },
+        ]);
     });
 });
