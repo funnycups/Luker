@@ -31,6 +31,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed overwrite-mode backup restore failing on bind-mounted, read-only-parent, or symlinked target directories.
 
+### Notifications
+
+- Fixed custom theme container or card width overrides collapsing, stretching, or failing to apply to docked notifications.
+
 ## v2.10.0 (2026-12-01)
 
 ### Documentation
