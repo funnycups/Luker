@@ -1305,11 +1305,13 @@ export function setWorldInfoSettings(settings, data) {
     renderWorldInfoManager();
     void refreshWorldInfoManagerMetadata();
 
-    eventSource.on(event_types.CHAT_CHANGED, async () => {
+    eventSource.on(event_types.CHAT_CHANGED, () => {
         const hasWorldInfo = hasChatWorldInfoSelection();
         $('.chat_lorebook_button').toggleClass('world_set', hasWorldInfo);
-        // Pre-cache the world info data for the chat for quicker first prompt generation
-        await preloadActiveWorldInfo();
+        // Pre-cache active world info in the background so subsequent CHAT_CHANGED listeners are not blocked.
+        void preloadActiveWorldInfo().catch((error) => {
+            console.error('[WI] Failed to preload active world info', error);
+        });
     });
 
     eventSource.on(event_types.WORLDINFO_UPDATED, async (name, payload) => {
