@@ -22,6 +22,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed console logging and context enumeration triggering synchronous loading of all unselected presets and stalling the page.
 - Fixed same-chat refreshes re-triggering character-bound preset switches and reverting manual preset selections.
 
+### Storage & Sync
+
+- Fixed overwrite-mode backup restore failing on bind-mounted, read-only-parent, or symlinked target directories.
+
 ## v2.10.0 (2026-12-01)
 
 ### Documentation
