@@ -7,8 +7,16 @@
 
 import { mkdirSync, writeFileSync, copyFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { SETTINGS_ONBOARDING_IDS } from '../../../public/scripts/lib/settings-onboarding-state.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
+
+function markSettingsOnboardingCompletedIfUnset(settings) {
+    settings.power_user = settings.power_user || {};
+    if (settings.power_user.luker_onboarding_completed === undefined) {
+        settings.power_user.luker_onboarding_completed = [...SETTINGS_ONBOARDING_IDS.ALL_V1_IDS];
+    }
+}
 
 function userRoot(dataRoot, handle = 'default-user') {
     return resolve(dataRoot, handle);
@@ -218,6 +226,7 @@ export function bootstrapCustomBackend({ dataRoot, handle = 'default-user', base
     s.main_api = 'openai';
     enableAutoConnect(s);
     s.firstRun = false;
+    markSettingsOnboardingCompletedIfUnset(s);
     s.oai_settings = s.oai_settings || {};
     s.oai_settings.chat_completion_source = 'custom';
     s.oai_settings.custom_url = baseURL;
@@ -315,6 +324,7 @@ export function bootstrapResponsesBackend({ dataRoot, handle = 'default-user', b
     s.main_api = 'openai';
     enableAutoConnect(s);
     s.firstRun = false;
+    markSettingsOnboardingCompletedIfUnset(s);
     s.oai_settings = s.oai_settings || {};
     s.oai_settings.chat_completion_source = 'openai_responses';
     s.oai_settings.responses_url = baseURL;
@@ -407,6 +417,7 @@ function bootstrapMockChatBackend({ dataRoot, handle = 'default-user', baseURL, 
     s.main_api = 'openai';
     enableAutoConnect(s);
     s.firstRun = false;
+    markSettingsOnboardingCompletedIfUnset(s);
     s.oai_settings = s.oai_settings || {};
     s.oai_settings.chat_completion_source = source;
     s.oai_settings[modelKey] = model;
@@ -471,6 +482,7 @@ export function markOnboarded({ dataRoot, handle = 'default-user' }) {
     const settingsPath = resolve(userRoot(dataRoot, handle), 'settings.json');
     const s = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {};
     s.firstRun = false;
+    markSettingsOnboardingCompletedIfUnset(s);
     writeFileSync(settingsPath, JSON.stringify(s, null, 4));
 }
 

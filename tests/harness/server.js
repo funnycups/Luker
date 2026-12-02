@@ -4,6 +4,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import isDocker from 'is-docker';
 import { applyYamlChanges, materializeSeed, parseYamlConfigDocument } from './seed.js';
+import { SETTINGS_ONBOARDING_IDS } from '../../public/scripts/lib/settings-onboarding-state.js';
 
 const repository = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
 const mapping = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -74,7 +75,13 @@ export async function startServer(options = {}) {
     if (!executable) throw new TypeError(`Unknown or empty application runtime executable: ${runtime}`);
 
     const settingsOverrides = fixture.kind === 'defaults'
-        ? { firstRun: onboarding, power_user: { auto_connect: false } }
+        ? {
+            firstRun: onboarding,
+            power_user: {
+                auto_connect: false,
+                ...(onboarding ? {} : { luker_onboarding_completed: [...SETTINGS_ONBOARDING_IDS.ALL_V1_IDS] }),
+            },
+        }
         : {};
     const seed = await materializeSeed(scope, {
         fixture,
