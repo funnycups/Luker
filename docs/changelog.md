@@ -10,6 +10,9 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Moved tool-call parameter schema validation into per-call execution across Workbench, Multi-Agent Orchestrator, Memory Graph, Search Tools, Image Generation, CardApp Studio, TTS, and chat tool calling.
+- Added stateless single-turn tool-calling primitives to the Iteration Library and deprecated the legacy retry wrapper.
+- Fixed Multi-Agent Orchestrator loop mode dropping provider-native replay fields across rounds and fixed JSON Schema combinator validation skipping sibling properties.
 - Added independent startup onboarding prompts for Generation Complete Notification, per-device notification permission authorization when notifications are already enabled, and per-platform Background keep-alive on mobile.
 - Unified the config.yaml editor, announcement Markdown editor, theme custom CSS editor, inline skill editor, orchestrator custom tool editor, Memory Graph raw JSON editor, and CardApp Studio onto a shared CodeMirror 6 editor with syntax highlighting, search and replace, folding, and theme synchronization.
 - Removed the branch restriction on Git updates and resolved the target remote and local branch dynamically.
