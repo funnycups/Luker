@@ -4,6 +4,7 @@
  * user and acts only on that user's registry.
  */
 import express from 'express';
+import { managedLanListener } from '../lan-listener.js';
 import { syncError } from '../sync/errors.js';
 
 import { buildConflictView, readConflictValue } from '../sync/conflict-diff/index.js';
@@ -50,6 +51,8 @@ const STATUS_BY_CODE = Object.freeze({
     INVALID_SCHEDULE: 400,
     PEER_AUTH_FAILED: 401,
     PEER_AUTH_REQUIRED: 401,
+    PAIR_CODE_EXPIRED: 401,
+    PEER_FORBIDDEN: 403,
     PEER_FORGOTTEN: 404,
     UNKNOWN_BACKEND: 404,
     NO_BACKUP_TAG: 404,
@@ -59,6 +62,9 @@ const STATUS_BY_CODE = Object.freeze({
     HANDLE_MISMATCH: 412,
     PEER_PROTOCOL_OUTDATED: 426,
     PEER_UNREACHABLE: 502,
+    PEER_CALLBACK_FORBIDDEN: 502,
+    SELF_LOOPBACK_LINK: 400,
+    LAN_LISTENER_FAILED: 500,
 });
 
 /**
@@ -160,10 +166,10 @@ function sendError(response, error) {
 }
 
 /**
- * @param {{ userStore?: typeof defaultUserStore }} [options]
+ * @param {{ userStore?: typeof defaultUserStore, lanListener?: typeof managedLanListener }} [options]
  * @returns {import('express').Router}
  */
-export function createBackendsRouter({ userStore = defaultUserStore } = {}) {
+export function createBackendsRouter({ userStore = defaultUserStore, lanListener = managedLanListener } = {}) {
     const router = express.Router();
 
     /**
@@ -227,7 +233,13 @@ export function createBackendsRouter({ userStore = defaultUserStore } = {}) {
         if (!owner) return;
         try {
             const registry = await readRegistry({ userRoot: owner.userRoot });
-            response.json({ ...sanitizeRegistryForClient(registry), running: syncService.getRunning(owner.userRoot) });
+            await lanListener.reconcile();
+            const lanListenerStatus = await lanListener.getStatusForOwner(owner);
+            response.json({
+                ...sanitizeRegistryForClient(registry),
+                running: syncService.getRunning(owner.userRoot),
+                lanListener: lanListenerStatus,
+            });
         } catch (error) {
             sendError(response, error);
         }
@@ -268,6 +280,8 @@ export function createBackendsRouter({ userStore = defaultUserStore } = {}) {
         }
         try {
             await syncService.removeBackend(owner, backendId);
+            await lanListener.releasePairingHold(backendId);
+            await lanListener.reconcile();
             response.status(204).end();
         } catch (error) {
             sendError(response, error);

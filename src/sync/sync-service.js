@@ -1,5 +1,6 @@
 import storage from 'node-persist';
 
+import { managedLanListener } from '../lan-listener.js';
 import { getStorageEngine } from '../storage/index.js';
 import { getAllUserHandles, getUserDirectories, toKey } from '../users.js';
 import { LanBackend } from './backends/lan/client.js';
@@ -7,6 +8,7 @@ import { S3Backend } from './backends/s3/backend.js';
 import { IncomingRefBackend } from './backends/lan/incoming.js';
 import { selfCallback } from './backends/lan/callback.js';
 import { syncError } from './errors.js';
+import { isPrivateSyncPermitted } from './net-guard.js';
 import { createScheduler } from './pipeline/scheduler.js';
 import { resolveDeviceLabel } from './state.js';
 
@@ -20,7 +22,7 @@ export const defaultUserStore = {
     getDirectories: handle => getUserDirectories(handle),
     getProfile: handle => storage.getItem(toKey(handle)),
     getEngine: () => getStorageEngine(),
-    selfCallback: () => selfCallback(globalThis.COMMAND_LINE_ARGS),
+    selfCallback: () => selfCallback(globalThis.COMMAND_LINE_ARGS, { managedBaseUrls: managedLanListener.getBoundUrls() }),
 };
 
 /**
@@ -43,7 +45,7 @@ export function ownerFromUser(user, userStore = defaultUserStore) {
 /**
  * @returns {Promise<SyncOwner[]>}
  */
-async function listOwners() {
+export async function listOwners() {
     const owners = [];
     for (const handle of await defaultUserStore.listHandles()) {
         const profile = await defaultUserStore.getProfile(handle);
@@ -63,7 +65,26 @@ async function listOwners() {
 export function makeBackend(owner, id, entry, registry, { lease } = {}) {
     if (entry.kind === 's3') return new S3Backend({ id, owner, entry, lease });
     if (entry.kind === 'lan') {
-        return new LanBackend({ id, owner, userRoot: owner.userRoot, entry, deviceLabel: resolveDeviceLabel(registry, owner), callback: owner.selfCallback?.() ?? null });
+        return new LanBackend({
+            id,
+            owner,
+            userRoot: owner.userRoot,
+            entry,
+            deviceLabel: resolveDeviceLabel(registry, owner),
+            callback: owner.selfCallback?.() ?? null,
+            getCallback: () => owner.selfCallback?.() ?? null,
+            prepareForPeer: async (peerBaseUrl) => {
+                if (!(await isPrivateSyncPermitted(owner))) {
+                    return async () => {};
+                }
+                const hold = await managedLanListener.acquireAcceptHold({ peerBaseUrl });
+                if (hold.error) {
+                    console.error(`[sync] failed to open managed LAN listener for ${hold.error.address}:${hold.error.port} (${hold.error.code}): ${hold.error.message}`);
+                    return async () => {};
+                }
+                return hold.release;
+            },
+        });
     }
     throw syncError('BACKEND_UNAVAILABLE', 'This sync backend is not available');
 }
@@ -73,8 +94,13 @@ export const syncService = createScheduler({
     makeIncomingBackend: (owner, id, entry) => entry.kind === 'lan' ? new IncomingRefBackend({ id, userRoot: owner.userRoot }) : null,
     listOwners,
     getEngine: getStorageEngine,
+    onBackendRemoved: async (_owner, backendId) => {
+        await managedLanListener.releasePairingHold(backendId);
+        await managedLanListener.reconcile();
+    },
 });
 
-export function startSyncService() {
+export async function startSyncService() {
+    await managedLanListener.reconcile();
     return syncService.start();
 }

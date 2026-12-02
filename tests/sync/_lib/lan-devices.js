@@ -12,7 +12,7 @@ import { syncService } from '../../../src/sync/sync-service.js';
 import { makeUserDirs } from './user-dirs.js';
 import { createSyncFetch } from '../../../src/sync/net-guard.js';
 
-export async function startLanDevice({ handle = 'u', name = handle, makeEngine, deviceLabel, beforeRequest } = {}) {
+export async function startLanDevice({ handle = 'u', name = handle, makeEngine, deviceLabel, beforeRequest, lanListener } = {}) {
     const userRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-lan-'));
     // Devices of one test share a host name, which is the default label.
     if (deviceLabel) await updateRegistry({ userRoot }, registry => { registry.device.label = deviceLabel; });
@@ -39,7 +39,7 @@ export async function startLanDevice({ handle = 'u', name = handle, makeEngine, 
             next();
         } catch (error) { next(error); }
     });
-    app.use('/api/sync/v1', createSyncRouter({ userStore }));
+    app.use('/api/sync/v1', createSyncRouter({ userStore, lanListener }));
     const server = await new Promise(resolve => { const s = http.createServer(app).listen(0, '127.0.0.1', () => resolve(s)); });
     port = server.address().port;
     const baseUrl = `http://127.0.0.1:${port}`;

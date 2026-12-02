@@ -8,6 +8,7 @@ import {
     createPairingCode,
     consumePairingCode,
     restorePairingCode,
+    revokePairingCodesFor,
     SYNC_SESSION_TTL_MS,
     PAIR_CODE_TTL_MS,
 } from '../../src/sync/session.js';
@@ -148,5 +149,17 @@ describe('one-time pairing codes', () => {
         } finally {
             clock.mockRestore();
         }
+    });
+
+    test('revokePairingCodesFor invalidates only matching (handle, peerId) codes', () => {
+        const c1 = createPairingCode({ handle: 'carol', peerId: 'carol@phone' });
+        const c2 = createPairingCode({ handle: 'carol', peerId: 'carol@phone' });
+        const otherPeer = createPairingCode({ handle: 'carol', peerId: 'carol@tablet' });
+        const otherUser = createPairingCode({ handle: 'dave', peerId: 'carol@phone' });
+        expect(revokePairingCodesFor({ handle: 'carol', peerId: 'carol@phone' })).toBe(2);
+        expect(consumePairingCode(c1, { handle: 'carol', peerId: 'carol@phone' })).toBeNull();
+        expect(consumePairingCode(c2, { handle: 'carol', peerId: 'carol@phone' })).toBeNull();
+        expect(consumePairingCode(otherPeer, { handle: 'carol', peerId: 'carol@tablet' })).not.toBeNull();
+        expect(consumePairingCode(otherUser, { handle: 'dave', peerId: 'carol@phone' })).not.toBeNull();
     });
 });

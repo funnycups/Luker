@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -155,5 +155,38 @@ describe('backend routes', () => {
             expect(category.paths).toBeUndefined();
         }
         expect((await A.call('GET', '/availability')).body).toEqual({ available: true });
+    });
+
+    test('GET /backends and DELETE /backends/:id reconcile and release pairing holds on lanListener', async () => {
+        const fakeStatus = {
+            mode: 'managed',
+            active: true,
+            endpoints: [{ url: 'http://192.168.43.1:8000', address: '192.168.43.1', port: 8000, iface: 'wlan0' }],
+            errors: [],
+        };
+        const fakeListener = {
+            reconcile: jest.fn(async () => fakeStatus),
+            getStatusForOwner: jest.fn(async () => fakeStatus),
+            getBoundUrls: jest.fn(() => []),
+            registerPairingHold: jest.fn(async () => fakeStatus),
+            selectPairingHoldAddress: jest.fn(),
+            releasePairingHold: jest.fn(async () => fakeStatus),
+            acquireAcceptHold: jest.fn(async () => ({ address: null, error: null, release: async () => {} })),
+        };
+        const managedDevice = await startLanDevice({ lanListener: fakeListener });
+        try {
+            await upsertLanBackend({ userRoot: managedDevice.userRoot, backendId: PEER, label: 'Phone', categories: ['worlds'] });
+            const { status, body } = await managedDevice.call('GET', '/backends');
+            expect(status).toBe(200);
+            expect(fakeListener.reconcile).toHaveBeenCalledTimes(1);
+            expect(fakeListener.getStatusForOwner).toHaveBeenCalledWith(expect.objectContaining({ handle: managedDevice.handle }));
+            expect(body.lanListener).toEqual(fakeStatus);
+
+            expect((await managedDevice.call('DELETE', `/backends/${PEER}`)).status).toBe(204);
+            expect(fakeListener.releasePairingHold).toHaveBeenCalledWith(PEER);
+            expect(fakeListener.reconcile).toHaveBeenCalledTimes(2);
+        } finally {
+            await managedDevice.close();
+        }
     });
 });

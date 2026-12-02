@@ -7,7 +7,7 @@ import https from 'node:https';
 import storage from 'node-persist';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createSyncAgents, createSyncFetch, isProhibitedSyncAddress } from '../../src/sync/net-guard.js';
+import { createSyncAgents, createSyncFetch, isPrivateSyncPermitted, isProhibitedSyncAddress } from '../../src/sync/net-guard.js';
 import { ownerFromUser } from '../../src/sync/sync-service.js';
 import { startDnsFixture, startHttpFixture, startTlsFixture } from './_lib/network-fixtures.js';
 
@@ -401,5 +401,24 @@ describe('connection-bound sync policy', () => {
             transport.get(server.url.replace('http:', transport === https ? 'https:' : 'http:'), { agent: transport === https ? agents.httpsAgent : agents.httpAgent }, resolve).on('error', reject);
         })).rejects.toMatchObject({ code: 'SYNC_PRIVATE_ADDRESS' });
         expect(server.hits).toEqual([]);
+    });
+});
+
+describe('isPrivateSyncPermitted', () => {
+    test('returns true when user accounts are disabled', async () => {
+        expect(await isPrivateSyncPermitted({}, { enableAccounts: false, allowPrivateAddressesForUsers: false })).toBe(true);
+    });
+    test('returns false when profile is missing or disabled', async () => {
+        const disabledOwner = { getCurrentProfile: async () => ({ handle: 'a', enabled: false, admin: true }) };
+        const missingOwner = { getCurrentProfile: async () => null };
+        expect(await isPrivateSyncPermitted(disabledOwner, { enableAccounts: true, allowPrivateAddressesForUsers: true })).toBe(false);
+        expect(await isPrivateSyncPermitted(missingOwner, { enableAccounts: true, allowPrivateAddressesForUsers: true })).toBe(false);
+    });
+    test('permits admins unconditionally and non-admins only when allowPrivateAddressesForUsers is true', async () => {
+        const adminOwner = { getCurrentProfile: async () => ({ handle: 'a', enabled: true, admin: true }) };
+        const userOwner = { getCurrentProfile: async () => ({ handle: 'u', enabled: true, admin: false }) };
+        expect(await isPrivateSyncPermitted(adminOwner, { enableAccounts: true, allowPrivateAddressesForUsers: false })).toBe(true);
+        expect(await isPrivateSyncPermitted(userOwner, { enableAccounts: true, allowPrivateAddressesForUsers: false })).toBe(false);
+        expect(await isPrivateSyncPermitted(userOwner, { enableAccounts: true, allowPrivateAddressesForUsers: true })).toBe(true);
     });
 });

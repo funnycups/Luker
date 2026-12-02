@@ -192,7 +192,7 @@ describe('sync /session/offer in multi-user mode', () => {
                 .set('X-Sync-Pair-Code', code)
                 .send({ peerId: PEER_ID, protocol: 2, callback: callbackDevice.userStore.selfCallback() });
             expect(replay.status).toBe(401);
-            expect(replay.body.code).toBe('PEER_AUTH_FAILED');
+            expect(replay.body.code).toBe('PAIR_CODE_EXPIRED');
         });
 
         test('durable secret authenticates every later offer', async () => {

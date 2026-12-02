@@ -150,7 +150,7 @@ describe('two LAN devices on the shared pipeline', () => {
         expect((await B.call('POST', '/pair/accept', { body })).status).toBe(200);
         const C = await startLanDevice();
         try {
-            expect(await C.call('POST', '/pair/accept', { body })).toMatchObject({ status: 401, body: { stage: 'offer', code: 'PEER_AUTH_FAILED' } });
+            expect(await C.call('POST', '/pair/accept', { body })).toMatchObject({ status: 401, body: { stage: 'offer', code: 'PAIR_CODE_EXPIRED' } });
             expect((await readRegistry({ userRoot: C.userRoot })).backends).toEqual({});
         } finally {
             await C.close();

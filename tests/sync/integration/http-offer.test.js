@@ -1,11 +1,12 @@
-import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import git from 'isomorphic-git';
 
 import { startLanDevice } from '../_lib/lan-devices.js';
 import { readRegistry, removeBackendCompletely, updateRegistry, upsertLanBackend } from '../../../src/sync/state.js';
-import { createPairingCode } from '../../../src/sync/session.js';
+import { consumePairingCode, createPairingCode } from '../../../src/sync/session.js';
 import { ensureShadowRepo, getShadowPaths } from '../../../src/sync/shadow.js';
 import { readCommitFiles } from '../../../src/sync/pipeline/git-tree.js';
 import { atomicFs } from '../../../src/sync/pipeline/atomic-fs.js';
@@ -204,5 +205,85 @@ describe('authenticated /session/offer', () => {
         expect((await A.call('GET', '/session/manifest', auth)).status).toBe(200);
         await syncService.removeBackend({ ...A.owner, userRoot: A.userRoot + path.sep }, PEER);
         expect((await A.call('GET', '/session/manifest', auth)).status).toBe(401);
+    });
+
+    test('consumed or invalid pairing code on a registered backend returns 401 PAIR_CODE_EXPIRED while wrong secret returns PEER_AUTH_FAILED', async () => {
+        expect(await A.offer(body(), { pairCode: 'f'.repeat(64) })).toMatchObject({
+            status: 401,
+            body: { code: 'PAIR_CODE_EXPIRED' },
+        });
+        const code = createPairingCode({ handle: 'u', peerId: PEER });
+        expect((await A.offer(body(), { pairCode: code })).status).toBe(200);
+        expect(await A.offer(body(), { pairCode: code })).toMatchObject({
+            status: 401,
+            body: { code: 'PAIR_CODE_EXPIRED' },
+        });
+        expect(await A.offer(body(), { secret: 'b'.repeat(64) })).toMatchObject({
+            status: 401,
+            body: { code: 'PEER_AUTH_FAILED' },
+        });
+    });
+
+    test('DELETE /backends/:id revokes pending pairing code immediately', async () => {
+        const code = createPairingCode({ handle: 'u', peerId: PEER });
+        expect((await A.call('DELETE', `/backends/${PEER}`)).status).toBe(204);
+        expect(await A.offer(body(), { pairCode: code })).toMatchObject({
+            status: 404,
+            body: { code: 'PEER_FORGOTTEN' },
+        });
+        expect(consumePairingCode(code, { handle: 'u', peerId: PEER })).toBeNull();
+    });
+
+    test('reverse callback HTTP 403 returns 502 PEER_CALLBACK_FORBIDDEN with detail and leaves pairing code usable', async () => {
+        const stub = http.createServer((_req, res) => {
+            res.writeHead(403, { 'Content-Type': 'text/html' });
+            res.end('<html><body>Forbidden</body></html>');
+        });
+        await new Promise(resolve => stub.listen(0, '127.0.0.1', resolve));
+        const stubPort = stub.address().port;
+        const code = createPairingCode({ handle: 'u', peerId: PEER });
+        try {
+            const failed = await A.offer(body({
+                callback: { scheme: 'http', port: stubPort, baseUrls: [`http://127.0.0.1:${stubPort}`] },
+            }), { pairCode: code });
+            expect(failed).toMatchObject({
+                status: 502,
+                body: {
+                    code: 'PEER_CALLBACK_FORBIDDEN',
+                    detail: `127.0.0.1:${stubPort}`,
+                },
+            });
+            const retry = await A.offer(body({ callback: B.userStore.selfCallback() }), { pairCode: code });
+            expect(retry.status).toBe(200);
+            expect(retry.body.syncSecret).toMatch(/^[a-f0-9]{64}$/);
+        } finally {
+            await new Promise(resolve => stub.close(resolve));
+        }
+    });
+
+    test('successful pair-code /session/offer releases pairing hold while failed callback keeps it', async () => {
+        const fakeListener = {
+            reconcile: jest.fn(async () => ({ mode: 'managed', active: false, endpoints: [], errors: [] })),
+            getStatusForOwner: jest.fn(async () => ({ mode: 'managed', active: false, endpoints: [], errors: [] })),
+            getBoundUrls: jest.fn(() => []),
+            registerPairingHold: jest.fn(async () => ({ mode: 'managed', active: false, endpoints: [], errors: [] })),
+            selectPairingHoldAddress: jest.fn(),
+            releasePairingHold: jest.fn(async () => ({ mode: 'managed', active: false, endpoints: [], errors: [] })),
+            acquireAcceptHold: jest.fn(async () => ({ address: null, error: null, release: async () => {} })),
+        };
+        const managedDevice = await startLanDevice({ lanListener: fakeListener });
+        try {
+            await upsertLanBackend({ userRoot: managedDevice.userRoot, backendId: PEER, label: 'Phone', categories: ['worlds'] });
+            const code = createPairingCode({ handle: 'u', peerId: PEER });
+            const failed = await managedDevice.offer(body({ callback: null }), { pairCode: code });
+            expect(failed.status).toBe(502);
+            expect(fakeListener.releasePairingHold).not.toHaveBeenCalled();
+
+            const ok = await managedDevice.offer(body({ callback: B.userStore.selfCallback() }), { pairCode: code });
+            expect(ok.status).toBe(200);
+            expect(fakeListener.releasePairingHold).toHaveBeenCalledWith(PEER);
+        } finally {
+            await managedDevice.close();
+        }
     });
 });

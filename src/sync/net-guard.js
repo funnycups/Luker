@@ -59,6 +59,28 @@ function privateAddressError() {
     return syncError('SYNC_PRIVATE_ADDRESS', 'Outbound sync connection is not permitted for this user');
 }
 
+async function evaluatePrivateSyncPermission(owner, enableAccounts, allowPrivateAddressesForUsers) {
+    if (enableAccounts === false) return { permitted: true, activeProfile: true };
+    const profile = await owner?.getCurrentProfile?.();
+    if (profile?.enabled !== true) return { permitted: false, activeProfile: false };
+    return { permitted: profile.admin === true || allowPrivateAddressesForUsers === true, activeProfile: true };
+}
+
+/**
+ * Determine whether private-address LAN sync is permitted for `owner`.
+ * Fails closed when accounts are enabled and the profile is missing or disabled.
+ * @param {import('./pipeline/sync-hooks.js').SyncOwner | null | undefined} owner
+ * @param {{ enableAccounts?: boolean, allowPrivateAddressesForUsers?: boolean }} [options]
+ * @returns {Promise<boolean>}
+ */
+export async function isPrivateSyncPermitted(owner, {
+    enableAccounts = getConfigValue('enableUserAccounts', false, 'boolean'),
+    allowPrivateAddressesForUsers = getConfigValue('sync.allowPrivateAddressesForUsers', false, 'boolean'),
+} = {}) {
+    const { permitted } = await evaluatePrivateSyncPermission(owner, enableAccounts, allowPrivateAddressesForUsers);
+    return permitted;
+}
+
 /**
  * Build agents for native HTTP consumers, including the S3 SDK. No socket is
  * reused: profile and all DNS answers are checked at every connection boundary.
@@ -67,10 +89,9 @@ function privateAddressError() {
  */
 export function createSyncAgents({ owner, enableAccounts, allowPrivateAddressesForUsers = false, network = {} }) {
     async function permitsPrivate() {
-        if (enableAccounts === false) return true;
-        const profile = await owner.getCurrentProfile?.();
-        if (profile?.enabled !== true) throw privateAddressError();
-        return profile.admin === true || allowPrivateAddressesForUsers === true;
+        const { permitted, activeProfile } = await evaluatePrivateSyncPermission(owner, enableAccounts, allowPrivateAddressesForUsers);
+        if (!activeProfile) throw privateAddressError();
+        return permitted;
     }
 
     class SyncAgent extends Agent {

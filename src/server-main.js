@@ -156,9 +156,12 @@ import {
 
 // Routers
 import { router as usersPublicRouter } from './endpoints/users-public.js';
-import { router as syncRouter } from './endpoints/sync.js';
+import { createSyncProtocolRouter, router as syncRouter } from './endpoints/sync.js';
+import { configureManagedLanListener, createManagedProtocolApp, managedLanListener } from './lan-listener.js';
 import { syncWriteGateMiddleware } from './sync/in-progress-gate.js';
-import { startSyncService } from './sync/sync-service.js';
+import { listOwners, startSyncService } from './sync/sync-service.js';
+import { readRegistry } from './sync/state.js';
+import { isPrivateSyncPermitted } from './sync/net-guard.js';
 import { router as storageHealthRouter } from './endpoints/storage-health.js';
 import { createRendererCaptureRouter } from './endpoints/renderer-capture.js';
 import { init as statsInit, onExit as statsOnExit } from './endpoints/stats.js';
@@ -475,6 +478,16 @@ app.use('/api/users', usersPublicRouter);
 // credentials. Returns engine kind + latency on success, 503 on ping failure.
 app.use('/api/storage', storageHealthRouter);
 
+configureManagedLanListener({
+    getCliArgs: () => cliArgs,
+    createProtocolApp: () => createManagedProtocolApp({
+        syncProtocolRouter: createSyncProtocolRouter({ lanListener: managedLanListener }),
+    }),
+    listOwners,
+    readRegistry,
+    isPermitted: isPrivateSyncPermitted,
+});
+
 // LAN-sync protocol. Mounted alongside the public router so peer-to-peer
 // session traffic (`/session/*`, bearer-token auth) is reachable without a
 // logged-in browser cookie. `isBasicAuthExemptRequest` lets `/health` and
@@ -686,6 +699,11 @@ async function preSetupTasks() {
             } catch (error) {
                 console.error('Failed to clean up server plugins before shutdown:', error);
             }
+        }
+        try {
+            await managedLanListener.dispose();
+        } catch (error) {
+            console.error('Failed to stop managed LAN protocol listener before shutdown:', error);
         }
         diskCache.dispose();
         setWindowTitle(consoleTitle);

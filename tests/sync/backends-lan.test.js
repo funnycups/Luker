@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -8,7 +8,7 @@ import git from 'isomorphic-git';
 import { startLanDevice } from './_lib/lan-devices.js';
 import { makeUserDirs } from './_lib/user-dirs.js';
 import { commitFiles } from './_lib/commits.js';
-import { LanBackend } from '../../src/sync/backends/lan/client.js';
+import { LanBackend, peerErrorCode } from '../../src/sync/backends/lan/client.js';
 import { incomingRefFor } from '../../src/sync/backends/lan/incoming.js';
 import { runSyncCycle } from '../../src/sync/pipeline/cycle.js';
 import { readRegistry, upsertLanBackend, removeBackendCompletely } from '../../src/sync/state.js';
@@ -256,5 +256,99 @@ describe('LanBackend against a real peer router', () => {
         expect(outcome).toMatchObject({ status: 'synced', pushed: true, notifyError: null });
         expect(await git.resolveRef({ fs: atomicFs, gitdir: await aGitdir(), ref: incomingRefFor(PEER) })).toBe(outcome.localHead);
         await until(() => A.read('worlds/from-b.json') === '{"b":1}');
+    });
+
+    test('peerErrorCode preserves PAIR_CODE_EXPIRED on 401 and PEER_FORBIDDEN on 403', () => {
+        expect(peerErrorCode(401, { code: 'PAIR_CODE_EXPIRED' })).toBe('PAIR_CODE_EXPIRED');
+        expect(peerErrorCode(401, { error: 'bad' })).toBe('PEER_AUTH_FAILED');
+        expect(peerErrorCode(403, { code: 'PEER_FORBIDDEN' })).toBe('PEER_FORBIDDEN');
+        expect(peerErrorCode(403, {})).toBe('PEER_FORBIDDEN');
+    });
+
+    test('LanBackend.openSession prepares listener for non-loopback peers, refreshes callback, and releases in finally', async () => {
+        const seenCallbacks = [];
+        const stub = http.createServer((req, res) => {
+            res.setHeader('Content-Type', 'application/json');
+            if (req.url === '/api/sync/v1/health') {
+                return res.end('{"ok":true,"protocol":2}');
+            }
+            if (req.url === '/api/sync/v1/session/close') {
+                return res.end('{"ok":true}');
+            }
+            if (req.url !== '/api/sync/v1/session/offer') {
+                res.statusCode = 404;
+                return res.end('{}');
+            }
+            const chunks = [];
+            req.on('data', c => chunks.push(c));
+            req.on('end', () => {
+                seenCallbacks.push(JSON.parse(Buffer.concat(chunks).toString('utf8')).callback);
+                res.end(JSON.stringify({ token: 'c'.repeat(64), protocol: 2, deviceLabel: 'Stub' }));
+            });
+        });
+        await new Promise(resolve => stub.listen(0, '127.0.0.1', resolve));
+        const { port } = stub.address();
+        const release = jest.fn(async () => {});
+        const prepareForPeer = jest.fn(async () => release);
+        const refreshedCallback = { scheme: 'http', port: 8000, baseUrls: ['http://127.0.0.1:8000', 'http://192.168.43.2:8000'] };
+        const getCallback = jest.fn(() => refreshedCallback);
+        const backend = new LanBackend({
+            id: PEER,
+            owner,
+            userRoot: bRoot,
+            entry: entry({ peerBaseUrl: `http://localhost.local:${port}` }),
+            deviceLabel: 'B device',
+            callback: { scheme: 'http', port: 8000, baseUrls: ['http://127.0.0.1:8000'] },
+            getCallback,
+            prepareForPeer,
+            network: { resolveAll: async () => [{ address: '127.0.0.1', family: 4 }] },
+        });
+        try {
+            await backend.openSession();
+            expect(prepareForPeer).toHaveBeenCalledWith(`http://localhost.local:${port}`);
+            expect(getCallback).toHaveBeenCalled();
+            expect(seenCallbacks).toEqual([refreshedCallback]);
+            expect(release).toHaveBeenCalledTimes(1);
+        } finally {
+            await backend.close();
+            await new Promise(resolve => stub.close(resolve));
+        }
+    });
+
+    test('LanBackend.openSession logs bind failure from prepareForPeer and still proceeds with outbound offer', async () => {
+        const stub = http.createServer((req, res) => {
+            res.setHeader('Content-Type', 'application/json');
+            if (req.url === '/api/sync/v1/health') return res.end('{"ok":true,"protocol":2}');
+            if (req.url === '/api/sync/v1/session/close') return res.end('{"ok":true}');
+            if (req.url === '/api/sync/v1/session/offer') {
+                return res.end(JSON.stringify({ token: 'd'.repeat(64), protocol: 2, deviceLabel: 'Stub' }));
+            }
+            res.statusCode = 404;
+            return res.end('{}');
+        });
+        await new Promise(resolve => stub.listen(0, '127.0.0.1', resolve));
+        const { port } = stub.address();
+        const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const backend = new LanBackend({
+            id: PEER,
+            owner,
+            userRoot: bRoot,
+            entry: entry({ peerBaseUrl: `http://localhost.local:${port}` }),
+            deviceLabel: 'B device',
+            callback: { scheme: 'http', port: 8000, baseUrls: ['http://127.0.0.1:8000'] },
+            prepareForPeer: async () => {
+                throw new Error('EADDRINUSE');
+            },
+            network: { resolveAll: async () => [{ address: '127.0.0.1', family: 4 }] },
+        });
+        try {
+            await backend.openSession();
+            expect(backend.token).toBe('d'.repeat(64));
+            expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('failed to prepare local LAN listener'), expect.any(Error));
+        } finally {
+            errorSpy.mockRestore();
+            await backend.close();
+            await new Promise(resolve => stub.close(resolve));
+        }
     });
 });

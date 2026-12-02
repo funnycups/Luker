@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { createScheduler } from '../../../src/sync/pipeline/scheduler.js';
+import { consumePairingCode, createPairingCode } from '../../../src/sync/session.js';
 import { registerSyncHooks } from '../../../src/sync/pipeline/sync-hooks.js';
 import { upsertLanBackend, readRegistry, setSchedule, recordLastSync, updateRegistry } from '../../../src/sync/state.js';
 import { getGateState, setDirtyListener } from '../../../src/sync/in-progress-gate.js';
@@ -517,5 +518,22 @@ describe('sync scheduler', () => {
         expect(await first).toMatchObject({ ok: true, conflicts: 1 });
         expect(await next).toMatchObject({ ok: true, conflicts: 0 });
         expect(readHeads.r1).toBe(3);
+    });
+
+    test('removeBackend revokes pending pairing codes and invokes onBackendRemoved after removal', async () => {
+        const d = await device();
+        const owner = ownerOf(d);
+        const removed = [];
+        const s = scheduler({
+            onBackendRemoved: async (removedOwner, backendId) => {
+                removed.push({ handle: removedOwner.handle, backendId, reg: (await readRegistry({ userRoot: d.userRoot })).backends[backendId] });
+            },
+        });
+        const code = createPairingCode({ handle: owner.handle, peerId: 'r1' });
+        const otherCode = createPairingCode({ handle: owner.handle, peerId: 'r2' });
+        await s.removeBackend(owner, 'r1');
+        expect(consumePairingCode(code, { handle: owner.handle, peerId: 'r1' })).toBeNull();
+        expect(consumePairingCode(otherCode, { handle: owner.handle, peerId: 'r2' })).not.toBeNull();
+        expect(removed).toEqual([{ handle: 'u', backendId: 'r1', reg: undefined }]);
     });
 });
