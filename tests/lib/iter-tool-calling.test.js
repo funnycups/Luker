@@ -10,9 +10,14 @@
 
 import { describe, test, expect, jest, beforeEach, afterEach } from '@jest/globals';
 import {
+    appendStandardToolRoundMessages,
+    buildAssistantTurnMessage,
     buildPersistentToolHistoryMessages,
     createPersistentToolTurnMessage,
+    executeToolTurn,
     requestToolCallsWithRetry,
+    requestToolTurn,
+    validateToolCall,
     waitForRpmSlot,
 } from '../../public/scripts/lib/iter-tool-calling.js';
 import { TOOL_PROTOCOL_STYLE } from '../../public/scripts/extensions/function-call-runtime.js';
@@ -422,5 +427,304 @@ describe('persistent tool turn native replay metadata', () => {
             role: 'tool',
             tool_call_id: 'call_native_1',
         });
+    });
+});
+
+describe('requestToolTurn, buildAssistantTurnMessage, and executeToolTurn', () => {
+    const readTool = {
+        type: 'function',
+        function: {
+            name: 'wb_read_request',
+            description: 'Read one request.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    id: { type: 'string' },
+                    include_tools: { type: 'boolean' },
+                },
+                required: ['id'],
+                additionalProperties: false,
+            },
+        },
+    };
+    const listTool = {
+        type: 'function',
+        function: {
+            name: 'wb_list_requests',
+            description: 'List requests.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    limit: { type: 'integer' },
+                },
+                required: [],
+                additionalProperties: false,
+            },
+        },
+    };
+
+    test('requestToolTurn returns empty toolCalls without throwing or retrying', async () => {
+        const context = makeQueuedContext([{ assistantText: 'Just prose.', toolCalls: [] }]);
+        const turn = await requestToolTurn(context, { rpmLimit: 0, toolCallRetryMax: 2 }, {
+            tools: [readTool],
+        });
+        expect(context.generateTask).toHaveBeenCalledTimes(1);
+        expect(turn.assistantText).toBe('Just prose.');
+        expect(turn.toolCalls).toEqual([]);
+        expect(turn.reasoning).toBe('');
+        expect(turn.signature).toBeNull();
+        expect(turn.reasoningBlocks).toBeNull();
+        expect(turn.reasoningDetails).toBeNull();
+        expect(turn.nativeParts).toBeNull();
+        expect(turn.nativeContentBlocks).toBeNull();
+        expect(turn.responsesOutputItems).toBeNull();
+    });
+
+    test('requestToolTurn retries transport errors and immediately rethrows AbortError and capability_conflict', async () => {
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const onRetry = jest.fn();
+        try {
+            let calls = 0;
+            const retryCtx = {
+                generateTask: jest.fn(async () => {
+                    calls += 1;
+                    if (calls === 1) throw new Error('HTTP 502 Bad Gateway');
+                    return { assistantText: '', toolCalls: [{ id: 'c1', name: 'wb_list_requests', args: {} }] };
+                }),
+            };
+            const turn = await requestToolTurn(retryCtx, { rpmLimit: 0, toolCallRetryMax: 2 }, {
+                tools: [listTool],
+                onRetry,
+            });
+            expect(retryCtx.generateTask).toHaveBeenCalledTimes(2);
+            expect(onRetry).toHaveBeenCalledTimes(1);
+            expect(turn.toolCalls).toHaveLength(1);
+
+            const capErr = Object.assign(new Error('Unsupported capability'), { code: 'capability_conflict' });
+            const capCtx = { generateTask: jest.fn(async () => { throw capErr; }) };
+            await expect(requestToolTurn(capCtx, { rpmLimit: 0, toolCallRetryMax: 2 }, { tools: [listTool] }))
+                .rejects.toBe(capErr);
+            expect(capCtx.generateTask).toHaveBeenCalledTimes(1);
+
+            const ac = new AbortController();
+            const abortErr = new DOMException('Aborted', 'AbortError');
+            const abortCtx = {
+                generateTask: jest.fn(async () => {
+                    ac.abort();
+                    throw abortErr;
+                }),
+            };
+            await expect(requestToolTurn(abortCtx, { rpmLimit: 0, toolCallRetryMax: 2 }, {
+                tools: [listTool],
+                abortSignal: ac.signal,
+            })).rejects.toThrow();
+            expect(abortCtx.generateTask).toHaveBeenCalledTimes(1);
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+
+    test('requestToolTurn retains unknown tools and native replay envelopes without filtering, drops blank-name placeholders, and preserves non-object args', async () => {
+        const nativeParts = [
+            { functionCall: { id: 'c1', name: 'wb_list_requests', args: {} }, thoughtSignature: 'sig-1' },
+            { functionCall: { id: 'c2', name: 'hallucinated_tool', args: {} }, thoughtSignature: 'sig-2' },
+        ];
+        const ctx1 = makeQueuedContext([{
+            assistantText: '',
+            toolCalls: [
+                { id: 'c1', name: 'wb_list_requests', args: null },
+                { id: 'c2', name: 'hallucinated_tool', args: ['bad'] },
+            ],
+            nativeParts,
+        }]);
+        const turn1 = await requestToolTurn(ctx1, { rpmLimit: 0 }, { tools: [listTool] });
+        expect(turn1.toolCalls.map(c => c.name)).toEqual(['wb_list_requests', 'hallucinated_tool']);
+        expect(turn1.toolCalls[0].args).toBeNull();
+        expect(turn1.toolCalls[1].args).toEqual(['bad']);
+        expect(turn1.nativeParts).toEqual(nativeParts);
+
+        // Blank-name placeholder is stripped and mismatched native envelopes cleared.
+        const ctx2 = makeQueuedContext([{
+            assistantText: '',
+            toolCalls: [
+                { id: 'c_blank', name: '   ', args: {} },
+                { id: 'c_ok', name: 'wb_list_requests', args: {} },
+            ],
+            nativeParts,
+        }]);
+        const turn2 = await requestToolTurn(ctx2, { rpmLimit: 0 }, { tools: [listTool] });
+        expect(turn2.toolCalls.map(c => c.name)).toEqual(['wb_list_requests']);
+        expect(turn2.nativeParts).toBeNull();
+    });
+
+    test('requestToolTurn deduplicates reservedToolCallIds and syncs native envelopes', async () => {
+        const ctx = makeQueuedContext([{
+            assistantText: '',
+            toolCalls: [{ id: 'dup_1', name: 'wb_list_requests', args: {} }],
+            nativeContentBlocks: [{ type: 'tool_use', id: 'dup_1', name: 'wb_list_requests', input: {} }],
+        }]);
+        const turn = await requestToolTurn(ctx, { rpmLimit: 0 }, {
+            tools: [listTool],
+            reservedToolCallIds: new Set(['dup_1']),
+        });
+        expect(turn.toolCalls[0].id).not.toBe('dup_1');
+        expect(turn.nativeContentBlocks[0].id).toBe(turn.toolCalls[0].id);
+    });
+
+    test('buildAssistantTurnMessage preserves all 8 provider replay fields and safely replays {} for non-object args', () => {
+        const turn = {
+            assistantText: 'Inspecting.',
+            reasoning: 'plan',
+            signature: 'sig-turn',
+            reasoningBlocks: [{ type: 'thinking', thinking: 'plan', signature: 'sig-turn' }],
+            reasoningDetails: [{ type: 'reasoning.text', text: 'plan' }],
+            nativeParts: [{ text: 'Inspecting.' }],
+            nativeContentBlocks: [{ type: 'text', text: 'Inspecting.' }],
+            responsesOutputItems: [{ type: 'reasoning', id: 'rs_1' }],
+            toolCalls: [
+                {
+                    id: 'c1',
+                    name: 'wb_read_request',
+                    args: null,
+                    signature: 'sig-call',
+                    extra_content: { google: { thought_signature: 'sig-call' } },
+                },
+            ],
+        };
+        const msg = buildAssistantTurnMessage(turn);
+        expect(msg).toEqual({
+            role: 'assistant',
+            content: 'Inspecting.',
+            reasoning: 'plan',
+            signature: 'sig-turn',
+            reasoning_blocks: turn.reasoningBlocks,
+            reasoning_details: turn.reasoningDetails,
+            native_parts: turn.nativeParts,
+            native_content_blocks: turn.nativeContentBlocks,
+            responses_output_items: turn.responsesOutputItems,
+            tool_calls: [{
+                id: 'c1',
+                type: 'function',
+                function: { name: 'wb_read_request', arguments: '{}' },
+                signature: 'sig-call',
+                extra_content: { google: { thought_signature: 'sig-call' } },
+            }],
+        });
+
+        const textOnly = buildAssistantTurnMessage(turn, { includeToolCalls: false });
+        expect(textOnly.tool_calls).toBeUndefined();
+        expect(textOnly.signature).toBe('sig-turn');
+    });
+
+    test('executeToolTurn executes valid siblings and emits per-call schema error for include_tools: null', async () => {
+        const nativeParts = [
+            { functionCall: { id: 'c1', name: 'wb_list_requests', args: { limit: 5 } }, thoughtSignature: 's1' },
+            { functionCall: { id: 'c2', name: 'wb_read_request', args: { id: 'r1' } }, thoughtSignature: 's2' },
+            { functionCall: { id: 'c3', name: 'wb_read_request', args: { id: 'r2', include_tools: null } }, thoughtSignature: 's3' },
+        ];
+        const turn = {
+            assistantText: '',
+            reasoning: '',
+            signature: null,
+            reasoningBlocks: null,
+            reasoningDetails: null,
+            nativeParts,
+            nativeContentBlocks: null,
+            responsesOutputItems: null,
+            toolCalls: [
+                { id: 'c1', name: 'wb_list_requests', args: { limit: 5 } },
+                { id: 'c2', name: 'wb_read_request', args: { id: 'r1' } },
+                { id: 'c3', name: 'wb_read_request', args: { id: 'r2', include_tools: null } },
+            ],
+        };
+        const executed = [];
+        const { assistantMessage, toolMessages, outcomes } = await executeToolTurn(turn, {
+            tools: [listTool, readTool],
+            execute: async (call) => {
+                executed.push(call.id);
+                return { ok: true, id: call.id };
+            },
+        });
+
+        expect(executed).toEqual(['c1', 'c2']);
+        expect(assistantMessage.tool_calls).toHaveLength(3);
+        expect(assistantMessage.native_parts).toEqual(nativeParts);
+        expect(toolMessages).toHaveLength(3);
+        expect(toolMessages.map(m => m.tool_call_id)).toEqual(['c1', 'c2', 'c3']);
+        expect(outcomes[0].ok).toBe(true);
+        expect(outcomes[1].ok).toBe(true);
+        expect(outcomes[2]).toMatchObject({
+            id: 'c3',
+            ok: false,
+            validationFailed: true,
+        });
+        expect(outcomes[2].error).toContain('expected type \'boolean\', got \'null\'');
+        expect(JSON.parse(toolMessages[2].content).error).toContain('expected type \'boolean\', got \'null\'');
+    });
+
+    test('executeToolTurn handles unknown tool alongside valid sibling while keeping nativeParts intact', async () => {
+        const nativeParts = [
+            { functionCall: { id: 'c1', name: 'wb_list_requests', args: {} } },
+            { functionCall: { id: 'c2', name: 'wb_nonexistent', args: {} } },
+        ];
+        const turn = {
+            assistantText: '',
+            nativeParts,
+            toolCalls: [
+                { id: 'c1', name: 'wb_list_requests', args: {} },
+                { id: 'c2', name: 'wb_nonexistent', args: {} },
+            ],
+        };
+        const executed = [];
+        const { assistantMessage, toolMessages, outcomes } = await executeToolTurn(turn, {
+            tools: [listTool],
+            execute: async (call) => {
+                executed.push(call.name);
+                return { items: [] };
+            },
+        });
+        expect(executed).toEqual(['wb_list_requests']);
+        expect(assistantMessage.native_parts).toEqual(nativeParts);
+        expect(outcomes[1].validationFailed).toBe(true);
+        expect(JSON.parse(toolMessages[1].content).error).toContain('Unknown tool \'wb_nonexistent\'');
+    });
+
+    test('executeToolTurn rethrows AbortError immediately and allows formatExecutionError to rethrow fatal bugs', async () => {
+        const ac = new AbortController();
+        const turn = {
+            assistantText: '',
+            toolCalls: [{ id: 'c1', name: 'wb_list_requests', args: {} }],
+        };
+        await expect(executeToolTurn(turn, {
+            tools: [listTool],
+            abortSignal: ac.signal,
+            execute: async () => {
+                ac.abort();
+                throw new DOMException('Aborted', 'AbortError');
+            },
+        })).rejects.toThrow(/Aborted/);
+
+        const fatal = new TypeError('internal bug');
+        await expect(executeToolTurn(turn, {
+            tools: [listTool],
+            execute: async () => { throw fatal; },
+            formatExecutionError: (err) => {
+                if (err.code === 'RECOVERABLE') return { error: err.message };
+                throw err;
+            },
+        })).rejects.toBe(fatal);
+
+        expect(typeof validateToolCall).toBe('function');
+    });
+
+    test('appendStandardToolRoundMessages serializes array or non-object args as empty JSON object for strict providers', () => {
+        const target = [];
+        appendStandardToolRoundMessages(target, [
+            { id: 'c_arr', name: 'wb_list_requests', args: ['bad'], result: { error: 'arguments must be a JSON object' } },
+            { id: 'c_null', name: 'wb_list_requests', args: null, result: { error: 'arguments must be a JSON object' } },
+        ], '');
+        expect(target[0].role).toBe('assistant');
+        expect(target[0].tool_calls[0].function.arguments).toBe('{}');
+        expect(target[0].tool_calls[1].function.arguments).toBe('{}');
     });
 });

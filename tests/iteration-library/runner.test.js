@@ -17,6 +17,14 @@ import * as abortUtils from '../../public/scripts/lib/abort-utils.js';
 
 describe('iteration-library/runner — public surface', () => {
     test('LLM primitives identity-match lib/iter-tool-calling exports', () => {
+        expect(typeof runner.requestToolTurn).toBe('function');
+        expect(typeof runner.executeToolTurn).toBe('function');
+        expect(typeof runner.buildAssistantTurnMessage).toBe('function');
+        expect(typeof runner.validateToolCall).toBe('function');
+        expect(runner.requestToolTurn).toBe(iterToolCalling.requestToolTurn);
+        expect(runner.executeToolTurn).toBe(iterToolCalling.executeToolTurn);
+        expect(runner.buildAssistantTurnMessage).toBe(iterToolCalling.buildAssistantTurnMessage);
+        expect(runner.validateToolCall).toBe(iterToolCalling.validateToolCall);
         expect(runner.requestToolCallsWithRetry).toBe(iterToolCalling.requestToolCallsWithRetry);
         expect(runner.buildExecutionToolCalls).toBe(iterToolCalling.buildExecutionToolCalls);
         expect(runner.buildPendingToolResults).toBe(iterToolCalling.buildPendingToolResults);

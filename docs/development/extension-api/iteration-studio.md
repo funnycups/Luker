@@ -48,7 +48,61 @@ Members whose names start with `_` reset module caches for unit tests and are no
 
 ## runner
 
-### `requestToolCallsWithRetry(context, settings, options)`
+### `requestToolTurn(context, settings, options)`
+
+Sends one LLM turn through `context.generateTask`, or through `context.generateTaskStream` when `context.isStreamingPresetEnabled(llmPresetName)` is true, handling RPM throttling, transport-only retries, blank-name placeholder removal, and `tool_call_id` deduplication. It never runs JSON Schema validation, never filters out unknown tool names, and never throws on an empty `toolCalls` array.
+
+- `context` — the object returned by `Luker.getContext()`.
+- `settings` — read for `toolCallRetryMax` (transport retries) and `rpmLimit` (requests-per-minute limit; `0` disables the limit).
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `tools` | — | Required non-empty array of OpenAI-style function definitions |
+| `taskMessages` | `[]` | Chat-completion messages sent as the task |
+| `apiPresetName` | `''` | Connection profile; empty uses the current connection |
+| `llmPresetName` | `''` | Chat-completion preset; empty uses the current preset |
+| `runtimeWorldInfo` | `null` | Pre-resolved world info passed to `generateTask` |
+| `retriesOverride` | `null` | Replaces `settings.toolCallRetryMax` for transport retries |
+| `abortSignal` | `null` | Aborts the request; an aborted attempt rejects without retrying |
+| `includeCharacterCard` | `true` | Include character card prompt slots when building messages |
+| `substituteMacros` | `false` | Substitute macros in task messages |
+| `toolChoice` | `'auto'` | Tool choice sent to the provider |
+| `requiredFunctionName` | `''` | Function the provider is asked to call |
+| `reservedToolCallIds` | `null` | Iterable of already-used tool-call ids; collisions and duplicates within a turn receive fresh ids with synchronized native replay envelopes |
+| `rpmBucket` | `'default'` | Requests-per-minute window shared by callers passing the same key |
+| `logLabel` | `'tool-turn'` | Prefix of transport retry warnings |
+| `onFirstChunk` | `null` | `()`, once per attempt on the first streamed chunk |
+| `onUsage` | `null` | `(usage)`, with provider token usage |
+| `onRetry` | `null` | `({ error, attemptIndex, maxRetries })`, before a transport retry |
+
+Resolves to `{ assistantText, toolCalls, reasoning, signature, reasoningBlocks, reasoningDetails, nativeParts, nativeContentBlocks, responsesOutputItems, finishReason, usage }`. Each item in `toolCalls` has `{ id, name, args, raw }` plus optional `signature` and `extra_content`.
+
+### `executeToolTurn(turn, options)`
+
+Validates each tool call in a turn independently against `tools` (and optional `allowedNames`), executes valid calls sequentially, turns schema failures and recoverable handler errors into paired `role: 'tool'` error messages, and returns `{ assistantMessage, toolMessages, outcomes }`.
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `tools` | `[]` | Array of OpenAI-style function definitions |
+| `allowedNames` | `null` | Optional iterable restricting permitted tool names; calls outside it receive a per-call error message |
+| `execute` | — | Required `async (call, ctx) => any` handler invoked for valid calls |
+| `formatValidationError` | `(msg, call) => ({ error: msg })` | Formats per-call schema or unknown-tool failures |
+| `formatExecutionError` | `(err, call) => ({ error: String(err?.message \|\| err) })` | Formats non-abort errors thrown by `execute`; may rethrow fatal errors |
+| `serializeResult` | `serializeToolResultContent` | Serializes each tool result to the string placed in `role: 'tool'` content |
+| `abortSignal` | `null` | Checked before each call; `AbortError` always rethrows |
+| `beforeCall` / `afterCall` | `null` | Optional per-call hooks |
+| `assistantExtra` / `toolMessageExtra` | `null` | Optional extra fields merged onto `assistantMessage` or each `tool` message |
+
+### `buildAssistantTurnMessage(turn, options)` & `validateToolCall(call, tools, options)`
+
+| Member | Behavior |
+| --- | --- |
+| `buildAssistantTurnMessage(turn, { includeToolCalls = true, extra = null } = {})` | Builds a replayable `role: 'assistant'` message preserving `reasoning`, `signature`, `reasoning_blocks`, `reasoning_details`, `native_parts`, `native_content_blocks`, `responses_output_items`, and `tool_calls`. |
+| `validateToolCall(call, toolsOrSchemaMap = [], { allowedNames = null } = {})` | Validates a single `{ name, args }` call against tool schemas and optional `allowedNames`; returns an error string or `null`. |
+
+### `requestToolCallsWithRetry(context, settings, options)` *(Deprecated)*
+
+> **Deprecated:** Prefer `requestToolTurn` + `executeToolTurn` + `buildAssistantTurnMessage` so schema errors and unknown tools return per-call `role: 'tool'` error messages instead of throwing and retrying the whole turn.
 
 Sends one request through `context.generateTask`, or through `context.generateTaskStream` when `context.isStreamingPresetEnabled(llmPresetName)` is true, validates the returned tool calls against the tool schemas, and retries failed attempts.
 

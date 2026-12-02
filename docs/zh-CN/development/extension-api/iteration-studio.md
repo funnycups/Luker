@@ -48,7 +48,61 @@ ESM 入口另外导出 `createRenderScheduler`。导入 `/scripts/iteration-libr
 
 ## runner
 
-### `requestToolCallsWithRetry(context, settings, options)`
+### `requestToolTurn(context, settings, options)`
+
+通过 `context.generateTask` 发送单轮请求；`context.isStreamingPresetEnabled(llmPresetName)` 为真时改用 `context.generateTaskStream`。负责 RPM 限流、传输级重试、丢弃空白工具名占位项与 `tool_call_id` 去重，不做 JSON Schema 校验，不过滤未知工具名，空 `toolCalls` 时直接返回而不报错。
+
+- `context` —— `Luker.getContext()` 返回的对象。
+- `settings` —— 读取 `toolCallRetryMax` 作为传输重试次数，读取 `rpmLimit` 作为 RPM 上限；`rpmLimit: 0` 表示不限制。
+
+| 选项 | 默认值 | 用途 |
+| --- | --- | --- |
+| `tools` | — | 必填，非空的 OpenAI 风格函数定义数组 |
+| `taskMessages` | `[]` | 作为任务发送的聊天补全消息 |
+| `apiPresetName` | `''` | 连接配置；留空使用当前连接 |
+| `llmPresetName` | `''` | 聊天补全预设；留空使用当前预设 |
+| `runtimeWorldInfo` | `null` | 传给 `generateTask` 的预解析世界书 |
+| `retriesOverride` | `null` | 替代 `settings.toolCallRetryMax` 用于传输重试 |
+| `abortSignal` | `null` | 中止请求；已中止的尝试直接拒绝，不重试 |
+| `includeCharacterCard` | `true` | 组装消息时是否附带角色卡槽位 |
+| `substituteMacros` | `false` | 替换任务消息中的宏 |
+| `toolChoice` | `'auto'` | 发送给服务商的工具选择 |
+| `requiredFunctionName` | `''` | 要求服务商调用的函数 |
+| `reservedToolCallIds` | `null` | 已占用的工具调用 id 集合；冲突或同轮重复时替换为新 id 并同步原生重放信封 |
+| `rpmBucket` | `'default'` | RPM 计数窗口；传入相同键的调用方共用同一窗口 |
+| `logLabel` | `'tool-turn'` | 传输重试警告前缀 |
+| `onFirstChunk` | `null` | `()`，在尝试收到首个流式片段时调用 |
+| `onUsage` | `null` | `(usage)`，传入服务商返回的 token 用量 |
+| `onRetry` | `null` | `({ error, attemptIndex, maxRetries })`，传输重试前触发 |
+
+解析为 `{ assistantText, toolCalls, reasoning, signature, reasoningBlocks, reasoningDetails, nativeParts, nativeContentBlocks, responsesOutputItems, finishReason, usage }`。`toolCalls` 的每项包含 `{ id, name, args, raw }` 及可选的 `signature`、`extra_content`。
+
+### `executeToolTurn(turn, options)`
+
+按 `tools` 与可选的 `allowedNames` 逐个校验本轮工具调用，顺序执行合法调用，并将 schema 失败与可恢复的执行错误转为一一配对的 `role: 'tool'` 错误消息，返回 `{ assistantMessage, toolMessages, outcomes }`。
+
+| 选项 | 默认值 | 用途 |
+| --- | --- | --- |
+| `tools` | `[]` | OpenAI 风格函数定义数组 |
+| `allowedNames` | `null` | 可选的允许工具名集合；不在其中的调用返回单条错误消息 |
+| `execute` | — | 必填，`async (call, ctx) => any`，仅对通过校验的调用执行 |
+| `formatValidationError` | `(msg, call) => ({ error: msg })` | 格式化单条 schema 或未知工具错误 |
+| `formatExecutionError` | `(err, call) => ({ error: String(err?.message \|\| err) })` | 格式化 `execute` 抛出的非中止错误；可在内部重新抛出致命异常 |
+| `serializeResult` | `serializeToolResultContent` | 将工具结果序列化为 `role: 'tool'` 的文本内容 |
+| `abortSignal` | `null` | 每次调用前检查；`AbortError` 始终直接抛出 |
+| `beforeCall` / `afterCall` | `null` | 可选的单条调用前后钩子 |
+| `assistantExtra` / `toolMessageExtra` | `null` | 可选的附加字段，合并到 `assistantMessage` 或各 `tool` 消息上 |
+
+### `buildAssistantTurnMessage(turn, options)` 与 `validateToolCall(call, tools, options)`
+
+| 成员 | 行为 |
+| --- | --- |
+| `buildAssistantTurnMessage(turn, { includeToolCalls = true, extra = null } = {})` | 构造可重放的 `role: 'assistant'` 消息，保留 `reasoning`、`signature`、`reasoning_blocks`、`reasoning_details`、`native_parts`、`native_content_blocks`、`responses_output_items` 与 `tool_calls`。 |
+| `validateToolCall(call, toolsOrSchemaMap = [], { allowedNames = null } = {})` | 按工具 schema 与可选的 `allowedNames` 校验单条 `{ name, args }` 调用；不合法返回错误文本，合法返回 `null`。 |
+
+### `requestToolCallsWithRetry(context, settings, options)`（已弃用）
+
+> **已弃用**：建议改用 `requestToolTurn`、`executeToolTurn` 与 `buildAssistantTurnMessage`，使参数 schema 错误与未知工具名按单条 `role: 'tool'` 错误回传给模型自行修正，避免整轮报错重试。
 
 通过 `context.generateTask` 发送请求；`context.isStreamingPresetEnabled(llmPresetName)` 为真时改用 `context.generateTaskStream`。随后按工具 schema 校验返回的工具调用，失败的尝试按设置重试。
 
