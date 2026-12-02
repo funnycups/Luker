@@ -19,6 +19,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed the first settings save after page load triggering a full upload instead of an incremental patch.
 - Fixed request compression configuration in config.yaml not taking effect when saving large settings or chats.
 - Isolated Impersonate onto the Chat Completion task pipeline with built-in plugin-only as the default preset, global connection profile, preset, and prompt settings in User Settings and the options menu, and isolation from main-generation extension hooks.
+- Optimized frontend console log serialization into a single linear pass with shared-reference deduplication, host and binary summaries, and buffer-budget early exit.
+- Optimized chat saves to reuse detached chat snapshots and avoid redundant full-history clones.
 
 ### Presets
 
@@ -39,6 +41,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Notifications
 
 - Fixed custom theme container or card width overrides collapsing, stretching, or failing to apply to docked notifications.
+- Optimized notification dismissal to skip top-bar layout measurements when fading out or clearing the final notification.
 
 ## v2.10.0 (2026-12-01)
 
