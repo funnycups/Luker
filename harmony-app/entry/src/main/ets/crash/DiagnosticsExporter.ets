@@ -155,7 +155,7 @@ export async function exportTo(context: common.UIAbilityContext): Promise<string
   copyTail(nodeLogDir + '/bootstrap.log', staging + '/node/bootstrap.log');
 
   clearDirFiles(staging + '/traces');
-  copyNewestTrace(nodeLogDir + '/renderer-capture', staging + '/traces');
+  copyNewestTrace(filesDir + '/cdp', staging + '/traces');
 
   const zipPath: string = context.cacheDir + '/luker-diagnostics-' + Date.now() + '.zip';
   await zlib.compressFile(staging, zipPath, {

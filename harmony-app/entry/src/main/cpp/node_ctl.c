@@ -30,6 +30,7 @@
  */
 
 #include "napi/native_api.h"
+#include "cdp_capture_napi.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -960,6 +961,7 @@ static napi_value Init(napi_env env, napi_value exports) {
       {"startBackend", NULL, StartBackend, NULL, NULL, NULL, napi_default, NULL},
       {"getBackendStatus", NULL, GetBackendStatus, NULL, NULL, NULL, napi_default, NULL}};
   napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
+  registerCdpCaptureExports(env, exports);
   return exports;
 }
 EXTERN_C_END
