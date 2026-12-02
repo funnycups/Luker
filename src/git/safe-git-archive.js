@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { isGitMetadataSegment } from '../util.js';
+import { isStagingEntryName } from '../sync/staging.js';
 
 const SHA1_HEX_RE = /^[0-9a-f]{40}$/;
 const LOOSE_OBJECT_RE = /^objects\/[0-9a-f]{2}\/[0-9a-f]{38}$/;
@@ -445,7 +446,7 @@ export function appendExtensionDirectoryToArchive(archive, rootDirectory, archiv
 
     const topEntries = fs.readdirSync(rootDirectory, { withFileTypes: true });
     for (const topEntry of topEntries) {
-        if (topEntry.isSymbolicLink() || isGitMetadataSegment(topEntry.name)) {
+        if (topEntry.isSymbolicLink() || isGitMetadataSegment(topEntry.name) || isStagingEntryName(topEntry.name)) {
             continue;
         }
         const topFullPath = path.join(rootDirectory, topEntry.name);

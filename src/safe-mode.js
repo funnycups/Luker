@@ -7,6 +7,7 @@ import path from 'node:path';
 import { getAllUserHandles, getUserDirectories } from './users.js';
 import { getSettingsRepo } from './storage/index.js';
 import { PUBLIC_DIRECTORIES } from './constants.js';
+import { isStagingEntryName } from './sync/staging.js';
 
 const SENTINEL_FILE_NAME = '.luker-safe-mode.json';
 const APPLIED_LOG_FILE_NAME = '.luker-safe-mode-applied.log';
@@ -105,7 +106,7 @@ function listExtensionDirs(baseDir, prefix) {
     try {
         return fs
             .readdirSync(baseDir, { withFileTypes: true })
-            .filter((entry) => entry.isDirectory())
+            .filter((entry) => entry.isDirectory() && !isStagingEntryName(entry.name))
             .map((entry) => `${prefix}${entry.name}`);
     } catch {
         return [];

@@ -52,6 +52,7 @@ import {
     getRestoreUploadArchivePath,
 } from '../restore-upload-sessions.js';
 import { getAdminSettings } from '../admin-settings.js';
+import { STAGING_PREFIX, isStagingEntryName } from '../sync/staging.js';
 
 // Two sentinel filenames the backup ZIP carries when the storage engine isn't
 // fs (spec §5.1/§5.2). The meta entry is captured during the analyze pass for
@@ -448,7 +449,7 @@ async function collectFilteredFilesForSnapshot(rootDirectory, match) {
     const walk = async (currentDir, relPrefix) => {
         const entries = await fsPromises.readdir(currentDir, { withFileTypes: true });
         for (const entry of entries) {
-            if (entry.isSymbolicLink()) {
+            if (entry.isSymbolicLink() || isStagingEntryName(entry.name)) {
                 continue;
             }
             const fullPath = path.join(currentDir, entry.name);
@@ -688,9 +689,101 @@ async function analyzeRestoreArchive(uploadPath, targetRoot, targetFiles, target
     return { targetByNormalizedEntry, report, engineMeta };
 }
 
+const DIRECTORY_RENAME_IN_PLACE_CODES = new Set(['EBUSY', 'EXDEV', 'EACCES', 'EPERM', 'EROFS']);
+
+async function isDirectoryRequiringInPlaceSnapshot(directoryPath) {
+    let targetStat;
+    try {
+        targetStat = await fsPromises.lstat(directoryPath);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            return { exists: false, inPlace: false };
+        }
+        throw error;
+    }
+
+    if (targetStat.isSymbolicLink()) {
+        const resolvedStat = await fsPromises.stat(directoryPath);
+        if (!resolvedStat.isDirectory()) {
+            throw new Error(`Expected directory at restore target: ${directoryPath}`);
+        }
+        return { exists: true, inPlace: true };
+    }
+
+    if (!targetStat.isDirectory()) {
+        throw new Error(`Expected directory at restore target: ${directoryPath}`);
+    }
+
+    const parentStat = await fsPromises.stat(path.dirname(directoryPath));
+    // Different device IDs confirm a mount boundary where rename(2) to a
+    // sibling cannot succeed. Same-filesystem bind mounts share st_dev and
+    // are handled via DIRECTORY_RENAME_IN_PLACE_CODES when rename fails.
+    return { exists: true, inPlace: targetStat.dev !== parentStat.dev };
+}
+
+async function snapshotDirectoryContentsInPlace(directoryPath, inPlaceSnapshotName, snapshots) {
+    const existingEntries = await fsPromises.readdir(directoryPath);
+    if (existingEntries.length === 0) {
+        snapshots.push({
+            type: 'directory-contents',
+            original: directoryPath,
+            snapshot: null,
+            snapshotName: null,
+            complete: true,
+        });
+        return;
+    }
+
+    const snapshotDir = path.join(directoryPath, inPlaceSnapshotName);
+    await fsPromises.mkdir(snapshotDir);
+    const record = {
+        type: 'directory-contents',
+        original: directoryPath,
+        snapshot: snapshotDir,
+        snapshotName: inPlaceSnapshotName,
+        complete: false,
+    };
+    snapshots.push(record);
+
+    for (const entryName of existingEntries) {
+        await fsPromises.rename(
+            path.join(directoryPath, entryName),
+            path.join(snapshotDir, entryName),
+        );
+    }
+    record.complete = true;
+}
+
+async function snapshotDirectoryForOverwrite(directoryPath, snapshotSuffix, inPlaceSnapshotName, snapshots) {
+    const { exists, inPlace } = await isDirectoryRequiringInPlaceSnapshot(directoryPath);
+    if (!exists) {
+        snapshots.push({ type: 'created', original: directoryPath, snapshot: null });
+        ensureDirectory(directoryPath);
+        return;
+    }
+
+    if (inPlace) {
+        await snapshotDirectoryContentsInPlace(directoryPath, inPlaceSnapshotName, snapshots);
+        return;
+    }
+
+    const snapshot = directoryPath + snapshotSuffix;
+    try {
+        await fsPromises.rename(directoryPath, snapshot);
+    } catch (error) {
+        if (DIRECTORY_RENAME_IN_PLACE_CODES.has(error?.code)) {
+            await snapshotDirectoryContentsInPlace(directoryPath, inPlaceSnapshotName, snapshots);
+            return;
+        }
+        throw error;
+    }
+    snapshots.push({ type: 'directory', original: directoryPath, snapshot });
+    ensureDirectory(directoryPath);
+}
+
 async function discardRestoreSnapshots(snapshots) {
     await Promise.all(snapshots.map(async (snap) => {
-        if (snap.type === 'created') {
+        if (snap.type === 'created' || !snap.snapshot) {
             return;
         }
         try {
@@ -705,6 +798,77 @@ async function discardRestoreSnapshots(snapshots) {
     }));
 }
 
+async function rollbackDirectoryContentsSnapshot(snap) {
+    let partialCleanFailed = false;
+
+    // Only clear live entries when snapshotting finished for this directory.
+    // If snapshotting aborted mid-way (complete === false), unmoved entries
+    // in snap.original are still the user's untouched pre-restore data.
+    if (snap.complete) {
+        let liveEntries = [];
+        try {
+            liveEntries = await fsPromises.readdir(snap.original);
+        } catch (error) {
+            console.error(`Failed to list partial restore directory ${snap.original} during rollback:`, error);
+            return snap;
+        }
+
+        for (const entryName of liveEntries) {
+            if (snap.snapshotName && entryName === snap.snapshotName) {
+                continue;
+            }
+            try {
+                await fsPromises.rm(path.join(snap.original, entryName), { recursive: true, force: true });
+            } catch (error) {
+                console.error(`Failed to remove partial restore entry ${path.join(snap.original, entryName)} during rollback:`, error);
+                partialCleanFailed = true;
+            }
+        }
+    }
+
+    if (!snap.snapshot) {
+        return partialCleanFailed ? snap : null;
+    }
+
+    let snapshotEntries = [];
+    try {
+        snapshotEntries = await fsPromises.readdir(snap.snapshot);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            return partialCleanFailed ? { ...snap, snapshot: null } : null;
+        }
+        console.error(`Failed to list snapshot directory ${snap.snapshot} during rollback:`, error);
+        return snap;
+    }
+
+    let restoreEntryFailed = false;
+    for (const entryName of snapshotEntries) {
+        try {
+            await fsPromises.rename(
+                path.join(snap.snapshot, entryName),
+                path.join(snap.original, entryName),
+            );
+        } catch (error) {
+            console.error(`Failed to roll back snapshot entry ${path.join(snap.snapshot, entryName)} -> ${path.join(snap.original, entryName)}:`, error);
+            restoreEntryFailed = true;
+        }
+    }
+
+    if (restoreEntryFailed) {
+        return snap;
+    }
+
+    try {
+        await fsPromises.rmdir(snap.snapshot);
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            console.warn(`Failed to remove empty restore snapshot directory ${snap.snapshot}:`, error);
+        }
+    }
+
+    return partialCleanFailed ? { ...snap, snapshot: null } : null;
+}
+
 async function rollbackRestoreSnapshots(snapshots) {
     const results = await Promise.all(snapshots.map(async (snap) => {
         if (snap.type === 'created') {
@@ -715,6 +879,10 @@ async function rollbackRestoreSnapshots(snapshots) {
                 console.error(`Failed to remove newly created restore target ${snap.original} during rollback:`, error);
                 return snap;
             }
+        }
+
+        if (snap.type === 'directory-contents') {
+            return rollbackDirectoryContentsSnapshot(snap);
         }
 
         try {
@@ -891,9 +1059,11 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
         throw new Error('Archive does not match selected restore categories. Overwrite was cancelled to protect existing data.');
     }
 
-    /** @type {{type: 'file'|'directory'|'created', original: string, snapshot?: string|null}[]} */
+    /** @type {{type: 'file'|'directory'|'directory-contents'|'created', original: string, snapshot?: string|null, snapshotName?: string|null, complete?: boolean}[]} */
     const snapshots = [];
-    const snapshotSuffix = `.restore-snapshot-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const snapshotId = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const snapshotSuffix = `.restore-snapshot-${snapshotId}`;
+    const inPlaceSnapshotName = `${STAGING_PREFIX}replaced-restore-snapshot-${snapshotId}`;
     let snapshotMs = 0;
 
     const snapshottedFilteredFiles = new Set();
@@ -925,14 +1095,7 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
             ]) {
                 snapshotCurrent += 1;
                 if (allMatched) {
-                    if (fs.existsSync(directoryPath)) {
-                        const snapshot = directoryPath + snapshotSuffix;
-                        await fsPromises.rename(directoryPath, snapshot);
-                        snapshots.push({ type: 'directory', original: directoryPath, snapshot });
-                    } else {
-                        snapshots.push({ type: 'created', original: directoryPath, snapshot: null });
-                    }
-                    ensureDirectory(directoryPath);
+                    await snapshotDirectoryForOverwrite(directoryPath, snapshotSuffix, inPlaceSnapshotName, snapshots);
                 } else if (fs.existsSync(directoryPath)) {
                     const matchedFiles = await collectFilteredFilesForSnapshot(directoryPath, match);
                     for (const filePath of matchedFiles) {
