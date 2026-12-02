@@ -241,4 +241,44 @@ describe('character visual exploration agent', () => {
             extra_content: { google: { thought_signature: 'sig-exp-g' } },
         });
     });
+
+    test('validates tool calls per-call: runs valid sibling and returns schema error for malformed call without aborting', async () => {
+        const { runExplorationAgent } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
+        const { createSandboxProfileStore } = await import('../public/scripts/extensions/stable-diffusion/lens/simulation-sandbox.js');
+
+        const capturedRounds = [];
+        const context = {
+            async generateTask(opts) {
+                capturedRounds.push(structuredClone(opts.taskMessages));
+                if (capturedRounds.length === 1) {
+                    return {
+                        assistantText: '',
+                        toolCalls: [
+                            { id: 'exp_ok', name: 'list_character_profiles', args: {} },
+                            { id: 'exp_bad', name: 'save_character_profile', args: { name: null } },
+                        ],
+                    };
+                }
+                return { toolCalls: [], assistantText: 'Recovered.' };
+            },
+        };
+
+        const out = await runExplorationAgent({
+            context,
+            profileStore: createSandboxProfileStore(),
+            targets: [{ name: 'Iris' }],
+            sourcePolicy: { kind: 'none' },
+            preset: { explorationPrompt: 'Inspect profiles.' },
+        });
+
+        expect(out.finalText).toBe('Recovered.');
+        expect(capturedRounds).toHaveLength(2);
+        const okMsg = capturedRounds[1].find(m => m.role === 'tool' && m.tool_call_id === 'exp_ok');
+        const badMsg = capturedRounds[1].find(m => m.role === 'tool' && m.tool_call_id === 'exp_bad');
+        expect(okMsg).toBeDefined();
+        expect(typeof okMsg.content).toBe('string');
+        expect(okMsg.content).not.toContain('schema validation failed');
+        expect(badMsg).toBeDefined();
+        expect(JSON.parse(badMsg.content).error).toContain('expected type \'string\', got \'null\'');
+    });
 });

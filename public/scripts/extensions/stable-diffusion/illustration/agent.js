@@ -3,7 +3,9 @@
 import {
     appendStandardToolRoundMessages,
     makeRuntimeToolCallId,
+    validateToolCall,
 } from '../../../lib/iter-tool-calling.js';
+import { buildToolSchemaMap } from '../../../lib/tool-call-validation.js';
 import { formatCharacterProfileForAgent } from '../character-archive/store.js';
 import { runExplorationAgent } from '../exploration/agent.js';
 import {
@@ -12,7 +14,12 @@ import {
     requestIllustrationPrompts,
     resolveCharacterReferenceMode,
 } from './task.js';
-import { ILLUSTRATION_AGENT_TOOL_NAMES, selectPromptCalls } from './tools.js';
+import {
+    ILLUSTRATION_AGENT_TOOL_NAMES,
+    buildAddImagePromptTool,
+    buildIllustrationAgentTools,
+    selectPromptCalls,
+} from './tools.js';
 
 const MAX_VALIDATION_SELF_HEAL_RETRIES = 2; // cap-ok: bounds consecutive anchor or reference validation retries when model repeats invalid add_image_prompt arguments
 
@@ -117,6 +124,18 @@ export async function runIllustrationAgent({
         rejectedFinal: [],
         failure: null,
     };
+    const includeArchiveTools = Boolean(activeProfileStore);
+    const agentTools = (capabilities || includeArchiveTools)
+        ? buildIllustrationAgentTools({
+            loras: loras.names,
+            includeWeight: loras.includeWeight,
+            capabilities,
+            includeArchiveTools,
+            allowExploration,
+        })
+        : [buildAddImagePromptTool(loras.names, { includeWeight: loras.includeWeight })];
+    const schemaMap = buildToolSchemaMap(agentTools);
+
     let validationRetries = 0;
     let roundIndex = 0;
 
@@ -135,11 +154,12 @@ export async function runIllustrationAgent({
             context,
             preset,
             taskMessages,
+            tools: agentTools,
             abortSignal,
             availableLoras: loras.names,
             includeWeight: loras.includeWeight,
             capabilities,
-            includeArchiveTools: Boolean(activeProfileStore),
+            includeArchiveTools,
             allowExploration,
             promptContext: input?.promptContext ?? null,
             transientSessionId,
@@ -213,6 +233,28 @@ export async function runIllustrationAgent({
             checkAlive?.();
 
             const callId = String(rawCall?.id || '').trim() || makeRuntimeToolCallId();
+            const schemaError = validateToolCall(rawCall, schemaMap);
+            if (schemaError) {
+                roundRejected.push({ reason: schemaError, call: rawCall });
+                const resultObj = { ok: false, error: schemaError };
+                roundRecord.toolCalls.push({
+                    id: callId,
+                    name: rawCall.name,
+                    args: rawCall.args ?? {},
+                    result: resultObj,
+                    isError: true,
+                });
+                executedCalls.push({
+                    id: callId,
+                    name: rawCall.name,
+                    args: rawCall.args,
+                    result: resultObj,
+                    raw: rawCall.raw,
+                    signature: rawCall.signature,
+                    extra_content: rawCall.extra_content,
+                });
+                continue;
+            }
             if (activeProfileStore && rawCall.name === ILLUSTRATION_AGENT_TOOL_NAMES.READ_CHARACTER_PROFILES) {
                 hasQueryOrExplore = true;
                 const ids = Array.isArray(rawCall.args?.ids) ? rawCall.args.ids : [];
@@ -433,7 +475,7 @@ export async function runIllustrationAgent({
             continue;
         }
 
-        if (activeProfileStore && roundRejected.length > 0 && validationRetries < MAX_VALIDATION_SELF_HEAL_RETRIES) {
+        if (roundRejected.length > 0 && validationRetries < MAX_VALIDATION_SELF_HEAL_RETRIES) {
             validationRetries += 1;
             appendStandardToolRoundMessages(taskMessages, executedCalls, assistantText, {
                 reasoning: promptResult.reasoning,

@@ -245,7 +245,7 @@ export async function requestIllustrationPrompts({
     const calls = Array.isArray(result?.toolCalls) ? result.toolCalls : [];
     const mapped = {
         toolCalls: calls.map(call => {
-            const item = { name: String(call?.name || ''), args: call?.args || {} };
+            const item = { name: String(call?.name || ''), args: call?.args === undefined ? {} : call.args };
             if (call?.id) {
                 item.id = String(call.id);
             }
