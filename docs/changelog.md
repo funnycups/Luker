@@ -19,6 +19,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Presets
 
+- Added read-only built-in presets plugin-only and agent-director loaded on demand as the default selection across plugin, AI iteration, and Multi-Agent Orchestrator Director mode preset selectors, alongside an option to follow the active main preset.
+- Added a read-only built-in preset viewer to inspect full parameters and prompt entries, save editable copies to the preset library, and open built-in presets as comparison references in Preset AI iteration.
 - Fixed console logging and context enumeration triggering synchronous loading of all unselected presets and stalling the page.
 - Fixed same-chat refreshes re-triggering character-bound preset switches and reverting manual preset selections.
 
