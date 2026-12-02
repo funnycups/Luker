@@ -10,6 +10,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Added independent startup onboarding prompts for Generation Complete Notification, per-device notification permission authorization when notifications are already enabled, and per-platform Background keep-alive on mobile.
 - Unified the config.yaml editor, announcement Markdown editor, theme custom CSS editor, inline skill editor, orchestrator custom tool editor, Memory Graph raw JSON editor, and CardApp Studio onto a shared CodeMirror 6 editor with syntax highlighting, search and replace, folding, and theme synchronization.
 - Removed the branch restriction on Git updates and resolved the target remote and local branch dynamically.
 
