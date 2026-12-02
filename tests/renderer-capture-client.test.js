@@ -23,22 +23,13 @@ describe('renderer capture client', () => {
     }
 
     test('reads the capture status with the request headers', async () => {
-        fetchMock.mockResolvedValue({ ok: true, json: async () => ({ available: true, recording: false, reason: null }) });
+        fetchMock.mockResolvedValue({ ok: true, json: async () => ({ nodeHeapAvailable: true }) });
 
         const client = await loadClient();
         const status = await client.readCaptureStatus();
 
-        expect(status.available).toBe(true);
+        expect(status).toEqual({ nodeHeapAvailable: true });
         expect(fetchMock).toHaveBeenCalledWith('/api/debug/capture/status', { headers });
-    });
-
-    test('posts a heap capture', async () => {
-        fetchMock.mockResolvedValue({ ok: true, json: async () => ({ name: 'h.heapsnapshot', bytes: 1 }) });
-
-        const client = await loadClient();
-        await client.requestHeapSnapshot();
-
-        expect(fetchMock).toHaveBeenCalledWith('/api/debug/capture/heap', { method: 'POST', headers });
     });
 
     test('posts a backend node heap capture and reads node memory stats', async () => {
@@ -56,25 +47,12 @@ describe('renderer capture client', () => {
         expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/debug/capture/memory', { headers });
     });
 
-    test('posts the trace start and the trace stop', async () => {
-        fetchMock.mockResolvedValue({ ok: true, json: async () => ({ name: 't.json' }) });
-
-        const client = await loadClient();
-        await client.requestTraceStart();
-        await client.requestTraceStop();
-
-        expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
-            '/api/debug/capture/trace/start',
-            '/api/debug/capture/trace/stop',
-        ]);
-    });
-
     test('surfaces the server error message', async () => {
-        fetchMock.mockResolvedValue({ ok: false, status: 409, json: async () => ({ error: 'a recording is already running' }) });
+        fetchMock.mockResolvedValue({ ok: false, status: 409, json: async () => ({ error: 'a snapshot is already running' }) });
 
         const client = await loadClient();
 
-        await expect(client.requestTraceStart()).rejects.toThrow('a recording is already running');
+        await expect(client.requestNodeHeapSnapshot()).rejects.toThrow('a snapshot is already running');
     });
 
     test('reports the status code when the body carries no error', async () => {
@@ -82,7 +60,7 @@ describe('renderer capture client', () => {
 
         const client = await loadClient();
 
-        await expect(client.requestHeapSnapshot()).rejects.toThrow('renderer capture request failed: 500');
+        await expect(client.requestNodeHeapSnapshot()).rejects.toThrow('backend capture request failed: 500');
     });
 
     test('navigates to the artifact url so the browser downloads it', async () => {

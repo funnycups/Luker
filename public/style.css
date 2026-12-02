@@ -7104,8 +7104,9 @@ body:not(.movingUI) .drawer-content.maximized {
 .debug-menu-toggle[aria-checked="true"]::before { visibility: visible; }
 
 /* Web-only diagnostics entries hide on the native clients, which capture
-   through their own bridge instead. */
-.luker-native-client .luker-web-only { display: none !important; }
+   through their own bridge instead, or when JS Self-Profiling is unsupported. */
+.luker-native-client .luker-web-only,
+.luker-no-self-profiler .luker-web-only { display: none !important; }
 
 /* Persistent marker while a performance recording is running, so the session
    is not forgotten while the settings drawer is closed. */
