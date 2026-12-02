@@ -208,6 +208,7 @@ The CardApp context object provides the following APIs:
 | API | Description |
 |-----|-------------|
 | `ctx.builtinPresets` | Read-only mirror of [`getContext().presets.builtins`](/development/extension-api/presets-and-prompts#presets-builtins) exposing `IDS`, `REFS`, `CURRENT_PRESET_SENTINEL`, `list()`, `getMeta(refOrId)`, `isBuiltinRef(value)`, `isCurrentPresetSentinel(value)`, `resolvePluginPreset(rawValue, opts?)`, `load(refOrId, opts?)`, `getSync(refOrId)`, and `ensureLoaded(refOrId, opts?)` (omitting `copyToLibrary`). |
+| `ctx.listPresetGroups(collection?)` | Read-only mirror of [`getContext().presets.getGroups`](/development/extension-api/presets-and-prompts#presets-getgroups), returning cloned `{ id, name, parentId, presets }` group records for the collection. |
 
 #### Events & Lifecycle
 

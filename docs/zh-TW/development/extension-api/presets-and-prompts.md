@@ -14,6 +14,19 @@ presets.list(collection?: string): Array<PresetRef>
 
 列出指定集合的所有已儲存預設。`collection` 為預設集合名（如 `'openai'`）。
 
+### presets.getGroups
+
+```ts
+presets.getGroups(collection?: string): Array<{
+  id: string
+  name: string
+  parentId: string | null
+  presets: string[]
+}>
+```
+
+回傳指定集合的唯讀預設分組複製清單。省略參數時採用目前活動 API 集合，並將 `'koboldhorde'` 規範化為 `'kobold'`。分組變更時可訂閱 `eventTypes.PRESET_GROUPS_CHANGED` 事件重新整理。
+
 ### presets.getSelected
 
 ```ts

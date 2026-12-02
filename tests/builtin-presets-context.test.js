@@ -23,6 +23,7 @@ const state = {
     mainApi: 'openai',
     resolvedProfileApi: 'openai',
     extensionSettings: { disabledExtensions: ['regex'], regex: [] },
+    presetGroups: {},
 };
 
 const mockOpenAiPresetManager = {
@@ -277,7 +278,14 @@ jest.unstable_mockModule('../public/scripts/popup.js', () => ({
     PopupUtils: { BuildTextWithHeader: (header, text) => `${header}\n${text ?? ''}` },
 }));
 jest.unstable_mockModule('../public/scripts/power-user.js', () => ({
-    power_user: { instruct: { enabled: false }, context: {}, sysprompt: { enabled: false }, reasoning: {} },
+    power_user: {
+        instruct: { enabled: false },
+        context: {},
+        sysprompt: { enabled: false },
+        reasoning: {},
+        get preset_groups() { return state.presetGroups; },
+        set preset_groups(v) { state.presetGroups = v; },
+    },
     registerDebugFunction: () => {},
     performFuzzySearch: () => [],
     fuzzySearchCharacters: () => [],
@@ -427,6 +435,7 @@ describe('st-context, task-prompt-context, and card-app built-in preset wiring',
         state.ensurePresetHydratedCalls = [];
         state.getStoredPresetCalls = [];
         state.getPresetSettingsCalls = [];
+        state.presetGroups = {};
         mockOpenAiPresetManager.ensurePresetHydrated.mockClear();
         mockOpenAiPresetManager.savePreset.mockClear();
         globalThis.fetch = jest.fn(async (url) => ({
@@ -597,5 +606,56 @@ describe('st-context, task-prompt-context, and card-app built-in preset wiring',
         expect(literalCtx.envelope.promptCore.completion.prompts[0].content).toBe('User Literal');
         expect(state.ensurePresetHydratedCalls).toContain('plugin-only');
         expect(state.getStoredPresetCalls).toContain('plugin-only');
+    });
+
+    test('exposes read-only presets.getGroups on st-context and mirrors listPresetGroups on card-app ctx', () => {
+        state.presetGroups = {
+            openai: [
+                { id: ' g1 ', name: ' RP ', parentId: null, presets: [' ActiveUserPreset ', '   ', ''] },
+                { id: 'g2', name: 'Fantasy', parentId: ' g1 ', presets: ['SecondaryUserPreset'] },
+                { id: 'g-empty-name', name: '   ', parentId: null, presets: ['Ignored'] },
+                { id: '   ', name: 'NoId', parentId: null, presets: ['Ignored'] },
+            ],
+            kobold: [
+                { id: 'k1', name: 'Kobold Folder', presets: ['KoboldDefault'] },
+            ],
+        };
+
+        const ctx = getContext();
+        const openaiGroups = ctx.presets.getGroups('openai');
+        expect(openaiGroups).toEqual([
+            { id: 'g1', name: 'RP', parentId: null, presets: ['ActiveUserPreset'] },
+            { id: 'g2', name: 'Fantasy', parentId: 'g1', presets: ['SecondaryUserPreset'] },
+        ]);
+
+        // Default collection follows main_api ('openai')
+        expect(ctx.presets.getGroups()).toEqual(openaiGroups);
+
+        // Normalizes koboldhorde -> kobold and parentId defaults to null
+        expect(ctx.presets.getGroups('koboldhorde')).toEqual([
+            { id: 'k1', name: 'Kobold Folder', parentId: null, presets: ['KoboldDefault'] },
+        ]);
+
+        // Missing collection returns empty array
+        expect(ctx.presets.getGroups('novel')).toEqual([]);
+
+        // Clone safety: mutating returned objects does not mutate power_user.preset_groups
+        openaiGroups[0].name = 'Mutated';
+        openaiGroups[0].presets.push('Injected');
+        openaiGroups.push({ id: 'extra', name: 'Extra', parentId: null, presets: [] });
+        expect(state.presetGroups.openai[0].name).toBe(' RP ');
+        expect(state.presetGroups.openai[0].presets).toEqual([' ActiveUserPreset ', '   ', '']);
+        expect(state.presetGroups.openai).toHaveLength(4);
+
+        // CardApp ctx mirror
+        const cardCtx = buildContext({}, 'char-1', {});
+        expect(cardCtx.listPresetGroups('openai')).toEqual([
+            { id: 'g1', name: 'RP', parentId: null, presets: ['ActiveUserPreset'] },
+            { id: 'g2', name: 'Fantasy', parentId: 'g1', presets: ['SecondaryUserPreset'] },
+        ]);
+        expect(cardCtx.listPresetGroups('koboldhorde')).toEqual([
+            { id: 'k1', name: 'Kobold Folder', parentId: null, presets: ['KoboldDefault'] },
+        ]);
+        cardCtx._dispose?.();
     });
 });

@@ -14,6 +14,19 @@ presets.list(collection?: string): Array<PresetRef>
 
 Lists all saved presets in the specified collection. `collection` is the preset collection name (e.g., `'openai'`).
 
+### presets.getGroups
+
+```ts
+presets.getGroups(collection?: string): Array<{
+  id: string
+  name: string
+  parentId: string | null
+  presets: string[]
+}>
+```
+
+Returns read-only cloned preset group records for the specified collection. Defaults to the active API collection and normalizes `'koboldhorde'` to `'kobold'`. Subscribe to `eventTypes.PRESET_GROUPS_CHANGED` to refresh when groups change.
+
 ### presets.getSelected
 
 ```ts

@@ -526,6 +526,33 @@ function buildPresetBodySnapshot(collection, name, body, source, { stored = true
     };
 }
 
+function listPresetGroups(collection = '') {
+    const normalizedCollection = normalizePresetApi(collection);
+    const raw = power_user?.preset_groups?.[normalizedCollection];
+    if (!Array.isArray(raw)) {
+        return [];
+    }
+    const out = [];
+    for (const group of raw) {
+        if (!group || typeof group !== 'object') {
+            continue;
+        }
+        const id = typeof group.id === 'string' ? group.id.trim() : '';
+        const name = typeof group.name === 'string' ? group.name.trim() : '';
+        if (!id || !name) {
+            continue;
+        }
+        const parentId = typeof group.parentId === 'string' && group.parentId.trim().length > 0
+            ? group.parentId.trim()
+            : null;
+        const presets = Array.isArray(group.presets)
+            ? group.presets.map((p) => String(p ?? '').trim()).filter(Boolean)
+            : [];
+        out.push({ id, name, parentId, presets });
+    }
+    return out;
+}
+
 function listPresetRefs(collection = '') {
     const normalizedCollection = normalizePresetApi(collection);
     const out = [];
@@ -2161,6 +2188,7 @@ export function getContext() {
         presets: {
             builtins: BUILTIN_PRESETS_API,
             list: listPresetRefs,
+            getGroups: listPresetGroups,
             listDocuments: listPresetDocuments,
             readDocument: readPresetDocument,
             resolve: normalizePresetRef,

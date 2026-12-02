@@ -218,6 +218,9 @@ export function buildContext(container, charId, config) {
     const ctx = {
         listPresetDocuments,
         readPresetDocument,
+        listPresetGroups(collection) {
+            return getContext().presets.getGroups(collection);
+        },
         /** @type {HTMLElement} The CardApp container element */
         container,
 
