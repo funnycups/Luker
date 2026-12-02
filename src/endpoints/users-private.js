@@ -1,14 +1,16 @@
 import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import crypto from 'node:crypto';
 import net from 'node:net';
-import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import storage from 'node-persist';
 import express from 'express';
+import fetch from 'node-fetch';
 import ipaddr from 'ipaddr.js';
 import yauzl from 'yauzl';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
@@ -18,7 +20,7 @@ import { SETTINGS_FILE, PUBLIC_DIRECTORIES, UPLOADS_DIRECTORY } from '../constan
 import { checkForNewContent, CONTENT_TYPES } from './content-manager.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
-import { color, Cache, getConfigValue, ensureDirectory, hasGitMetadataSegment, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
+import { buildLanUrlCandidateDetails, color, Cache, getConfigValue, ensureDirectory, hasGitMetadataSegment, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
 import {
     classifyExtensionGitPath,
     hasNonCanonicalGitSegment,
@@ -26,7 +28,10 @@ import {
     sanitizeGitEntryContent,
 } from '../git/safe-git-archive.js';
 import { getIpAddress, retryAfter } from '../express-common.js';
-import { createLanMigrationOffer, LAN_MIGRATION_PATH_PREFIX } from '../lan-migration.js';
+import { createLanMigrationOffer, LAN_MIGRATION_OFFER_TTL_MS, LAN_MIGRATION_PATH_PREFIX } from '../lan-migration.js';
+import { managedLanListener } from '../lan-listener.js';
+import { isPrivateSyncPermitted } from '../sync/net-guard.js';
+import { describeFetchFailure } from '../sync/backends/lan/client.js';
 import { listForUser, mergeReadIds } from '../announcements.js';
 import { evaluateWhatsNew, getRuntimeIdentity, shouldApplyAck } from '../whats-new.js';
 import { getStorageEngine } from '../storage/index.js';
@@ -136,7 +141,7 @@ function isLanMigrationAddress(address) {
 
         const range = parsed.range();
         if (parsed.kind() === 'ipv4') {
-            return ['private', 'loopback', 'linkLocal'].includes(range);
+            return ['private', 'loopback', 'linkLocal', 'carrierGradeNat'].includes(range);
         }
 
         return ['uniqueLocal', 'loopback', 'linkLocal'].includes(range);
@@ -197,32 +202,72 @@ async function resolveLanMigrationSourceUrl(input) {
     }
 
     url.pathname = normalizedPath;
-    return url;
+    return { url, addresses };
 }
 
-async function downloadLanMigrationArchive(sourceUrl, destinationPath) {
-    const response = await fetch(sourceUrl, {
-        method: 'GET',
-        redirect: 'error',
-        cache: 'no-store',
-        headers: {
-            'Accept': 'application/zip, application/octet-stream;q=0.9',
+function createPinnedMigrationAgent(protocol, pinnedAddresses) {
+    const normalizedPinned = (Array.isArray(pinnedAddresses) ? pinnedAddresses : [])
+        .map((address) => {
+            const clean = String(address || '').trim().replace(/^\[|\]$/g, '');
+            const family = net.isIP(clean);
+            return family ? { address: clean, family } : null;
+        })
+        .filter(Boolean);
+
+    const AgentClass = protocol === 'https:' ? https.Agent : http.Agent;
+    return new AgentClass({
+        keepAlive: false,
+        lookup: (_host, opts, cb) => {
+            const callback = typeof opts === 'function' ? opts : cb;
+            const options = typeof opts === 'object' && opts !== null ? opts : {};
+            const requestedFamily = options.family === 4 || options.family === 6 ? options.family : 0;
+            const matching = requestedFamily
+                ? normalizedPinned.filter(entry => entry.family === requestedFamily)
+                : normalizedPinned;
+            if (matching.length === 0) {
+                const err = Object.assign(new Error('No pinned LAN migration address available.'), { code: 'ENOTFOUND' });
+                return callback(err);
+            }
+            if (options.all) {
+                return callback(null, matching.map(entry => ({ address: entry.address, family: entry.family })));
+            }
+            return callback(null, matching[0].address, matching[0].family);
         },
     });
+}
 
-    if (response.status === 404 || response.status === 410) {
-        throw new Error('Migration link expired or already used.');
+async function downloadLanMigrationArchive(sourceUrl, destinationPath, pinnedAddresses = []) {
+    const parsedUrl = sourceUrl instanceof URL ? sourceUrl : new URL(String(sourceUrl));
+    const agent = createPinnedMigrationAgent(parsedUrl.protocol, pinnedAddresses);
+
+    try {
+        let response;
+        try {
+            response = await fetch(parsedUrl.toString(), {
+                method: 'GET',
+                redirect: 'error',
+                agent,
+                headers: {
+                    'Accept': 'application/zip, application/octet-stream;q=0.9',
+                    'Cache-Control': 'no-store',
+                },
+            });
+        } catch (error) {
+            throw new Error(`Failed to download migration archive: ${describeFetchFailure(error)}`, { cause: error });
+        }
+
+        if (response.status === 404 || response.status === 410) {
+            throw new Error('Migration link expired or already used.');
+        }
+
+        if (!response.ok || !response.body) {
+            throw new Error(`Failed to download migration archive (${response.status}).`);
+        }
+
+        await pipeline(response.body, fs.createWriteStream(destinationPath, { mode: 0o600 }));
+    } finally {
+        agent.destroy();
     }
-
-    if (!response.ok || !response.body) {
-        throw new Error(`Failed to download migration archive (${response.status}).`);
-    }
-
-    // The patched global fetch returns a WHATWG stream when WebAssembly is
-    // available (undici) and a Node Readable when it falls back to node-fetch
-    // (jitless). Normalize both to a Node stream before piping.
-    const body = typeof response.body.getReader === 'function' ? Readable.fromWeb(response.body) : response.body;
-    await pipeline(body, fs.createWriteStream(destinationPath, { mode: 0o600 }));
 }
 
 function normalizeRestoreArchiveEntryPath(entryName) {
@@ -1558,6 +1603,12 @@ router.post('/backup', async (request, response) => {
     }
 });
 
+function buildCallerOwner(request) {
+    return {
+        getCurrentProfile: async () => (await storage.getItem(toKey(request.user.profile.handle))) ?? request.user.profile,
+    };
+}
+
 router.post('/lan-migration/offer', async (request, response) => {
     try {
         const rawHandle = request.body?.handle;
@@ -1588,9 +1639,85 @@ router.post('/lan-migration/offer', async (request, response) => {
         });
         const baseUrl = trimTrailingSlash(getRequestBaseUrl(request));
         const url = `${baseUrl}${LAN_MIGRATION_PATH_PREFIX}${token}`;
-        return response.json({ url, expiresAt });
+
+        const callerOwner = buildCallerOwner(request);
+        const permitted = await isPrivateSyncPermitted(callerOwner);
+        const cliArgs = globalThis.COMMAND_LINE_ARGS;
+        const candidateDetails = buildLanUrlCandidateDetails(baseUrl, cliArgs, undefined, {
+            managed: !cliArgs?.listen && permitted,
+        });
+        const candidateBaseUrls = candidateDetails.map(detail => detail.url);
+
+        if (!cliArgs?.listen && permitted) {
+            const topAuto = candidateDetails.find(detail => detail.autoSelect);
+            await managedLanListener.registerMigrationHold({
+                token,
+                callerHandle: request.user.profile.handle,
+                targetHandle: handle,
+                address: topAuto?.address ?? null,
+                ttlMs: LAN_MIGRATION_OFFER_TTL_MS,
+            });
+        }
+
+        const lanListener = await managedLanListener.getStatusForOwner(callerOwner);
+        return response.json({
+            url,
+            token,
+            expiresAt,
+            candidateBaseUrls,
+            candidateDetails,
+            lanListener,
+        });
     } catch (error) {
         console.error('LAN migration offer failed', error);
+        return response.sendStatus(500);
+    }
+});
+
+router.post('/lan-migration/address', async (request, response) => {
+    try {
+        if (!request.user?.profile?.handle) {
+            return response.status(401).json({ error: 'Auth required' });
+        }
+
+        const rawToken = request.body?.token;
+        const token = typeof rawToken === 'string' ? rawToken.trim().toLowerCase() : '';
+        if (!token) {
+            return response.status(400).json({ error: 'Migration token is required', code: 'INVALID_TOKEN' });
+        }
+
+        const rawAddress = request.body?.address;
+        if (rawAddress !== null && typeof rawAddress !== 'string') {
+            return response.status(400).json({ error: 'Address must be a string or null', code: 'INVALID_LAN_ADDRESS' });
+        }
+
+        const callerOwner = buildCallerOwner(request);
+        if (!(await isPrivateSyncPermitted(callerOwner))) {
+            return response.status(403).json({
+                error: 'Outbound sync to private addresses is disabled for this account',
+                code: 'SYNC_PRIVATE_ADDRESS',
+            });
+        }
+
+        const callerProfile = await callerOwner.getCurrentProfile();
+        const isAdminUser = Boolean(callerProfile?.admin);
+        const result = await managedLanListener.selectMigrationHoldAddress({
+            token,
+            callerHandle: request.user.profile.handle,
+            isAdmin: isAdminUser,
+            address: rawAddress,
+        });
+        if (!result?.ok) {
+            const status = Number.isInteger(result?.status) ? result.status : 400;
+            return response.status(status).json({
+                code: result?.code || 'INVALID_LAN_ADDRESS',
+                error: result?.error || 'Could not select migration listener address',
+            });
+        }
+
+        return response.json({ lanListener: result.status });
+    } catch (error) {
+        console.error('LAN migration address selection failed', error);
         return response.sendStatus(500);
     }
 });
@@ -1974,7 +2101,7 @@ router.post('/lan-migration/import', async (request, response) => {
         }
 
         const mode = String(request.body.mode || 'merge').toLowerCase() === 'overwrite' ? 'overwrite' : 'merge';
-        const sourceUrl = await resolveLanMigrationSourceUrl(rawUrl);
+        const { url: sourceUrl, addresses: pinnedAddresses } = await resolveLanMigrationSourceUrl(rawUrl);
         const uploadsPath = path.join(globalThis.DATA_ROOT, UPLOADS_DIRECTORY);
         ensureDirectory(uploadsPath);
         downloadPath = path.join(uploadsPath, `lan-migration-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.zip`);
@@ -1984,7 +2111,7 @@ router.post('/lan-migration/import', async (request, response) => {
             stream.onProgress({ phase: 'download' });
         }
 
-        await downloadLanMigrationArchive(sourceUrl.toString(), downloadPath);
+        await downloadLanMigrationArchive(sourceUrl.toString(), downloadPath, pinnedAddresses);
 
         const directories = handle === request.user.profile.handle ? request.user.directories : getUserDirectories(handle);
         const scratchCreds = parseScratchCreds(request.body);

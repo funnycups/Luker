@@ -155,7 +155,7 @@ import {
 } from './constants.js';
 
 // Routers
-import { router as usersPublicRouter } from './endpoints/users-public.js';
+import { createLanMigrationTransferRouter, router as usersPublicRouter } from './endpoints/users-public.js';
 import { createSyncProtocolRouter, router as syncRouter } from './endpoints/sync.js';
 import { configureManagedLanListener, createManagedProtocolApp, managedLanListener } from './lan-listener.js';
 import { syncWriteGateMiddleware } from './sync/in-progress-gate.js';
@@ -482,6 +482,10 @@ configureManagedLanListener({
     getCliArgs: () => cliArgs,
     createProtocolApp: () => createManagedProtocolApp({
         syncProtocolRouter: createSyncProtocolRouter({ lanListener: managedLanListener }),
+        migrationTransferRouter: createLanMigrationTransferRouter({
+            onTransferStart: token => managedLanListener.markMigrationInFlight(token),
+            onTransferEnd: token => { void managedLanListener.releaseMigrationHold(token); },
+        }),
     }),
     listOwners,
     readRegistry,
