@@ -2,7 +2,7 @@ import { describe, test, expect, jest } from '@jest/globals';
 import {
     normalizeToolCallRetryMax,
     requestToolCallsWithRetry,
-    requestToolCallWithRetry,
+    requestToolTurn,
 } from '../../public/scripts/lib/iter-tool-calling.js';
 
 const TOOLS = [{
@@ -57,12 +57,12 @@ describe('shared runners honor retry counts above the former cap of 10', () => {
         expect(context.generateTask).toHaveBeenCalledTimes(12);
     });
 
-    test('requestToolCallWithRetry makes toolCallRetryMax + 1 attempts', async () => {
-        const context = { generateTask: jest.fn(async () => ({ toolCalls: [] })) };
+    test('requestToolTurn makes toolCallRetryMax + 1 attempts on transport failure', async () => {
+        const context = { generateTask: jest.fn(async () => { throw new Error('network down'); }) };
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
         try {
-            await expect(requestToolCallWithRetry(context, { rpmLimit: 0, toolCallRetryMax: 11 }, { functionName: 'noop' }))
-                .rejects.toThrow(/not 'noop'/);
+            await expect(requestToolTurn(context, { rpmLimit: 0, toolCallRetryMax: 11 }, { tools: TOOLS }))
+                .rejects.toThrow(/network down/);
         } finally {
             warn.mockRestore();
         }

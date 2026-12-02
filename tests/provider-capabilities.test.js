@@ -13,7 +13,7 @@ import {
 } from '../public/scripts/lib/provider-capabilities.js';
 import { reconcileGeminiStickyToggles } from '../public/scripts/lib/capabilities/gemini.js';
 import { normalizeResponse } from '../public/scripts/generate-task.js';
-import { requestToolCallWithRetry, requestToolCallsWithRetry } from '../public/scripts/lib/iter-tool-calling.js';
+import { requestToolCallsWithRetry, requestToolTurn } from '../public/scripts/lib/iter-tool-calling.js';
 
 describe('provider-capabilities (unified declarative schema & normalizer)', () => {
     test('normalizeModelBaseId strips vendor and path prefixes while inferModelVendor strips routing tags', () => {
@@ -589,9 +589,11 @@ describe('provider-capabilities (unified declarative schema & normalizer)', () =
             const ctx = { generateTask };
             const settings = { toolCallRetryMax: 3, rpmLimit: 0 };
 
-            await expect(requestToolCallWithRetry(ctx, settings, {
+            await expect(requestToolTurn(ctx, settings, {
                 taskMessages: [{ role: 'user', content: 'hi' }],
-                functionName: 'do_thing',
+                tools: [{ type: 'function', function: { name: 'do_thing', parameters: { type: 'object' } } }],
+                toolChoice: { type: 'function', function: { name: 'do_thing' } },
+                requiredFunctionName: 'do_thing',
             })).rejects.toThrow('conflict');
             expect(generateTask).toHaveBeenCalledTimes(1);
 

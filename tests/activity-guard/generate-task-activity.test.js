@@ -10,8 +10,8 @@ import {
 } from '../../public/scripts/activity-guard.js';
 import { generateTask, generateTaskStream } from '../../public/scripts/generate-task.js';
 import {
-    requestToolCallWithRetry,
     requestToolCallsWithRetry,
+    requestToolTurn,
 } from '../../public/scripts/lib/iter-tool-calling.js';
 import { aiRequest, aiTest } from '../../public/scripts/workbench/source-luker.js';
 
@@ -434,7 +434,7 @@ describe('iter-tool-calling and workbench source-luker activity forwarding', () 
         }
     });
 
-    test('requestToolCallWithRetry and requestToolCallsWithRetry forward activity to generateTask and generateTaskStream', async () => {
+    test('requestToolTurn and requestToolCallsWithRetry forward activity to generateTask and generateTaskStream', async () => {
         const seenSingle = [];
         const seenMulti = [];
         const seenMultiStream = [];
@@ -463,18 +463,20 @@ describe('iter-tool-calling and workbench source-luker activity forwarding', () 
             isStreamingPresetEnabled: () => false,
         };
 
-        await requestToolCallWithRetry(ctx, { rpmLimit: 0, toolCallRetryMax: 0 }, {
+        const toolDef = [{
+            type: 'function',
+            function: { name: 'my_tool', parameters: { type: 'object', properties: { ok: { type: 'boolean' } } } },
+        }];
+
+        await requestToolTurn(ctx, { rpmLimit: 0, toolCallRetryMax: 0 }, {
             taskMessages: [{ role: 'user', content: 'go' }],
-            functionName: 'my_tool',
-            parameters: { type: 'object', properties: { ok: { type: 'boolean' } } },
+            tools: toolDef,
+            toolChoice: { type: 'function', function: { name: 'my_tool' } },
+            requiredFunctionName: 'my_tool',
             activity: false,
         });
         expect(seenSingle).toEqual([false]);
 
-        const toolDef = [{
-            type: 'function',
-            function: { name: 'my_tool', parameters: { type: 'object', properties: {} } },
-        }];
         const customActivity = { scope: 'chat', label: 'Iterating', ambient: false };
 
         await requestToolCallsWithRetry(ctx, { rpmLimit: 0, toolCallRetryMax: 0 }, {

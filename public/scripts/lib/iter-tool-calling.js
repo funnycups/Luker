@@ -10,18 +10,14 @@
  *
  * Two related concerns live here:
  *
- *   1. Outbound requests — `requestToolCallWithRetry` (single forced
- *      function) and `requestToolCallsWithRetry` (multi tool, allowed
- *      names list). Both wrap `context.generateTask` from the Luker
- *      extension API: the helper resolves the connection profile + LLM
- *      preset internally, so callers pass `apiPresetName` /
- *      `llmPresetName` strings and a pre-resolved `runtimeWorldInfo`
- *      snapshot rather than a full `promptMessages` envelope. Both
- *      retry on transient failures up to `settings.toolCallRetryMax`,
- *      and gate every call through `waitForRpmSlot` to enforce
- *      `settings.rpmLimit`. Aborts are wired through whatever signal
- *      the caller passes (typically the user's stop-generation button);
- *      no time-triggered deadline.
+ *   1. Outbound single-turn protocol — `requestToolTurn` (stateless single
+ *      LLM turn with transport retries, RPM throttling, and ID deduplication),
+ *      `buildAssistantTurnMessage` (provider-native replay serialization), and
+ *      `executeToolTurn` (per-call JSON Schema validation + execution).
+ *      `requestToolCallsWithRetry` remains exported as a deprecated
+ *      compatibility wrapper over `requestToolTurn` for external callers.
+ *      Aborts are wired through whatever signal the caller passes (typically
+ *      the user's stop-generation button); no time-triggered deadline.
  *
  *   2. Persistent tool-call message construction — the AI iteration
  *      session stores assistant turns with `tool_calls` / `tool_results`
@@ -114,95 +110,6 @@ function isNonRetryableToolError(error) {
         || error?.cause?.nonRetryable === true
         || error?.cause?.code === 'capability_conflict',
     );
-}
-
-export async function requestToolCallWithRetry(context, settings, {
-    taskMessages = [],
-    runtimeWorldInfo = null,
-    apiPresetName = '',
-    llmPresetName = '',
-    functionName = '',
-    functionDescription = '',
-    parameters = {},
-    abortSignal = null,
-    includeCharacterCard = true,
-    promptContext = null,
-    transientSessionId = undefined,
-    onPreparedRequest = null,
-    activity = undefined,
-} = {}) {
-    const fnName = String(functionName || '').trim();
-    if (!fnName) {
-        throw new Error('Function name is required.');
-    }
-    if (!context || typeof context.generateTask !== 'function') {
-        throw new Error('context.generateTask is unavailable.');
-    }
-
-    const retries = normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0);
-    const tools = [{
-        type: 'function',
-        function: {
-            name: fnName,
-            description: String(functionDescription || `Function output for ${fnName}`),
-            parameters: parameters && typeof parameters === 'object' ? parameters : { type: 'object', additionalProperties: true },
-        },
-    }];
-    const toolChoice = {
-        type: 'function',
-        function: { name: fnName },
-    };
-    let lastError = null;
-    for (let attempt = 0; attempt <= retries; attempt++) {
-        const attemptSignal = isAbortSignalLike(abortSignal) ? abortSignal : null;
-        try {
-            throwIfAborted(abortSignal, 'Tool-call request aborted.');
-            await waitForRpmSlot(settings, abortSignal);
-            const generateTaskOpts = {
-                taskMessages,
-                includeCharacterCard: includeCharacterCard !== false,
-                worldInfoSource: 'none',
-                runtimeWorldInfo: runtimeWorldInfo || {},
-                apiPresetName: String(apiPresetName || '').trim(),
-                llmPresetName: String(llmPresetName || '').trim(),
-                tools,
-                toolChoice,
-                functionCallMode: 'auto',
-                functionCallOptions: {
-                    requiredFunctionName: fnName,
-                    protocolStyle: TOOL_PROTOCOL_STYLE.JSON_SCHEMA,
-                },
-                abortSignal: attemptSignal,
-                ...(promptContext !== null && promptContext !== undefined ? { promptContext } : {}),
-                ...(transientSessionId !== undefined ? { transientSessionId } : {}),
-                ...(typeof onPreparedRequest === 'function' ? { onPreparedRequest } : {}),
-                ...(activity !== undefined ? { activity } : {}),
-            };
-            const result = await context.generateTask(generateTaskOpts);
-            throwIfAborted(abortSignal, 'Tool-call request aborted.');
-            const calls = Array.isArray(result?.toolCalls) ? result.toolCalls : [];
-            const validationError = validateParsedToolCalls(calls, tools);
-            if (validationError) {
-                throw new Error(validationError);
-            }
-            const matched = calls.find(call => String(call?.name || '') === fnName);
-            if (!matched) {
-                throw new Error(`Model returned tool call, but not '${fnName}'.`);
-            }
-            return matched.args && typeof matched.args === 'object' ? matched.args : {};
-        } catch (error) {
-            if (isAbortError(error, abortSignal) || isNonRetryableToolError(error)) {
-                throw error;
-            }
-            lastError = error;
-            if (attempt >= retries) {
-                throw error;
-            }
-            console.warn(`[${MODULE_NAME}] Tool call '${fnName}' failed. Retrying (${attempt + 1}/${retries})...`, error);
-        }
-    }
-
-    throw lastError || new Error(`Tool call '${fnName}' failed.`);
 }
 
 function extractCallSignature(call) {
@@ -1179,7 +1086,6 @@ export function appendStandardToolRoundMessages(targetMessages, executedCalls, a
     const toolCalls = executedCalls.map((call) => {
         const id = String(call?.id || '').trim() || makeRuntimeToolCallId();
         const name = String(call?.name || '').trim().replace(/\./g, '_');
-        const args = call?.args && typeof call.args === 'object' ? call.args : {};
         const callSig = typeof call?.signature === 'string' && call.signature.length > 0
             ? call.signature
             : (typeof call?.raw?.signature === 'string' && call.raw.signature.length > 0
@@ -1193,7 +1099,7 @@ export function appendStandardToolRoundMessages(targetMessages, executedCalls, a
             type: 'function',
             function: {
                 name,
-                arguments: JSON.stringify(args),
+                arguments: stringifyReplayToolArguments(call?.args),
             },
             ...(callSig ? { signature: callSig } : {}),
             ...(callExtra ? { extra_content: callExtra } : {}),
