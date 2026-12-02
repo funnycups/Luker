@@ -823,8 +823,29 @@ export function createToastEngine() {
             }
         }
 
-        // Read pass: batch all layout reads before mutating container or card styles.
-        const topSafeInset = getTopSafeInset();
+        const parkedCapsules = [];
+        const occupiedRects = [];
+        for (const entry of entries.values()) {
+            if (entry.exiting) continue;
+            if (entry.state === 'minimized' && !entry.hasCustomPosition) {
+                const sz = measureElementSize(entry.el, true);
+                parkedCapsules.push({ id: entry.id, width: sz.width, height: sz.height, entry });
+            } else if (entry.state === 'minimized' && entry.hasCustomPosition) {
+                const sz = measureElementSize(entry.el, true);
+                occupiedRects.push({
+                    left: entry.x,
+                    top: entry.y,
+                    right: entry.x + sz.width,
+                    bottom: entry.y + sz.height,
+                });
+            }
+        }
+
+        // Read pass: only force layout reads when active docked cards or parked
+        // capsules actually need viewport geometry; exiting-only / empty states
+        // preserve their existing top offset without forcing a full-page reflow.
+        const needsViewportGeometry = docked.length > 0 || parkedCapsules.length > 0;
+        const topSafeInset = needsViewportGeometry ? getTopSafeInset() : null;
         const heightById = new Map();
         let layoutById = null;
         if (docked.length > 0) {
@@ -843,30 +864,11 @@ export function createToastEngine() {
             });
             layoutById = new Map(deckLayout.map(item => [item.id, item]));
         }
-
-        const parkedCapsules = [];
-        const occupiedRects = [];
-        for (const entry of entries.values()) {
-            if (entry.exiting) continue;
-            if (entry.state === 'minimized' && !entry.hasCustomPosition) {
-                const sz = measureElementSize(entry.el, true);
-                parkedCapsules.push({ id: entry.id, width: sz.width, height: sz.height, entry });
-            } else if (entry.state === 'minimized' && entry.hasCustomPosition) {
-                const sz = measureElementSize(entry.el, true);
-                occupiedRects.push({
-                    left: entry.x,
-                    top: entry.y,
-                    right: entry.x + sz.width,
-                    bottom: entry.y + sz.height,
-                });
-            }
-        }
         const parkedViewport = parkedCapsules.length > 0 ? getViewportSize() : null;
 
         // Write pass: batch all DOM and style writes.
         const expandedStr = String(expanded);
         const dockedCountStr = String(docked.length);
-        const topOffsetVal = `${topSafeInset}px`;
         if (containerEl.getAttribute('data-deck-expanded') !== expandedStr) {
             containerEl.setAttribute('data-deck-expanded', expandedStr);
         }
@@ -876,8 +878,11 @@ export function createToastEngine() {
         if (containerEl.getAttribute('data-fan-dir') !== fanDirection) {
             containerEl.setAttribute('data-fan-dir', fanDirection);
         }
-        if (containerEl.style.getPropertyValue('--luker-toast-top-offset') !== topOffsetVal) {
-            containerEl.style.setProperty('--luker-toast-top-offset', topOffsetVal);
+        if (topSafeInset !== null) {
+            const topOffsetVal = `${topSafeInset}px`;
+            if (containerEl.style.getPropertyValue('--luker-toast-top-offset') !== topOffsetVal) {
+                containerEl.style.setProperty('--luker-toast-top-offset', topOffsetVal);
+            }
         }
 
         let deckSpanHeight = 0;
@@ -1156,6 +1161,26 @@ export function createToastEngine() {
         entry.response.state = 'hidden';
         entry.response.endTime = new Date();
         publish(entry.response);
+
+        if (entries.size === 0) {
+            deckHovered = false;
+            deckPinned = false;
+            cancelCollapseGraceTimer();
+            if (stackBadgeEl) {
+                stackBadgeEl.remove();
+                stackBadgeEl = null;
+            }
+            if (containerEl && containerEl.childNodes.length === 0) {
+                if (containerObserver) {
+                    containerObserver.disconnect();
+                    containerObserver = null;
+                }
+                containerEl.remove();
+                containerEl = null;
+                syncGlobalListeners();
+                return;
+            }
+        }
 
         refreshLayout();
 

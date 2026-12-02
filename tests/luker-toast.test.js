@@ -835,6 +835,39 @@ describe('final review regression fixes', () => {
             fresh.reset();
         }
     });
+
+    test('skips top-bar layout reads when dismissing and finalizing the last active toast', () => {
+        jest.useFakeTimers();
+        const topBar = document.createElement('div');
+        topBar.id = 'top-settings-holder';
+        const rectSpy = jest.fn(() => ({ bottom: 44, top: 0, left: 0, right: 1024, width: 1024, height: 44 }));
+        topBar.getBoundingClientRect = rectSpy;
+        document.body.appendChild(topBar);
+
+        const fresh = createToastEngine();
+        try {
+            fresh.toastr.options = {
+                showDuration: 0,
+                hideDuration: 150,
+            };
+
+            const $toast = fresh.toastr.info('Transient notice', '', { timeOut: 1000 });
+            expect(rectSpy).toHaveBeenCalledTimes(1);
+            rectSpy.mockClear();
+
+            // Auto-hide starts exit transition and then finalizes & removes the empty container.
+            jest.advanceTimersByTime(1000);
+            expect($toast[0].classList.contains('luker-toast-leaving')).toBe(true);
+            jest.advanceTimersByTime(200);
+
+            expect(document.getElementById('toast-container')).toBeNull();
+            expect(rectSpy).not.toHaveBeenCalled();
+        } finally {
+            fresh.reset();
+            topBar.remove();
+            jest.useRealTimers();
+        }
+    });
 });
 
 
