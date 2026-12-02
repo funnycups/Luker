@@ -109,7 +109,7 @@ Sub-agents start only when needed. The main agent decides who to dispatch from t
 ## Getting started
 
 1. In **Workbench → Orchestration**, select **Director team** from the mode picker.
-2. Under **Settings** (for the global default) or **Flow** (for individual agents), choose API connections and generation presets for the lead writer and sub-agents. Lead writer and sub-agents can differ, so scouting can use a lower-cost model and review a stronger one.
+2. Under **Settings** (for the global default, where **Generation preset** defaults to **Default (Built-in agent-director)**) or **Flow** (for individual agents), choose API connections and generation presets for the lead writer and sub-agents. Lead writer and sub-agents can differ, so scouting can use a lower-cost model and review a stronger one.
 3. Run the default prompt for a couple of turns first. It already encodes scouting, drafting, review, and revision; when you need changes, use [AI Iteration](/features/orchestrator/iteration-studio).
 4. Chat normally and follow each sub-agent and the final message in the **Run panel** dock or **Orchestration → Run**.
 

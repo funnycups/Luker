@@ -64,6 +64,63 @@ Normalizes a preset reference into a canonical `{ collection, name }` object. Th
 This function does **not** return API endpoint, model, or secret information. To resolve a Connection Manager profile into the connection settings that `sendOpenAIRequest` consumes, use [`context.connectionProfiles.resolve`](/development/extension-api/generation#connection-profile-resolution) instead.
 :::
 
+### presets.builtins
+
+Platform registry for Luker's read-only built-in plugin presets (`plugin-only` and `agent-director`). Built-in presets are fetched on demand, cached in memory with connection fields stripped, and consumed by `generateTask`, `generateTaskStream`, `buildPresetAwarePromptMessages`, and `isStreamingPresetEnabled` without installing files into the user's preset list.
+
+```ts
+presets.builtins: {
+  IDS: { pluginOnly: 'plugin-only', agentDirector: 'agent-director' },
+  REFS: {
+    pluginOnly: 'luker:builtin:plugin-only',
+    agentDirector: 'luker:builtin:agent-director',
+  },
+  CURRENT_PRESET_SENTINEL: 'luker:current-preset',
+  list(): ReadonlyArray<BuiltinPresetMeta>,
+  getMeta(refOrId: string): BuiltinPresetMeta | null,
+  isBuiltinRef(value: unknown): boolean,
+  isCurrentPresetSentinel(value: unknown): boolean,
+  resolvePluginPreset(
+    rawValue: unknown,
+    opts?: { defaultBuiltin?: 'plugin-only' | 'agent-director' | string },
+  ): string,
+  ensureLoaded(
+    refOrId: string,
+    opts?: { fetchImpl?: Function, signal?: AbortSignal },
+  ): Promise<PresetBody>,
+  load(
+    refOrId: string,
+    opts?: { fetchImpl?: Function, signal?: AbortSignal },
+  ): Promise<PresetBody>,
+  getSync(refOrId: string): PresetBody | null,
+  copyToLibrary(
+    refOrId: string,
+    targetName: string,
+    opts?: {
+      context?: object,
+      fetchImpl?: Function,
+      confirmOverwrite?: (name: string) => Promise<boolean>,
+    },
+  ): Promise<{ saved: boolean, name: string }>,
+}
+```
+
+- `list()` / `getMeta(refOrId)` — return read-only metadata descriptors (`{ id, ref, url, defaultCopyName, defaultDeriveMode, titleKey, descriptionKey }`); `getMeta` accepts either an ID (`'plugin-only'`) or full ref (`'luker:builtin:plugin-only'`), returning `null` if unknown.
+- `isBuiltinRef(value)` / `isCurrentPresetSentinel(value)` — type-safe guards matching known `luker:builtin:<id>` refs and the `'luker:current-preset'` sentinel.
+- `resolvePluginPreset(rawValue, opts?)` — resolves a stored plugin preset setting: empty values resolve to `REFS[opts.defaultBuiltin]` (defaulting to `'plugin-only'`), `'luker:current-preset'` resolves to `''` (active main preset), known built-in refs and literal user preset names stay verbatim, and unknown `luker:builtin:*` refs throw.
+- `ensureLoaded(refOrId, opts?)` / `load(refOrId, opts?)` — fetch `/presets/<id>.json`, strip connection fields, deduplicate concurrent requests, cache in memory, and return a deep clone.
+- `getSync(refOrId)` — synchronously return a deep clone of an already-cached built-in preset, or `null` if not yet hydrated (throws on unknown `luker:builtin:*` syntax).
+- `copyToLibrary(refOrId, targetName, opts?)` — save a built-in preset into the user's `'openai'` preset library without switching the active preset (`select: false`).
+
+```js
+const ctx = Luker.getContext();
+const llmPresetName = ctx.presets.builtins.resolvePluginPreset(mySettings.presetName);
+const result = await ctx.generateTask({
+  taskMessages: [{ role: 'user', content: 'Summarize the scene.' }],
+  llmPresetName,
+});
+```
+
 ### presets.state
 
 Plugin runtime/session data bound to a preset. Preset state lives next to the preset on disk and is NOT exported with the preset itself — they are strictly for plugin-side runtime state (e.g., the orchestrator's per-preset agent override, the preset assistant's last-used template). Do not place plugin data in the preset body; use `presets.state.*` instead.

@@ -20,7 +20,7 @@ Extraction can run built in or be delegated to the memory curator agent in [Mult
 
 1. Open **Workbench** (wand menu → **Workbench**, corner pill, `Alt+W`, or **Extensions → Memory → Open in Workbench**) and switch to the **Memory graph** workspace tab.
 2. Open the **Settings** view inside **Memory graph** and turn on Memory Graph.
-3. Choose the API connection and chat-completion preset used for extraction and recall. The actions below the field import the bundled `plugin-only` example, or open the preset workspace to derive from an existing preset. Extraction is structured bookkeeping, so a smaller model handles it well.
+3. Choose the API connection and chat-completion preset used for extraction and recall. Each preset dropdown defaults to **Default (Built-in plugin-only)**, or pick **Follow active main preset** or a user preset. Click **View built-in plugin-only** to inspect parameters and entries in read-only mode or copy an editable version, or click **Derive from an existing preset** to open the preset workspace with **Built-in · plugin-only** selected as the reference. Extraction is structured bookkeeping, so a smaller model handles it well.
 4. Chat normally, then open **Memory graph** in Workbench to inspect the generated graph.
 
 ## Views in Workbench

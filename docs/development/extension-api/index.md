@@ -41,7 +41,7 @@ For quickly finding where an API lives, the context object groups related APIs i
 
 | Namespace | Contents |
 |------|------|
-| `context.presets` | `list`, `getSelected`, `getLive`, `getStored`, `save`, `resolve`, `readExtensions`, `writeExtensions`, `state.*` |
+| `context.presets` | `builtins.*`, `list`, `getSelected`, `getLive`, `getStored`, `save`, `resolve`, `readExtensions`, `writeExtensions`, `state.*` |
 | `context.connectionProfiles` | `list`, `resolve` (deprecated for direct use) |
 | `context.variables.local` | `get`, `set`, `add`, `inc`, `dec`, `del`, `has` |
 | `context.variables.global` | `get`, `set`, `add`, `inc`, `dec`, `del`, `has` |

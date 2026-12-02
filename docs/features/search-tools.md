@@ -136,7 +136,7 @@ The plugin keeps the shared lorebook aligned with stored search results as the c
 | **Default page excerpt max chars** | Maximum text length extracted when visiting web pages (`0` = full extract) |
 | **Safe Search** | Safety filtering level for search results |
 | **Agent API preset** | API connection preset for the pre-request Agent (empty uses main connection) |
-| **Agent preset** | Generation preset for the pre-request Agent, empty uses the main preset. The actions below the dropdown import the bundled `plugin-only` example, or open the preset workspace to derive from an existing preset |
+| **Agent preset** | Generation preset for the pre-request Agent; defaults to **Default (Built-in plugin-only)**, with options for **Follow active main preset** or a user preset. Below the dropdown, **View built-in plugin-only** opens the read-only viewer and **Derive from an existing preset** opens the preset workspace with **Built-in · plugin-only** as the reference |
 
 ::: info Related Pages
 - [Image Generation & AI Illustration](/features/image-generation) — character visual exploration with image search

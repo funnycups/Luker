@@ -67,9 +67,9 @@ When an orchestration preset pins an agent to a prompt preset by name (`Sonnet �
 
 1. The current character's card-bound preset set — any preset the card embeds under the requested name wins.
 2. Your local chat completion preset library.
-3. The global runtime fallback pinned by orchestrator settings when neither of the above matches.
+3. The global runtime setting in **Orchestration → Settings**, which defaults to **Built-in · agent-director** in Director mode or **Built-in · plugin-only** in Spec, Agenda, and Loop modes (or uses the active main preset when set to **Follow active main preset**).
 
-The card-first ordering matters when a card ships with its own recommended presets: the orchestration profile and the presets it references travel together, and the recipient does not need to import matching presets separately. If the recipient has a same-named local preset, the card copy wins for that character.
+The card-first ordering matters when a card ships with its own recommended presets: the orchestration profile and the presets it references travel together. If the recipient has a same-named local preset, the card copy wins for that character. Built-in presets and **Follow active main preset** resolve at runtime and stay outside the card's unembedded preset check.
 
 The **Card-bound** `<optgroup>` at the top of each agent's preset picker inside **Workbench → Orchestration** surfaces the same set of card-embedded presets when a character is loaded, so you can see and pick from the card set from the same UI you use for local presets.
 

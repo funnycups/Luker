@@ -203,6 +203,12 @@ The CardApp context object provides the following APIs:
 | `ctx.updateWorldBookEntry(bookName, uid, patch)` | Update a world book entry (shallow merge) |
 | `ctx.deleteWorldBookEntry(bookName, uid)` | Delete a world book entry |
 
+#### Built-in Presets
+
+| API | Description |
+|-----|-------------|
+| `ctx.builtinPresets` | Read-only mirror of [`getContext().presets.builtins`](/development/extension-api/presets-and-prompts#presets-builtins) exposing `IDS`, `REFS`, `CURRENT_PRESET_SENTINEL`, `list()`, `getMeta(refOrId)`, `isBuiltinRef(value)`, `isCurrentPresetSentinel(value)`, `resolvePluginPreset(rawValue, opts?)`, `load(refOrId, opts?)`, `getSync(refOrId)`, and `ensureLoaded(refOrId, opts?)` (omitting `copyToLibrary`). |
+
 #### Events & Lifecycle
 
 | API | Description |

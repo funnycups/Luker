@@ -505,7 +505,7 @@ const result = await sendOpenAIRequest('quiet', messages, signal, {
 
 | 參數 | 用途 |
 |------|------|
-| `llmPresetName` | 載入 chat completion preset 來覆寫**生成參數**（溫度、top_p、frequency_penalty、max_tokens 等）。不影響連線欄位。 |
+| `llmPresetName` | 載入 chat completion preset 來覆寫**生成參數**（溫度、top_p、frequency_penalty、max_tokens 等）。支援使用者預設名稱、內建預設參照（`context.presets.builtins.REFS.*`）或 `context.presets.builtins.CURRENT_PRESET_SENTINEL`。不影響連線欄位。 |
 | `apiPresetName` | 連線設定名稱。內部解析。如果同時傳了 `apiSettingsOverride`，以顯式 override 為準。 |
 | `apiSettingsOverride` | 直接用物件覆寫連線設定（通常來自 `connectionProfiles.resolve`）。優先序高於 `apiPresetName`。 |
 | `requestScope` | 設為 `'extension_internal'` 可跳過主聊天的 CHAT_COMPLETION 鉤子。 |

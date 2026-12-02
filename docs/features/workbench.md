@@ -91,9 +91,9 @@ Configure one shared **AI connection** and **Generation preset** for Q&A and eve
 
 ![Workbench Settings](/images/workbench/05-settings.png)
 
-- **Shared** — the connection profile and generation preset used by targets that follow shared settings.
-- **Set individually** — settings rows for Q&A and each AI iteration target. **Follow plugin setting** uses the iteration AI configured in the plugin; **Follow shared settings** uses the shared block. The **Current source** column resolves each value through target, plugin, shared settings, and the bundled example.
-- **Example actions** — **Import example** installs the bundled `plugin-only` example, **Re-import example** overwrites an installed copy after confirmation, and **Derive from an existing preset** opens the preset workspace with the matching editing mode.
+- **Shared** — the connection profile and generation preset used by targets that follow shared settings. **Generation preset** defaults to **Default (Built-in plugin-only)**, with options for **Follow active main preset** or a user preset.
+- **Set individually** — settings rows for Q&A and each AI iteration target. **Follow plugin setting** uses the iteration AI configured in the plugin, **Follow shared settings** uses the shared block, **Built-in · plugin-only** pins the read-only built-in preset directly, and **Follow active main preset** routes to the active main preset. The **Current source** column resolves each value through target, plugin, shared settings, and the built-in `plugin-only` preset.
+- **Built-in preset actions** — **View built-in plugin-only** opens a read-only viewer displaying full sampling parameters and prompt entries, offering **Copy to my presets (editable)** to save a copy to your library and **Open as reference in Preset Workbench** to inspect it as a reference. **Derive from an existing preset** opens the preset workspace with **Jailbreak-only** and **Built-in · plugin-only** preselected.
 - **Confirmation** — toggle whether AI iteration shows changes in a review list before applying.
 - **Read** — choose which local sources Q&A may access, how many surrounding chat floors to include, whether to redact secrets, and whether to preview before sending.
 - **Window** — toggle the corner entry pill, choose **Workbench default size** (`Small window` / `Large window`), configure the shared **Run panel** auto-open toggle and **Run panel default size**, set the `Alt+W` shortcut, or reset both windows' desktop and mobile positions immediately.
