@@ -28,6 +28,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Optimized frontend console log serialization into a single linear pass with shared-reference deduplication, host and binary summaries, and buffer-budget early exit.
 - Optimized chat saves to reuse detached chat snapshots and avoid redundant full-history clones.
 - Optimized solo character chat loading to fetch full character data and chat history in parallel.
+- Moved active World Info preloading on chat switch to the background.
 
 ### Presets
 
