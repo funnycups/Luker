@@ -11,6 +11,11 @@ import { DEFAULT_CARDAPP_STUDIO_SYSTEM_PROMPT as DEFAULT_SYSTEM_PROMPT } from '.
 import {
     TOOL_PROTOCOL_STYLE,
 } from '../../function-call-runtime.js';
+import {
+    buildAssistantTurnMessage,
+    validateToolCall,
+} from '../../../lib/iter-tool-calling.js';
+import { buildToolSchemaMap } from '../../../lib/tool-call-validation.js';
 import { fetchFileList, fetchFileContent, saveFileContent, deleteFile, renameFile } from './file-api.js';
 import { i18n } from '../i18n.js';
 import { requireStoredPrompt } from '../../../lib/prompt-values.js';
@@ -1670,6 +1675,7 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
 
     requireStoredPrompt(systemPrompt, i18n('Fill in the prompt or reset it to the default.'));
     const tools = buildTools();
+    const schemaMap = buildToolSchemaMap(tools);
     const allowedNames = new Set(Object.values(TOOL_NAMES));
     const modifiedFiles = [];
 
@@ -1739,26 +1745,8 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
             }
 
             const assistantText = String(result?.assistantText || '').trim();
-            const resultReasoning = String(result?.reasoning || '');
-            const resultSignature = typeof result?.signature === 'string' && result.signature.length > 0
-                ? result.signature
-                : null;
-            const resultReasoningBlocks = Array.isArray(result?.reasoningBlocks) && result.reasoningBlocks.length > 0
-                ? result.reasoningBlocks
-                : null;
-            const resultReasoningDetails = Array.isArray(result?.reasoningDetails) && result.reasoningDetails.length > 0
-                ? result.reasoningDetails
-                : null;
-            const resultNativeParts = Array.isArray(result?.nativeParts) && result.nativeParts.length > 0
-                ? result.nativeParts
-                : null;
-            const resultNativeContentBlocks = Array.isArray(result?.nativeContentBlocks) && result.nativeContentBlocks.length > 0
-                ? result.nativeContentBlocks
-                : null;
-            const resultResponsesOutputItems = Array.isArray(result?.responsesOutputItems) && result.responsesOutputItems.length > 0
-                ? result.responsesOutputItems
-                : null;
-            const rawCalls = (Array.isArray(result?.toolCalls) ? result.toolCalls : [])
+            const incomingToolCalls = Array.isArray(result?.toolCalls) ? result.toolCalls : [];
+            const rawCalls = incomingToolCalls
                 .map(call => {
                     const callSig = typeof call?.signature === 'string' && call.signature.length > 0
                         ? call.signature
@@ -1769,14 +1757,18 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
                         ? structuredClone(call.extra_content)
                         : (call?.raw?.extra_content && typeof call.raw.extra_content === 'object' ? structuredClone(call.raw.extra_content) : null);
                     return {
-                        id: String(call?.raw?.id || '').trim() || makeCallId(),
+                        id: String(call?.id || call?.raw?.id || '').trim() || makeCallId(),
                         name: String(call?.name || '').trim(),
-                        args: call?.args && typeof call.args === 'object' ? call.args : {},
+                        args: call?.args === undefined ? {} : call.args,
                         ...(callSig ? { signature: callSig } : {}),
                         ...(callExtra ? { extra_content: callExtra } : {}),
                     };
                 })
-                .filter(call => allowedNames.has(call.name));
+                .filter(call => call.name.length > 0);
+            const droppedBlankCalls = rawCalls.length !== incomingToolCalls.length;
+            const replayTurnBase = droppedBlankCalls
+                ? { assistantText, reasoning: result?.reasoning || '' }
+                : { ...result, assistantText };
 
             lastAssistantText = assistantText;
 
@@ -1790,70 +1782,65 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
             // No tool calls — conversation turn is done
             if (rawCalls.length === 0) {
                 if (assistantText) {
-                    conversationMessages.push({
-                        role: 'assistant',
-                        content: assistantText,
-                        ...(resultReasoning ? { reasoning: resultReasoning } : {}),
-                        ...(resultSignature ? { signature: resultSignature } : {}),
-                        ...(resultReasoningBlocks ? { reasoning_blocks: resultReasoningBlocks } : {}),
-                        ...(resultReasoningDetails ? { reasoning_details: resultReasoningDetails } : {}),
-                        ...(resultNativeParts ? { native_parts: resultNativeParts } : {}),
-                        ...(resultNativeContentBlocks ? { native_content_blocks: resultNativeContentBlocks } : {}),
-                        ...(resultResponsesOutputItems ? { responses_output_items: resultResponsesOutputItems } : {}),
-                    });
+                    conversationMessages.push(buildAssistantTurnMessage(
+                        { ...replayTurnBase, toolCalls: [] },
+                        { includeToolCalls: false },
+                    ));
                 }
                 break;
             }
 
             // Execute tool calls in three steps:
-            //  (a) run every tool; file-op tools defer into pendingFileOpItems while
+            //  (a) validate & run every tool; file-op tools defer into pendingFileOpItems while
             //      non-file-op tools resolve immediately.
             //  (b) resolve the file-op batch at round end: applyEdits → conflict UI →
             //      single approval card → commit walker.
             //  (c) append assistant message + tool results.
-            const toolCallsForMessage = [];
             const toolResults = [];
             const pendingFileOpItems = [];
 
-            // Step (a): execute tools
+            // Step (a): validate and execute tools
             for (const call of rawCalls) {
                 if (abortSignal?.aborted) {
                     throw new Error('Request aborted');
                 }
 
                 const name = String(call.name || '').trim();
-                const args = call.args && typeof call.args === 'object' ? call.args : {};
                 const callId = String(call.id || '').trim() || makeCallId();
+                const validationError = validateToolCall(call, schemaMap, { allowedNames });
+                if (validationError) {
+                    const errResult = { ok: false, error: validationError };
+                    if (onToolCall) onToolCall(name, call.args, errResult);
+                    toolResults.push({
+                        role: 'tool',
+                        tool_call_id: callId,
+                        content: JSON.stringify(errResult),
+                    });
+                    continue;
+                }
 
+                const args = call.args && typeof call.args === 'object' ? call.args : {};
                 // file-op tools always defer; the round-end batch handles both
                 // auto-apply and approval modes uniformly through edits-lib.
-                const result = await executeTool(charId, name, args, { deferWriteOps: true, character });
+                const toolResult = await executeTool(charId, name, args, { deferWriteOps: true, character });
 
-                toolCallsForMessage.push({
-                    id: callId,
-                    type: 'function',
-                    function: { name, arguments: JSON.stringify(args) },
-                    ...(call.signature ? { signature: call.signature } : {}),
-                    ...(call.extra_content ? { extra_content: call.extra_content } : {}),
-                });
-
-                if (result.pending_edit) {
+                if (toolResult.pending_edit) {
                     const slot = toolResults.length;
                     toolResults.push({ role: 'tool', tool_call_id: callId, content: null });
                     pendingFileOpItems.push({
-                        edit: result.edit,
-                        displayPath: result.displayPath,
-                        tool: result.tool,
+                        edit: toolResult.edit,
+                        displayPath: toolResult.displayPath,
+                        tool: toolResult.tool,
                         args,
                         callId,
                         slot,
                     });
                 } else {
-                    if (onToolCall) onToolCall(name, args, result);
+                    if (onToolCall) onToolCall(name, args, toolResult);
                     toolResults.push({
                         role: 'tool',
                         tool_call_id: callId,
-                        content: JSON.stringify(result),
+                        content: JSON.stringify(toolResult),
                     });
                 }
             }
@@ -1991,18 +1978,10 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
             }
 
             // Append assistant message with tool calls
-            conversationMessages.push({
-                role: 'assistant',
-                content: assistantText || '',
-                ...(resultReasoning ? { reasoning: resultReasoning } : {}),
-                ...(resultSignature ? { signature: resultSignature } : {}),
-                ...(resultReasoningBlocks ? { reasoning_blocks: resultReasoningBlocks } : {}),
-                ...(resultReasoningDetails ? { reasoning_details: resultReasoningDetails } : {}),
-                ...(resultNativeParts ? { native_parts: resultNativeParts } : {}),
-                ...(resultNativeContentBlocks ? { native_content_blocks: resultNativeContentBlocks } : {}),
-                ...(resultResponsesOutputItems ? { responses_output_items: resultResponsesOutputItems } : {}),
-                tool_calls: toolCallsForMessage,
-            });
+            conversationMessages.push(buildAssistantTurnMessage({
+                ...replayTurnBase,
+                toolCalls: rawCalls,
+            }));
 
             // Append tool results
             for (const result of toolResults) {

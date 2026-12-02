@@ -198,4 +198,74 @@ describe('CardApp Studio ai-chat activity guard leases', () => {
         const result = await sendAIMessage('char-1', [], 'hi', { systemPrompt: 'Studio prompt' });
         expect(result.assistantText).toBe('No guard ok');
     });
+
+    test('validates tool calls per-call and returns error for unknown/invalid calls instead of dropping them', async () => {
+        const captured = [];
+        const responses = [
+            {
+                assistantText: 'Checking',
+                signature: 'sig-cea',
+                toolCalls: [
+                    { id: 'c_ok', name: TOOL_NAMES.READ_FILE, args: { path: 'index.js' } },
+                    { id: 'c_bad', name: TOOL_NAMES.READ_FILE, args: { path: null } },
+                    { id: 'c_unk', name: 'nonexistent_tool', args: {} },
+                ],
+            },
+            { assistantText: 'Recovered.', toolCalls: [] },
+        ];
+        generateTaskImpl = jest.fn(async (opts) => {
+            captured.push(structuredClone(opts.taskMessages));
+            return responses.shift();
+        });
+
+        const history = [];
+        const result = await sendAIMessage('char-1', history, 'Read index.js', {
+            systemPrompt: 'Studio prompt',
+        });
+
+        expect(result.assistantText).toBe('Recovered.');
+        expect(captured).toHaveLength(2);
+        const r2 = captured[1];
+        const assistantMsg = r2.find(m => m.role === 'assistant' && Array.isArray(m.tool_calls));
+        expect(assistantMsg.signature).toBe('sig-cea');
+        expect(assistantMsg.tool_calls.map(c => c.id)).toEqual(['c_ok', 'c_bad', 'c_unk']);
+        const badMsg = r2.find(m => m.role === 'tool' && m.tool_call_id === 'c_bad');
+        const unkMsg = r2.find(m => m.role === 'tool' && m.tool_call_id === 'c_unk');
+        expect(JSON.parse(badMsg.content).error).toContain('expected type \'string\', got \'null\'');
+        expect(JSON.parse(unkMsg.content).error).toContain('Tool \'nonexistent_tool\' is not allowed.');
+    });
+
+    test('drops blank-name tool call placeholders and clears mismatched native envelopes', async () => {
+        const captured = [];
+        const responses = [
+            {
+                assistantText: 'Reading',
+                signature: 'sig-drop',
+                nativeParts: [{ functionCall: { name: 'read_file', args: { path: 'index.js' } } }, { functionCall: { name: '', args: {} } }],
+                nativeContentBlocks: [{ type: 'tool_use', id: 'c_ok', name: 'read_file', input: { path: 'index.js' } }],
+                responsesOutputItems: [{ type: 'function_call', call_id: 'c_ok', name: 'read_file', arguments: '{}' }],
+                toolCalls: [
+                    { id: 'c_ok', name: TOOL_NAMES.READ_FILE, args: { path: 'index.js' } },
+                    { id: 'c_blank', name: '   ', args: {} },
+                ],
+            },
+            { assistantText: 'Done.', toolCalls: [] },
+        ];
+        generateTaskImpl = jest.fn(async (opts) => {
+            captured.push(structuredClone(opts.taskMessages));
+            return responses.shift();
+        });
+
+        const result = await sendAIMessage('char-1', [], 'Read index.js', {
+            systemPrompt: 'Studio prompt',
+        });
+
+        expect(result.assistantText).toBe('Done.');
+        const assistantMsg = captured[1].find(m => m.role === 'assistant' && Array.isArray(m.tool_calls));
+        expect(assistantMsg.tool_calls.map(c => c.function.name)).toEqual([TOOL_NAMES.READ_FILE]);
+        expect(assistantMsg.native_parts).toBeUndefined();
+        expect(assistantMsg.native_content_blocks).toBeUndefined();
+        expect(assistantMsg.responses_output_items).toBeUndefined();
+        expect(assistantMsg.signature).toBeUndefined();
+    });
 });
