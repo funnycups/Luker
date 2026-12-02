@@ -24,6 +24,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Presets
 
+- Added collapsible multi-level preset groups and search across plugin, popup, Workbench, Multi-Agent Orchestrator, and Memory Graph preset selectors, and exposed read-only preset group lookup on the extension and CardApp APIs.
+- Fixed preset group headers leaking into preset lists, stale group markup remaining after deleting the last group, card-bound presets colliding with grouped global presets, and primary preset search skipping presets inside collapsed groups.
 - Added read-only built-in presets plugin-only and agent-director loaded on demand as the default selection across plugin, AI iteration, and Multi-Agent Orchestrator Director mode preset selectors, alongside an option to follow the active main preset.
 - Added a read-only built-in preset viewer to inspect full parameters and prompt entries, save editable copies to the preset library, and open built-in presets as comparison references in Preset AI iteration.
 - Fixed console logging and context enumeration triggering synchronous loading of all unselected presets and stalling the page.
