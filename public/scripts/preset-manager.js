@@ -708,7 +708,14 @@ class PresetManager {
      * @returns {string[]} List of preset names
      */
     getAllPresets() {
-        return Array.from(new Set($(this.select).find('option').map((_, el) => el.text).toArray()));
+        return Array.from(new Set(
+            $(this.select)
+                .find('option')
+                .filter((_, el) => el.dataset?.presetGroupHeader !== 'true')
+                .map((_, el) => String(el.text ?? '').replace(/^[\u00A0]+/, ''))
+                .toArray()
+                .filter(Boolean),
+        ));
     }
 
     /**
@@ -728,6 +735,9 @@ class PresetManager {
     findPreset(name) {
         const resolvedName = this.resolvePresetName(name);
         return $(this.select).find('option').filter(function () {
+            if (this.dataset?.presetGroupHeader === 'true') {
+                return false;
+            }
             return $(this).text() === resolvedName;
         }).val();
     }
@@ -774,6 +784,10 @@ class PresetManager {
      * @returns {boolean}
      */
     canDeletePreset(name, optionElement = null) {
+        if (optionElement instanceof HTMLOptionElement && optionElement.dataset?.presetGroupHeader === 'true') {
+            return false;
+        }
+
         const resolvedName = this.resolvePresetName(name);
         if (!resolvedName) {
             return false;
@@ -782,16 +796,21 @@ class PresetManager {
         const resolvedOptionElement = optionElement instanceof HTMLOptionElement
             ? optionElement
             : $(this.select).find('option').filter(function () {
+                if (this.dataset?.presetGroupHeader === 'true') {
+                    return false;
+                }
                 return $(this).text() === resolvedName;
             }).get(0);
 
-        if (this.apiId === 'openai' && resolvedOptionElement instanceof HTMLOptionElement && resolvedOptionElement.getAttribute('data-luker-char-bound') === '1') {
+        if (!(resolvedOptionElement instanceof HTMLOptionElement)) {
             return false;
         }
 
-        const value = resolvedOptionElement instanceof HTMLOptionElement
-            ? String(resolvedOptionElement.value)
-            : String(this.findPreset(resolvedName) ?? '');
+        if (this.apiId === 'openai' && resolvedOptionElement.getAttribute('data-luker-char-bound') === '1') {
+            return false;
+        }
+
+        const value = String(resolvedOptionElement.value ?? '');
 
         return Boolean(value) && value !== 'gui';
     }
@@ -2022,21 +2041,12 @@ class PresetManager {
     }
 
     /**
-     * Check if a preset group is visible (all ancestor groups are expanded).
-     * @param {string} groupId
-     * @returns {boolean}
+     * Emits PRESET_GROUPS_CHANGED so secondary selectors can refresh live.
      */
-    isGroupVisible(groupId) {
-        const groups = this.getPresetGroups();
-        const groupMap = new Map(groups.map(g => [g.id, g]));
-        let current = groupMap.get(groupId);
-        while (current && current.parentId) {
-            const parent = groupMap.get(current.parentId);
-            if (!parent) break; // orphaned, treat as visible
-            if (parent.collapsed) return false;
-            current = parent;
+    emitPresetGroupsChanged() {
+        if (event_types.PRESET_GROUPS_CHANGED) {
+            void eventSource.emit(event_types.PRESET_GROUPS_CHANGED, { apiId: this.apiId });
         }
-        return true;
     }
 
     /**
@@ -2045,9 +2055,13 @@ class PresetManager {
      */
     getPresetGroupsSorted() {
         const groups = this.getPresetGroups();
-        const topLevel = groups.filter(g => !g.parentId);
+        const groupMap = new Map(groups.map(g => [g.id, g]));
+        const topLevel = groups.filter(g => !g.parentId || !groupMap.has(g.parentId));
         const result = [];
+        const visited = new Set();
         const addWithChildren = (parent) => {
+            if (!parent || visited.has(parent.id)) return;
+            visited.add(parent.id);
             result.push(parent);
             const children = groups.filter(g => (g.parentId ?? null) === parent.id);
             for (const child of children) {
@@ -2057,11 +2071,10 @@ class PresetManager {
         for (const g of topLevel) {
             addWithChildren(g);
         }
-        // Include any orphaned groups
-        const included = new Set(result.map(g => g.id));
+        // Include any cyclic components whose members all point inside the cycle
         for (const g of groups) {
-            if (!included.has(g.id)) {
-                result.push(g);
+            if (!visited.has(g.id)) {
+                addWithChildren(g);
             }
         }
         return result;
@@ -2086,6 +2099,7 @@ class PresetManager {
         const id = `pg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         groups.push({ id, name, presets: [], parentId });
         saveSettingsDebounced();
+        this.emitPresetGroupsChanged();
         return id;
     }
 
@@ -2099,6 +2113,7 @@ class PresetManager {
         if (group) {
             group.name = newName;
             saveSettingsDebounced();
+            this.emitPresetGroupsChanged();
         }
     }
 
@@ -2120,6 +2135,7 @@ class PresetManager {
             }
             groups.splice(index, 1);
             saveSettingsDebounced();
+            this.emitPresetGroupsChanged();
         }
     }
 
@@ -2134,6 +2150,7 @@ class PresetManager {
         if (group) {
             group.presets.push(presetName);
             saveSettingsDebounced();
+            this.emitPresetGroupsChanged();
         }
     }
 
@@ -2143,120 +2160,167 @@ class PresetManager {
      * @param {boolean} [skipSave=false]
      */
     removePresetFromGroup(presetName, skipSave = false) {
+        let removed = false;
         for (const group of this.getPresetGroups()) {
             const index = group.presets.indexOf(presetName);
             if (index !== -1) {
                 group.presets.splice(index, 1);
+                removed = true;
                 break;
             }
         }
-        if (!skipSave) {
+        if (!skipSave && removed) {
             saveSettingsDebounced();
+            this.emitPresetGroupsChanged();
         }
     }
 
     /**
      * Rebuilds the select element with group structure.
-     * Ungrouped presets go first, then each group as a collapsible section.
+     * Card-bound optgroup stays at the top; ungrouped global presets come next,
+     * followed by each group as a collapsible section.
      */
     rebuildSelectWithGroups() {
         const $select = $(this.select);
         const currentValue = $select.val();
         const groups = this.getPresetGroups();
-        const sortedGroups = this.getPresetGroupsSorted();
+        const hasStaleGroupDom = $select.find('option[data-preset-group-header="true"], option[data-preset-group-member="true"]').length > 0;
 
-        if (!groups.length) {
+        if (!groups.length && !hasStaleGroupDom) {
             return;
         }
 
-        // Collect all real options (skip existing group headers)
-        const allOptions = [];
+        const existingCardOptgroup = $select.find('optgroup[data-luker-card-bound="1"]').first();
+        const cardBoundLabel = existingCardOptgroup.length ? existingCardOptgroup.attr('label') : t`Card-bound`;
+        const cardBoundOptions = [];
+        const globalOptions = [];
+
         $select.find('option').each((_, el) => {
-            if (!el.dataset.presetGroupHeader) {
-                // Strip leading indentation (non-breaking spaces) that may have
-                // been added by a previous rebuild — textContent is used for
-                // matching against group.presets which stores clean names
-                const cleanText = el.textContent.replace(/^[\u00A0]+/, '');
-                allOptions.push({
-                    value: el.value,
-                    text: cleanText,
-                    selected: el.selected,
-                    attrs: {},
-                });
-                // Preserve data-luker-char-bound if present
-                if (el.getAttribute('data-luker-char-bound')) {
-                    allOptions[allOptions.length - 1].attrs['data-luker-char-bound'] = el.getAttribute('data-luker-char-bound');
-                }
+            if (el.dataset?.presetGroupHeader === 'true') {
+                return;
+            }
+            const cleanText = String(el.textContent ?? '').replace(/^[\u00A0]+/, '');
+            const isCardBound = el.getAttribute('data-luker-char-bound') === '1';
+            const record = {
+                value: el.value,
+                text: cleanText,
+                selected: el.selected,
+                isCardBound,
+            };
+            if (isCardBound) {
+                cardBoundOptions.push(record);
+            } else {
+                globalOptions.push(record);
             }
         });
 
-        // Track which presets are in groups
+        $select.empty();
+
+        if (cardBoundOptions.length > 0) {
+            const $cardGroup = $('<optgroup></optgroup>')
+                .attr('label', cardBoundLabel || t`Card-bound`)
+                .attr('data-luker-card-bound', '1');
+            for (const opt of cardBoundOptions) {
+                const $option = $('<option></option>')
+                    .val(opt.value)
+                    .text(opt.text)
+                    .attr('data-luker-char-bound', '1');
+                $cardGroup.append($option);
+            }
+            $select.append($cardGroup);
+        }
+
+        if (!groups.length) {
+            for (const opt of globalOptions) {
+                $select.append($('<option></option>').val(opt.value).text(opt.text));
+            }
+            if (currentValue) {
+                $select.val(currentValue);
+            }
+            if ($select.data('select2')) {
+                $select.trigger('change.select2');
+            }
+            return;
+        }
+
+        const groupMap = new Map(groups.map(g => [g.id, g]));
+        const renderedGroups = new Set();
+        const consumedGlobalIndices = new Set();
+
         const groupedPresets = new Set();
         for (const group of groups) {
-            for (const presetName of group.presets) {
+            for (const presetName of Array.isArray(group.presets) ? group.presets : []) {
                 groupedPresets.add(presetName);
             }
         }
 
-        // Clear and rebuild
-        $select.empty();
-
-        // Add ungrouped presets first
-        for (const opt of allOptions) {
+        // Add ungrouped global presets first
+        for (let i = 0; i < globalOptions.length; i++) {
+            const opt = globalOptions[i];
             if (!groupedPresets.has(opt.text)) {
-                const $option = $('<option></option>').val(opt.value).text(opt.text);
-                for (const [k, v] of Object.entries(opt.attrs)) {
-                    $option.attr(k, v);
-                }
-                $select.append($option);
+                consumedGlobalIndices.add(i);
+                $select.append($('<option></option>').val(opt.value).text(opt.text));
             }
         }
 
-        // Add group headers and their presets (hierarchically)
-        const renderGroup = (group, depth) => {
-            const indent = '\u00A0'.repeat(depth * 3);
-            const prefix = depth > 0 ? '└ ' : '';
+        const renderGroup = (group, depth, effectiveParentId) => {
+            if (!group || renderedGroups.has(group.id)) {
+                return;
+            }
+            renderedGroups.add(group.id);
 
             const $header = $('<option></option>')
                 .val(`__group_header__${group.id}`)
-                .text(indent + prefix + group.name)
+                .text(group.name)
                 .attr('data-preset-group-id', group.id)
                 .attr('data-preset-group-header', 'true')
                 .attr('data-depth', depth);
-            if (group.parentId) {
-                $header.attr('data-preset-group-parent-id', group.parentId);
+            if (effectiveParentId) {
+                $header.attr('data-preset-group-parent-id', effectiveParentId);
             }
             $header.prop('disabled', true);
             $select.append($header);
 
-            for (const presetName of group.presets) {
-                const opt = allOptions.find(o => o.text === presetName);
-                if (opt) {
+            for (const presetName of Array.isArray(group.presets) ? group.presets : []) {
+                const optIdx = globalOptions.findIndex((o, idx) => !consumedGlobalIndices.has(idx) && o.text === presetName);
+                if (optIdx !== -1) {
+                    consumedGlobalIndices.add(optIdx);
+                    const opt = globalOptions[optIdx];
                     const $option = $('<option></option>')
                         .val(opt.value)
                         .text(opt.text)
                         .attr('data-preset-group-id', group.id)
                         .attr('data-preset-group-member', 'true')
                         .attr('data-depth', depth);
-                    for (const [k, v] of Object.entries(opt.attrs)) {
-                        $option.attr(k, v);
-                    }
                     $select.append($option);
                 }
             }
 
-            // Render child groups
             const childGroups = this.getGroupChildren(group.id);
             for (const child of childGroups) {
-                const childFromSorted = sortedGroups.find(g => g.id === child.id) || child;
-                renderGroup(childFromSorted, depth + 1);
+                renderGroup(child, depth + 1, group.id);
             }
         };
 
-        // Render top-level groups and their descendants
-        const topLevelGroups = sortedGroups.filter(g => !g.parentId);
-        for (const group of topLevelGroups) {
-            renderGroup(group, 0);
+        // Top-level groups plus orphaned groups (whose parentId does not exist)
+        const rootGroups = groups.filter(g => !g.parentId || !groupMap.has(g.parentId));
+        for (const group of rootGroups) {
+            renderGroup(group, 0, null);
+        }
+
+        // Pure cycle components whose members all point to each other
+        for (const group of groups) {
+            if (!renderedGroups.has(group.id)) {
+                renderGroup(group, 0, null);
+            }
+        }
+
+        // Safety net: any remaining unconsumed global option stays visible
+        for (let i = 0; i < globalOptions.length; i++) {
+            if (!consumedGlobalIndices.has(i)) {
+                const opt = globalOptions[i];
+                $select.append($('<option></option>').val(opt.value).text(opt.text));
+            }
         }
 
         // Restore selection
@@ -2276,13 +2340,18 @@ class PresetManager {
      * @param {string} newName
      */
     updatePresetNameInGroups(oldName, newName) {
+        let changed = false;
         for (const group of this.getPresetGroups()) {
-            const index = group.presets.indexOf(oldName);
-            if (index !== -1) {
-                group.presets[index] = newName;
-                saveSettingsDebounced();
-                break;
+            for (let i = 0; i < group.presets.length; i++) {
+                if (group.presets[i] === oldName) {
+                    group.presets[i] = newName;
+                    changed = true;
+                }
             }
+        }
+        if (changed) {
+            saveSettingsDebounced();
+            this.emitPresetGroupsChanged();
         }
     }
 
@@ -2293,15 +2362,15 @@ class PresetManager {
     removeDeletedPresetFromGroups(presetName) {
         let changed = false;
         for (const group of this.getPresetGroups()) {
-            const index = group.presets.indexOf(presetName);
-            if (index !== -1) {
-                group.presets.splice(index, 1);
+            const before = group.presets.length;
+            group.presets = group.presets.filter(name => name !== presetName);
+            if (group.presets.length !== before) {
                 changed = true;
-                break;
             }
         }
         if (changed) {
             saveSettingsDebounced();
+            this.emitPresetGroupsChanged();
         }
     }
 }
@@ -2388,6 +2457,13 @@ async function waitForConnection() {
 
 export async function initPresetManager() {
     eventSource.on(event_types.CHAT_CHANGED, autoSelectPreset);
+    eventSource.on(event_types.PRESET_DELETED, ({ apiId, name } = {}) => {
+        if (!name) return;
+        const manager = getPresetManager(apiId);
+        if (!manager) return;
+        manager.removeDeletedPresetFromGroups(name);
+        manager.rebuildSelectWithGroups();
+    });
     registerPresetManagers();
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({
         name: 'preset',

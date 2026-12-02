@@ -84,24 +84,28 @@ function applyCollapsedState(selectElement, collapsedGroups) {
     const $dropdown = $(selectElement).data('select2')?.$dropdown;
     if (!$dropdown?.length) return;
 
-    // Build a map of groupId -> whether any ancestor is collapsed
-    const options = selectElement.options;
-    const groupIds = new Set();
-    for (const opt of options) {
+    const searchTerm = String($dropdown.find('.select2-search__field').val() ?? '').trim();
+    if (searchTerm) {
+        $dropdown.find('.select2-results__option').removeClass('luker-preset-group-member--hidden');
+        return;
+    }
+
+    // Build a map of groupId -> parentId for ancestor checks
+    const parentByGroupId = new Map();
+    for (const opt of selectElement.options) {
         if (opt.dataset.presetGroupHeader === 'true') {
-            groupIds.add(opt.dataset.presetGroupId);
+            parentByGroupId.set(opt.dataset.presetGroupId, opt.dataset.presetGroupParentId || null);
         }
     }
 
     // Helper: check if a group or any of its ancestor groups is collapsed
     const isAncestorCollapsed = (groupId) => {
+        const visited = new Set();
         let currentId = groupId;
-        while (currentId) {
+        while (currentId && !visited.has(currentId)) {
+            visited.add(currentId);
             if (collapsedGroups.has(currentId)) return true;
-            // Find parent of currentId
-            const currentOpt = Array.from(options).find(o => o.dataset.presetGroupHeader === 'true' && o.dataset.presetGroupId === currentId);
-            const parentId = currentOpt?.dataset?.presetGroupParentId || null;
-            currentId = parentId;
+            currentId = parentByGroupId.get(currentId) || null;
         }
         return false;
     };
@@ -637,6 +641,30 @@ export function initActionableSingleSelect(select, {
         $select.select2('destroy');
     }
 
+    const groupMatcher = presetGroupCallbacks
+        ? (params, data) => {
+            const term = String(params?.term ?? '').trim().toLowerCase();
+            if (!term) {
+                return data;
+            }
+            if (Array.isArray(data?.children)) {
+                const matchedChildren = [];
+                for (const child of data.children) {
+                    const matched = groupMatcher(params, child);
+                    if (matched) {
+                        matchedChildren.push(matched);
+                    }
+                }
+                return matchedChildren.length ? { ...data, children: matchedChildren } : null;
+            }
+            if (data?.element?.dataset?.presetGroupHeader === 'true') {
+                return null;
+            }
+            const text = String(data?.text ?? '').toLowerCase();
+            return text.includes(term) ? data : null;
+        }
+        : undefined;
+
     $select.select2({
         placeholder,
         searchInputPlaceholder,
@@ -644,9 +672,13 @@ export function initActionableSingleSelect(select, {
         closeOnSelect,
         multiple: false,
         dropdownCssClass: dropdownClasses,
+        ...(groupMatcher ? { matcher: groupMatcher } : {}),
         templateResult: (option) => {
             const optionData = getOptionData(option, selectElement, ownerKey);
             const element = option?.element;
+            const isGroupableOption = Boolean(presetGroupCallbacks)
+                && element?.getAttribute?.('data-luker-char-bound') !== '1'
+                && optionData.value !== 'gui';
 
             // === Group header ===
             if (element?.dataset?.presetGroupHeader === 'true') {
@@ -703,7 +735,7 @@ export function initActionableSingleSelect(select, {
                 }
                 row.append(label);
 
-                if (presetGroupCallbacks) {
+                if (isGroupableOption) {
                     const groupButton = $('<button type="button" class="luker-action-select2-option__group" tabindex="-1"><i class="fa-solid fa-folder-tree"></i></button>')
                         .attr('title', t`Manage preset group`)
                         .attr('aria-label', t`Manage preset group`)
@@ -738,7 +770,7 @@ export function initActionableSingleSelect(select, {
             }
             row.append(label);
 
-            if (presetGroupCallbacks) {
+            if (isGroupableOption) {
                 const groupButton = $('<button type="button" class="luker-action-select2-option__group" tabindex="-1"><i class="fa-solid fa-folder-tree"></i></button>');
                 groupButton
                     .attr('title', t`Manage preset group`)
@@ -769,6 +801,13 @@ export function initActionableSingleSelect(select, {
         .addClass('luker-action-select2')
         .addClass(containerCssClass);
 
+    const select2Instance = $select.data('select2');
+    if (presetGroupCallbacks && typeof select2Instance?.on === 'function') {
+        select2Instance.on('results:all', () => {
+            applyCollapsedState(selectElement, collapsedGroups);
+        });
+    }
+
     $select
         .off('select2:opening' + namespace)
         .on('select2:opening' + namespace, function () {
@@ -796,6 +835,14 @@ export function initActionableSingleSelect(select, {
                 for (const group of groups) {
                     collapsedGroups._initialized.add(group.id);
                 }
+
+                const $dropdown = $select.data('select2')?.$dropdown;
+                $dropdown?.find('.select2-search__field')
+                    .off('input' + namespace + '.searchCollapse')
+                    .on('input' + namespace + '.searchCollapse', () => {
+                        applyCollapsedState(selectElement, collapsedGroups);
+                        requestAnimationFrame(() => applyCollapsedState(selectElement, collapsedGroups));
+                    });
             }
 
             // Apply after a microtask to let select2 finish rendering
