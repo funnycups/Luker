@@ -421,7 +421,7 @@ import { MacroEngine } from './scripts/macros/engine/MacroEngine.js';
 import { addChatBackupsBrowser } from './scripts/chat-backups.js';
 import { onboardingExperimentalMacroEngine } from './scripts/macros/engine/MacroDiagnostics.js';
 import { showUndoToast } from './scripts/undo-toast.js';
-import { setRequestCompressionConfig } from './scripts/request-compression.js';
+import { compressRequest, setRequestCompressionConfig } from './scripts/request-compression.js';
 import { canJumpToSwipeForMessage, canOpenSwipePickerForMessage, initSwipePicker } from './scripts/swipe-picker.js';
 import { bootSelfProfilerFromStorage } from './scripts/self-profiler.js';
 import { createLukerDelivery, installFetchProxy, installFetchProxyForAllIframes, installLifecycleHooks, onLukerResponseMeta } from './scripts/ws-delivery.js';
@@ -15253,7 +15253,7 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
         // Same pre-await commit as the patch path: snapshot must represent what we are sending,
         // not whatever chat[] looks like after plugins mutate it during the round-trip.
         rememberChatMessageSnapshot(writeTarget, trimmedChat);
-        const result = await fetch('/api/chats/save', {
+        const saveChatRequest = await compressRequest({
             method: 'POST',
             cache: 'no-cache',
             headers: getRequestHeaders(),
@@ -15265,6 +15265,7 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
                 force: effectiveForce,
             }),
         });
+        const result = await fetch('/api/chats/save', saveChatRequest);
 
         if (result.ok) {
             const payload = await result.json().catch(() => null);
@@ -16705,6 +16706,7 @@ const settingsSaveCoordinator = createSettingsSaveCoordinator({
     applyCommittedSnapshotOperations,
     shouldUseSettingsPatch,
     getRequestHeaders,
+    compressRequest,
     incrementReadPublication: () => { settingsReadPublication += 1; },
     emitSettingsUpdated: (payload) => eventSource.emit(event_types.SETTINGS_UPDATED, payload),
     notifySaveError: () => {

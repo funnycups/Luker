@@ -98,6 +98,7 @@ export function createSettingsSaveCoordinator({
     applyCommittedSnapshotOperations = (previousSnapshot) => previousSnapshot,
     shouldUseSettingsPatch = () => false,
     getRequestHeaders = () => ({ 'Content-Type': 'application/json' }),
+    compressRequest = null,
     incrementReadPublication = () => {},
     emitSettingsUpdated = async () => {},
     notifySaveError = () => {},
@@ -173,12 +174,19 @@ export function createSettingsSaveCoordinator({
 
             if (!saved) {
                 incrementReadPublication();
-                const result = await fetch('/api/settings/save', {
+                const plainSaveRequest = {
                     method: 'POST',
                     headers: getRequestHeaders(),
                     body: serializedPayload,
                     cache: 'no-cache',
-                });
+                };
+                const maybeCompressed = typeof compressRequest === 'function'
+                    ? compressRequest(plainSaveRequest)
+                    : plainSaveRequest;
+                const saveRequest = maybeCompressed && typeof maybeCompressed.then === 'function'
+                    ? await maybeCompressed
+                    : maybeCompressed;
+                const result = await fetch('/api/settings/save', saveRequest);
                 if (result.status === 409) await rejectDeletedWorldReference(result);
                 if (!result.ok) throw new Error(`Failed to save settings: HTTP ${result.status} ${result.statusText}`);
                 workerDiff?.commit();

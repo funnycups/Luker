@@ -480,6 +480,35 @@ describe('settings-save-coordinator patch authority, deferrals, and refusal cont
         expect(snapshot.extension_settings.counter).toBe(1);
         expect(persisted.extension_settings.counter).toBe(1);
     });
+
+    test('passes full /api/settings/save requests through compressRequest before calling fetch', async () => {
+        const compressedBytes = new Uint8Array([31, 139, 8, 0]);
+        const compressRequest = jest.fn(async (req) => ({
+            ...req,
+            headers: { ...(req.headers || {}), 'Content-Encoding': 'gzip' },
+            body: compressedBytes,
+        }));
+        const fetchCalls = [];
+        globalThis.fetch = jest.fn(async (url, init) => {
+            fetchCalls.push({ url, init });
+            return { ok: true, status: 200, statusText: 'OK' };
+        });
+
+        const h = createStatefulHarness({ compressRequest });
+        const outcome = await h.coord.saveSettings(0, { directSave: true });
+
+        expect(outcome.ok).toBe(true);
+        expect(compressRequest).toHaveBeenCalledTimes(1);
+        expect(compressRequest.mock.calls[0][0]).toMatchObject({
+            method: 'POST',
+            cache: 'no-cache',
+        });
+        expect(typeof compressRequest.mock.calls[0][0].body).toBe('string');
+        expect(fetchCalls).toHaveLength(1);
+        expect(fetchCalls[0].url).toBe('/api/settings/save');
+        expect(fetchCalls[0].init.headers['Content-Encoding']).toBe('gzip');
+        expect(fetchCalls[0].init.body).toBe(compressedBytes);
+    });
 });
 
 describe('createSettingsSnapshotStore', () => {

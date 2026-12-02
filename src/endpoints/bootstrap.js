@@ -4,7 +4,7 @@ import { getConfigValue, getImages } from '../util.js';
 import { getCharactersSnapshot } from '../characters/service.js';
 import { getGroupsSnapshot } from './groups.js';
 import { SecretManager } from './secrets.js';
-import { buildSettingsResponse } from './settings.js';
+import { buildSettingsResponse, getRequestCompressionConfig } from './settings.js';
 
 export const router = express.Router();
 
@@ -16,6 +16,7 @@ router.get('/bootstrap/metadata', (request, response) => {
             enable_extensions: !!getConfigValue('extensions.enabled', true, 'boolean'),
             enable_extensions_auto_update: !!getConfigValue('extensions.autoUpdate', true, 'boolean'),
             enable_accounts: !!getConfigValue('enableUserAccounts', false, 'boolean'),
+            request_compression: getRequestCompressionConfig(),
             secret_state: new SecretManager(request.user.directories).getSecretState(),
         });
     } catch (error) {

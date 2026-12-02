@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import express from 'express';
 import _ from 'lodash';
+import bytes from 'bytes';
 
 import { createDrainingThrottle, getConfigValue, generateTimestamp, removeOldBackups } from '../util.js';
 import { getAllUserHandles, getUserDirectories } from '../users.js';
@@ -18,6 +19,26 @@ import { ensureLegacyThemesMigrated, invalidateLegacyThemeMigration } from '../t
 const ENABLE_EXTENSIONS = !!getConfigValue('extensions.enabled', true, 'boolean');
 const ENABLE_EXTENSIONS_AUTO_UPDATE = !!getConfigValue('extensions.autoUpdate', true, 'boolean');
 const ENABLE_ACCOUNTS = !!getConfigValue('enableUserAccounts', false, 'boolean');
+
+/**
+ * Resolves the client-side gzip request compression policy from config.yaml.
+ * Read dynamically so config overrides in tests and restarts stay consistent.
+ * @returns {{ enabled: boolean, minPayloadSize: number, maxPayloadSize: number, timeout: number }}
+ */
+export function getRequestCompressionConfig() {
+    const enabled = !!getConfigValue('performance.requestCompression.enabled', false, 'boolean');
+    const rawMin = getConfigValue('performance.requestCompression.minPayloadSize', '256kb');
+    const rawMax = getConfigValue('performance.requestCompression.maxPayloadSize', '8mb');
+    const parsedMin = typeof rawMin === 'number' ? rawMin : bytes.parse(String(rawMin));
+    const parsedMax = typeof rawMax === 'number' ? rawMax : bytes.parse(String(rawMax));
+    const parsedTimeout = Number(getConfigValue('performance.requestCompression.timeout', 4000, 'number'));
+    return {
+        enabled,
+        minPayloadSize: Number.isFinite(parsedMin) && parsedMin >= 0 ? parsedMin : 262144,
+        maxPayloadSize: Number.isFinite(parsedMax) && parsedMax >= 0 ? parsedMax : 8388608,
+        timeout: Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 4000,
+    };
+}
 
 // 10 minutes
 const AUTOSAVE_INTERVAL = 10 * 60 * 1000;
@@ -362,6 +383,7 @@ export async function buildSettingsResponse(request, { includePresetContents = t
         enable_extensions: ENABLE_EXTENSIONS,
         enable_extensions_auto_update: ENABLE_EXTENSIONS_AUTO_UPDATE,
         enable_accounts: ENABLE_ACCOUNTS,
+        request_compression: getRequestCompressionConfig(),
     };
 }
 
