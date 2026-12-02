@@ -36,6 +36,15 @@ import {
 } from '../script.js';
 import { hasActiveSource, hasKeepAliveHold, subscribeActivityGuard } from './activity-guard.js';
 import { createMobileKeepAliveController, selectRandomCharacter } from './lib/mobile-keep-alive-controller.js';
+import { accountLocalStorage } from './lens-shared/current-account.js';
+import {
+    createSettingsPreferenceAppliers,
+    getNotificationEnvironment,
+    isOnboardingCompleted,
+    markOnboardingCompleted,
+    normalizeOnboardingCompleted,
+    NOTIFICATION_PERMISSION_STORAGE_KEY,
+} from './lib/settings-onboarding-state.js';
 import { getPipViewStatus, updatePipView } from './luker-pip-view.js';
 import { isMobile, initMovingUI, favsToHotswap, shouldSendOnEnter, autoFitSendTextAreaDebounced } from './RossAscends-mods.js';
 import {
@@ -240,6 +249,7 @@ export const power_user = {
     luker_mobile_keep_alive_web_audio_enabled: false,
     luker_mobile_keep_alive_web_pip_enabled: false,
     luker_open_external_links_in_browser: true,
+    luker_onboarding_completed: [],
     hotswap_enabled: true,
     timer_enabled: true,
     timestamps_enabled: true,
@@ -1017,63 +1027,74 @@ async function chooseWebKeepAliveMode(onPipChosen) {
     return null;
 }
 
-async function applyMobileKeepAliveFromUser(checked) {
-    if (!checked) {
-        // A generation-scoped mode may already be held for an in-flight
-        // generation; shut it down explicitly so a generation that ends with
-        // the setting off doesn't leave the mode active.
-        cancelScopedKeepAliveDeactivateTimer();
-        // Clear the saved choice before the mode teardown so the PiP leave
-        // event cannot briefly surface the restore button.
-        const platform = getKeepAlivePlatform();
-        if (platform === 'android') {
-            power_user.luker_mobile_keep_alive_android_enabled = false;
-            saveSettingsDebounced();
-        } else if (platform === 'harmony') {
-            power_user.luker_mobile_keep_alive_harmony_enabled = false;
-            saveSettingsDebounced();
-        } else if (platform === 'ios') {
-            power_user.luker_mobile_keep_alive_ios_enabled = false;
-            saveSettingsDebounced();
-        } else if (platform === 'web') {
-            power_user.luker_mobile_keep_alive_web_audio_enabled = false;
-            power_user.luker_mobile_keep_alive_web_pip_enabled = false;
-            saveSettingsDebounced();
-        }
-        setPipPrimingEnabled(false);
-        try { await setKeepAliveMode('off'); } catch (_) { /* noop */ }
+export { getNotificationEnvironment, isOnboardingCompleted, markOnboardingCompleted };
+
+export function syncMessageNotificationUi() {
+    $('#message_complete_notification').prop('checked', !!power_user.message_complete_notification);
+    $('#message_complete_notification_detail_mode').val(power_user.message_complete_notification_detail_mode);
+    $('#message_complete_notification_detail_mode').prop('disabled', !power_user.message_complete_notification);
+}
+
+const settingsPreferenceAppliers = createSettingsPreferenceAppliers({
+    getPowerUser: () => power_user,
+    normalizeMessageNotificationDetailMode: (value) => normalizeMessageNotificationDetailMode(value),
+    syncMessageNotificationUi,
+    syncMobileKeepAliveUiControls: () => {
         syncMobileKeepAliveCheckbox();
         syncPipReopenBanner();
+    },
+    cancelScopedKeepAliveDeactivateTimer: () => cancelScopedKeepAliveDeactivateTimer(),
+    setKeepAliveMode: (...args) => setKeepAliveMode(...args),
+    setPipPrimingEnabled: (...args) => setPipPrimingEnabled(...args),
+    releasePipKeepAlive: (...args) => releasePipKeepAlive(...args),
+    saveSettings: (...args) => saveSettings(...args),
+    saveSettingsDebounced: (...args) => saveSettingsDebounced(...args),
+    notifyWarning: (message) => toastr.warning(message),
+    translate: (key) => translate(key),
+});
+
+export const applyMessageNotificationPreference = (options) =>
+    settingsPreferenceAppliers.applyMessageNotificationPreference(options);
+
+export const applyMobileKeepAliveChoice = (options) =>
+    settingsPreferenceAppliers.applyMobileKeepAliveChoice(options);
+
+async function applyMobileKeepAliveFromUser(checked) {
+    const platform = getKeepAlivePlatform();
+    if (!checked) {
+        await applyMobileKeepAliveChoice({
+            platform,
+            choice: 'off',
+            markCompleted: true,
+            persistMode: 'debounced',
+        });
         return;
     }
 
-    if (getKeepAlivePlatform() === 'android') {
+    if (platform === 'android') {
         try {
-            await setKeepAliveMode('android');
-            power_user.luker_mobile_keep_alive_android_enabled = true;
-            saveSettingsDebounced();
+            await applyMobileKeepAliveChoice({
+                platform: 'android',
+                choice: 'android',
+                markCompleted: true,
+                persistMode: 'debounced',
+            });
         } catch (error) {
             console.warn('[Luker] Failed to enable Android keep-alive', error);
             power_user.luker_mobile_keep_alive_android_enabled = false;
             saveSettingsDebounced();
+            syncMobileKeepAliveCheckbox();
         }
-        syncMobileKeepAliveCheckbox();
         return;
     }
 
-    if (getKeepAlivePlatform() === 'harmony') {
-        // Takes effect on the next generation, like web audio mode.
-        power_user.luker_mobile_keep_alive_harmony_enabled = true;
-        saveSettingsDebounced();
-        syncMobileKeepAliveCheckbox();
-        return;
-    }
-
-    if (getKeepAlivePlatform() === 'ios') {
-        // Takes effect on the next GENERATION_STARTED, like the HarmonyOS lease.
-        power_user.luker_mobile_keep_alive_ios_enabled = true;
-        saveSettingsDebounced();
-        syncMobileKeepAliveCheckbox();
+    if (platform === 'harmony' || platform === 'ios') {
+        await applyMobileKeepAliveChoice({
+            platform,
+            choice: platform,
+            markCompleted: true,
+            persistMode: 'debounced',
+        });
         return;
     }
 
@@ -1084,7 +1105,7 @@ async function applyMobileKeepAliveFromUser(checked) {
     let pipAttempt = null;
     const desired = await chooseWebKeepAliveMode(() => {
         pipAttempt = setKeepAliveMode('pip');
-        // Rejection is handled below once the popup has closed.
+        // Rejection is handled inside applyMobileKeepAliveChoice once the popup closes.
         pipAttempt.catch(() => { /* noop */ });
     });
     if (!desired) {
@@ -1092,32 +1113,13 @@ async function applyMobileKeepAliveFromUser(checked) {
         syncMobileKeepAliveCheckbox();
         return;
     }
-    if (desired === 'pip') {
-        try {
-            await (pipAttempt ?? setKeepAliveMode('pip'));
-            power_user.luker_mobile_keep_alive_web_audio_enabled = false;
-            power_user.luker_mobile_keep_alive_web_pip_enabled = true;
-            saveSettingsDebounced();
-        } catch (_error) {
-            // Keep the choice: the next trusted tap on a generation button
-            // retries, and the session now falls back to the silent video.
-            power_user.luker_mobile_keep_alive_web_audio_enabled = false;
-            power_user.luker_mobile_keep_alive_web_pip_enabled = true;
-            saveSettingsDebounced();
-            toastr.warning(t`Picture-in-Picture did not open. Send a message or tap the restore button to try again.`);
-        }
-        setPipPrimingEnabled(true);
-    } else {
-        // audio: just flag the setting on. The next generation enters
-        // audio mode automatically; nothing should happen right now.
-        power_user.luker_mobile_keep_alive_web_audio_enabled = true;
-        power_user.luker_mobile_keep_alive_web_pip_enabled = false;
-        setPipPrimingEnabled(false);
-        releasePipKeepAlive();
-        saveSettingsDebounced();
-    }
-    syncMobileKeepAliveCheckbox();
-    syncPipReopenBanner();
+    await applyMobileKeepAliveChoice({
+        platform: 'web',
+        choice: desired,
+        pipAttempt,
+        markCompleted: true,
+        persistMode: 'debounced',
+    });
 }
 
 function shouldSuppressBackgroundNotification() {
@@ -1182,7 +1184,7 @@ function resolveNotificationSpeakerName(explicitName = '') {
     return '';
 }
 
-async function ensureMessageNotificationPermission() {
+export async function ensureMessageNotificationPermission() {
     if (canUseIOSBridgeNotifications()) {
         try {
             return await window.LukerIOS.requestNotificationPermission() === true;
@@ -2726,6 +2728,7 @@ export async function loadPowerUserSettings(settings, data) {
         Object.assign(power_user, powerUserSnapshot);
     }
     power_user.message_complete_notification_detail_mode = normalizeMessageNotificationDetailMode(power_user.message_complete_notification_detail_mode);
+    power_user.luker_onboarding_completed = normalizeOnboardingCompleted(power_user.luker_onboarding_completed);
 
     if (power_user.stscript === undefined) {
         power_user.stscript = defaultStscript;
@@ -2876,9 +2879,7 @@ export async function loadPowerUserSettings(settings, data) {
     $('#auto_continue_target_length').val(power_user.auto_continue.target_length);
     $('#play_message_sound').prop('checked', power_user.play_message_sound);
     $('#play_sound_unfocused').prop('checked', power_user.play_sound_unfocused);
-    $('#message_complete_notification').prop('checked', power_user.message_complete_notification);
-    $('#message_complete_notification_detail_mode').val(power_user.message_complete_notification_detail_mode);
-    $('#message_complete_notification_detail_mode').prop('disabled', !power_user.message_complete_notification);
+    syncMessageNotificationUi();
     $('#never_resize_avatars').prop('checked', power_user.never_resize_avatars);
     $('#fast_token_preview').prop('checked', power_user.fast_token_preview);
     $('#show_card_avatar_urls').prop('checked', power_user.show_card_avatar_urls);
@@ -4986,12 +4987,21 @@ jQuery(() => {
     });
 
     $('#message_complete_notification').on('input', async function () {
-        power_user.message_complete_notification = !!$(this).prop('checked');
-        $('#message_complete_notification_detail_mode').prop('disabled', !power_user.message_complete_notification);
-        if (power_user.message_complete_notification) {
+        const enabled = !!$(this).prop('checked');
+        await applyMessageNotificationPreference({
+            enabled,
+            markCompleted: true,
+            persistMode: 'debounced',
+        });
+        if (enabled) {
             await ensureMessageNotificationPermission();
+            const deviceStorage = accountLocalStorage(null);
+            if (canUseIOSBridgeNotifications()) {
+                deviceStorage.setItem(NOTIFICATION_PERMISSION_STORAGE_KEY, 'handled');
+            } else if (deviceStorage.getItem(NOTIFICATION_PERMISSION_STORAGE_KEY) === 'dismissed') {
+                deviceStorage.removeItem(NOTIFICATION_PERMISSION_STORAGE_KEY);
+            }
         }
-        saveSettingsDebounced();
     });
 
     $('#message_complete_notification_detail_mode').on('input', function () {

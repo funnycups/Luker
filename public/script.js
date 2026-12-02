@@ -116,6 +116,10 @@ import {
     notifyMessageProgressStart,
     clearMessageProgressNotification,
     ensureAllContextPresetsHydrated,
+    getNotificationEnvironment,
+    ensureMessageNotificationPermission,
+    applyMessageNotificationPreference,
+    applyMobileKeepAliveChoice,
 } from './scripts/power-user.js';
 
 import {
@@ -384,6 +388,16 @@ import { getSystemMessageByType, initSystemMessages, SAFETY_CHAT, sendSystemMess
 import { initAnnouncements, whenCriticalAnnouncementsDone } from './scripts/announcements.js';
 import { initWhatsNew } from './scripts/whats-new.js';
 import { createUpdateCenterController } from './scripts/update-center.js';
+import { createSettingsOnboardingController } from './scripts/settings-onboarding.js';
+import {
+    getAvailableWebModes,
+    getKeepAlivePlatform,
+    hasNativeKeepAliveBridge,
+    isKeepAliveSupported,
+    primePipKeepAlive,
+    releasePipKeepAlive,
+    setKeepAliveMode,
+} from './scripts/luker-keep-alive.js';
 import { formatLukerDisplayVersion } from './scripts/util/version-display.js';
 import { event_types, eventSource } from './scripts/events.js';
 import {
@@ -1536,6 +1550,23 @@ const updateCenter = createUpdateCenterController({
     translate,
 });
 
+const settingsOnboarding = createSettingsOnboardingController({
+    getPowerUser: () => power_user,
+    getNotificationEnvironment,
+    ensureMessageNotificationPermission,
+    applyMessageNotificationPreference,
+    applyMobileKeepAliveChoice,
+    isMobile,
+    hasNativeKeepAliveBridge,
+    isKeepAliveSupported,
+    getKeepAlivePlatform,
+    getAvailableWebModes,
+    primePipKeepAlive,
+    releasePipKeepAlive,
+    setKeepAliveMode,
+    translate,
+});
+
 async function getClientVersion() {
     try {
         const response = await fetch('/version');
@@ -2101,11 +2132,19 @@ async function firstLoadInit() {
                     translate,
                     waitForAnnouncements: whenCriticalAnnouncementsDone,
                 });
-                void updateCenter.runStartupCheck({
+                const updateCheckPromise = updateCenter.runStartupCheck({
                     waitForPrerequisites: async () => {
                         await whenFirstRunOnboardingDone();
                         await whenCriticalAnnouncementsDone();
                         await whatsNewPromise;
+                    },
+                });
+                void settingsOnboarding.runStartupOnboarding({
+                    waitForPrerequisites: async () => {
+                        await whenFirstRunOnboardingDone();
+                        await whenCriticalAnnouncementsDone();
+                        await whatsNewPromise;
+                        await updateCheckPromise;
                     },
                 });
             },
