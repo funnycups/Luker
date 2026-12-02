@@ -795,7 +795,7 @@ async function saveGroupChatInternal(groupId, shouldSaveGroup, force = false, re
     let requestSummary = null;
 
     if (!effectiveForce && Array.isArray(previousMessages)) {
-        const operations = await buildChatMessagePatchOperations(previousMessages, messagesSnapshot);
+        const operations = await buildChatMessagePatchOperations(previousMessages, messagesSnapshot, { nextIsWireForm: true });
         if (operations.length > 0) {
             // Pull live integrity in case a concurrent save advanced it after our
             // saveContext was captured (see script.js helper jsdoc).
@@ -806,7 +806,7 @@ async function saveGroupChatInternal(groupId, shouldSaveGroup, force = false, re
             // Commit the snapshot to the projected post-patch state BEFORE the fetch so the
             // snapshot reflects what BE will hold once it applies our ops, not whatever chat[]
             // has been mutated into by plugins while we await.
-            seedChatMessageSnapshot(target, messagesSnapshot);
+            seedChatMessageSnapshot(target, messagesSnapshot, { takeOwnership: true });
             response = await fetch('/api/chats/group/patch', {
                 method: 'POST',
                 headers: getRequestHeaders(),
@@ -855,7 +855,7 @@ async function saveGroupChatInternal(groupId, shouldSaveGroup, force = false, re
         };
         // Same pre-await commit as the patch path: snapshot must represent what we are sending,
         // not whatever chat[] looks like after plugins mutate it during the round-trip.
-        seedChatMessageSnapshot(target, messagesSnapshot);
+        seedChatMessageSnapshot(target, messagesSnapshot, { takeOwnership: true });
         response = await fetch('/api/chats/group/save', {
             method: 'POST',
             headers: getRequestHeaders(),

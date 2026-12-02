@@ -13086,13 +13086,15 @@ function attachChatMessagePatchTests(previousMessages, operations) {
     return guardedOperations;
 }
 
-export async function buildChatMessagePatchOperations(previousMessages, nextMessages) {
+export async function buildChatMessagePatchOperations(previousMessages, nextMessages, { nextIsWireForm = false } = {}) {
     const previous = Array.isArray(previousMessages) ? previousMessages : [];
     // Wire-form the next side so compare matches what server would see, not
     // the structured shape that mutated chat[] still carries (sparse slots,
-    // undefined fields). previous is already wire-form because
-    // rememberChatMessageSnapshot writes it that way.
-    const next = Array.isArray(nextMessages) ? cloneAsJsonWire(nextMessages) : [];
+    // undefined fields). Callers that already froze a wire-form snapshot via
+    // cloneAsJsonWire can opt out of a second full-chat clone.
+    const next = Array.isArray(nextMessages)
+        ? (nextIsWireForm ? nextMessages : cloneAsJsonWire(nextMessages))
+        : [];
     let operations;
     try {
         operations = await buildObjectPatchOperationsWithWorker(previous, next, {
@@ -13143,13 +13145,13 @@ export function getChatMetadataSnapshot(target = null) {
     return chatIntegrityStore.getMetadataSnapshot(resolveChatStateTarget(target));
 }
 
-function rememberChatMessageSnapshot(target = resolveChatStateTarget(), messages = chat) {
-    chatIntegrityStore.rememberMessageSnapshot(target, messages);
+function rememberChatMessageSnapshot(target = resolveChatStateTarget(), messages = chat, options = undefined) {
+    chatIntegrityStore.rememberMessageSnapshot(target, messages, options);
 }
 
-export function seedChatMessageSnapshot(target = null, messages = chat) {
+export function seedChatMessageSnapshot(target = null, messages = chat, options = undefined) {
     const resolvedTarget = resolveChatStateTarget(target);
-    rememberChatMessageSnapshot(resolvedTarget, messages);
+    rememberChatMessageSnapshot(resolvedTarget, messages, options);
 }
 
 export function getChatMessageSnapshot(target = null) {
@@ -15200,14 +15202,14 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
         const previousMessages = chatIntegrityStore.getRawMessageSnapshot(writeTarget);
 
         if (!effectiveForce && Array.isArray(previousMessages)) {
-            const operations = await buildChatMessagePatchOperations(previousMessages, trimmedChat);
+            const operations = await buildChatMessagePatchOperations(previousMessages, trimmedChat, { nextIsWireForm: true });
 
             if (operations.length > 0) {
                 refreshSnapshotIntegrityFromActiveLive(writeTarget, metadata);
                 // Commit the snapshot to the projected post-patch state BEFORE the fetch so the
                 // snapshot reflects what BE will hold once it applies our ops, not whatever chat[]
                 // has been mutated into by plugins while we await.
-                rememberChatMessageSnapshot(writeTarget, trimmedChat);
+                rememberChatMessageSnapshot(writeTarget, trimmedChat, { takeOwnership: true });
                 const patchResult = await fetch('/api/chats/patch', {
                     method: 'POST',
                     cache: 'no-cache',
@@ -15261,14 +15263,14 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
                                 applyServerChatSnapshot(conflictSnapshot.snapshot, metadata);
                             }
                         }
-                        await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: cloneAsJsonWire(trimmedChat) ?? trimmedChat } });
+                        await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat } });
                         return;
                     }
                 }
             } else {
-                const metadataSaved = await saveChatMetadataInternal(withMetadata, _retryAttempt, { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: cloneAsJsonWire(trimmedChat) ?? trimmedChat });
+                const metadataSaved = await saveChatMetadataInternal(withMetadata, _retryAttempt, { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat });
                 if (metadataSaved) {
-                    rememberChatMessageSnapshot(writeTarget, trimmedChat);
+                    rememberChatMessageSnapshot(writeTarget, trimmedChat, { takeOwnership: true });
                     return;
                 }
             }
@@ -15277,7 +15279,7 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
         refreshSnapshotIntegrityFromActiveLive(writeTarget, metadata);
         // Same pre-await commit as the patch path: snapshot must represent what we are sending,
         // not whatever chat[] looks like after plugins mutate it during the round-trip.
-        rememberChatMessageSnapshot(writeTarget, trimmedChat);
+        rememberChatMessageSnapshot(writeTarget, trimmedChat, { takeOwnership: true });
         const saveChatRequest = await compressRequest({
             method: 'POST',
             cache: 'no-cache',
@@ -15330,7 +15332,7 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
                         applyServerChatSnapshot(conflictSnapshot.snapshot, metadata);
                     }
                 }
-                await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: cloneAsJsonWire(trimmedChat) ?? trimmedChat } });
+                await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat } });
                 return;
             }
         }
