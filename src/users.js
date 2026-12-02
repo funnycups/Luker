@@ -1549,15 +1549,30 @@ export async function createBackupArchive(handle, response, selectionInput = und
     console.info('Backup requested for', handle, selection);
     const archive = archiver('zip');
 
+    const onResponseClose = () => {
+        if (!response.writableFinished) {
+            archive.unpipe(response);
+            archive.destroy();
+        }
+    };
+
     archive.on('error', function (err) {
-        response.status(500).send({ error: err.message });
+        response.off?.('close', onResponseClose);
+        if (!response.headersSent) {
+            response.status(500).send({ error: err.message });
+        } else if (!response.destroyed && !response.writableEnded) {
+            response.destroy(err);
+        }
     });
 
     // Log archive size when the source stream has been fully drained.
     // Do not force-close the HTTP response here; the pipe lifecycle handles it.
     archive.on('end', function () {
+        response.off?.('close', onResponseClose);
         console.info(`Archive wrote ${archive.pointer()} bytes`);
     });
+
+    response.once?.('close', onResponseClose);
 
     const timestamp = generateTimestamp();
 
