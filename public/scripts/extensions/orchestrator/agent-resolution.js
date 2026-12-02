@@ -52,7 +52,8 @@ import {
 } from '../../lens-shared/preset-selectors.js';
 import { throwIfAborted } from './abort-utils.js';
 import { i18n } from './i18n.js';
-import { resolveCardFirstPresetName } from './agent-preset-resolver.js';
+import { resolveCardFirstPresetName, resolveOrchestratorTaskAi } from './agent-preset-resolver.js';
+import { isBuiltinVirtualPreset } from '../../lib/builtin-virtual-presets.js';
 import {
     hasEffectiveRuntimeWorldInfo,
     normalizeRuntimeWorldInfo,
@@ -132,7 +133,7 @@ export function renderOpenAIPresetOptions(context, selectedName = '', emptyLabel
         options.push(`<optgroup label="${escapeHtml(i18n('Local global'))}">${globalOptionsHtml}</optgroup>`);
     }
 
-    if (selected && !cardHasSelected && !localOnlyNames.includes(selected)) {
+    if (selected && !cardHasSelected && !localOnlyNames.includes(selected) && !isBuiltinVirtualPreset(selected)) {
         options.push(`<option value="${escapeHtml(selected)}" selected>${escapeHtml(selected)} ${escapeHtml(i18n('(missing)'))}</option>`);
     }
     return options.join('');
@@ -287,33 +288,57 @@ export function readAgentPresetRouting(context, settings = extension_settings[MO
  *        e.g. Save To Character Override detection)
  * @returns {{name: string, preset: object|null, origin: 'card'|'global'|null} | null}
  */
-export function resolveOrchestrationAgentApiPresetName(settings, preset = null, characterOverride = null) {
+/**
+ * 解析编排节点使用的 API 连接配置名。
+ * 默认按 `role: 'auxiliary'` 接入 `context.resolveTaskAi`，留空时自动继承全局后台打杂模型；
+ * 若显式传入 `role: 'main'` 则保留主聊天模型。
+ *
+ * @param {object} settings 编排器设置
+ * @param {object|null} preset 节点配置
+ * @param {object|null} [characterOverride] 指定角色卡覆盖
+ * @param {{role?: 'auxiliary'|'main'}} [options]
+ * @returns {{name: string, preset: object|null, origin: 'builtin'|'card'|'global'|null} | null}
+ */
+export function resolveOrchestrationAgentApiPresetName(settings, preset = null, characterOverride = null, { role = 'auxiliary' } = {}) {
+    const ctx = getLukerContext();
     const character = getActiveCharacter(characterOverride);
-    const resolveByName = getLukerContext()?.character?.presets?.resolveByName;
+    const resolveByName = ctx?.character?.presets?.resolveByName;
+    const routed = resolveOrchestratorTaskAi(ctx, {
+        role,
+        ownConnection: getPresetApiPresetName(preset),
+        pluginConnection: sanitizeConnectionProfileName(settings?.llmNodeApiPresetName || ''),
+    });
     return resolveCardFirstPresetName({
-        explicitName: getPresetApiPresetName(preset),
-        fallbackName: sanitizeConnectionProfileName(settings?.llmNodeApiPresetName || ''),
+        explicitName: routed?.apiPresetName || '',
+        fallbackName: '',
         character,
         resolveByName,
     });
 }
 
 /**
- * Same as `resolveOrchestrationAgentApiPresetName` for chat-completion
- * prompt presets — card-first resolution rooted at
- * `settings.llmNodePresetName` when the agent field is empty.
+ * 解析编排节点使用的对话补全预设名。
+ * 默认按 `role: 'auxiliary'` 接入 `context.resolveTaskAi`，留空时自动继承全局后台预设或
+ * 内置干净虚拟预设（`luker:builtin-tool-clean`），避免误吃主 RP 预设。
  *
- * @param {object} settings
- * @param {object|null} preset
- * @param {object|null} [characterOverride]
- * @returns {{name: string, preset: object|null, origin: 'card'|'global'|null} | null}
+ * @param {object} settings 编排器设置
+ * @param {object|null} preset 节点配置
+ * @param {object|null} [characterOverride] 指定角色卡覆盖
+ * @param {{role?: 'auxiliary'|'main'}} [options]
+ * @returns {{name: string, preset: object|null, origin: 'builtin'|'card'|'global'|null} | null}
  */
-export function resolveOrchestrationAgentPromptPresetName(settings, preset = null, characterOverride = null) {
+export function resolveOrchestrationAgentPromptPresetName(settings, preset = null, characterOverride = null, { role = 'auxiliary' } = {}) {
+    const ctx = getLukerContext();
     const character = getActiveCharacter(characterOverride);
-    const resolveByName = getLukerContext()?.character?.presets?.resolveByName;
+    const resolveByName = ctx?.character?.presets?.resolveByName;
+    const routed = resolveOrchestratorTaskAi(ctx, {
+        role,
+        ownPreset: getPresetPromptPresetName(preset),
+        pluginPreset: sanitizePromptPresetName(settings?.llmNodePresetName || ''),
+    });
     return resolveCardFirstPresetName({
-        explicitName: getPresetPromptPresetName(preset),
-        fallbackName: sanitizePromptPresetName(settings?.llmNodePresetName || ''),
+        explicitName: routed?.llmPresetName || '',
+        fallbackName: '',
         character,
         resolveByName,
     });

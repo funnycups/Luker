@@ -227,6 +227,44 @@ let pendingMutationInvalidation = Promise.resolve();
 // without exercising the real LLM / lorebook stack.
 let __testSafeInjectMemoryPromptsHook = null;
 let __testPersistentDrainHook = null;
+// 统一解析记忆图辅助任务模型（提取/压缩/召回/改写）：优先单槽覆写，其次继承全局后台打杂模型与内置干净工具模板
+function resolveAuxTaskAi(context, ownConnection = '', ownPreset = '') {
+    const conn = String(ownConnection || '').trim();
+    const preset = String(ownPreset || '').trim();
+    const resolver = context?.resolveTaskAi || getContext()?.resolveTaskAi;
+    if (typeof resolver === 'function') {
+        const resolved = resolver({
+            role: 'auxiliary',
+            ownConnection: conn,
+            ownPreset: preset,
+        });
+        if (resolved && typeof resolved === 'object') {
+            return {
+                apiPresetName: String(resolved.apiPresetName || '').trim(),
+                llmPresetName: String(resolved.llmPresetName || '').trim(),
+            };
+        }
+    }
+    const cm = context?.extensionSettings?.connectionManager || getContext()?.extensionSettings?.connectionManager;
+    return {
+        apiPresetName: conn || String(cm?.auxiliaryProfile || '').trim(),
+        llmPresetName: preset || String(cm?.auxiliaryPreset || '').trim(),
+    };
+}
+
+// 仅当当前聊天图谱已有有效提取覆盖或非归档节点时，才允许隐藏旧楼层，避免存量聊天首开空图瞬间失忆
+function hasEffectiveGraphCoverage(context) {
+    const store = getMemoryStore(context);
+    if (!store || typeof store !== 'object') {
+        return false;
+    }
+    if (getStoreCoveredSeqTo(store) > 0) {
+        return true;
+    }
+    const nodes = store.nodes && typeof store.nodes === 'object' ? Object.values(store.nodes) : [];
+    return nodes.some(node => Boolean(node) && !node.archived);
+}
+
 function getGenerationVisibleHistoryRuntimeRegexScripts() {
     const context = getContext();
     const settings = getEffectiveSettings(context, getSettings());
@@ -237,9 +275,15 @@ function getGenerationVisibleHistoryRuntimeRegexScripts() {
     if (visibleLayers <= 0) {
         return [];
     }
+    if (!hasEffectiveGraphCoverage(context)) {
+        return [];
+    }
     const suffix = visibleLayers > 0 ? ` (${visibleLayers})` : '';
 
     const regexApi = (getContext?.() || __ctx)?.regex;
+    if (!regexApi?.placement) {
+        return [];
+    }
 
     return [{
         id: GENERATION_VISIBLE_HISTORY_REGEX_SCRIPT_ID,
@@ -252,14 +296,15 @@ function getGenerationVisibleHistoryRuntimeRegexScripts() {
         markdownOnly: false,
         promptOnly: true,
         runOnEdit: false,
-        substituteRegex: regexApi.substituteFindRegex.NONE,
+        substituteRegex: regexApi.substituteFindRegex?.NONE ?? 0,
         minDepth: visibleLayers,
         maxDepth: null,
     }];
 }
 
 export function syncGenerationVisibleHistoryRuntimeRegexScripts(options = {}) {
-    generationVisibleHistoryRegexProvider?.setScripts(getGenerationVisibleHistoryRuntimeRegexScripts(), options);
+    if (!generationVisibleHistoryRegexProvider) return;
+    generationVisibleHistoryRegexProvider.setScripts(getGenerationVisibleHistoryRuntimeRegexScripts(), options);
 }
 
 function cloneDefault(value) {
@@ -1322,6 +1367,8 @@ export async function ensureMemoryStoreLoaded(context, { force = false } = {}) {
 
         setCachedMeta(chatKey, loaded.meta || metaFieldsFromStore(loaded.store));
         memoryStoreCache.set(chatKey, loaded.store);
+        // 图谱加载完成后同步旧楼层隐藏正则（空图不隐藏，有覆盖才隐藏）
+        syncGenerationVisibleHistoryRuntimeRegexScripts();
         if (loaded.migrated) {
             const migrationSeq = getStoreCoveredSeqTo(loaded.store);
             await commitMemoryStoreReplaceByChatKey(
@@ -1442,6 +1489,8 @@ export async function commitGraphUiMutation(context, chatKey, {
 }
 
 function emitStoreCommit(chatKey) {
+    // 图谱变更落地后同步旧楼层隐藏状态（例如首轮补抽完成后生效，清空后解除隐藏）
+    syncGenerationVisibleHistoryRuntimeRegexScripts();
     if (storeCommitListeners.size === 0) return;
     // Frozen signal — re-query through the Lookup API for fresh data; the
     // cached runtime store is not exposed. Each listener is wrapped
@@ -2410,6 +2459,7 @@ async function summarizeRollupWithLLM(context, settings, spec, instruction, grou
     }
 
     const userPrompt = rows.map(row => JSON.stringify(row)).join('\n');
+    const compressAi = resolveAuxTaskAi(context, settings.extractApiPresetName, settings.extractPresetName);
     const result = await runFunctionCallTask(context, settings, {
         systemPrompt: [
             instruction,
@@ -2417,8 +2467,8 @@ async function summarizeRollupWithLLM(context, settings, spec, instruction, grou
             'Do not continue story.',
         ].join('\n'),
         userPrompt,
-        apiPresetName: settings.extractApiPresetName || '',
-        promptPresetName: settings.extractPresetName || '',
+        apiPresetName: compressAi.apiPresetName,
+        promptPresetName: compressAi.llmPresetName,
         functionName: 'luker_rpg_summary',
         functionDescription: 'Return compressed memory summary text for the higher-level rollup node.',
         parameters: {
@@ -3575,8 +3625,9 @@ async function extractNodesWithLLM(context, store, settings, schema, messageBatc
         return [];
     }
 
-    const apiPresetName = String(settings.extractApiPresetName || '').trim();
-    const promptPresetName = String(settings.extractPresetName || '').trim();
+    const extractAi = resolveAuxTaskAi(context, settings.extractApiPresetName, settings.extractPresetName);
+    const apiPresetName = extractAi.apiPresetName;
+    const promptPresetName = extractAi.llmPresetName;
     const forceUpdateTypes = new Set(
         schema
             .filter(item => item && typeof item === 'object' && item.forceUpdate)
@@ -4888,10 +4939,11 @@ async function buildExtractionCrawlGraph(context, store, settings, schema, messa
             `Exploration round ${round}/${maxRounds}. Reads used: ${readKeys.size}/${maxReads}.`,
             'Call one or more read tools, or call luker_rpg_extract_crawl_done.',
         ].filter(Boolean).join('\n\n');
+        const crawlAi = resolveAuxTaskAi(context, settings.extractApiPresetName, settings.extractPresetName);
         const calls = await requestToolCallsWithRetry(context, settings, {
             taskMessages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: prompt }],
-            apiPresetName: settings.extractApiPresetName || '',
-            llmPresetName: settings.extractPresetName || '',
+            apiPresetName: crawlAi.apiPresetName,
+            llmPresetName: crawlAi.llmPresetName,
             tools,
             allowedNames: CRAWL_READ_TOOL_NAMES,
             // Crawl is a read-only warm-up; unlike the extract pass there is no
@@ -5929,17 +5981,11 @@ function getRecallQueryBundle(payload, context, settings = null) {
     };
 }
 
-// Optional pre-recall step: ask the LLM to rewrite the recent dialogue context
-// into a single concise sentence optimised for vector recall. The rewrite call
-// runs against ragRewriteApiPresetName + ragRewriteLlmPresetName (independent
-// of the main chat preset). Returns the rewritten string, or null on failure
-// — caller falls back to the raw query.
+// 查询改写步骤：优先使用单槽覆写，留空则自动继承全局后台打杂模型与内置干净工具模板，不再因单槽留空短路跳过
 async function runQueryRewrite(context, settings, queryBundle, opts = {}) {
-    const apiPresetName = String(settings?.ragRewriteApiPresetName || '').trim();
-    if (!apiPresetName) {
-        return null;
-    }
-    const llmPresetName = String(settings?.ragRewriteLlmPresetName || '').trim();
+    const rewriteAi = resolveAuxTaskAi(context, settings?.ragRewriteApiPresetName, settings?.ragRewriteLlmPresetName);
+    const apiPresetName = rewriteAi.apiPresetName;
+    const llmPresetName = rewriteAi.llmPresetName;
     const systemPrompt = readStoredPrompt(settings?.ragRewriteSystemPrompt, 'Query rewrite system prompt');
     const recentMessages = Array.isArray(queryBundle?.recent_messages) ? queryBundle.recent_messages : [];
     if (recentMessages.length === 0) {
@@ -6415,6 +6461,7 @@ async function chooseRecallRoute(context, settings, recallState) {
             recallState?.queryBundle?.recent_messages || [],
             context,
         );
+        const recallRouteAi = resolveAuxTaskAi(context, settings.recallApiPresetName, settings.recallPresetName);
         const parsed = await runFunctionCallTask(context, settings, {
             taskMessages: [
                 { role: 'system', content: routeSystemPrompt },
@@ -6422,8 +6469,8 @@ async function chooseRecallRoute(context, settings, recallState) {
                 ...roleSplitChatMessages,
                 { role: 'user', content: routeInputTail },
             ],
-            apiPresetName: settings.recallApiPresetName || '',
-            promptPresetName: String(settings.recallPresetName || '').trim(),
+            apiPresetName: recallRouteAi.apiPresetName,
+            promptPresetName: recallRouteAi.llmPresetName,
             includeWorldInfo: settings?.recallIncludeWorldInfo !== false,
             worldInfoMessages: Array.isArray(recallState?.worldInfoMessages) ? recallState.worldInfoMessages : null,
             runtimeWorldInfo: recallState?.runtimeWorldInfo && typeof recallState.runtimeWorldInfo === 'object'
@@ -6619,6 +6666,7 @@ async function chooseFocusNodes(context, settings, recallState) {
             recallState?.queryBundle?.recent_messages || [],
             context,
         );
+        const recallFinalizeAi = resolveAuxTaskAi(context, settings.recallApiPresetName, settings.recallPresetName);
         const parsed = await runFunctionCallTask(context, settings, {
             taskMessages: [
                 { role: 'system', content: finalizeSystemPrompt },
@@ -6626,8 +6674,8 @@ async function chooseFocusNodes(context, settings, recallState) {
                 ...roleSplitChatMessages,
                 { role: 'user', content: finalizeInputTail },
             ],
-            apiPresetName: settings.recallApiPresetName || '',
-            promptPresetName: String(settings.recallPresetName || '').trim(),
+            apiPresetName: recallFinalizeAi.apiPresetName,
+            promptPresetName: recallFinalizeAi.llmPresetName,
             includeWorldInfo: settings?.recallIncludeWorldInfo !== false,
             worldInfoMessages: Array.isArray(recallState?.worldInfoMessages) ? recallState.worldInfoMessages : null,
             runtimeWorldInfo: recallState?.runtimeWorldInfo && typeof recallState.runtimeWorldInfo === 'object'
@@ -7897,7 +7945,7 @@ async function collectRecallSelection(context, store, payload, settings, {
 
         let rewrittenQuery = null;
         const degradedReasons = [];
-        if (settings.ragUseQueryRewrite && String(settings.ragRewriteApiPresetName || '').trim()) {
+        if (settings.ragUseQueryRewrite) {
             try {
                 rewrittenQuery = await runQueryRewrite(context, settings, queryBundle, {
                     abortSignal: payload?.signal || null,
@@ -9167,6 +9215,14 @@ const MEMORY_SETTING_RULES = {
             invalidateLatestRecallSnapshot();
             syncGenerationVisibleHistoryRuntimeRegexScripts();
             void syncMemoryLorebookActivation(getContext(), settings);
+            // 同步扩展抽屉的启用复选框状态，并通知工作台刷新已启用功能列表
+            if (typeof document !== 'undefined') {
+                const drawerToggle = document.getElementById('memory_graph_drawer_enabled');
+                if (drawerToggle) {
+                    drawerToggle.checked = Boolean(settings.enabled);
+                }
+            }
+            getContext()?.workbench?.notify?.();
             if (settings.enabled) {
                 void syncPersistentProjectionForCurrentChat(getContext());
             } else {
@@ -9344,6 +9400,8 @@ export async function resetMemoryGraphForChat(context, settings = getSettings())
         memoryStoreTargets.set(chatKey, target);
     }
     memoryStoreCache.set(chatKey, createEmptyStore());
+    // 图谱清空后立即解除旧楼层隐藏
+    syncGenerationVisibleHistoryRuntimeRegexScripts();
     clearCachedMeta(chatKey);
     clearRollbackHistory(chatKey);
     let resetResult = { ok: true, partial: {} };
@@ -9633,7 +9691,7 @@ export async function runRecallDebug(context, query = '') {
         const queryText = normalizeText(queryBundle.fullText || '');
 
         let rewrittenQuery = null;
-        if (effectiveSettings.ragUseQueryRewrite && String(effectiveSettings.ragRewriteApiPresetName || '').trim()) {
+        if (effectiveSettings.ragUseQueryRewrite) {
             rewrittenQuery = await runQueryRewrite(context, effectiveSettings, queryBundle, {
                 abortSignal: null,
                 recallRunToken: null,
@@ -9992,6 +10050,14 @@ function ensureUi() {
     if (!host.length || jQuery(`#${UI_BLOCK_ID}`).length) {
         return;
     }
+    // 零死锁抽屉：保留 1 行启用总开关 + 直达专注视图按钮，关闭时可随时从抽屉重新开启并同步工作台
+    const enableCheckbox = jQuery('<input type="checkbox" id="memory_graph_drawer_enabled">')
+        .prop('checked', Boolean(getSettings().enabled))
+        .on('change', function () {
+            setMemorySetting('enabled', Boolean(this.checked));
+        });
+    const enableRow = jQuery('<label class="checkbox_label" for="memory_graph_drawer_enabled">')
+        .append(enableCheckbox, jQuery('<span>').text(i18n('Enable Memory Graph')));
     const block = jQuery(`<div id="${UI_BLOCK_ID}" class="extension_settings">`)
         .append(
             jQuery('<div class="inline-drawer">').append(
@@ -10000,11 +10066,12 @@ function ensureUi() {
                     jQuery('<div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>'),
                 ),
                 jQuery('<div class="inline-drawer-content">').append(
-                    jQuery('<p class="opacity70p">').text(i18n('Memory graph settings, visualization, and schema tools are located in Workbench.')),
+                    enableRow,
+                    jQuery('<p class="opacity70p">').text(i18n('Automatically extract and recall long-term story facts. Open Memory Graph to pick a genre template, view graphs, or adjust settings.')),
                     jQuery('<button type="button" class="menu_button">')
-                        .text(i18n('Open in Workbench'))
+                        .text(i18n('Open Memory Graph'))
                         .on('click', () => {
-                            void getContext()?.workbench?.open?.({ ws: 'memory' });
+                            void getContext()?.workbench?.open?.({ ws: 'memory', chrome: 'focused' });
                         }),
                 ),
             ),
@@ -10087,6 +10154,8 @@ async function refreshMemoryStoreCacheFromFloorState(runtimeContext, chatKey) {
     if (meta) setCachedMeta(chatKey, meta);
     const runtimeStore = buildRuntimeStoreFromGraphPayloadAndMeta(payload, meta || getCachedMeta(chatKey));
     memoryStoreCache.set(chatKey, runtimeStore);
+    // 刷新缓存后同步旧楼层隐藏正则状态
+    syncGenerationVisibleHistoryRuntimeRegexScripts();
     // One-shot post-recovery notice: floor-state just discarded a broken
     // commit + everything on/after its floor, backing the full pre-truncate
     // log up to `<ns>__orphans`. Users on that chat lost the nodes covered
@@ -10333,6 +10402,8 @@ async function drainAndSyncPersistentForCurrentChat() {
     // injection is a separate managed entry and stays untouched.
     await clearRuntimeLorebookProjection(ctx, settings);
     const store = await ensureStoreSyncedWithChat(ctx);
+    // 世界书扫描前再次校准旧楼层隐藏状态，确保空图不隐藏旧历史
+    syncGenerationVisibleHistoryRuntimeRegexScripts();
     if (!store) return;
     try {
         await syncPersistentLorebookProjection(ctx, settings, store);
@@ -10490,6 +10561,8 @@ jQuery(async () => {
         }
         await initializeCharacterPromptDefaults(getContext());
         latestRecallSnapshot = null;
+        // 切换聊天时先同步一次隐藏窗口（避免上一聊天的覆盖状态残留到新聊天）
+        syncGenerationVisibleHistoryRuntimeRegexScripts();
         void ensureMemoryStoreLoaded(getContext()).catch(() => {});
         const runtimeContext = getContext();
         const newTarget = buildMemoryTargetFromContext(runtimeContext);

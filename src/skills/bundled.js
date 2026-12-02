@@ -13,42 +13,47 @@ import { parseSkillFrontmatter } from './frontmatter-parser.js';
  */
 
 /**
- * On fresh install (user skills/global/ missing or empty), populate from
- * defaultRoot/skills/global/. Does nothing if the user dir already has skills.
+ * 启动时增量补装内置全局 Skills（来自 `defaultRoot/skills/global/`）。
  *
- * Always returns `{ populated, installed, replaced, alreadyInstalled }` so
- * callers don't need to branch on the result shape.
+ * 即使 `userRoot/skills/global/` 已经非空（例如老版本用户升级或用户已自建 Skill），
+ * 也会逐个检查出厂目录：仅补装缺失的内置 Skill，绝不覆盖用户已有的同名 Skill。
+ *
+ * 始终返回统一的 `{ populated, installed, replaced, alreadyInstalled }` 结构，
+ * 避免调用方按条件分支解包。
  *
  * @param {object} opts
- * @param {string} opts.defaultRoot - root containing skills/global/.
- * @param {string} opts.userRoot - user data root.
+ * @param {string} opts.defaultRoot - 包含 `skills/global/` 的默认资源根目录。
+ * @param {string} opts.userRoot - 用户数据根目录。
  * @returns {Promise<{populated:boolean, installed:number, replaced:number, alreadyInstalled:number}>}
  */
 export async function ensureFreshInstallPopulate({ defaultRoot, userRoot }) {
-    const userGlobal = join(userRoot, 'skills/global');
-    const isDir = await fs.stat(userGlobal).then(s => s.isDirectory()).catch(() => false);
-    if (isDir) {
-        const items = await fs.readdir(userGlobal);
-        if (items.length > 0) return { populated: false, installed: 0, replaced: 0, alreadyInstalled: 0 };
-    }
     const repository = createSkillRepository(userRoot);
-    const result = await importBundledSkills({ defaultRoot, repository });
-    return { populated: true, ...result };
+    // 使用 skip 策略实现增量补装：缺失则安装，同名同内容或用户自定义修改均跳过不覆盖
+    const result = await importBundledSkills({
+        defaultRoot,
+        repository,
+        conflictStrategy: 'skip',
+    });
+    return {
+        populated: result.installed > 0,
+        installed: result.installed,
+        replaced: result.replaced,
+        alreadyInstalled: result.alreadyInstalled,
+    };
 }
 
 /**
- * Explicit "Import bundled" button backend.
- * Overwrites all same-named global skills with bundled versions; adds new ones.
- * Reports `alreadyInstalled` separately so the UI can distinguish "nothing
- * happened because user clicked twice" (alreadyInstalled > 0, installed +
- * replaced == 0) from "nothing happened because bundle is empty" (all zero).
+ * 显式导入内置 Skills 后端实现。
+ * 默认使用 `replace`（覆盖同名全局 Skill，供「重新导入内置」按钮使用）；
+ * 启动增量补装传入 `skip`（仅补装缺失项，绝不覆盖用户已有 Skill）。
  *
  * @param {object} opts
- * @param {string} opts.defaultRoot - root containing skills/global/.
- * @param {object} opts.repository - SkillRepository instance.
+ * @param {string} opts.defaultRoot - 包含 `skills/global/` 的默认资源根目录。
+ * @param {object} opts.repository - SkillRepository 实例。
+ * @param {'replace'|'skip'} [opts.conflictStrategy='replace'] - 同名冲突策略。
  * @returns {Promise<{installed:number, replaced:number, alreadyInstalled:number}>}
  */
-export async function importBundledSkills({ defaultRoot, repository }) {
+export async function importBundledSkills({ defaultRoot, repository, conflictStrategy = 'replace' }) {
     const defaultGlobal = join(defaultRoot, 'skills/global');
     const items = (await fs.readdir(defaultGlobal).catch(() => [])).sort();
     let installed = 0;
@@ -62,11 +67,11 @@ export async function importBundledSkills({ defaultRoot, repository }) {
         const result = await repository.install({
             scope: { kind: 'global' },
             payload: { files },
-            conflictStrategy: 'replace',
+            conflictStrategy,
         });
         if (result.action === 'replaced') replaced++;
         else if (result.action === 'installed') installed++;
-        else if (result.action === 'already_installed') alreadyInstalled++;
+        else if (result.action === 'already_installed' || result.action === 'skipped') alreadyInstalled++;
     }
     return { installed, replaced, alreadyInstalled };
 }

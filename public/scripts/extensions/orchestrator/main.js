@@ -124,8 +124,10 @@ import {
     getCharacterSavedExecutionModeByAvatar,
     getExecutionMode,
     getRuntimePresetScope,
+    hasCharacterDedicatedOrchestratorConfig,
     normalizeExecutionMode,
 } from './character-overrides.js';
+import { escapeHtml } from '../../lib/html-escape.js';
 import { registerOrchestratorCardBindingSlot } from './card-binding-slot.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import {
@@ -323,7 +325,7 @@ export function ensureSettings() {
     }
     const hadLegacySingleMode = Boolean(extension_settings[MODULE_NAME].singleAgentModeEnabled);
     extension_settings[MODULE_NAME].executionMode = normalizeExecutionMode(
-        extension_settings[MODULE_NAME].executionMode || (hadLegacySingleMode ? ORCH_EXECUTION_MODE_SINGLE : ORCH_EXECUTION_MODE_SPEC),
+        extension_settings[MODULE_NAME].executionMode || (hadLegacySingleMode ? ORCH_EXECUTION_MODE_SINGLE : ORCH_EXECUTION_MODE_LOOP),
     );
     extension_settings[MODULE_NAME].singleAgentModeEnabled = extension_settings[MODULE_NAME].executionMode === ORCH_EXECUTION_MODE_SINGLE;
     // Legacy global agenda / spec / loop slots are now owned by
@@ -4009,6 +4011,63 @@ async function openOrchestratorSkillManager() {
     invalidateSkillInventory();
 }
 
+const ORCH_CONFIG_CHANGED_EVENT = 'luker.orchestrator.config-changed';
+const DRAWER_ENABLED_ID = 'orchestrator_drawer_enabled';
+// 本会话内已经提示过「角色卡自带编排」的头像集合，避免重复打扰同一张角色卡
+const promptedCardOrchestratorAvatars = new Set();
+
+function syncDrawerEnabledCheckbox() {
+    if (typeof jQuery !== 'function' || typeof document === 'undefined') return;
+    const checkbox = jQuery(`#${DRAWER_ENABLED_ID}`);
+    if (!checkbox.length) return;
+    checkbox.prop('checked', Boolean(extension_settings[MODULE_NAME]?.enabled));
+}
+
+/**
+ * 切换角色卡时，若当前未开启编排且该角色卡自带专属编排配置，
+ * 弹出一条克制的轻提示 Toast（同一角色卡每会话最多提示一次），提供一键临时启用并打开编排工作区。
+ */
+function maybePromptCardOrchestratorToast(ctx) {
+    try {
+        if (!ctx || ctx.groupId) return;
+        if (extension_settings[MODULE_NAME]?.enabled) return;
+        const avatar = getCurrentAvatar(ctx);
+        if (!avatar || promptedCardOrchestratorAvatars.has(avatar)) return;
+        if (!hasCharacterDedicatedOrchestratorConfig(ctx, avatar)) return;
+        if (typeof toastr === 'undefined' || typeof toastr?.info !== 'function') return;
+
+        promptedCardOrchestratorAvatars.add(avatar);
+        const promptText = escapeHtml(i18n('This character card includes plot orchestration (increases reply latency and request count). Temporarily enable it?'));
+        const btnLabel = escapeHtml(i18n('Enable & View'));
+        const html = `<div class="orchestrator-card-toast"><div>${promptText}</div><div style="margin-top:6px;"><button type="button" class="menu_button orchestrator-card-toast-enable">${btnLabel}</button></div></div>`;
+        const $toast = toastr.info(html, i18n('Orchestrator'), {
+            escapeHtml: false,
+            timeOut: 10000,
+            extendedTimeOut: 4000,
+            closeButton: true,
+            tapToDismiss: false,
+        });
+        if ($toast && typeof $toast.find === 'function') {
+            $toast.find('.orchestrator-card-toast-enable').on('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const liveCtx = getContext();
+                ensureSettings();
+                extension_settings[MODULE_NAME].enabled = true;
+                applyCharacterExecutionModeForAvatar(liveCtx, extension_settings[MODULE_NAME], avatar);
+                saveSettingsDebounced();
+                syncDrawerEnabledCheckbox();
+                try { liveCtx?.eventSource?.emit?.(ORCH_CONFIG_CHANGED_EVENT); } catch (_) { /* 忽略派发异常 */ }
+                liveCtx?.workbench?.notify?.();
+                void liveCtx?.workbench?.open?.({ ws: 'orch', chrome: 'focused' });
+                try { toastr.clear($toast); } catch (_) { /* 忽略清理异常 */ }
+            });
+        }
+    } catch (err) {
+        console.warn(`[${MODULE_NAME}] card orchestrator toast failed:`, err);
+    }
+}
+
 function ensureUi() {
     if (typeof jQuery !== 'function' || typeof document === 'undefined') {
         return;
@@ -4017,6 +4076,24 @@ function ensureUi() {
     if (!host.length || jQuery(`#${UI_BLOCK_ID}`).length) {
         return;
     }
+    const toggleInput = jQuery(`<input id="${DRAWER_ENABLED_ID}" type="checkbox" />`)
+        .prop('checked', Boolean(extension_settings[MODULE_NAME]?.enabled))
+        .on('change', function () {
+            ensureSettings();
+            extension_settings[MODULE_NAME].enabled = Boolean(this.checked);
+            saveSettingsDebounced();
+            const liveCtx = getContext();
+            try { liveCtx?.eventSource?.emit?.(ORCH_CONFIG_CHANGED_EVENT); } catch (_) { /* 忽略派发异常 */ }
+            liveCtx?.workbench?.notify?.();
+        });
+    const toggleRow = jQuery('<label class="checkbox_label">')
+        .append(toggleInput)
+        .append(jQuery('<span>').text(i18n('Enable orchestration')));
+    const openBtn = jQuery('<button type="button" class="menu_button">')
+        .text(i18n('Open Orchestration'))
+        .on('click', () => {
+            void getContext()?.workbench?.open?.({ ws: 'orch', chrome: 'focused' });
+        });
     const block = jQuery(`<div id="${UI_BLOCK_ID}" class="extension_settings">`)
         .append(
             jQuery('<div class="inline-drawer">').append(
@@ -4025,12 +4102,9 @@ function ensureUi() {
                     jQuery('<div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>'),
                 ),
                 jQuery('<div class="inline-drawer-content">').append(
-                    jQuery('<p class="opacity70p">').text(i18n('Orchestration settings, workflow graph, and run history are located in Workbench.')),
-                    jQuery('<button type="button" class="menu_button">')
-                        .text(i18n('Open in Workbench'))
-                        .on('click', () => {
-                            void getContext()?.workbench?.open?.({ ws: 'orch' });
-                        }),
+                    toggleRow,
+                    jQuery('<p class="opacity70p">').text(i18n('Advanced high-automation feature designed for deep plot orchestration and multi-agent control.')),
+                    openBtn,
                 ),
             ),
         );
@@ -4046,8 +4120,13 @@ jQuery(() => {
         .catch(err => console.error(`[${MODULE_NAME}] Failed to start Orchestra Lens`, err));
     ensureSimulationReviewLocaleData();
     ensureSettings();
+    syncDrawerEnabledCheckbox();
     saveSettingsDebounced();
     ensureDirectorPureSyntheticPreset(context);
+    if (context.eventTypes?.SETTINGS_UPDATED) {
+        context.eventSource.on(context.eventTypes.SETTINGS_UPDATED, syncDrawerEnabledCheckbox);
+    }
+    context.eventSource.on(ORCH_CONFIG_CHANGED_EVENT, syncDrawerEnabledCheckbox);
     wirePresetLibraryMigrationPersist();
     void rehydrateBridgedSillyTavernTools(extension_settings[MODULE_NAME]);
     // Register skill_list / skill_read / skill_search on the orchestrator's
@@ -4128,6 +4207,7 @@ jQuery(() => {
     }
     clearCapsulePrompt(context);
     syncCharacterEditorWithActiveAvatar(context);
+    maybePromptCardOrchestratorToast(context);
     void loadOrchestratorChatState(context);
 
     if (context.eventTypes.GENERATION_WORLD_INFO_FINALIZED) {
@@ -4431,6 +4511,7 @@ jQuery(() => {
         const liveContext = getContext();
         abortActiveOrchestratorRun();
         syncCharacterEditorWithActiveAvatar(liveContext);
+        maybePromptCardOrchestratorToast(liveContext);
         clearCacheForChatChange();
         const run = getCurrentRun();
         if (run && run.status === 'running' && typeof run.abortFn === 'function') {

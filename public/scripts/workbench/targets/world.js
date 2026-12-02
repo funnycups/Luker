@@ -49,12 +49,17 @@ function applyEditsTo(edits, live, ctx) {
 export function createWorldTarget({ getContext = defaultGetContext, bookIo = null } = {}) {
     const resolveCtx = (explicitCtx = null) => explicitCtx || getContext();
     const resolveBookIo = () => bookIo || createWorldBookIo(() => resolveCtx());
+    // 从原生世界书面板点「AI 帮改世界书」传入的指定书名，支持精准编辑任意未全局启用的世界书
+    let launchBookName = '';
 
     return {
         id: 'world',
         get label() { return i18n('World book'); },
         tone: 'world',
         order: 50,
+        applyLaunch(launch = {}) {
+            launchBookName = String(launch?.bookName || '').trim();
+        },
         chips: () => [
             i18n('Find contradicting or duplicate entries'),
             i18n('Why did this entry not trigger'),
@@ -62,12 +67,14 @@ export function createWorldTarget({ getContext = defaultGetContext, bookIo = nul
             i18n('Split or trim entries that are too long'),
         ],
         scopeNotes: {
-            global: () => i18n('Edit globally active world books (affects all chats)'),
+            global: () => (launchBookName
+                ? i18nFormat('Editing selected world book "${0}"', launchBookName)
+                : i18n('Edit globally active world books (affects all chats)')),
             character: () => i18n('Edit this character\'s main book, extra books and the books bound to this chat'),
         },
         async scopes(ctx) {
             const c = resolveCtx(ctx);
-            const global = (await worldBookNamesForScope(c, 'global')).length > 0;
+            const global = Boolean(launchBookName) || (await worldBookNamesForScope(c, 'global')).length > 0;
             return { global, character: Boolean(resolveCurrentCharacter(c)) };
         },
         getNativeAi(ctx) {
@@ -93,7 +100,8 @@ export function createWorldTarget({ getContext = defaultGetContext, bookIo = nul
         },
         async load(scope, ctx) {
             const c = resolveCtx(ctx);
-            const names = await worldBookNamesForScope(c, scope);
+            const useSingleBook = scope === 'global' && Boolean(launchBookName);
+            const names = useSingleBook ? [launchBookName] : await worldBookNamesForScope(c, scope);
             if (!names.length) {
                 throw new SourceError(
                     'no-book',
@@ -122,13 +130,17 @@ export function createWorldTarget({ getContext = defaultGetContext, bookIo = nul
                 lorebooks[name] = copy;
             }
             const cur = resolveCurrentCharacter(c);
-            const who = scope === 'global'
-                ? i18n('Globally active world books')
-                : i18nFormat('World books of "${0}"', cur?.name || i18n('Character'));
+            const title = useSingleBook
+                ? i18nFormat('World book "${0}"', launchBookName)
+                : `${scope === 'global' ? i18n('Globally active world books') : i18nFormat('World books of "${0}"', cur?.name || i18n('Character'))} · ${Object.keys(lorebooks).join('、')}`;
             return {
                 live: { lorebooks },
-                target: { scope, avatar: scope === 'character' ? cur?.avatar || '' : '' },
-                title: `${who} · ${Object.keys(lorebooks).join('、')}`,
+                target: {
+                    scope,
+                    avatar: scope === 'character' ? cur?.avatar || '' : '',
+                    ...(useSingleBook ? { bookName: launchBookName } : {}),
+                },
+                title,
             };
         },
         async prompt(live, _scope, ctx) {

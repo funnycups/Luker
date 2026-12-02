@@ -157,6 +157,11 @@ import {
 } from './character/post-replace-actions.js';
 import { decodeCardBoundOptionValue } from './lib/preset-ref-codec.js';
 import {
+    BUILTIN_TOOL_CLEAN_PRESET_ID,
+    getBuiltinVirtualPreset,
+    isBuiltinVirtualPreset,
+} from './lib/builtin-virtual-presets.js';
+import {
     STATE_ERROR_REASONS,
     CONFLICT_CODES,
     STATE_HINT_MAX_LENGTH,
@@ -306,6 +311,12 @@ const WORKBENCH_API = Object.freeze({
     getAskProviders: WORKBENCH_REGISTRY.getAskProviders,
     getSuggestRuleProviders: WORKBENCH_REGISTRY.getSuggestRuleProviders,
     subscribe: WORKBENCH_REGISTRY.subscribe,
+    notify: (...args) => WORKBENCH_REGISTRY.notify?.(...args),
+    getUiMode: (...args) => WORKBENCH_REGISTRY.getUiMode?.(...args) ?? 'simple',
+    setUiMode: (...args) => WORKBENCH_REGISTRY.setUiMode?.(...args),
+    onUiModeChange: (...args) => WORKBENCH_REGISTRY.onUiModeChange?.(...args) ?? (() => {}),
+    getEntryMode: (...args) => WORKBENCH_REGISTRY.getEntryMode?.(...args) ?? 'topbar',
+    setEntryMode: (...args) => WORKBENCH_REGISTRY.setEntryMode?.(...args),
 });
 
 const ACTIVITY_GUARD_API = Object.freeze({
@@ -350,9 +361,24 @@ function isPresetAvailable(manager, presetName) {
 
 function getPresetSnapshot(apiId, presetName = '', { strict = false } = {}) {
     const api = normalizePresetApi(apiId);
+    const trimmedRequested = String(presetName || '').trim();
+    // 首行拦截内置只读虚拟预设（含 strict: true 路径），直接返回内存深拷贝快照
+    if (api === 'openai' && trimmedRequested && isBuiltinVirtualPreset(trimmedRequested)) {
+        const virtualBody = getBuiltinVirtualPreset(trimmedRequested);
+        if (isPlainObject(virtualBody)) {
+            return {
+                apiId: api,
+                name: trimmedRequested,
+                settings: safeClone(virtualBody, {}),
+            };
+        }
+        if (strict) {
+            throw new Error(`Prompt preset "${presetName}" was not found for "${api}".`);
+        }
+    }
     const manager = getPresetManager(api);
     const selectedName = manager?.getSelectedPresetName?.() || '';
-    const requestedName = findCanonicalNameInList(manager?.getAllPresets?.() || [], presetName) || String(presetName || '').trim();
+    const requestedName = findCanonicalNameInList(manager?.getAllPresets?.() || [], presetName) || trimmedRequested;
     const targetName = requestedName || String(selectedName || '');
     if (strict) {
         if (!manager) throw new Error(`Prompt preset manager "${api}" is not initialized.`);
@@ -405,11 +431,12 @@ function getStoredPresetNames(collection = '') {
     const manager = getPresetManager(normalizedCollection);
     const presetNames = manager?.getPresetList?.()?.preset_names;
 
-    if (Array.isArray(presetNames)) {
-        return [...presetNames];
-    }
+    const list = Array.isArray(presetNames)
+        ? [...presetNames]
+        : (isPlainObject(presetNames) ? Object.keys(presetNames) : []);
 
-    return isPlainObject(presetNames) ? Object.keys(presetNames) : [];
+    // 内置虚拟预设绝不出现在持久化预设列表中
+    return list.filter(name => !isBuiltinVirtualPreset(name));
 }
 
 function normalizePresetRef(target = null, options = {}) {
@@ -2025,10 +2052,109 @@ function buildGenerateTaskSenders() {
             openai_setting_names,
         }),
         ensurePresetHydrated: async (apiId, presetName, options) => {
+            if (normalizePresetApi(apiId) === 'openai' && isBuiltinVirtualPreset(presetName)) {
+                return getBuiltinVirtualPreset(presetName);
+            }
             const pm = getPresetManager(apiId);
             return pm ? await pm.ensurePresetHydrated(presetName, options) : null;
         },
     };
+}
+
+/**
+ * 统一解析后台辅助任务（auxiliary）与主笔任务（main）的模型连接与提示词预设。
+ *
+ * - role === 'auxiliary'：按「单任务覆写 → 插件默认 → 回退项 → 全局后台打杂模型 → 当前主对话」解析连接；
+ *   预设按「单任务覆写 → 插件默认 → 回退项 → 全局后台预设覆写 → 内置干净工具模板」解析，彻底避免留空误吃主 RP 预设。
+ * - role === 'main'：按「单任务覆写 → 插件默认 → 当前主对话」解析，不吃全局后台打杂模型与内置工具模板。
+ *
+ * @param {object} [options]
+ * @param {'auxiliary'|'main'} [options.role='auxiliary']
+ * @param {string} [options.ownConnection='']
+ * @param {string} [options.ownPreset='']
+ * @param {string} [options.pluginConnection='']
+ * @param {string} [options.pluginPreset='']
+ * @param {string} [options.fallbackConnection='']
+ * @param {string} [options.fallbackPreset='']
+ * @returns {{ apiPresetName: string, llmPresetName: string, connectionSource: string, presetSource: string }}
+ */
+export function resolveTaskAi({
+    role = 'auxiliary',
+    ownConnection = '',
+    ownPreset = '',
+    pluginConnection = '',
+    pluginPreset = '',
+    fallbackConnection = '',
+    fallbackPreset = '',
+} = {}) {
+    const ownConn = cleanText(ownConnection);
+    const pluginConn = cleanText(pluginConnection);
+    const fbConn = cleanText(fallbackConnection);
+    const ownPre = cleanText(ownPreset);
+    const pluginPre = cleanText(pluginPreset);
+    const fbPre = cleanText(fallbackPreset);
+
+    if (role === 'main') {
+        let apiPresetName = '';
+        let connectionSource = 'main';
+        if (ownConn) {
+            apiPresetName = ownConn;
+            connectionSource = 'own';
+        } else if (pluginConn) {
+            apiPresetName = pluginConn;
+            connectionSource = 'plugin';
+        }
+
+        let llmPresetName = '';
+        let presetSource = 'main';
+        if (ownPre) {
+            llmPresetName = ownPre;
+            presetSource = 'own';
+        } else if (pluginPre) {
+            llmPresetName = pluginPre;
+            presetSource = 'plugin';
+        }
+
+        return { apiPresetName, llmPresetName, connectionSource, presetSource };
+    }
+
+    const cm = extension_settings?.connectionManager;
+    const globalConn = cleanText(cm?.auxiliaryProfile);
+    const globalPre = cleanText(cm?.auxiliaryPreset);
+
+    let apiPresetName = '';
+    let connectionSource = 'main';
+    if (ownConn) {
+        apiPresetName = ownConn;
+        connectionSource = 'own';
+    } else if (pluginConn) {
+        apiPresetName = pluginConn;
+        connectionSource = 'plugin';
+    } else if (fbConn) {
+        apiPresetName = fbConn;
+        connectionSource = 'fallback';
+    } else if (globalConn) {
+        apiPresetName = globalConn;
+        connectionSource = 'global';
+    }
+
+    let llmPresetName = BUILTIN_TOOL_CLEAN_PRESET_ID;
+    let presetSource = 'builtin';
+    if (ownPre) {
+        llmPresetName = ownPre;
+        presetSource = 'own';
+    } else if (pluginPre) {
+        llmPresetName = pluginPre;
+        presetSource = 'plugin';
+    } else if (fbPre) {
+        llmPresetName = fbPre;
+        presetSource = 'fallback';
+    } else if (globalPre) {
+        llmPresetName = globalPre;
+        presetSource = 'global';
+    }
+
+    return { apiPresetName, llmPresetName, connectionSource, presetSource };
 }
 
 export function getContext() {
@@ -2115,6 +2241,7 @@ export function getContext() {
         generateTask,
         generateTaskStream,
         GenerateTaskError,
+        resolveTaskAi,
         // Read `stream_openai` from the named chat-completion preset
         // (fallback: the currently selected preset). Plugins use this to
         // decide whether to consume chunk deltas — i.e. pick between

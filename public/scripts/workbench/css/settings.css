@@ -56,3 +56,15 @@
 .wbench .wb-prompt-text { margin: 0; padding: 10px 12px 12px; max-height: 280px; overflow: auto; font-family: var(--wb-mono); font-size: 11.5px; line-height: 1.6; color: var(--wb-muted); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--wb-surface-2); border-top: 1px dashed var(--wb-border); }
 .wbench.is-compact .wb-hint { flex-direction: column; align-items: stretch; }
 .wbench.is-compact .wb-prompt-from { text-align: left; }
+
+/* 全局后台模型来源胶囊提示卡 */
+.wbench .wb-aux-card {
+    display: flex; align-items: center; gap: 12px; margin-top: 10px; padding: 10px 12px;
+    border: 1px solid var(--wb-border); border-radius: var(--wb-r); background: var(--wb-surface-2);
+    font-size: 12.5px; line-height: 1.55;
+}
+.wbench .wb-aux-card-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.wbench .wb-aux-card-title { font-weight: 600; color: var(--wb-text); }
+.wbench .wb-aux-card-meta { color: var(--wb-muted); font-size: 12px; }
+.wbench .wb-aux-card-acts { flex: none; }
+.wbench.is-compact .wb-aux-card { flex-direction: column; align-items: flex-start; }

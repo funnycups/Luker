@@ -20,7 +20,6 @@ import { h } from '../../lens-shared/util.js';
 import { skillAuthor, presetClone } from '../../iteration-library/proposal-bus/index.js';
 import { i18n, i18nFormat } from '../i18n.js';
 import { SourceError } from '../model/errors.js';
-import { requireStoredPrompt } from '../../lib/prompt-values.js';
 import { commitFields, fieldPlan } from '../model/patch.js';
 import { presetUnits, applyPresetOps, presetRebuild } from '../model/adapters.js';
 import { diffUnits } from '../model/units.js';
@@ -229,18 +228,20 @@ export function createPresetTarget({ getContext = defaultGetContext } = {}) {
         },
     };
 
-    function buildPromptText(ctx, { includeRuntimeContext = true, validate = true } = {}) {
+    function buildPromptText(ctx, { includeRuntimeContext = true } = {}) {
         const s = ctx?.extensionSettings?.completion_preset_assistant;
-        const readPrompt = key => validate
-            ? requireStoredPrompt(s?.[key], i18n('Fill in the prompt or reset it to the default.'))
-            : String(s?.[key] ?? '');
-        const base = readPrompt('iterBaseSystemPrompt');
+        // 解除对旧 CPA 扩展启动初始化的硬依赖：未配置或留空时自动回退到内置默认提示词
+        const readPrompt = (key, fallback) => {
+            const stored = String(s?.[key] ?? '').trim();
+            return stored || fallback;
+        };
+        const base = readPrompt('iterBaseSystemPrompt', buildBaseSystemPrompt());
         const mode = sanitizeSessionMode(state.mode);
         let modeBlock = '';
         if (mode === 'orchestrator-optimize') {
-            modeBlock = readPrompt('iterModePromptOrchestratorOptimize');
+            modeBlock = readPrompt('iterModePromptOrchestratorOptimize', buildOrchestratorOptimizeModeBlock());
         } else if (mode === 'jailbreak-only') {
-            modeBlock = readPrompt('iterModePromptJailbreakOnly');
+            modeBlock = readPrompt('iterModePromptJailbreakOnly', buildJailbreakOnlyModeBlock());
         }
         const parts = [modeBlock ? `${base}\n${modeBlock}` : base];
         if (includeRuntimeContext && state.referenceName) {
@@ -305,27 +306,35 @@ export function createPresetTarget({ getContext = defaultGetContext } = {}) {
             const mode = String(launch?.presetMode || '').trim();
             if (mode) state.mode = sanitizeSessionMode(mode);
         },
-        renderControls({ onReload } = {}) {
-            const ctx = resolveCtx();            const currentName = String(ctx?.presets?.getSelected?.('openai')?.name || '').trim();
+        renderControls({ onReload, uiMode, settings } = {}) {
+            const ctx = resolveCtx();
+            const resolvedUiMode = uiMode ?? ctx?.workbench?.getUiMode?.() ?? settings?.uiMode;
+            const isSimple = resolvedUiMode === 'simple';
+            const currentName = String(ctx?.presets?.getSelected?.('openai')?.name || '').trim();
             const allNames = listOpenAiPresetNames(ctx).filter((n) => n !== currentName);
             if (state.referenceName && !allNames.includes(state.referenceName)) {
                 state.referenceName = '';
             }
+            if (isSimple && state.mode !== SESSION_MODE_DEFAULT) {
+                state.mode = SESSION_MODE_DEFAULT;
+            }
 
-            const modeSelect = select(
-                [
-                    { value: 'general', label: i18n('General editing') },
-                    { value: 'orchestrator-optimize', label: i18n('Adapt for orchestrator') },
-                    { value: 'jailbreak-only', label: i18n('Jailbreak-only') },
-                ],
-                state.mode,
-                (v) => {
-                    state.mode = sanitizeSessionMode(v);
-                    onReload?.();
-                },
-                { ariaLabel: i18n('Editing mode'), className: 'wb-preset-mode-select' },
-            );
-            modeSelect.dataset.wbPresetControl = 'mode';
+            const modeSelect = isSimple
+                ? null
+                : select(
+                    [
+                        { value: 'general', label: i18n('General editing') },
+                        { value: 'orchestrator-optimize', label: i18n('Adapt for orchestrator') },
+                        { value: 'jailbreak-only', label: i18n('Jailbreak-only') },
+                    ],
+                    state.mode,
+                    (v) => {
+                        state.mode = sanitizeSessionMode(v);
+                        onReload?.();
+                    },
+                    { ariaLabel: i18n('Editing mode'), className: 'wb-preset-mode-select' },
+                );
+            if (modeSelect) modeSelect.dataset.wbPresetControl = 'mode';
 
             const refSelect = select(
                 [
@@ -344,7 +353,7 @@ export function createPresetTarget({ getContext = defaultGetContext } = {}) {
             return h(
                 'div',
                 { class: 'wb-preset-controls' },
-                h('label', { class: 'wb-iter-ctrl', title: i18n('Editing mode') }, modeSelect),
+                modeSelect ? h('label', { class: 'wb-iter-ctrl', title: i18n('Editing mode') }, modeSelect) : null,
                 h('label', { class: 'wb-iter-ctrl', title: i18n('Compare with reference') }, refSelect),
             );
         },

@@ -41,6 +41,7 @@ import {
     renderConnectionProfileOptions as renderSharedConnectionProfileOptions,
     renderOpenAIPresetOptions as renderSharedOpenAIPresetOptions,
 } from '../../lens-shared/preset-selectors.js';
+import { BUILTIN_TOOL_CLEAN_PRESET_ID } from '../../lib/builtin-virtual-presets.js';
 import { isAbortSignalLike, isStrictAbortError as isAbortError, linkAbortSignals, throwIfAborted } from '../../lib/abort-utils.js';
 
 const __ctx = Luker.getContext();
@@ -366,14 +367,19 @@ async function loadSearchToolsChatState(context, { force = false } = {}) {
 
 function renderOpenAIPresetOptions(context, selectedName = '') {
     return renderSharedOpenAIPresetOptions(context, selectedName, {
-        emptyLabel: i18n('(Current preset)'),
+        emptyLabel: i18n('Built-in clean tool template (default, zero-config)'),
         missingLabel: i18n('(missing)'),
     });
 }
 
 function renderConnectionProfileOptions(selectedName = '') {
-    return renderSharedConnectionProfileOptions(getContext(), selectedName, {
-        emptyLabel: i18n('(Current API config)'),
+    const context = getContext();
+    const auxProfile = String(context?.extensionSettings?.connectionManager?.auxiliaryProfile || '').trim();
+    const emptyLabel = auxProfile
+        ? i18nFormat('Follow global auxiliary model (${0})', auxProfile)
+        : i18n('Follow global auxiliary model (current API config)');
+    return renderSharedConnectionProfileOptions(context, selectedName, {
+        emptyLabel,
         missingLabel: i18n('(missing)'),
     });
 }
@@ -1775,10 +1781,35 @@ async function flushLorebookChanges(context, payload, bookName, data) {
     return buildRuntimeWorldInfoFromPayload(payload);
 }
 
+// 统一解析预请求搜索 Agent 的连接与预设：优先本插件覆写 -> 全局后台打杂模型/预设 -> 内置干净工具模板
+function resolveSearchAgentAi(context, settings = getSettings()) {
+    const ownConnection = String(settings?.agentApiPresetName || '').trim();
+    const ownPreset = String(settings?.agentPresetName || '').trim();
+    if (typeof context?.resolveTaskAi === 'function') {
+        const resolved = context.resolveTaskAi({
+            role: 'auxiliary',
+            ownConnection,
+            ownPreset,
+        });
+        return {
+            apiPresetName: String(resolved?.apiPresetName || '').trim(),
+            llmPresetName: String(resolved?.llmPresetName || '').trim() || BUILTIN_TOOL_CLEAN_PRESET_ID,
+        };
+    }
+    const cm = context?.extensionSettings?.connectionManager;
+    const auxProfile = String(cm?.auxiliaryProfile || '').trim();
+    const auxPreset = String(cm?.auxiliaryPreset || '').trim();
+    return {
+        apiPresetName: ownConnection || auxProfile || '',
+        llmPresetName: ownPreset || auxPreset || BUILTIN_TOOL_CLEAN_PRESET_ID,
+    };
+}
+
 async function runPreRequestSearchAgent(context, settings, payload, panel = null, { anchor = null } = {}) {
     throwIfAborted(payload?.signal, 'Search agent aborted.');
-    const apiPresetName = String(settings.agentApiPresetName || '').trim();
-    const promptPresetName = String(settings.agentPresetName || '').trim();
+    const resolvedAi = resolveSearchAgentAi(context, settings);
+    const apiPresetName = resolvedAi.apiPresetName;
+    const promptPresetName = resolvedAi.llmPresetName;
     const runAnchor = anchor || buildLastUserAnchor(context, payload?.coreChat);
     const tools = buildAgentTools();
     const allowedNames = tools.map(tool => tool?.function?.name).filter(Boolean);
@@ -2187,6 +2218,7 @@ function registerSearchToolsStructuralSync(context = getContext()) {
 const {
     destroy: destroySettingsUi,
     ensureUi,
+    refreshRuntimeUi,
     refreshUiStatusForCurrentChat,
     updateUiStatus,
 } = createSearchToolsSettingsUi({
@@ -2292,14 +2324,28 @@ jQuery(() => {
         context.eventSource.on(eventName, () => ensureUi());
     }
 
+    // 监听主 API / 补全源 / 预设 / 设置变更，实时刷新函数调用与网搜冲突诊断条
+    const runtimeEvents = [
+        context?.eventTypes?.MAIN_API_CHANGED,
+        context?.eventTypes?.CHATCOMPLETION_SOURCE_CHANGED,
+        context?.eventTypes?.OAI_PRESET_CHANGED_AFTER,
+        context?.eventTypes?.SETTINGS_UPDATED,
+    ].filter(Boolean);
+    for (const eventName of runtimeEvents) {
+        context.eventSource.on(eventName, () => refreshRuntimeUi());
+    }
+
+    const searchSecretKeys = new Set(
+        SEARCH_PROVIDERS.map(provider => provider.secretKey).filter(Boolean),
+    );
     const secretEvents = [
         event_types.SECRET_WRITTEN,
         event_types.SECRET_DELETED,
         event_types.SECRET_ROTATED,
-    ];
+    ].filter(Boolean);
     for (const eventName of secretEvents) {
         eventSource.on(eventName, (key) => {
-            if (key === SECRET_KEYS.BRAVE_SEARCH) {
+            if (key === SECRET_KEYS?.BRAVE_SEARCH || searchSecretKeys.has(key)) {
                 ensureUi();
             }
         });
@@ -2313,5 +2359,6 @@ export {
     getManagedEntriesByIds,
     registerSearchToolsChatChangedSync,
     registerSearchToolsStructuralSync,
+    resolveSearchAgentAi,
     runPreRequestSearchAgent,
 };

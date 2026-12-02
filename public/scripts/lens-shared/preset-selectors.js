@@ -2,6 +2,36 @@
 // Copyright (C) 2026 FunnyCups
 
 import { escapeHtml } from '../lib/html-escape.js';
+import {
+    BUILTIN_TOOL_CLEAN_PRESET_ID,
+    isBuiltinVirtualPreset,
+} from '../lib/builtin-virtual-presets.js';
+
+const DEFAULT_OPENAI_PRESET_EMPTY_LABELS = Object.freeze({
+    en: 'Built-in clean tool template (default, zero-config)',
+    'zh-cn': '内置干净工具模板（默认免配置）',
+    'zh-tw': '內建乾淨工具範本（預設免設定）',
+});
+
+/**
+ * 根据宿主当前语言返回默认的内置干净工具模板空项文案（无需依赖全局词表文件）。
+ * @param {object} [context]
+ * @returns {string}
+ */
+function resolveDefaultOpenAIPresetEmptyLabel(context) {
+    const rawLocale = String(
+        context?.getCurrentLocale?.()
+        || globalThis.Luker?.getContext?.()?.getCurrentLocale?.()
+        || '',
+    ).trim().toLowerCase();
+    if (rawLocale === 'zh-tw' || rawLocale === 'zh-hk' || rawLocale === 'zh-hant') {
+        return DEFAULT_OPENAI_PRESET_EMPTY_LABELS['zh-tw'];
+    }
+    if (rawLocale.startsWith('zh')) {
+        return DEFAULT_OPENAI_PRESET_EMPTY_LABELS['zh-cn'];
+    }
+    return DEFAULT_OPENAI_PRESET_EMPTY_LABELS.en;
+}
 
 /**
  * List unique, trimmed Chat Completion (OpenAI) preset names from the host context.
@@ -27,7 +57,12 @@ export function getOpenAIPresetNames(context, { sort = false } = {}) {
     if (!Array.isArray(rawNames)) {
         return [];
     }
-    const unique = [...new Set(rawNames.map(name => String(name || '').trim()).filter(Boolean))];
+    // 过滤掉内存内置虚拟预设，避免与空值默认项重复出现
+    const unique = [...new Set(
+        rawNames
+            .map(name => String(name || '').trim())
+            .filter(name => Boolean(name) && !isBuiltinVirtualPreset(name)),
+    )];
     if (sort) {
         unique.sort((left, right) => left.localeCompare(right));
     }
@@ -56,16 +91,18 @@ export function getConnectionProfileNames(source, { sort = false } = {}) {
 }
 
 /**
- * Render `<option>` elements for a selector with an empty-default option and a
- * `(missing)` placeholder when `selectedName` is not present in `names`.
+ * 渲染下拉框 `<option>` 列表：顶部放空值默认项；当 `selectedName` 不在 `names` 中时，
+ * 若命中内置虚拟预设（`isBuiltinVirtualPreset`）则原样保留且绝不标记 `(missing)`，
+ * 否则按缺失项渲染占位提示。
  * @param {string[]} names
- * @param {{ selectedName?: string, emptyLabel?: string, missingLabel?: string }} [options]
+ * @param {{ selectedName?: string, emptyLabel?: string, missingLabel?: string, builtinLabel?: string }} [options]
  * @returns {string}
  */
 export function renderSelectOptions(names, {
     selectedName = '',
     emptyLabel = '',
     missingLabel = '(missing)',
+    builtinLabel = '',
 } = {}) {
     const selected = String(selectedName || '').trim();
     const list = Array.isArray(names) ? names : [];
@@ -74,27 +111,44 @@ export function renderSelectOptions(names, {
         options.push(`<option value="${escapeHtml(name)}"${name === selected ? ' selected' : ''}>${escapeHtml(name)}</option>`);
     }
     if (selected && !list.includes(selected)) {
-        options.push(`<option value="${escapeHtml(selected)}" selected>${escapeHtml(selected)} ${escapeHtml(String(missingLabel || '(missing)'))}</option>`);
+        if (isBuiltinVirtualPreset(selected)) {
+            const label = String(
+                builtinLabel
+                || (selected === BUILTIN_TOOL_CLEAN_PRESET_ID ? emptyLabel : '')
+                || selected,
+            );
+            options.push(`<option value="${escapeHtml(selected)}" selected>${escapeHtml(label)}</option>`);
+        } else {
+            options.push(`<option value="${escapeHtml(selected)}" selected>${escapeHtml(selected)} ${escapeHtml(String(missingLabel || '(missing)'))}</option>`);
+        }
     }
     return options.join('');
 }
 
 /**
- * Render `<option>` elements for a Chat Completion preset selector.
+ * 渲染 Chat Completion（OpenAI）预设下拉框 `<option>` 列表。
+ * 未显式传入 `emptyLabel` 时默认展示「内置干净工具模板（默认免配置）」。
  * @param {object} context
  * @param {string} [selectedName]
- * @param {{ emptyLabel?: string, missingLabel?: string, sort?: boolean }} [options]
+ * @param {{ emptyLabel?: string, missingLabel?: string, builtinLabel?: string, sort?: boolean }} [options]
  * @returns {string}
  */
 export function renderOpenAIPresetOptions(context, selectedName = '', {
-    emptyLabel = '(Current preset)',
+    emptyLabel,
     missingLabel = '(missing)',
+    builtinLabel = '',
     sort = false,
 } = {}) {
+    const resolvedEmptyLabel = emptyLabel === undefined
+        ? resolveDefaultOpenAIPresetEmptyLabel(context)
+        : emptyLabel;
     return renderSelectOptions(getOpenAIPresetNames(context, { sort }), {
         selectedName,
-        emptyLabel,
+        emptyLabel: resolvedEmptyLabel,
         missingLabel,
+        builtinLabel: builtinLabel || (String(selectedName || '').trim() === BUILTIN_TOOL_CLEAN_PRESET_ID
+            ? resolveDefaultOpenAIPresetEmptyLabel(context)
+            : ''),
     });
 }
 

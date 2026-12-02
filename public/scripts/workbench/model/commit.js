@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Save and undo rules for AI iteration that do not need Luker itself: what a
-// partly saved batch reports, how world books are read for writing, and which
-// stored orchestration profile a change belongs to. Luker's functions are
-// passed in.
+// AI 迭代保存与撤销规则（不依赖 Luker DOM）：部分提交冲突汇报、世界书读写校验。
 
-import { i18n, i18nFormat } from '../i18n.js';
+import { i18nFormat } from '../i18n.js';
 import { BOOK_META, applyBookOps, bookUnits } from './adapters.js';
 import { SourceError } from './errors.js';
-import { clone, conflictsLeftAlone, requireApplied, writeFields } from './patch.js';
+import { conflictsLeftAlone, requireApplied, writeFields } from './patch.js';
 
 const parseBookKey = (key) => key.match(/^wi:(.*):([^:]+)$/)?.[2];
 
@@ -118,25 +115,4 @@ export async function commitCardAndBooks({ cardEdits, bookOps, baseCounts = {}, 
             if (conflicts) throw conflictsLeftAlone(conflicts);
         },
     };
-}
-
-/** The per-character orchestration profile a change was made to, or null if it is gone. */
-export function orchCharacterRecord(characters, target) {
-    if (!target?.avatar) return null;
-    const index = (characters || []).findIndex(c => c?.avatar === target.avatar);
-    if (index < 0) return null;
-    const raw = characters[index].data?.extensions?.orchestrator?.presetLibraries?.[target.mode]?.[target.presetId];
-    return raw ? { index, raw } : null;
-}
-
-/** Writes a profile back to the card at `index`; throws when Luker reports failure. */
-export async function writeCharacterProfile(ctx, target, index, profile) {
-    const ext = clone(ctx.characters[index]?.data?.extensions?.orchestrator);
-    const lib = ext?.presetLibraries?.[target.mode];
-    if (!lib?.[target.presetId]) {
-        throw new SourceError('target-gone', i18n('The orchestration profile this change was made to no longer exists'));
-    }
-    lib[target.presetId] = { ...profile, name: lib[target.presetId].name };
-    const ok = await ctx.getExtensionApi('orchestrator').persistOrchestratorCharacterExtension(ctx, index, ext);
-    if (!ok) throw new SourceError('write-failed', i18n('Failed to write to the character card'));
 }

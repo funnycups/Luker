@@ -740,6 +740,364 @@ router.post('/status', async function (request, statusResponse) {
     }
 });
 
+const PROBE_MODELS_TIMEOUT_MS = 20_000;
+
+const PROBE_SECRET_KEYS = Object.freeze({
+    openai: SECRET_KEYS.OPENAI,
+    claude: SECRET_KEYS.CLAUDE,
+    makersuite: SECRET_KEYS.MAKERSUITE,
+    palm: SECRET_KEYS.MAKERSUITE,
+    deepseek: SECRET_KEYS.DEEPSEEK,
+    openrouter: SECRET_KEYS.OPENROUTER,
+    custom: SECRET_KEYS.CUSTOM,
+    cohere: SECRET_KEYS.COHERE,
+    jina: SECRET_KEYS.JINA,
+    siliconflow: SECRET_KEYS.SILICONFLOW,
+    togetherai: SECRET_KEYS.TOGETHERAI,
+    mistral: SECRET_KEYS.MISTRALAI,
+    mistralai: SECRET_KEYS.MISTRALAI,
+    nomicai: SECRET_KEYS.NOMICAI,
+    electronhub: SECRET_KEYS.ELECTRONHUB,
+    chutes: SECRET_KEYS.CHUTES,
+    nanogpt: SECRET_KEYS.NANOGPT,
+    xai: SECRET_KEYS.XAI,
+    moonshot: SECRET_KEYS.MOONSHOT,
+    groq: SECRET_KEYS.GROQ,
+});
+
+const PROBE_DEFAULT_OPENAI_COMPAT_URLS = Object.freeze({
+    openai: API_OPENAI,
+    deepseek: API_DEEPSEEK.replace('/beta', ''),
+    openrouter: 'https://openrouter.ai/api/v1',
+    jina: 'https://api.jina.ai/v1',
+    togetherai: 'https://api.together.xyz/v1',
+    mistral: API_MISTRAL,
+    mistralai: API_MISTRAL,
+    electronhub: API_ELECTRONHUB,
+    chutes: API_CHUTES,
+    nanogpt: API_NANOGPT,
+    xai: API_XAI,
+    moonshot: API_MOONSHOT,
+    groq: API_GROQ,
+});
+
+/**
+ * 校验探测用 URL 仅允许 http/https 协议，防止非法协议滥用。
+ * @param {string} raw
+ * @returns {boolean}
+ */
+function isValidProbeHttpUrl(raw) {
+    try {
+        const parsed = new URL(raw);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * 从不同厂商的 /models 响应结构中提取去重后的模型 ID 列表。
+ * @param {any} payload
+ * @returns {string[]}
+ */
+function extractProbeModelIds(payload) {
+    const rawList = Array.isArray(payload)
+        ? payload
+        : Array.isArray(payload?.data)
+            ? payload.data
+            : Array.isArray(payload?.models)
+                ? payload.models
+                : [];
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
+        let id = '';
+        if (typeof item === 'string') {
+            id = item.trim();
+        } else if (item && typeof item === 'object') {
+            id = String(item.id || item.name || item.model || '').trim();
+        }
+        if (id.startsWith('models/')) {
+            id = id.slice('models/'.length).trim();
+        }
+        if (id && !seen.has(id)) {
+            seen.add(id);
+            out.push(id);
+        }
+    }
+    return out;
+}
+
+/**
+ * 供工作台「添加新 API」在未落盘保存前安全代理探测远端可用模型列表。
+ * 绝不落盘临时 api_key，绝不在日志中打印密钥或含密钥 URL。
+ */
+router.post('/probe-models', async function (request, response) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), PROBE_MODELS_TIMEOUT_MS);
+    try {
+        if (!request.body || typeof request.body !== 'object') {
+            return response.status(400).send({ error: true, message: 'Invalid request body.' });
+        }
+
+        let baseFetchImpl = fetch;
+        try {
+            baseFetchImpl = createProxyBoundFetch(fetch, createRequestProxyAgent(request.body.network_proxy));
+        } catch (error) {
+            return response.status(400).send({ error: true, message: String(error?.message || 'Invalid network proxy.') });
+        }
+        const fetchWithTimeout = (url, init = {}) => baseFetchImpl(url, { ...init, signal: controller.signal });
+
+        const rawMode = String(request.body.mode || 'cc').trim().toLowerCase();
+        const mode = rawMode === 'embed' || rawMode === 'rerank' ? rawMode : 'cc';
+        const rawSource = String(request.body.chat_completion_source || request.body.provider || '').trim().toLowerCase();
+        const sourceAliases = {
+            google: mode === 'embed' ? 'palm' : 'makersuite',
+            gemini: mode === 'embed' ? 'palm' : 'makersuite',
+            anthropic: 'claude',
+            oai: 'openai',
+        };
+        const source = sourceAliases[rawSource] || rawSource;
+        if (!source) {
+            return response.status(400).send({ error: true, message: 'Provider is required.' });
+        }
+
+        const rawCustomUrl = String(request.body.custom_url || request.body.base_url || '').trim();
+        if (rawCustomUrl && !isValidProbeHttpUrl(rawCustomUrl)) {
+            return response.status(400).send({ error: true, message: 'Invalid API URL. Must start with http:// or https://.' });
+        }
+
+        const inlineKey = String(request.body.api_key || '').trim();
+        const secretId = String(request.body.secret_id || '').trim() || null;
+        const allowSavedSecret = request.body.allow_saved_secret === true;
+        const secretKey = PROBE_SECRET_KEYS[source] || null;
+        // 安全红线：未保存表单草稿严禁回退读 secrets.json，防止将已有官方/中转站 Key 发送给未保存的第三方 URL；
+        // 仅允许已显式绑定 secret_id，或探测已保存官方配置（allow_saved_secret=true 且无自定义 URL）时回退读取。
+        const canFallbackToSavedSecret = Boolean(secretKey)
+            && (Boolean(secretId) || (allowSavedSecret && !rawCustomUrl));
+        const apiKey = inlineKey
+            || (canFallbackToSavedSecret ? (readSecret(request.user.directories, secretKey, secretId) || '') : '');
+
+        // 1) Anthropic / Claude
+        if (source === CHAT_COMPLETION_SOURCES.CLAUDE) {
+            const baseUrl = normalizeProviderBaseUrl('claude', rawCustomUrl || API_CLAUDE);
+            if (!apiKey && !rawCustomUrl) {
+                return response.status(400).send({ error: true, message: 'API key is required.' });
+            }
+            const upstream = await fetchWithTimeout(`${trimTrailingSlash(baseUrl)}/models`, {
+                method: 'GET',
+                headers: {
+                    'Accept': 'application/json',
+                    'anthropic-version': '2023-06-01',
+                    ...(apiKey ? { 'x-api-key': apiKey } : {}),
+                },
+            });
+            if (!upstream.ok) {
+                return response.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).send({
+                    error: true,
+                    status: upstream.status,
+                    message: `Upstream returned HTTP ${upstream.status} ${upstream.statusText}`.trim(),
+                });
+            }
+            const data = await upstream.json();
+            return response.send({ models: extractProbeModelIds(data) });
+        }
+
+        // 2) Google AI Studio (Gemini / PaLM)
+        if (source === CHAT_COMPLETION_SOURCES.MAKERSUITE || source === 'palm') {
+            const baseUrl = normalizeProviderBaseUrl('makersuite', rawCustomUrl || API_MAKERSUITE);
+            if (!apiKey && !rawCustomUrl) {
+                return response.status(400).send({ error: true, message: 'API key is required.' });
+            }
+            const apiVersion = getConfigValue('gemini.apiVersion', 'v1beta');
+            const modelsUrl = apiKey
+                ? `${trimTrailingSlash(baseUrl)}/${apiVersion}/models?key=${encodeURIComponent(apiKey)}`
+                : `${trimTrailingSlash(baseUrl)}/${apiVersion}/models`;
+            const supportedMethods = mode === 'embed'
+                ? ['embedContent', 'batchEmbedContents']
+                : ['generateContent'];
+            try {
+                const googleModels = await fetchGoogleModels(modelsUrl, fetchWithTimeout, { supportedMethods });
+                const models = extractProbeModelIds(googleModels);
+                return response.send({ models });
+            } catch (error) {
+                if (error instanceof GoogleModelsHttpError) {
+                    const status = error.status >= 400 && error.status < 600 ? error.status : 502;
+                    return response.status(status).send({
+                        error: true,
+                        status: error.status,
+                        message: `Upstream returned HTTP ${error.status} ${error.statusText}`.trim(),
+                    });
+                }
+                throw error;
+            }
+        }
+
+        // 3) Ollama (/api/tags)
+        if (source === 'ollama') {
+            if (!rawCustomUrl) {
+                return response.status(400).send({ error: true, message: 'API URL is required.' });
+            }
+            const baseUrl = normalizeProviderBaseUrl('ollama', rawCustomUrl);
+            const upstream = await fetchWithTimeout(`${trimTrailingSlash(baseUrl)}/api/tags`, {
+                method: 'GET',
+                headers: {
+                    'Accept': 'application/json',
+                    ...(apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {}),
+                },
+            });
+            if (!upstream.ok) {
+                return response.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).send({
+                    error: true,
+                    status: upstream.status,
+                    message: `Upstream returned HTTP ${upstream.status} ${upstream.statusText}`.trim(),
+                });
+            }
+            const data = await upstream.json();
+            return response.send({ models: extractProbeModelIds(data) });
+        }
+
+        // 4) Cohere (/v1/models)
+        if (source === 'cohere') {
+            if (!apiKey && !rawCustomUrl) {
+                return response.status(400).send({ error: true, message: 'API key is required.' });
+            }
+            const baseUrl = rawCustomUrl
+                ? normalizeProviderBaseUrl('cohere', rawCustomUrl)
+                : 'https://api.cohere.com/v1';
+            const modelsUrl = new URL(`${trimTrailingSlash(baseUrl)}/models`);
+            if (!rawCustomUrl) {
+                modelsUrl.searchParams.set('page_size', '100');
+                if (mode === 'embed' || mode === 'rerank') {
+                    modelsUrl.searchParams.set('endpoint', mode);
+                }
+            }
+            const upstream = await fetchWithTimeout(modelsUrl.toString(), {
+                method: 'GET',
+                headers: {
+                    'Accept': 'application/json',
+                    ...(apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {}),
+                },
+            });
+            if (!upstream.ok) {
+                return response.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).send({
+                    error: true,
+                    status: upstream.status,
+                    message: `Upstream returned HTTP ${upstream.status} ${upstream.statusText}`.trim(),
+                });
+            }
+            const data = await upstream.json();
+            return response.send({ models: extractProbeModelIds(data) });
+        }
+
+        // 5) OpenAI 兼容 / 中转站、官方 OpenAI、DeepSeek、OpenRouter、SiliconFlow、Jina、vLLM、llama.cpp 等
+        let targetBaseUrl = '';
+        /** @type {Record<string, string>} */
+        const headers = { 'Accept': 'application/json' };
+        /** @type {Record<string, string>} */
+        const queryParams = {};
+
+        if (source === CHAT_COMPLETION_SOURCES.CUSTOM) {
+            if (!rawCustomUrl) {
+                return response.status(400).send({ error: true, message: 'API URL is required.' });
+            }
+            targetBaseUrl = normalizeProviderBaseUrl('custom', rawCustomUrl);
+        } else if (source === 'vllm' || source === 'llamacpp') {
+            if (!rawCustomUrl) {
+                return response.status(400).send({ error: true, message: 'API URL is required.' });
+            }
+            const normalized = normalizeProviderBaseUrl(source, rawCustomUrl);
+            targetBaseUrl = `${trimTrailingSlash(normalized)}/v1`;
+        } else if (source === 'siliconflow') {
+            const defaultSfUrl = request.body.siliconflow_endpoint === SILICONFLOW_ENDPOINT.CN
+                ? API_SILICONFLOW_CN
+                : API_SILICONFLOW;
+            targetBaseUrl = normalizeProviderBaseUrl('siliconflow', rawCustomUrl || defaultSfUrl);
+            if (!rawCustomUrl) {
+                queryParams.type = 'text';
+                if (mode === 'embed') queryParams.sub_type = 'embedding';
+                else if (mode === 'rerank') queryParams.sub_type = 'reranker';
+                else queryParams.sub_type = 'chat';
+            }
+        } else if (Object.hasOwn(PROBE_DEFAULT_OPENAI_COMPAT_URLS, source)) {
+            const normKey = source === 'mistralai' ? 'mistral' : source;
+            targetBaseUrl = normalizeProviderBaseUrl(normKey, rawCustomUrl || PROBE_DEFAULT_OPENAI_COMPAT_URLS[source]);
+            if (source === CHAT_COMPLETION_SOURCES.OPENROUTER) {
+                Object.assign(headers, OPENROUTER_HEADERS);
+                if (mode === 'embed' && !rawCustomUrl) {
+                    queryParams.output_modalities = 'embeddings';
+                }
+            }
+        } else {
+            return response.status(400).send({ error: true, message: `Model probing is not supported for provider: ${source}` });
+        }
+
+        if (!apiKey && !rawCustomUrl && source !== CHAT_COMPLETION_SOURCES.CUSTOM && source !== 'vllm' && source !== 'llamacpp') {
+            return response.status(400).send({ error: true, message: 'API key is required.' });
+        }
+        if (apiKey) {
+            headers['Authorization'] = `Bearer ${apiKey}`;
+        }
+
+        const modelsUrl = new URL(`${trimTrailingSlash(targetBaseUrl)}/models`);
+        for (const [k, v] of Object.entries(queryParams)) {
+            modelsUrl.searchParams.set(k, v);
+        }
+
+        const upstream = await fetchWithTimeout(modelsUrl.toString(), {
+            method: 'GET',
+            headers,
+        });
+        if (!upstream.ok) {
+            return response.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).send({
+                error: true,
+                status: upstream.status,
+                message: `Upstream returned HTTP ${upstream.status} ${upstream.statusText}`.trim(),
+            });
+        }
+
+        const data = await upstream.json();
+        // Jina 官方 /v1/models 返回混合列表且带 jina-ai/ 前缀，需按 embed/rerank 过滤并剥离前缀（对齐 src/vectors/model-list.js）
+        if (source === 'jina' && !rawCustomUrl) {
+            const items = Array.isArray(data?.data) ? data.data : [];
+            const filtered = mode === 'rerank'
+                ? items.filter((item) => /reranker|colbert/i.test(String(item?.id || '')))
+                : mode === 'embed'
+                    ? items.filter((item) => Array.isArray(item?.output_modalities) && item.output_modalities.includes('embeddings'))
+                    : items;
+            const selected = filtered.length > 0 ? filtered : items;
+            const jinaModels = extractProbeModelIds(selected.map((item) => (
+                item && typeof item === 'object'
+                    ? { ...item, id: String(item.id || '').replace(/^jina-ai\//, '') }
+                    : String(item || '').replace(/^jina-ai\//, '')
+            )));
+            return response.send({ models: jinaModels });
+        }
+
+        let models = extractProbeModelIds(data);
+        // 官方 OpenAI 无自定义中转 URL 且处于 embed 模式时优先过滤出嵌入模型，若过滤后为空则回退全量
+        if (source === CHAT_COMPLETION_SOURCES.OPENAI && mode === 'embed' && !rawCustomUrl) {
+            const embedOnly = models.filter((id) => id.toLowerCase().includes('embedding'));
+            if (embedOnly.length > 0) {
+                models = embedOnly;
+            }
+        }
+        return response.send({ models });
+    } catch (error) {
+        if (error?.name === 'AbortError') {
+            return response.status(504).send({ error: true, message: 'Request timed out while fetching models.' });
+        }
+        const safeMessage = String(error?.message || 'Unknown error').replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]');
+        console.warn('[probe-models] Upstream fetch error:', safeMessage);
+        if (!response.headersSent) {
+            return response.status(502).send({ error: true, message: 'Failed to reach upstream models endpoint.' });
+        }
+        return response.end();
+    } finally {
+        clearTimeout(timeout);
+    }
+});
+
 router.post('/bias', async function (request, response) {
     if (!request.body || !Array.isArray(request.body))
         return response.sendStatus(400);

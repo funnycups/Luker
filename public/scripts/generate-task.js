@@ -6,6 +6,7 @@
  */
 
 import { acquireActivityLease, resolveRequestActivityLeaseOptions, withActivityLease } from './activity-guard.js';
+import { getBuiltinVirtualPreset, isBuiltinVirtualPreset } from './lib/builtin-virtual-presets.js';
 import { regexAgentPluginOutput } from './lib/chat-regex.js';
 import { transientSessionHeaders } from './lib/transient-session.js';
 
@@ -135,10 +136,17 @@ function validatePromptContext(promptContext) {
  * @returns {boolean}
  */
 export function resolveOpenAiStreamFlag(openAiRuntime, llmPresetName = '') {
+    const presetName = String(llmPresetName || '').trim();
+    // 内置虚拟预设直接从内存预设体读取流式开关
+    if (presetName && isBuiltinVirtualPreset(presetName)) {
+        const virtualPreset = getBuiltinVirtualPreset(presetName);
+        if (virtualPreset && typeof virtualPreset === 'object' && Object.hasOwn(virtualPreset, 'stream_openai')) {
+            return Boolean(virtualPreset.stream_openai);
+        }
+    }
     if (!openAiRuntime || typeof openAiRuntime !== 'object') {
         return false;
     }
-    const presetName = String(llmPresetName || '').trim();
     if (presetName) {
         const settingNames = openAiRuntime.openai_setting_names || {};
         const settingsList = openAiRuntime.openai_settings || [];
@@ -1263,7 +1271,10 @@ export async function generateTask({
         // ── 3. llmPresetName cross-family check ──
         let effectiveLlmPresetName = String(llmPresetName || '').trim();
         if (effectiveLlmPresetName && profile.requestApi !== 'openai') {
-            console.warn(`[generate-task] llmPresetName='${effectiveLlmPresetName}' ignored on non-openai requestApi='${profile.requestApi}'`);
+            // 非 openai 家族 API 遇到内置虚拟预设兜底时静默跳过，避免无意义告警刷屏
+            if (!isBuiltinVirtualPreset(effectiveLlmPresetName)) {
+                console.warn(`[generate-task] llmPresetName='${effectiveLlmPresetName}' ignored on non-openai requestApi='${profile.requestApi}'`);
+            }
             effectiveLlmPresetName = '';
         }
 
@@ -1300,7 +1311,7 @@ export async function generateTask({
             : taskMessages;
 
         // ── 4.9 Hydrate explicitly named preset on demand before message assembly ──
-        if (profile.requestApi === 'openai' && effectiveLlmPresetName && typeof senders?.ensurePresetHydrated === 'function') {
+        if (profile.requestApi === 'openai' && effectiveLlmPresetName && !isBuiltinVirtualPreset(effectiveLlmPresetName) && typeof senders?.ensurePresetHydrated === 'function') {
             await senders.ensurePresetHydrated('openai', effectiveLlmPresetName, { signal: abortSignal });
         }
 
@@ -1513,7 +1524,7 @@ export function generateTaskStream({
                 : taskMessages;
 
             // ── 4.9 Hydrate explicitly named preset on demand before message assembly ──
-            if (profile.requestApi === 'openai' && effectiveLlmPresetName && typeof senders?.ensurePresetHydrated === 'function') {
+            if (profile.requestApi === 'openai' && effectiveLlmPresetName && !isBuiltinVirtualPreset(effectiveLlmPresetName) && typeof senders?.ensurePresetHydrated === 'function') {
                 await senders.ensurePresetHydrated('openai', effectiveLlmPresetName, { signal: abortSignal });
             }
 

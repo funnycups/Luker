@@ -48,6 +48,7 @@ import { commitSkipMessage } from './edit/edit-model.js';
 import { createMutator, patchNode, addExactEdge, removeExactEdge, replaceExactEdge } from './edit/graph-edit.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { sanitizeMemoryLensLabels } from './schema/schema-model.js';
+import { TEMPLATES, buildTemplate } from './schema/templates.js';
 import { readFilterSettings, writeFilterSettings, previewFloor, filterStatus } from './filter/filter-runtime.js';
 import { SUBMIT_FILTER, diagnoseSystemPrompt, diagnoseUserPrompt, readDiagnosis } from './filter/filter-ai.js';
 import { countTokens, readEntries, clearEntries, TOKENS_EVENT, META_KEY as TOKENS_META_KEY } from './token-stats.js';
@@ -224,8 +225,14 @@ function createFilterAiAccess(resolveApi) {
             const { ctx } = resolveApi();
             const settings = getSettings();
             const wbAi = ctx.extensionSettings?.workbench?.ai;
-            const apiPresetName = String(wbAi?.memory?.connection || settings?.requestApiPresetName || wbAi?.default?.connection || '').trim();
-            const llmPresetName = String(wbAi?.memory?.preset || settings?.requestLlmPresetName || wbAi?.default?.preset || '').trim();
+            const ownConnection = String(wbAi?.memory?.connection || settings?.requestApiPresetName || wbAi?.default?.connection || '').trim();
+            const ownPreset = String(wbAi?.memory?.preset || settings?.requestLlmPresetName || wbAi?.default?.preset || '').trim();
+            // 优先经由全局 resolveTaskAi 继承后台打杂模型与内置干净工具模板，兼容无该 helper 的单测环境
+            const resolved = typeof ctx.resolveTaskAi === 'function'
+                ? ctx.resolveTaskAi({ role: 'auxiliary', ownConnection, ownPreset })
+                : null;
+            const apiPresetName = String(resolved?.apiPresetName ?? ownConnection).trim();
+            const llmPresetName = String(resolved?.llmPresetName ?? ownPreset).trim();
             const result = await requestToolCallsWithRetry(ctx, { toolCallRetryMax: settings?.toolCallRetryMax, rpmLimit: settings?.rpmLimit }, {
                 taskMessages: [{ role: 'system', content: diagnoseSystemPrompt() }, { role: 'user', content: diagnoseUserPrompt(sample) }],
                 runtimeWorldInfo: null,
@@ -329,6 +336,53 @@ function createSettingsAccess(resolveApi) {
         set: (key, value) => setMemorySetting(key, value),
         saveAdvanced: (values, scope, avatar) => saveMemoryAdvancedSettings(getContext(), values, scope, avatar),
         clearAdvanced: avatar => clearMemoryAdvancedOverride(getContext(), avatar),
+        // 读取奶人版展示用的只读后台模型继承状态（全局后台模型 + 自动精简提示词；屏蔽裸后端代码词）
+        resolveAuxAiInfo() {
+            const ctx = getContext();
+            const settings = getSettings();
+            const ownConnection = String(settings?.extractApiPresetName || '').trim();
+            const ownPreset = String(settings?.extractPresetName || '').trim();
+            const resolved = typeof ctx?.resolveTaskAi === 'function'
+                ? ctx.resolveTaskAi({ role: 'auxiliary', ownConnection, ownPreset })
+                : null;
+            const cm = ctx?.extensionSettings?.connectionManager || {};
+            const rawConnection = String(resolved?.apiPresetName ?? (ownConnection || cm.auxiliaryProfile || '')).trim();
+            const rawApiCodes = new Set([
+                'openai', 'kobold', 'koboldhorde', 'novel', 'textgenerationwebui',
+                'poe', 'claude', 'openrouter', 'makersuite', 'vertexai', 'deepseek', 'custom',
+            ]);
+            const knownProfiles = new Set(
+                (ctx?.connectionProfiles?.list?.() || [])
+                    .map(p => String(p?.name || '').trim())
+                    .filter(Boolean),
+            );
+            const connection = rawConnection && (!rawApiCodes.has(rawConnection.toLowerCase()) || knownProfiles.has(rawConnection))
+                ? rawConnection
+                : '';
+            const preset = String(resolved?.llmPresetName ?? (ownPreset || cm.auxiliaryPreset || '')).trim();
+            const isBuiltinPreset = !preset || preset === 'luker:builtin-tool-clean';
+            return {
+                connection,
+                preset,
+                isBuiltinPreset,
+                hasOwnOverride: Boolean(ownConnection || ownPreset),
+            };
+        },
+        // 直达工作台「API 设置」页（可选后台模型或拆分提取/召回/嵌入/重排模型）；无工作台时兜底点击原版顶栏插头
+        openConnectionManager() {
+            const ctx = getContext();
+            if (typeof ctx?.workbench?.open === 'function') {
+                void ctx.workbench.open({ page: 'api' });
+                return true;
+            }
+            if (typeof document === 'undefined') return false;
+            const panel = document.getElementById('rm_api_block');
+            const iconEl = document.getElementById('API-status-top');
+            if (iconEl && (!panel || !panel.classList.contains('openDrawer'))) {
+                iconEl.click();
+            }
+            return Boolean(iconEl || panel);
+        },
         subscribe(onChange) {
             const { ctx } = resolveApi();
             const events = ctx?.eventSource;
@@ -566,6 +620,80 @@ function createSchemaAccess(resolveApi) {
         labels() {
             const { ctx } = resolveApi();
             return sanitizeMemoryLensLabels(labelStore(ctx));
+        },
+
+        // 识别当前生效记忆结构匹配的内置题材模板 ID（'default' | TEMPLATES[i].id | 'custom'）
+        detectTemplateId() {
+            const { ctx, api: mg } = resolveApi();
+            const settings = getSettings();
+            const info = mg?.getSchemaScopeInfo?.(ctx, settings);
+            const current = normalizeNodeTypeSchema(info?.schema ?? settings?.nodeTypeSchema);
+            const currentIds = current.map(item => String(item?.id || '').trim()).filter(Boolean);
+            const defaultIds = normalizeNodeTypeSchema(getDefaultNodeTypeSchema() || null).map(item => String(item?.id || '').trim()).filter(Boolean);
+            const sameOrder = (a, b) => a.length === b.length && a.every((v, idx) => v === b[idx]);
+            if (sameOrder(currentIds, defaultIds)) return 'default';
+            for (const tpl of TEMPLATES) {
+                const tplIds = ['event', ...tpl.types.map(entry => (typeof entry === 'string' ? entry : entry.id))];
+                if (sameOrder(currentIds, tplIds)) return tpl.id;
+            }
+            return 'custom';
+        },
+
+        // 奶人版一键应用题材模板并立即保存到全局，跳过记忆结构页的多步弹窗确认
+        async applyTemplateDirect(templateId) {
+            const { ctx, api: mg } = resolveApi();
+            const settings = getSettings();
+            const defaults = structuredClone(normalizeNodeTypeSchema(getDefaultNodeTypeSchema() || null));
+            const info = mg?.getSchemaScopeInfo?.(ctx, settings);
+            const current = normalizeNodeTypeSchema(info?.schema ?? settings?.nodeTypeSchema);
+            let nextTypes;
+            let nextLabels = {};
+            if (templateId === 'default') {
+                nextTypes = defaults;
+            } else {
+                const tpl = TEMPLATES.find(item => item.id === templateId);
+                if (!tpl) throw new SourceError('unknown-template', i18n('Unknown template'));
+                const built = buildTemplate(tpl, current, defaults);
+                nextTypes = normalizeNodeTypeSchema(built.types);
+                nextLabels = built.labels || {};
+            }
+            const previous = {
+                globalTypes: structuredClone(settings.nodeTypeSchema ?? null),
+                characterTypes: info?.hasOverride ? structuredClone(info.schema) : null,
+                labels: sanitizeMemoryLensLabels(labelStore(ctx)),
+            };
+            let removedOverride = false;
+            if (info?.hasOverride && info?.hasAvatar && typeof mg?.removeCharacterSchemaOverride === 'function') {
+                const removed = await mg.removeCharacterSchemaOverride(ctx, info.avatar);
+                if (removed === false) throw new SourceError('write-failed');
+                removedOverride = true;
+            }
+            settings.nodeTypeSchema = nextTypes;
+            const store = labelStore(ctx);
+            for (const key of Object.keys(store)) delete store[key];
+            Object.assign(store, sanitizeMemoryLensLabels(nextLabels));
+            invalidateLatestRecallSnapshot();
+            const rollback = async () => {
+                settings.nodeTypeSchema = previous.globalTypes;
+                for (const key of Object.keys(store)) delete store[key];
+                Object.assign(store, previous.labels);
+                if (removedOverride && previous.characterTypes && info?.hasAvatar && typeof mg?.persistCharacterSchemaOverride === 'function') {
+                    await mg.persistCharacterSchemaOverride(ctx, info.avatar, previous.characterTypes);
+                }
+                invalidateLatestRecallSnapshot();
+            };
+            let outcome;
+            try {
+                outcome = await ctx.saveSettings?.();
+            } catch (error) {
+                await rollback();
+                throw error;
+            }
+            if (outcome && typeof outcome === 'object' && outcome.ok === false) {
+                await rollback();
+                throw new SourceError('write-failed', i18n('Operation failed'));
+            }
+            return { templateId, types: nextTypes };
         },
 
         async exportFile(types, labels = {}) {

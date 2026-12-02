@@ -41,3 +41,24 @@
 .wbench.is-compact .wb-budget-warn { margin-left: 0; width: 100%; }
 .wbench.is-compact .wb-tip { flex-wrap: wrap; }
 .wbench.is-compact .wb-tip-acts { width: 100%; padding-left: 18px; }
+
+/* 总览页「+ 启用更多功能」折叠开关区 */
+.wbench .wb-home-more { border: 1px solid var(--wb-border); border-radius: var(--wb-r); background: var(--wb-surface-2); overflow: hidden; }
+.wbench .wb-home-more-sum {
+    list-style: none; display: flex; align-items: center; gap: 8px; padding: 11px 14px;
+    font-size: 13px; font-weight: 600; cursor: pointer; user-select: none;
+}
+.wbench .wb-home-more-sum::-webkit-details-marker { display: none; }
+.wbench .wb-home-more-sum .wb-note { margin-left: auto; font-weight: 400; font-size: 12px; }
+.wbench .wb-home-more-sum:hover { background: var(--wb-hover); }
+.wbench .wb-home-more-list { border-top: 1px solid var(--wb-border); background: var(--wb-surface); }
+.wbench .wb-home-more-row {
+    display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+    border-top: 1px solid var(--wb-border);
+}
+.wbench .wb-home-more-row:first-child { border-top: 0; }
+.wbench .wb-home-more-main { flex: 1; min-width: 0; }
+.wbench .wb-home-more-title { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+.wbench .wb-home-more-ctl { display: flex; align-items: center; gap: 6px; flex: none; }
+.wbench.is-compact .wb-home-more-sum { flex-wrap: wrap; }
+.wbench.is-compact .wb-home-more-sum .wb-note { margin-left: 0; width: 100%; }

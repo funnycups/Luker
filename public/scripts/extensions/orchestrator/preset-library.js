@@ -76,7 +76,7 @@ export function setMigrationPersistHook(fn) {
  * preset id, so factory authors order entries by "what should be active by
  * default on a fresh install".
  */
-function seedFactoryEntries(c, mode) {
+function seedFactoryEntries(c, mode, context = null) {
     const factory = createFactoryPresetForMode(mode);
     const rawEntries = Array.isArray(factory)
         ? factory
@@ -87,7 +87,23 @@ function seedFactoryEntries(c, mode) {
         delete payload.id;
         c.libraries[mode][id] = sanitizePresetEntry(mode, payload);
     }
-    c.activeIds[mode] = rawEntries[0]?.id || DEFAULT_PRESET_ID;
+    let activeId = rawEntries[0]?.id || DEFAULT_PRESET_ID;
+    // 若调用方（如奶人版预制方案包）已在首次播种前显式指定了有效的出厂预设 ID，优先保留该指定，避免被覆盖
+    const presetExistingActiveId = String(c.activeIds[mode] || '').trim();
+    if (presetExistingActiveId && c.libraries[mode][presetExistingActiveId]) {
+        activeId = presetExistingActiveId;
+    } else if (mode === ORCH_EXECUTION_MODE_DIRECTOR && rawEntries.length > 1) {
+        // 导演模式首次初始化且传入宿主上下文时，按记忆图开启状态智能选择默认方案：
+        // 已开启记忆图 → default-full（记忆图 + 搜索）；未开启记忆图 → default（无记忆图，无搜索）
+        const extSettings = context?.extensionSettings;
+        if (extSettings && typeof extSettings === 'object') {
+            const preferredId = extSettings.memory_graph?.enabled ? 'default-full' : DEFAULT_PRESET_ID;
+            if (c.libraries[mode][preferredId]) {
+                activeId = preferredId;
+            }
+        }
+    }
+    c.activeIds[mode] = activeId;
 }
 
 export function sanitizePresetEntry(mode, entry) {
@@ -403,7 +419,7 @@ function ensureDefaultSeeded(settings, mode, scope, { context, avatar } = {}) {
         if (scope === 'character') {
             return null;
         }
-        seedFactoryEntries(c, mode);
+        seedFactoryEntries(c, mode, context);
     }
     // Single-scope model: an empty active slot is the explicit "run the
     // global active preset" choice — never auto-heal it to the first
@@ -448,7 +464,7 @@ export function deletePreset(settings, mode, scope, presetId, { context, avatar 
             // Global scope must always have at least one preset to render
             // an editable workspace → re-seed Default and make it active.
             // For director, this seeds BOTH Full and Minimal (see B4).
-            seedFactoryEntries(c, mode);
+            seedFactoryEntries(c, mode, context);
         }
     } else if (wasActive) {
         c.activeIds[mode] = Object.keys(c.libraries[mode])[0];

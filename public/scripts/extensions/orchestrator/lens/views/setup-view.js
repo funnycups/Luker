@@ -15,6 +15,7 @@ import {
     setNodeProp, setStageProp, withToolFlag,
 } from '../model/edit.js';
 import { buildOrchToolsSummary, buildOrchLorebookFilterSummary } from '../model/behavior-summary-models.js';
+import { renderMemoryConflictCard } from './conflict-guard.js';
 
 const TOOL_GROUPS = [
     { id: 'note', verbs: ['open', 'close'] },
@@ -604,6 +605,54 @@ export function createSetupView(app) {
         return node.dataset?.detailKey || node.querySelector('summary')?.textContent || '';
     }
 
+    // ----- 场景快速选择卡（主推 Loop / Director，高级模式收纳到底部列表） -----
+    function scenarioSection(t) {
+        if (typeof app.source.setMode !== 'function') return null;
+        const switchToMode = async (nextMode, opts = {}) => {
+            if (!cleanDrafts()) return;
+            if (t.mode === nextMode) return;
+            await action(async () => {
+                await app.source.setMode(nextMode, opts);
+            }, i18nFormat('${0}: ${1}', i18n('Execution mode'), modeInfo(nextMode).label));
+        };
+        const scenarioCards = [
+            {
+                id: 'loop',
+                title: i18n('Lightweight plot guidance (Loop)'),
+                tag: i18n('Recommended · Low latency'),
+                desc: i18n('Checks chat and lorebook before replying to produce concise writing guidance. Does not take over prose.'),
+                opts: {},
+            },
+            {
+                id: 'director',
+                title: i18n('Full-auto director (Director)'),
+                tag: i18n('Multi-agent collaboration'),
+                desc: i18n('Lead writer coordinates scout and reviewer sub-agents to draft and polish prose. Matches Full or Minimal preset based on Memory Graph.'),
+                opts: { smartDirectorPreset: true },
+            },
+        ];
+        const advancedModes = ['agenda', 'spec', 'single'];
+        return h('section', { class: 'ol-setup-section ol-scenario-sec' },
+            sectionTitle(i18n('Quick start scenarios')),
+            h('div', { class: 'ol-scenario-grid' },
+                scenarioCards.map(card => h('button', {
+                    type: 'button',
+                    class: `ol-scenario-card${t.mode === card.id ? ' is-active' : ''}`,
+                    'aria-pressed': String(t.mode === card.id),
+                    onClick: () => void switchToMode(card.id, card.opts),
+                },
+                h('div', { class: 'ol-scenario-head' },
+                    h('span', { class: 'ol-scenario-title', text: card.title }),
+                    h('span', { class: 'ol-scenario-tag', text: t.mode === card.id ? i18n('Active') : card.tag })),
+                h('p', { class: 'ol-scenario-desc', text: card.desc })))),
+            h('div', { class: 'ol-scenario-adv' },
+                h('span', { class: 'ol-scenario-adv-label', text: i18n('Advanced modes') }),
+                h('div', { class: 'ol-scenario-adv-btns' },
+                    advancedModes.map(id => button(modeInfo(id).label, () => void switchToMode(id), {
+                        className: `ol-btn-sm${t.mode === id ? ' ol-btn-primary' : ' ol-btn-ghost'}`,
+                    })))));
+    }
+
     function render(force = false) {
         if (!force && isEditing(el)) return;
         const open = new Set([...el.querySelectorAll('details[open]')].map(detailKeyOf));
@@ -615,7 +664,14 @@ export function createSetupView(app) {
             put(el, emptyState('flow', i18n('Reading orchestration settings…')));
             return;
         }
-        put(el, presetBar(t), t.mode === 'single' ? null : pinRow(t));
+        const conflictCard = renderMemoryConflictCard({
+            ctx: globalThis.Luker?.getContext?.(),
+            mode: t.mode,
+            profile: profile(),
+            onResolved: () => render(true),
+            notify: app.notify,
+        });
+        put(el, scenarioSection(t), conflictCard, presetBar(t), t.mode === 'single' ? null : pinRow(t));
         if (t.mode === 'spec') put(el, specSection(t), copyButton(t, i18n('Copy agents from agenda')));
         if (t.mode === 'agenda') put(el, agendaSection(t));
         if (t.mode === 'director') put(el, directorSection(t));

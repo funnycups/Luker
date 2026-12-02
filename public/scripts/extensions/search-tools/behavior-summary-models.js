@@ -5,8 +5,12 @@
 // Shared Lorebook Injection Card). No DOM dependencies.
 
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
+import { BUILTIN_TOOL_CLEAN_PRESET_ID } from '../../lib/builtin-virtual-presets.js';
 import { i18n as defaultTranslate } from './i18n.js';
 import { getSearchProviderDefinition } from './providers.js';
+
+// Gemini 原生网搜与自定义工具共存不会产生 OpenRouter 额外计费冲突
+const GEMINI_CHAT_COMPLETION_SOURCES = new Set(['makersuite', 'vertexai']);
 
 const DEFAULT_POSITIONS = Object.freeze({
     before: 0,
@@ -90,17 +94,47 @@ export function buildSearchToolsMainSummary(state = {}) {
 
     const apiPresetName = String(state.agentApiPresetName || '').trim();
     const presetName = String(state.agentPresetName || '').trim();
+    const globalAuxProfile = String(state.globalAuxiliaryProfile || '').trim();
+    const globalAuxPreset = String(state.globalAuxiliaryPreset || '').trim();
     const includeWi = state.includeWorldInfoWithPreset !== false;
     const retries = normalizeToolCallRetryMax(state.toolCallRetryMax, 2);
     const agentPrompt = String(state.agentSystemPrompt ?? '');
+    const isSimpleMode = state.uiMode === 'simple';
+
+    // 聊天补全运行时门控检测：任一阻塞项命中时严禁亮绿误导
+    const normalizedMainApi = typeof state.mainApi === 'string' ? state.mainApi.trim().toLowerCase() : '';
+    const nonChatCompletionApi = enabled && Boolean(normalizedMainApi) && normalizedMainApi !== 'openai';
+    const functionCallingOff = enabled && !nonChatCompletionApi && state.functionCallingEnabled === false;
+    const normalizedPostProcessing = String(state.promptPostProcessing || '').trim().toLowerCase();
+    const singlePostProcessing = enabled && !nonChatCompletionApi && normalizedPostProcessing === 'single';
+    const toolCallingBlocked = nonChatCompletionApi || functionCallingOff || singlePostProcessing;
+    const normalizedSource = String(state.chatCompletionSource || '').trim().toLowerCase();
+    const nativeWebSearchConflict = enabled
+        && !nonChatCompletionApi
+        && state.nativeWebSearchEnabled === true
+        && !GEMINI_CHAT_COMPLETION_SOURCES.has(normalizedSource);
 
     const requiresSecret = Boolean(providerDef.secretKey);
     const missingSecret = requiresSecret && state.hasApiKey === false;
     const missingSearxngUrl = providerDef.id === 'searxng' && !String(state.baseUrl || '').trim();
     const missingPrompt = preRequestEnabled && !agentPrompt.trim();
 
-    const mainModelRow = enabled
-        ? {
+    let mainModelRow;
+    if (enabled && toolCallingBlocked) {
+        mainModelRow = {
+            role: i18n('Main model'),
+            tone: 'danger',
+            template: i18n('${enabled} — main chat model cannot call web search tools until the issue below is fixed.'),
+            tokens: {
+                enabled: {
+                    field: 'enabled',
+                    text: i18n('Tools enabled, but blocked by chat settings'),
+                    tone: 'danger',
+                },
+            },
+        };
+    } else if (enabled) {
+        mainModelRow = {
             role: i18n('Main model'),
             template: i18n('${enabled} — main chat model can search the web and visit pages.'),
             tokens: {
@@ -110,8 +144,9 @@ export function buildSearchToolsMainSummary(state = {}) {
                     tone: 'active',
                 },
             },
-        }
-        : {
+        };
+    } else {
+        mainModelRow = {
             role: i18n('Main model'),
             tone: 'off',
             template: i18n('${enabled} — main chat model cannot call web search tools directly.'),
@@ -123,6 +158,17 @@ export function buildSearchToolsMainSummary(state = {}) {
                 },
             },
         };
+    }
+
+    const effectiveApiText = apiPresetName
+        || (globalAuxProfile
+            ? `${i18n('Global auxiliary model')}: ${globalAuxProfile}`
+            : i18n('Follow global auxiliary model (current API config)'));
+    const effectivePresetText = (presetName && presetName !== BUILTIN_TOOL_CLEAN_PRESET_ID)
+        ? presetName
+        : (globalAuxPreset && globalAuxPreset !== BUILTIN_TOOL_CLEAN_PRESET_ID
+            ? globalAuxPreset
+            : i18n('Built-in clean tool template (default, zero-config)'));
 
     const agentRow = preRequestEnabled
         ? {
@@ -136,12 +182,12 @@ export function buildSearchToolsMainSummary(state = {}) {
                 },
                 agentApiPresetName: {
                     field: 'agentApiPresetName',
-                    text: apiPresetName || i18n('(Current API config)'),
+                    text: effectiveApiText,
                     tone: 'active',
                 },
                 agentPresetName: {
                     field: 'agentPresetName',
-                    text: presetName || i18n('(Current preset)'),
+                    text: effectivePresetText,
                     tone: 'active',
                 },
                 includeWorldInfoWithPreset: {
@@ -205,6 +251,30 @@ export function buildSearchToolsMainSummary(state = {}) {
     };
 
     const warnings = [];
+    if (nonChatCompletionApi) {
+        warnings.push({
+            severity: 'danger',
+            text: i18n('Current API is not Chat Completion — switch to Chat Completion API so the main model can call web search tools.'),
+        });
+    }
+    if (functionCallingOff) {
+        warnings.push({
+            severity: 'danger',
+            text: i18n('Function calling is disabled in Chat Completion settings — the main model cannot see or invoke web search tools until it is enabled.'),
+        });
+    }
+    if (singlePostProcessing) {
+        warnings.push({
+            severity: 'danger',
+            text: i18n('Prompt post-processing is set to "Single user message", which disables tool calling — switch it to None or Merge consecutive roles in API settings.'),
+        });
+    }
+    if (nativeWebSearchConflict) {
+        warnings.push({
+            severity: 'warn',
+            text: i18n('Model built-in web search is also enabled — this may cause duplicate web searches and extra fees.'),
+        });
+    }
     if (missingSecret) {
         warnings.push({
             severity: 'danger',
@@ -251,16 +321,24 @@ export function buildSearchToolsMainSummary(state = {}) {
     }
 
     const hasDanger = warnings.some((w) => w.severity === 'danger');
+    const hasWarn = warnings.some((w) => w.severity === 'warn');
     let tone = 'active';
     if (hasDanger) {
         tone = 'danger';
+    } else if (hasWarn) {
+        tone = 'warn';
     } else if (bothOff) {
         tone = 'dormant';
     }
 
+    // 奶人版下精简摘要卡片，避免暴露未启用的请求前 Agent 与底层截断参数噪音
+    const rows = isSimpleMode
+        ? (preRequestEnabled ? [mainModelRow, agentRow] : [mainModelRow])
+        : [mainModelRow, agentRow, providerRow];
+
     return {
         tone,
-        rows: [mainModelRow, agentRow, providerRow],
+        rows,
         warnings,
         dormantFields: preRequestEnabled ? [] : [...AGENT_FIELDS],
     };

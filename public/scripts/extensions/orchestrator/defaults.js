@@ -509,7 +509,8 @@ export const defaultLoopProfile = LOOP_PROFILE_DEFAULTS;
 
 export const defaultSettings = {
     enabled: false,
-    executionMode: ORCH_EXECUTION_MODE_SPEC,
+    // 冷启动默认切到中文友好的轻量剧情指引（Loop），老旧英文 Spec 退居高级模式列表
+    executionMode: ORCH_EXECUTION_MODE_LOOP,
     singleAgentModeEnabled: false,
     singleAgentSystemPrompt: DEFAULT_SINGLE_AGENT_SYSTEM_PROMPT,
     singleAgentUserPromptTemplate: DEFAULT_SINGLE_AGENT_USER_PROMPT_TEMPLATE,

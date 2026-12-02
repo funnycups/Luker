@@ -402,8 +402,16 @@ export function createAskPage(app) {
             ]));
     }
 
+    function targetDisplayName(id) {
+        if (!id) return '';
+        const list = app.iterateTargets?.() || [];
+        const hit = list.find(t => t?.id === id);
+        if (hit?.label) return typeof hit.label === 'function' ? hit.label() : String(hit.label);
+        return wsName(id) || String(id);
+    }
+
     function answerText(t) {
-        return t.error || [t.answer, t.fixPrompt ? `\n${i18nFormat('Suggested fix in "${0}": ${1}', wsName(t.suggest), t.fixPrompt)}` : ''].join('').trim();
+        return t.error || [t.answer, t.fixPrompt ? `\n${i18nFormat('Suggested fix in "${0}": ${1}', targetDisplayName(t.suggest), t.fixPrompt)}` : ''].join('').trim();
     }
 
     const getCtx = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
@@ -552,9 +560,10 @@ export function createAskPage(app) {
         const snap = app.snapshot?.();
         const hasOpenChat = Boolean(snap?.chat?.chatId || snap?.chat?.label);
         const registeredTargets = app.iterateTargets?.() || [];
+        const suggestLabel = targetDisplayName(t.suggest);
         const canJumpSuggest = Boolean(
             t.suggest
-            && wsName(t.suggest)
+            && suggestLabel
             && (t.suggest !== 'memory_graph' || hasOpenChat)
             && (!registeredTargets.length || registeredTargets.some(target => target?.id === t.suggest)),
         );
@@ -569,7 +578,7 @@ export function createAskPage(app) {
                     onClick: () => void openReq(id),
                 }, icon('eye', { size: 11 }), h('span', { text: id.length > 18 ? `${id.slice(0, 16)}…` : id })))) : null,
             canJumpSuggest ? h('div', { class: 'wb-ans-acts' },
-                button(i18nFormat('Go edit ${0}', wsName(t.suggest)), () => app.go('ai', { ws: t.suggest, draft: t.fixPrompt || '', from: t.answer }), { iconName: 'spark' })) : null,
+                button(i18nFormat('Go edit ${0}', suggestLabel), () => app.go('ai', { ws: t.suggest, draft: t.fixPrompt || '', from: t.answer }), { iconName: 'spark' })) : null,
             t.sent ? h('details', { class: 'wb-sent' },
                 h('summary', null, icon('up', { size: 12 }), h('span', { text: i18nFormat('Sent to the AI (about ${0} tokens)', formatTokens(Math.round(t.sent / 1.6))) })),
                 h('ul', null,
@@ -727,6 +736,7 @@ export function createAskPage(app) {
                     context: ctx,
                     sources: askSources,
                     extraTools: app.source.askToolsForProviders?.() || [],
+                    enabledTargetIds: (app.iterateTargets?.() || []).map(t => t.id),
                     signal: controller.signal,
                     readers: app.source.askReaders({ redactText: askCfg.redact !== false, suggestions: () => app.suggestions(), sources: askSources }),
                     request: (messages, tools) => app.source.aiRequest('ask', { messages, tools, signal: controller.signal }),
@@ -818,6 +828,16 @@ export function createAskPage(app) {
             }
             paintSide();
             void syncScopeChange({ fetchRecent: true });
+        },
+        onRegistryUpdate() {
+            if (!isVisible()) return;
+            paintSide();
+            paintBody();
+        },
+        onUiModeChange() {
+            if (!isVisible()) return;
+            paintSide();
+            paintBody();
         },
         onEscape() {
             if (sideOpen) { sideOpen = false; paintSide(); return true; }

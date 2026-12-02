@@ -1,51 +1,83 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups
 
+import { BUILTIN_TOOL_CLEAN_PRESET_ID, isBuiltinVirtualPreset } from '../../lib/builtin-virtual-presets.js';
+
 /**
- * Pure card-first preset-name resolution helper for the orchestrator.
+ * 统一封装 `context.resolveTaskAi`（同时兼容未注入 helper 的纯单测环境）：
+ *   - `role === 'main'`：仅采用节点显式配置（或可选插件级覆写），留空沿用主聊天高智商模型与主预设；
+ *   - `role === 'auxiliary'`：按「节点显式 → 编排插件默认 → 额外回退 → 全局后台打杂模型/预设 → 内置干净虚拟预设」
+ *     逐层回退，避免非主笔任务留空时吞入主 RP 破限预设。
  *
- * Extracted so director-runtime / director-tools / agent-resolution can
- * share one implementation of "look up an explicit preset name against
- * the active card first, then fall back to a settings-configured
- * default". Prior to this module those three sites carried three
- * different copies (director's two copies did a raw string fallback
- * with NO card lookup, silently ignoring embedded presets — the
- * orchestrator's card-first binding rule was violated for director
- * agents).
+ * @param {object|null|undefined} ctx
+ * @param {object} [params]
+ * @returns {{apiPresetName: string, llmPresetName: string, connectionSource?: string, presetSource?: string}}
+ */
+export function resolveOrchestratorTaskAi(ctx, {
+    role = 'auxiliary',
+    ownConnection = '',
+    ownPreset = '',
+    pluginConnection = '',
+    pluginPreset = '',
+    fallbackConnection = '',
+    fallbackPreset = '',
+} = {}) {
+    if (typeof ctx?.resolveTaskAi === 'function') {
+        return ctx.resolveTaskAi({
+            role,
+            ownConnection,
+            ownPreset,
+            pluginConnection,
+            pluginPreset,
+            fallbackConnection,
+            fallbackPreset,
+        });
+    }
+    const ownConn = String(ownConnection || '').trim();
+    const ownPre = String(ownPreset || '').trim();
+    const plugConn = String(pluginConnection || '').trim();
+    const plugPre = String(pluginPreset || '').trim();
+    const fbConn = String(fallbackConnection || '').trim();
+    const fbPre = String(fallbackPreset || '').trim();
+    if (role === 'main') {
+        return {
+            apiPresetName: ownConn || plugConn || '',
+            llmPresetName: ownPre || plugPre || '',
+            connectionSource: ownConn ? 'own' : (plugConn ? 'plugin' : 'current'),
+            presetSource: ownPre ? 'own' : (plugPre ? 'plugin' : 'current'),
+        };
+    }
+    const cm = ctx?.extensionSettings?.connectionManager;
+    const auxConn = String(cm?.auxiliaryProfile || '').trim();
+    const auxPre = String(cm?.auxiliaryPreset || '').trim();
+    return {
+        apiPresetName: ownConn || plugConn || fbConn || auxConn || '',
+        llmPresetName: ownPre || plugPre || fbPre || auxPre || BUILTIN_TOOL_CLEAN_PRESET_ID,
+        connectionSource: ownConn ? 'own' : (plugConn ? 'plugin' : (fbConn ? 'fallback' : (auxConn ? 'auxiliary' : 'current'))),
+        presetSource: ownPre ? 'own' : (plugPre ? 'plugin' : (fbPre ? 'fallback' : (auxPre ? 'auxiliary' : 'builtin'))),
+    };
+}
+
+/**
+ * 编排器纯函数：按「内置虚拟预设 → 角色卡内嵌预设 → 本地全局预设」顺序解析预设名。
  *
- * The helper is intentionally kept free of `st-context.js` /
- * `/scripts/character/presets.js` imports so it stays Jest-clean.
- * Consumers inject `resolveByName` (normally
- * `Luker.getContext().character.presets.resolveByName`) and the target
- * `character` themselves; adapter/executor lift pattern per
- * feedback_adapter_executor_lift_pattern.
+ * 本模块保持零 `st-context.js` / DOM 依赖，便于 Jest 单测直接导入。
+ * 调用方自行注入 `resolveByName`（通常为 `Luker.getContext().character.presets.resolveByName`）
+ * 与目标 `character`。
  *
- * Return shape mirrors `resolveCharacterBoundPresetByName`:
- *   - Explicit name found on card              → `{name, preset, origin: 'card'}`
- *   - Explicit name found in local global      → `{name, preset, origin: 'global'}`
- *   - Explicit name missing everywhere         → `{name: explicit, preset: null, origin: null}`
- *     (name preserved for logging / display; `origin: null` marks "unknown"
- *     so downstream classifiers — e.g. the Save-to-Character unembedded-
- *     preset detector — do not misread the reference as a global preset.)
- *   - No explicit, fallback resolves            → same shape, using fallback
- *   - Neither explicit nor fallback given       → `null`
+ * 返回值形态：
+ *   - 命中内置只读虚拟预设（如 `luker:builtin-tool-clean`）→ `{ name, preset: null, origin: 'builtin' }`
+ *   - 命中角色卡内嵌预设 → `{ name, preset, origin: 'card' }`
+ *   - 命中本地全局预设 → `{ name, preset, origin: 'global' }`
+ *   - 两处均缺失 → `{ name, preset: null, origin: null }`
+ *   - 显式值与回退值均为空 → `null`
  *
  * @param {object} params
- * @param {string|null|undefined} params.explicitName
- *        Name pulled from the agent's own `apiPresetName` /
- *        `promptPresetName` field. Falsy values are treated as absent.
- * @param {string|null|undefined} params.fallbackName
- *        Name pulled from `settings.llmNodeApiPresetName` /
- *        `settings.llmNodePresetName`. Falsy values are treated as absent.
- * @param {object|null|undefined} params.character
- *        The active character object (proxy-wrapped
- *        `ctx.characters[ctx.characterId]`). When null the card branch is
- *        skipped and only the global branch of `resolveByName` can hit.
- * @param {(character: object, name: string) => ({origin: 'card'|'global', name: string, preset: object}|null)|null|undefined} params.resolveByName
- *        Card-first resolver, normally
- *        `ctx.character.presets.resolveByName`. Injected rather than
- *        imported so the module stays Jest-clean.
- * @returns {{name: string, preset: object|null, origin: 'card'|'global'|null} | null}
+ * @param {string|null|undefined} params.explicitName 节点自身的 `apiPresetName` / `promptPresetName`
+ * @param {string|null|undefined} params.fallbackName 编排全局回退值
+ * @param {object|null|undefined} params.character 当前角色卡对象
+ * @param {Function|null|undefined} params.resolveByName 角色卡优先查找器
+ * @returns {{name: string, preset: object|null, origin: 'builtin'|'card'|'global'|null} | null}
  */
 export function resolveCardFirstPresetName({
     explicitName,
@@ -58,10 +90,10 @@ export function resolveCardFirstPresetName({
 
     const tryLookup = (name) => {
         if (!name) return null;
-        // resolveByName is expected to be card-first-then-global. When it
-        // is missing (bootstrap edge / test wiring gap) we cannot look
-        // anything up; return `{origin: null}` so callers still get the
-        // raw name for logging while explicitly marking it as unresolved.
+        // 内置虚拟预设驻留内存，不属于全局预设文件，也无需随角色卡嵌入
+        if (isBuiltinVirtualPreset(name)) {
+            return { name, preset: null, origin: 'builtin' };
+        }
         if (typeof resolveByName !== 'function' || !character) {
             return { name, preset: null, origin: null };
         }

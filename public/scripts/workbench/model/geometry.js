@@ -7,7 +7,10 @@ export const MIN_W = 560;
 export const MIN_H = 380;
 export const MIN_COMPACT_W = 280;
 export const MIN_COMPACT_H = 260;
-export const COMPACT_MAX_WIDTH = 640; // viewport width; at or below this the window uses compact floating layout
+export const COMPACT_MAX_WIDTH = 640; // viewport width; at or below this the window uses compact sheet layout
+export const PILL_EDGE_MARGIN = 8;
+
+const clamp01 = (n) => Math.min(1, Math.max(0, Number.isFinite(n) ? n : 1));
 
 /** Default box: centred, up to 960×640, leaving room around it. */
 export function defaultBox(vw, vh) {
@@ -87,4 +90,75 @@ export function parseSavedBox(value) {
     const keys = ['left', 'top', 'width', 'height'];
     if (!keys.every(k => Number.isFinite(Number(value[k])))) return null;
     return Object.fromEntries(keys.map(k => [k, Math.round(Number(value[k]))]));
+}
+
+/**
+ * 规范化悬浮球停靠锚点 `{ side: 'left' | 'right', yRatio: 0..1 }`，
+ * 同时无缝迁移旧版像素坐标 `{ right, bottom }`，防止换屏/旋屏丢失位置。
+ */
+export function normalizePillAnchor(raw, vw, vh, compact = false, size = { width: 120, height: 42 }) {
+    const w = Math.min(Math.max(Number(size?.width) || 120, 44), Math.max(44, vw));
+    const h = Math.min(Math.max(Number(size?.height) || 42, 36), Math.max(36, vh));
+    const minY = PILL_EDGE_MARGIN;
+    const maxY = Math.max(minY, vh - h - PILL_EDGE_MARGIN);
+    const spanY = Math.max(1, maxY - minY);
+
+    if (raw && (raw.side === 'left' || raw.side === 'right') && Number.isFinite(Number(raw.yRatio))) {
+        return { side: raw.side, yRatio: clamp01(Number(raw.yRatio)) };
+    }
+    if (raw && Number.isFinite(Number(raw.right)) && Number.isFinite(Number(raw.bottom))) {
+        const legacyX = vw - Number(raw.right) - w;
+        const legacyY = vh - Number(raw.bottom) - h;
+        const side = (legacyX + w / 2) < vw / 2 ? 'left' : 'right';
+        return { side, yRatio: clamp01((legacyY - minY) / spanY) };
+    }
+    const def = pillPos(vw, vh, compact);
+    const defY = vh - def.bottom - h;
+    return { side: 'right', yRatio: clamp01((defY - minY) / spanY) };
+}
+
+/** 将归一化停靠锚点 `{ side, yRatio }` 解析为视口安全范围内的绝对像素坐标 `(x, y)`。 */
+export function resolvePillCoords(anchor, vw, vh, size = { width: 120, height: 42 }) {
+    const w = Math.min(Math.max(Number(size?.width) || 120, 44), Math.max(44, vw));
+    const h = Math.min(Math.max(Number(size?.height) || 42, 36), Math.max(36, vh));
+    const minY = PILL_EDGE_MARGIN;
+    const maxY = Math.max(minY, vh - h - PILL_EDGE_MARGIN);
+    const yRatio = clamp01(anchor?.yRatio ?? 1);
+    const y = Math.round(minY + yRatio * (maxY - minY));
+    const side = anchor?.side === 'left' ? 'left' : 'right';
+    const x = side === 'left'
+        ? PILL_EDGE_MARGIN
+        : Math.max(PILL_EDGE_MARGIN, Math.round(vw - w - PILL_EDGE_MARGIN));
+    return { x, y, side, yRatio };
+}
+
+/** 拖拽松手后按屏幕中线自动弹性吸附左/右边，返回吸附后的坐标与可持久化锚点。 */
+export function snapPillToEdge(x, y, vw, vh, size = { width: 120, height: 42 }) {
+    const w = Math.min(Math.max(Number(size?.width) || 120, 44), Math.max(44, vw));
+    const h = Math.min(Math.max(Number(size?.height) || 42, 36), Math.max(36, vh));
+    const minY = PILL_EDGE_MARGIN;
+    const maxY = Math.max(minY, vh - h - PILL_EDGE_MARGIN);
+    const clampedY = Math.round(Math.min(Math.max(Number(y) || 0, minY), maxY));
+    const side = ((Number(x) || 0) + w / 2) < vw / 2 ? 'left' : 'right';
+    const yRatio = maxY > minY ? Number(((clampedY - minY) / (maxY - minY)).toFixed(4)) : 1;
+    const snappedX = side === 'left'
+        ? PILL_EDGE_MARGIN
+        : Math.max(PILL_EDGE_MARGIN, Math.round(vw - w - PILL_EDGE_MARGIN));
+    return { side, yRatio, x: snappedX, y: clampedY };
+}
+
+/** 手机窄屏底部抽屉（Bottom Sheet）盒模型：贴底满宽展开，支持用户调高与全屏态。 */
+export function mobileSheetBox(vw, vh, savedBox = null, maximised = false) {
+    const width = Math.max(0, Math.round(vw));
+    if (maximised) {
+        const top = Math.min(10, Math.max(0, Math.round(vh - MIN_COMPACT_H)));
+        return { left: 0, top, width, height: Math.max(0, Math.round(vh - top)) };
+    }
+    const minH = Math.min(MIN_COMPACT_H, vh);
+    const preferredH = savedBox && Number.isFinite(Number(savedBox.height))
+        ? Number(savedBox.height)
+        : compactDefaultBox(vw, vh).height;
+    const height = Math.round(Math.min(Math.max(preferredH, minH), vh));
+    const top = Math.max(0, Math.round(vh - height));
+    return { left: 0, top, width, height };
 }

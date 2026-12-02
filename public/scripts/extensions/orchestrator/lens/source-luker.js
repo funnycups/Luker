@@ -28,7 +28,7 @@ import { getLoadedAnchorMap } from '../snapshot-cache.js';
 import { invalidateSkillInventory } from '../skill-resolution.js';
 import { createProfileAccess, createPresetAccess, createSettingsAccess, persistHostSettings } from './source-write.js';
 
-const MODES = ['spec', 'single', 'agenda', 'loop', 'director'];
+const MODES = ['loop', 'director', 'agenda', 'spec', 'single'];
 const CHAT_EVENTS = ['CHAT_CHANGED', 'CHAT_DELETED', 'GROUP_CHAT_DELETED'];
 const CONFIG_EVENTS = ['SETTINGS_UPDATED', 'CHARACTER_EDITED', 'CHARACTER_REPLACED', 'CHARACTER_FIELDS_UPDATED'];
 const MESSAGE_EVENTS = ['MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED'];
@@ -50,7 +50,7 @@ function settingsOf(ctx) {
     return settings;
 }
 
-const normalizeMode = (value) => (MODES.includes(String(value)) ? String(value) : 'spec');
+const normalizeMode = (value) => (MODES.includes(String(value)) ? String(value) : 'loop');
 
 function currentCharacter(ctx) {
     if (ctx.groupId) return null;
@@ -287,16 +287,35 @@ export function createLukerSource(opts = {}) {
             const settings = settingsOf(ctx);
             settings.enabled = Boolean(value);
             await persistHostSettings(ctx);
+            try { ctx?.eventSource?.emit?.(CONFIG_CHANGED_EVENT); } catch { /* 忽略事件派发异常 */ }
+            ctx?.workbench?.notify?.();
         },
 
-        async setMode(mode) {
+        async setMode(mode, { smartDirectorPreset = false } = {}) {
             const next = normalizeMode(mode);
             const ctx = getContext();
             const settings = settingsOf(ctx);
             settings.executionMode = next;
             settings.singleAgentModeEnabled = next === 'single';
+            // 切换到导演模式时：首次初始化按记忆图开关智能选择 Full / Minimal；
+            // 从快速场景卡切入且当前仍是出厂预设槽位时，同步对齐记忆图开关状态
+            if (next === 'director') {
+                getActivePreset(settings, 'director', { scope: 'global', context: ctx });
+                if (smartDirectorPreset) {
+                    const currentId = String(settings.activePresetIds?.director || '');
+                    const lib = settings.presetLibraries?.director || {};
+                    if (!currentId || currentId === 'default' || currentId === 'default-full') {
+                        const preferredId = ctx?.extensionSettings?.memory_graph?.enabled ? 'default-full' : 'default';
+                        if (lib[preferredId]) {
+                            settings.activePresetIds.director = preferredId;
+                        }
+                    }
+                }
+            }
             invalidateSkillInventory();
             await persistHostSettings(ctx);
+            try { ctx?.eventSource?.emit?.(CONFIG_CHANGED_EVENT); } catch { /* 忽略事件派发异常 */ }
+            ctx?.workbench?.notify?.();
         },
     };
 }

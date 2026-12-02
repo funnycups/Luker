@@ -35,8 +35,20 @@ function normalizeProviderTool(def) {
     return null;
 }
 
-/** 按用户允许的数据源开关过滤并返回可用只读工具列表。 */
-export function askTools(sources = {}, extraPluginTools = []) {
+const DEFAULT_SUGGEST_TARGETS = ['memory', 'memory_graph', 'orch', 'sd', 'preset', 'card', 'world'];
+
+const SUGGEST_TARGET_DESCRIPTIONS = {
+    memory: 'memory = memory graph config (schema, extraction and injection settings)',
+    memory_graph: 'memory_graph = memory graph content (current chat memory nodes and relations, requires an open chat)',
+    orch: 'orch = orchestration',
+    sd: 'sd = image generation',
+    preset: 'preset = preset',
+    card: 'card = character card',
+    world: 'world = world book',
+};
+
+/** 按用户允许的数据源开关与当前已启用的迭代目标动态生成可用只读工具列表。 */
+export function askTools(sources = {}, extraPluginTools = [], enabledTargetIds = null) {
     const on = (key) => sources?.[key] !== false;
     const list = [];
     if (on('inspector')) {
@@ -126,12 +138,18 @@ export function askTools(sources = {}, extraPluginTools = []) {
     list.push(fn('wb_read_luker_doc', 'Read one Luker documentation markdown file in full (/api/docs/file) using a path returned by wb_list_luker_docs.', {
         path: { type: 'string', description: 'Relative path under docs/, e.g. "features/memory-graph.md".' },
     }, ['path']));
+    const suggestIds = Array.isArray(enabledTargetIds)
+        ? [...new Set(enabledTargetIds.map(id => String(id || '').trim()).filter(Boolean))]
+        : DEFAULT_SUGGEST_TARGETS;
+    const suggestDesc = suggestIds.length
+        ? `If fixing this needs editing one enabled workbench target, name it so the user gets a jump button: ${suggestIds.map(id => SUGGEST_TARGET_DESCRIPTIONS[id] || id).join('; ')}.`
+        : 'Leave empty unless an enabled workbench target can fix the issue.';
     list.push(fn('wb_answer', 'Give the final answer to the user. Call exactly once, after reading what you need (never in the same turn as read tools).', {
         text: { type: 'string', description: 'The answer in Simplified Chinese, plain and concrete. Markdown tables allowed.' },
         suggest: {
             type: 'string',
-            enum: ['', 'memory', 'memory_graph', 'orch', 'sd', 'preset', 'card', 'world'],
-            description: 'If fixing this needs editing one workbench target, name it so the user gets a jump button: memory = memory graph config (schema, extraction and injection settings); memory_graph = memory graph content (current chat memory nodes and relations, requires an open chat); orch = orchestration; sd = image generation; preset = preset; card = character card; world = world book.',
+            enum: ['', ...suggestIds],
+            description: suggestDesc,
         },
         fix_prompt: { type: 'string', description: 'If suggest is set: a concrete Chinese instruction for that workbench\'s AI.' },
         request_ids: { type: 'array', items: { type: 'string' }, description: 'Request IDs your answer references (rendered as clickable inspector links).' },
@@ -146,7 +164,7 @@ const SYSTEM = [
     '- 读取策略：先看用户消息中的 <概况>，再按需并行调用当前 tools 列表里实际提供的只读工具；缺少某工具说明对应数据源已关闭或扩展未启用，切勿强行调用。调用读取工具的同一轮不要同时调用 wb_answer。',
     '- 查阅文档：遇到不确定的 Luker 功能机制、设置入口或选项含义时，先调用 wb_list_luker_docs 与 wb_read_luker_doc 查实时文档，不要凭旧版 SillyTavern 经验臆测。',
     '- 实证纪律：每条结论必须给出具体依据（数字、楼层号、条目名、变量名、正则名、报错原文或请求 ID）；数据源关闭或查无记录时直接说明，严禁脑补。请求列表来源带「（推测）」时称作「看起来是」。',
-    '- 建议修改：若需修改配置或内容，在 wb_answer 中填写 suggest 与 fix_prompt 指引跳转（memory = 记忆图配置，memory_graph = 记忆图内容且仅在已打开聊天时建议，另有 orch / sd / preset / card / world），并在 request_ids 列出引用的请求 ID。',
+    '- 建议修改：若需修改配置或内容，在 wb_answer 中仅从当前 suggest 可选枚举里填写已启用的目标与 fix_prompt 指引跳转，并在 request_ids 列出引用的请求 ID。',
     '- 输出方式：查清后调用一次 wb_answer 结束；使用简体中文，先给结论，再列依据与操作步骤，平实直白。',
 ].join('\n');
 
@@ -216,13 +234,14 @@ export async function runAsk({
     request,
     sources = {},
     extraTools = [],
+    enabledTargetIds = null,
     history = [],
     context = null,
     loadDataUrl = null,
     onStep = null,
     signal = null,
 }) {
-    const tools = askTools(sources, extraTools);
+    const tools = askTools(sources, extraTools, enabledTargetIds);
     const allowedReadNames = new Set(tools.map(t => t.function.name).filter(name => name !== 'wb_answer'));
     const currentAttachments = normalizeImageAttachments(attachments);
     const promptQuestion = String(question || '').trim() || (currentAttachments.length ? i18n('[Image]') : '');

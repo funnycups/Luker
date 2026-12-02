@@ -83,6 +83,7 @@ import {
     resolveWireProtocol,
 } from './lib/protocol-parser/index.js';
 import { resolveStreamingToolReplyTarget } from './lib/streaming-tool-reply.js';
+import { getBuiltinVirtualPreset, isBuiltinVirtualPreset } from './lib/builtin-virtual-presets.js';
 import { readPresetDocument } from './named-resource-read.js';
 import { hydrateIndexedPresetEntries } from './util/preset-hydration.js';
 import {
@@ -705,7 +706,17 @@ const settingsKeyToPresetKey = Object.entries(settingsToUpdate).reduce((acc, [pr
 }, {});
 
 function getOpenAIPresetByName(presetName) {
-    const targetName = resolveExistingOpenAIPresetName(presetName) || String(presetName || '').trim();
+    const trimmedName = String(presetName || '').trim();
+    if (!trimmedName) {
+        return null;
+    }
+
+    // 内置只读虚拟预设直接返回内存深拷贝，绝不落入 openai_setting_names 与磁盘存储
+    if (isBuiltinVirtualPreset(trimmedName)) {
+        return getBuiltinVirtualPreset(trimmedName);
+    }
+
+    const targetName = resolveExistingOpenAIPresetName(trimmedName) || trimmedName;
     if (!targetName) {
         return null;
     }
@@ -4603,7 +4614,7 @@ async function sendOpenAIRequest(type, messages, signal, {
     }
 
     const requestedLlmPresetName = String(llmPresetName || '').trim();
-    if (requestedLlmPresetName) {
+    if (requestedLlmPresetName && !isBuiltinVirtualPreset(requestedLlmPresetName)) {
         const canonicalLlmPresetName = resolveExistingOpenAIPresetName(requestedLlmPresetName);
         if (canonicalLlmPresetName) {
             const presetIndex = openai_setting_names?.[canonicalLlmPresetName];
@@ -6820,7 +6831,43 @@ function getCharacterById(characterId = this_chid) {
 }
 
 export function applyPresetByName(presetName, { forceChange = false } = {}) {
-    const target = findCanonicalNameInList(Object.keys(openai_setting_names || {}), presetName) || String(presetName ?? '').trim();
+    const rawTarget = String(presetName ?? '').trim();
+    if (!rawTarget) {
+        return false;
+    }
+
+    // 命中纯内存内置虚拟预设（例如 Director 临时切换 orchestrator:director-pure）：
+    // 直接套用非连接字段到 oai_settings，不写入 #settings_preset_openai DOM 也不落盘
+    if (isBuiltinVirtualPreset(rawTarget)) {
+        const virtualPreset = getBuiltinVirtualPreset(rawTarget);
+        if (!virtualPreset || typeof virtualPreset !== 'object' || Array.isArray(virtualPreset)) {
+            return false;
+        }
+        migrateChatCompletionSettings(virtualPreset);
+        oai_settings.preset_settings_openai = rawTarget;
+        for (const [key, [, setting, , isConnection]] of Object.entries(settingsToUpdate)) {
+            if (isConnectionProfileOnlyPresetField(key) || isConnection) {
+                continue;
+            }
+            if (key === 'extensions') {
+                oai_settings.extensions = virtualPreset.extensions || {};
+                continue;
+            }
+            if (virtualPreset[key] !== undefined) {
+                oai_settings[setting] = virtualPreset[key];
+                if (key !== setting) {
+                    oai_settings[key] = virtualPreset[key];
+                }
+            }
+        }
+        syncLiveReasoningEffortFromPreset(virtualPreset);
+        if (promptManager) {
+            promptManager.render(false);
+        }
+        return true;
+    }
+
+    const target = findCanonicalNameInList(Object.keys(openai_setting_names || {}), rawTarget) || rawTarget;
     if (!target) {
         return false;
     }
@@ -8213,6 +8260,9 @@ export function areComparableOpenAIPresetBodiesEqual(leftPresetBody, rightPreset
 }
 
 function hasUnsavedOpenAIPresetChanges(presetName, options) {
+    if (isBuiltinVirtualPreset(presetName)) {
+        return false;
+    }
     return hasUnsavedOpenAIPresetChangesImpl(presetName, options, {
         openaiSettingNames: openai_setting_names,
         openaiSettings: openai_settings,
@@ -8264,7 +8314,11 @@ export function getPresetApplicationPromise() {
 }
 
 function getCachedOpenAIPresetClone(presetName) {
-    const canonical = resolveExistingOpenAIPresetName(presetName) || String(presetName ?? '').trim();
+    const trimmed = String(presetName ?? '').trim();
+    if (isBuiltinVirtualPreset(trimmed)) {
+        return getBuiltinVirtualPreset(trimmed);
+    }
+    const canonical = resolveExistingOpenAIPresetName(trimmed) || trimmed;
     const idx = openai_setting_names?.[canonical];
     const entry = Number.isInteger(idx) ? openai_settings?.[idx] : null;
     if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
@@ -8277,6 +8331,11 @@ export async function ensureOpenAIPresetHydrated(presetName, { signal } = {}) {
     const requested = String(presetName ?? '').trim();
     if (!requested) {
         return null;
+    }
+
+    // 内置虚拟预设仅驻留内存，跳过磁盘读取且不注册到 openai_setting_names
+    if (isBuiltinVirtualPreset(requested)) {
+        return getBuiltinVirtualPreset(requested);
     }
 
     const canonicalBefore = resolveExistingOpenAIPresetName(requested) || requested;

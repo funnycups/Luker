@@ -17,6 +17,7 @@ import {
     buildOrchCrossModeLimitsSummary,
     buildOrchCapsuleSummary,
 } from '../model/behavior-summary-models.js';
+import { renderMemoryConflictCard } from './conflict-guard.js';
 
 const PROMPTS = [
     ['iterModePromptSpec', 'Spec mode iteration prompt', 'spec'],
@@ -264,7 +265,16 @@ export function createSettingsView(app) {
             }))),
             reset('capsuleCustomInstruction', defaults.capsuleCustomInstruction, capsuleSummary));
 
+        const conflictCard = renderMemoryConflictCard({
+            ctx: globalThis.Luker?.getContext?.(),
+            mode: snapshot.mode,
+            profile,
+            onResolved: () => render(),
+            notify: app.notify,
+        });
+
         put(el,
+            conflictCard,
             h('p', { class: 'ol-setup-note', text: i18n('The AI Workbench uses to edit these settings is selected in Workbench → Settings.') }),
             defaultModelSec,
             runPanelSec,

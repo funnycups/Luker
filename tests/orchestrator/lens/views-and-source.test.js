@@ -294,10 +294,11 @@ describe('orchestrator/lens zero innerHTML & no legacy dock/ai imports', () => {
             expect(modeBtn.getAttribute('aria-expanded')).toBe('false');
 
             // Selecting an execution mode calls source.setMode and closes menu.
+            // 现 MODES 首项已前置为 loop（轻量剧情指引）
             modeBtn.click();
             menu.querySelector('[role="menuitemradio"]').click();
             await Promise.resolve();
-            expect(setMode).toHaveBeenCalledWith('spec');
+            expect(setMode).toHaveBeenCalledWith('loop');
             expect(menu.hidden).toBe(true);
         } finally {
             compactHandle.destroy();
@@ -340,7 +341,8 @@ describe('orchestrator/lens zero innerHTML & no legacy dock/ai imports', () => {
         expect(panelsCss).toMatch(/\.olens\s+\.ol-mobilebar\s*\{[^}]*flex:\s*none;/);
         expect(shellCss).not.toMatch(/\.olens\s+\.ol-topbar\s*\{[^}]*z-index:/);
         expect(wbShellCss).toMatch(/\.wbench\s+\.wb-win\s*\{[^}]*transform:\s*translateZ\(0\)/);
-        expect(wbShellCss).toMatch(/\.wbench\.is-compact\s+\.wb-win\s*\{[^}]*border-radius:\s*0;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;[^}]*overflow:\s*visible;/);
+        // 移动端采用底部抽屉（Bottom Sheet）+ 不透明实色底板，防止下方宿主页面透字并杜绝透明圆角 saveLayer
+        expect(wbShellCss).toMatch(/\.wbench\.is-compact\s+\.wb-win\s*\{[^}]*border-radius:\s*16px 16px 0 0;[^}]*background:\s*var\(--wb-surface\);[^}]*overflow:\s*clip;/);
         expect(tokensCss).not.toMatch(/--lw-border(?:-strong)?:\s*rgba\(/);
         const dockCss = fs.readFileSync(path.join(ROOT, 'public/scripts/run-panel/dock.css'), 'utf8');
         expect(dockCss).toMatch(/\.rpdock\s+\.rp-dock-pill-main\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/);

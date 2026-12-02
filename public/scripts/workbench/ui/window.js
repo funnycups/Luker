@@ -1,25 +1,64 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// The floating window: title bar (drag, double-click / double-tap to maximise),
-// resize grips, maximise / collapse, and the entry pill. The pill is the
-// workbench's resident entry point: it stays in a corner whenever the window is
-// folded away, can be dragged, and remembers where it was put. Desktop (`box`)
-// and narrow mobile (`mobileBox`, <= 640px) floating geometries are persisted
-// independently.
+// The floating window & bottom sheet shell:
+// - Desktop: free floating window with pure-GPU translate3d title-bar drag,
+//   rAF-batched resize grips, double-click maximise, and WAAPI scale/fade transitions.
+// - Phone (<= 640px): bottom-anchored Bottom Sheet with scrim tap-to-close,
+//   top drag handle, safe-area inset, and WAAPI slide transitions.
+// - Collapsed entry pill: pure-GPU translate3d drag with 6px deadzone, 400ms
+//   click suppression, elastic edge-snap, { side, yRatio } persistence, and
+//   3.2s idle half-hide via independent CSS `translate`.
+// - Host shield: data-swipe-ignore + shieldKeys isolating input keystrokes.
 
 import { i18n, i18nFormat } from '../i18n.js';
-import { h, put, clear } from '../../lens-shared/util.js';
+import { h, put, clear, prefersReducedMotion } from '../../lens-shared/util.js';
 import { iconButton } from '../../lens-shared/ui.js';
 import { icon } from '../icons.js';
 import { fitToViewport } from '../viewport.js';
-import { defaultBox, clampBox, compactDefaultBox, clampCompactBox, maxBox, pillPos, clampPill, isCompactWidth, parseSavedBox } from '../model/geometry.js';
+import {
+    defaultBox,
+    clampBox,
+    maxBox,
+    isCompactWidth,
+    parseSavedBox,
+    normalizePillAnchor,
+    resolvePillCoords,
+    snapPillToEdge,
+    mobileSheetBox,
+    PILL_EDGE_MARGIN,
+} from '../model/geometry.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 
+const IDLE_HIDE_MS = 3200;
+const SNAP_MS = 480;
+const CLICK_SUPPRESS_MS = 400;
+const SHEET_DISMISS_DY = 110;
+const EASE_OUT_SPRING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+function isEditableTarget(target) {
+    if (!target || typeof target !== 'object') return false;
+    const tag = String(target.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    return Boolean(target.isContentEditable || target.closest?.('[contenteditable=""], [contenteditable="true"]'));
+}
+
 /**
- * @param {{ title: string, onThemeToggle(): void, theme: () => string, defaultSize?: () => string, startCollapsed?: boolean, pillVisible?: () => boolean, onExpand?(): void, onCollapse?(): void, onLayout?: (info: { compact: boolean, width: number, height: number }) => void }} options
- * @returns {{ layer: HTMLElement, body: HTMLElement, win: HTMLElement, setContext(text: string): void, setPill(...nodes: any[]): void, setMaximised(next: boolean): void, resetPosition(): void, refresh(): void, collapse(): void, expand(): void, toggle(): void, isCollapsed(): boolean, isCompact(): boolean, paintTheme(): void, focus(): void, destroy(): void }}
+ * @param {{ title: string, onThemeToggle(): void, theme: () => string, defaultSize?: () => string, startCollapsed?: boolean, pillVisible?: () => boolean, uiMode?: () => string, onUiModeChange?: (mode: 'simple' | 'advanced') => void, onExpand?(): void, onCollapse?(): void, onLayout?: (info: { compact: boolean, width: number, height: number }) => void }} options
+ * @returns {{ layer: HTMLElement, body: HTMLElement, win: HTMLElement, pill: HTMLElement, setTitle(text: string): void, setChrome(mode: 'full' | 'focused'): void, setSimpleShell(active: boolean): void, setReturnTo(info: { label: string, onReturn: () => void } | null): void, setFocusedActions(nodes: any[] | null): void, setUiMode(mode: 'simple' | 'advanced'): void, setContext(text: string): void, setPill(...nodes: any[]): void, setMaximised(next: boolean): void, resetPosition(): void, refresh(): void, collapse(): void, expand(): void, toggle(): void, isCollapsed(): boolean, isCompact(): boolean, paintTheme(): void, focus(): void, destroy(): void }}
  */
-export function createWindow({ title, onThemeToggle, theme, defaultSize = null, startCollapsed = false, pillVisible = () => true, onExpand = null, onCollapse = null, onLayout = null }) {
+export function createWindow({
+    title,
+    onThemeToggle,
+    theme,
+    defaultSize = null,
+    startCollapsed = false,
+    pillVisible = () => true,
+    uiMode = () => 'simple',
+    onUiModeChange = null,
+    onExpand = null,
+    onCollapse = null,
+    onLayout = null,
+}) {
     const prefs = loadPrefs();
     let box = parseSavedBox(prefs.box);
     let mobileBox = parseSavedBox(prefs.mobileBox);
@@ -30,30 +69,121 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
     let maximised = typeof prefs.maximised === 'boolean'
         ? prefs.maximised
         : configuredDefault() === 'large';
-    let pillAt = prefs.pill && typeof prefs.pill === 'object' ? prefs.pill : null;
+    let pillRaw = prefs.pill && typeof prefs.pill === 'object' ? prefs.pill : null;
+    let pillAnchor = null;
+    let pillCoords = { x: 0, y: 0, side: 'right' };
     let collapsed = Boolean(startCollapsed);
     let compact = false;
     let lastLayoutKey = '';
     let vw = globalThis.innerWidth || 1280;
     let vh = globalThis.innerHeight || 800;
+    let returnHandler = null;
+    let lastTriggerEl = null;
+    let idleTimer = 0;
+    let snapTimer = 0;
+    let winAnim = null;
+    let scrimAnim = null;
+    let animSeq = 0;
+    let pillHoverOrFocus = false;
+    let pillDragging = false;
+    let suppressClickUntil = 0;
 
+    const backLabel = h('span', { class: 'wb-back-label' });
+    const backBtn = h('button', {
+        type: 'button',
+        class: 'wb-back-btn',
+        hidden: true,
+        onClick: () => returnHandler?.(),
+    }, icon('arrowLeft', { size: 14 }), backLabel);
+    const markEl = h('span', { class: 'wb-mark', 'aria-hidden': 'true' }, icon('mark', { size: 16 }));
+    const titleEl = h('span', { class: 'wb-title', text: title });
     const ctx = h('span', { class: 'wb-title-ctx' });
+    const focusedSlot = h('div', { class: 'wb-focused-acts', hidden: true });
+
+    const simpleBtn = h('button', {
+        type: 'button',
+        class: 'wb-mode-btn',
+        'aria-pressed': 'true',
+        title: i18n('Simple mode: keep daily essentials up front'),
+        onClick: () => onUiModeChange?.('simple'),
+        text: i18n('Easy'),
+    });
+    const advancedBtn = h('button', {
+        type: 'button',
+        class: 'wb-mode-btn',
+        'aria-pressed': 'false',
+        title: i18n('Advanced mode: unlock full controls, custom overrides and orchestration'),
+        onClick: () => onUiModeChange?.('advanced'),
+        text: i18n('Expert'),
+    });
+    const modeSeg = h('div', {
+        class: 'wb-mode-seg',
+        role: 'group',
+        'aria-label': i18n('Interface mode'),
+    }, simpleBtn, advancedBtn);
+
+    function syncUiMode(mode = typeof uiMode === 'function' ? uiMode() : 'simple') {
+        const isAdv = mode === 'advanced';
+        simpleBtn.setAttribute('aria-pressed', String(!isAdv));
+        advancedBtn.setAttribute('aria-pressed', String(isAdv));
+        layer.dataset.uiMode = isAdv ? 'advanced' : 'simple';
+    }
+
     const themeBtn = iconButton('sun', i18n('Toggle light/dark'), () => { onThemeToggle(); paintTheme(); }, { renderIcon: icon });
     const maxBtn = iconButton('max', i18n('Maximize'), () => toggleMax(), { className: 'wb-ctl-max', renderIcon: icon });
+    const sheetHandle = h('div', { class: 'wb-sheet-handle', 'aria-hidden': 'true' },
+        h('span', { class: 'wb-sheet-bar' }));
     const bar = h('header', { class: 'wb-titlebar' },
-        h('span', { class: 'wb-mark', 'aria-hidden': 'true' }, icon('mark', { size: 16 })),
-        h('span', { class: 'wb-title', text: title }),
+        backBtn,
+        markEl,
+        titleEl,
         ctx,
         h('span', { class: 'wb-spacer' }),
+        focusedSlot,
+        typeof onUiModeChange === 'function' ? modeSeg : null,
         themeBtn,
         maxBtn,
         iconButton('x', i18n('Fold to corner'), () => collapse(), { className: 'is-close', renderIcon: icon }));
     const body = h('div', { class: 'wb-body' });
     const bottomGrip = h('div', { class: 'wb-resize-y', 'aria-hidden': 'true' });
     const grip = h('div', { class: 'wb-resize', 'aria-hidden': 'true' });
-    const win = h('section', { class: 'wb-win', role: 'dialog', 'aria-label': title, tabIndex: -1 }, bar, body, bottomGrip, grip);
-    const pill = h('button', { type: 'button', class: 'wb-pill', hidden: true, 'aria-label': i18nFormat('Open the ${0}', title), title: i18nFormat('Open ${0} (draggable)', title) });
-    const layer = h('div', { class: 'wbench lw-surface', style: { position: 'fixed' }, dataset: { theme: theme() } }, win, pill);
+    const scrim = h('div', {
+        class: 'wb-scrim',
+        'aria-hidden': 'true',
+        hidden: true,
+        onClick: () => collapse(),
+    });
+    const win = h('section', {
+        class: 'wb-win',
+        role: 'dialog',
+        'aria-label': title,
+        tabIndex: -1,
+    }, sheetHandle, bar, body, bottomGrip, grip);
+    const pill = h('button', {
+        type: 'button',
+        class: 'wb-pill',
+        hidden: true,
+        'aria-label': i18nFormat('Open the ${0}', title),
+        title: i18nFormat('Open ${0} (draggable)', title),
+    });
+    const layer = h('div', {
+        class: 'wbench lw-surface',
+        style: { position: 'fixed' },
+        dataset: { theme: theme(), swipeIgnore: 'true' },
+    }, scrim, win, pill);
+    layer.setAttribute('data-swipe-ignore', 'true');
+    syncUiMode();
+
+    // ----- Host protection shield: isolate editable inputs from ST global hotkeys -----
+    function shieldKeys(event) {
+        if (event.key === 'Escape' && !event.isComposing) return;
+        if (isEditableTarget(event.target)) {
+            event.stopPropagation();
+        }
+    }
+    layer.addEventListener('keydown', shieldKeys);
+    layer.addEventListener('keyup', shieldKeys);
+    layer.addEventListener('keypress', shieldKeys);
 
     function paintTheme() {
         layer.dataset.theme = theme();
@@ -70,6 +200,7 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         const drawerSide = !compact && b.width < DRAWER_SIDE_MAX_W;
         const short = b.height <= SHORT_WIN_MAX_H;
         layer.classList.toggle('is-compact', compact);
+        layer.classList.toggle('is-sheet', compact);
         layer.classList.toggle('is-narrow-main', narrowMain);
         layer.classList.toggle('is-drawer-side', drawerSide);
         layer.classList.toggle('is-short', short);
@@ -81,60 +212,192 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
     }
 
     function renderedBox() {
+        if (compact) return mobileSheetBox(vw, vh, mobileBox, maximised);
         if (maximised) return maxBox(vw, vh);
-        if (compact) return clampCompactBox(mobileBox || compactDefaultBox(vw, vh), vw, vh);
         return clampBox(box || defaultBox(vw, vh), vw, vh);
     }
 
-    function apply() {
+    function clearIdleTimer() {
+        if (idleTimer) {
+            clearTimeout(idleTimer);
+            idleTimer = 0;
+        }
+    }
+
+    function wakePill() {
+        clearIdleTimer();
+        pill.classList.remove('is-idle');
+    }
+
+    function scheduleIdleHide() {
+        clearIdleTimer();
+        if (pill.hidden || pillDragging || pillHoverOrFocus) return;
+        idleTimer = setTimeout(() => {
+            idleTimer = 0;
+            if (!pill.hidden && !pillDragging && !pillHoverOrFocus) {
+                pill.classList.add('is-idle');
+            }
+        }, IDLE_HIDE_MS);
+    }
+
+    function cancelAnimations() {
+        animSeq++;
+        if (winAnim) {
+            try { winAnim.cancel(); } catch { /* ignore */ }
+            winAnim = null;
+        }
+        if (scrimAnim) {
+            try { scrimAnim.cancel(); } catch { /* ignore */ }
+            scrimAnim = null;
+        }
+    }
+
+    function placePill() {
+        if (pillDragging) return;
+        const size = pill.hidden
+            ? { width: 120, height: 42 }
+            : { width: pill.offsetWidth || 120, height: pill.offsetHeight || 42 };
+        if (!pillAnchor) {
+            pillAnchor = normalizePillAnchor(pillRaw, vw, vh, compact, size);
+        }
+        const resolved = resolvePillCoords(pillAnchor, vw, vh, size);
+        pillCoords = { x: resolved.x, y: resolved.y, side: resolved.side };
+        pill.dataset.side = resolved.side;
+        pill.style.transform = `translate3d(${resolved.x}px, ${resolved.y}px, 0)`;
+    }
+
+    function apply({ keepVisibleForExit = false } = {}) {
         compact = isCompactWidth(vw);
         win.classList.toggle('is-max', maximised);
         clear(maxBtn);
         put(maxBtn, icon(maximised ? 'restore' : 'max'));
         maxBtn.title = maxBtn.ariaLabel = maximised ? i18n('Restore size') : i18n('Maximize');
-        win.hidden = collapsed;
+        if (!keepVisibleForExit) {
+            win.hidden = collapsed;
+            scrim.hidden = collapsed || !compact;
+        }
         pill.hidden = !collapsed || !pillVisible();
+        if (pill.hidden) {
+            wakePill();
+        } else {
+            scheduleIdleHide();
+        }
         const b = renderedBox();
-        Object.assign(win.style, { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` });
+        Object.assign(win.style, {
+            left: `${b.left}px`,
+            top: `${b.top}px`,
+            width: `${b.width}px`,
+            height: `${b.height}px`,
+        });
         syncLayoutClasses(b);
         placePill();
     }
 
-    function placePill() {
-        const size = pill.hidden ? undefined : { width: pill.offsetWidth || 200, height: pill.offsetHeight || 42 };
-        const p = clampPill(pillAt || pillPos(vw, vh, compact), vw, vh, size);
-        Object.assign(pill.style, { right: `${p.right}px`, bottom: `${p.bottom}px` });
-    }
+    // ----- Pill: pure-GPU translate3d drag, elastic edge-snap & 3.2s idle half-hide -----
+    pill.addEventListener('pointerenter', () => { pillHoverOrFocus = true; wakePill(); });
+    pill.addEventListener('pointerleave', () => { pillHoverOrFocus = false; scheduleIdleHide(); });
+    pill.addEventListener('focus', () => { pillHoverOrFocus = true; wakePill(); });
+    pill.addEventListener('blur', () => { pillHoverOrFocus = false; scheduleIdleHide(); });
+    pill.addEventListener('touchstart', () => { wakePill(); }, { passive: true });
 
-    // ----- Pill: tap opens, drag moves (remembered) -----
-    let dragged = false;
+    let cancelPillDrag = null;
     pill.addEventListener('pointerdown', (event) => {
-        if (event.button !== 0) return;
-        const start = { x: event.clientX, y: event.clientY, ...clampPill(pillAt || pillPos(vw, vh, compact), vw, vh) };
-        dragged = false;
-        pill.setPointerCapture?.(event.pointerId);
-        const move = (e) => {
-            const dx = e.clientX - start.x;
-            const dy = e.clientY - start.y;
-            if (!dragged && Math.hypot(dx, dy) < 6) return;
-            dragged = true;
-            pill.classList.add('is-dragging');
-            pillAt = clampPill({ right: start.right - dx, bottom: start.bottom - dy }, vw, vh, { width: pill.offsetWidth, height: pill.offsetHeight });
-            Object.assign(pill.style, { right: `${pillAt.right}px`, bottom: `${pillAt.bottom}px` });
-        };
-        const end = () => {
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        cancelPillDrag?.();
+        wakePill();
+        if (snapTimer) {
+            clearTimeout(snapTimer);
+            snapTimer = 0;
+        }
+        pill.classList.remove('is-snapping');
+
+        const pointerId = event.pointerId;
+        const pillW = pill.offsetWidth || 120;
+        const pillH = pill.offsetHeight || 42;
+        if (!pillAnchor) {
+            pillAnchor = normalizePillAnchor(pillRaw, vw, vh, compact, { width: pillW, height: pillH });
+            const resolved = resolvePillCoords(pillAnchor, vw, vh, { width: pillW, height: pillH });
+            pillCoords = { x: resolved.x, y: resolved.y, side: resolved.side };
+        }
+        const startX = event.clientX;
+        const startY = event.clientY;
+        const baseX = pillCoords.x;
+        const baseY = pillCoords.y;
+        let curX = baseX;
+        let curY = baseY;
+        let moved = false;
+
+        pill.setPointerCapture?.(pointerId);
+
+        const cleanup = () => {
+            pillDragging = false;
             pill.classList.remove('is-dragging');
             pill.removeEventListener('pointermove', move);
             pill.removeEventListener('pointerup', end);
             pill.removeEventListener('pointercancel', end);
-            if (dragged) savePrefs({ pill: pillAt });
+            if (cancelPillDrag === abort) cancelPillDrag = null;
         };
+
+        const finishDrag = () => {
+            cleanup();
+            if (!moved) {
+                scheduleIdleHide();
+                return;
+            }
+            suppressClickUntil = Date.now() + CLICK_SUPPRESS_MS;
+            const snapped = snapPillToEdge(curX, curY, vw, vh, { width: pillW, height: pillH });
+            pillAnchor = { side: snapped.side, yRatio: snapped.yRatio };
+            pillRaw = pillAnchor;
+            pillCoords = { x: snapped.x, y: snapped.y, side: snapped.side };
+            pill.dataset.side = snapped.side;
+            if (!prefersReducedMotion()) {
+                pill.classList.add('is-snapping');
+                snapTimer = setTimeout(() => {
+                    snapTimer = 0;
+                    pill.classList.remove('is-snapping');
+                }, SNAP_MS);
+            }
+            pill.style.transform = `translate3d(${snapped.x}px, ${snapped.y}px, 0)`;
+            savePrefs({ pill: pillAnchor });
+            scheduleIdleHide();
+        };
+
+        const move = (e) => {
+            if (e.pointerId !== pointerId) return;
+            const dx = e.clientX - startX;
+            const dy = e.clientY - startY;
+            if (!moved) {
+                if (Math.hypot(dx, dy) < 6) return;
+                moved = true;
+                pillDragging = true;
+                pill.classList.add('is-dragging');
+            }
+            const maxX = Math.max(PILL_EDGE_MARGIN, vw - pillW - PILL_EDGE_MARGIN);
+            const maxY = Math.max(PILL_EDGE_MARGIN, vh - pillH - PILL_EDGE_MARGIN);
+            curX = Math.round(Math.min(Math.max(baseX + dx, PILL_EDGE_MARGIN), maxX));
+            curY = Math.round(Math.min(Math.max(baseY + dy, PILL_EDGE_MARGIN), maxY));
+            pill.style.transform = `translate3d(${curX}px, ${curY}px, 0)`;
+        };
+
+        const end = (e) => {
+            if (e.pointerId !== pointerId) return;
+            finishDrag();
+        };
+
+        const abort = () => {
+            cleanup();
+            placePill();
+            scheduleIdleHide();
+        };
+
+        cancelPillDrag = abort;
         pill.addEventListener('pointermove', move);
         pill.addEventListener('pointerup', end);
         pill.addEventListener('pointercancel', end);
     });
+
     pill.addEventListener('click', () => {
-        if (dragged) { dragged = false; return; }
+        if (Date.now() < suppressClickUntil) return;
         expand();
     });
 
@@ -146,7 +409,7 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         persist();
     }
 
-    // ----- Drag (title bar with 6px deadzone & touch double-tap to maximise) -----
+    // ----- Drag (desktop GPU translate3d drag; mobile sheet swipe-down / double-tap) -----
     let lastBarTapAt = 0;
     let lastBarTapPos = { x: 0, y: 0 };
     let lastTouchDblTapAt = 0;
@@ -159,29 +422,53 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         const cur = renderedBox();
         const start = { x: event.clientX, y: event.clientY, left: cur.left, top: cur.top };
         let draggingBar = false;
+        let dragBox = null;
+        let sheetDy = 0;
         let abortGesture = null;
+
         const cleanup = () => {
             bar.classList.remove('is-dragging');
+            win.classList.remove('is-dragging');
             globalThis.removeEventListener('pointermove', move);
             globalThis.removeEventListener('pointerup', end);
             globalThis.removeEventListener('pointercancel', cancel);
             globalThis.removeEventListener('blur', onBlur);
             if (cancelBarDrag === abortGesture) cancelBarDrag = null;
         };
-        abortGesture = () => {
-            cleanup();
-            if (draggingBar) {
-                if (bar.hasPointerCapture?.(pointerId)) bar.releasePointerCapture?.(pointerId);
+
+        const commitBarDrag = () => {
+            win.style.transform = '';
+            if (isMobile) {
+                if (sheetDy > SHEET_DISMISS_DY) {
+                    collapse();
+                }
+                return;
+            }
+            if (dragBox) {
+                box = dragBox;
+                win.style.left = `${box.left}px`;
+                win.style.top = `${box.top}px`;
                 persist();
             }
         };
+
+        abortGesture = () => {
+            const wasDragging = draggingBar;
+            draggingBar = false;
+            cleanup();
+            if (wasDragging) {
+                if (bar.hasPointerCapture?.(pointerId)) bar.releasePointerCapture?.(pointerId);
+                commitBarDrag();
+            }
+        };
+
         const move = (e) => {
             if (e.pointerId !== pointerId) return;
             if (e.pointerType === 'mouse' && typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
                 abortGesture();
                 return;
             }
-            if (maximised) return;
+            if (!isMobile && maximised) return;
             const dx = e.clientX - start.x;
             const dy = e.clientY - start.y;
             if (!draggingBar) {
@@ -189,23 +476,27 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
                 draggingBar = true;
                 bar.setPointerCapture?.(pointerId);
                 bar.classList.add('is-dragging');
+                win.classList.add('is-dragging');
             }
             e.preventDefault();
             if (isMobile) {
-                mobileBox = clampCompactBox({ ...cur, ...(mobileBox || {}), left: start.left + dx, top: start.top + dy }, vw, vh);
-                win.style.left = `${mobileBox.left}px`;
-                win.style.top = `${mobileBox.top}px`;
+                sheetDy = Math.max(0, Math.round(dy));
+                win.style.transform = `translate3d(0, ${sheetDy}px, 0)`;
             } else {
-                box = clampBox({ ...cur, ...(box || {}), left: start.left + dx, top: start.top + dy }, vw, vh);
-                win.style.left = `${box.left}px`;
-                win.style.top = `${box.top}px`;
+                dragBox = clampBox({ ...cur, ...(box || {}), left: start.left + dx, top: start.top + dy }, vw, vh);
+                const tx = dragBox.left - start.left;
+                const ty = dragBox.top - start.top;
+                win.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
             }
         };
+
         const end = (e) => {
             if (e.pointerId !== pointerId) return;
+            const wasDragging = draggingBar;
+            draggingBar = false;
             cleanup();
-            if (draggingBar) {
-                persist();
+            if (wasDragging) {
+                commitBarDrag();
                 return;
             }
             if (e.pointerType !== 'mouse') {
@@ -220,6 +511,7 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
                 }
             }
         };
+
         const cancel = (e) => {
             if (e.pointerId !== pointerId) return;
             abortGesture();
@@ -231,13 +523,100 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         globalThis.addEventListener('pointercancel', cancel);
         globalThis.addEventListener('blur', onBlur);
     });
+
     bar.addEventListener('dblclick', (event) => {
         if (event.target.closest('button')) return;
         if (Date.now() - lastTouchDblTapAt < 450) return;
         toggleMax();
     });
 
-    // ----- Bottom-edge vertical resize (mobile thumb-friendly height drag) -----
+    // ----- Helper for rAF-batched resize gestures -----
+    let resizeRaf = 0;
+    let pendingResizeFn = null;
+    function scheduleResize(fn) {
+        pendingResizeFn = fn;
+        if (resizeRaf) return;
+        const raf = globalThis.requestAnimationFrame;
+        if (typeof raf === 'function') {
+            resizeRaf = raf(() => {
+                resizeRaf = 0;
+                const run = pendingResizeFn;
+                pendingResizeFn = null;
+                run?.();
+            });
+        } else {
+            const run = pendingResizeFn;
+            pendingResizeFn = null;
+            run?.();
+        }
+    }
+    function flushResize() {
+        if (resizeRaf) {
+            globalThis.cancelAnimationFrame?.(resizeRaf);
+            resizeRaf = 0;
+        }
+        const run = pendingResizeFn;
+        pendingResizeFn = null;
+        run?.();
+    }
+
+    // ----- Mobile Bottom Sheet top grab handle: drag to resize or swipe down to dismiss -----
+    sheetHandle.addEventListener('pointerdown', (event) => {
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        event.preventDefault();
+        const pointerId = event.pointerId;
+        const cur = renderedBox();
+        const startY = event.clientY;
+        const startH = cur.height;
+        let lastDy = 0;
+        let moved = false;
+        sheetHandle.setPointerCapture?.(pointerId);
+        win.classList.add('is-dragging');
+
+        const applySheetHeight = (dy) => {
+            const nextH = startH - dy;
+            if (dy > SHEET_DISMISS_DY) {
+                win.style.transform = `translate3d(0, ${Math.round(dy - SHEET_DISMISS_DY)}px, 0)`;
+                return;
+            }
+            win.style.transform = '';
+            maximised = false;
+            mobileBox = mobileSheetBox(vw, vh, { height: nextH }, false);
+            win.style.top = `${mobileBox.top}px`;
+            win.style.height = `${mobileBox.height}px`;
+            syncLayoutClasses(mobileBox);
+        };
+
+        const move = (e) => {
+            if (e.pointerId !== pointerId) return;
+            const dy = e.clientY - startY;
+            if (!moved && Math.abs(dy) < 6) return;
+            moved = true;
+            lastDy = dy;
+            scheduleResize(() => applySheetHeight(lastDy));
+        };
+
+        const end = (e) => {
+            if (e.pointerId !== pointerId) return;
+            sheetHandle.removeEventListener('pointermove', move);
+            sheetHandle.removeEventListener('pointerup', end);
+            sheetHandle.removeEventListener('pointercancel', end);
+            flushResize();
+            win.classList.remove('is-dragging');
+            win.style.transform = '';
+            if (moved && lastDy > SHEET_DISMISS_DY) {
+                collapse();
+            } else if (moved) {
+                persist();
+            }
+        };
+
+        sheetHandle.addEventListener('pointermove', move);
+        sheetHandle.addEventListener('pointerup', end);
+        sheetHandle.addEventListener('pointercancel', end);
+    });
+
+    // ----- Bottom-edge vertical resize (rAF-batched, flushes synchronously on end) -----
     bottomGrip.addEventListener('pointerdown', (event) => {
         if ((event.pointerType === 'mouse' && event.button !== 0) || maximised) return;
         event.preventDefault();
@@ -245,11 +624,12 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         const cur = renderedBox();
         const start = { y: event.clientY, top: cur.top, height: cur.height };
         bottomGrip.setPointerCapture?.(event.pointerId);
-        const move = (e) => {
-            const rawH = start.height + (e.clientY - start.y);
+        win.classList.add('is-dragging');
+
+        const applyBottomResize = (clientY) => {
+            const rawH = start.height + (clientY - start.y);
             if (isMobile) {
-                const maxH = Math.max(0, vh - start.top);
-                mobileBox = clampCompactBox({ ...cur, top: start.top, height: Math.min(rawH, maxH) }, vw, vh);
+                mobileBox = mobileSheetBox(vw, vh, { height: rawH }, false);
                 win.style.top = `${mobileBox.top}px`;
                 win.style.height = `${mobileBox.height}px`;
                 syncLayoutClasses(mobileBox);
@@ -259,10 +639,17 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
                 syncLayoutClasses(box);
             }
         };
+
+        const move = (e) => {
+            const y = e.clientY;
+            scheduleResize(() => applyBottomResize(y));
+        };
         const end = () => {
             bottomGrip.removeEventListener('pointermove', move);
             bottomGrip.removeEventListener('pointerup', end);
             bottomGrip.removeEventListener('pointercancel', end);
+            flushResize();
+            win.classList.remove('is-dragging');
             persist();
         };
         bottomGrip.addEventListener('pointermove', move);
@@ -270,7 +657,7 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         bottomGrip.addEventListener('pointercancel', end);
     });
 
-    // ----- Resize (bottom-right grip) -----
+    // ----- Resize (bottom-right grip, rAF-batched) -----
     grip.addEventListener('pointerdown', (event) => {
         if ((event.pointerType === 'mouse' && event.button !== 0) || maximised) return;
         event.preventDefault();
@@ -278,33 +665,36 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         const cur = renderedBox();
         const start = { x: event.clientX, y: event.clientY, left: cur.left, top: cur.top, width: cur.width, height: cur.height };
         grip.setPointerCapture?.(event.pointerId);
-        const move = (e) => {
+        win.classList.add('is-dragging');
+
+        const applyCornerResize = (clientX, clientY) => {
             if (isMobile) {
-                const maxW = Math.max(0, vw - start.left);
-                const maxH = Math.max(0, vh - start.top);
-                mobileBox = clampCompactBox({
-                    ...cur,
-                    left: start.left,
-                    top: start.top,
-                    width: Math.min(start.width + e.clientX - start.x, maxW),
-                    height: Math.min(start.height + e.clientY - start.y, maxH),
-                }, vw, vh);
+                const rawH = start.height + (clientY - start.y);
+                mobileBox = mobileSheetBox(vw, vh, { height: rawH }, false);
                 win.style.left = `${mobileBox.left}px`;
                 win.style.top = `${mobileBox.top}px`;
                 win.style.width = `${mobileBox.width}px`;
                 win.style.height = `${mobileBox.height}px`;
                 syncLayoutClasses(mobileBox);
             } else {
-                box = clampBox({ ...cur, width: start.width + e.clientX - start.x, height: start.height + e.clientY - start.y }, vw, vh);
+                box = clampBox({ ...cur, width: start.width + clientX - start.x, height: start.height + clientY - start.y }, vw, vh);
                 win.style.width = `${box.width}px`;
                 win.style.height = `${box.height}px`;
                 syncLayoutClasses(box);
             }
         };
+
+        const move = (e) => {
+            const x = e.clientX;
+            const y = e.clientY;
+            scheduleResize(() => applyCornerResize(x, y));
+        };
         const end = () => {
             grip.removeEventListener('pointermove', move);
             grip.removeEventListener('pointerup', end);
             grip.removeEventListener('pointercancel', end);
+            flushResize();
+            win.classList.remove('is-dragging');
             persist();
         };
         grip.addEventListener('pointermove', move);
@@ -318,22 +708,127 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         layout: (w, hgt) => {
             vw = w;
             vh = hgt;
-            queueMicrotask(apply);
+            queueMicrotask(() => apply());
             return null;
         },
     });
 
+    function restoreFocusToAnchor() {
+        const candidates = [
+            lastTriggerEl,
+            !pill.hidden ? pill : null,
+            typeof document !== 'undefined' ? document.getElementById('workbench_topbar_drawer') : null,
+        ];
+        for (const el of candidates) {
+            if (el && el.isConnected && !el.hidden && typeof el.focus === 'function') {
+                try {
+                    el.focus({ preventScroll: true });
+                    return;
+                } catch { /* try next */ }
+            }
+        }
+    }
+
+    function runOpenAnimation() {
+        if (prefersReducedMotion() || typeof win.animate !== 'function') return;
+        cancelAnimations();
+        const mySeq = animSeq;
+        if (compact) {
+            winAnim = win.animate(
+                [
+                    { transform: 'translate3d(0, 100%, 0)' },
+                    { transform: 'translate3d(0, 0, 0)' },
+                ],
+                { duration: 300, easing: EASE_OUT_SPRING },
+            );
+            if (typeof scrim.animate === 'function') {
+                scrimAnim = scrim.animate(
+                    [{ opacity: 0 }, { opacity: 1 }],
+                    { duration: 220, easing: 'ease-out' },
+                );
+            }
+        } else {
+            winAnim = win.animate(
+                [
+                    { opacity: 0, transform: 'translate3d(0, 6px, 0) scale(0.94)' },
+                    { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+                ],
+                { duration: 240, easing: EASE_OUT_SPRING },
+            );
+        }
+        winAnim?.finished?.catch?.(() => {}).finally?.(() => {
+            if (mySeq === animSeq) {
+                winAnim = null;
+                scrimAnim = null;
+            }
+        });
+    }
+
     function collapse() {
         cancelBarDrag?.();
+        flushResize();
         const wasCollapsed = collapsed;
         collapsed = true;
-        apply();
-        if (!wasCollapsed) onCollapse?.();
+        cancelAnimations();
+
+        const shouldAnimate = !wasCollapsed && !prefersReducedMotion() && typeof win.animate === 'function';
+        if (shouldAnimate) {
+            apply({ keepVisibleForExit: true });
+            const mySeq = animSeq;
+            if (compact) {
+                winAnim = win.animate(
+                    [
+                        { transform: 'translate3d(0, 0, 0)' },
+                        { transform: 'translate3d(0, 100%, 0)' },
+                    ],
+                    { duration: 200, easing: 'cubic-bezier(0.4, 0, 1, 1)' },
+                );
+                if (typeof scrim.animate === 'function') {
+                    scrimAnim = scrim.animate(
+                        [{ opacity: 1 }, { opacity: 0 }],
+                        { duration: 180, easing: 'ease-in' },
+                    );
+                }
+            } else {
+                winAnim = win.animate(
+                    [
+                        { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+                        { opacity: 0, transform: 'translate3d(0, 6px, 0) scale(0.94)' },
+                    ],
+                    { duration: 160, easing: 'cubic-bezier(0.4, 0, 1, 1)' },
+                );
+            }
+            winAnim?.finished?.catch?.(() => {}).finally?.(() => {
+                if (mySeq === animSeq && collapsed) {
+                    win.hidden = true;
+                    scrim.hidden = true;
+                    winAnim = null;
+                    scrimAnim = null;
+                }
+            });
+        } else {
+            apply();
+        }
+
+        if (!wasCollapsed) {
+            restoreFocusToAnchor();
+            onCollapse?.();
+        }
     }
+
     function expand() {
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        if (active && active !== document.body && !layer.contains(active)) {
+            lastTriggerEl = active;
+        } else if (!pill.hidden) {
+            lastTriggerEl = pill;
+        }
+        const wasCollapsed = collapsed;
         collapsed = false;
+        cancelAnimations();
         apply();
         fit.refresh();
+        if (wasCollapsed) runOpenAnimation();
         win.focus({ preventScroll: true });
         onExpand?.();
     }
@@ -346,6 +841,39 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         body,
         win,
         pill,
+        setTitle(text) {
+            const next = String(text || title);
+            titleEl.textContent = next;
+            win.setAttribute('aria-label', next);
+        },
+        setChrome(mode) {
+            layer.classList.toggle('is-focused', mode === 'focused');
+        },
+        setSimpleShell(active) {
+            layer.classList.toggle('is-simple-shell', Boolean(active));
+        },
+        setReturnTo(info) {
+            if (info && typeof info.onReturn === 'function') {
+                returnHandler = info.onReturn;
+                backLabel.textContent = String(info.label || i18n('Back'));
+                backBtn.title = backLabel.textContent;
+                backBtn.hidden = false;
+            } else {
+                returnHandler = null;
+                backBtn.hidden = true;
+            }
+        },
+        setFocusedActions(nodes) {
+            clear(focusedSlot);
+            const list = Array.isArray(nodes) ? nodes.filter(Boolean) : [];
+            if (list.length) {
+                put(focusedSlot, list);
+                focusedSlot.hidden = false;
+            } else {
+                focusedSlot.hidden = true;
+            }
+        },
+        setUiMode: syncUiMode,
         setContext(text) {
             ctx.textContent = text || '';
             ctx.hidden = !text;
@@ -364,7 +892,8 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         resetPosition() {
             box = null;
             mobileBox = null;
-            pillAt = null;
+            pillRaw = null;
+            pillAnchor = null;
             const def = configuredDefault();
             maximised = def === 'large';
             try {
@@ -390,6 +919,21 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         focus: () => win.focus({ preventScroll: true }),
         destroy() {
             cancelBarDrag?.();
+            cancelPillDrag?.();
+            cancelAnimations();
+            clearIdleTimer();
+            if (snapTimer) {
+                clearTimeout(snapTimer);
+                snapTimer = 0;
+            }
+            if (resizeRaf) {
+                globalThis.cancelAnimationFrame?.(resizeRaf);
+                resizeRaf = 0;
+            }
+            pendingResizeFn = null;
+            layer.removeEventListener('keydown', shieldKeys);
+            layer.removeEventListener('keyup', shieldKeys);
+            layer.removeEventListener('keypress', shieldKeys);
             fit.destroy();
             layer.remove();
         },

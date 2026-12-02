@@ -72,7 +72,19 @@ export function initMemoryLens() {
         syncGenerationVisibleHistoryRuntimeRegexScripts,
     };
 
+    // 按记忆图总开关状态向工作台暴露启用门控，未启用时不在完整侧栏与迭代列表中占位
+    const isMemoryEnabled = () => Boolean(getSettings()?.enabled);
+
     if (workbench) {
+        const askProvider = createMemoryAskProvider(getContext, deps);
+        const suggestProvider = createMemorySuggestRuleProvider(getContext, deps);
+        const configTarget = createMemoryConfigTarget(getContext, deps);
+        const graphTarget = createMemoryGraphTarget(getContext, deps);
+        // 直接挂载 isEnabled 属性，保留原对象上的 getter（如多语言动态 label）
+        askProvider.isEnabled = isMemoryEnabled;
+        suggestProvider.isEnabled = isMemoryEnabled;
+        configTarget.isEnabled = isMemoryEnabled;
+        graphTarget.isEnabled = isMemoryEnabled;
         unregisters.push(
             workbench.registerWorkspace({
                 id: 'memory',
@@ -81,6 +93,7 @@ export function initMemoryLens() {
                 order: 10,
                 tone: 'memory',
                 flush: true,
+                isEnabled: isMemoryEnabled,
                 mount(container, { app: hostApp, opts } = {}) {
                     let instance = null;
                     let pendingOpts = opts || null;
@@ -126,10 +139,10 @@ export function initMemoryLens() {
                     };
                 },
             }),
-            workbench.registerAskProvider(createMemoryAskProvider(getContext, deps)),
-            workbench.registerSuggestRuleProvider(createMemorySuggestRuleProvider(getContext, deps)),
-            workbench.registerIterateTarget?.(createMemoryConfigTarget(getContext, deps)),
-            workbench.registerIterateTarget?.(createMemoryGraphTarget(getContext, deps)),
+            workbench.registerAskProvider(askProvider),
+            workbench.registerSuggestRuleProvider(suggestProvider),
+            workbench.registerIterateTarget?.(configTarget),
+            workbench.registerIterateTarget?.(graphTarget),
         );
     }
 

@@ -13,3 +13,27 @@
 .wbench .wb-loading { display: flex; align-items: center; gap: 8px; color: var(--wb-muted); font-size: 12.5px; }
 .wbench .wb-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--wb-border-strong); border-top-color: var(--wb-accent); animation: wb-spin 0.8s linear infinite; }
 @keyframes wb-spin { to { transform: rotate(360deg); } }
+
+/* 统一工作台下拉框单箭头：屏蔽各内核原生三角，只保留唯一干净下拉箭头 */
+.wbench select,
+.wbench select.lw-select,
+.wbench select.wb-select {
+    -webkit-appearance: none !important;
+    -moz-appearance: none !important;
+    appearance: none !important;
+    background-image: url('/img/down-arrow.svg') !important;
+    background-repeat: no-repeat !important;
+    background-position: right 10px center !important;
+    background-size: 9px 6px !important;
+    padding-right: 28px !important;
+}
+.wbench select::picker-icon,
+.wbench select.lw-select::picker-icon,
+.wbench select.wb-select::picker-icon {
+    display: none !important;
+}
+.wbench select::-ms-expand,
+.wbench select.lw-select::-ms-expand,
+.wbench select.wb-select::-ms-expand {
+    display: none;
+}

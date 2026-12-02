@@ -107,6 +107,18 @@ export function getCharacterSavedExecutionModeByAvatar(context, avatar) {
     return '';
 }
 
+/**
+ * 判断指定角色卡是否自带专属编排配置（新版 presetLibraries 或旧版 override 载荷）。
+ * 供切换角色卡时弹出「是否临时启用编排」轻提示使用。
+ */
+export function hasCharacterDedicatedOrchestratorConfig(context, avatar) {
+    const safeAvatar = String(avatar || '').trim();
+    if (!safeAvatar) return false;
+    if (getCharacterSavedExecutionModeByAvatar(context, safeAvatar)) return true;
+    const ext = getCharacterExtensionDataByAvatar(context, safeAvatar) || {};
+    return ORCH_PRESET_MODES.some(mode => hasLegacyOverridePayload(ext, mode));
+}
+
 export function applyCharacterExecutionModeForAvatar(context, settings, avatar) {
     const preferredMode = getCharacterSavedExecutionModeByAvatar(context, avatar);
     if (!preferredMode || preferredMode === getExecutionMode(settings)) {

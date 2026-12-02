@@ -13,7 +13,7 @@ export { formField, selectInput };
  * @param {{ title: string, content: Node, okLabel?: string, danger?: boolean, onOk?: () => any, wide?: boolean }} options
  *   onOk may return false to keep the modal open. Without okLabel there is only a close button.
  */
-export function openModal(app, { title, content, okLabel = '', danger = false, onOk = null, wide = true }) {
+export function openModal(app, { title, content, okLabel = '', danger = false, onOk = null, wide = true, className = '' }) {
     let unregister = null;
     const close = () => {
         unregister?.();
@@ -23,7 +23,7 @@ export function openModal(app, { title, content, okLabel = '', danger = false, o
     const ok = okLabel ? button(okLabel, async () => {
         if (await onOk?.() !== false) close();
     }, { primary: !danger, danger }) : null;
-    const panel = h('div', { class: `ml-dialog ml-schema-modal ${wide ? 'is-wide' : ''}`.trim(), role: 'alertdialog', 'aria-modal': 'true', 'aria-label': title, tabIndex: -1 },
+    const panel = h('div', { class: `ml-dialog ml-schema-modal ${wide ? 'is-wide' : ''} ${className}`.trim(), role: 'alertdialog', 'aria-modal': 'true', 'aria-label': title, tabIndex: -1 },
         h('header', { class: 'ml-dialog-head' }, h('h3', { class: 'ml-dialog-title', text: title })),
         h('div', { class: 'ml-dialog-body' }, content),
         h('footer', { class: 'ml-schema-modal-foot' }, button(okLabel ? i18n('Cancel') : i18n('Close'), close, { ghost: true }), ok));

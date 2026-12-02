@@ -32,5 +32,6 @@ export {
     setRunDockPrefs,
     resetRunDockPosition,
     subscribeRunDockPrefs,
+    syncRunPanelMenuItem,
 } from './dock.js';
 export { registerRunPanelLocaleData } from './locale-data.js';
