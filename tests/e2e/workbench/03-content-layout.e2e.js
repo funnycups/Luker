@@ -1,4 +1,5 @@
 import { test, expect } from '../../harness/playwright.js';
+import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
@@ -75,7 +76,7 @@ async function configureIllustration(page) {
     await page.locator('#sd_illustration_enabled').check();
     await page.locator('#sd_illustration_auto_generate').uncheck();
     await page.locator('#sd_illustration_api_preset').selectOption({ label: 'e2e-mock' });
-    await page.locator('#sd_illustration_llm_preset').selectOption({ label: 'Default' });
+    await selectGroupedPresetOption(page, page.locator('#sd_illustration_llm_preset'), { label: 'Default' });
     await closeAnyOpenTopSettingsDrawer(page);
 }
 

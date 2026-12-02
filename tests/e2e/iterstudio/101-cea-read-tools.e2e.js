@@ -10,6 +10,7 @@
 // type into the composer → Send. mockLLM scripts the tool calls.
 
 import { test, expect } from '../../harness/playwright.js';
+import { getGroupedPresetTrigger, selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
@@ -135,7 +136,7 @@ test.describe('#101 — CEA editor read tools via the shared lorebook executor',
         await openInlineDrawer(page, 'character_editor_assistant_settings');
 
         const panel = page.locator('#character_editor_assistant_settings');
-        await expect(panel.locator('#cea_sync_llm_preset')).toBeVisible();
+        await expect(getGroupedPresetTrigger(panel.locator('#cea_sync_llm_preset'))).toBeVisible();
 
         // A real settings change persists the CEA block and drops legacy maxJournalEntries.
         const retries = panel.locator('#cea_tool_retries');
@@ -155,24 +156,24 @@ test.describe('#101 — CEA editor read tools via the shared lorebook executor',
         const panel = page.locator('#character_editor_assistant_settings');
         const retries = panel.locator('#cea_tool_retries');
         const llmPreset = panel.locator('#cea_sync_llm_preset');
-        await expect(llmPreset).toBeVisible();
+        await expect(getGroupedPresetTrigger(llmPreset)).toBeVisible();
         const presetValues = await llmPreset.locator('option').evaluateAll(options => options.map(o => o.value));
         const presetName = presetValues.find(Boolean);
         expect(presetName).toBeTruthy();
 
-        // Type a new retry count but do not leave the field yet.
+        // Trigger a debounced settings save via real UI click on the grouped
+        // preset selector, then immediately focus and type into retries before
+        // the save returns and emits SETTINGS_UPDATED.
+        const saved = page.waitForResponse(r => /\/api\/settings\/(save|patch)$/.test(new URL(r.url()).pathname) && r.ok());
+        await selectGroupedPresetOption(page, llmPreset, presetName);
         await retries.click();
         await retries.fill('7');
         await expect(retries).toBeFocused();
-
-        // Another control saves settings meanwhile; the save emits
-        // SETTINGS_UPDATED, which refreshes the panel.
-        const saved = page.waitForResponse(r => /\/api\/settings\/(save|patch)$/.test(new URL(r.url()).pathname) && r.ok());
-        await llmPreset.selectOption(presetName);
         await saved;
         await expect.poll(() => readCeaSettings(server.dataRoot).requestLlmPresetName, { timeout: 15_000 }).toBe(presetName);
         await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
         await expect(retries).toBeFocused();
+        await expect(retries).toHaveValue('7');
 
         await retries.press('Tab');
         await expect(retries).toHaveValue('7');

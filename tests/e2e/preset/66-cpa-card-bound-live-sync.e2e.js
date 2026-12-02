@@ -5,6 +5,7 @@
 // looked like it did nothing until the tab was refreshed.
 
 import { test, expect } from '../../harness/playwright.js';
+import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -147,7 +148,7 @@ test.describe('#66 — CPA Apply on a card-bound preset updates live state immed
         }).first();
         await expect(presetRow).toBeVisible({ timeout: 10_000 });
         await presetRow.locator('select.lw-select').nth(0).selectOption({ label: PROFILE_NAME });
-        await presetRow.locator('select.lw-select').nth(1).selectOption({ label: 'Default' });
+        await selectGroupedPresetOption(page, presetRow.locator('select.lw-select').nth(1), { label: 'Default' });
         await closeWorkbench(page);
 
         await selectPreset(page, GLOBAL_PRESET);

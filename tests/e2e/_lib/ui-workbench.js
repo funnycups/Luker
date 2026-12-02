@@ -6,6 +6,7 @@
 // never calling Luker.* internals or mutating extensionSettings directly.
 
 import { expect } from '@playwright/test';
+import { getGroupedPresetTrigger, selectGroupedPresetOption } from './ui-grouped-preset-select.js';
 import { closeAnyOpenTopSettingsDrawer } from './page.js';
 
 const TAB_LABELS = {
@@ -335,11 +336,11 @@ export async function openWorkbenchIterate(page, targetName, {
         }
         if (referencePreset !== undefined) {
             const refSel = win.locator('select[data-wb-preset-control="reference"], select.wb-preset-ref-select').first();
-            await expect(refSel).toBeVisible({ timeout: 10_000 });
+            await expect(getGroupedPresetTrigger(refSel)).toBeVisible({ timeout: 10_000 });
             if (!referencePreset) {
-                await refSel.selectOption('');
+                await selectGroupedPresetOption(page, refSel, '');
             } else {
-                await refSel.selectOption({ label: String(referencePreset) });
+                await selectGroupedPresetOption(page, refSel, { label: String(referencePreset) });
             }
         }
     }

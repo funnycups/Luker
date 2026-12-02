@@ -16,6 +16,7 @@
 //      directory moves to skills/character/<avatar>/ with the body intact.
 
 import { test, expect } from '../../harness/playwright.js';
+import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
@@ -106,7 +107,7 @@ test.describe('#91 — skill manager tabs and Move to...', () => {
 
         await moveSkillTo(page, popup, async (picker) => {
             await picker.locator('input[name="luker_skill_scope_kind"][value="preset"]').check();
-            await picker.locator('[data-skill-scope-preset]').selectOption('Default');
+            await selectGroupedPresetOption(page, picker.locator('[data-skill-scope-preset]'), 'Default');
         });
         await expect(row).toHaveAttribute('data-skill-scope', JSON.stringify({ kind: 'preset', name: 'Default' }), { timeout: 15_000 });
         expect(existsSync(resolve(skillsRoot(), 'global', SKILL))).toBe(false);

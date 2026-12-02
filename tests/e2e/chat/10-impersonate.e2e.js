@@ -6,6 +6,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
+import { getGroupedPresetTrigger } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
@@ -105,7 +106,8 @@ test.describe('#10 — Isolated Impersonate & Settings UI', () => {
         await openOptionsAndClick(page, 'option_impersonate_settings');
 
         const popupPresetSelect = page.locator('#impersonate_popup_llm_preset');
-        await expect(popupPresetSelect).toBeVisible({ timeout: 5000 });
+        const popupPresetTrigger = getGroupedPresetTrigger(popupPresetSelect);
+        await expect(popupPresetTrigger).toBeVisible({ timeout: 5000 });
         await expect(popupPresetSelect).toHaveValue('');
         expect(mock.requests, 'Opening Impersonate settings gear modal must NOT fire an LLM request').toHaveLength(requestsBeforeGear);
 
@@ -114,7 +116,7 @@ test.describe('#10 — Isolated Impersonate & Settings UI', () => {
         const popupPrompt = page.locator('#impersonate_popup_prompt');
         await popupPrompt.fill(customPrompt);
         await page.locator('dialog.popup[open] .popup-button-ok').click();
-        await expect(popupPresetSelect).toBeHidden({ timeout: 5000 });
+        await expect(popupPresetTrigger).toBeHidden({ timeout: 5000 });
 
         // 3. Verify bidirectional sync inside User Settings -> Impersonate drawer.
         await page.locator('#user-settings-button .drawer-toggle').click();

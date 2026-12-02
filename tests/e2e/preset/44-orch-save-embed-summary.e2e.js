@@ -26,6 +26,7 @@
 //                       override entry).
 
 import { test, expect } from '../../harness/playwright.js';
+import { getGroupedPresetTrigger, selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
@@ -141,12 +142,13 @@ async function selectLoopPromptPresetGlobal(page, name) {
     const presetSel = lens.locator('.ol-inspector dl.ol-routing dt').filter({
         hasText: /Generation preset|生成预设/i,
     }).locator('+ dd select.ol-select').first();
-    if (!(await presetSel.isVisible().catch(() => false))) {
+    const presetTrigger = getGroupedPresetTrigger(presetSel);
+    if (!(await presetTrigger.isVisible().catch(() => false))) {
         await lens.locator('button.ol-card').first().click();
     }
-    await expect(presetSel).toBeVisible({ timeout: 10_000 });
+    await expect(presetTrigger).toBeVisible({ timeout: 10_000 });
     if ((await presetSel.inputValue()) !== name) {
-        await presetSel.selectOption(name);
+        await selectGroupedPresetOption(page, presetSel, name);
     }
     await saveOrchDraftIfVisible(page);
 }

@@ -20,6 +20,7 @@
 //      still shows the result and the next round replays it unchanged.
 
 import { test, expect } from '../../harness/playwright.js';
+import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
@@ -104,7 +105,7 @@ async function configureOrchestratorRouting(page) {
     const section = lens.locator('.ol-setup-section', { has: page.locator('.lw-sec-title', { hasText: 'Default API and prompt preset' }) });
     const presetSelect = section.locator('label.ol-form-row', { has: page.locator('span', { hasText: /^Generation preset$/ }) }).locator('select');
     await expect(presetSelect.locator(`option[value="${ROUTE_PRESET}"]`)).toHaveCount(1, { timeout: 10_000 });
-    await presetSelect.selectOption(ROUTE_PRESET);
+    await selectGroupedPresetOption(page, presetSelect, ROUTE_PRESET);
     // The names the user can pick for an agent's prompt preset.
     const presetChoices = await presetSelect.locator('option').evaluateAll(
         (options) => options.map((option) => option.value).filter(Boolean),

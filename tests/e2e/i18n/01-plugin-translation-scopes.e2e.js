@@ -24,6 +24,7 @@
 // `npm run lint:i18n` checks statically.
 
 import { test, expect } from '../../harness/playwright.js';
+import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startServer } from '../../harness/server.js';
@@ -223,7 +224,7 @@ async function enablePreRequestAgent(page) {
     await page.locator('#search_tools_settings .inline-drawer-toggle').first().click();
     await page.locator('#search_tools_settings .inline-drawer-content').first().waitFor({ state: 'visible' });
     await page.locator('#search_tools_agent_api_preset_name').selectOption('');
-    await page.locator('#search_tools_agent_preset_name').selectOption('');
+    await selectGroupedPresetOption(page, page.locator('#search_tools_agent_preset_name'), '');
     const checkbox = page.locator('#search_tools_pre_request_enabled');
     await checkbox.check();
     await expect(checkbox).toBeChecked();

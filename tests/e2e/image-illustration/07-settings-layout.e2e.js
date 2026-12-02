@@ -33,9 +33,10 @@ for (const locale of ['en', 'zh-cn', 'zh-tw']) {
             await page.setViewportSize({ width, height: 844 });
             const rows = await page.locator('#sd_illustration_container .sd_illustration_row').evaluateAll(elements => elements.map(row => {
                 const label = row.querySelector('label');
-                const control = row.querySelector('select, input');
+                const nativeControl = row.querySelector('select, input');
+                const control = row.querySelector('.luker-gpselect-trigger') || nativeControl;
                 return {
-                    id: control.id,
+                    id: nativeControl.id,
                     row: row.getBoundingClientRect().toJSON(),
                     label: label.getBoundingClientRect().toJSON(),
                     control: control.getBoundingClientRect().toJSON(),
