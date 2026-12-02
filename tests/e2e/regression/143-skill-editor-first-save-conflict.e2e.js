@@ -16,6 +16,7 @@ import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI } from '../_lib/page.js';
+import { readCodeEditorText, replaceCodeEditorText } from '../_lib/code-editor.js';
 import { openOrchestratorSkillManager } from '../_lib/ui-orchestrator.js';
 
 let server, mock;
@@ -64,11 +65,11 @@ test.describe('#143 — skill editor first save after an external edit', () => {
         await row.waitFor({ state: 'visible', timeout: 15_000 });
         await row.locator('[data-skill-action="edit"]').click();
 
-        const textarea = page.locator('.popup:visible [data-editor-textarea]').last();
-        await expect(textarea).toHaveValue(SEED, { timeout: 15_000 });
+        const editor = page.locator('.popup:visible [data-editor-code]').last();
+        await expect.poll(() => readCodeEditorText(editor), { timeout: 15_000 }).toBe(SEED);
 
         writeFileSync(lanternLogPath(server.dataRoot), EXTERNAL);
-        await textarea.fill(TYPED);
+        await replaceCodeEditorText(page, editor, TYPED);
         await page.locator('.popup:visible [data-editor-save]').last().click();
 
         await expect(page.locator('#toast-container .toast', { hasText: 'File changed on disk' })).toBeVisible({ timeout: 15_000 });

@@ -2,8 +2,8 @@
  * Inline skill editor.
  *
  * Launched from the Skill Manager panel's "Edit" or "Create new" actions.
- * The popup body is a two-pane layout: a file tree on the left and a
- * <textarea>-based editor on the right. All persistence flows through
+ * The popup body is a two-pane layout: a file tree on the left and a shared
+ * CodeMirror 6 editor on the right. All persistence flows through
  * `context.skills.*`.
  *
  * Save semantics use writeFile + expectedSha256 optimistic locking. The
@@ -13,13 +13,6 @@
  * inline error message instead of a 400 round-trip; the server still
  * validates fully on writeFile, so the client check is purely UX.
  *
- * v1 deliberately keeps the editor simple: plain styled textarea, no
- * markdown preview, no Codemirror, no monaco. Luker's character-editor-assistant
- * studio loads codemirror.bundle.js but only for scripted use; pulling that
- * here would mean async loading for a feature that just needs typing
- * + saving. We leave the upgrade path open (the textarea selector is the
- * only DOM coupling) — a richer editor can swap in later.
- *
  * File-delete: a per-file delete REST endpoint exists (DELETE
  * /api/skills/:scope/:name/file?path=...), exposed as
  * `context.skills.deleteFile`. We surface a "Delete" action per file in
@@ -28,11 +21,12 @@
  * Inline-tested helpers are exported alongside `openSkillEditor`,
  * `openCreateNewSkillFlow` for the test suite (Luker's Jest runs in node
  * without jsdom, so we test the DOM rendering by parsing the produced
- * HTML strings into stub elements).
+ * HTML strings into stub elements and injecting the CodeMirror mount boundary).
  */
 
 import { pickTargetScope as pickTargetScopeShared } from './scope-picker.js';
 import { escapeHtml as esc } from '../lib/html-escape.js';
+import { createCodeEditor } from '../lib/code-editor.js';
 
 // ── Pure helpers (exported for tests) ─────────────────────────────────────
 
@@ -194,27 +188,20 @@ export function buildFileTreeHtml({ files, activePath, t, esc }) {
  * @param {(s:string) => string} opts.t
  * @param {(s:string) => string} opts.esc
  */
-export function buildEditorHtml({ content, path, sha256, t, esc }) {
+export function buildEditorHtml({ path, sha256, t, esc }) {
     if (!path) {
         return `<div class="luker_skill_editor_pane luker_skill_editor_empty">
             <span>${esc(t('Select a file to edit, or click + New file.'))}</span>
         </div>`;
     }
-    // Encode the textarea body — same as Luker's other text-area renderings.
-    // The sha256 is parked on a hidden data attribute so we can read it back
-    // on save without juggling extra closures.
-    const body = String(content || '');
     return `
 <div class="luker_skill_editor_pane">
     <div class="luker_skill_editor_pane_header">
-        <span class="luker_skill_editor_pane_path">${esc(path)}</span>
+        <span class="luker_skill_editor_pane_path" data-editor-pane-path>${esc(path)}</span>
         <span class="luker_skill_editor_pane_sha" data-editor-sha="${esc(sha256 || '')}" data-editor-path="${esc(path)}"></span>
         <span class="menu_button menu_button_small" data-editor-save>${esc(t('Save'))}</span>
     </div>
-    <textarea
-        class="text_pole luker_skill_editor_textarea"
-        data-editor-textarea
-        spellcheck="false">${esc(body)}</textarea>
+    <div class="luker_skill_editor_cm" data-editor-code></div>
     <div class="luker_skill_editor_pane_footer">
         <span class="luker_skill_editor_hint">${esc(t('Ctrl/Cmd+S to save'))}</span>
         <span class="luker_skill_editor_validate" data-editor-validate></span>
@@ -260,9 +247,10 @@ function formatScopeLabel(scope, t = (s) => s) {
  * @param {(s:string) => string} [opts.t]
  * @param {() => void} [opts.onChange] - invoked after each successful save
  *   so the parent panel can refresh its list (e.g. updated description).
+ * @param {typeof createCodeEditor} [opts.createEditor] - mount boundary override for Node unit tests
  * @returns {Promise<void>}
  */
-export async function openSkillEditor({ context, scope, name, t = (s) => s, onChange } = {}) {
+export async function openSkillEditor({ context, scope, name, t = (s) => s, onChange, createEditor = createCodeEditor } = {}) {
     if (!context || !context.skills) {
         throw new Error('openSkillEditor: context.skills missing');
     }
@@ -270,9 +258,22 @@ export async function openSkillEditor({ context, scope, name, t = (s) => s, onCh
     const state = {
         files: [],
         activePath: null,
+        currentContent: '',
         sha256: '',
         mountId: `luker_skill_editor_${Date.now()}`,
+        editorHandle: null,
+        editorMountPromise: null,
+        editorAbort: null,
+        closed: false,
     };
+
+    function destroyEditor() {
+        state.editorAbort?.abort();
+        state.editorAbort = null;
+        state.editorHandle?.destroy();
+        state.editorHandle = null;
+        state.editorMountPromise = null;
+    }
 
     const initialHtml = `<div id="${state.mountId}"></div>`;
     const title = `${t('Edit skill')}: ${name} (${formatScopeLabel(scope, t)})`;
@@ -282,20 +283,93 @@ export async function openSkillEditor({ context, scope, name, t = (s) => s, onCh
         wider: true,
         large: true,
         allowVerticalScrolling: true,
+        onClose: () => {
+            state.closed = true;
+            destroyEditor();
+        },
     });
 
-    function render() {
+    function render({ syncEditorContent = false } = {}) {
+        if (state.closed) return;
         const mount = document.getElementById(state.mountId);
         if (!mount) return;
+
+        // Reuse the mounted CodeMirror instance across file switches, renames,
+        // and file-list updates so editing stays flicker-free.
+        const treeSlot = mount.querySelector('[data-editor-tree-slot]');
+        const codeSlot = mount.querySelector('[data-editor-code]');
+        if (state.activePath && treeSlot && codeSlot && (state.editorHandle || state.editorMountPromise)) {
+            treeSlot.innerHTML = buildFileTreeHtml({ files: state.files, activePath: state.activePath, t, esc });
+            bindTreeEvents(treeSlot, mount);
+            const pathEl = mount.querySelector('[data-editor-pane-path]');
+            if (pathEl) pathEl.textContent = state.activePath;
+            const shaEl = mount.querySelector('[data-editor-sha]');
+            if (shaEl) {
+                shaEl.setAttribute('data-editor-sha', state.sha256 || '');
+                shaEl.setAttribute('data-editor-path', state.activePath);
+            }
+            if (syncEditorContent) {
+                const targetContent = state.currentContent || '';
+                const targetPath = state.activePath;
+                const applyToHandle = (handle) => {
+                    if (!handle || state.closed) return;
+                    handle.setValue(targetContent, { resetHistory: true });
+                    handle.setLanguage({ filePath: targetPath });
+                };
+                if (state.editorHandle) {
+                    applyToHandle(state.editorHandle);
+                } else if (state.editorMountPromise) {
+                    void state.editorMountPromise.then(applyToHandle);
+                }
+            }
+            return;
+        }
+
+        destroyEditor();
+
         // Two-pane layout — the luker-studio root class lets the design
         // tokens cascade in (sidebar tree + large editor pane).
         mount.innerHTML = `
 <div class="luker_skill_editor luker-studio">
-    ${buildFileTreeHtml({ files: state.files, activePath: state.activePath, t, esc })}
+    <div class="luker_skill_editor_tree_slot" data-editor-tree-slot>${buildFileTreeHtml({ files: state.files, activePath: state.activePath, t, esc })}</div>
     ${buildEditorHtml({ content: state.currentContent || '', path: state.activePath, sha256: state.sha256, t, esc })}
 </div>
         `;
         bindEvents(mount);
+
+        if (state.activePath) {
+            const nextCodeSlot = mount.querySelector('[data-editor-code]');
+            if (nextCodeSlot) {
+                const controller = new AbortController();
+                state.editorAbort = controller;
+                state.editorMountPromise = createEditor(nextCodeSlot, {
+                    value: state.currentContent || '',
+                    filePath: state.activePath,
+                    tabSize: 4,
+                    ariaLabel: state.activePath,
+                    signal: controller.signal,
+                    onSave: () => {
+                        void saveActive();
+                    },
+                }).then((handle) => {
+                    if (!handle || state.closed || controller.signal.aborted) {
+                        handle?.destroy();
+                        return null;
+                    }
+                    state.editorHandle = handle;
+                    return handle;
+                }).catch((err) => {
+                    if (state.closed || controller.signal.aborted) return null;
+                    if (state.editorAbort === controller) {
+                        state.editorAbort = null;
+                        state.editorMountPromise = null;
+                    }
+                    console.error('[skill-editor] Failed to mount CodeMirror:', err);
+                    toast(t('Failed to load code editor: ${0}').replace('${0}', err?.message || String(err)), 'error');
+                    return null;
+                });
+            }
+        }
     }
 
     async function refreshFiles() {
@@ -321,11 +395,13 @@ export async function openSkillEditor({ context, scope, name, t = (s) => s, onCh
         }
     }
 
-    async function saveActive(mount) {
+    async function saveActive() {
         if (!state.activePath) return;
-        const textarea = mount.querySelector('[data-editor-textarea]');
-        if (!textarea) return;
-        const content = String(textarea.value || '');
+        if (!state.editorHandle && state.editorMountPromise) {
+            await state.editorMountPromise;
+        }
+        if (!state.editorHandle) return;
+        const content = String(state.editorHandle.getValue() || '');
 
         // Client-side frontmatter check for SKILL.md. The server validates
         // canonically; this is purely a fast-fail for the user.
@@ -387,15 +463,14 @@ export async function openSkillEditor({ context, scope, name, t = (s) => s, onCh
             toast(t('Created ${0}').replace('${0}', check.path), 'success');
             await refreshFiles();
             await loadFile(check.path);
-            render();
+            render({ syncEditorContent: true });
             if (typeof onChange === 'function') {
                 try { onChange(); } catch { /* swallow */ }
             }
         } catch (e) {
             toast(t('Create failed: ${0}').replace('${0}', e?.message || String(e)), 'error');
+            if (mount) render();
         }
-        // Re-render either way (active path may have changed)
-        if (mount) render();
     }
 
     async function deleteFile(path) {
@@ -413,13 +488,15 @@ export async function openSkillEditor({ context, scope, name, t = (s) => s, onCh
         try {
             await context.skills.deleteFile({ scope, name, path });
             toast(t('Deleted ${0}').replace('${0}', path), 'success');
+            let switched = false;
             // If the deleted file was active, fall back to SKILL.md.
             if (state.activePath === path) {
                 state.activePath = 'SKILL.md';
                 await loadFile('SKILL.md');
+                switched = true;
             }
             await refreshFiles();
-            render();
+            render({ syncEditorContent: switched });
             if (typeof onChange === 'function') {
                 try { onChange(); } catch { /* swallow */ }
             }
@@ -453,13 +530,18 @@ export async function openSkillEditor({ context, scope, name, t = (s) => s, onCh
             toast(t('Renamed: ${0} -> ${1}')
                 .replace('${0}', path)
                 .replace('${1}', check.path), 'success');
+            let renamedActive = false;
             // If the renamed file was active, follow it.
             if (state.activePath === path) {
                 state.activePath = check.path;
                 state.sha256 = r?.sha256 || '';
+                renamedActive = true;
             }
             await refreshFiles();
             render();
+            if (renamedActive && state.editorHandle) {
+                state.editorHandle.setLanguage({ filePath: check.path });
+            }
             if (typeof onChange === 'function') {
                 try { onChange(); } catch { /* swallow */ }
             }
@@ -468,27 +550,25 @@ export async function openSkillEditor({ context, scope, name, t = (s) => s, onCh
         }
     }
 
-    function bindEvents(root) {
+    function bindTreeEvents(treeRoot, root) {
         // File-tree clicks: open file in editor (but not the action buttons).
-        root.querySelectorAll('[data-file-path]').forEach((el) => {
+        treeRoot.querySelectorAll('[data-file-path]').forEach((el) => {
             el.addEventListener('click', async (ev) => {
                 ev.preventDefault();
                 const path = el.getAttribute('data-file-path');
                 if (!path) return;
-                // If user clicked an inline action glyph, let its own
-                // listener handle it instead of opening the file.
                 if (ev.target && ev.target.getAttribute) {
                     const act = ev.target.getAttribute('data-editor-action');
                     if (act === 'delete-file' || act === 'rename-file') return;
                 }
                 if (path === state.activePath) return;
                 await loadFile(path);
-                render();
+                render({ syncEditorContent: true });
             });
         });
 
         // Per-file delete glyph.
-        root.querySelectorAll('[data-editor-action="delete-file"]').forEach((el) => {
+        treeRoot.querySelectorAll('[data-editor-action="delete-file"]').forEach((el) => {
             el.addEventListener('click', async (ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
@@ -500,14 +580,10 @@ export async function openSkillEditor({ context, scope, name, t = (s) => s, onCh
         });
 
         // Per-file rename glyph.
-        root.querySelectorAll('[data-editor-action="rename-file"]').forEach((el) => {
+        treeRoot.querySelectorAll('[data-editor-action="rename-file"]').forEach((el) => {
             el.addEventListener('click', async (ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
-                // The glyph itself carries data-file-path so we don't have
-                // to walk up — the .closest('[data-file-path]') ancestor
-                // would resolve to the row, which also works. Use the
-                // glyph's own attribute to keep the contract explicit.
                 const path = el.getAttribute('data-file-path')
                     || el.closest('[data-file-path]')?.getAttribute('data-file-path');
                 if (!path) return;
@@ -516,31 +592,25 @@ export async function openSkillEditor({ context, scope, name, t = (s) => s, onCh
         });
 
         // "+ New file"
-        const newFileBtn = root.querySelector('[data-editor-action="new-file"]');
+        const newFileBtn = treeRoot.querySelector('[data-editor-action="new-file"]');
         if (newFileBtn) {
             newFileBtn.addEventListener('click', async (ev) => {
                 ev.preventDefault();
                 await createNewFile(root);
             });
         }
+    }
+
+    function bindEvents(root) {
+        const treeSlot = root.querySelector('[data-editor-tree-slot]') || root;
+        bindTreeEvents(treeSlot, root);
 
         // Save
         const saveBtn = root.querySelector('[data-editor-save]');
         if (saveBtn) {
             saveBtn.addEventListener('click', async (ev) => {
                 ev.preventDefault();
-                await saveActive(root);
-            });
-        }
-
-        // Ctrl/Cmd+S
-        const textarea = root.querySelector('[data-editor-textarea]');
-        if (textarea) {
-            textarea.addEventListener('keydown', async (ev) => {
-                if ((ev.ctrlKey || ev.metaKey) && (ev.key === 's' || ev.code === 'KeyS')) {
-                    if (ev.preventDefault) ev.preventDefault();
-                    await saveActive(root);
-                }
+                await saveActive();
             });
         }
     }
@@ -555,7 +625,12 @@ export async function openSkillEditor({ context, scope, name, t = (s) => s, onCh
         render();
     });
 
-    await popupPromise;
+    try {
+        await popupPromise;
+    } finally {
+        state.closed = true;
+        destroyEditor();
+    }
 }
 
 /**

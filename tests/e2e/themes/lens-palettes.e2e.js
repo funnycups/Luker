@@ -4,6 +4,7 @@ import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI } from '../_lib/page.js';
+import { expectCodeEditorReadOnly, readCodeEditorText, replaceCodeEditorText } from '../_lib/code-editor.js';
 
 let server;
 
@@ -366,7 +367,8 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
         deleteDisabled: true,
     });
     await expect(page.locator('#customCSS_builtin_notice')).toBeVisible();
-    await expect(page.locator('#customCSS')).toBeDisabled();
+    const customCssEditor = page.locator('#customCSS');
+    await expectCodeEditorReadOnly(customCssEditor, true);
 
     // Verify settings.json on disk does NOT duplicate custom_css or palettes
     await page.waitForTimeout(1200);
@@ -384,7 +386,7 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     await page.locator('#ui_preset_derive_button').click();
     await expect(page.locator('#themes')).toHaveValue('Lens (Custom)');
     await expect(page.locator('#customCSS_builtin_notice')).toBeHidden();
-    await expect(page.locator('#customCSS')).toBeEnabled();
+    await expectCodeEditorReadOnly(customCssEditor, false);
 
     const derivedState = await page.evaluate(() => ({
         hasBuiltinLink: Boolean(document.getElementById('builtin-theme-style')),
@@ -405,11 +407,11 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     expect(derivedOnDisk.builtin_stylesheet).toBeUndefined();
     expect(derivedOnDisk.custom_css.length).toBeGreaterThan(10000);
 
-    // Edit Custom CSS via real textarea input -> writes via /api/themes/patch, NEVER settings.json
+    // Edit Custom CSS via real CodeMirror input -> writes via /api/themes/patch, NEVER settings.json
     const patchPromise = page.waitForResponse((res) => res.url().includes('/api/themes/patch') && res.status() === 200);
     const markerRule = '\n/* e2e-marker */ #send_form { --e2e-theme-patch: 42px; }';
-    const currentCss = await page.locator('#customCSS').inputValue();
-    await page.locator('#customCSS').fill(currentCss + markerRule);
+    const currentCss = await readCodeEditorText(customCssEditor);
+    await replaceCodeEditorText(page, customCssEditor, currentCss + markerRule);
     await patchPromise;
 
     const updatedOnDisk = JSON.parse(fs.readFileSync(derivedPath, 'utf8'));
@@ -431,7 +433,7 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     await expect(page.locator('#themes')).toHaveValue('Lens Independent Fork');
 
     const forkPatchPromise = page.waitForResponse((res) => res.url().includes('/api/themes/patch') && res.status() === 200);
-    await page.locator('#customCSS').fill('/* fork only */ #send_form { --e2e-fork-only: 99px; }');
+    await replaceCodeEditorText(page, customCssEditor, '/* fork only */ #send_form { --e2e-fork-only: 99px; }');
     await forkPatchPromise;
 
     // Original user theme must remain completely untouched

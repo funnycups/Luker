@@ -46,6 +46,7 @@
     <link rel="stylesheet" type="text/css" href="css/world-info.css">
     <link rel="stylesheet" type="text/css" href="css/extensions-panel.css">
     <link rel="stylesheet" type="text/css" href="css/luker-studio.css">
+    <link rel="stylesheet" type="text/css" href="css/code-editor.css">
     <link rel="stylesheet" type="text/css" href="css/luker-tabs.css">
     <link rel="stylesheet" type="text/css" href="css/luker-manage-bound-presets.css">
     <link rel="stylesheet" type="text/css" href="css/select2-overrides.css">
@@ -5670,7 +5671,7 @@
                             <div id="CustomCSS-block" class="flex-container flexFlowColumn">
                                 <h4 class="title_restorable" title="Apply a custom CSS style to all of the ST GUI." data-i18n="[title]Apply a custom CSS style to all of the ST GUI">
                                     <span data-i18n="Custom CSS">Custom CSS</span>
-                                    <i class="editor_maximize fa-solid fa-maximize right_menu_button" data-for="customCSS" title="Expand the editor" data-i18n="[title]Expand the editor"></i>
+                                    <i id="customCSS_maximize" class="custom_css_maximize fa-solid fa-maximize right_menu_button" data-for="customCSS" title="Expand the editor" data-i18n="[title]Expand the editor"></i>
                                 </h4>
                                 <div id="customCSS_builtin_notice" class="flex-container flexFlowColumn gap5 displayNone">
                                     <small class="text_muted" data-i18n="Built-in theme styles are read-only and stay updated with Luker. Create an editable copy to customize CSS.">Built-in theme styles are read-only and stay updated with Luker. Create an editable copy to customize CSS.</small>
@@ -5680,7 +5681,7 @@
                                     </div>
                                 </div>
                                 <div id="CustomCSS-textAreaBlock" class="flex-container flexnowrap alignitemscenter">
-                                    <textarea id="customCSS" class="text_pole margin0 margin-r5 textarea_compact monospace" rows="8"></textarea>
+                                    <div id="customCSS" class="luker_custom_css_editor margin0 margin-r5" data-code-editor="css" role="region" aria-label="Custom CSS"></div>
                                 </div>
                             </div>
                         </div>

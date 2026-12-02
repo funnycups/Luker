@@ -19,6 +19,7 @@ import { sendAIMessage, TOOL_NAMES } from './ai-chat.js';
 import { fetchFileList, fetchFileContent, saveFileContent } from './file-api.js';
 import { parseCardAppFilePath } from './file-path.js';
 import { escapeHtml } from '../../../lib/html-escape.js';
+import { createCodeEditor } from '../../../lib/code-editor.js';
 import { i18n as t, i18nFormat as tFormat } from '../i18n.js';
 import {
     createImageAttachmentTray,
@@ -117,8 +118,7 @@ let fileList = [];
 
 // CodeMirror 6 state
 let cmEditor = null;
-let cmModules = null;
-let cmLanguageCompartment = null;
+let cmMountAbort = null;
 
 // AI chat state
 let conversationMessages = [];
@@ -361,45 +361,10 @@ async function ensureSkeletonFiles(charId) {
 // ==================== CodeMirror 6 ====================
 
 /**
- * Lazily load the CodeMirror 6 bundle.
- * @returns {Promise<object>} The CM6 module exports
- */
-async function loadCM6() {
-    if (cmModules) return cmModules;
-    cmModules = await import('/codemirror.bundle.js');
-    return cmModules;
-}
-
-/**
- * Get the CM6 language extension for a file path.
- * @param {string} filePath
- * @returns {object} CM6 language extension
- */
-function getLanguageForFile(filePath) {
-    if (!cmModules) return [];
-    const ext = (filePath || '').split('.').pop()?.toLowerCase();
-    switch (ext) {
-        case 'js': case 'mjs': case 'jsx': case 'ts': case 'tsx':
-            return cmModules.javascript({ jsx: ext === 'jsx' || ext === 'tsx', typescript: ext === 'ts' || ext === 'tsx' });
-        case 'css':
-            return cmModules.css();
-        case 'html': case 'htm': case 'svg':
-            return cmModules.html();
-        case 'json':
-            return cmModules.json();
-        case 'md': case 'markdown':
-            return cmModules.markdown();
-        default:
-            return [];
-    }
-}
-
-/**
  * Create a completion source for CardApp ctx API.
- * @param {object} cm - CM6 modules
  * @returns {function} Completion source function
  */
-function createCtxCompletionSource(cm) {
+function createCtxCompletionSource() {
     const ctxCompletions = [
         { label: 'ctx.sendMessage', type: 'method', info: 'Send a message (triggers AI response)', detail: '(text: string, options?: object) => void' },
         { label: 'ctx.executeSlashCommand', type: 'method', info: 'Execute a slash command', detail: '(command: string) => void' },
@@ -451,84 +416,30 @@ function createCtxCompletionSource(cm) {
 }
 
 /**
- * Create a CM6 editor instance in the given container.
+ * Create a CM6 editor instance in the given container via Luker's shared platform wrapper.
  * @param {HTMLElement} container
  * @param {string} content
  * @param {string} filePath
  */
 async function createCMEditor(container, content = '', filePath = '') {
-    const cm = await loadCM6();
-    cmLanguageCompartment = new cm.Compartment();
-
-    const lukerTheme = cm.EditorView.theme({
-        '&': {
-            height: '100%',
-            fontSize: '13px',
-        },
-        '.cm-scroller': {
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-            overflow: 'auto',
-        },
-        '.cm-gutters': {
-            borderRight: '1px solid var(--SmartThemeBorderColor, #333)',
-            backgroundColor: 'color-mix(in oklab, var(--SmartThemeBlurTintColor, #1e1e1e) 90%, transparent)',
-        },
-        '.cm-activeLineGutter': {
-            backgroundColor: 'color-mix(in oklab, var(--SmartThemeBodyColor, #fff) 12%, transparent)',
-        },
-        '.cm-activeLine': {
-            backgroundColor: 'color-mix(in oklab, var(--SmartThemeBodyColor, #fff) 6%, transparent)',
-        },
-        '.cm-selectionBackground': {
-            backgroundColor: 'color-mix(in oklab, var(--SmartThemeBodyColor, #fff) 18%, transparent) !important',
-        },
-        '&.cm-focused .cm-cursor': {
-            borderLeftColor: 'var(--SmartThemeBodyColor, #fff)',
-        },
-    }, { dark: true });
-
-    const extensions = [
-        cm.lineNumbers(),
-        cm.highlightActiveLineGutter(),
-        cm.highlightSpecialChars(),
-        cm.history(),
-        cm.foldGutter(),
-        cm.drawSelection(),
-        cm.dropCursor(),
-        cm.EditorState.allowMultipleSelections.of(true),
-        cm.indentOnInput(),
-        cm.syntaxHighlighting(cm.defaultHighlightStyle, { fallback: true }),
-        cm.bracketMatching(),
-        cm.closeBrackets(),
-        cm.autocompletion(),
-        cm.EditorState.languageData.of(() => [{ autocomplete: createCtxCompletionSource(cm) }]),
-        cm.rectangularSelection(),
-        cm.crosshairCursor(),
-        cm.highlightActiveLine(),
-        cm.highlightSelectionMatches(),
-        cm.keymap.of([
-            ...cm.closeBracketsKeymap,
-            ...cm.defaultKeymap,
-            ...cm.searchKeymap,
-            ...cm.historyKeymap,
-            ...cm.foldKeymap,
-            ...cm.completionKeymap,
-            ...cm.lintKeymap,
-            cm.indentWithTab,
-        ]),
-        cmLanguageCompartment.of(getLanguageForFile(filePath)),
-        cm.oneDark,
-        lukerTheme,
-        cm.EditorView.lineWrapping,
-    ];
-
-    cmEditor = new cm.EditorView({
-        state: cm.EditorState.create({
-            doc: content,
-            extensions,
-        }),
-        parent: container,
+    destroyCMEditor();
+    const controller = new AbortController();
+    cmMountAbort = controller;
+    const handle = await createCodeEditor(container, {
+        value: content,
+        filePath,
+        tabSize: 2,
+        theme: 'auto',
+        signal: controller.signal,
+        extraExtensions: (cm) => [
+            cm.EditorState.languageData.of(() => [{ autocomplete: createCtxCompletionSource() }]),
+        ],
     });
+    if (!handle || controller.signal.aborted) {
+        handle?.destroy();
+        return;
+    }
+    cmEditor = handle;
 }
 
 /**
@@ -538,15 +449,8 @@ async function createCMEditor(container, content = '', filePath = '') {
  */
 function setCMContent(content, filePath = '') {
     if (!cmEditor) return;
-    cmEditor.dispatch({
-        changes: { from: 0, to: cmEditor.state.doc.length, insert: content },
-    });
-    // Update language mode if file changed
-    if (cmLanguageCompartment && cmModules) {
-        cmEditor.dispatch({
-            effects: cmLanguageCompartment.reconfigure(getLanguageForFile(filePath)),
-        });
-    }
+    cmEditor.setValue(content, { resetHistory: true });
+    cmEditor.setLanguage({ filePath });
 }
 
 /**
@@ -555,18 +459,19 @@ function setCMContent(content, filePath = '') {
  */
 function getCMContent() {
     if (!cmEditor) return '';
-    return cmEditor.state.doc.toString();
+    return cmEditor.getValue();
 }
 
 /**
  * Destroy the CM6 editor instance.
  */
 function destroyCMEditor() {
+    cmMountAbort?.abort();
+    cmMountAbort = null;
     if (cmEditor) {
         cmEditor.destroy();
         cmEditor = null;
     }
-    cmLanguageCompartment = null;
 }
 
 // ==================== UI ====================
@@ -862,122 +767,127 @@ export async function openCardAppStudio(charId) {
     currentAvatar = String(currentCharacter?.avatar || '').trim();
     isStudioOpen = true;
 
-    // Ensure skeleton files exist
-    await ensureSkeletonFiles(charId);
-
-    // Load file list
-    fileList = await fetchFileList(charId);
-
-    // Inject CSS
-    if (!document.getElementById('card-app-studio-style')) {
-        const link = document.createElement('link');
-        link.id = 'card-app-studio-style';
-        link.rel = 'stylesheet';
-        link.href = '/scripts/extensions/character-editor-assistant/studio/studio.css';
-        document.head.appendChild(link);
-    }
-
-    // Create panels
-    const leftPanel = document.createElement('div');
-    leftPanel.innerHTML = buildLeftPanelHtml();
-    document.body.appendChild(leftPanel.firstElementChild);
-
-    const rightPanel = document.createElement('div');
-    rightPanel.innerHTML = buildRightPanelHtml();
-    document.body.appendChild(rightPanel.firstElementChild);
-
-    // Mobile tab bar (CSS @media decides whether it's visible)
-    const mobileTabs = document.createElement('div');
-    mobileTabs.innerHTML = buildMobileTabsHtml();
-    document.body.appendChild(mobileTabs.firstElementChild);
-
-    // Sync auto-apply checkbox from persisted settings
-    const autoApplyEl = document.querySelector('[data-studio-toggle="auto-apply"]');
-    if (autoApplyEl) autoApplyEl.checked = isAutoApplyEnabled();
-
-    // Add body class for margin adjustment
-    document.body.classList.add('card-app-studio-active');
-
-    // Render file list
-    const fileListEl = document.querySelector('[data-studio-file-list]');
-    if (fileListEl) renderFileList(fileListEl);
-
-    // Initialize CodeMirror 6 editor
-    const codeContainer = document.querySelector('[data-studio-code]');
-    if (codeContainer) {
-        await createCMEditor(codeContainer, '', '');
-    }
-
-    // Open first file
-    const firstFile = fileList.find(f => f.type === 'file');
-    if (firstFile) {
-        await openFile(firstFile.path);
-    }
-
-    // Load or create session
-    let sessions = [];
     try {
-        sessions = await loadAllSessions();
-    } catch (err) {
-        console.error(`[${MODULE_NAME}] Failed to load sessions on open:`, err);
-        if (typeof toastr !== 'undefined') {
-            toastr.error(tFormat('Load failed: ${0}', err?.message || String(err)));
-        }
-    }
-    if (sessions.length > 0) {
-        // Load most recent session
-        sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-        currentSessionId = sessions[0].id;
-        conversationMessages = sessions[0].messages || [];
-    } else {
-        // Create new session
-        currentSessionId = generateSessionId();
-        conversationMessages = [];
-    }
+        // Ensure skeleton files exist
+        await ensureSkeletonFiles(charId);
 
-    // Render persisted messages in chat
-    const chatEl = document.querySelector('[data-studio-chat]');
-    if (chatEl && conversationMessages.length > 0) {
-        for (const msg of conversationMessages) {
-            if (msg.role === 'user') {
-                renderChatMessage('user', msg.content, null, msg.attachments);
-            } else if (msg.role === 'assistant' && msg.content) {
-                renderChatMessage('assistant', msg.content);
+        // Load file list
+        fileList = await fetchFileList(charId);
+
+        // Inject CSS
+        if (!document.getElementById('card-app-studio-style')) {
+            const link = document.createElement('link');
+            link.id = 'card-app-studio-style';
+            link.rel = 'stylesheet';
+            link.href = '/scripts/extensions/character-editor-assistant/studio/studio.css';
+            document.head.appendChild(link);
+        }
+
+        // Create panels
+        const leftPanel = document.createElement('div');
+        leftPanel.innerHTML = buildLeftPanelHtml();
+        document.body.appendChild(leftPanel.firstElementChild);
+
+        const rightPanel = document.createElement('div');
+        rightPanel.innerHTML = buildRightPanelHtml();
+        document.body.appendChild(rightPanel.firstElementChild);
+
+        // Mobile tab bar (CSS @media decides whether it's visible)
+        const mobileTabs = document.createElement('div');
+        mobileTabs.innerHTML = buildMobileTabsHtml();
+        document.body.appendChild(mobileTabs.firstElementChild);
+
+        // Sync auto-apply checkbox from persisted settings
+        const autoApplyEl = document.querySelector('[data-studio-toggle="auto-apply"]');
+        if (autoApplyEl) autoApplyEl.checked = isAutoApplyEnabled();
+
+        // Add body class for margin adjustment
+        document.body.classList.add('card-app-studio-active');
+
+        // Render file list
+        const fileListEl = document.querySelector('[data-studio-file-list]');
+        if (fileListEl) renderFileList(fileListEl);
+
+        // Initialize CodeMirror 6 editor
+        const codeContainer = document.querySelector('[data-studio-code]');
+        if (codeContainer) {
+            await createCMEditor(codeContainer, '', '');
+        }
+
+        // Open first file
+        const firstFile = fileList.find(f => f.type === 'file');
+        if (firstFile) {
+            await openFile(firstFile.path);
+        }
+
+        // Load or create session
+        let sessions = [];
+        try {
+            sessions = await loadAllSessions();
+        } catch (err) {
+            console.error(`[${MODULE_NAME}] Failed to load sessions on open:`, err);
+            if (typeof toastr !== 'undefined') {
+                toastr.error(tFormat('Load failed: ${0}', err?.message || String(err)));
             }
         }
-    }
-
-    // Mount shared image attachment tray onto the CardApp Studio composer
-    const composerEl = document.querySelector(`#${STUDIO_PANEL_LEFT_ID} .card-app-studio-composer`);
-    const studioInputEl = composerEl?.querySelector('[data-studio-input]');
-    const actionsEl = composerEl?.querySelector('.card-app-studio-composer-actions');
-    if (composerEl && studioInputEl) {
-        attachmentTray?.destroy();
-        attachmentTray = createImageAttachmentTray({
-            composerEl,
-            textareaEl: studioInputEl,
-            buttonClass: 'card-app-studio-att-btn',
-            onError: (msg) => {
-                if (typeof toastr !== 'undefined') toastr.error(msg);
-            },
-        });
-        composerEl.insertBefore(attachmentTray.trayEl, studioInputEl);
-        if (actionsEl) {
-            actionsEl.insertBefore(attachmentTray.fileInput, actionsEl.firstChild);
-            actionsEl.insertBefore(attachmentTray.attachButton, actionsEl.firstChild);
+        if (sessions.length > 0) {
+            // Load most recent session
+            sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            currentSessionId = sessions[0].id;
+            conversationMessages = sessions[0].messages || [];
         } else {
-            composerEl.appendChild(attachmentTray.fileInput);
-            composerEl.appendChild(attachmentTray.attachButton);
+            // Create new session
+            currentSessionId = generateSessionId();
+            conversationMessages = [];
         }
+
+        // Render persisted messages in chat
+        const chatEl = document.querySelector('[data-studio-chat]');
+        if (chatEl && conversationMessages.length > 0) {
+            for (const msg of conversationMessages) {
+                if (msg.role === 'user') {
+                    renderChatMessage('user', msg.content, null, msg.attachments);
+                } else if (msg.role === 'assistant' && msg.content) {
+                    renderChatMessage('assistant', msg.content);
+                }
+            }
+        }
+
+        // Mount shared image attachment tray onto the CardApp Studio composer
+        const composerEl = document.querySelector(`#${STUDIO_PANEL_LEFT_ID} .card-app-studio-composer`);
+        const studioInputEl = composerEl?.querySelector('[data-studio-input]');
+        const actionsEl = composerEl?.querySelector('.card-app-studio-composer-actions');
+        if (composerEl && studioInputEl) {
+            attachmentTray?.destroy();
+            attachmentTray = createImageAttachmentTray({
+                composerEl,
+                textareaEl: studioInputEl,
+                buttonClass: 'card-app-studio-att-btn',
+                onError: (msg) => {
+                    if (typeof toastr !== 'undefined') toastr.error(msg);
+                },
+            });
+            composerEl.insertBefore(attachmentTray.trayEl, studioInputEl);
+            if (actionsEl) {
+                actionsEl.insertBefore(attachmentTray.fileInput, actionsEl.firstChild);
+                actionsEl.insertBefore(attachmentTray.attachButton, actionsEl.firstChild);
+            } else {
+                composerEl.appendChild(attachmentTray.fileInput);
+                composerEl.appendChild(attachmentTray.attachButton);
+            }
+        }
+
+        // Load history
+        renderHistory();
+
+        // Bind events
+        bindStudioEvents();
+
+        console.log(`[${MODULE_NAME}] Studio opened for ${charId}`);
+    } catch (err) {
+        await closeCardAppStudio();
+        throw err;
     }
-
-    // Load history
-    renderHistory();
-
-    // Bind events
-    bindStudioEvents();
-
-    console.log(`[${MODULE_NAME}] Studio opened for ${charId}`);
 }
 
 async function closeCardAppStudio() {

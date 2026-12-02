@@ -10,6 +10,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Unified the config.yaml editor, announcement Markdown editor, theme custom CSS editor, inline skill editor, orchestrator custom tool editor, Memory Graph raw JSON editor, and CardApp Studio onto a shared CodeMirror 6 editor with syntax highlighting, search and replace, folding, and theme synchronization.
 - Removed the branch restriction on Git updates and resolved the target remote and local branch dynamically.
 
 ### Presets

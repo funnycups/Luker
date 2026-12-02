@@ -1,0 +1,152 @@
+/* Shared styles for Luker's platform CodeMirror 6 wrapper (`public/scripts/lib/code-editor.js`). */
+
+.luker-cm-host {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    box-sizing: border-box;
+    border-radius: 6px;
+    overflow: hidden;
+    border: 1px solid var(--luker-cm-border, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14)));
+    text-align: left;
+}
+
+.luker-cm-host .cm-editor {
+    flex: 1 1 auto;
+    height: 100%;
+    min-height: 0;
+    outline: none;
+}
+
+.luker-cm-host .cm-editor.cm-focused {
+    outline: none;
+}
+
+.luker-cm-host:focus-within {
+    border-color: var(--luker-cm-focus, var(--SmartThemeQuoteColor, #4f8cff));
+}
+
+.luker-cm-host.is-readonly {
+    opacity: 0.72;
+}
+
+.luker-cm-host.is-readonly .cm-cursor,
+.luker-cm-host.is-readonly .cm-dropCursor {
+    display: none !important;
+}
+
+.luker-cm-host .cm-scroller {
+    -webkit-overflow-scrolling: touch;
+}
+
+/* Search & Replace panel — dark mode default */
+.luker-cm-host .cm-panels {
+    background-color: var(--luker-cm-panel-bg, #232730);
+    color: var(--luker-cm-panel-fg, #e5e7eb);
+    border-color: var(--luker-cm-border, rgba(255, 255, 255, 0.14));
+}
+
+.luker-cm-host .cm-panel.cm-search {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 28px 6px 8px;
+    font-family: var(--mainFontFamily, system-ui, -apple-system, sans-serif);
+    font-size: 12px;
+}
+
+.luker-cm-host .cm-panel.cm-search br {
+    flex-basis: 100%;
+    height: 0;
+}
+
+.luker-cm-host .cm-panel.cm-search input.cm-textfield {
+    background-color: rgba(0, 0, 0, 0.25);
+    color: inherit;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 4px;
+    padding: 3px 7px;
+    font-size: 12px;
+    min-width: 140px;
+}
+
+.luker-cm-host .cm-panel.cm-search input.cm-textfield:focus {
+    outline: 1px solid var(--luker-cm-focus, #60a5fa);
+    border-color: var(--luker-cm-focus, #60a5fa);
+}
+
+.luker-cm-host .cm-panel.cm-search button.cm-button {
+    background-image: none;
+    background-color: rgba(255, 255, 255, 0.08);
+    color: inherit;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 4px;
+    padding: 3px 8px;
+    font-size: 12px;
+    cursor: pointer;
+    text-transform: none;
+}
+
+.luker-cm-host .cm-panel.cm-search button.cm-button:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+.luker-cm-host .cm-panel.cm-search label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+    font-size: 12px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.luker-cm-host .cm-panel.cm-search button[name="close"] {
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    background: transparent;
+    border: none;
+    color: inherit;
+    opacity: 0.7;
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+    padding: 2px 5px;
+}
+
+.luker-cm-host .cm-panel.cm-search button[name="close"]:hover {
+    opacity: 1;
+}
+
+/* Search & Replace panel — light mode */
+.luker-cm-host[data-cm-theme="light"] {
+    border-color: var(--luker-cm-border, rgba(15, 23, 42, 0.16));
+}
+
+.luker-cm-host[data-cm-theme="light"] .cm-panels {
+    background-color: var(--luker-cm-panel-bg, #f3f4f6);
+    color: var(--luker-cm-panel-fg, #1f2937);
+    border-color: var(--luker-cm-border, rgba(15, 23, 42, 0.14));
+}
+
+.luker-cm-host[data-cm-theme="light"] .cm-panel.cm-search input.cm-textfield {
+    background-color: #ffffff;
+    color: #111827;
+    border-color: rgba(15, 23, 42, 0.22);
+}
+
+.luker-cm-host[data-cm-theme="light"] .cm-panel.cm-search button.cm-button {
+    background-color: #ffffff;
+    color: #1f2937;
+    border-color: rgba(15, 23, 42, 0.2);
+}
+
+.luker-cm-host[data-cm-theme="light"] .cm-panel.cm-search button.cm-button:hover {
+    background-color: #e5e7eb;
+}

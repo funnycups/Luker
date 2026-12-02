@@ -24,14 +24,12 @@ const Popup = __ctx.Popup;
 const POPUP_TYPE = __ctx.POPUP_TYPE;
 const POPUP_RESULT = __ctx.POPUP_RESULT;
 import { escapeHtml as esc } from '../../lib/html-escape.js';
+import { createCodeEditor } from '../../lib/code-editor.js';
 import { compileCustomToolBody, isValidCustomToolName } from './custom-tools-sanitize.js';
 
 function buildPopupHtml(initial, t) {
     const v = initial && typeof initial === 'object' ? initial : {};
     const title = t(initial ? 'Edit custom tool' : 'Add custom tool');
-    const parametersRendered = typeof v.parameters === 'string'
-        ? v.parameters
-        : JSON.stringify(v.parameters || { type: 'object' }, null, 2);
     return `
 <div class="luker_orch_ct_editor">
     <h3 class="luker_orch_ct_title">${esc(title)}</h3>
@@ -60,20 +58,20 @@ function buildPopupHtml(initial, t) {
         <label class="checkbox_label"><input type="radio" name="orch_ct_mode" value="write" ${v.mode !== 'read' ? 'checked' : ''}> ${esc(t('write (mutates state)'))}</label>
     </div>
 
-    <label class="luker_orch_ct_field">
+    <div class="luker_orch_ct_field">
         <div class="luker_orch_ct_label">${esc(t('Parameters (OpenAI JSON Schema)'))}</div>
-        <textarea class="text_pole monospace" rows="8" data-orch-ct-parameters>${esc(parametersRendered)}</textarea>
-    </label>
+        <div class="luker_orch_ct_cm luker_orch_ct_cm_params" data-orch-ct-parameters></div>
+    </div>
 
-    <label class="luker_orch_ct_field">
+    <div class="luker_orch_ct_field">
         <div class="luker_orch_ct_label">${esc(t('Function body (async, args + ctx available)'))}</div>
-        <textarea class="text_pole monospace" rows="10" data-orch-ct-body>${esc(v.body || '')}</textarea>
-    </label>
+        <div class="luker_orch_ct_cm luker_orch_ct_cm_body" data-orch-ct-body></div>
+    </div>
 
-    <label class="luker_orch_ct_field">
+    <div class="luker_orch_ct_field">
         <div class="luker_orch_ct_label">${esc(t('Simulate body (optional, used in simulation review)'))}</div>
-        <textarea class="text_pole monospace" rows="6" data-orch-ct-simulatebody>${esc(v.simulateBody || '')}</textarea>
-    </label>
+        <div class="luker_orch_ct_cm luker_orch_ct_cm_sim" data-orch-ct-simulatebody></div>
+    </div>
 
     <div class="luker_orch_ct_validation_msg" data-orch-ct-validation hidden></div>
 </div>
@@ -81,19 +79,18 @@ function buildPopupHtml(initial, t) {
 }
 
 /**
- * Read every form field out of the popup DOM and produce the candidate
- * entry. Returns the raw strings — caller validates.
+ * Read every form field out of the popup DOM and mounted CodeMirror instances.
  */
-function readFormState(dlg) {
+function readFormState(dlg, editors) {
     const $el = $(dlg);
     return {
         name: String($el.find('[data-orch-ct-name]').val() || '').trim(),
         displayName: String($el.find('[data-orch-ct-displayname]').val() || ''),
         description: String($el.find('[data-orch-ct-description]').val() || ''),
         mode: String($el.find('input[name="orch_ct_mode"]:checked').val() || 'write'),
-        parametersRaw: String($el.find('[data-orch-ct-parameters]').val() || ''),
-        body: String($el.find('[data-orch-ct-body]').val() || ''),
-        simulateBody: String($el.find('[data-orch-ct-simulatebody]').val() || ''),
+        parametersRaw: String(editors.parameters.getValue() || ''),
+        body: String(editors.body.getValue() || ''),
+        simulateBody: String(editors.simulateBody.getValue() || ''),
     };
 }
 
@@ -118,8 +115,83 @@ function showValidationError(dlg, message) {
  * @returns {Promise<object|null>} Validated entry, or null on cancel.
  */
 export async function openCustomToolEditor({ initial, nameInUse, nameConflictsBuiltin, t }) {
+    const v = initial && typeof initial === 'object' ? initial : {};
+    const parametersRendered = typeof v.parameters === 'string'
+        ? v.parameters
+        : JSON.stringify(v.parameters || { type: 'object' }, null, 2);
     const html = buildPopupHtml(initial, t);
     let validated = null;
+
+    const mountController = new AbortController();
+    /** @type {{ parameters: any, body: any, simulateBody: any }} */
+    const editors = { parameters: null, body: null, simulateBody: null };
+    /** @type {Error | null} */
+    let mountError = null;
+    /** @type {Promise<void> | null} */
+    let mountPromise = null;
+
+    function destroyEditors() {
+        mountController.abort();
+        editors.parameters?.destroy();
+        editors.body?.destroy();
+        editors.simulateBody?.destroy();
+        editors.parameters = null;
+        editors.body = null;
+        editors.simulateBody = null;
+    }
+
+    function ensureEditorsMounting(dlg) {
+        if (mountPromise || mountController.signal.aborted) {
+            return mountPromise;
+        }
+        const paramsEl = dlg?.querySelector('[data-orch-ct-parameters]');
+        const bodyEl = dlg?.querySelector('[data-orch-ct-body]');
+        const simEl = dlg?.querySelector('[data-orch-ct-simulatebody]');
+        if (!paramsEl || !bodyEl || !simEl) {
+            return null;
+        }
+        mountError = null;
+        mountPromise = Promise.all([
+            createCodeEditor(paramsEl, {
+                value: parametersRendered,
+                language: 'json',
+                tabSize: 2,
+                ariaLabel: t('Parameters (OpenAI JSON Schema)'),
+                signal: mountController.signal,
+            }),
+            createCodeEditor(bodyEl, {
+                value: String(v.body || ''),
+                language: 'javascript',
+                tabSize: 2,
+                ariaLabel: t('Function body (async, args + ctx available)'),
+                signal: mountController.signal,
+            }),
+            createCodeEditor(simEl, {
+                value: String(v.simulateBody || ''),
+                language: 'javascript',
+                tabSize: 2,
+                ariaLabel: t('Simulate body (optional, used in simulation review)'),
+                signal: mountController.signal,
+            }),
+        ]).then(([paramsHandle, bodyHandle, simHandle]) => {
+            if (mountController.signal.aborted) {
+                paramsHandle?.destroy();
+                bodyHandle?.destroy();
+                simHandle?.destroy();
+                return;
+            }
+            editors.parameters = paramsHandle;
+            editors.body = bodyHandle;
+            editors.simulateBody = simHandle;
+        }).catch((err) => {
+            if (mountController.signal.aborted) return;
+            mountError = err;
+            mountPromise = null;
+            console.error('[orchestrator/custom-tool-editor] Failed to mount CodeMirror:', err);
+            showValidationError(dlg, String(err?.message || err));
+        });
+        return mountPromise;
+    }
 
     const popup = new Popup(html, POPUP_TYPE.CONFIRM, '', {
         okButton: t('Save'),
@@ -127,12 +199,23 @@ export async function openCustomToolEditor({ initial, nameInUse, nameConflictsBu
         wide: true,
         large: true,
         allowVerticalScrolling: true,
-        onClosing: (p) => {
+        onOpen: (p) => {
+            ensureEditorsMounting(p.dlg);
+        },
+        onClosing: async (p) => {
             // Cancel / Escape / X — let the popup close, return null upstream.
             if (p.result !== POPUP_RESULT.AFFIRMATIVE) {
                 return true;
             }
-            const raw = readFormState(p.dlg);
+            const pendingMount = ensureEditorsMounting(p.dlg);
+            if (pendingMount) {
+                await pendingMount;
+            }
+            if (mountError || !editors.parameters || !editors.body || !editors.simulateBody) {
+                showValidationError(p.dlg, String(mountError?.message || 'Code editor failed to initialize'));
+                return false;
+            }
+            const raw = readFormState(p.dlg, editors);
             if (!isValidCustomToolName(raw.name)) {
                 showValidationError(p.dlg, t('Name must start with a letter and use only a-z, A-Z, 0-9, _ (max 64).'));
                 return false;
@@ -180,11 +263,22 @@ export async function openCustomToolEditor({ initial, nameInUse, nameConflictsBu
             };
             return true;
         },
+        onClose: () => {
+            destroyEditors();
+        },
     });
 
-    const result = await popup.show();
-    if (result !== POPUP_RESULT.AFFIRMATIVE || validated === null) {
-        return null;
+    try {
+        const showPromise = popup.show();
+        // Popup.show() appends popup.dlg synchronously while deferring onOpen until
+        // after its CSS opening animation, so begin mounting immediately.
+        ensureEditorsMounting(popup.dlg);
+        const result = await showPromise;
+        if (result !== POPUP_RESULT.AFFIRMATIVE || validated === null) {
+            return null;
+        }
+        return validated;
+    } finally {
+        destroyEditors();
     }
-    return validated;
 }

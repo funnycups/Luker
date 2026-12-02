@@ -1296,6 +1296,9 @@ export async function initRossMods() {
         }
 
         if (event.key == 'Escape') { //closes various panels
+            if (event.defaultPrevented) {
+                return;
+            }
             //dont override Escape hotkey functions from script.js
             //"close edit box" and "cancel stream generation".
             if ($('#curEditTextarea').is(':visible') || $('#mes_stop').is(':visible')) {

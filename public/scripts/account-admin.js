@@ -1,7 +1,8 @@
 // User management pages of the Account window (admins only): users, new user, overview,
 // security, auth & limits, announcements, server plugins, config, storage backend and storage.
 import { t, translate } from './i18n.js';
-import { ic, esc } from './luker-window.js';
+import { ic, esc, THEMES } from './luker-window.js';
+import { createCodeEditor } from './lib/code-editor.js';
 import { POPUP_TYPE, callGenericPopup } from './popup.js';
 import { ensureImageFormatSupported, getBase64Async, humanFileSize } from './utils.js';
 import { mountStorageInspector } from './storage-inspector.js';
@@ -264,6 +265,8 @@ export class AdminPages {
         this.migrateResult = null;
         this.pollTimer = null;
         this.slugTimer = null;
+        /** @type {Map<object, Map<string, { host: HTMLElement, controller: AbortController, handle: any, ready: Promise<any>, error: Error | null }>>} */
+        this.codeEditors = new Map();
     }
 
     /** Whether a page belongs to user management. */
@@ -284,6 +287,80 @@ export class AdminPages {
         clearTimeout(this.pollTimer);
         clearTimeout(this.slugTimer);
         this.pollTimer = null;
+        for (const pageMap of this.codeEditors.values()) {
+            for (const rec of pageMap.values()) {
+                rec.controller.abort();
+                rec.handle?.destroy();
+            }
+        }
+        this.codeEditors.clear();
+    }
+
+    codeEditorThemeMode() {
+        return THEMES.find(tp => tp.key === this.w.theme)?.dark ? 'dark' : 'light';
+    }
+
+    pruneDetachedCodeEditors() {
+        const activePages = new Set(this.w.stack?.users || []);
+        for (const [page, pageMap] of this.codeEditors.entries()) {
+            if (activePages.has(page)) continue;
+            for (const rec of pageMap.values()) {
+                rec.controller.abort();
+                rec.handle?.destroy();
+            }
+            this.codeEditors.delete(page);
+        }
+    }
+
+    getCodeEditorRecord(page, key) {
+        return this.codeEditors.get(page)?.get(key) || null;
+    }
+
+    mountCodeEditor(slot, key, options) {
+        const tp = this.top;
+        let pageMap = this.codeEditors.get(tp);
+        if (!pageMap) {
+            pageMap = new Map();
+            this.codeEditors.set(tp, pageMap);
+        }
+        const themeMode = this.codeEditorThemeMode();
+        let rec = pageMap.get(key);
+        if (!rec) {
+            const host = document.createElement('div');
+            host.className = 'dw-adm-code-inner';
+            const controller = new AbortController();
+            rec = { host, controller, handle: null, ready: null, error: null };
+            pageMap.set(key, rec);
+            rec.ready = createCodeEditor(host, {
+                ...options,
+                theme: themeMode,
+                signal: controller.signal,
+                allowDetachedMount: true,
+            }).then((handle) => {
+                if (!handle) return null;
+                if (controller.signal.aborted) {
+                    handle.destroy();
+                    return null;
+                }
+                rec.handle = handle;
+                handle.setTheme(this.codeEditorThemeMode());
+                requestAnimationFrame(() => handle.requestMeasure());
+                return handle;
+            }).catch((err) => {
+                if (controller.signal.aborted) return null;
+                rec.error = err;
+                if (pageMap.get(key) === rec) {
+                    pageMap.delete(key);
+                }
+                console.error(`[account-admin] Failed to mount code editor (${key}):`, err);
+                this.w.toast(errText(err), true);
+                return null;
+            });
+        } else if (rec.handle) {
+            rec.handle.setTheme(themeMode);
+            requestAnimationFrame(() => rec.handle?.requestMeasure());
+        }
+        slot.replaceChildren(rec.host);
     }
 
     // ---------- data ----------
@@ -424,8 +501,41 @@ export class AdminPages {
     }
 
     afterRender() {
+        this.pruneDetachedCodeEditors();
         const slot = this.w.root.querySelector('[data-region="adm-inspector"]');
         if (slot) this.mountInspector(slot);
+        const configSlot = this.w.root.querySelector('[data-region="adm-config-editor"]');
+        if (configSlot) {
+            const tp = this.top;
+            this.mountCodeEditor(configSlot, 'config', {
+                value: String(tp.content ?? ''),
+                language: 'yaml',
+                tabSize: 2,
+                placeholder: t`config.yaml content`,
+                ariaLabel: t`Runtime Config (config.yaml)`,
+                onChange: (value) => {
+                    tp.content = value;
+                },
+                onSave: () => {
+                    void this.configSave();
+                },
+            });
+        }
+        const noticeSlot = this.w.root.querySelector('[data-region="adm-notice-editor"]');
+        if (noticeSlot && this.top.form) {
+            const tp = this.top;
+            this.mountCodeEditor(noticeSlot, 'notice-body', {
+                value: String(tp.form.body ?? ''),
+                language: 'markdown',
+                maxLength: 10000,
+                ariaLabel: t`Body (Markdown)`,
+                onChange: (value) => {
+                    tp.form.body = value;
+                    const previewEl = this.w.root.querySelector('[data-region="adm-preview"]');
+                    if (previewEl) previewEl.innerHTML = formatAnnouncementBody(value);
+                },
+            });
+        }
         const preview = this.w.root.querySelector('[data-region="adm-preview"]');
         if (preview) preview.innerHTML = formatAnnouncementBody(this.top.form?.body || '');
     }
@@ -1019,7 +1129,7 @@ export class AdminPages {
         return `
             <div class="dw-field"><span>${t`Level`}</span><div class="dw-chips">${level('info')}${level('warning')}${level('critical')}</div></div>
             ${this.field(t`Title`, 'top.form.title', f.title, 'maxlength="200"')}
-            ${this.area(t`Body (Markdown)`, 'top.form.body', f.body, 'rows="10" maxlength="10000" data-adm-input="notice-body"')}
+            <div class="dw-field"><span>${t`Body (Markdown)`}</span><div class="dw-adm-code-host dw-adm-notice-editor" data-region="adm-notice-editor" data-adm-code="notice-body"></div></div>
             <section class="dw-sec"><div class="dw-sec-title">${t`Preview`}</div><div class="dw-adm-preview" data-region="adm-preview"></div></section>
             ${this.w.errorLine()}
             ${this.w.foot(`<button class="dw-btn big" data-act="back">${t`Cancel`}</button>
@@ -1029,6 +1139,11 @@ export class AdminPages {
     async noticeSave() {
         const tp = this.top;
         const f = tp.form;
+        const rec = this.getCodeEditorRecord(tp, 'notice-body');
+        if (rec) {
+            await rec.ready;
+            if (rec.handle) f.body = rec.handle.getValue();
+        }
         if (!f.title.trim()) return this.w.formError(t`Enter a title`);
         await this.w.runForm(async () => {
             const payload = { level: f.level, title: f.title, body: f.body };
@@ -1326,22 +1441,42 @@ export class AdminPages {
         tp.content ??= String(c.content || '');
         return `
             <div class="dw-list"><div class="dw-setrow"><span>${t`Path`}</span><span class="dw-setrow-val mono">${esc(c.path || '-')}</span></div></div>
-            <textarea class="dw-inp mono dw-adm-code" data-model="top.content" spellcheck="false" rows="20" placeholder="${t`config.yaml content`}">${esc(tp.content)}</textarea>
+            <div class="dw-adm-code-host" data-region="adm-config-editor" data-adm-code="config"></div>
             ${this.w.errorLine()}
             ${this.w.foot(`<button class="dw-btn primary big${tp.busy ? ' busy' : ''}" data-act="adm-config-save">${this.w.busyIcon('check')}${t`Save`}</button>`)}`;
     }
 
-    async configReload() {
+    async reloadConfigFromServer() {
         const tp = this.top;
-        const dirty = this.res.config?.data && tp.content !== undefined && tp.content !== String(this.res.config.data.content || '');
-        if (dirty && !await this.w.confirm({ title: t`Discard your changes?`, text: t`The editor is reloaded from config.yaml on the server.`, ok: t`Reload`, danger: true })) return;
         delete tp.content;
         tp.error = null;
         await this.load('config');
+        if (this.res.config?.error || !this.res.config?.data) return;
+        const fresh = String(this.res.config.data.content || '');
+        tp.content = fresh;
+        const reloadedRec = this.getCodeEditorRecord(tp, 'config');
+        if (reloadedRec) {
+            await reloadedRec.ready;
+            reloadedRec.handle?.setValue(fresh, { resetHistory: true });
+        }
+    }
+
+    async configReload() {
+        const tp = this.top;
+        const rec = this.getCodeEditorRecord(tp, 'config');
+        if (rec?.handle) tp.content = rec.handle.getValue();
+        const dirty = this.res.config?.data && tp.content !== undefined && tp.content !== String(this.res.config.data.content || '');
+        if (dirty && !await this.w.confirm({ title: t`Discard your changes?`, text: t`The editor is reloaded from config.yaml on the server.`, ok: t`Reload`, danger: true })) return;
+        await this.reloadConfigFromServer();
     }
 
     async configSave() {
         const tp = this.top;
+        const rec = this.getCodeEditorRecord(tp, 'config');
+        if (rec) {
+            await rec.ready;
+            if (rec.handle) tp.content = rec.handle.getValue();
+        }
         await this.w.runForm(async () => {
             const result = await requestSaveRuntimeConfig(String(tp.content || ''));
             this.res.config.data = { ...this.res.config.data, content: tp.content };
@@ -1591,7 +1726,6 @@ export class AdminPages {
         if (kind === 'storage' && region('adm-storage')) region('adm-storage').innerHTML = this.storagePicker();
         if (kind === 'new-name') this.suggestHandle();
         if (kind === 'new-handle') this.top.handleTouched = e.target.value !== '';
-        if (kind === 'notice-body' && region('adm-preview')) region('adm-preview').innerHTML = formatAnnouncementBody(this.top.form.body);
     }
 
     /**
@@ -1631,6 +1765,9 @@ export class AdminPages {
                 if (key === 'backups' && this.top.view === 'adminBackups') {
                     delete this.top.form;
                     this.top.error = null;
+                }
+                if (key === 'config' && this.top.view === 'adminConfig') {
+                    return this.reloadConfigFromServer();
                 }
                 return this.load(key);
             }

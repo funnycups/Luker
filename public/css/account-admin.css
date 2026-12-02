@@ -179,11 +179,35 @@ svg.dw-ic.dw-adm-chev {
     resize: vertical;
 }
 
-.dw-layer textarea.dw-adm-code {
-    min-height: 360px;
-    white-space: pre;
-    overflow: auto;
-    tab-size: 2;
+.dw-layer .dw-adm-code-host {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 380px;
+    min-height: 280px;
+    max-height: 60vh;
+    --luker-cm-bg: var(--dw-surface-2, var(--dw-card));
+    --luker-cm-fg: var(--dw-ink);
+    --luker-cm-gutter-bg: var(--dw-surface, var(--dw-card));
+    --luker-cm-gutter-fg: var(--dw-muted);
+    --luker-cm-border: var(--dw-line);
+    --luker-cm-focus: var(--dw-accent);
+    --luker-cm-panel-bg: var(--dw-surface, var(--dw-card));
+    --luker-cm-panel-fg: var(--dw-ink);
+}
+
+.dw-layer .dw-adm-code-host.dw-adm-notice-editor {
+    height: 240px;
+    min-height: 180px;
+    max-height: 45vh;
+}
+
+.dw-layer .dw-adm-code-inner {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
 }
 
 .dw-setrow-val.mono {

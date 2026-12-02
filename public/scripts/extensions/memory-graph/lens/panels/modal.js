@@ -10,14 +10,18 @@ export { formField, selectInput };
 
 /**
  * @param {object} app
- * @param {{ title: string, content: Node, okLabel?: string, danger?: boolean, onOk?: () => any, wide?: boolean }} options
+ * @param {{ title: string, content: Node, okLabel?: string, danger?: boolean, onOk?: () => any, onClose?: () => void, wide?: boolean }} options
  *   onOk may return false to keep the modal open. Without okLabel there is only a close button.
  */
-export function openModal(app, { title, content, okLabel = '', danger = false, onOk = null, wide = true }) {
+export function openModal(app, { title, content, okLabel = '', danger = false, onOk = null, onClose = null, wide = true }) {
     let unregister = null;
+    let closed = false;
     const close = () => {
+        if (closed) return;
+        closed = true;
         unregister?.();
         unregister = null;
+        onClose?.();
         backdrop.remove();
     };
     const ok = okLabel ? button(okLabel, async () => {
@@ -32,7 +36,7 @@ export function openModal(app, { title, content, okLabel = '', danger = false, o
         onMousedown: (event) => { if (event.target === backdrop) close(); },
         onKeydown: (event) => {
             event.stopPropagation();
-            if (event.key === 'Escape') close();
+            if (event.key === 'Escape' && !event.defaultPrevented) close();
         },
     }, panel);
     unregister = app.registerModal?.(close) || null;

@@ -170,7 +170,22 @@
     gap: 10px;
     margin-top: 10px;
 }
-.mlens .ml-settings-json { font-family: var(--ml-mono, monospace); font-size: 12px; width: 100%; }
+.mlens .ml-settings-json-editor {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 380px;
+    min-height: 280px;
+    max-height: 60vh;
+    --luker-cm-bg: var(--ml-surface, var(--ml-bg));
+    --luker-cm-fg: var(--ml-text);
+    --luker-cm-gutter-bg: var(--ml-surface-2, var(--ml-bg));
+    --luker-cm-gutter-fg: var(--ml-text-muted);
+    --luker-cm-border: var(--ml-border);
+    --luker-cm-focus: var(--ml-accent);
+    --luker-cm-panel-bg: var(--ml-surface-2, var(--ml-surface));
+    --luker-cm-panel-fg: var(--ml-text);
+}
 .mlens .ml-edge-list { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
 .mlens .ml-edge-list > .lw-btn { align-self: flex-start; margin-top: 6px; }
 .mlens .ml-edge-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--ml-border); font-size: 13px; }

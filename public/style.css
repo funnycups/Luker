@@ -5635,13 +5635,26 @@ body:not(.caption) .mes_img_caption {
 
 #customCSS {
     flex: 1 1 auto;
+    height: 24vh;
+    height: 24dvh;
     min-height: 20vh;
     min-height: 20dvh;
+    max-height: 40vh;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
 }
 
-#customCSS:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
+#customCSS[data-readonly="true"] {
+    opacity: 0.72;
+}
+
+.luker_custom_css_modal_editor {
+    width: 100%;
+    height: 65vh;
+    min-height: 360px;
+    display: flex;
+    flex-direction: column;
 }
 
 #customCSS_builtin_notice {

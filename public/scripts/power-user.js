@@ -80,7 +80,8 @@ import { didMobileLayoutWidthChange, isWorldInfoEditorInputFocused } from './bro
 import { SlashCommandEnumValue, enumTypes } from './slash-commands/SlashCommandEnumValue.js';
 import { classifyThemeLuminance } from './theme-luminance.js';
 import { commonEnumProviders, enumIcons } from './slash-commands/SlashCommandCommonEnumsProvider.js';
-import { POPUP_TYPE, callGenericPopup, fixToastrForDialogs } from './popup.js';
+import { Popup, POPUP_TYPE, callGenericPopup, fixToastrForDialogs } from './popup.js';
+import { createCodeEditor } from './lib/code-editor.js';
 import { loadSystemPrompts } from './sysprompt.js';
 import { fuzzySearchCategories } from './filters.js';
 import { accountStorage } from './util/AccountStorage.js';
@@ -417,14 +418,170 @@ async function patchThemeOnServer(name, patch) {
     return await response.json();
 }
 
+const customCssEditorController = {
+    value: '',
+    readOnly: false,
+    /** @type {any} */
+    handle: null,
+    /** @type {Promise<any> | null} */
+    mountPromise: null,
+    /** @type {any} */
+    maximizedHandle: null,
+
+    getHost() {
+        return typeof document !== 'undefined' ? document.getElementById('customCSS') : null;
+    },
+
+    syncHostAttrs() {
+        const host = this.getHost();
+        if (!host) return;
+        const flag = Boolean(this.readOnly);
+        host.dataset.readonly = String(flag);
+        host.setAttribute('aria-disabled', String(flag));
+        host.setAttribute('aria-readonly', String(flag));
+        host.classList.toggle('is-readonly', flag);
+    },
+
+    ensureMounted() {
+        if (this.handle) return Promise.resolve(this.handle);
+        if (this.mountPromise) return this.mountPromise;
+        const host = this.getHost();
+        if (!host) return Promise.resolve(null);
+        this.syncHostAttrs();
+        this.mountPromise = createCodeEditor(host, {
+            value: this.value,
+            language: 'css',
+            tabSize: 2,
+            readOnly: this.readOnly,
+            theme: 'auto',
+            ariaLabel: t`Custom CSS`,
+            onChange: (next) => {
+                if (themeManager.isBuiltin(power_user.theme) || themeManager.isActiveThemeBuiltin()) {
+                    return;
+                }
+                this.value = next;
+                power_user.custom_css = next;
+            },
+        }).then((handle) => {
+            if (!handle) {
+                this.mountPromise = null;
+                return null;
+            }
+            this.handle = handle;
+            handle.setValue(this.value, { resetHistory: true });
+            handle.setReadOnly(this.readOnly);
+            requestAnimationFrame(() => handle.requestMeasure());
+            return handle;
+        }).catch((err) => {
+            this.mountPromise = null;
+            console.error('[power-user] Failed to mount custom CSS CodeMirror editor:', err);
+            if (typeof toastr !== 'undefined') {
+                toastr.error(String(err?.message || err), t`Custom CSS`);
+            }
+            return null;
+        });
+        return this.mountPromise;
+    },
+
+    setValue(next, opts = {}) {
+        const str = String(next ?? '');
+        this.value = str;
+        const resetHistory = Boolean(opts?.resetHistory);
+        if (this.handle && (resetHistory || this.handle.getValue() !== str)) {
+            this.handle.setValue(str, opts);
+        }
+        if (this.maximizedHandle && (resetHistory || this.maximizedHandle.getValue() !== str)) {
+            this.maximizedHandle.setValue(str, opts);
+        }
+    },
+
+    setReadOnly(flag) {
+        this.readOnly = Boolean(flag);
+        this.syncHostAttrs();
+        this.handle?.setReadOnly(this.readOnly);
+        this.maximizedHandle?.setReadOnly(this.readOnly);
+    },
+
+    async focus() {
+        const handle = await this.ensureMounted();
+        handle?.focus();
+    },
+
+    onDrawerOpened() {
+        if (!this.handle) {
+            void this.ensureMounted();
+        } else {
+            requestAnimationFrame(() => this.handle?.requestMeasure());
+        }
+    },
+};
+
+function openCustomCssMaximizeModal() {
+    if (themeManager.isBuiltin(power_user.theme) || themeManager.isActiveThemeBuiltin()) {
+        return;
+    }
+    const wrapper = document.createElement('div');
+    wrapper.className = 'luker_custom_css_modal_editor';
+    const controller = new AbortController();
+    let modalHandle = null;
+
+    const cleanup = () => {
+        controller.abort();
+        if (modalHandle) {
+            if (customCssEditorController.maximizedHandle === modalHandle) {
+                customCssEditorController.maximizedHandle = null;
+            }
+            modalHandle.destroy();
+            modalHandle = null;
+        }
+    };
+
+    const popup = new Popup(wrapper, POPUP_TYPE.TEXT, '', {
+        wide: true,
+        large: true,
+        onOpen: () => {
+            void createCodeEditor(wrapper, {
+                value: String(power_user.custom_css ?? ''),
+                language: 'css',
+                tabSize: 2,
+                readOnly: false,
+                theme: 'auto',
+                ariaLabel: t`Custom CSS`,
+                signal: controller.signal,
+                onChange: (next) => {
+                    if (themeManager.isBuiltin(power_user.theme) || themeManager.isActiveThemeBuiltin()) {
+                        return;
+                    }
+                    customCssEditorController.value = next;
+                    power_user.custom_css = next;
+                },
+            }).then((handle) => {
+                if (!handle || controller.signal.aborted) {
+                    handle?.destroy();
+                    return;
+                }
+                modalHandle = handle;
+                customCssEditorController.maximizedHandle = handle;
+                handle.focus();
+            }).catch((err) => {
+                if (controller.signal.aborted) return;
+                console.error('[power-user] Failed to mount maximized custom CSS CodeMirror editor:', err);
+                if (typeof toastr !== 'undefined') {
+                    toastr.error(String(err?.message || err), t`Custom CSS`);
+                }
+            });
+        },
+        onClose: cleanup,
+    });
+
+    void popup.show().finally(cleanup);
+}
+
 const themeManager = createThemeManager({
     patchTheme: patchThemeOnServer,
     onCustomCssApplied: (cssText) => {
         const next = String(cssText ?? '');
-        const $textarea = $('#customCSS');
-        if ($textarea.length && $textarea.val() !== next) {
-            $textarea.val(next);
-        }
+        customCssEditorController.setValue(next);
         themeManager.applyCustomStyleTag(next);
         refreshComposerDraftLayout();
         syncIosSystemBarsColor();
@@ -2005,18 +2162,13 @@ function syncThemeActionControls() {
         .toggleClass('disabled', builtin)
         .attr('aria-disabled', String(builtin));
     $('#customCSS_builtin_notice').toggleClass('displayNone', !builtin);
-    $('#customCSS')
-        .prop('disabled', builtin)
-        .prop('readonly', builtin);
-    $('.editor_maximize[data-for="customCSS"]').toggleClass('displayNone', builtin);
+    customCssEditorController.setReadOnly(builtin);
+    $('#customCSS_maximize').toggleClass('displayNone', builtin);
 }
 
 function applyCustomCSS() {
     const cssText = power_user.custom_css;
-    const $textarea = $('#customCSS');
-    if ($textarea.length && $textarea.val() !== cssText) {
-        $textarea.val(cssText);
-    }
+    customCssEditorController.setValue(cssText, { resetHistory: true });
     themeManager.applyCustomStyleTag(cssText);
     refreshComposerDraftLayout();
     syncThemeActionControls();
@@ -3602,10 +3754,7 @@ async function deriveTheme({ sourceName = power_user.theme, promptForName = true
     }
 
     if (focusCustomCss) {
-        const $textarea = $('#customCSS');
-        if ($textarea.length) {
-            $textarea.trigger('focus');
-        }
+        await customCssEditorController.focus();
     }
 
     toastr.success(t`Created editable copy "${targetName}".`);
@@ -4584,11 +4733,29 @@ jQuery(() => {
         saveSettingsDebounced();
     });
 
-    $('#customCSS').on('input', () => {
-        if (themeManager.isBuiltin(power_user.theme) || themeManager.isActiveThemeBuiltin()) {
-            return;
+    customCssEditorController.syncHostAttrs();
+    const userSettingsBlock = document.getElementById('user-settings-block');
+    if (userSettingsBlock) {
+        if (userSettingsBlock.classList.contains('openDrawer')) {
+            customCssEditorController.onDrawerOpened();
         }
-        power_user.custom_css = String($('#customCSS').val());
+        if (typeof MutationObserver === 'function') {
+            let wasOpen = userSettingsBlock.classList.contains('openDrawer');
+            const drawerObserver = new MutationObserver(() => {
+                const isOpen = userSettingsBlock.classList.contains('openDrawer');
+                if (isOpen && !wasOpen) {
+                    customCssEditorController.onDrawerOpened();
+                }
+                wasOpen = isOpen;
+            });
+            drawerObserver.observe(userSettingsBlock, { attributes: true, attributeFilter: ['class'] });
+        }
+    }
+
+    $('#customCSS_maximize').on('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openCustomCssMaximizeModal();
     });
 
     $('#ui_preset_derive_button').on('click', () => {

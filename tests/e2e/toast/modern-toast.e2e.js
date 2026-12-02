@@ -14,6 +14,7 @@
 import { test, expect } from '../../harness/playwright.js';
 
 import { startServer } from '../../harness/server.js';
+import { expectCodeEditorReadOnly, replaceCodeEditorText } from '../_lib/code-editor.js';
 import { markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
 import { accountWindow, openAccountWindow } from '../_lib/account-window.js';
@@ -484,7 +485,8 @@ test.describe('modern toast system', () => {
         await openUserSettingsDrawer(page);
         await expect(page.locator('#ui_preset_derive_button')).toBeVisible({ timeout: 10_000 });
         await page.locator('#ui_preset_derive_button').click();
-        await expect(page.locator('#customCSS')).toBeEnabled({ timeout: 10_000 });
+        const customCssEditor = page.locator('#customCSS');
+        await expectCodeEditorReadOnly(customCssEditor, false, { timeout: 10_000 });
         const derivedToast = page.locator('#toast-container .toast', { hasText: /Created editable copy/ });
         await expect(derivedToast).toBeVisible({ timeout: 5_000 });
         await derivedToast.click();
@@ -503,7 +505,7 @@ test.describe('modern toast system', () => {
             .toast-info, .toast-container .toast-info { border-left-color: rgb(224, 64, 56) !important; }
             .toast-info .toast-title { color: rgb(224, 64, 56) !important; }
         `;
-        await page.locator('#customCSS').fill(importantCss);
+        await replaceCodeEditorText(page, customCssEditor, importantCss);
         await closeUserSettingsDrawerIfOpen(page);
 
         await sendSlashCommand(page, '/echo timeout=60000 title="Please wait" Extension sync in progress.');
@@ -567,7 +569,7 @@ test.describe('modern toast system', () => {
         // 2. Plain non-!important classic solid-background theme via #customCSS:
         // @layer luker-toast-skin yields cleanly and text, icon, and close button all inherit white foreground.
         await openUserSettingsDrawer(page);
-        await page.locator('#customCSS').fill(`
+        await replaceCodeEditorText(page, page.locator('#customCSS'), `
             .toast { border-radius: 6px; border: none; color: rgb(255, 255, 255); }
             .toast-info { background-color: rgb(47, 150, 180); }
         `);

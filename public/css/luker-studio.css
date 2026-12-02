@@ -2227,9 +2227,7 @@ editor
    pane filling the remaining width on the right.
 
    Responsive: stacks vertically on narrow popups (<720px).
-   No syntax highlighting in v1 — monospace + generous line-height +
-   theme-aware colours give it a "code editor feel" without pulling
-   CodeMirror.
+   Uses the shared CodeMirror 6 editor inside `.luker_skill_editor_cm`.
    ─────────────────────────────────────────────────────────────────── */
 
 .popup .luker_skill_editor {
@@ -2254,8 +2252,13 @@ editor
 }
 /* File tree — left sidebar ─────────────────────────────────────────── */
 
-.popup .luker_skill_editor_tree {
+.popup .luker_skill_editor_tree_slot {
     flex: 0 0 220px;
+    display: flex;
+    min-width: 0;
+}
+.popup .luker_skill_editor_tree {
+    flex: 1 1 auto;
     display: flex;
     flex-direction: column;
     border: var(--ls-border-soft);
@@ -2431,27 +2434,18 @@ editor
 .popup .luker_skill_editor_pane_header [data-editor-save]:hover {
     background: color-mix(in oklab, var(--ls-accent-primary) 38%, transparent) !important;
 }
-.popup textarea.text_pole.luker_skill_editor_textarea {
-    flex: 1;
+.popup .luker_skill_editor_cm {
+    flex: 1 1 auto;
     min-height: 360px;
+    max-height: 60vh;
     width: 100%;
-    box-sizing: border-box;
-    margin: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+.popup .luker_skill_editor_cm > .luker-cm-host {
     border: none;
     border-radius: 0;
-    background: color-mix(in oklab, var(--SmartThemeBlurTintColor) 86%, transparent);
-    color: var(--SmartThemeBodyColor);
-    font-family: var(--monoFontFamily, 'JetBrains Mono', 'Fira Code', Consolas, monospace);
-    font-size: 0.92rem;
-    line-height: 1.6;
-    padding: var(--ls-space-md);
-    resize: none;
-    tab-size: 4;
-    -moz-tab-size: 4;
-}
-.popup textarea.text_pole.luker_skill_editor_textarea:focus {
-    outline: none;
-    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ls-accent-primary) 38%, transparent);
 }
 .popup .luker_skill_editor_pane_footer {
     display: flex;
@@ -2493,11 +2487,15 @@ editor
         min-height: auto;
         gap: var(--ls-space-sm);
     }
-.popup .luker_skill_editor_tree {
+.popup .luker_skill_editor_tree_slot {
         flex: 0 0 auto;
         max-height: 35vh;
     }
-.popup textarea.text_pole.luker_skill_editor_textarea {
+.popup .luker_skill_editor_tree {
+        flex: 1 1 auto;
+        max-height: 35vh;
+    }
+.popup .luker_skill_editor_cm {
         min-height: 280px;
     }
 /* On narrow screens,

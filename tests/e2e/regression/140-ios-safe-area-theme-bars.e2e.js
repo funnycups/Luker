@@ -1,6 +1,7 @@
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
+import { expectCodeEditorReadOnly, replaceCodeEditorText } from '../_lib/code-editor.js';
 
 test.use({ browserName: 'webkit', viewport: { width: 430, height: 932 }, isMobile: true, hasTouch: true });
 
@@ -83,7 +84,8 @@ test('the iOS shell syncs top and bottom bar colors and keeps layout inside the 
     // Opening User Settings -> Custom CSS updates top and bottom bar colors
     // independently and preserves safe-area geometry even when CSS uses !important.
     await page.locator('#ui_preset_derive_button').click();
-    await expect(page.locator('#customCSS')).toBeEnabled({ timeout: 10_000 });
+    const customCssEditor = page.locator('#customCSS');
+    await expectCodeEditorReadOnly(customCssEditor, false, { timeout: 10_000 });
 
     const customCss = [
         ':root { --topBarBlockSize: 30px !important; }',
@@ -94,7 +96,7 @@ test('the iOS shell syncs top and bottom bar colors and keeps layout inside the 
         '#left-nav-panel, #user-settings-block { position: fixed !important; top: 30px !important; max-height: calc(100dvh - 30px) !important; }',
     ].join('\n');
 
-    await page.locator('#customCSS').fill(customCss);
+    await replaceCodeEditorText(page, customCssEditor, customCss);
     await expect.poll(() => page.evaluate(() => window.__lukerSystemBarCalls.at(-1)))
         .toEqual({ top: 'rgb(239, 236, 230)', bottom: 'rgb(30, 41, 59)' });
 
@@ -107,7 +109,7 @@ test('the iOS shell syncs top and bottom bar colors and keeps layout inside the 
     expect(Math.round((themedSheld?.y ?? 0) + (themedSheld?.height ?? 0))).toBe(932);
 
     // Translucent bar colors composite against the underlying opaque body color.
-    await page.locator('#customCSS').fill([
+    await replaceCodeEditorText(page, customCssEditor, [
         'html, body { background-color: rgb(20, 20, 25) !important; }',
         '#top-bar { display: none !important; }',
         '#top-settings-holder { background-color: rgba(255, 255, 255, 0.15) !important; }',
