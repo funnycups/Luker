@@ -8,8 +8,14 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed legacy connection profiles retaining stale Additional Parameters on profile switches and isolated profile requests inheriting Additional Parameters from the active API connection.
 
+### Client Apps
+
+- Unified memory snapshot and performance trace capture in the Android and HarmonyOS apps across both local and custom endpoints, switching HarmonyOS to native capture with full trace details.
+- Enabled Safari Web Inspector debugging in the iOS app and included MetricKit hang, CPU, disk, and launch diagnostics alongside performance metrics in iOS diagnostics bundles.
+
 ### Platform
 
+- Hid JS Self-Profiling menu items in browsers that do not support the JS Self-Profiling API.
 - Moved tool-call parameter schema validation into per-call execution across Workbench, Multi-Agent Orchestrator, Memory Graph, Search Tools, Image Generation, CardApp Studio, TTS, and chat tool calling.
 - Added stateless single-turn tool-calling primitives to the Iteration Library and deprecated the legacy retry wrapper.
 - Fixed Multi-Agent Orchestrator loop mode dropping provider-native replay fields across rounds and fixed JSON Schema combinator validation skipping sibling properties.
