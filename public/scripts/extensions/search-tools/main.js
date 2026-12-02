@@ -31,9 +31,9 @@ import {
     normalizeSafeSearch,
 } from './providers.js';
 import {
-    appendStandardToolRoundMessages,
+    executeToolTurn,
     normalizeToolCallRetryMax,
-    requestToolCallsWithRetry,
+    requestToolTurn,
     serializeToolResultContent,
 } from '/scripts/lib/iter-tool-calling.js';
 import { i18n, i18nFormat } from './i18n.js';
@@ -1824,15 +1824,12 @@ async function runPreRequestSearchAgent(context, settings, payload, panel = null
         const runtimeWorldInfo = await resolveAgentRuntimeWorldInfo(context, settings, payload, internalRuntimeWorldInfo);
         throwIfAborted(payload?.signal, 'Search agent aborted.');
 
-        const response = await requestToolCallsWithRetry(context, settings, {
+        const response = await requestToolTurn(context, settings, {
             taskMessages,
             runtimeWorldInfo,
             apiPresetName,
             llmPresetName: promptPresetName,
             tools,
-            allowedNames,
-            allowNoToolCalls: true,
-            includeAssistantText: true,
             substituteMacros: true,
             onUsage: panel ? (usage) => panel.store.addTokenUsage({ runId: panel.runId, usage }) : undefined,
             abortSignal: payload?.signal || null,
@@ -1856,77 +1853,80 @@ async function runPreRequestSearchAgent(context, settings, payload, panel = null
             break;
         }
 
-        const executedCalls = [];
         let lorebookDirty = false;
-
-        for (const call of toolCalls) {
-            throwIfAborted(payload?.signal, 'Search agent aborted.');
-            const callName = String(call?.name || '').trim();
-            const args = call?.args && typeof call.args === 'object' ? call.args : {};
-            let result = null;
-
-            if (panel) {
-                const callSectionId = `tool-${call.id || callName}`;
-                panel.store.ensureSection({ runId: panel.runId, roundId, section: { id: callSectionId, kind: 'tool_call', title: i18nFormat('Tool: ${0}', callName), meta: { args } } });
-                panel.store.setSectionStatus({ runId: panel.runId, roundId, sectionId: callSectionId, status: 'done' });
-            }
-
-            if (callName === TOOL_NAMES.AGENT_SEARCH) {
-                try {
-                    result = await searchWeb(args, { abortSignal: payload?.signal || null });
-                    throwIfAborted(payload?.signal, 'Search agent aborted.');
-                } catch (error) {
-                    if (isAbortError(error, payload?.signal || null)) {
-                        throw error;
+        const { assistantMessage, toolMessages } = await executeToolTurn(response, {
+            tools,
+            allowedNames,
+            abortSignal: payload?.signal || null,
+            serializeResult: serializeToolResultContent,
+            formatValidationError: (msg) => ({ ok: false, error: msg }),
+            formatExecutionError: (error) => buildRecoverableToolErrorResult(error, 'Search agent tool failed.'),
+            beforeCall: (call) => {
+                if (panel) {
+                    const callSectionId = `tool-${call.id || call.name}`;
+                    panel.store.ensureSection({ runId: panel.runId, roundId, section: { id: callSectionId, kind: 'tool_call', title: i18nFormat('Tool: ${0}', call.name), meta: { args: call.args } } });
+                    panel.store.setSectionStatus({ runId: panel.runId, roundId, sectionId: callSectionId, status: 'done' });
+                }
+            },
+            execute: async (call) => {
+                const callName = call.name;
+                const args = call.args;
+                let result = null;
+                if (callName === TOOL_NAMES.AGENT_SEARCH) {
+                    try {
+                        result = await searchWeb(args, { abortSignal: payload?.signal || null });
+                        throwIfAborted(payload?.signal, 'Search agent aborted.');
+                    } catch (error) {
+                        if (isAbortError(error, payload?.signal || null)) {
+                            throw error;
+                        }
+                        result = buildRecoverableToolErrorResult(error, 'Search tool failed.');
                     }
-                    result = buildRecoverableToolErrorResult(error, 'Search tool failed.');
-                }
-            } else if (callName === TOOL_NAMES.AGENT_VISIT) {
-                try {
-                    result = await visitWebPage(args, { abortSignal: payload?.signal || null });
-                    throwIfAborted(payload?.signal, 'Search agent aborted.');
-                } catch (error) {
-                    if (isAbortError(error, payload?.signal || null)) {
-                        throw error;
+                } else if (callName === TOOL_NAMES.AGENT_VISIT) {
+                    try {
+                        result = await visitWebPage(args, { abortSignal: payload?.signal || null });
+                        throwIfAborted(payload?.signal, 'Search agent aborted.');
+                    } catch (error) {
+                        if (isAbortError(error, payload?.signal || null)) {
+                            throw error;
+                        }
+                        result = buildRecoverableToolErrorResult(error, 'Visit tool failed.');
                     }
-                    result = buildRecoverableToolErrorResult(error, 'Visit tool failed.');
+                } else if (callName === TOOL_NAMES.AGENT_GET) {
+                    result = getManagedEntriesByIds(lorebookData, args?.entry_ids || []);
+                } else if (callName === TOOL_NAMES.AGENT_UPSERT) {
+                    if (!lorebookData) {
+                        const createdLorebook = await ensureSharedLorebook(context, true);
+                        throwIfAborted(payload?.signal, 'Search agent aborted.');
+                        lorebookBookName = createdLorebook.bookName;
+                        lorebookData = createdLorebook.data && typeof createdLorebook.data === 'object'
+                            ? createdLorebook.data
+                            : { entries: {} };
+                    }
+                    result = upsertManagedEntry(lorebookData, settings, args);
+                    lorebookDirty = lorebookDirty || Boolean(result?.changed);
+                    if (result?.changed) {
+                        mutationCount += 1;
+                    }
+                } else if (callName === TOOL_NAMES.AGENT_DELETE) {
+                    result = deleteManagedEntries(lorebookData, args?.entry_ids || []);
+                    lorebookDirty = lorebookDirty || Boolean(result?.changed);
+                    if (result?.changed) {
+                        mutationCount += Number(result.deleted?.length || 0);
+                    }
                 }
-            } else if (callName === TOOL_NAMES.AGENT_GET) {
-                result = getManagedEntriesByIds(lorebookData, args?.entry_ids || []);
-            } else if (callName === TOOL_NAMES.AGENT_UPSERT) {
-                if (!lorebookData) {
-                    const createdLorebook = await ensureSharedLorebook(context, true);
-                    throwIfAborted(payload?.signal, 'Search agent aborted.');
-                    lorebookBookName = createdLorebook.bookName;
-                    lorebookData = createdLorebook.data && typeof createdLorebook.data === 'object'
-                        ? createdLorebook.data
-                        : { entries: {} };
+                return result;
+            },
+            afterCall: (outcome) => {
+                if (panel) {
+                    const resultSectionId = `tool-result-${outcome.id || outcome.name}`;
+                    const okFlag = outcome.ok && outcome.result?.ok !== false;
+                    panel.store.ensureSection({ runId: panel.runId, roundId, section: { id: resultSectionId, kind: 'tool_result', title: i18nFormat('Tool result: ${0}', outcome.name), meta: { ok: okFlag } } });
+                    panel.store.appendToSection({ runId: panel.runId, roundId, sectionId: resultSectionId, delta: outcome.content });
+                    panel.store.setSectionStatus({ runId: panel.runId, roundId, sectionId: resultSectionId, status: 'done' });
                 }
-                result = upsertManagedEntry(lorebookData, settings, args);
-                lorebookDirty = lorebookDirty || Boolean(result?.changed);
-                if (result?.changed) {
-                    mutationCount += 1;
-                }
-            } else if (callName === TOOL_NAMES.AGENT_DELETE) {
-                result = deleteManagedEntries(lorebookData, args?.entry_ids || []);
-                lorebookDirty = lorebookDirty || Boolean(result?.changed);
-                if (result?.changed) {
-                    mutationCount += Number(result.deleted?.length || 0);
-                }
-            }
-
-            executedCalls.push({
-                ...call,
-                result,
-            });
-
-            if (panel) {
-                const resultSectionId = `tool-result-${call.id || callName}`;
-                panel.store.ensureSection({ runId: panel.runId, roundId, section: { id: resultSectionId, kind: 'tool_result', title: i18nFormat('Tool result: ${0}', callName), meta: { ok: result?.ok !== false } } });
-                panel.store.appendToSection({ runId: panel.runId, roundId, sectionId: resultSectionId, delta: serializeToolResultContent(result) });
-                panel.store.setSectionStatus({ runId: panel.runId, roundId, sectionId: resultSectionId, status: 'done' });
-            }
-        }
+            },
+        });
 
         if (lorebookDirty && lorebookBookName && lorebookData) {
             throwIfAborted(payload?.signal, 'Search agent aborted.');
@@ -1936,15 +1936,7 @@ async function runPreRequestSearchAgent(context, settings, payload, panel = null
             throwIfAborted(payload?.signal, 'Search agent aborted.');
         }
 
-        appendStandardToolRoundMessages(toolHistoryMessages, executedCalls, response.assistantText || '', {
-            reasoning: response?.reasoning || '',
-            signature: response?.signature || null,
-            reasoningBlocks: response?.reasoningBlocks || null,
-            reasoningDetails: response?.reasoningDetails || null,
-            nativeParts: response?.nativeParts || null,
-            nativeContentBlocks: response?.nativeContentBlocks || null,
-            responsesOutputItems: response?.responsesOutputItems || null,
-        });
+        toolHistoryMessages.push(assistantMessage, ...toolMessages);
 
         if (panel) {
             panel.store.setRoundStatus({ runId: panel.runId, roundId, status: 'done' });

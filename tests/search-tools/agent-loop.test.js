@@ -138,4 +138,33 @@ describe('search agent program-driven loop', () => {
         const names = mod.buildAgentTools().map((t) => t.function.name);
         expect(names).not.toContain('luker_search_agent_finalize');
     });
+
+    test('validates tool calls per-call: executes valid sibling and feeds schema error back via role:tool', async () => {
+        const captured = [];
+        const { context, getFloorState } = makeLorebookContext();
+        context.chat = structuredClone(payload.coreChat);
+        const responses = [
+            {
+                assistantText: '',
+                toolCalls: [
+                    { id: 'st_ok', name: 'luker_search_agent_upsert_lorebook_entry', args: { entry_id: 'x', title: 'X', content: 'body', always_inject: true } },
+                    { id: 'st_bad', name: 'luker_search_agent_get_lorebook_entries', args: { entry_ids: null } },
+                ],
+            },
+            { assistantText: 'done', toolCalls: [] },
+        ];
+        context.generateTask = jest.fn(async (opts) => {
+            captured.push(structuredClone(opts.taskMessages));
+            return responses.shift();
+        });
+
+        const result = await mod.runPreRequestSearchAgent(context, settings, payload);
+
+        expect(result.mutationCount).toBe(1);
+        expect(getFloorState().entries.x).toBeTruthy();
+        expect(captured).toHaveLength(2);
+        const badToolMsg = captured[1].find(m => m.role === 'tool' && m.tool_call_id === 'st_bad');
+        expect(badToolMsg).toBeDefined();
+        expect(JSON.parse(badToolMsg.content).error).toContain('expected type \'array\', got \'null\'');
+    });
 });
