@@ -298,3 +298,20 @@ test('committing after another profile was picked does not announce <None>', asy
 
     expect(await page.evaluate(() => window.__bulkLoadedEvents)).not.toContain('<None>');
 });
+
+test('failed bulk delete save restores the profiles and skips the undo toast', async ({ page }) => {
+    await awaitMainUI(page, server.baseURL);
+    await openProfileDropdown(page);
+    await toggleRow(page, 'tide-relay');
+
+    const settingsWrite = /\/api\/settings\/(?:save|patch)$/;
+    await page.route(settingsWrite, route => route.fulfill({ status: 500, json: { error: 'Test write failure' } }));
+    try {
+        await confirmBulkDelete(page, ['tide-relay']);
+        await expect(page.getByText('Settings could not be saved', { exact: true })).toBeVisible();
+        await expect(page.locator(UNDO_BUTTON)).toHaveCount(0);
+        await expectProfileLabels(page, { contains: ['tide-relay'] });
+    } finally {
+        await page.unroute(settingsWrite);
+    }
+});
