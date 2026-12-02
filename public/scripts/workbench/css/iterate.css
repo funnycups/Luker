@@ -30,7 +30,8 @@
 .wbench .wb-iter-controls { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .wbench .wb-preset-controls { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .wbench .wb-iter-ctrl { display: inline-flex; align-items: center; }
-.wbench .wb-preset-controls .lw-select { max-width: 170px; }
+.wbench .wb-preset-controls .lw-select,
+.wbench .wb-preset-controls .luker-gpselect { max-width: 170px; }
 .wbench .wb-iter-preview { flex: none; width: 280px; min-height: 0; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 12px; border-left: 1px solid var(--wb-border); background: var(--wb-surface); }
 .wbench .wb-preview-toggle { display: none; }
 .wbench .wb-card-preview,

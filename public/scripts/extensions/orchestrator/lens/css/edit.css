@@ -41,8 +41,10 @@
     width: 100%; min-width: 0; height: 30px; padding: 0 26px 0 8px; border-radius: var(--ol-radius-sm);
     border: 1px solid var(--ol-border-strong); background-color: var(--ol-surface-2); color: var(--ol-text); font: inherit; font-size: 12.5px;
 }
+.olens .luker-gpselect-trigger { background-color: var(--ol-surface-2); }
 .olens .ol-routing dd { display: flex; align-items: center; gap: 6px; }
-.olens .ol-routing dd[data-changed] .ol-select { --lw-ctl-border: 1px solid var(--ol-recalled); border-color: var(--ol-recalled); }
+.olens .ol-routing dd[data-changed] .ol-select,
+.olens .ol-routing dd[data-changed] .luker-gpselect-trigger { --lw-ctl-border: 1px solid var(--ol-recalled); border-color: var(--ol-recalled); }
 .olens .ol-chip.is-edited { color: var(--ol-recalled); border-color: color-mix(in srgb, var(--ol-recalled) 40%, transparent); background: var(--ol-recalled-soft); }
 
 /* Save bar */

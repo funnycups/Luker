@@ -11,7 +11,8 @@ import { i18n } from '../i18n.js';
 import { button, checkRow, sectionTitle, emptyState } from '../ui/components.js';
 import { formRow, isEditing, selectInput, textArea, textInput } from './setup-view.js';
 import { openBuiltinPresetViewer, openPresetDerivation, builtinIdForMode, builtinRefForMode } from '../../../../lens-shared/preset-examples.js';
-import { buildPluginPresetSelectOptions } from '../../../../lens-shared/preset-selectors.js';
+import { buildPluginGroupedPresetModel } from '../../../../lens-shared/preset-selectors.js';
+import { createGroupedPresetSelect } from '../../../../lens-shared/grouped-preset-select.js';
 import {
     BUILTIN_PRESET_IDS,
     BUILTIN_PRESET_REFS,
@@ -145,19 +146,34 @@ export function createSettingsView(app) {
             summary?.update();
         };
         const connectionOptions = (names, value) => [{ value: '', label: i18n('Current') }, ...[...new Set([...names, value].filter(Boolean))].map(name => ({ value: name, label: name }))];
-        const presetOptions = (value, defaultBuiltin) => {
-            const selected = String(value ?? '').trim();
-            const sourcePresets = optionsLoaded
-                ? presets
-                : (selected && !isAnyBuiltinPresetRefSyntax(selected) && !isCurrentPresetSentinel(selected) ? [selected] : []);
-            return buildPluginPresetSelectOptions(sourcePresets, {
-                selectedName: value,
-                mode: 'root',
-                defaultBuiltin,
-                missingLabel: i18n('(missing)'),
-                translate: i18n,
-            });
-        };
+        const groupedPresetInput = (value, defaultBuiltin, onChange, ariaLabel) => createGroupedPresetSelect({
+            resolveModel: (val) => {
+                const liveOpts = app.modelOptions();
+                const liveLoaded = typeof app.hasModelOptions === 'function' ? app.hasModelOptions() : true;
+                const livePresets = liveOpts?.presets || [];
+                const selected = String(val ?? '').trim();
+                const sourcePresets = liveLoaded
+                    ? livePresets
+                    : (selected && !isAnyBuiltinPresetRefSyntax(selected) && !isCurrentPresetSentinel(selected) ? [selected] : []);
+                return buildPluginGroupedPresetModel(
+                    globalThis.Luker?.getContext?.() ?? null,
+                    sourcePresets,
+                    {
+                        selectedName: val,
+                        mode: 'root',
+                        defaultBuiltin,
+                        missingLabel: i18n('(missing)'),
+                        translate: i18n,
+                    },
+                );
+            },
+            value,
+            onChange,
+            ariaLabel,
+            className: 'ol-select',
+            selectClassName: '',
+            translate: i18n,
+        });
         const number = (label, key, summary = null) => fieldWrap(key, formRow(i18n(label), textInput(values[key], set(key, summary), {
             type: 'number',
             onInput: summary
@@ -275,7 +291,7 @@ export function createSettingsView(app) {
         const modeBuiltinRef = builtinRefForMode(snapshot.mode);
         const defaultModelSec = summarizedSection('Default API and prompt preset', defaultModelSummary,
             fieldWrap('llmNodeApiPresetName', formRow(i18n('Connection profile'), selectInput(connectionOptions(connections, values.llmNodeApiPresetName), values.llmNodeApiPresetName, set('llmNodeApiPresetName', defaultModelSummary)))),
-            fieldWrap('llmNodePresetName', formRow(i18n('Generation preset'), selectInput(presetOptions(values.llmNodePresetName, modeBuiltinId), values.llmNodePresetName, set('llmNodePresetName', defaultModelSummary)))),
+            fieldWrap('llmNodePresetName', formRow(i18n('Generation preset'), groupedPresetInput(values.llmNodePresetName, modeBuiltinId, set('llmNodePresetName', defaultModelSummary), i18n('Generation preset')))),
             presetActions({ key: 'llmNodePresetName', builtinId: modeBuiltinId, builtinRef: modeBuiltinRef, deriveMode: 'orchestrator-optimize' }),
             fieldWrap('includeWorldInfoWithPreset', checkRow({ checked: values.includeWorldInfoWithPreset, label: i18n('Include world info in agent prompts'), onChange: set('includeWorldInfoWithPreset', defaultModelSummary) })));
 
@@ -313,7 +329,7 @@ export function createSettingsView(app) {
                 button(i18n('Edit latest orchestration result text.'), async () => { if (await app.source.editLastResult()) await app.reload(); }, { iconName: 'pen' })) : null,
             section('AI Iteration Studio configuration',
                 formRow(i18n('Connection profile'), selectInput(connectionOptions(connections, values.requestApiPresetName), values.requestApiPresetName, set('requestApiPresetName'))),
-                formRow(i18n('Generation preset'), selectInput(presetOptions(values.requestLlmPresetName, BUILTIN_PRESET_IDS.pluginOnly), values.requestLlmPresetName, set('requestLlmPresetName'))),
+                formRow(i18n('Generation preset'), groupedPresetInput(values.requestLlmPresetName, BUILTIN_PRESET_IDS.pluginOnly, set('requestLlmPresetName'), i18n('Generation preset'))),
                 presetActions({ key: 'requestLlmPresetName', builtinId: BUILTIN_PRESET_IDS.pluginOnly, builtinRef: BUILTIN_PRESET_REFS.pluginOnly, deriveMode: 'jailbreak-only' }),
                 formRow(i18n('Iteration AI base system prompt'), textArea(values.requestSystemPrompt, set('requestSystemPrompt'), { rows: 6 })),
                 reset('requestSystemPrompt', defaults.request),

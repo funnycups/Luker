@@ -5,6 +5,7 @@
 // custom tools apply right away, like their counterparts in the orchestrator.
 
 import { h, clear, put } from '../../../../lens-shared/util.js';
+import { isGroupedPresetSelectActive } from '../../../../lens-shared/grouped-preset-select.js';
 import { createBehaviorSummary } from '../../../../lens-shared/behavior-summary.js';
 import { i18n, i18nFormat, modeInfo, MODE_IDS, toolGroupName, toolName } from '../i18n.js';
 import { button, iconButton, checkRow, switchControl, sectionTitle, emptyState } from '../ui/components.js';
@@ -26,7 +27,8 @@ const DIRECTOR_GROUPS = [
     { id: 'message', verbs: ['write_message', 'apply_message_patches'] },
 ];
 
-export const isEditing = (el) => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') && el.contains(document.activeElement);
+export const isEditing = (el) => isGroupedPresetSelectActive(el, { includeFocus: true })
+    || (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') && el.contains(document.activeElement));
 
 export function textInput(value, onCommit, { placeholder = '', type = 'text', disabled = false, onInput = null } = {}) {
     return h('input', {

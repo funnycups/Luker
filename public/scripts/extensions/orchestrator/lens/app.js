@@ -667,7 +667,17 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         flowView.onRunUpdate?.();
         if (store.get().view === 'setup') setupView.onDraftChange();
     });
-    const unsubscribeSource = source.subscribe?.(() => scheduleReload()) || (() => {});
+    const unsubscribeSource = source.subscribe?.((kind) => {
+        if (kind === 'presets') {
+            void reloadModelOptions().then(() => {
+                if (destroyed) return;
+                if (store.get().selectedAgent) inspector.render();
+                if (store.get().view === 'settings') views.settings.render();
+            });
+            return;
+        }
+        scheduleReload();
+    }) || (() => {});
 
     const renderLive = () => {
         if (destroyed) return;

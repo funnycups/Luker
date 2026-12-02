@@ -13,7 +13,8 @@ import { renderSections } from '../views/sections.js';
 import { textField, routingField } from './field-editor.js';
 import { fieldLabel } from '../model/edit.js';
 import { openBuiltinPresetViewer, openPresetDerivation, builtinIdForMode, builtinRefForMode } from '../../../../lens-shared/preset-examples.js';
-import { buildPluginPresetSelectOptions, formatPluginPresetDisplayName } from '../../../../lens-shared/preset-selectors.js';
+import { buildPluginGroupedPresetModel, formatPluginPresetDisplayName } from '../../../../lens-shared/preset-selectors.js';
+import { isGroupedPresetSelectActive } from '../../../../lens-shared/grouped-preset-select.js';
 import { BUILTIN_PRESET_IDS } from '../../../../lib/builtin-presets.js';
 import { defaultAgendaPlanner, DEFAULT_SINGLE_AGENT_SYSTEM_PROMPT, DEFAULT_SINGLE_AGENT_USER_PROMPT_TEMPLATE } from '../../defaults.js';
 import { DEFAULT_LOOP_SYSTEM_PROMPT } from '../../loop-default-prompt.js';
@@ -71,8 +72,9 @@ export function createInspector(app) {
         const mode = app.snapshot()?.mode;
         const builtinId = builtinIdForMode(mode);
         const builtinRef = builtinRefForMode(mode);
-        const buildPresetSelectOpts = (value, original) => {
-            const list = buildPluginPresetSelectOptions(opts.presets, {
+        const buildPresetModel = (value, original) => {
+            const livePresets = app.modelOptions()?.presets || opts.presets || [];
+            const model = buildPluginGroupedPresetModel(globalThis.Luker?.getContext?.() ?? null, livePresets, {
                 selectedName: value,
                 mode: 'inherit',
                 defaultBuiltin: builtinId,
@@ -81,14 +83,16 @@ export function createInspector(app) {
                 missingLabel: i18n('(missing)'),
                 translate: i18n,
             });
-            if (original && original !== value && !list.some(opt => opt.value === original)) {
+            if (original && original !== value && !model.flatOptions.some(opt => opt.value === original)) {
                 const formatted = formatPluginPresetDisplayName(original, {
-                    userNames: opts.presets,
+                    userNames: livePresets,
                     translate: i18n,
                 });
-                list.push({ value: original, label: formatted.text });
+                const extra = { value: original, label: formatted.text, ...(formatted.missing ? { missing: true } : {}) };
+                model.ungrouped.push(extra);
+                model.flatOptions.push(extra);
             }
-            return list;
+            return model;
         };
         const rows = ['api', 'preset'].filter(key => fields.includes(key)).map((key) => {
             const value = app.drafts.get(id, key);
@@ -100,7 +104,7 @@ export function createInspector(app) {
                     value,
                     original,
                     options: opts.presets,
-                    selectOptions: buildPresetSelectOpts(value, original),
+                    resolveGroupedModel: (val) => buildPresetModel(val, original),
                     displayText: formatPluginPresetDisplayName(value, {
                         inheritLabel: i18n('Follow orchestration default'),
                         translate: i18n,
@@ -228,8 +232,8 @@ export function createInspector(app) {
         const snapshot = app.snapshot();
         const target = snapshot?.target;
         const targetKey = JSON.stringify([id, snapshot?.mode, target?.scope, target?.presetId, target?.avatar, target?.chatKey]);
-        // Keep an open prompt edit through refreshes of the same target.
-        if (targetKey === renderedTarget && bodyEl.querySelector('.ol-field-input')) return;
+        // Keep an open prompt edit or preset picker through refreshes of the same target.
+        if (targetKey === renderedTarget && (bodyEl.querySelector('.ol-field-input') || isGroupedPresetSelectActive(bodyEl))) return;
         renderedTarget = targetKey;
         clear(bodyEl);
         const flow = app.flow();

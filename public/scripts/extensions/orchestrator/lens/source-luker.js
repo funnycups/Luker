@@ -32,6 +32,7 @@ import { createProfileAccess, createPresetAccess, createSettingsAccess, persistH
 const MODES = ['spec', 'single', 'agenda', 'loop', 'director'];
 const CHAT_EVENTS = ['CHAT_CHANGED', 'CHAT_DELETED', 'GROUP_CHAT_DELETED'];
 const CONFIG_EVENTS = ['SETTINGS_UPDATED', 'CHARACTER_EDITED', 'CHARACTER_REPLACED', 'CHARACTER_FIELDS_UPDATED'];
+const PRESET_EVENTS = ['PRESET_CHANGED', 'PRESET_DELETED', 'PRESET_RENAMED', 'PRESET_GROUPS_CHANGED', 'OAI_PRESET_CHANGED_AFTER'];
 const MESSAGE_EVENTS = ['MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED'];
 const RESULT_EVENT = 'luker.orchestrator.result';
 const CONFIG_CHANGED_EVENT = 'luker.orchestrator.config-changed';
@@ -265,6 +266,7 @@ export function createLukerSource(opts = {}) {
                 };
                 for (const key of CHAT_EVENTS) on(types[key], 'chat');
                 for (const key of CONFIG_EVENTS) on(types[key], 'config');
+                for (const key of PRESET_EVENTS) on(types[key], 'presets');
                 for (const key of MESSAGE_EVENTS) on(types[key], 'message');
                 on(RESULT_EVENT, 'result');
                 on(CONFIG_CHANGED_EVENT, 'config');

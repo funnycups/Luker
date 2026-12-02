@@ -14,7 +14,12 @@ import {
     listBuiltinPresetMetas,
     loadBuiltinPreset,
 } from '../../lib/builtin-presets.js';
-import { formatPluginPresetDisplayName } from '../../lens-shared/preset-selectors.js';
+import {
+    buildGroupedPresetModel,
+    formatPluginPresetDisplayName,
+    getOpenAIPresetGroups,
+} from '../../lens-shared/preset-selectors.js';
+import { createGroupedPresetSelect } from '../../lens-shared/grouped-preset-select.js';
 import { createEngine } from '../../lib/edits/engine.js';
 import { createSetOp } from '../../lib/edits/ops/set.js';
 import { createUnsetOp } from '../../lib/edits/ops/unset.js';
@@ -396,20 +401,34 @@ export function createPresetTarget({ getContext = defaultGetContext } = {}) {
             );
             modeSelect.dataset.wbPresetControl = 'mode';
 
-            const refSelect = select(
-                [
-                    { value: '', label: i18n('No reference preset') },
-                    ...builtinOptions,
-                    ...allNames.map((name) => ({ value: name, label: name })),
-                ],
-                state.referenceName,
-                (v) => {
+            const refSelect = createGroupedPresetSelect({
+                resolveModel: (val) => {
+                    const liveCtx = resolveCtx();
+                    const liveCurrent = String(liveCtx?.presets?.getSelected?.('openai')?.name || '').trim();
+                    const liveNames = listOpenAiPresetNames(liveCtx).filter((n) => n !== liveCurrent);
+                    return buildGroupedPresetModel({
+                        pinned: [
+                            { value: '', label: i18n('No reference preset') },
+                            ...builtinOptions,
+                        ],
+                        userItems: liveNames,
+                        groups: getOpenAIPresetGroups(liveCtx),
+                        selectedValue: val,
+                        preserveMissing: false,
+                        translate: i18n,
+                    });
+                },
+                value: state.referenceName,
+                onChange: (v) => {
                     state.referenceName = String(v || '').trim();
                     onReload?.();
                 },
-                { ariaLabel: i18n('Compare with reference'), className: 'wb-preset-ref-select', follow: true },
-            );
-            refSelect.dataset.wbPresetControl = 'reference';
+                ariaLabel: i18n('Compare with reference'),
+                className: 'wb-preset-ref-select',
+                follow: true,
+                dataset: { wbPresetControl: 'reference' },
+                translate: i18n,
+            });
 
             return h(
                 'div',

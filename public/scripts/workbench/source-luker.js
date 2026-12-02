@@ -258,7 +258,19 @@ export async function loadSnapshot(registry = defaultRegistry) {
 export function subscribe(onChange) {
     const ctx = getContext();
     if (!ctx?.eventSource || !ctx?.eventTypes) return () => {};
-    const names = ['CHAT_CHANGED', 'GENERATION_ENDED', 'MESSAGE_DELETED', 'SETTINGS_UPDATED', 'ITEMIZED_PROMPTS_SAVED', 'OAI_PRESET_CHANGED_AFTER', 'CHARACTER_EDITED'];
+    const names = [
+        'CHAT_CHANGED',
+        'GENERATION_ENDED',
+        'MESSAGE_DELETED',
+        'SETTINGS_UPDATED',
+        'ITEMIZED_PROMPTS_SAVED',
+        'OAI_PRESET_CHANGED_AFTER',
+        'PRESET_CHANGED',
+        'PRESET_DELETED',
+        'PRESET_RENAMED',
+        'PRESET_GROUPS_CHANGED',
+        'CHARACTER_EDITED',
+    ];
     const offs = [];
     for (const name of names) {
         const type = ctx.eventTypes[name];

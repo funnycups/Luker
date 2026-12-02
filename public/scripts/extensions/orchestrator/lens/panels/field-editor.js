@@ -6,6 +6,7 @@
 // the draft, Cancel drops this edit.
 
 import { h, clear, put, copyText } from '../../../../lens-shared/util.js';
+import { createGroupedPresetSelect } from '../../../../lens-shared/grouped-preset-select.js';
 import { i18n, i18nFormat } from '../i18n.js';
 import { iconButton, button } from '../ui/components.js';
 
@@ -101,6 +102,18 @@ export function routingField({ rows, editable, onChange, fallback }) {
             if (!editable) {
                 const text = row.displayText !== undefined ? row.displayText : (row.value || fallback);
                 return [h('dt', { text: row.label }), h('dd', { class: row.value ? '' : 'is-muted', text })];
+            }
+            if (typeof row.resolveGroupedModel === 'function') {
+                const control = createGroupedPresetSelect({
+                    resolveModel: row.resolveGroupedModel,
+                    value: row.value,
+                    onChange: (nextVal) => onChange(row.field, nextVal),
+                    ariaLabel: row.label,
+                    className: 'ol-select',
+                    selectClassName: '',
+                    translate: i18n,
+                });
+                return [h('dt', { text: row.label }), h('dd', { dataset: { changed: changed ? 'true' : null } }, control, changed ? h('span', { class: 'ol-field-dirty', text: i18n('Unsaved') }) : null)];
             }
             const select = Array.isArray(row.selectOptions)
                 ? h('select', {

@@ -12,7 +12,8 @@ import { listRules } from '../model/suggest.js';
 import { resolveAiRow } from '../model/ai-source.js';
 import { buildWorkbenchAiSummary, buildWorkbenchQaSummary } from '../model/behavior-summary-models.js';
 import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS, parseBuiltinPresetId } from '../../lib/builtin-presets.js';
-import { buildPluginPresetSelectOptions, formatPluginPresetDisplayName } from '../../lens-shared/preset-selectors.js';
+import { buildPluginGroupedPresetModel, formatPluginPresetDisplayName } from '../../lens-shared/preset-selectors.js';
+import { createGroupedPresetSelect, isGroupedPresetSelectActive } from '../../lens-shared/grouped-preset-select.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
 import { getRunDockPrefs, setRunDockPrefs, resetRunDockPosition, subscribeRunDockPrefs } from '../../run-panel/index.js';
 
@@ -253,26 +254,34 @@ export function createSettingsPage(app) {
     function aiSelect(key, field, isShared, ariaLabel) {
         const cur = currentSettings().ai?.[key] || {};
         const selected = String(cur[field] || '').trim();
-        const options = field === 'connection'
-            ? [{ value: '', label: inheritLabelFor(key, field, isShared) }, ...(choices.connections || []).map(name => ({ value: name, label: name }))]
-            : buildPluginPresetSelectOptions(choices.presets || [], {
-                selectedName: selected,
-                mode: isShared ? 'root' : 'inherit',
-                defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
-                inheritLabel: inheritLabelFor(key, field, isShared),
-                ...(isShared ? {} : { includeBuiltinOverrides: [BUILTIN_PRESET_IDS.pluginOnly] }),
-                translate: i18n,
-            });
-        return select(
-            options,
-            selected,
-            (v) => edit(n => {
-                n.ai = n.ai || {};
-                n.ai[key] = n.ai[key] || {};
-                n.ai[key][field] = v;
-            }, aiSummary),
-            { ariaLabel, follow: true },
-        );
+        const commitChoice = (v) => edit(n => {
+            n.ai = n.ai || {};
+            n.ai[key] = n.ai[key] || {};
+            n.ai[key][field] = v;
+        }, aiSummary);
+        if (field === 'connection') {
+            const options = [{ value: '', label: inheritLabelFor(key, field, isShared) }, ...(choices.connections || []).map(name => ({ value: name, label: name }))];
+            return select(options, selected, commitChoice, { ariaLabel, follow: true });
+        }
+        return createGroupedPresetSelect({
+            resolveModel: (val) => buildPluginGroupedPresetModel(
+                globalThis.Luker?.getContext?.() ?? null,
+                choices?.presets || [],
+                {
+                    selectedName: val,
+                    mode: isShared ? 'root' : 'inherit',
+                    defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                    inheritLabel: inheritLabelFor(key, field, isShared),
+                    ...(isShared ? {} : { includeBuiltinOverrides: [BUILTIN_PRESET_IDS.pluginOnly] }),
+                    translate: i18n,
+                },
+            ),
+            value: selected,
+            onChange: commitChoice,
+            ariaLabel,
+            follow: true,
+            translate: i18n,
+        });
     }
 
     function aiActions() {
@@ -479,6 +488,16 @@ export function createSettingsPage(app) {
                         behavior: prefersReducedMotion() ? 'auto' : 'smooth',
                     });
                 });
+            }
+        },
+        onSnapshot() {
+            if (isGroupedPresetSelectActive(el)) {
+                return;
+            }
+            choicesVersion++;
+            choices = null;
+            if (el.isConnected) {
+                void ensureChoices();
             }
         },
         onRegistryUpdate() {

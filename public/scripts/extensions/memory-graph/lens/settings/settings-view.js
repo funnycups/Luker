@@ -37,7 +37,8 @@ import {
 import { typeDisplayName } from '../schema/schema-model.js';
 import { createCadenceVisualizer } from './cadence-visualizer.js';
 import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../../../lib/builtin-presets.js';
-import { buildPluginPresetSelectOptions } from '../../../../lens-shared/preset-selectors.js';
+import { buildPluginGroupedPresetModel } from '../../../../lens-shared/preset-selectors.js';
+import { createGroupedPresetSelect, isGroupedPresetSelectActive } from '../../../../lens-shared/grouped-preset-select.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../../../lens-shared/preset-examples.js';
 
 const REPAINT_KEYS = new Set(['recallMethod', 'ragUseRerank', 'ragUseQueryRewrite', 'recallInjectPosition']);
@@ -274,12 +275,6 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
     }));
 
     const connectionOptions = (key) => withMissing(view.options.connections, view.values[key], i18n('(Current API config)'), i18n('(missing)'));
-    const presetOptions = (key) => buildPluginPresetSelectOptions(view.options.presets, {
-        selectedName: view.values[key],
-        mode: 'root',
-        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
-        translate: i18n,
-    });
     const embeddingProfileOptions = () => withMissingProfiles(view.options.embeddingProfiles, view.values.embeddingProfileId, i18n('(unset)'), i18n('(missing)'));
     const rerankProfileOptions = () => withMissingProfiles(view.options.rerankProfiles, view.values.rerankProfileId, i18n('(unset)'), i18n('(missing)'));
 
@@ -297,7 +292,22 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
             openPresetDerivation('jailbreak-only', { referencePreset: BUILTIN_PRESET_REFS.pluginOnly }).catch(surfaceError);
         }, { className: 'ml-btn-ghost ml-btn-sm', disabled: busy }));
     const presetField = (key, label) => h('div', { class: 'ml-preset-field' },
-        pick(key, label, presetOptions(key)),
+        fieldWrap(key, formField(label, createGroupedPresetSelect({
+            resolveModel: (val) => buildPluginGroupedPresetModel(
+                globalThis.Luker?.getContext?.() ?? null,
+                view?.options?.presets || [],
+                {
+                    selectedName: val,
+                    mode: 'root',
+                    defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                    translate: i18n,
+                },
+            ),
+            value: view.values[key],
+            onChange: (value) => setValue(key, value),
+            ariaLabel: label,
+            translate: i18n,
+        }))),
         presetActions(key));
 
     const group = (...children) => h('section', { class: 'ml-aiset-group' }, children);
@@ -1189,7 +1199,8 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         el.scrollTop = scroll;
     }
 
-    const editingHere = () => el.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+    const editingHere = () => isGroupedPresetSelectActive(el, { includeFocus: true })
+        || (el.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName));
 
     return {
         id: 'settings',
