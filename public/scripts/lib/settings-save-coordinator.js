@@ -10,7 +10,7 @@ function isPlainObject(value) {
         return false;
     }
     const prototype = Object.getPrototypeOf(value);
-    return prototype === Object.prototype || prototype === null;
+    return prototype === Object.prototype || prototype === null || Object.getPrototypeOf(prototype) === null;
 }
 
 function parseNormalizedSettingsObject(serialized) {
@@ -263,5 +263,87 @@ export function createSettingsSaveCoordinator({
         saveSettings,
         saveSettingsInternal,
         getInFlightPromise: () => settingsSaveInFlight,
+    };
+}
+
+/**
+ * Owns the detached persisted-settings snapshot and its lazy diff-worker seed
+ * string so boot and first-full-save baselines hand off directly to the worker
+ * without re-running `JSON.stringify` on the main thread.
+ */
+export function createSettingsSnapshotStore() {
+    let snapshot = null;
+    let pendingSerialized = null;
+    let workerSeeded = false;
+
+    function remember(nextSettings = null, { serialized = null, syncWorker = true, takeOwnership = false, worker = null } = {}) {
+        if (!isPlainObject(nextSettings)) {
+            snapshot = null;
+            pendingSerialized = null;
+            workerSeeded = false;
+            if (syncWorker && worker) {
+                try {
+                    worker.postMessage({ action: 'setSnapshot', snapshotKey: 'settings', state: null });
+                } catch {
+                    workerSeeded = false;
+                }
+            }
+            return;
+        }
+
+        snapshot = takeOwnership ? nextSettings : structuredClone(nextSettings);
+        if (!syncWorker) {
+            pendingSerialized = null;
+            return;
+        }
+
+        const serializedValue = typeof serialized === 'string' ? serialized : null;
+        if (worker) {
+            try {
+                worker.postMessage({
+                    action: 'setSnapshot',
+                    snapshotKey: 'settings',
+                    serialized: serializedValue ?? JSON.stringify(nextSettings),
+                });
+                workerSeeded = true;
+                pendingSerialized = null;
+            } catch {
+                workerSeeded = false;
+                pendingSerialized = serializedValue;
+            }
+        } else {
+            workerSeeded = false;
+            pendingSerialized = serializedValue;
+        }
+    }
+
+    function get() {
+        return isPlainObject(snapshot) ? snapshot : null;
+    }
+
+    function getWorkerSeedPayload(previousSnapshot) {
+        if (workerSeeded) {
+            return {};
+        }
+        return {
+            previousSerialized: pendingSerialized ?? JSON.stringify(previousSnapshot),
+        };
+    }
+
+    function markWorkerSeeded() {
+        workerSeeded = true;
+        pendingSerialized = null;
+    }
+
+    function markWorkerReset() {
+        workerSeeded = false;
+    }
+
+    return {
+        remember,
+        get,
+        getWorkerSeedPayload,
+        markWorkerSeeded,
+        markWorkerReset,
     };
 }

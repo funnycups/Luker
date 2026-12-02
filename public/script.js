@@ -426,7 +426,7 @@ import { canJumpToSwipeForMessage, canOpenSwipePickerForMessage, initSwipePicker
 import { bootSelfProfilerFromStorage } from './scripts/self-profiler.js';
 import { createLukerDelivery, installFetchProxy, installFetchProxyForAllIframes, installLifecycleHooks, onLukerResponseMeta } from './scripts/ws-delivery.js';
 import { createGenerationMetaTracker } from './scripts/lib/response-meta-subscription.js';
-import { createSettingsSaveCoordinator, persistFirstRunCompletion } from './scripts/lib/settings-save-coordinator.js';
+import { createSettingsSaveCoordinator, createSettingsSnapshotStore, persistFirstRunCompletion } from './scripts/lib/settings-save-coordinator.js';
 import { activePresetApiId, loadSettingsEnvelope } from './scripts/settings-resource-read.js';
 import { PRESET_API_IDS, listPresetDocuments, loadPresetResources, readPresetDocument } from './scripts/named-resource-read.js';
 import { initWorkbench } from './scripts/workbench/index.js';
@@ -1695,7 +1695,7 @@ let this_edit_mes_id = undefined;
 
 //settings
 export let settings;
-let settingsSnapshotCache = null;
+const settingsSnapshotStore = createSettingsSnapshotStore();
 let settingsSaveBlockedForImport = false;
 let forceAsyncDiffForNextSettingsSave = false;
 let forceAsyncDiffForNextSettingsSaveTimer = null;
@@ -1958,6 +1958,7 @@ async function firstLoadInit() {
     showLoader();
     const clientVersionPromise = getClientVersion();
     const bootstrapPromise = fetchBootstrapSnapshot();
+    const settingsBootstrapPublication = settingsReadPublication;
     const settingsPayloadPromise = loadSettingsEnvelopeOnFreshSnapshot({ bootstrap: true }).then(
         value => ({ ok: true, value }),
         error => ({ ok: false, error }),
@@ -2005,7 +2006,11 @@ async function firstLoadInit() {
         toastr.error(t`Failed to load settings resources.`, t`Error`, { timeOut: 0, extendedTimeOut: 0, preventDuplicates: true });
         throw error;
     }
-    await getSettings({ bootstrap: true, payload: settingsPayload });
+    await getSettings({
+        bootstrap: true,
+        payload: settingsPayload,
+        snapshotBaseline: settingsBootstrapPublication === settingsReadPublication && !settingsSaveCoordinator.getInFlightPromise(),
+    });
     userControlsReady = true;
     syncUpdateCenterControls();
     console.debug('[init] getSettings done');
@@ -12626,7 +12631,6 @@ function normalizeJsonObject(value) {
 
 let objectPatchWorker = null;
 let objectPatchWorkerSequence = 0;
-let objectPatchWorkerSettingsSeeded = false;
 const objectPatchWorkerPending = new Map();
 
 export function buildObjectPatchOperations(previousState, nextState, options = {}) {
@@ -12651,7 +12655,7 @@ function cleanupObjectPatchWorker(error = null) {
         objectPatchWorker.terminate();
         objectPatchWorker = null;
     }
-    objectPatchWorkerSettingsSeeded = false;
+    settingsSnapshotStore.markWorkerReset();
 
     if (objectPatchWorkerPending.size === 0) {
         return;
@@ -12798,9 +12802,7 @@ async function diffSerializedSettingsWithWorker(previousSnapshot, nextSerialized
                 nextSerialized,
                 maxOperations,
                 attachTests: true,
-                ...(objectPatchWorkerSettingsSeeded
-                    ? {}
-                    : { previousSerialized: JSON.stringify(previousSnapshot) }),
+                ...settingsSnapshotStore.getWorkerSeedPayload(previousSnapshot),
             });
         } catch (error) {
             clearTimeout(timeoutId);
@@ -12809,7 +12811,7 @@ async function diffSerializedSettingsWithWorker(previousSnapshot, nextSerialized
         }
     });
 
-    objectPatchWorkerSettingsSeeded = true;
+    settingsSnapshotStore.markWorkerSeeded();
     return {
         operations,
         commit() {
@@ -16399,6 +16401,7 @@ export async function getSettings(options = {}) {
     let onboardingTask = null;
     const useBootstrap = options?.bootstrap === true;
     const suppliedPayload = options?.payload;
+    const establishSnapshotBaseline = suppliedPayload == null || options?.snapshotBaseline === true;
     const publication = settingsReadPublication;
     const pendingSaveAtStart = settingsSaveCoordinator.getInFlightPromise();
     const isOverlapped = () => suppliedPayload == null && (publication !== settingsReadPublication || pendingSaveAtStart || settingsSaveCoordinator.getInFlightPromise());
@@ -16430,10 +16433,11 @@ export async function getSettings(options = {}) {
 
     if (data.result != 'file not find' && data.settings) {
         settings = JSON.parse(data.settings);
-        // Only a complete server load establishes a stored baseline. Bootstrap
-        // and caller-supplied payloads use a full save to establish authority.
-        // Capture before loaders and subscribers normalize or edit settings.
-        if (!useBootstrap && suppliedPayload == null) {
+        // `loadSettingsEnvelope({ bootstrap: true })` loads the complete
+        // `settings.json` document (only external presets/themes/quick-replies
+        // are deferred). Capture the server baseline before loaders and
+        // subscribers normalize or edit live settings.
+        if (establishSnapshotBaseline && !pendingSaveAtStart && !settingsSaveCoordinator.getInFlightPromise()) {
             rememberSettingsSnapshot(settings, { serialized: data.settings });
         }
         if (settings.username !== undefined && settings.username !== '') {
@@ -16597,36 +16601,12 @@ function primeCharactersSnapshot(snapshot) {
 let persistedSettingsSynced = false;
 
 function rememberSettingsSnapshot(nextSettings = null, { serialized = null, syncWorker = true, takeOwnership = false } = {}) {
-    if (!isPlainObject(nextSettings)) {
-        settingsSnapshotCache = null;
-        objectPatchWorkerSettingsSeeded = false;
-        if (syncWorker && objectPatchWorker) {
-            try {
-                objectPatchWorker.postMessage({ action: 'setSnapshot', snapshotKey: 'settings', state: null });
-            } catch {
-                objectPatchWorkerSettingsSeeded = false;
-            }
-        }
-        return;
-    }
-    settingsSnapshotCache = takeOwnership ? nextSettings : structuredClone(nextSettings);
-    if (!syncWorker) {
-        return;
-    }
-    if (objectPatchWorker) {
-        try {
-            objectPatchWorker.postMessage({
-                action: 'setSnapshot',
-                snapshotKey: 'settings',
-                serialized: typeof serialized === 'string' ? serialized : JSON.stringify(nextSettings),
-            });
-            objectPatchWorkerSettingsSeeded = true;
-        } catch {
-            objectPatchWorkerSettingsSeeded = false;
-        }
-    } else {
-        objectPatchWorkerSettingsSeeded = false;
-    }
+    settingsSnapshotStore.remember(nextSettings, {
+        serialized,
+        syncWorker,
+        takeOwnership,
+        worker: objectPatchWorker,
+    });
 }
 
 function getSettingsSnapshot() {
@@ -16635,10 +16615,7 @@ function getSettingsSnapshot() {
     // (only saveSettingsInternal) treat the result as read-only, so returning
     // the cached reference directly is safe and avoids one full deep clone of
     // the entire settings tree on every save.
-    if (isPlainObject(settingsSnapshotCache)) {
-        return settingsSnapshotCache;
-    }
-    return null;
+    return settingsSnapshotStore.get();
 }
 
 function normalizeSettingsSaveOptions(options = null) {
