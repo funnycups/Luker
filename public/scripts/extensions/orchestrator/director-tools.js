@@ -35,7 +35,7 @@
 
 import { FINALIZE_TOOL_SCHEMA, getEnabledToolSchemas, resolveToolSource } from './loop-tools.js';
 import { resolveAgentToolFlags } from './persistence.js';
-import { resolveCardFirstPresetName } from './agent-preset-resolver.js';
+import { resolveCardFirstPresetName, resolveModeAwarePromptPreset } from './agent-preset-resolver.js';
 import {
     appendText,
     applyPatch,
@@ -93,16 +93,17 @@ function resolveAgentApiPresetName(settings, agentConfig) {
 /**
  * Mirror of `resolveAgentApiPresetName` for chat-completion prompt
  * presets. Per-spec setting wins; falls back to
- * `settings.llmNodePresetName`. Card-first via
- * `resolveCardFirstPresetName`.
+ * `settings.llmNodePresetName`. Mode-aware and card-first via
+ * `resolveModeAwarePromptPreset`.
  */
 function resolveAgentPromptPresetName(settings, agentConfig) {
     const ctx = (typeof Luker !== 'undefined') ? Luker.getContext() : null;
     const character = ctx?.characters?.[ctx?.characterId] ?? null;
     const resolveByName = ctx?.character?.presets?.resolveByName;
-    const resolved = resolveCardFirstPresetName({
+    const resolved = resolveModeAwarePromptPreset({
         explicitName: agentConfig?.promptPresetName,
         fallbackName: settings?.llmNodePresetName,
+        mode: 'director',
         character,
         resolveByName,
     });

@@ -69,9 +69,7 @@ jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/agent-res
     buildAgentPromptPresetRoutingPromptData: () => ({}),
     getPresetApiPresetName: () => '',
     getPresetPromptPresetName: () => '',
-    refreshOpenAIPresetSelectors: () => {},
     renderConnectionProfileOptions: () => '',
-    renderOpenAIPresetOptions: () => '',
     resolveAgentToolFlags: (override) => override || null,
     resolveOrchestrationRuntimeWorldInfo: () => null,
     sanitizeConnectionProfileName: (v) => String(v || ''),
@@ -416,9 +414,11 @@ describe('iteration studio — preset routing read tool', () => {
         expect(names.filter((name) => name === routingTool.PRESET_ROUTING_TOOL_NAME)).toHaveLength(1);
     });
 
-    test('the tool takes no arguments', () => {
+    test('tool definition documents built-in presets and luker:current-preset sentinel', () => {
         expect(routingTool.PRESET_ROUTING_TOOL_DEF.function.name).toBe(routingTool.PRESET_ROUTING_TOOL_NAME);
         expect(routingTool.PRESET_ROUTING_TOOL_DEF.function.parameters).toEqual({ type: 'object', properties: {}, additionalProperties: false });
+        expect(routingTool.PRESET_ROUTING_TOOL_DEF.function.description).toContain('available_builtin_chat_completion_presets');
+        expect(routingTool.PRESET_ROUTING_TOOL_DEF.function.description).toContain('current_preset_sentinel');
         expect(routingTool.isPresetRoutingTool(routingTool.PRESET_ROUTING_TOOL_NAME)).toBe(true);
         expect(routingTool.isPresetRoutingTool('luker_orch_read_spec_fields')).toBe(false);
     });
@@ -433,18 +433,41 @@ describe('ensureSettings — persisted preset routing prompt lines', () => {
         return Object.fromEntries(FIELDS.map((key) => [key, extensionSettings.orchestrator[key]]));
     }
 
-    test('stored prompts that still carry the replaced lines load as the current defaults', () => {
+    test('stored v1 and v2 routing lines across all 5 seeded prompts migrate cleanly to v3 defaults in one pass', () => {
         const defaults = seededDefaults();
-        const toLegacy = new Map(routingTool.PRESET_ROUTING_PROMPT_LINE_MIGRATIONS.map(([legacy, current]) => [current, legacy]));
-        const stored = Object.fromEntries(FIELDS.map((key) => [
-            key,
-            defaults[key].split('\n').map((line) => toLegacy.get(line) ?? line).join('\n'),
-        ]));
-        for (const key of FIELDS) expect(stored[key]).not.toBe(defaults[key]);
+        for (const key of FIELDS) {
+            expect(defaults[key]).toContain('available_builtin_chat_completion_presets');
+            expect(defaults[key]).toContain('luker:current-preset');
+        }
+        expect(defaults.requestSystemPrompt).toContain('luker:builtin:agent-director');
+        expect(defaults.requestSystemPrompt).toContain('luker:builtin:plugin-only');
+        expect(defaults.iterModePromptDirector).toContain('luker:builtin:agent-director');
 
-        extensionSettings.orchestrator = { ...stored };
-        main.ensureSettings();
-        for (const key of FIELDS) expect(extensionSettings.orchestrator[key]).toBe(defaults[key]);
+        // Build exact maps from current v3 line -> v1 (first entry per target) and -> v2 (latest entry per target).
+        const toFirstReplaced = new Map();
+        const toLatestReplaced = new Map();
+        for (const [replaced, current] of routingTool.PRESET_ROUTING_PROMPT_LINE_MIGRATIONS) {
+            if (!toFirstReplaced.has(current)) toFirstReplaced.set(current, replaced);
+            toLatestReplaced.set(current, replaced);
+        }
+
+        // Every v3 target line in PRESET_ROUTING_PROMPT_LINE_MIGRATIONS must appear in at least one seeded default.
+        const allSeededLines = new Set(FIELDS.flatMap((key) => defaults[key].split('\n')));
+        for (const [, current] of routingTool.PRESET_ROUTING_PROMPT_LINE_MIGRATIONS) {
+            expect(allSeededLines.has(current)).toBe(true);
+        }
+
+        for (const variantMap of [toFirstReplaced, toLatestReplaced]) {
+            const stored = Object.fromEntries(FIELDS.map((key) => [
+                key,
+                defaults[key].split('\n').map((line) => variantMap.get(line) ?? line).join('\n'),
+            ]));
+            for (const key of FIELDS) expect(stored[key]).not.toBe(defaults[key]);
+
+            extensionSettings.orchestrator = { ...stored };
+            main.ensureSettings();
+            for (const key of FIELDS) expect(extensionSettings.orchestrator[key]).toBe(defaults[key]);
+        }
     });
 
     test('a routing line the user edited stays as written', () => {

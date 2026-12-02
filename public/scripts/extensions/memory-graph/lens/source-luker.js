@@ -5,6 +5,7 @@
 import { executeToolTurn, requestToolTurn } from '../../../iteration-library/runner.js';
 import { normalizeToolCallRetryMax } from '../../../lib/iter-tool-calling.js';
 import { isExtractableAssistantMessage } from '../primitives.js';
+import { resolveMgPresetRef } from '../preset-ref.js';
 import { getEffectiveNodeTypeSchema, getEffectiveSettings } from '../character-overrides.js';
 import { buildSchemaExportPayload, getSchemaExportFileName, parseSchemaImportPayload } from '../import-export.js';
 import {
@@ -227,7 +228,8 @@ function createFilterAiAccess(resolveApi) {
             const settings = getSettings();
             const wbAi = ctx.extensionSettings?.workbench?.ai;
             const apiPresetName = String(wbAi?.memory?.connection || settings?.requestApiPresetName || wbAi?.default?.connection || '').trim();
-            const llmPresetName = String(wbAi?.memory?.preset || settings?.requestLlmPresetName || wbAi?.default?.preset || '').trim();
+            const rawLlmPresetName = String(wbAi?.memory?.preset || settings?.requestLlmPresetName || wbAi?.default?.preset || '').trim();
+            const llmPresetName = resolveMgPresetRef(ctx, rawLlmPresetName);
             const maxRetries = normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0);
             const activeMessages = [
                 { role: 'system', content: diagnoseSystemPrompt() },

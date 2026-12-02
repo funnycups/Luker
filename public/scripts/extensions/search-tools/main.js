@@ -39,8 +39,9 @@ import {
 import { i18n, i18nFormat } from './i18n.js';
 import {
     renderConnectionProfileOptions as renderSharedConnectionProfileOptions,
-    renderOpenAIPresetOptions as renderSharedOpenAIPresetOptions,
+    renderPluginOpenAIPresetOptions,
 } from '../../lens-shared/preset-selectors.js';
+import { BUILTIN_PRESET_IDS, resolvePluginPresetRef } from '../../lib/builtin-presets.js';
 import { isAbortSignalLike, isStrictAbortError as isAbortError, linkAbortSignals, throwIfAborted } from '../../lib/abort-utils.js';
 
 const __ctx = Luker.getContext();
@@ -365,10 +366,20 @@ async function loadSearchToolsChatState(context, { force = false } = {}) {
 }
 
 function renderOpenAIPresetOptions(context, selectedName = '') {
-    return renderSharedOpenAIPresetOptions(context, selectedName, {
-        emptyLabel: i18n('(Current preset)'),
+    return renderPluginOpenAIPresetOptions(context, selectedName, {
+        mode: 'root',
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
         missingLabel: i18n('(missing)'),
+        translate: i18n,
     });
+}
+
+function resolveSearchToolsPresetRef(context, rawValue) {
+    const resolve = context?.presets?.builtins?.resolvePluginPreset;
+    if (typeof resolve === 'function') {
+        return resolve(rawValue, { defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly });
+    }
+    return resolvePluginPresetRef(rawValue, { defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly });
 }
 
 function renderConnectionProfileOptions(selectedName = '') {
@@ -1781,7 +1792,7 @@ async function flushLorebookChanges(context, payload, bookName, data) {
 async function runPreRequestSearchAgent(context, settings, payload, panel = null, { anchor = null } = {}) {
     throwIfAborted(payload?.signal, 'Search agent aborted.');
     const apiPresetName = String(settings.agentApiPresetName || '').trim();
-    const promptPresetName = String(settings.agentPresetName || '').trim();
+    const promptPresetName = resolveSearchToolsPresetRef(context, settings.agentPresetName);
     const runAnchor = anchor || buildLastUserAnchor(context, payload?.coreChat);
     const tools = buildAgentTools();
     const allowedNames = tools.map(tool => tool?.function?.name).filter(Boolean);

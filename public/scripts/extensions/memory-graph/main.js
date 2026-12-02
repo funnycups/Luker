@@ -23,6 +23,7 @@ import './api.js';
 // isn't loaded — memory-graph stays independently functional.
 import { registerMemoryGraphOrchestrationTools } from './orchestrator-tools.js';
 import { i18n, i18nFormat } from './i18n.js';
+import { resolveMgPresetRef } from './preset-ref.js';
 import {
     DEFAULT_PER_TYPE_INSTRUCTIONS,
     computeActiveExtractionTypes,
@@ -2560,7 +2561,7 @@ async function summarizeRollupWithLLM(context, settings, spec, instruction, grou
         ].join('\n'),
         userPrompt,
         apiPresetName: settings.extractApiPresetName || '',
-        promptPresetName: settings.extractPresetName || '',
+        promptPresetName: resolveMgPresetRef(context, settings.extractPresetName),
         functionName: 'luker_rpg_summary',
         functionDescription: 'Return compressed memory summary text for the higher-level rollup node.',
         parameters: {
@@ -4026,7 +4027,7 @@ async function extractNodesWithLLM(context, store, settings, schema, messageBatc
     }
 
     const apiPresetName = String(settings.extractApiPresetName || '').trim();
-    const promptPresetName = String(settings.extractPresetName || '').trim();
+    const promptPresetName = resolveMgPresetRef(context, settings.extractPresetName);
     const forceUpdateTypes = new Set(
         schema
             .filter(item => item && typeof item === 'object' && item.forceUpdate)
@@ -5261,7 +5262,7 @@ async function buildExtractionCrawlGraph(context, store, settings, schema, messa
         const turn = await requestToolTurn(context, settings, {
             taskMessages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: prompt }],
             apiPresetName: settings.extractApiPresetName || '',
-            llmPresetName: settings.extractPresetName || '',
+            llmPresetName: resolveMgPresetRef(context, settings.extractPresetName),
             tools,
             // Crawl is a read-only warm-up; unlike the extract pass there is no
             // semantic-retry loop around this call, so transient transport/parse
@@ -6315,7 +6316,7 @@ async function runQueryRewrite(context, settings, queryBundle, opts = {}) {
     if (!apiPresetName) {
         return null;
     }
-    const llmPresetName = String(settings?.ragRewriteLlmPresetName || '').trim();
+    const llmPresetName = resolveMgPresetRef(context, settings?.ragRewriteLlmPresetName);
     const systemPrompt = readStoredPrompt(settings?.ragRewriteSystemPrompt, 'Query rewrite system prompt');
     const recentMessages = Array.isArray(queryBundle?.recent_messages) ? queryBundle.recent_messages : [];
     if (recentMessages.length === 0) {
@@ -6799,7 +6800,7 @@ async function chooseRecallRoute(context, settings, recallState) {
                 { role: 'user', content: routeInputTail },
             ],
             apiPresetName: settings.recallApiPresetName || '',
-            promptPresetName: String(settings.recallPresetName || '').trim(),
+            promptPresetName: resolveMgPresetRef(context, settings.recallPresetName),
             includeWorldInfo: settings?.recallIncludeWorldInfo !== false,
             worldInfoMessages: Array.isArray(recallState?.worldInfoMessages) ? recallState.worldInfoMessages : null,
             runtimeWorldInfo: recallState?.runtimeWorldInfo && typeof recallState.runtimeWorldInfo === 'object'
@@ -7006,7 +7007,7 @@ async function chooseFocusNodes(context, settings, recallState) {
                 { role: 'user', content: finalizeInputTail },
             ],
             apiPresetName: settings.recallApiPresetName || '',
-            promptPresetName: String(settings.recallPresetName || '').trim(),
+            promptPresetName: resolveMgPresetRef(context, settings.recallPresetName),
             includeWorldInfo: settings?.recallIncludeWorldInfo !== false,
             worldInfoMessages: Array.isArray(recallState?.worldInfoMessages) ? recallState.worldInfoMessages : null,
             runtimeWorldInfo: recallState?.runtimeWorldInfo && typeof recallState.runtimeWorldInfo === 'object'

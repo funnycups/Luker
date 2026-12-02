@@ -2,6 +2,9 @@ import { renderExtensionTemplateAsync } from '../../../extensions.js';
 import { t, translate } from '../../../i18n.js';
 import { callGenericPopup, POPUP_RESULT, POPUP_TYPE } from '../../../popup.js';
 import { clamp } from '../../../utils.js';
+import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../../lib/builtin-presets.js';
+import { openBuiltinPresetViewer, openPresetDerivation } from '../../../lens-shared/preset-examples.js';
+import { getOpenAIPresetNames, renderPluginOpenAIPresetOptions } from '../../../lens-shared/preset-selectors.js';
 import { createExternalFieldFocuser, mountBehaviorSummary } from '../../../lens-shared/behavior-summary.js';
 import { computeImageCapabilities } from '../capabilities.js';
 import {
@@ -128,6 +131,7 @@ export async function initSettingsUi({
             presetName: preset ? String(preset.name || '') : '',
             apiPresetName: preset ? readValue('#sd_illustration_api_preset', preset.llm?.apiPresetName || '') : '',
             llmPresetName: preset ? readValue('#sd_illustration_llm_preset', preset.llm?.llmPresetName || '') : '',
+            presets: getOpenAIPresetNames(context),
             contextMessageCount: readValue('#sd_illustration_context_count', settings.contextMessageCount),
             maxConcurrentGenerations: readValue('#sd_illustration_max_concurrent', settings.maxConcurrentGenerations),
             minGenerationInterval: readValue('#sd_illustration_min_interval', settings.minGenerationInterval),
@@ -160,6 +164,7 @@ export async function initSettingsUi({
             explorationLlmPreset: preset ? readValue('#sd_illustration_exploration_llm_preset', preset.explorationLlm?.llmPresetName || '') : '',
             illustrationApiPreset: preset ? readValue('#sd_illustration_api_preset', preset.llm?.apiPresetName || '') : '',
             illustrationLlmPreset: preset ? readValue('#sd_illustration_llm_preset', preset.llm?.llmPresetName || '') : '',
+            presets: getOpenAIPresetNames(context),
             translate,
         };
     };
@@ -251,21 +256,19 @@ export async function initSettingsUi({
     const refreshLlmPresetOptions = () => {
         const selected = currentPreset(settings)?.llm?.llmPresetName || '';
         const expSelected = currentPreset(settings)?.explorationLlm?.llmPresetName || '';
-        const manager = context.getPresetManager?.('openai');
-        const presets = Array.isArray(manager?.getAllPresets?.()) ? manager.getAllPresets() : [];
-        const names = [...new Set(presets.map(name => String(name || '').trim()).filter(Boolean))];
-        const buildOpts = (sel, emptyLabel) => {
-            const opts = [`<option value="">${escapeOption(emptyLabel)}</option>`];
-            for (const name of names) {
-                opts.push(`<option value="${escapeOption(name)}">${escapeOption(name)}</option>`);
-            }
-            if (sel && !names.includes(sel)) {
-                opts.push(`<option value="${escapeOption(sel)}">${escapeOption(sel)} ${escapeOption(t`(missing)`)}</option>`);
-            }
-            return opts.join('');
-        };
-        llmPresetSelect.html(buildOpts(selected, t`(Current preset)`)).val(selected);
-        expLlmPresetSelect.html(buildOpts(expSelected, t`(Inherit illustration preset)`)).val(expSelected);
+        llmPresetSelect.html(renderPluginOpenAIPresetOptions(context, selected, {
+            mode: 'root',
+            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+            missingLabel: translate('(missing)'),
+            translate,
+        })).val(selected);
+        expLlmPresetSelect.html(renderPluginOpenAIPresetOptions(context, expSelected, {
+            mode: 'inherit',
+            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+            inheritLabel: t`(Inherit illustration preset)`,
+            missingLabel: translate('(missing)'),
+            translate,
+        })).val(expSelected);
         refreshSummaries();
     };
 
@@ -430,6 +433,42 @@ export async function initSettingsUi({
             llm: { apiPresetName: preset.llm?.apiPresetName || '', llmPresetName: String($(this).val() || '') },
         }, Date.now());
         saveSettings();
+    });
+
+    $('#sd_illustration_view_builtin_preset').on('click', async () => {
+        try {
+            await openBuiltinPresetViewer(BUILTIN_PRESET_REFS.pluginOnly, {
+                deriveMode: 'jailbreak-only',
+                context,
+                onCopied: (savedName) => {
+                    const preset = currentPreset(settings);
+                    if (preset && !presetSavePending) {
+                        updatePreset(settings, preset.id, {
+                            llm: {
+                                apiPresetName: preset.llm?.apiPresetName || '',
+                                llmPresetName: savedName,
+                            },
+                        }, Date.now());
+                        saveSettings();
+                    }
+                    refreshLlmPresetOptions();
+                    refreshFields();
+                },
+            });
+        } catch (err) {
+            if (typeof toastr !== 'undefined') toastr.error(String(err?.message || err), t`Image Generation`);
+        }
+    });
+
+    $('#sd_illustration_derive_preset').on('click', async () => {
+        try {
+            await openPresetDerivation('jailbreak-only', {
+                referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
+                workbench: context?.workbench,
+            });
+        } catch (err) {
+            if (typeof toastr !== 'undefined') toastr.error(String(err?.message || err), t`Image Generation`);
+        }
     });
 
     $('#sd_illustration_preset_new').on('click', async () => {

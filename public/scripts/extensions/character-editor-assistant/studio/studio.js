@@ -21,6 +21,7 @@ import { parseCardAppFilePath } from './file-path.js';
 import { escapeHtml } from '../../../lib/html-escape.js';
 import { createCodeEditor } from '../../../lib/code-editor.js';
 import { i18n as t, i18nFormat as tFormat } from '../i18n.js';
+import { resolveCeaPresetRef } from '../preset-ref.js';
 import {
     createImageAttachmentTray,
     renderMessageAttachments,
@@ -1403,7 +1404,7 @@ async function handleAISend() {
     try {
         // Read preset config from CEA settings
         const ceaSettings = extension_settings?.character_editor_assistant || {};
-        const llmPresetName = String(ceaSettings.requestLlmPresetName || '').trim();
+        const llmPresetName = resolveCeaPresetRef(getContext(), ceaSettings.requestLlmPresetName);
         const apiProfileName = String(ceaSettings.requestApiPresetName || '').trim();
         const liveCharacter = syncCurrentCharacter();
         const result = await sendAIMessage(currentCharId, conversationMessages, userText, {

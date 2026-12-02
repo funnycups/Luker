@@ -48,7 +48,7 @@ describe('character visual exploration agent', () => {
         expect(Object.keys(saveProps.reference_images.items.properties)).toEqual(expect.arrayContaining(['path', 'label']));
     });
 
-    test('resolveExplorationLlm inherits preset.llm as a pair when empty and avoids mixing completion presets across connections', async () => {
+    test('resolveExplorationLlm inherits preset.llm as a pair when empty and resolves empty slots to built-in plugin-only', async () => {
         const { resolveExplorationLlm } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
 
         expect(resolveExplorationLlm({
@@ -64,6 +64,22 @@ describe('character visual exploration agent', () => {
             explorationLlm: { apiPresetName: 'overridden-conn', llmPresetName: '' },
         })).toEqual({
             apiPresetName: 'overridden-conn',
+            llmPresetName: 'luker:builtin:plugin-only',
+        });
+
+        expect(resolveExplorationLlm({
+            llm: { apiPresetName: '', llmPresetName: '' },
+            explorationLlm: { apiPresetName: '', llmPresetName: '' },
+        })).toEqual({
+            apiPresetName: '',
+            llmPresetName: 'luker:builtin:plugin-only',
+        });
+
+        expect(resolveExplorationLlm({
+            llm: { apiPresetName: '', llmPresetName: '' },
+            explorationLlm: { apiPresetName: '', llmPresetName: 'luker:current-preset' },
+        })).toEqual({
+            apiPresetName: '',
             llmPresetName: '',
         });
     });

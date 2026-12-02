@@ -790,7 +790,7 @@ export async function runWorkerNode(context, payload, nodeSpec, preset, messages
         previous_orchestration: AUTO_INJECTED_PLACEHOLDER_RUNTIME_NOTE,
     });
 
-    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, preset)?.name || '';
+    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, preset, null, { mode: 'spec' })?.name || '';
     const apiPresetName = resolveOrchestrationAgentApiPresetName(settings, preset)?.name || '';
     const outputToolSchemas = buildNodeToolSet(nodeSpec, { isFinalStage });
 
@@ -1194,7 +1194,7 @@ async function runReviewNode(context, payload, profile, nodeSpec, preset, messag
     const { recentChatText: recent, lastUserText } = buildRecentChatAndLastUser(messages, settings.maxRecentMessages);
     const previousOrchestration = await getPreviousOrchestrationCapsuleText(context, payload);
     const runtimeTemplate = normalizeTemplateForRuntime(nodeSpec.userPromptTemplate || preset.userPromptTemplate || '');
-    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, preset)?.name || '';
+    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, preset, null, { mode: 'spec' })?.name || '';
     const apiPresetName = resolveOrchestrationAgentApiPresetName(settings, preset)?.name || '';
     const tools = buildNodeToolSet(nodeSpec);
     const allowedNames = new Set(tools.map(tool => String(tool?.function?.name || '').trim()).filter(Boolean));
@@ -1487,7 +1487,7 @@ async function executeStage(context, payload, messages, profile, runtime, stageI
                     // when the lead's whole response finishes, which
                     // is worse than the pre-barrier baseline.
                     const nodePreset = profile.presets[resolveStoredIdReference(profile.presets, nodeSpec.preset)] || {};
-                    const resolvedLlmPresetName = resolveOrchestrationAgentPromptPresetName(extension_settings[MODULE_NAME], nodePreset)?.name || '';
+                    const resolvedLlmPresetName = resolveOrchestrationAgentPromptPresetName(extension_settings[MODULE_NAME], nodePreset, null, { mode: 'spec' })?.name || '';
                     const resolvedApiPresetName = resolveOrchestrationAgentApiPresetName(extension_settings[MODULE_NAME], nodePreset)?.name || '';
                     const streamEnabledForBarrier = typeof context?.isStreamingPresetEnabled === 'function'
                         && context.isStreamingPresetEnabled(resolvedLlmPresetName);

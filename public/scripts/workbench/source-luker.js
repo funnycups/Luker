@@ -4,6 +4,7 @@
 // Luker.getContext() and registered platform providers (AskProvider,
 // SuggestRuleProvider, IterateTarget). Zero direct extension imports.
 
+import { BUILTIN_PRESET_REFS, resolvePluginPresetRef } from '../lib/builtin-presets.js';
 import { getFrontendLogsSnapshot } from '../frontend-log-manager.js';
 import { accountLocalStorage } from '../lens-shared/current-account.js';
 import { describeToolChoice, normalizeRequestId, normalizeWireTools } from '../request-inspector-tools.js';
@@ -316,19 +317,11 @@ export async function listAiChoices(registry = defaultRegistry) {
         connections,
         presets,
         native,
-        hasPluginOnly: presets.includes('plugin-only'),
         errors,
     };
 }
 
-function hasPreset(name) {
-    const ctx = getContext();
-    const refs = ctx?.presets?.list?.('openai');
-    if (Array.isArray(refs) && refs.some(r => String(r?.name || r || '').trim() === name)) return true;
-    return (ctx?.getPresetManager?.('openai')?.getAllPresets?.() || []).map(n => String(n).trim()).includes(name);
-}
-
-/** Default generation preset when none is picked: Luker's plugin-only if installed. */
+/** Default generation preset when none is picked: Luker's built-in plugin-only. */
 export function aiTarget(role, settings = readSettings(), registry = defaultRegistry) {
     const own = settings.ai?.[role] || {};
     const def = settings.ai?.default || {};
@@ -347,13 +340,12 @@ export function aiTarget(role, settings = readSettings(), registry = defaultRegi
         native: nat,
         shared: def,
         fallbackConnection: { scope: 'current' },
-        fallbackPreset: hasPreset('plugin-only')
-            ? { scope: 'shared', value: 'plugin-only', implicit: true }
-            : { scope: 'current' },
+        fallbackPreset: { scope: 'builtin', value: BUILTIN_PRESET_REFS.pluginOnly },
     });
+    const resolvePreset = ctx?.presets?.builtins?.resolvePluginPreset || resolvePluginPresetRef;
     return {
         apiPresetName: resolved.connection?.value || '',
-        llmPresetName: resolved.preset?.value || '',
+        llmPresetName: resolvePreset(resolved.preset?.value),
     };
 }
 

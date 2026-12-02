@@ -4,6 +4,7 @@
 // No DOM dependencies.
 
 import { i18n, i18nFormat, listSeparator } from '../i18n.js';
+import { formatPluginPresetDisplayName } from '../../lens-shared/preset-selectors.js';
 
 function normalizeSourceNames(list) {
     if (!Array.isArray(list)) return [];
@@ -34,6 +35,7 @@ function formatFloorsTokenText(floors) {
 export function buildWorkbenchAiSummary({
     sharedConnection = '',
     sharedPreset = '',
+    userPresets = null,
     reviewChanges = true,
     targetOverrideCount = 0,
 } = {}) {
@@ -41,6 +43,11 @@ export function buildWorkbenchAiSummary({
     const preset = String(sharedPreset || '').trim();
     const review = reviewChanges !== false;
     const overrides = Math.max(0, Math.floor(Number(targetOverrideCount) || 0));
+    const presetDisplay = formatPluginPresetDisplayName(preset, {
+        defaultBuiltin: 'plugin-only',
+        userNames: Array.isArray(userPresets) ? userPresets : null,
+        translate: i18n,
+    });
 
     const overrideTokenText = overrides === 0
         ? i18n('no per-target overrides')
@@ -59,8 +66,8 @@ export function buildWorkbenchAiSummary({
             },
             sharedPreset: {
                 field: 'sharedPreset',
-                text: preset || i18n('Luker\'s current preset'),
-                tone: 'active',
+                text: presetDisplay.text,
+                tone: presetDisplay.missing ? 'warn' : 'active',
             },
             targetOverrides: {
                 field: 'targetOverrides',

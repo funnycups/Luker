@@ -1,4 +1,5 @@
 import { resolveCharacterReferenceMode } from '../capabilities.js';
+import { resolveIllustrationLlmPreset } from '../preset-ref.js';
 import { buildAddImagePromptTool, buildIllustrationAgentTools } from './tools.js';
 import { stripUnlockedIllustrationMarkup } from './message.js';
 
@@ -232,7 +233,7 @@ export async function requestIllustrationPrompts({
         includeCharacterCard: true,
         worldInfoSource: 'chat',
         apiPresetName: preset?.llm?.apiPresetName || '',
-        llmPresetName: preset?.llm?.llmPresetName || '',
+        llmPresetName: resolveIllustrationLlmPreset(preset, context),
         tools: resolvedTools,
         toolChoice: 'auto',
         functionCallMode: 'auto',

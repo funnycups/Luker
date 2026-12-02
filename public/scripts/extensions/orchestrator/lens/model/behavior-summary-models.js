@@ -4,6 +4,8 @@
 // and Setup (2E). No DOM dependencies.
 
 import { i18n, i18nFormat } from '../i18n.js';
+import { BUILTIN_PRESET_IDS } from '../../../../lib/builtin-presets.js';
+import { formatPluginPresetDisplayName } from '../../../../lens-shared/preset-selectors.js';
 
 const DEFAULT_CAPSULE_INSTRUCTION_TEXT = 'Follow the orchestration guidance below and prioritize it when drafting the next in-character reply.';
 
@@ -17,7 +19,7 @@ function safeInt(raw, fallback, { min = -Infinity, max = Infinity } = {}) {
     return value;
 }
 
-function modelPresetToken(field, rawValue, list) {
+function connectionToken(field, rawValue, list) {
     const value = String(rawValue || '').trim();
     if (!value) {
         return { field, text: i18n('Current'), tone: 'active' };
@@ -28,6 +30,19 @@ function modelPresetToken(field, rawValue, list) {
         field,
         text: value,
         tone: missing ? 'warn' : 'active',
+    };
+}
+
+function promptPresetToken(field, rawValue, list, defaultBuiltin) {
+    const display = formatPluginPresetDisplayName(rawValue, {
+        defaultBuiltin,
+        userNames: Array.isArray(list) ? list : null,
+        translate: i18n,
+    });
+    return {
+        field,
+        text: display.text,
+        tone: display.missing ? 'warn' : 'active',
     };
 }
 
@@ -85,8 +100,13 @@ export function buildOrchDefaultModelSummary({ mode = 'spec', values = {}, optio
             ? i18n('Single assistant calls ${llmNodeApiPresetName} + ${llmNodePresetName}.')
             : i18n('Agents without an individual override call ${llmNodeApiPresetName} + ${llmNodePresetName}.'),
         tokens: {
-            llmNodeApiPresetName: modelPresetToken('llmNodeApiPresetName', values?.llmNodeApiPresetName, options?.connections),
-            llmNodePresetName: modelPresetToken('llmNodePresetName', values?.llmNodePresetName, options?.presets),
+            llmNodeApiPresetName: connectionToken('llmNodeApiPresetName', values?.llmNodeApiPresetName, options?.connections),
+            llmNodePresetName: promptPresetToken(
+                'llmNodePresetName',
+                values?.llmNodePresetName,
+                options?.presets,
+                isDirector ? BUILTIN_PRESET_IDS.agentDirector : BUILTIN_PRESET_IDS.pluginOnly,
+            ),
         },
     };
 

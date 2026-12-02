@@ -176,6 +176,7 @@ describe('dual-agent illustration loop and deterministic reference binding', () 
         await pipeline.runForMessage({ messageId: 0, source: 'manual' });
 
         expect(taskCalls).toHaveLength(1);
+        expect(taskCalls[0].llmPresetName).toBe('luker:builtin:plugin-only');
         expect(taskCalls[0].tools[0].function.name).toBe('add_image_prompt');
         expect(taskCalls[0].tools.map(t => t.function.name)).toEqual(
             expect.arrayContaining(['add_image_prompt', 'read_character_profiles', 'explore_characters']),

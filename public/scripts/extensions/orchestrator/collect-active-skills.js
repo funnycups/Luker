@@ -20,6 +20,7 @@
  * character scope server-side when the user chooses Include.
  */
 
+import { isAnyBuiltinPresetRefSyntax, isCurrentPresetSentinel } from '../../lib/builtin-presets.js';
 import { resolveAgentVisibleSkills, invalidateSkillInventory } from './skill-resolution.js';
 import { resolveStoredIdReference } from './editable-spec.js';
 
@@ -40,7 +41,11 @@ function enumerateAgents(mode, profile) {
 
     const pushAgent = (agentConfig, presetName) => {
         if (!agentConfig || typeof agentConfig !== 'object') return;
-        out.push({ agentConfig, presetName: String(presetName || '').trim() });
+        const trimmed = String(presetName || '').trim();
+        const normalized = (trimmed && !isAnyBuiltinPresetRefSyntax(trimmed) && !isCurrentPresetSentinel(trimmed))
+            ? trimmed
+            : '';
+        out.push({ agentConfig, presetName: normalized });
     };
 
     if (mode === 'director') {
@@ -143,7 +148,10 @@ export async function collectResolvedSkillsForOrchPreset(payload) {
     const byScope = new Map();
     for (const probe of probeList) {
         const runtimeContext = { orchPreset: { mode, name } };
-        if (probe.presetName) runtimeContext.presetName = probe.presetName;
+        const probePresetName = String(probe.presetName || '').trim();
+        if (probePresetName && !isAnyBuiltinPresetRefSyntax(probePresetName) && !isCurrentPresetSentinel(probePresetName)) {
+            runtimeContext.presetName = probePresetName;
+        }
         // NOTE: `characterFile` intentionally omitted — character-scope
         // skills stay on the character card and are not part of the
         // orchestrator preset's "active" set for export purposes.

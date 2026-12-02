@@ -8,6 +8,7 @@ import {
 } from '../../../lib/iter-tool-calling.js';
 import { BACKGROUND_EXPLORATION_TOOL_INSTRUCTIONS } from './prompts.js';
 import { i18n } from '../lens/i18n.js';
+import { resolveSdPluginPresetRef } from '../preset-ref.js';
 import { createSourcePolicy } from './source-policy.js';
 import {
     EXPLORATION_TOOL_NAMES,
@@ -21,19 +22,20 @@ const VISUAL_PREVIEW_MAX_EDGE_PX = 512; // cap-ok: downscales local reference pr
  * Resolves paired `{ apiPresetName, llmPresetName }` for the exploration agent.
  * Inherits `preset.llm` as a pair ONLY when `preset.explorationLlm` sets neither field,
  * preventing cross-provider completion preset mismatches (such as assistant prefill 400s).
+ * Empty effective completion preset slots resolve to `luker:builtin:plugin-only`.
  */
-export function resolveExplorationLlm(preset = {}) {
+export function resolveExplorationLlm(preset = {}, context = null) {
     const expApi = String(preset?.explorationLlm?.apiPresetName || '').trim();
     const expLlm = String(preset?.explorationLlm?.llmPresetName || '').trim();
     if (expApi || expLlm) {
         return {
             apiPresetName: expApi,
-            llmPresetName: expLlm,
+            llmPresetName: resolveSdPluginPresetRef(expLlm, context),
         };
     }
     return {
         apiPresetName: String(preset?.llm?.apiPresetName || '').trim(),
-        llmPresetName: String(preset?.llm?.llmPresetName || '').trim(),
+        llmPresetName: resolveSdPluginPresetRef(preset?.llm?.llmPresetName, context),
     };
 }
 
@@ -141,7 +143,7 @@ export async function runExplorationAgent({
     const tools = buildExplorationToolDefs({ sourcePolicy });
     const allowedNames = tools.map(t => t.function.name);
     const systemPrompt = `${storedPrompt}\n\n${BACKGROUND_EXPLORATION_TOOL_INSTRUCTIONS}`;
-    const { apiPresetName, llmPresetName } = resolveExplorationLlm(preset);
+    const { apiPresetName, llmPresetName } = resolveExplorationLlm(preset, context);
     const visualInspection = Boolean(preset?.visualInspection);
     const previewLoader = typeof media?.preview === 'function'
         ? (imagePath) => media.preview(imagePath)

@@ -11,7 +11,9 @@ import { button, link, dot, checkRow, select, sectionTitle, loading } from '../u
 import { listRules } from '../model/suggest.js';
 import { resolveAiRow } from '../model/ai-source.js';
 import { buildWorkbenchAiSummary, buildWorkbenchQaSummary } from '../model/behavior-summary-models.js';
-import { importPresetExample, openPresetDerivation, PRESET_EXAMPLES } from '../../lens-shared/preset-examples.js';
+import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS, parseBuiltinPresetId } from '../../lib/builtin-presets.js';
+import { buildPluginPresetSelectOptions, formatPluginPresetDisplayName } from '../../lens-shared/preset-selectors.js';
+import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
 import { getRunDockPrefs, setRunDockPrefs, resetRunDockPosition, subscribeRunDockPrefs } from '../../run-panel/index.js';
 
 function fieldKey(key, node) {
@@ -114,11 +116,10 @@ export function createSettingsPage(app) {
                     targetOverrideCount += 1;
                 }
             }
-            const sharedPreset = String(shared.preset || '').trim()
-                || (choices?.hasPluginOnly ? PRESET_EXAMPLES.pluginOnly : '');
             return buildWorkbenchAiSummary({
                 sharedConnection: shared.connection || '',
-                sharedPreset,
+                sharedPreset: String(shared.preset || '').trim(),
+                userPresets: choices ? (choices.presets || []) : null,
                 reviewChanges: s.reviewChanges !== false,
                 targetOverrideCount,
             });
@@ -157,7 +158,7 @@ export function createSettingsPage(app) {
         } catch (err) {
             if (ver !== choicesVersion) return;
             const msg = String(err?.message || err);
-            choices = { connections: [], presets: [], native: {}, hasPluginOnly: false, errors: { load: msg } };
+            choices = { connections: [], presets: [], native: {}, errors: { load: msg } };
             app.toast(msg, { error: true, duration: 5000 });
         }
         paint();
@@ -171,17 +172,20 @@ export function createSettingsPage(app) {
         summary?.update();
     }
 
-    async function importSharedExample() {
+    async function viewBuiltinPluginOnly() {
         try {
-            const ok = await importPresetExample(PRESET_EXAMPLES.pluginOnly);
-            if (!ok) return;
-            edit(n => {
-                n.ai = n.ai || {};
-                n.ai.default = n.ai.default || {};
-                n.ai.default.preset = PRESET_EXAMPLES.pluginOnly;
-            }, aiSummary);
-            choices = null;
-            await ensureChoices();
+            await openBuiltinPresetViewer(BUILTIN_PRESET_REFS.pluginOnly, {
+                deriveMode: 'jailbreak-only',
+                onCopied: async (savedName) => {
+                    edit(n => {
+                        n.ai = n.ai || {};
+                        n.ai.default = n.ai.default || {};
+                        n.ai.default.preset = savedName;
+                    }, aiSummary);
+                    choices = null;
+                    await ensureChoices();
+                },
+            });
         } catch (err) {
             app.toast(String(err?.message || err), { error: true });
         }
@@ -189,7 +193,7 @@ export function createSettingsPage(app) {
 
     async function derivePreset(mode) {
         try {
-            await openPresetDerivation(mode);
+            await openPresetDerivation(mode, { referencePreset: BUILTIN_PRESET_REFS.pluginOnly });
         } catch (err) {
             app.toast(String(err?.message || err), { error: true });
         }
@@ -199,16 +203,22 @@ export function createSettingsPage(app) {
         return i18n(AI_ROLE_LABELS[row.key] || row.label || row.key);
     }
 
-    function firstOption(key, field, isShared) {
+    function inheritLabelFor(key, field, isShared) {
         if (isShared) {
             if (field === 'connection') return i18n('Not selected, using Luker\'s current connection');
-            return choices.hasPluginOnly
-                ? i18n('Not selected, using the bundled example plugin-only')
-                : i18n('Not selected, using Luker\'s current preset');
+            return '';
         }
         return choices.native?.[key]
             ? i18n('Follow plugin setting')
             : i18n('Follow shared settings');
+    }
+
+    function formatPresetSourceValue(rawValue) {
+        return formatPluginPresetDisplayName(rawValue, {
+            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+            userNames: choices?.presets ?? null,
+            translate: i18n,
+        }).text;
     }
 
     function sourceDetail(source, field, key) {
@@ -218,14 +228,19 @@ export function createSettingsPage(app) {
                 ? i18n('Luker\'s current connection')
                 : i18n('Luker\'s current preset');
         }
-        if (source.scope === 'target') return i18nFormat('Set for this target · ${0}', source.value);
+        if (source.scope === 'builtin') {
+            if (field !== 'preset') return i18n('Luker\'s current connection');
+            return formatPluginPresetDisplayName('', {
+                defaultBuiltin: parseBuiltinPresetId(source.value) || BUILTIN_PRESET_IDS.pluginOnly,
+                translate: i18n,
+            }).text;
+        }
+        const displayValue = field === 'preset' ? formatPresetSourceValue(source.value) : source.value;
+        if (source.scope === 'target') return i18nFormat('Set for this target · ${0}', displayValue);
         const scope = source.scope === 'plugin'
             ? i18n(PLUGIN_LABELS[key] || 'Plugin settings')
             : i18n('Shared settings');
-        if (source.implicit) {
-            return i18nFormat('${0} · not selected, using the bundled example ${1}', scope, source.value);
-        }
-        return i18nFormat('${0} · ${1}', scope, source.value);
+        return i18nFormat('${0} · ${1}', scope, displayValue);
     }
 
     function sourceLines(sources, key) {
@@ -237,10 +252,20 @@ export function createSettingsPage(app) {
 
     function aiSelect(key, field, isShared, ariaLabel) {
         const cur = currentSettings().ai?.[key] || {};
-        const list = field === 'connection' ? (choices.connections || []) : (choices.presets || []);
+        const selected = String(cur[field] || '').trim();
+        const options = field === 'connection'
+            ? [{ value: '', label: inheritLabelFor(key, field, isShared) }, ...(choices.connections || []).map(name => ({ value: name, label: name }))]
+            : buildPluginPresetSelectOptions(choices.presets || [], {
+                selectedName: selected,
+                mode: isShared ? 'root' : 'inherit',
+                defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                inheritLabel: inheritLabelFor(key, field, isShared),
+                ...(isShared ? {} : { includeBuiltinOverrides: [BUILTIN_PRESET_IDS.pluginOnly] }),
+                translate: i18n,
+            });
         return select(
-            [{ value: '', label: firstOption(key, field, isShared) }, ...list.map(name => ({ value: name, label: name }))],
-            cur[field] || '',
+            options,
+            selected,
             (v) => edit(n => {
                 n.ai = n.ai || {};
                 n.ai[key] = n.ai[key] || {};
@@ -251,9 +276,8 @@ export function createSettingsPage(app) {
     }
 
     function aiActions() {
-        const installed = choices.presets?.includes(PRESET_EXAMPLES.pluginOnly);
         return h('div', { class: 'wb-ai-actions' },
-            link(installed ? i18n('Re-import example') : i18n('Import example'), importSharedExample),
+            link(i18n('View built-in plugin-only'), viewBuiltinPluginOnly),
             h('span', { class: 'wb-ai-actions-sep', text: '·' }),
             link(i18n('Derive from an existing preset'), () => derivePreset('jailbreak-only')));
     }
@@ -281,9 +305,7 @@ export function createSettingsPage(app) {
             native,
             shared,
             fallbackConnection: { scope: 'current' },
-            fallbackPreset: choices.hasPluginOnly
-                ? { scope: 'shared', value: PRESET_EXAMPLES.pluginOnly, implicit: true }
-                : { scope: 'current' },
+            fallbackPreset: { scope: 'builtin', value: BUILTIN_PRESET_REFS.pluginOnly },
         });
         const label = aiLabel(row);
         return h('tr', null,

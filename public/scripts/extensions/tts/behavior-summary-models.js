@@ -5,6 +5,9 @@
 // public/scripts/extensions/tts/index.js and npc-attribution.js.
 // No DOM dependencies.
 
+import { BUILTIN_PRESET_IDS } from '../../lib/builtin-presets.js';
+import { formatPluginPresetDisplayName } from '../../lens-shared/preset-selectors.js';
+
 const NARRATION_SUBFIELDS = Object.freeze([
     'narrateUser',
     'autoGeneration',
@@ -371,7 +374,11 @@ export function buildTtsNpcAttributionSummary(state = {}) {
 
     const enabled = state.enabled !== undefined ? Boolean(state.enabled) : true;
     const apiPreset = String(state.apiPreset || '').trim();
-    const preset = String(state.preset || '').trim();
+    const presetDisplay = formatPluginPresetDisplayName(state.preset, {
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        userNames: Array.isArray(state.presets) ? state.presets : null,
+        translate,
+    });
     const retryMax = clampNonNegInt(state.retryMax, 2);
     const multiVoiceEnabled = Boolean(state.multiVoiceEnabled);
 
@@ -392,8 +399,8 @@ export function buildTtsNpcAttributionSummary(state = {}) {
     };
     const presetToken = {
         field: 'preset',
-        text: preset || translate('(Current preset)'),
-        tone: 'active',
+        text: presetDisplay.text,
+        tone: presetDisplay.missing ? 'warn' : 'active',
     };
     const retryToken = {
         field: 'retryMax',

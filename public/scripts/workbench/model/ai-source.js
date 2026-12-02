@@ -4,12 +4,12 @@
 // from. The order matches the request path: per-target override, the plugin's
 // own iteration AI, the shared workbench value, then the implicit fallback.
 
-const SCOPES = new Set(['target', 'plugin', 'shared', 'current']);
+const SCOPES = new Set(['target', 'plugin', 'shared', 'builtin', 'current']);
 
 /**
  * @param {{ own?: string, native?: string, shared?: string,
- *   fallback?: { scope: 'target'|'plugin'|'shared'|'current', value?: string, implicit?: boolean } | null }} opts
- * @returns {{ scope: 'target'|'plugin'|'shared'|'current', value: string, implicit?: boolean } | null}
+ *   fallback?: { scope: 'target'|'plugin'|'shared'|'builtin'|'current', value?: string, implicit?: boolean } | null }} opts
+ * @returns {{ scope: 'target'|'plugin'|'shared'|'builtin'|'current', value: string, implicit?: boolean } | null}
  */
 export function resolveAiField({ own = '', native = '', shared = '', fallback = null } = {}) {
     const value = (raw) => String(raw || '').trim();

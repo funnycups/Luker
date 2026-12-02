@@ -324,7 +324,6 @@ describe('workbench Ask model & source readers', () => {
         const choices = await listAiChoices();
         expect(choices.connections).toEqual([]);
         expect(choices.presets).toEqual(['plugin-only', 'Default']);
-        expect(choices.hasPluginOnly).toBe(true);
         expect(choices.errors?.connections).toContain('Connection resolver failed');
     });
 

@@ -374,4 +374,33 @@ describe('purgePromptPresetNameInLibrary', () => {
         expect(hooks.purgePromptPresetNameInLibrary({}, 'X')).toBe(false);
         expect(hooks.purgePromptPresetNameInLibrary({ loop: { l1: { promptPresetName: 'X' } } }, '')).toBe(false);
     });
+
+    test('ignores luker:builtin:* refs and luker:current-preset while still purging literal user preset names', () => {
+        const libs = {
+            loop: {
+                l1: { name: 'A', promptPresetName: 'luker:builtin:plugin-only' },
+                l2: { name: 'B', promptPresetName: 'luker:current-preset' },
+                l3: { name: 'C', promptPresetName: 'plugin-only' },
+            },
+            director: {
+                d1: {
+                    mainAgent: { promptPresetName: 'luker:builtin:agent-director' },
+                    subAgents: [{ id: 's1', promptPresetName: 'luker:builtin:plugin-only' }],
+                },
+            },
+        };
+
+        expect(hooks.purgePromptPresetNameInLibrary(libs, 'luker:builtin:plugin-only')).toBe(false);
+        expect(hooks.purgePromptPresetNameInLibrary(libs, 'luker:builtin:agent-director')).toBe(false);
+        expect(hooks.purgePromptPresetNameInLibrary(libs, 'luker:builtin:custom')).toBe(false);
+        expect(hooks.purgePromptPresetNameInLibrary(libs, 'luker:current-preset')).toBe(false);
+        expect(libs.loop.l1.promptPresetName).toBe('luker:builtin:plugin-only');
+        expect(libs.loop.l2.promptPresetName).toBe('luker:current-preset');
+        expect(libs.director.d1.mainAgent.promptPresetName).toBe('luker:builtin:agent-director');
+        expect(libs.director.d1.subAgents[0].promptPresetName).toBe('luker:builtin:plugin-only');
+
+        expect(hooks.purgePromptPresetNameInLibrary(libs, 'plugin-only')).toBe(true);
+        expect(libs.loop.l3.promptPresetName).toBe('');
+        expect(libs.loop.l1.promptPresetName).toBe('luker:builtin:plugin-only');
+    });
 });

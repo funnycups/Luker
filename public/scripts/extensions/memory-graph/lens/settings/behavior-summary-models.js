@@ -4,6 +4,8 @@
 // Custom Cadence modal, and Schema Type Editor (1E). No DOM dependencies.
 
 import { i18n, i18nFormat, listSeparator } from '../i18n.js';
+import { BUILTIN_PRESET_IDS } from '../../../../lib/builtin-presets.js';
+import { formatPluginPresetDisplayName } from '../../../../lens-shared/preset-selectors.js';
 import { CONFIG_FIELDS } from '../../config-iteration/fields.js';
 import { detectVisibilityGap } from './settings-model.js';
 
@@ -27,7 +29,7 @@ function safeInt(raw, fallback, { min = -Infinity, max = Infinity } = {}) {
     return value;
 }
 
-function presetToken(field, rawValue, list, fallbackLabelKey) {
+function connectionToken(field, rawValue, list, fallbackLabelKey) {
     const value = String(rawValue || '').trim();
     if (!value) {
         return { field, text: i18n(fallbackLabelKey), tone: 'active' };
@@ -37,6 +39,19 @@ function presetToken(field, rawValue, list, fallbackLabelKey) {
         field,
         text: missing ? i18nFormat('${0} (missing)', value) : value,
         tone: missing ? 'warn' : 'active',
+    };
+}
+
+function presetToken(field, rawValue, list) {
+    const display = formatPluginPresetDisplayName(rawValue, {
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        userNames: Array.isArray(list) ? list : null,
+        translate: i18n,
+    });
+    return {
+        field,
+        text: display.text,
+        tone: display.missing ? 'warn' : 'active',
     };
 }
 
@@ -207,8 +222,8 @@ export function buildMgExtractionSectionModel({ values = {}, advanced = {}, opti
             text: includeWi ? i18n('with world info') : i18n('without world info'),
             tone: includeWi ? 'active' : 'off',
         },
-        extractApiPresetName: presetToken('extractApiPresetName', values?.extractApiPresetName, options?.connections, 'Current API'),
-        extractPresetName: presetToken('extractPresetName', values?.extractPresetName, options?.presets, 'Current preset'),
+        extractApiPresetName: connectionToken('extractApiPresetName', values?.extractApiPresetName, options?.connections, 'Current API'),
+        extractPresetName: presetToken('extractPresetName', values?.extractPresetName, options?.presets),
         autoCompressionEnabled: {
             field: 'autoCompressionEnabled',
             text: autoCompress ? i18n('auto compression on') : i18n('auto compression off'),
@@ -459,8 +474,8 @@ export function buildMgRecallSectionModel({ values = {}, advanced = {}, options 
             template: i18n('${recallMethod} via ${recallApiPresetName} + ${recallPresetName}, ${recallIncludeWorldInfo}.'),
             tokens: {
                 recallMethod: { field: 'recallMethod', text: i18n('LLM Recall'), tone: 'active' },
-                recallApiPresetName: presetToken('recallApiPresetName', values?.recallApiPresetName, options?.connections, 'Current API'),
-                recallPresetName: presetToken('recallPresetName', values?.recallPresetName, options?.presets, 'Current preset'),
+                recallApiPresetName: connectionToken('recallApiPresetName', values?.recallApiPresetName, options?.connections, 'Current API'),
+                recallPresetName: presetToken('recallPresetName', values?.recallPresetName, options?.presets),
                 recallIncludeWorldInfo: {
                     field: 'recallIncludeWorldInfo',
                     text: includeWi ? i18n('with world info') : i18n('without world info'),
@@ -503,8 +518,8 @@ export function buildMgRecallSectionModel({ values = {}, advanced = {}, options 
             tokens.rerankProfileId = profileToken('rerankProfileId', rerankProfileId, options?.rerankProfiles);
         }
         if (useRewrite) {
-            tokens.ragRewriteApiPresetName = presetToken('ragRewriteApiPresetName', values?.ragRewriteApiPresetName, options?.connections, 'Current API');
-            tokens.ragRewriteLlmPresetName = presetToken('ragRewriteLlmPresetName', values?.ragRewriteLlmPresetName, options?.presets, 'Current preset');
+            tokens.ragRewriteApiPresetName = connectionToken('ragRewriteApiPresetName', values?.ragRewriteApiPresetName, options?.connections, 'Current API');
+            tokens.ragRewriteLlmPresetName = presetToken('ragRewriteLlmPresetName', values?.ragRewriteLlmPresetName, options?.presets);
         }
 
         let template;

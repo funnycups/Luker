@@ -185,6 +185,8 @@ async function defaultSendLlm({ context, settings, messages, tools, runtimeWorld
     const resolvedLlmPresetName = agentResolutionMod.resolveOrchestrationAgentPromptPresetName(
         settings,
         { promptPresetName: llmPresetName },
+        null,
+        { mode: 'loop' },
     )?.name || '';
     return await toolCallingMod.requestToolTurn(context, settings, {
         taskMessages: messages,

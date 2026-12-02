@@ -36,7 +36,9 @@ import {
 } from './behavior-summary-models.js';
 import { typeDisplayName } from '../schema/schema-model.js';
 import { createCadenceVisualizer } from './cadence-visualizer.js';
-import { importPresetExample, openPresetDerivation, PRESET_EXAMPLES } from '../../../../lens-shared/preset-examples.js';
+import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../../../lib/builtin-presets.js';
+import { buildPluginPresetSelectOptions } from '../../../../lens-shared/preset-selectors.js';
+import { openBuiltinPresetViewer, openPresetDerivation } from '../../../../lens-shared/preset-examples.js';
 
 const REPAINT_KEYS = new Set(['recallMethod', 'ragUseRerank', 'ragUseQueryRewrite', 'recallInjectPosition']);
 const CUSTOM_MODAL_KEYS = [
@@ -272,24 +274,28 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
     }));
 
     const connectionOptions = (key) => withMissing(view.options.connections, view.values[key], i18n('(Current API config)'), i18n('(missing)'));
-    const presetOptions = (key) => withMissing(view.options.presets, view.values[key], i18n('(Current preset)'), i18n('(missing)'));
+    const presetOptions = (key) => buildPluginPresetSelectOptions(view.options.presets, {
+        selectedName: view.values[key],
+        mode: 'root',
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        translate: i18n,
+    });
     const embeddingProfileOptions = () => withMissingProfiles(view.options.embeddingProfiles, view.values.embeddingProfileId, i18n('(unset)'), i18n('(missing)'));
     const rerankProfileOptions = () => withMissingProfiles(view.options.rerankProfiles, view.values.rerankProfileId, i18n('(unset)'), i18n('(missing)'));
 
-    const presetActions = (key) => {
-        const exampleName = PRESET_EXAMPLES.pluginOnly;
-        const installed = Boolean(view?.options?.presets?.includes(exampleName));
-        return h('div', { class: 'ml-preset-actions' },
-            button(installed ? i18n('Re-import example') : i18n('Import example'), () => run(async () => {
-                const ok = await importPresetExample(exampleName);
-                if (!ok) return;
-                refreshOptionsOnly();
-                setValue(key, exampleName);
-            }), { className: 'ml-btn-ghost ml-btn-sm', disabled: busy }),
-            button(i18n('Derive from an existing preset'), () => {
-                openPresetDerivation('jailbreak-only').catch(surfaceError);
-            }, { className: 'ml-btn-ghost ml-btn-sm', disabled: busy }));
-    };
+    const presetActions = (key) => h('div', { class: 'ml-preset-actions' },
+        button(i18n('View built-in plugin-only'), () => {
+            openBuiltinPresetViewer(BUILTIN_PRESET_REFS.pluginOnly, {
+                deriveMode: 'jailbreak-only',
+                onCopied: (savedName) => {
+                    setValue(key, savedName);
+                    refreshOptionsOnly();
+                },
+            }).catch(surfaceError);
+        }, { className: 'ml-btn-ghost ml-btn-sm', disabled: busy }),
+        button(i18n('Derive from an existing preset'), () => {
+            openPresetDerivation('jailbreak-only', { referencePreset: BUILTIN_PRESET_REFS.pluginOnly }).catch(surfaceError);
+        }, { className: 'ml-btn-ghost ml-btn-sm', disabled: busy }));
     const presetField = (key, label) => h('div', { class: 'ml-preset-field' },
         pick(key, label, presetOptions(key)),
         presetActions(key));

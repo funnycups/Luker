@@ -1,4 +1,6 @@
-import { importPresetExample, openPresetDerivation, PRESET_EXAMPLES } from '../../lens-shared/preset-examples.js';
+import { BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
+import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
+import { getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
 import { normalizeToolCallRetryMax } from '/scripts/lib/iter-tool-calling.js';
 import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
 import { buildSearchToolsLorebookSummary, buildSearchToolsMainSummary } from './behavior-summary-models.js';
@@ -161,7 +163,7 @@ export function createSearchToolsSettingsUi(deps) {
         <label for="search_tools_agent_preset_name">${escapeHtml(i18n('Agent preset (params + prompt)'))}</label>
         <select id="search_tools_agent_preset_name" class="text_pole"></select>
         <div class="flex-container" style="margin-top: 6px;">
-            <div class="menu_button menu_button_small" id="search_tools_import_preset_example">${escapeHtml(i18n('Import example'))}</div>
+            <div class="menu_button menu_button_small" id="search_tools_view_builtin_preset">${escapeHtml(i18n('View built-in plugin-only'))}</div>
             <div class="menu_button menu_button_small" id="search_tools_derive_preset">${escapeHtml(i18n('Derive from an existing preset'))}</div>
         </div>
         <label class="checkbox_label">
@@ -594,6 +596,7 @@ export function createSearchToolsSettingsUi(deps) {
             defaultVisitMaxChars: readValue('#search_tools_default_visit_max_chars', settings.defaultVisitMaxChars),
             agentApiPresetName: readValue('#search_tools_agent_api_preset_name', settings.agentApiPresetName),
             agentPresetName: readValue('#search_tools_agent_preset_name', settings.agentPresetName),
+            presets: getOpenAIPresetNames(getContext()),
             includeWorldInfoWithPreset: readCheckbox('#search_tools_include_world_info_with_preset', settings.includeWorldInfoWithPreset),
             toolCallRetryMax: readValue('#search_tools_tool_call_retry_max', settings.toolCallRetryMax),
             agentSystemPrompt: readValue('#search_tools_agent_system_prompt', settings.agentSystemPrompt),
@@ -675,8 +678,6 @@ export function createSearchToolsSettingsUi(deps) {
         root.find('#search_tools_agent_api_preset_name').html(getConnectionProfileOptions(settings.agentApiPresetName));
         const presetSelect = root.find('#search_tools_agent_preset_name');
         presetSelect.html(getOpenAIPresetOptions(context, settings.agentPresetName));
-        const presetInstalled = presetSelect.length > 0 && [...presetSelect[0].options].some(option => option.value === 'plugin-only');
-        root.find('#search_tools_import_preset_example').text(presetInstalled ? i18n('Re-import example') : i18n('Import example'));
         refreshProviderSettingsUi(root, settings);
         root.find('#search_tools_enabled').prop('checked', Boolean(settings.enabled));
         root.find('#search_tools_pre_request_enabled').prop('checked', Boolean(settings.preRequestEnabled));
@@ -752,23 +753,29 @@ export function createSearchToolsSettingsUi(deps) {
             saveSettingsDebounced();
             refreshSummaries();
         });
-        root.on('click.searchTools', '#search_tools_import_preset_example', async () => {
+        root.on('click.searchTools', '#search_tools_view_builtin_preset', async () => {
             try {
-                const ok = await importPresetExample(PRESET_EXAMPLES.pluginOnly);
-                if (!ok) return;
-                settings.agentPresetName = PRESET_EXAMPLES.pluginOnly;
-                saveSettingsDebounced();
-                presetSelect.html(getOpenAIPresetOptions(context, settings.agentPresetName));
-                presetSelect.val(settings.agentPresetName);
-                root.find('#search_tools_import_preset_example').text(i18n('Re-import example'));
-                refreshSummaries();
+                await openBuiltinPresetViewer(BUILTIN_PRESET_REFS.pluginOnly, {
+                    deriveMode: 'jailbreak-only',
+                    context: getContext(),
+                    onCopied: (savedName) => {
+                        settings.agentPresetName = savedName;
+                        saveSettingsDebounced();
+                        presetSelect.html(getOpenAIPresetOptions(getContext(), settings.agentPresetName));
+                        presetSelect.val(settings.agentPresetName);
+                        refreshSummaries();
+                    },
+                });
             } catch (err) {
                 if (typeof toastr !== 'undefined') toastr.error(String(err?.message || err));
             }
         });
         root.on('click.searchTools', '#search_tools_derive_preset', async () => {
             try {
-                await openPresetDerivation('jailbreak-only');
+                await openPresetDerivation('jailbreak-only', {
+                    referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
+                    workbench: getContext()?.workbench,
+                });
             } catch (err) {
                 if (typeof toastr !== 'undefined') toastr.error(String(err?.message || err));
             }

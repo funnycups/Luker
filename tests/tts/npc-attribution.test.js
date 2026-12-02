@@ -63,6 +63,7 @@ const {
     alignAttribution,
     buildRoster,
     ensureNpcVoiceMapEntries,
+    getTtsPresetOptions,
     parseAndCacheAttribution,
     resetFloorStateInstanceForTesting,
 } = await import('../../public/scripts/extensions/tts/npc-attribution.js');
@@ -292,5 +293,41 @@ describe('npc-attribution', () => {
         const ttsDefaults = await import('../../public/scripts/extensions/tts/defaults.js');
         expect(ttsDefaults.DEFAULT_VOICE_MARKER).toBe('[Default Voice]');
         expect(ttsDefaults.DISABLED_VOICE_MARKER).toBe('disabled');
+    });
+
+    test('parseAndCacheAttribution resolves npcAttributionPresetName through built-in preset rules', async () => {
+        const makeRun = async (storedPreset) => {
+            extension_settings.tts.npcAttributionPresetName = storedPreset;
+            const generateTask = jest.fn(async () => ({
+                assistantText: '',
+                toolCalls: [{ id: 'attr_1', name: 'report_dialogue_attribution', args: { segments: [{ quote_text: 'line one', speaker: 'Marta' }] } }],
+            }));
+            await parseAndCacheAttribution(makeContext({
+                chat: [{ name: 'Seraphina', mes: '"line one"', swipe_id: 0 }],
+                generateTask,
+            }), 0, { force: true });
+            return generateTask.mock.calls.at(-1)[0].llmPresetName;
+        };
+
+        await expect(makeRun('')).resolves.toBe('luker:builtin:plugin-only');
+        await expect(makeRun('luker:current-preset')).resolves.toBe('');
+        await expect(makeRun('my-preset')).resolves.toBe('my-preset');
+    });
+
+    test('getTtsPresetOptions includes Default (Built-in plugin-only) and Follow active main preset', () => {
+        const ctx = {
+            getPresetManager: () => ({
+                getAllPresets: () => ['my-preset', 'other-preset'],
+            }),
+        };
+        const html = getTtsPresetOptions(ctx, '');
+        expect(html).toContain('<option value="" selected>Default (Built-in plugin-only)</option>');
+        expect(html).toContain('<option value="luker:current-preset">Follow active main preset</option>');
+        expect(html).toContain('<option value="my-preset">my-preset</option>');
+        expect(html).not.toContain('(Current preset)');
+
+        const currentSelected = getTtsPresetOptions(ctx, 'luker:current-preset');
+        expect(currentSelected).toContain('<option value="luker:current-preset" selected>Follow active main preset</option>');
+        expect(currentSelected).not.toContain('(missing)');
     });
 });

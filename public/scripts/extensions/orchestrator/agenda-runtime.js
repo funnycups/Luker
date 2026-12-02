@@ -710,7 +710,7 @@ export async function runAgendaPlannerStep(context, payload, messages, profile, 
     const settings = extension_settings[MODULE_NAME];
     const previousOrchestration = await getPreviousOrchestrationCapsuleText(context, payload);
     const planner = createAgendaPlannerDraft(profile?.planner);
-    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, planner)?.name || '';
+    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, planner, null, { mode: 'agenda' })?.name || '';
     const apiPresetName = resolveOrchestrationAgentApiPresetName(settings, planner)?.name || '';
     const promptText = [
         '## planner_prompt',
@@ -834,7 +834,7 @@ export async function runAgendaTextAgent(context, payload, messages, profile, st
     const settings = extension_settings[MODULE_NAME];
     const planner = createAgendaPlannerDraft(profile?.planner);
     const preset = profile?.agents?.[dispatch.agent] || {};
-    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, preset)?.name || '';
+    const llmPresetName = resolveOrchestrationAgentPromptPresetName(settings, preset, null, { mode: 'agenda' })?.name || '';
     const apiPresetName = resolveOrchestrationAgentApiPresetName(settings, preset)?.name || '';
     const systemPrompt = [
         String(preset.systemPrompt || 'You are an orchestration agent. Complete the assigned task carefully and return the full useful result through the required tool.').trim(),
@@ -1355,7 +1355,7 @@ export async function runAgendaOrchestration(context, payload, messages, profile
                 // dispatch-barrier.js). Same rationale as director sub-
                 // agent fan-out and spec parallel stage.
                 const dispatchPreset = profile?.agents?.[dispatch.agent] || {};
-                const resolvedLlmPresetName = resolveOrchestrationAgentPromptPresetName(settings, dispatchPreset)?.name || '';
+                const resolvedLlmPresetName = resolveOrchestrationAgentPromptPresetName(settings, dispatchPreset, null, { mode: 'agenda' })?.name || '';
                 const resolvedApiPresetName = resolveOrchestrationAgentApiPresetName(settings, dispatchPreset)?.name || '';
                 const streamEnabledForBarrier = typeof context?.isStreamingPresetEnabled === 'function'
                     && context.isStreamingPresetEnabled(resolvedLlmPresetName);

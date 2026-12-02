@@ -1,105 +1,91 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 /**
- * Bundled preset examples and the shared actions built around them.
- *
- * The bundled files are examples, not defaults. Callers decide which example
- * fits their slot and handle selecting the imported name in their own state.
+ * Shared built-in plugin preset helpers and Workbench reference actions.
  */
+
+import {
+    BUILTIN_PRESET_IDS,
+    BUILTIN_PRESET_REFS,
+    copyBuiltinPresetToLibrary as copyBuiltinPresetToLibraryCore,
+} from '../lib/builtin-presets.js';
+import { escapeHtml } from '../lib/html-escape.js';
+export { openBuiltinPresetViewer } from './builtin-preset-viewer.js';
 
 const defaultContext = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
-const t = (text) => defaultContext()?.translate?.(text) ?? String(text ?? '');
+const i18n = (text) => defaultContext()?.translate?.(text) ?? String(text ?? '');
+const i18nFormat = (key, ...values) => i18n(key).replace(/\$\{(\d+)\}/g, (_, idx) => String(values[Number(idx)] ?? ''));
 
-export const PRESET_EXAMPLES = Object.freeze({
-    pluginOnly: 'plugin-only',
-    agentDirector: 'agent-director',
-});
+export const PRESET_EXAMPLES = BUILTIN_PRESET_IDS;
 
-const EXAMPLE_NAMES = new Set(Object.values(PRESET_EXAMPLES));
-
-/** Director slots use the director example; every other slot uses plugin-only. */
-export function exampleNameForMode(mode = '') {
+/**
+ * Resolve the built-in preset id matching an orchestration/plugin mode.
+ * @param {string} [mode]
+ * @returns {'agent-director' | 'plugin-only'}
+ */
+export function builtinIdForMode(mode = '') {
     return String(mode || '').trim() === 'director'
-        ? PRESET_EXAMPLES.agentDirector
-        : PRESET_EXAMPLES.pluginOnly;
-}
-
-/** True when the preset library already contains `name`. */
-export function isPresetInstalled(name, context = defaultContext()) {
-    const target = String(name || '').trim();
-    if (!target) return false;
-    const manager = context?.getPresetManager?.('openai');
-    if (!manager) return false;
-    try {
-        if (typeof manager.findPreset === 'function' && manager.findPreset(target)) return true;
-        const names = manager.getAllPresets?.() || [];
-        return Array.isArray(names) && names.some(n => String(n || '').trim() === target);
-    } catch {
-        return false;
-    }
+        ? BUILTIN_PRESET_IDS.agentDirector
+        : BUILTIN_PRESET_IDS.pluginOnly;
 }
 
 /**
- * Confirmation shown before replacing an existing preset with the bundled copy.
- * Kept separate so the import flow can be tested without a browser popup.
+ * Resolve the built-in preset ref matching an orchestration/plugin mode.
+ * @param {string} [mode]
+ * @returns {'luker:builtin:agent-director' | 'luker:builtin:plugin-only'}
  */
-async function confirmOverwrite(name) {
+export function builtinRefForMode(mode = '') {
+    return String(mode || '').trim() === 'director'
+        ? BUILTIN_PRESET_REFS.agentDirector
+        : BUILTIN_PRESET_REFS.pluginOnly;
+}
+
+async function confirmCopyOverwrite(name) {
     const { Popup, POPUP_TYPE, POPUP_RESULT } = await import('../popup.js');
-    const body = `<b>${t('Re-import example')}</b><p>${t('Re-importing replaces the current ${0} with the bundled example. Changes you made to it will be lost.').replace('${0}', name)}</p>`;
+    const body = `<b>${escapeHtml(i18n('Overwrite existing preset?'))}</b><p>${i18nFormat('A preset named "${0}" already exists. Overwriting it will replace its current settings.', escapeHtml(name))}</p>`;
     const popup = new Popup(body, POPUP_TYPE.CONFIRM, '', {
-        okButton: t('Overwrite'),
-        cancelButton: t('Cancel'),
+        okButton: i18n('Overwrite'),
+        cancelButton: i18n('Cancel'),
     });
     return (await popup.show()) === POPUP_RESULT.AFFIRMATIVE;
 }
 
 /**
- * Imports a bundled example and saves it into the preset library.
- * Returns false when the overwrite confirmation is declined.
+ * Copy a built-in preset into the user's OpenAI preset library without switching the active preset.
+ * Prompts for overwrite confirmation via Popup when `targetName` already exists unless overridden.
  *
- * @param {string} name
- * @param {{ context?: object, fetchImpl?: Function, confirm?: (name: string) => Promise<boolean> }} [opts]
- * @returns {Promise<boolean>}
+ * @param {string} refOrId
+ * @param {string} targetName
+ * @param {{ context?: object, fetchImpl?: Function, confirmOverwrite?: ((name: string) => Promise<boolean>) | null }} [opts]
+ * @returns {Promise<{ saved: boolean, name: string }>}
  */
-export async function importPresetExample(name, {
+export async function copyBuiltinPresetToLibrary(refOrId, targetName, {
     context = defaultContext(),
     fetchImpl = globalThis.fetch,
-    confirm = confirmOverwrite,
+    confirmOverwrite = confirmCopyOverwrite,
 } = {}) {
-    const target = String(name || '').trim();
-    if (!EXAMPLE_NAMES.has(target)) throw new Error(t('Unrecognized preset'));
-
-    const manager = context?.getPresetManager?.('openai');
-    if (!manager) throw new Error(t('Preset manager unavailable'));
-
-    if (isPresetInstalled(target, context)) {
-        const proceed = await confirm(target);
-        if (!proceed) return false;
-    }
-
-    if (typeof fetchImpl !== 'function') throw new Error(t('Failed to download the preset'));
-    let response;
-    try {
-        response = await fetchImpl(`/presets/${target}.json`);
-    } catch {
-        throw new Error(t('Failed to download the preset'));
-    }
-    if (!response?.ok) throw new Error(t('Failed to download the preset'));
-
-    const data = await response.json();
-    if (data && typeof data === 'object') data.name = target;
-    await manager.savePreset(target, data);
-    return true;
+    return copyBuiltinPresetToLibraryCore(refOrId, targetName, {
+        context,
+        fetchImpl,
+        confirmOverwrite: typeof confirmOverwrite === 'function' ? confirmOverwrite : undefined,
+    });
 }
 
 /**
- * Opens the preset workspace with the matching edit mode preselected.
- * Throws instead of silently leaving the user on the current page.
+ * Open Preset Workbench with the matching editing mode and optional reference preset preselected.
+ * @param {string} mode
+ * @param {{ referencePreset?: string, workbench?: object }} [opts]
+ * @returns {Promise<object>}
  */
 export async function openPresetDerivation(mode, {
+    referencePreset = '',
     workbench = defaultContext()?.workbench,
 } = {}) {
-    if (typeof workbench?.open !== 'function') throw new Error(t('Workbench is unavailable.'));
+    if (typeof workbench?.open !== 'function') throw new Error(i18n('Workbench is unavailable.'));
     const presetMode = String(mode || '').trim();
-    const handle = await workbench.open({ page: 'ai', ws: 'preset', launch: { presetMode } });
-    if (!handle) throw new Error(t('The preset workbench is unavailable.'));
+    const ref = String(referencePreset || '').trim();
+    const launch = ref ? { presetMode, referencePreset: ref } : { presetMode };
+    const handle = await workbench.open({ page: 'ai', ws: 'preset', launch });
+    if (!handle) throw new Error(i18n('The preset workbench is unavailable.'));
     return handle;
 }

@@ -4,8 +4,9 @@
 import { getChatCompletionConnectionProfiles } from '../connection-manager/profile-resolver.js';
 import {
     renderConnectionProfileOptions as renderSharedConnectionProfileOptions,
-    renderOpenAIPresetOptions as renderSharedOpenAIPresetOptions,
+    renderPluginOpenAIPresetOptions,
 } from '../../lens-shared/preset-selectors.js';
+import { BUILTIN_PRESET_IDS } from '../../lib/builtin-presets.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { initializePromptDefaults } from '../../lib/prompt-values.js';
 import {
@@ -49,10 +50,12 @@ export function getSettings() {
     return extension_settings[MODULE_NAME];
 }
 
-function renderOpenAIPresetOptions(context, selectedName = '') {
-    return renderSharedOpenAIPresetOptions(context, selectedName, {
-        emptyLabel: i18n('(Current preset)'),
+export function renderOpenAIPresetOptions(context, selectedName = '') {
+    return renderPluginOpenAIPresetOptions(context, selectedName, {
+        mode: 'root',
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
         missingLabel: i18n('(missing)'),
+        translate: i18n,
     });
 }
 
@@ -71,8 +74,6 @@ export function refreshPresetSelectors(root, context, settings) {
     if (llmSelect.length && llmSelect[0] !== document.activeElement) {
         llmSelect.html(renderOpenAIPresetOptions(context, settings.requestLlmPresetName));
         llmSelect.val(String(settings.requestLlmPresetName || '').trim());
-        const installed = [...llmSelect[0].options].some(option => option.value === 'plugin-only');
-        root.find('#cea_import_preset_example').text(installed ? i18n('Re-import example') : i18n('Import example'));
     }
     const apiSelect = root.find('#cea_sync_api_preset');
     if (apiSelect.length && apiSelect[0] !== document.activeElement) {

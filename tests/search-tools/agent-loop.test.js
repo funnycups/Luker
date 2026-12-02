@@ -167,4 +167,18 @@ describe('search agent program-driven loop', () => {
         expect(badToolMsg).toBeDefined();
         expect(JSON.parse(badToolMsg.content).error).toContain('expected type \'array\', got \'null\'');
     });
+
+    test('runPreRequestSearchAgent resolves agentPresetName default and luker:current-preset sentinel', async () => {
+        const defaultRun = scriptedContext([{ toolCalls: [], assistantText: 'done' }]);
+        await mod.runPreRequestSearchAgent(defaultRun.context, { ...settings, agentPresetName: '' }, payload);
+        expect(defaultRun.context.generateTask.mock.calls[0][0].llmPresetName).toBe('luker:builtin:plugin-only');
+
+        const currentRun = scriptedContext([{ toolCalls: [], assistantText: 'done' }]);
+        await mod.runPreRequestSearchAgent(currentRun.context, { ...settings, agentPresetName: 'luker:current-preset' }, payload);
+        expect(currentRun.context.generateTask.mock.calls[0][0].llmPresetName).toBe('');
+
+        const namedRun = scriptedContext([{ toolCalls: [], assistantText: 'done' }]);
+        await mod.runPreRequestSearchAgent(namedRun.context, { ...settings, agentPresetName: 'MySearchPreset' }, payload);
+        expect(namedRun.context.generateTask.mock.calls[0][0].llmPresetName).toBe('MySearchPreset');
+    });
 });

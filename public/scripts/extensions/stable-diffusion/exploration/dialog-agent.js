@@ -197,7 +197,7 @@ export async function runCharacterBuilderTurn({
         capabilities,
     });
     const allowedNames = tools.map(t => t.function.name);
-    const { apiPresetName, llmPresetName } = resolveExplorationLlm(preset);
+    const { apiPresetName, llmPresetName } = resolveExplorationLlm(preset, context);
     const visualInspection = Boolean(preset?.visualInspection);
     const resolvedSessionId = transientSessionId !== undefined
         ? transientSessionId

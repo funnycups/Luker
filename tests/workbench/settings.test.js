@@ -3,21 +3,68 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
-import { createSettingsPage } from '../../public/scripts/workbench/pages/settings.js';
+import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
+import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL, clearBuiltinPresetCache } from '../../public/scripts/lib/builtin-presets.js';
+
+let popupInstances = [];
+let nextInputChoice = null;
+
+class FakePopup {
+    static show = {
+        input: jest.fn(async () => nextInputChoice),
+        confirm: jest.fn(async () => 1),
+    };
+
+    constructor(content, type, inputValue, options = {}) {
+        this.content = content;
+        this.type = type;
+        this.inputValue = inputValue;
+        this.options = options;
+        popupInstances.push(this);
+    }
+
+    async show() {
+        return new Promise((resolve) => {
+            this._resolve = resolve;
+        });
+    }
+
+    async complete(result) {
+        this._resolve?.(result);
+    }
+}
+
+let createSettingsPage;
 
 function flushMicrotasks() {
     return new Promise(resolve => setTimeout(resolve, 0));
 }
 
-beforeAll(() => {
+beforeAll(async () => {
     if (!globalThis.requestAnimationFrame) {
         globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
     }
+    jest.unstable_mockModule('../../public/scripts/popup.js', () => ({
+        Popup: FakePopup,
+        POPUP_TYPE: { TEXT: 1, CONFIRM: 2, INPUT: 3 },
+        POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null, CUSTOM1: 1001, CUSTOM2: 1002 },
+    }));
+    ({ createSettingsPage } = await import('../../public/scripts/workbench/pages/settings.js'));
 });
 
 beforeEach(() => {
     document.body.innerHTML = '';
+    clearBuiltinPresetCache();
+    popupInstances = [];
+    nextInputChoice = null;
+    FakePopup.show.input.mockClear();
+    FakePopup.show.confirm.mockClear();
+});
+
+afterEach(() => {
+    delete globalThis.Luker;
+    delete globalThis.fetch;
+    jest.restoreAllMocks();
 });
 
 describe('workbench settings page', () => {
@@ -28,9 +75,8 @@ describe('workbench settings page', () => {
         let currentTargets = [{ id: 'memory', label: 'Memory graph', tone: 'memory' }];
         let currentChoices = {
             connections: ['ConnA'],
-            presets: ['plugin-only'],
+            presets: [],
             native: { memory: { connection: 'OldNativeConn', preset: 'OldNativePreset' } },
-            hasPluginOnly: true,
             errors: {},
         };
 
@@ -68,9 +114,8 @@ describe('workbench settings page', () => {
         // Now registry updates with new native AI choice + new prompt info
         currentChoices = {
             connections: ['ConnA'],
-            presets: ['plugin-only'],
+            presets: [],
             native: { memory: { connection: 'NewNativeConn', preset: 'NewNativePreset' } },
-            hasPluginOnly: true,
             errors: {},
         };
         page.onRegistryUpdate();
@@ -93,7 +138,15 @@ describe('workbench settings page', () => {
         expect(page.el.textContent).not.toContain('STALE_PROMPT_TEXT');
     });
 
-    test('renders the shared block, per-target rows and resolved source', async () => {
+    test('renders shared Default (Built-in plugin-only) + Follow active main preset, per-target overrides, and View/Derive actions', async () => {
+        const workbenchOpen = jest.fn(async () => ({}));
+        globalThis.Luker = {
+            getContext: () => ({
+                translate: (k) => String(k ?? ''),
+                workbench: { open: workbenchOpen },
+            }),
+        };
+
         const app = {
             settings: () => ({ ai: { default: {}, memory: {}, memory_graph: {} }, ask: { sources: {} }, rules: {}, dismissed: {} }),
             saveSettings: jest.fn(),
@@ -106,12 +159,11 @@ describe('workbench settings page', () => {
             source: {
                 listAiChoices: jest.fn(async () => ({
                     connections: ['ConnA'],
-                    presets: ['plugin-only', 'NativePreset'],
+                    presets: ['NativePreset'],
                     native: {
                         memory: { connection: '', preset: 'NativePreset' },
                         memory_graph: { connection: '', preset: 'NativePreset' },
                     },
-                    hasPluginOnly: true,
                     errors: {},
                 })),
                 promptInfo: jest.fn(async () => ({ from: 'test', custom: false, text: 'prompt' })),
@@ -121,20 +173,126 @@ describe('workbench settings page', () => {
         document.body.appendChild(page.el);
         page.show();
         await flushMicrotasks();
+
         expect(page.el.querySelector('.wb-ai-shared')).not.toBeNull();
         expect(page.el.querySelector('.wb-ai-actions')).not.toBeNull();
         expect(page.el.querySelector('.wb-ai-targets')).not.toBeNull();
-        const sharedPresetOption = page.el.querySelector('[data-field-key="sharedPreset"] select option:checked');
-        expect(sharedPresetOption?.textContent).toContain('plugin-only');
+
+        const sharedPresetSelect = page.el.querySelector('[data-field-key="sharedPreset"] select');
+        const sharedOptions = [...sharedPresetSelect.querySelectorAll('option')].map((o) => ({
+            value: o.value,
+            label: o.textContent,
+        }));
+        expect(sharedOptions).toEqual([
+            { value: '', label: 'Default (Built-in plugin-only)' },
+            { value: CURRENT_PRESET_SENTINEL, label: 'Follow active main preset' },
+            { value: 'NativePreset', label: 'NativePreset' },
+        ]);
+        expect(sharedPresetSelect.selectedOptions[0]?.textContent).toBe('Default (Built-in plugin-only)');
+
+        const actionLinks = [...page.el.querySelectorAll('.wb-ai-actions button')];
+        expect(actionLinks.map((b) => b.textContent)).toEqual([
+            'View built-in plugin-only',
+            'Derive from an existing preset',
+        ]);
+        expect(page.el.querySelector('.wb-ai-actions').textContent).not.toContain('Import example');
+
+        actionLinks[1].click();
+        await flushMicrotasks();
+        expect(workbenchOpen).toHaveBeenCalledWith({
+            page: 'ai',
+            ws: 'preset',
+            launch: {
+                presetMode: 'jailbreak-only',
+                referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
+            },
+        });
+
         const targetRows = [...page.el.querySelectorAll('.wb-api-targets tbody tr')];
         expect(targetRows).toHaveLength(3);
         const rowLabels = targetRows.map(tr => tr.querySelector('td:first-child')?.textContent?.trim() || '');
         expect(rowLabels.every(Boolean)).toBe(true);
         expect(new Set(rowLabels).size).toBe(3);
         expect(page.el.querySelector('.wb-ai-targets-summary')?.textContent).toContain('3');
+
+        const askPresetSelect = targetRows[0].querySelectorAll('select')[1];
+        expect([...askPresetSelect.querySelectorAll('option')].map((o) => ({ value: o.value, label: o.textContent }))).toEqual([
+            { value: '', label: 'Follow shared settings' },
+            { value: BUILTIN_PRESET_REFS.pluginOnly, label: 'Built-in · plugin-only' },
+            { value: CURRENT_PRESET_SENTINEL, label: 'Follow active main preset' },
+            { value: 'NativePreset', label: 'NativePreset' },
+        ]);
+        expect(targetRows[0].querySelector('.wb-api-source')?.textContent).toContain('Default (Built-in plugin-only)');
+        expect(targetRows[0].querySelector('.wb-api-source')?.textContent).not.toContain('NativePreset');
         expect(targetRows[1].querySelector('.wb-api-source')?.textContent).toContain('NativePreset');
         expect(targetRows[2].querySelector('.wb-api-source')?.textContent).toContain('NativePreset');
         expect(targetRows[1].querySelector('.wb-api-source')?.textContent).toBe(targetRows[2].querySelector('.wb-api-source')?.textContent);
-        expect(targetRows[0].querySelector('.wb-api-source')?.textContent).not.toContain('NativePreset');
+    });
+
+    test('clicking View built-in plugin-only opens the viewer and copy updates shared preset after refreshing choices', async () => {
+        const userPresets = [];
+        const savePreset = jest.fn(async (name) => {
+            userPresets.push(name);
+        });
+        globalThis.fetch = jest.fn(async () => ({
+            ok: true,
+            json: async () => ({
+                temperature: 1,
+                prompts: [{ identifier: 'main', name: 'Main Prompt', role: 'system', content: 'Minimal assistant' }],
+                prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+            }),
+        }));
+        globalThis.Luker = {
+            getContext: () => ({
+                translate: (k) => String(k ?? ''),
+                getPresetManager: () => ({
+                    getAllPresets: () => [...userPresets],
+                    savePreset,
+                }),
+            }),
+        };
+
+        let settings = { ai: { default: {} }, ask: { sources: {} }, rules: {}, dismissed: {} };
+        const app = {
+            settings: () => settings,
+            saveSettings: jest.fn((next) => { settings = next; }),
+            toast: jest.fn(),
+            iterateTargets: () => [],
+            suggestRuleProviders: () => [],
+            source: {
+                listAiChoices: jest.fn(async () => ({
+                    connections: [],
+                    presets: [...userPresets],
+                    native: {},
+                    errors: {},
+                })),
+                promptInfo: jest.fn(async () => ({ from: 'test', custom: false, text: 'prompt' })),
+            },
+        };
+
+        const page = createSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+        await flushMicrotasks();
+
+        const viewBtn = page.el.querySelector('.wb-ai-actions button');
+        viewBtn.click();
+        await flushMicrotasks();
+        expect(popupInstances).toHaveLength(1);
+        expect(globalThis.fetch).toHaveBeenCalledWith('/presets/plugin-only.json', expect.any(Object));
+
+        nextInputChoice = 'my-plugin-only';
+        const copyButton = popupInstances[0].options.customButtons[1];
+        await copyButton.action();
+        await flushMicrotasks();
+
+        expect(savePreset).toHaveBeenCalledWith(
+            'my-plugin-only',
+            expect.objectContaining({ name: 'my-plugin-only' }),
+            { select: false },
+        );
+        expect(settings.ai.default.preset).toBe('my-plugin-only');
+        const sharedPresetSelect = page.el.querySelector('[data-field-key="sharedPreset"] select');
+        expect(sharedPresetSelect.value).toBe('my-plugin-only');
     });
 });

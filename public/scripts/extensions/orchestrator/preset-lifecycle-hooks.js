@@ -18,6 +18,7 @@
  * so a subsequent mutation can retain the last acknowledged skill scope.
  */
 
+import { isAnyBuiltinPresetRefSyntax, isCurrentPresetSentinel } from '../../lib/builtin-presets.js';
 import { getExecutionMode } from './character-overrides.js';
 import { getDisplayedScope } from './editor-display.js';
 import { getCurrentAvatar } from './snapshot-cache.js';
@@ -218,10 +219,12 @@ export function computeActiveOrchPresetScope(context, settings) {
  * @returns {boolean}
  */
 export function purgePromptPresetNameInLibrary(presetLibraries, deletedName) {
-    if (!presetLibraries || typeof presetLibraries !== 'object' || !deletedName) return false;
+    const targetName = String(deletedName || '');
+    if (!presetLibraries || typeof presetLibraries !== 'object' || !targetName) return false;
+    if (isAnyBuiltinPresetRefSyntax(targetName) || isCurrentPresetSentinel(targetName)) return false;
     let mutated = false;
     const clearIfMatch = (host, field) => {
-        if (host && typeof host === 'object' && String(host[field] || '') === deletedName) {
+        if (host && typeof host === 'object' && String(host[field] || '') === targetName) {
             host[field] = '';
             mutated = true;
         }

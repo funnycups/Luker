@@ -6,6 +6,7 @@
 // cards animate.
 
 import { h, clear, put, hashString } from '../../../../lens-shared/util.js';
+import { formatPluginPresetDisplayName } from '../../../../lens-shared/preset-selectors.js';
 import { icon } from '../icons.js';
 import { i18n, i18nFormat, listSeparator, agentName, agentRole, stageName, toolName, modeInfo } from '../i18n.js';
 import { agentActivity } from '../model/run.js';
@@ -69,7 +70,13 @@ export function createFlowView(app) {
         const chips = [];
         if (agent.kind === 'review') chips.push(h('span', { class: 'ol-chip is-review' }, icon('review', { size: 12 }), h('span', { text: i18n('Review step') })));
         if (tools.length) chips.push(h('span', { class: 'ol-chip', title: tools.map(toolName).join(listSeparator()) }, icon('tool', { size: 12 }), h('span', { text: String(tools.length) })));
-        if (agent.apiPreset || agent.promptPreset) chips.push(h('span', { class: 'ol-chip', title: [agent.apiPreset, agent.promptPreset].filter(Boolean).join(' · ') }, icon('brain', { size: 12 }), h('span', { text: agent.apiPreset || agent.promptPreset })));
+        if (agent.apiPreset || agent.promptPreset) {
+            const promptDisplay = agent.promptPreset
+                ? formatPluginPresetDisplayName(agent.promptPreset, { translate: i18n }).text
+                : '';
+            const title = [agent.apiPreset, promptDisplay].filter(Boolean).join(' · ');
+            chips.push(h('span', { class: 'ol-chip', title }, icon('brain', { size: 12 }), h('span', { text: agent.apiPreset || promptDisplay })));
+        }
         if (flow.edited?.has(id)) chips.push(h('span', { class: 'ol-chip is-edited', title: i18n('Has unsaved edits') }, icon('pen', { size: 12 }), h('span', { text: i18n('Unsaved') })));
         if (act?.runs > 1) chips.push(h('span', { class: 'ol-chip is-runs', text: `×${act.runs}` }));
         const btn = h('button', {

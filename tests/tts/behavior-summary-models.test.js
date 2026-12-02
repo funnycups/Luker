@@ -330,8 +330,30 @@ describe('buildTtsNpcAttributionSummary', () => {
         expect(model.dormantFields).toEqual([]);
         const rendered = renderModel(model);
         expect(model.rows[0].tokens.apiPreset.text.length).toBeGreaterThan(0);
-        expect(model.rows[0].tokens.preset.text.length).toBeGreaterThan(0);
+        expect(model.rows[0].tokens.preset.text).toBe('Default (Built-in plugin-only)');
+        expect(model.rows[0].tokens.preset.text).not.toContain('(Current preset)');
         expect(rendered.fullText).toContain('3');
+    });
+
+    test('buildTtsNpcAttributionSummary formats built-in default, current-preset sentinel, built-in override, and missing user preset', () => {
+        const defaultModel = buildTtsNpcAttributionSummary(makeNpcState({ preset: '' }));
+        expect(defaultModel.rows[0].tokens.preset.text).toBe('Default (Built-in plugin-only)');
+        expect(defaultModel.rows[0].tokens.preset.tone).toBe('active');
+
+        const currentModel = buildTtsNpcAttributionSummary(makeNpcState({ preset: 'luker:current-preset' }));
+        expect(currentModel.rows[0].tokens.preset.text).toBe('Follow active main preset');
+        expect(currentModel.rows[0].tokens.preset.tone).toBe('active');
+
+        const builtinModel = buildTtsNpcAttributionSummary(makeNpcState({ preset: 'luker:builtin:plugin-only' }));
+        expect(builtinModel.rows[0].tokens.preset.text).toBe('Built-in · plugin-only');
+        expect(builtinModel.rows[0].tokens.preset.tone).toBe('active');
+
+        const missingModel = buildTtsNpcAttributionSummary(makeNpcState({
+            preset: 'deleted-preset',
+            presets: ['my-preset'],
+        }));
+        expect(missingModel.rows[0].tokens.preset.text).toBe('deleted-preset (missing)');
+        expect(missingModel.rows[0].tokens.preset.tone).toBe('warn');
     });
 
     test('npcAttributionEnabled && !multiVoiceEnabled emits warn and toggles read-only vs interactive cross-scope token', () => {

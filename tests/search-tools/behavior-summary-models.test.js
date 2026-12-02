@@ -8,6 +8,7 @@ import {
     mountBehaviorSummary,
     renderTemplateParts,
 } from '../../public/scripts/lens-shared/behavior-summary.js';
+import { renderPluginOpenAIPresetOptions } from '../../public/scripts/lens-shared/preset-selectors.js';
 import {
     buildSearchToolsLorebookSummary,
     buildSearchToolsMainSummary,
@@ -367,7 +368,34 @@ describe('buildSearchToolsMainSummary (2x2 matrix + warnings)', () => {
         expect(rendered.rowTexts[0].tone).not.toBe('off');
         expect(rendered.rowTexts[1].tone).not.toBe('off');
         expect(model.rows[1].tokens.agentApiPresetName.text.length).toBeGreaterThan(0);
-        expect(model.rows[1].tokens.agentPresetName.text.length).toBeGreaterThan(0);
+        expect(model.rows[1].tokens.agentPresetName.text).toBe('Default (Built-in plugin-only)');
+        expect(model.rows[1].tokens.agentPresetName.text).not.toContain('(Current preset)');
+    });
+
+    test('quadrant 4 preset display labels reflect built-in default, current-preset sentinel, and explicit override', () => {
+        const emptyModel = buildSearchToolsMainSummary(makeState({
+            enabled: true,
+            preRequestEnabled: true,
+            agentPresetName: '',
+            agentSystemPrompt: 'Valid prompt',
+        }));
+        expect(emptyModel.rows[1].tokens.agentPresetName.text).toBe('Default (Built-in plugin-only)');
+
+        const currentModel = buildSearchToolsMainSummary(makeState({
+            enabled: true,
+            preRequestEnabled: true,
+            agentPresetName: 'luker:current-preset',
+            agentSystemPrompt: 'Valid prompt',
+        }));
+        expect(currentModel.rows[1].tokens.agentPresetName.text).toBe('Follow active main preset');
+
+        const builtinModel = buildSearchToolsMainSummary(makeState({
+            enabled: true,
+            preRequestEnabled: true,
+            agentPresetName: 'luker:builtin:plugin-only',
+            agentSystemPrompt: 'Valid prompt',
+        }));
+        expect(builtinModel.rows[1].tokens.agentPresetName.text).toBe('Built-in · plugin-only');
     });
 
     test('missing secret on keyed provider emits danger warning linking provider; configured secret clears it', () => {
@@ -616,6 +644,9 @@ describe('DOM mounting via mountBehaviorSummary & createSearchToolsSettingsUi', 
         expect(drawerContent.firstElementChild).toBe(mainCard);
         expect(lorebookCard).toBeTruthy();
         expect(lorebookCard.nextElementSibling).toBe(lorebookLabel);
+        expect(drawerContent.querySelector('#search_tools_view_builtin_preset')).toBeTruthy();
+        expect(drawerContent.querySelector('#search_tools_derive_preset')).toBeTruthy();
+        expect(drawerContent.querySelector('#search_tools_import_preset_example')).toBeNull();
 
         // Initially both off -> dormant cards & dimmed controls
         expect(mainCard.classList.contains('is-dormant')).toBe(true);
@@ -702,5 +733,112 @@ describe('DOM mounting via mountBehaviorSummary & createSearchToolsSettingsUi', 
 
         ui.destroy();
         expect($('.luker-bsum').length).toBe(0);
+    });
+
+    test('live summary marks deleted user preset with warn tone while empty and luker:current-preset stay active', () => {
+        installMinimalJQuery();
+        const host = document.createElement('div');
+        host.id = 'extensions_settings2';
+        document.body.appendChild(host);
+
+        const settings = {
+            enabled: false,
+            preRequestEnabled: true,
+            provider: 'ddg',
+            defaultMaxResults: 8,
+            defaultVisitMaxChars: 4000,
+            safeSearch: 'moderate',
+            providers: { ddg: { safeSearch: 'moderate' } },
+            agentApiPresetName: '',
+            agentPresetName: 'DeletedPreset',
+            includeWorldInfoWithPreset: true,
+            agentSystemPrompt: 'Default search instructions',
+            toolCallRetryMax: 2,
+            lorebookPosition: POSITIONS.atDepth,
+            lorebookDepth: 9999,
+            lorebookRole: ROLES.SYSTEM,
+            lorebookEntryOrder: 9800,
+        };
+        const context = {
+            getPresetManager: (kind) => (kind === 'openai' ? { getAllPresets: () => ['ExistingPreset'] } : null),
+            runPanel: {
+                getRunDockPrefs: () => ({ autoOpen: true, defaultSize: 'small' }),
+                subscribeRunDockPrefs: () => () => {},
+            },
+        };
+
+        const ui = createSearchToolsSettingsUi({
+            DEFAULT_SETTINGS: { ...settings, agentPresetName: '' },
+            MODULE_NAME: 'search_tools',
+            STATUS_ID: 'search_tools_status',
+            STYLE_ID: 'search_tools_style',
+            UI_BLOCK_ID: 'search_tools_settings',
+            clampInteger: (v, min, max, fb) => {
+                const n = Number.parseInt(String(v ?? ''), 10);
+                return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fb;
+            },
+            ensureSharedLorebook: async () => null,
+            escapeHtml: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+            extension_prompt_roles: ROLES,
+            getAvailableSearchProviders: () => SEARCH_PROVIDERS,
+            getConnectionProfileOptions: () => '<option value="">(Current API config)</option>',
+            getContext: () => context,
+            getOpenAIPresetOptions: (ctx, selectedName) => renderPluginOpenAIPresetOptions(ctx, selectedName, {
+                mode: 'root',
+                defaultBuiltin: 'plugin-only',
+                missingLabel: '(missing)',
+                translate: (s) => String(s ?? ''),
+            }),
+            getProviderDefinition: getSearchProviderDefinition,
+            getProviderSettings: (s, id) => normalizeProviderConfig(id || s.provider, s.providers?.[id || s.provider]),
+            getSettings: () => settings,
+            hasConfiguredSecret: () => true,
+            i18n: (s) => String(s ?? ''),
+            listManagedEntries: () => [],
+            manuallyDeleteManagedEntries: async () => {},
+            manuallyResetManagedEntries: async () => {},
+            getManagedEntriesSnapshot: () => [],
+            POPUP_TYPE: { DISPLAY: 1 },
+            Popup: class {},
+            normalizeFieldValue,
+            normalizeLorebookPosition: (v) => Number(v),
+            normalizeLorebookRole: (v) => Number(v),
+            normalizeProvider: (v) => getSearchProviderDefinition(v).id,
+            normalizeWhitespace: (s) => String(s ?? '').trim(),
+            saveSettingsDebounced: jest.fn(),
+            showRunPanel: jest.fn(),
+            syncSharedLorebookForCurrentChat: async () => {},
+            syncSharedLorebookForLoadedChat: async () => {},
+            world_info_position: POSITIONS,
+        });
+
+        ui.ensureUi();
+
+        const mainCard = document.querySelector('.luker-bsum[data-bsum-id="search-tools-main"]');
+        const presetSelect = document.querySelector('#search_tools_agent_preset_name');
+        const getPresetTok = () => mainCard.querySelector('button[data-bsum-fields="agentPresetName"]');
+
+        expect(getPresetTok().textContent).toBe('DeletedPreset (missing)');
+        expect(getPresetTok().classList.contains('is-warn')).toBe(true);
+
+        presetSelect.value = '';
+        presetSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(getPresetTok().textContent).toBe('Default (Built-in plugin-only)');
+        expect(getPresetTok().classList.contains('is-warn')).toBe(false);
+        expect(getPresetTok().classList.contains('is-active')).toBe(true);
+
+        presetSelect.value = 'luker:current-preset';
+        presetSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(getPresetTok().textContent).toBe('Follow active main preset');
+        expect(getPresetTok().classList.contains('is-warn')).toBe(false);
+        expect(getPresetTok().classList.contains('is-active')).toBe(true);
+
+        presetSelect.value = 'ExistingPreset';
+        presetSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(getPresetTok().textContent).toBe('ExistingPreset');
+        expect(getPresetTok().classList.contains('is-warn')).toBe(false);
+        expect(getPresetTok().classList.contains('is-active')).toBe(true);
+
+        ui.destroy();
     });
 });

@@ -3,6 +3,9 @@
 // Pure live behavioral summary models for AI Illustration (Main + Character
 // Profile Agent) and Image Generation Top-Level Mode. No DOM dependencies.
 
+import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
+import { formatPluginPresetDisplayName } from '../../lens-shared/preset-selectors.js';
+
 function defaultTranslate(text) {
     const fn = globalThis.Luker?.getContext?.()?.translate;
     return typeof fn === 'function' ? fn(String(text ?? '')) : String(text ?? '');
@@ -66,7 +69,12 @@ export function buildIllustrationMainSummary(state = {}) {
         ? Boolean(state.hasPreset)
         : Boolean(presetName || String(state.presetId || '').trim());
     const apiPresetName = String(state.apiPresetName || '').trim();
-    const llmPresetName = String(state.llmPresetName || '').trim();
+    const presets = Array.isArray(state.presets) ? state.presets : null;
+    const llmDisplay = formatPluginPresetDisplayName(state.llmPresetName, {
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        userNames: presets,
+        translate,
+    });
     const contextMessageCount = clampInt(state.contextMessageCount, 0, 50, 10);
     const maxConcurrentGenerations = clampInt(state.maxConcurrentGenerations, 1, 5, 1);
     const minGenerationInterval = clampInt(state.minGenerationInterval, 0, 10000, 0);
@@ -83,8 +91,8 @@ export function buildIllustrationMainSummary(state = {}) {
     };
     const llmToken = {
         field: 'llmPresetName',
-        text: llmPresetName || translate('(Current preset)'),
-        tone: 'active',
+        text: llmDisplay.text,
+        tone: llmDisplay.missing ? 'warn' : 'active',
     };
 
     let triggerRow;
@@ -229,7 +237,22 @@ export function buildIllustrationProfileAgentSummary(state = {}) {
     const expApi = String(state.explorationApiPreset || '').trim();
     const expLlm = String(state.explorationLlmPreset || '').trim();
     const illApi = String(state.illustrationApiPreset || '').trim();
-    const illLlm = String(state.illustrationLlmPreset || '').trim();
+    const presets = Array.isArray(state.presets) ? state.presets : null;
+    const illLlmDisplay = formatPluginPresetDisplayName(state.illustrationLlmPreset, {
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        userNames: presets,
+        translate,
+    });
+    const expLlmDisplay = formatPluginPresetDisplayName(expLlm, {
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        userNames: presets,
+        translate,
+    });
+    const fallbackBuiltinDisplay = formatPluginPresetDisplayName(BUILTIN_PRESET_REFS.pluginOnly, {
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        userNames: presets,
+        translate,
+    });
     const visualInspection = Boolean(state.visualInspection);
 
     const charRefField = canActivate ? 'characterReferenceEnabled' : null;
@@ -295,8 +318,8 @@ export function buildIllustrationProfileAgentSummary(state = {}) {
                 },
                 explorationLlmPreset: {
                     field: 'explorationLlmPreset',
-                    text: illLlm || translate('(Current preset)'),
-                    tone: 'active',
+                    text: illLlmDisplay.text,
+                    tone: illLlmDisplay.missing ? 'warn' : 'active',
                 },
                 visualInspection: visualToken,
             },
@@ -304,7 +327,7 @@ export function buildIllustrationProfileAgentSummary(state = {}) {
     } else if (apiOnlySet) {
         modelRow = {
             role: translate('Model & vision'),
-            template: translate('Uses ${explorationApiPreset} + ${explorationLlmPreset} — only connection is set, so completion preset falls back to Luker current global preset instead of inheriting illustration preset. ${visualInspection}.'),
+            template: translate('Uses ${explorationApiPreset} + ${explorationLlmPreset} — only connection is set, so completion preset falls back to built-in plugin-only instead of inheriting illustration preset. ${visualInspection}.'),
             tokens: {
                 explorationApiPreset: {
                     field: 'explorationApiPreset',
@@ -313,7 +336,7 @@ export function buildIllustrationProfileAgentSummary(state = {}) {
                 },
                 explorationLlmPreset: {
                     field: 'explorationLlmPreset',
-                    text: translate('(Current preset)'),
+                    text: fallbackBuiltinDisplay.text,
                     tone: 'warn',
                 },
                 visualInspection: visualToken,
@@ -321,7 +344,7 @@ export function buildIllustrationProfileAgentSummary(state = {}) {
         };
         warnings.push({
             severity: 'warn',
-            template: translate('Pair inheritance only triggers when both exploration dropdowns are empty — ${explorationLlmPreset} falls back to Luker current global preset rather than the illustration preset.'),
+            template: translate('Pair inheritance only triggers when both exploration dropdowns are empty — ${explorationLlmPreset} falls back to built-in plugin-only rather than the illustration preset.'),
             tokens: {
                 explorationLlmPreset: {
                     field: 'explorationLlmPreset',
@@ -342,8 +365,8 @@ export function buildIllustrationProfileAgentSummary(state = {}) {
                 },
                 explorationLlmPreset: {
                     field: 'explorationLlmPreset',
-                    text: expLlm,
-                    tone: 'active',
+                    text: expLlmDisplay.text,
+                    tone: expLlmDisplay.missing ? 'warn' : 'active',
                 },
                 visualInspection: visualToken,
             },
@@ -371,8 +394,8 @@ export function buildIllustrationProfileAgentSummary(state = {}) {
                 },
                 explorationLlmPreset: {
                     field: 'explorationLlmPreset',
-                    text: expLlm,
-                    tone: 'active',
+                    text: expLlmDisplay.text,
+                    tone: expLlmDisplay.missing ? 'warn' : 'active',
                 },
                 visualInspection: visualToken,
             },

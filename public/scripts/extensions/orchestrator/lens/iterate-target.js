@@ -11,6 +11,7 @@
 //   - unbounded tool-call execution driven by workbench/model/iterate.js
 
 import { h, put } from '../../../lens-shared/util.js';
+import { formatPluginPresetDisplayName } from '../../../lens-shared/preset-selectors.js';
 import {
     LOREBOOK_READ_TOOL_DEFS,
     isLorebookReadTool,
@@ -590,6 +591,17 @@ function renderOrchPreview({ base, ai, target }) {
         return '';
     };
 
+    const formatRoutingLabel = (promptPresetName, apiPresetName) => {
+        const cleanPrompt = String(promptPresetName ?? '').trim();
+        const promptLabel = cleanPrompt
+            ? formatPluginPresetDisplayName(cleanPrompt, {
+                inheritLabel: i18n('Follow orchestration default'),
+                translate: i18n,
+            }).text
+            : '';
+        return [promptLabel, apiPresetName].filter(Boolean).join(' / ') || '—';
+    };
+
     if (mode === 'spec') {
         const stages = Array.isArray(current?.spec?.stages) ? current.spec.stages : [];
         const presets = current?.presets && typeof current.presets === 'object' ? current.presets : {};
@@ -604,7 +616,7 @@ function renderOrchPreview({ base, ai, target }) {
             h('div', { class: 'wb-mg-preview-list' }, Object.entries(presets).map(([id, pr]) =>
                 h('div', { class: `wb-mg-preview-row ${rowState(`preset:${id}`)}`.trim() },
                     h('span', { class: 'wb-mg-preview-label', text: id }),
-                    h('div', { class: 'wb-note', text: [pr?.promptPresetName, pr?.apiPresetName].filter(Boolean).join(' / ') || '—' })))));
+                    h('div', { class: 'wb-note', text: formatRoutingLabel(pr?.promptPresetName, pr?.apiPresetName) })))));
         return wrap;
     }
 
@@ -612,7 +624,7 @@ function renderOrchPreview({ base, ai, target }) {
         put(wrap,
             h('div', { class: 'wb-sec-title' }, h('span', { text: i18n('Researcher') })),
             h('div', { class: 'wb-mg-preview-list' }, [
-                ['loop:routing', i18n('AI model'), [current.promptPresetName, current.apiPresetName].filter(Boolean).join(' / ') || '—'],
+                ['loop:routing', i18n('AI model'), formatRoutingLabel(current.promptPresetName, current.apiPresetName)],
                 ['loop:limits', i18n('Runtime limits'), `${current.max_rounds ?? 0} · ${Math.round(Number(current.wall_clock_budget_ms || 0) / 1000)}s`],
                 ['loop:prompt', i18n('Role prompt (system prompt)'), String(current.system_prompt || '').slice(0, 140)],
             ].map(([k, label, txt]) => h('div', { class: `wb-mg-preview-row ${rowState(k)}`.trim() },

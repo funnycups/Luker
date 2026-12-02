@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups
 
+import { isAnyBuiltinPresetRefSyntax, isCurrentPresetSentinel } from '../../lib/builtin-presets.js';
+
 /**
  * Collect all chat-completion preset names referenced by an orchestrator
  * profile that are NOT currently embedded in the active character card.
@@ -46,7 +48,7 @@ export function collectUnembeddedPresets(profile, character, resolveByName) {
 
     const addUsage = (name, usage) => {
         const trimmed = String(name || '').trim();
-        if (!trimmed) return;
+        if (!trimmed || isAnyBuiltinPresetRefSyntax(trimmed) || isCurrentPresetSentinel(trimmed)) return;
         const resolved = resolveByName(character, trimmed);
         if (!resolved) return;                    // unknown → runtime fallback
         if (resolved.origin === 'card') return;   // already embedded

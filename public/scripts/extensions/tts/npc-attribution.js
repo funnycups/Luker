@@ -11,9 +11,10 @@
 import { extension_settings, getContext } from '../../extensions.js';
 import { saveSettingsDebounced } from '../../../script.js';
 import { getStringHash } from '../../utils.js';
+import { BUILTIN_PRESET_IDS, resolvePluginPresetRef } from '../../lib/builtin-presets.js';
 import {
     renderConnectionProfileOptions as renderSharedConnectionProfileOptions,
-    renderOpenAIPresetOptions as renderSharedOpenAIPresetOptions,
+    renderPluginOpenAIPresetOptions,
 } from '../../lens-shared/preset-selectors.js';
 import {
     executeToolTurn,
@@ -230,6 +231,14 @@ export async function ensureNpcVoiceMapEntries(providerName, names) {
     return added;
 }
 
+function resolveTtsPresetRef(context, rawValue) {
+    const resolve = context?.presets?.builtins?.resolvePluginPreset;
+    if (typeof resolve === 'function') {
+        return resolve(rawValue, { defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly });
+    }
+    return resolvePluginPresetRef(rawValue, { defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly });
+}
+
 export async function parseAndCacheAttribution(context, messageId, { force = false } = {}) {
     const settings = extension_settings.tts;
     if (!settings.npcAttributionEnabled) return null;
@@ -274,7 +283,7 @@ export async function parseAndCacheAttribution(context, messageId, { force = fal
                 }, {
                     taskMessages: activeMessages,
                     apiPresetName: settings.npcAttributionApiPresetName || '',
-                    llmPresetName: settings.npcAttributionPresetName || '',
+                    llmPresetName: resolveTtsPresetRef(context, settings.npcAttributionPresetName),
                     tools: attributionTools,
                     toolChoice: { type: 'function', function: { name: ATTRIBUTION_TOOL_NAME } },
                     requiredFunctionName: ATTRIBUTION_TOOL_NAME,
@@ -347,9 +356,11 @@ export async function parseAndCacheAttribution(context, messageId, { force = fal
 }
 
 export function getTtsPresetOptions(context, selectedName = '') {
-    return renderSharedOpenAIPresetOptions(context, selectedName, {
-        emptyLabel: translate('(Current preset)'),
+    return renderPluginOpenAIPresetOptions(context, selectedName, {
+        mode: 'root',
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
         missingLabel: translate('(missing)'),
+        translate,
     });
 }
 

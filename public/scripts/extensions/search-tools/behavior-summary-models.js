@@ -4,6 +4,8 @@
 // Pure live behavioral summary models for Search Tools settings (Main Card +
 // Shared Lorebook Injection Card). No DOM dependencies.
 
+import { BUILTIN_PRESET_IDS } from '../../lib/builtin-presets.js';
+import { formatPluginPresetDisplayName } from '../../lens-shared/preset-selectors.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { i18n as defaultTranslate } from './i18n.js';
 import { getSearchProviderDefinition } from './providers.js';
@@ -89,7 +91,11 @@ export function buildSearchToolsMainSummary(state = {}) {
     const visitMaxChars = clampInt(state.defaultVisitMaxChars, 0, 50000, 4000);
 
     const apiPresetName = String(state.agentApiPresetName || '').trim();
-    const presetName = String(state.agentPresetName || '').trim();
+    const presetDisplay = formatPluginPresetDisplayName(state.agentPresetName, {
+        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        userNames: Array.isArray(state.presets) ? state.presets : null,
+        translate: i18n,
+    });
     const includeWi = state.includeWorldInfoWithPreset !== false;
     const retries = normalizeToolCallRetryMax(state.toolCallRetryMax, 2);
     const agentPrompt = String(state.agentSystemPrompt ?? '');
@@ -141,8 +147,8 @@ export function buildSearchToolsMainSummary(state = {}) {
                 },
                 agentPresetName: {
                     field: 'agentPresetName',
-                    text: presetName || i18n('(Current preset)'),
-                    tone: 'active',
+                    text: presetDisplay.text,
+                    tone: presetDisplay.missing ? 'warn' : 'active',
                 },
                 includeWorldInfoWithPreset: {
                     field: 'includeWorldInfoWithPreset',

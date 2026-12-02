@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups
 
+import {
+    BUILTIN_PRESET_REFS,
+    CURRENT_PRESET_SENTINEL,
+    isAnyBuiltinPresetRefSyntax,
+    isBuiltinPresetRef,
+    isCurrentPresetSentinel,
+} from '../../lib/builtin-presets.js';
+
 /**
  * Pure card-first preset-name resolution helper for the orchestrator.
  *
@@ -21,6 +29,10 @@
  * feedback_adapter_executor_lift_pattern.
  *
  * Return shape mirrors `resolveCharacterBoundPresetByName`:
+ *   - Built-in ref (`luker:builtin:plugin-only` / `agent-director`)
+ *                                              → `{name, preset: null, origin: 'builtin'}`
+ *   - Active-main sentinel (`luker:current-preset`)
+ *                                              → `{name, preset: null, origin: 'current'}`
  *   - Explicit name found on card              → `{name, preset, origin: 'card'}`
  *   - Explicit name found in local global      → `{name, preset, origin: 'global'}`
  *   - Explicit name missing everywhere         → `{name: explicit, preset: null, origin: null}`
@@ -45,7 +57,7 @@
  *        Card-first resolver, normally
  *        `ctx.character.presets.resolveByName`. Injected rather than
  *        imported so the module stays Jest-clean.
- * @returns {{name: string, preset: object|null, origin: 'card'|'global'|null} | null}
+ * @returns {{name: string, preset: object|null, origin: 'card'|'global'|'builtin'|'current'|null} | null}
  */
 export function resolveCardFirstPresetName({
     explicitName,
@@ -58,6 +70,15 @@ export function resolveCardFirstPresetName({
 
     const tryLookup = (name) => {
         if (!name) return null;
+        if (isCurrentPresetSentinel(name)) {
+            return { name: CURRENT_PRESET_SENTINEL, preset: null, origin: 'current' };
+        }
+        if (isBuiltinPresetRef(name)) {
+            return { name, preset: null, origin: 'builtin' };
+        }
+        if (isAnyBuiltinPresetRefSyntax(name)) {
+            return { name, preset: null, origin: null };
+        }
         // resolveByName is expected to be card-first-then-global. When it
         // is missing (bootstrap edge / test wiring gap) we cannot look
         // anything up; return `{origin: null}` so callers still get the
@@ -79,4 +100,59 @@ export function resolveCardFirstPresetName({
     if (explicit) return tryLookup(explicit);
     if (fallback) return tryLookup(fallback);
     return null;
+}
+
+/**
+ * Return the built-in preset reference matching an orchestration execution mode.
+ * @param {string} [mode]
+ * @returns {'luker:builtin:agent-director' | 'luker:builtin:plugin-only'}
+ */
+export function getOrchestratorDefaultBuiltinRef(mode = '') {
+    return String(mode || '').trim() === 'director'
+        ? BUILTIN_PRESET_REFS.agentDirector
+        : BUILTIN_PRESET_REFS.pluginOnly;
+}
+
+/**
+ * Resolve an orchestration agent's runtime prompt preset with mode-aware built-in fallback.
+ * Empty explicit + empty fallback defaults to `luker:builtin:agent-director` in director mode
+ * and `luker:builtin:plugin-only` otherwise; `luker:current-preset` maps `name` to `''`.
+ *
+ * @param {{
+ *   explicitName?: string|null,
+ *   fallbackName?: string|null,
+ *   mode?: string,
+ *   character?: object|null,
+ *   resolveByName?: Function|null,
+ * }} [params]
+ * @returns {{name: string, preset: object|null, origin: 'card'|'global'|'builtin'|'current'|null}}
+ */
+export function resolveModeAwarePromptPreset({
+    explicitName,
+    fallbackName,
+    mode = '',
+    character,
+    resolveByName,
+} = {}) {
+    const resolved = resolveCardFirstPresetName({
+        explicitName,
+        fallbackName,
+        character,
+        resolveByName,
+    });
+    if (!resolved) {
+        return {
+            name: getOrchestratorDefaultBuiltinRef(mode),
+            preset: null,
+            origin: 'builtin',
+        };
+    }
+    if (resolved.origin === 'current') {
+        return {
+            name: '',
+            preset: null,
+            origin: 'current',
+        };
+    }
+    return resolved;
 }

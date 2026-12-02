@@ -31,6 +31,8 @@
  * refresh.
  */
 
+import { isAnyBuiltinPresetRefSyntax, isCurrentPresetSentinel } from '../../lib/builtin-presets.js';
+
 const skillsApi = Luker.getContext().skills;
 
 let cachedInventory = null;
@@ -90,10 +92,11 @@ export async function resolveAgentVisibleSkills({ modeProfile, agentConfig, runt
     for (const e of inventoryRaw) {
         if (e?.scope?.kind === 'global') merged.set(e.name, e);
     }
-    if (runtimeContext?.presetName) {
+    const presetName = String(runtimeContext?.presetName || '').trim();
+    if (presetName && !isAnyBuiltinPresetRefSyntax(presetName) && !isCurrentPresetSentinel(presetName)) {
         for (const e of inventoryRaw) {
             if (e?.scope?.kind === 'preset'
-                && e.scope.name === runtimeContext.presetName) {
+                && e.scope.name === presetName) {
                 merged.set(e.name, e);
             }
         }
@@ -234,7 +237,9 @@ export function buildSkillRuntimeContext(sillyTavernContext, agentProfile = null
     // connection profile happens to be routing the request.
     if (agentProfile && typeof agentProfile === 'object') {
         const promptPresetName = String(agentProfile.promptPresetName || '').trim();
-        if (promptPresetName) ctx.presetName = promptPresetName;
+        if (promptPresetName && !isAnyBuiltinPresetRefSyntax(promptPresetName) && !isCurrentPresetSentinel(promptPresetName)) {
+            ctx.presetName = promptPresetName;
+        }
     }
 
     // Orch-preset: only lift when the caller supplies a well-formed
