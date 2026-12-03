@@ -225,6 +225,7 @@ import { createFloorState } from './floor-state.js';
 import { generateTask, generateTaskStream, GenerateTaskError, resolveOpenAiStreamFlag } from './generate-task.js';
 
 let substituteCapturedMacrosImpl = null;
+let taskPromptContextLoader = null;
 
 function substituteCapturedMacros(content, snapshot, options) {
     if (typeof substituteCapturedMacrosImpl !== 'function') {
@@ -233,12 +234,25 @@ function substituteCapturedMacros(content, snapshot, options) {
     return substituteCapturedMacrosImpl(content, snapshot, options);
 }
 
+async function loadTaskPromptContextModule() {
+    if (!taskPromptContextLoader) {
+        // Load sequentially because task-prompt-context.js statically imports macros/snapshot.js;
+        // concurrent dynamic imports can race module linking on the shared dependency.
+        taskPromptContextLoader = (async () => {
+            const taskCtxMod = await import('./task-prompt-context.js');
+            const snapshotMod = await import('./macros/snapshot.js');
+            substituteCapturedMacrosImpl = snapshotMod.substituteCapturedMacros;
+            return taskCtxMod;
+        })().catch((error) => {
+            taskPromptContextLoader = null;
+            throw error;
+        });
+    }
+    return await taskPromptContextLoader;
+}
+
 async function captureTaskPromptContext(options) {
-    const [taskCtxMod, snapshotMod] = await Promise.all([
-        import('./task-prompt-context.js'),
-        import('./macros/snapshot.js'),
-    ]);
-    substituteCapturedMacrosImpl = snapshotMod.substituteCapturedMacros;
+    const taskCtxMod = await loadTaskPromptContextModule();
     return await taskCtxMod.captureTaskPromptContext(options);
 }
 import { createMessageEditorHandle, TakeoverError } from './message-takeover.js';
