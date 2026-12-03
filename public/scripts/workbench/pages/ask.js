@@ -917,8 +917,21 @@ export function createAskPage(app) {
             const questionPreview = pendingCount > 0
                 ? `${question || i18n('[Image]')} (${i18n('[Image]')} ×${pendingCount})`
                 : question;
-            if (askCfg.previewBeforeSend && !globalThis.confirm(i18nFormat('To be sent to the AI:\n\nQuestion: ${0}\n\nOverview:\n${1}\n\nThe AI will then read data as needed. Continue?', questionPreview, JSON.stringify(overview, null, 1)))) {
-                return { persisted: false };
+            if (askCfg.previewBeforeSend) {
+                const approved = await confirmDialog(app.layer || el, {
+                    title: i18n('Preview before sending'),
+                    lines: [
+                        i18nFormat('Question: ${0}', questionPreview),
+                        i18n('The AI will then read data as needed.'),
+                    ],
+                    codeBlock: JSON.stringify(overview, null, 2),
+                    okLabel: i18n('Continue'),
+                    cancelLabel: i18n('Cancel'),
+                    wide: true,
+                });
+                if (!approved) {
+                    return { persisted: false };
+                }
             }
 
             let attachments = [];

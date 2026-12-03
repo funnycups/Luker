@@ -693,14 +693,21 @@ describe('DOM mounting via mountBehaviorSummary & createSearchToolsSettingsUi', 
         expect(document.activeElement).toBe(promptArea);
         expect(mainCard.classList.contains('is-danger')).toBe(true);
 
-        // Reset agent prompt button clears prompt warning
-        const prevConfirm = window.confirm;
-        window.confirm = () => true;
-        try {
-            document.querySelector('#search_tools_reset_agent_prompt').click();
-        } finally {
-            window.confirm = prevConfirm;
-        }
+        // Reset agent prompt button opens confirmDialog; cancel keeps warning, confirm clears warning
+        document.querySelector('#search_tools_reset_agent_prompt').click();
+        const cancelResetBtn = document.body.querySelector('.lw-dialog .lw-btn.is-ghost');
+        expect(cancelResetBtn).toBeTruthy();
+        cancelResetBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(mainCard.classList.contains('is-danger')).toBe(true);
+
+        document.querySelector('#search_tools_reset_agent_prompt').click();
+        const confirmResetBtn = document.body.querySelector('.lw-dialog .lw-btn.is-danger');
+        expect(confirmResetBtn).toBeTruthy();
+        confirmResetBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
         expect(mainCard.classList.contains('is-active')).toBe(true);
 
         // Switch lorebook position away from atDepth -> Card 2 drops depth/role

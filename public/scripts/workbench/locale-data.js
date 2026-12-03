@@ -31,7 +31,6 @@ const ZH_CN = {
     'Sent to the AI (about ${0} tokens)': '发给 AI 的内容（约 ${0} token）',
     '${0}${1} (${2} characters)': '${0}${1}（${2} 字）',
     ': ${0}': '：${0}',
-    'To be sent to the AI:\n\nQuestion: ${0}\n\nOverview:\n${1}\n\nThe AI will then read data as needed. Continue?': '将发给 AI：\n\n问题：${0}\n\n概况：\n${1}\n\n之后 AI 会按需读取数据。继续吗？',
     'Could not ask: ${0}': '没问成：${0}',
     '…${0} more': '…还有 ${0} 处',
     'From ${0}': '来自 ${0}',
@@ -948,6 +947,9 @@ const ZH_CN = {
     'Preset-scoped': '预设专属',
     'Built-in presets are read-only — save a copy first': '内置预设为只读模板，请先另存为自定义预设后再修改',
     'Rollback partially failed': '回滚部分修改时出错',
+    'Preview before sending': '发送前预览',
+    'Question: ${0}': '问题：${0}',
+    'The AI will then read data as needed.': '之后 AI 会按需读取数据。',
 };
 
 const ZH_TW = {
@@ -978,7 +980,6 @@ const ZH_TW = {
     'Sent to the AI (about ${0} tokens)': '發給 AI 的內容（約 ${0} token）',
     '${0}${1} (${2} characters)': '${0}${1}（${2} 字）',
     ': ${0}': '：${0}',
-    'To be sent to the AI:\n\nQuestion: ${0}\n\nOverview:\n${1}\n\nThe AI will then read data as needed. Continue?': '將發給 AI：\n\n問題：${0}\n\n概況：\n${1}\n\n之後 AI 會按需讀取資料。繼續嗎？',
     'Could not ask: ${0}': '提問失敗：${0}',
     '…${0} more': '…還有 ${0} 處',
     'From ${0}': '來自 ${0}',
@@ -1895,6 +1896,9 @@ const ZH_TW = {
     'Preset-scoped': '預設專屬',
     'Built-in presets are read-only — save a copy first': '內建預設為唯讀範本，請先另存為自訂預設後再修改',
     'Rollback partially failed': '回滾部分修改時出錯',
+    'Preview before sending': '傳送前預覽',
+    'Question: ${0}': '問題：${0}',
+    'The AI will then read data as needed.': '之後 AI 會按需讀取資料。',
 };
 
 export function registerWorkbenchLocaleData(addLocaleData) {

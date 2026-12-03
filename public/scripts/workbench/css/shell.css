@@ -249,7 +249,20 @@
 }
 .wbench.is-compact .wb-titlebar .lw-ibtn { width: 32px; height: 32px; }
 .wbench.is-compact .wb-focused-acts { gap: 2px; }
-.wbench.is-compact .wb-focused-btn { width: 30px; height: 30px; padding: 0; }
+.wbench.is-compact .wb-titlebar .wb-focused-btn,
+.wbench.is-compact .lw-btn.wb-focused-btn,
+.wbench.is-compact .wb-focused-btn {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    justify-content: center;
+}
+.wbench.is-compact .wb-focused-btn svg {
+    flex: none;
+    width: 15px;
+    height: 15px;
+}
 .wbench.is-compact.is-focused .wb-ctl-max,
 .wbench.is-compact.is-focused .wb-mark { display: none; }
 .wbench.is-compact .wb-win.is-max { border-radius: 14px 14px 0 0; }

@@ -70,37 +70,53 @@ describe('orchestrator/lens/views/history-view.js — pagination and composite k
         expect(view.el.querySelectorAll('.ol-hrow.is-anchor').length).toBe(65);
     });
 
-    test('Clear records removes by composite source:runId key without wiping other sources sharing runId', () => {
+    test('Clear records removes by composite source:runId key without wiping other sources sharing runId', async () => {
         const runs = [
             { runId: 'r1', source: 'orchestrator', chatId: 'c1', mode: 'spec', status: 'done', startedAtWall: 1000, rounds: [] },
             { runId: 'r1', source: 'search', chatId: 'c2', mode: 'search', status: 'done', startedAtWall: 1000, rounds: [] },
         ];
         const removed = [];
-        const origConfirm = globalThis.confirm;
-        globalThis.confirm = () => true;
-        try {
-            const app = {
-                snapshot: () => ({ chatId: 'c1', anchors: [] }),
-                recorder: {
-                    history: () => runs,
-                    currents: () => [],
-                    removeWhere: (pred) => {
-                        for (const item of runs) if (pred(item)) removed.push(`${item.source}:${item.runId}`);
-                    },
+        const app = {
+            snapshot: () => ({ chatId: 'c1', anchors: [] }),
+            recorder: {
+                history: () => runs,
+                currents: () => [],
+                removeWhere: (pred) => {
+                    for (const item of runs) if (pred(item)) removed.push(`${item.source}:${item.runId}`);
                 },
-                runKey: (r) => `${r.source || 'orchestrator'}:${r.runId}`,
-                openRun: jest.fn(),
-                showText: jest.fn(),
-            };
-            const view = createHistoryView(app);
+            },
+            runKey: (r) => `${r.source || 'orchestrator'}:${r.runId}`,
+            openRun: jest.fn(),
+            showText: jest.fn(),
+        };
+        const view = createHistoryView(app);
+        document.body.appendChild(view.el);
+        try {
             view.render();
 
             const clearBtn = [...view.el.querySelectorAll('button')].find(b => b.textContent.includes('清空') || b.textContent.includes('Clear'));
             clearBtn.click();
 
+            // Cancel first -> nothing removed
+            const cancelBtn = document.body.querySelector('.lw-dialog .lw-btn.is-ghost');
+            expect(cancelBtn).toBeTruthy();
+            cancelBtn.click();
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(removed).toEqual([]);
+
+            // Click again and confirm -> removes only current chat run
+            clearBtn.click();
+            const confirmBtn = document.body.querySelector('.lw-dialog .lw-btn.is-danger');
+            expect(confirmBtn).toBeTruthy();
+            confirmBtn.click();
+            await Promise.resolve();
+            await Promise.resolve();
+
             expect(removed).toEqual(['orchestrator:r1']);
         } finally {
-            globalThis.confirm = origConfirm;
+            view.el.remove();
+            document.body.querySelectorAll('.lw-dialog-backdrop').forEach(n => n.remove());
         }
     });
 });

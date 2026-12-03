@@ -165,6 +165,22 @@ export function mountWorkbench({
             } catch { /* ignore */ }
             dlg.remove();
         }
+        for (const bd of doc.querySelectorAll('.lw-dialog-backdrop[data-from-workbench="true"]')) {
+            if (typeof bd.__lwDismiss === 'function') {
+                bd.__lwDismiss();
+            } else {
+                bd.remove();
+            }
+        }
+        if (win?.layer) {
+            for (const bd of win.layer.querySelectorAll('.lw-dialog-backdrop')) {
+                if (typeof bd.__lwDismiss === 'function') {
+                    bd.__lwDismiss();
+                } else {
+                    bd.remove();
+                }
+            }
+        }
     }
 
     function handleReturn() {
@@ -452,12 +468,18 @@ export function mountWorkbench({
             win.setFocusedActions(null);
             return;
         }
-        const expandBtn = button(i18n('Expand workbench'), () => {
+        const expandLabel = i18n('Expand workbench');
+        const expandBtn = button(expandLabel, () => {
             chrome = 'full';
             focusedExplicitWs = '';
             syncTitlebar();
             paintRail();
-        }, { iconName: 'panelLeft', className: 'is-ghost is-sm wb-focused-btn' });
+        }, {
+            iconName: 'panelLeft',
+            className: 'is-ghost is-sm wb-focused-btn',
+            title: expandLabel,
+            ariaLabel: expandLabel,
+        });
 
         if (activeTab.startsWith('ws:')) {
             const wsId = activeTab.slice(3);
@@ -465,18 +487,25 @@ export function mountWorkbench({
             win.setTitle(wsDef?.title || wsId);
             // 奶人版专注态保持标题栏极简：隐藏极客「AI 迭代」星标与「展开工作台」；若无左上角 returnTo 则提供回奶人版首页按钮
             if (mode === 'simple') {
+                const homeLabel = i18n('Out-of-the-box presets');
                 const homeBtn = returnTo
                     ? null
-                    : button(i18n('Out-of-the-box presets'), () => {
+                    : button(homeLabel, () => {
                         void app.open({ page: 'simple', chrome: 'full' });
-                    }, { iconName: 'home', className: 'is-ghost is-sm wb-focused-btn' });
+                    }, {
+                        iconName: 'home',
+                        className: 'is-ghost is-sm wb-focused-btn',
+                        title: homeLabel,
+                        ariaLabel: homeLabel,
+                    });
                 win.setFocusedActions(homeBtn ? [homeBtn] : null);
                 return;
             }
             const matchTarget = findIterateTargetForWorkspace(wsId);
             const acts = [];
             if (matchTarget) {
-                acts.push(button(i18n('AI iteration'), () => {
+                const aiLabel = i18n('AI iteration');
+                acts.push(button(aiLabel, () => {
                     void app.open({
                         page: 'ai',
                         ws: matchTarget.id,
@@ -486,7 +515,12 @@ export function mountWorkbench({
                             onReturn: () => { void app.open({ ws: wsId, chrome: 'focused' }); },
                         },
                     });
-                }, { iconName: 'spark', className: 'is-ghost is-sm wb-focused-btn' }));
+                }, {
+                    iconName: 'spark',
+                    className: 'is-ghost is-sm wb-focused-btn',
+                    title: aiLabel,
+                    ariaLabel: aiLabel,
+                }));
             }
             acts.push(expandBtn);
             win.setFocusedActions(acts);

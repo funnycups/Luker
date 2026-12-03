@@ -1,4 +1,5 @@
 import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
+import { confirmDialog } from '../../lens-shared/ui.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
 import { buildPluginGroupedPresetModel, getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
 import {
@@ -830,11 +831,24 @@ export function createSearchToolsSettingsUi(deps) {
             renderEntriesList(getRoot(), getManagedEntriesSnapshot());
         }
 
-        async function runMutation(mutationFn, confirmMessage) {
+        async function runMutation(mutationFn, confirmConfig) {
             if (busy) return;
-            if (confirmMessage && !window.confirm(confirmMessage)) return;
             busy = true;
             try {
+                if (confirmConfig) {
+                    const cfg = typeof confirmConfig === 'string'
+                        ? { title: i18n('Manage stored search entries'), message: confirmConfig, okLabel: i18n('Delete') }
+                        : confirmConfig;
+                    const dialogHost = popup.dlg || popup.content?.closest?.('dialog') || document.body;
+                    const approved = await confirmDialog(dialogHost, {
+                        title: cfg.title || i18n('Manage stored search entries'),
+                        message: cfg.message || '',
+                        okLabel: cfg.okLabel || i18n('Delete'),
+                        cancelLabel: i18n('Cancel'),
+                        danger: true,
+                    });
+                    if (!approved) return;
+                }
                 await mutationFn();
                 refresh();
                 void refreshUiStatusForCurrentChat();
@@ -878,9 +892,13 @@ export function createSearchToolsSettingsUi(deps) {
             if (ids.length === 0) return;
             void runMutation(
                 async () => { await manuallyDeleteManagedEntries(getContext(), ids); },
-                ids.length === 1
-                    ? i18n('Delete 1 selected search entry? This cannot be undone for the current chat.')
-                    : i18n('Delete {count} selected search entries? This cannot be undone for the current chat.').replace('{count}', String(ids.length)),
+                {
+                    title: i18n('Delete selected'),
+                    message: ids.length === 1
+                        ? i18n('Delete 1 selected search entry? This cannot be undone for the current chat.')
+                        : i18n('Delete {count} selected search entries? This cannot be undone for the current chat.').replace('{count}', String(ids.length)),
+                    okLabel: i18n('Delete'),
+                },
             );
         });
 
@@ -888,7 +906,11 @@ export function createSearchToolsSettingsUi(deps) {
             if (jQuery(this).hasClass('disabled')) return;
             void runMutation(
                 async () => { await manuallyResetManagedEntries(getContext()); },
-                i18n('Remove ALL managed search entries from this chat? This cannot be undone.'),
+                {
+                    title: i18n('Reset all'),
+                    message: i18n('Remove ALL managed search entries from this chat? This cannot be undone.'),
+                    okLabel: i18n('Reset all'),
+                },
             );
         });
 
@@ -1430,16 +1452,31 @@ export function createSearchToolsSettingsUi(deps) {
             settings.agentSystemPrompt = String(jQuery(this).val() ?? '');
             saveSettingsDebounced();
         });
-        root.on('click.searchTools', '#search_tools_reset_agent_prompt', function () {
-            if (!window.confirm(i18n('Reset agent prompt to default? This will overwrite the current agent system prompt.'))) {
-                return;
-            }
-            settings.agentSystemPrompt = DEFAULT_SETTINGS.agentSystemPrompt;
-            root.find('#search_tools_agent_system_prompt').val(settings.agentSystemPrompt);
-            saveSettingsDebounced();
-            refreshSummaries();
-            if (typeof toastr !== 'undefined') {
-                toastr.success(i18n('Reset agent prompt'));
+        let resetPromptBusy = false;
+        root.on('click.searchTools', '#search_tools_reset_agent_prompt', async function () {
+            if (resetPromptBusy) return;
+            resetPromptBusy = true;
+            try {
+                const dialogHost = this?.closest?.('.wbench, .olens, .mlens, dialog') || document.body;
+                const approved = await confirmDialog(dialogHost, {
+                    title: i18n('Reset agent prompt'),
+                    message: i18n('Reset agent prompt to default? This will overwrite the current agent system prompt.'),
+                    okLabel: i18n('Reset agent prompt'),
+                    cancelLabel: i18n('Cancel'),
+                    danger: true,
+                });
+                if (!approved) {
+                    return;
+                }
+                settings.agentSystemPrompt = DEFAULT_SETTINGS.agentSystemPrompt;
+                root.find('#search_tools_agent_system_prompt').val(settings.agentSystemPrompt);
+                saveSettingsDebounced();
+                refreshSummaries();
+                if (typeof toastr !== 'undefined') {
+                    toastr.success(i18n('Reset agent prompt'));
+                }
+            } finally {
+                resetPromptBusy = false;
             }
         });
         root.on('click.searchTools', '#search_tools_manage_entries', function () {

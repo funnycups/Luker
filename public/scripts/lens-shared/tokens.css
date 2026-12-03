@@ -139,6 +139,7 @@
     font-size: 13px;
     line-height: 1.5;
     color: var(--lw-text);
+    text-align: left;
     -webkit-font-smoothing: antialiased;
 }
 .lw-surface *, .lw-surface *::before, .lw-surface *::after { box-sizing: border-box; text-shadow: none; }
@@ -391,7 +392,9 @@
     animation: lw-fade 140ms ease-out;
 }
 body > .lw-dialog-backdrop,
-body > .lw-dialog-backdrop.lw-surface {
+body > .lw-dialog-backdrop.lw-surface,
+dialog > .lw-dialog-backdrop,
+dialog > .lw-dialog-backdrop.lw-surface {
     position: fixed;
     top: 0;
     left: 0;
@@ -410,6 +413,7 @@ body:has(> .lw-dialog-backdrop) #toast-container {
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .lw-dialog {
     display: flex; flex-direction: column; width: min(480px, 100%); max-height: 100%;
     border-radius: var(--lw-r-lg); background: var(--lw-raised); box-shadow: var(--lw-shadow-3);
+    text-align: left;
     overflow: hidden; outline: none; animation: lw-pop 160ms var(--lw-ease);
 }
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .lw-dialog.is-wide { width: min(760px, 100%); }
@@ -429,6 +433,51 @@ body:has(> .lw-dialog-backdrop) #toast-container {
 }
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .lw-confirm-text { display: grid; gap: 8px; font-size: 13px; line-height: 1.55; color: var(--lw-text); }
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .lw-confirm-text p { margin: 0; }
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .lw-confirm-code {
+    margin: 0;
+    padding: 10px 12px;
+    max-height: min(42vh, 280px);
+    overflow: auto;
+    border: 1px solid var(--lw-border);
+    border-radius: var(--lw-r);
+    background: var(--lw-surface-2);
+    color: var(--lw-text);
+    font-family: var(--lw-mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) :is(.lw-prompt-input, .lw-prompt-textarea) {
+    width: 100%;
+    min-width: 0;
+    border-radius: var(--lw-r-sm);
+    font-family: var(--lw-font);
+    font-size: 13px;
+    transition: border-color var(--lw-dur), box-shadow var(--lw-dur);
+}
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .lw-prompt-input {
+    height: 34px;
+    padding: 0 10px;
+}
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .lw-prompt-textarea {
+    min-height: 76px;
+    max-height: min(40vh, 240px);
+    padding: 8px 10px;
+    line-height: 1.5;
+    resize: vertical;
+}
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) :is(.lw-prompt-input, .lw-prompt-textarea):is(:focus, :focus-visible) {
+    outline: none;
+    border-color: var(--lw-accent) !important;
+    box-shadow: 0 0 0 2px var(--lw-accent-soft);
+}
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) :is(.lw-prompt-input, .lw-prompt-textarea)[aria-invalid="true"] {
+    --lw-ctl-border: 1px solid var(--lw-danger);
+    --lw-ctl-focus-border: var(--lw-danger);
+    border-color: var(--lw-danger) !important;
+    box-shadow: 0 0 0 2px var(--lw-danger-soft);
+}
 
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .lw-loading { display: flex; align-items: center; gap: 8px; color: var(--lw-muted); font-size: 12.5px; }
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .lw-spinner {
@@ -450,3 +499,5 @@ body:has(> .lw-dialog-backdrop) #toast-container {
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock).is-compact .lw-check { min-height: 38px; align-items: center; padding: 6px 8px; }
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock).is-compact .lw-switch { min-height: 38px; }
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock).is-compact .lw-seg-btn { height: 32px; padding: 0 12px; }
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock).is-compact .lw-prompt-input { height: 38px; font-size: 14px; }
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock).is-compact .lw-prompt-textarea { font-size: 14px; }

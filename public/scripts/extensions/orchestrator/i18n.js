@@ -770,6 +770,9 @@ const ZH_CN = {
     'Scouting and organizing automatically use your global background model, while writing prose automatically uses your main chat model.': '侦察整理自动用全局后台模型，写正文自动用你的主模型。',
     'Need to edit the workflow graph, manage Skills, write custom tools, or tune per-agent models?': '需要编辑流程图、管理 Skills、写自定义工具或细调每个角色模型？',
     'Switch to Advanced': '切到高级版',
+    'Close note': '关闭笔记',
+    'Clear': '清空',
+    'Clear the run records across all chats?': '清空所有聊天的运行记录？',
 };
 
 const ZH_TW = {
@@ -1539,6 +1542,9 @@ const ZH_TW = {
     'Scouting and organizing automatically use your global background model, while writing prose automatically uses your main chat model.': '偵察整理自動用全域後台模型，寫正文自動用你的主模型。',
     'Need to edit the workflow graph, manage Skills, write custom tools, or tune per-agent models?': '需要編輯流程圖、管理 Skills、寫自訂工具或細調每個角色模型？',
     'Switch to Advanced': '切到高級版',
+    'Close note': '關閉筆記',
+    'Clear': '清空',
+    'Clear the run records across all chats?': '清空所有聊天的執行記錄？',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

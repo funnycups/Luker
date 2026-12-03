@@ -197,6 +197,7 @@ const ZH_CN = {
     'Disable model built-in web search': '一键关闭模型自带网搜',
     'Model built-in web search disabled.': '已关闭模型自带网搜。',
     'Ready: main model can search the web via ${0} when needed.': '已就绪：主模型可在聊天中按需通过 ${0} 联网查资料。',
+    'Cancel': '取消',
 };
 
 const ZH_TW = {
@@ -393,6 +394,7 @@ const ZH_TW = {
     'Disable model built-in web search': '一鍵關閉模型內建網搜',
     'Model built-in web search disabled.': '已關閉模型內建網搜。',
     'Ready: main model can search the web via ${0} when needed.': '已就緒：主模型可在聊天中按需透過 ${0} 聯網查資料。',
+    'Cancel': '取消',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

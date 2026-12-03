@@ -10,8 +10,12 @@ import {
     checkRow as sharedCheckRow,
     segmented as sharedSegmented,
     selectInput,
+    confirmDialog,
+    promptDialog,
 } from '../../lens-shared/ui.js';
 import { icon } from '../icons.js';
+
+export { confirmDialog, promptDialog };
 
 const TONE_KEYS = {
     memory: 'Memory graph',
@@ -44,6 +48,7 @@ export function button(label, onClick, {
     small = false,
     disabled = false,
     title = '',
+    ariaLabel = '',
 } = {}) {
     return sharedButton(label, onClick, {
         iconName,
@@ -54,6 +59,7 @@ export function button(label, onClick, {
         small,
         disabled,
         title,
+        ariaLabel,
         renderIcon: icon,
     });
 }
