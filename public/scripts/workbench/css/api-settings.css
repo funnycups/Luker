@@ -1,18 +1,14 @@
 /* 工作台「API 设置」页（奶人版与高级版共用） */
-.wbench .wb-api-page { gap: 20px; }
-.wbench .wb-api-sec { display: flex; flex-direction: column; gap: 10px; }
+.wbench .wb-api-page { gap: 16px; }
+.wbench .wb-api-sec { display: flex; flex-direction: column; gap: 9px; }
 .wbench .wb-api-sec-head {
-    display: flex; align-items: flex-start; justify-content: space-between;
+    display: flex; align-items: center; justify-content: space-between;
     gap: 10px; flex-wrap: wrap;
 }
 .wbench .wb-api-sec-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .wbench .wb-api-title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .wbench .wb-api-plug-btn,
 .wbench .wb-api-add-toggle { flex: none; }
-
-/* 奶人版顶部分段导航条（开箱预制 | API 设置） */
-.wbench .wb-sh-nav { display: flex; align-items: center; justify-content: flex-start; }
-.wbench .wb-sh-nav-seg { display: inline-flex; }
 
 /* 区块 1：快速指派面板 + 可选分功能后台模型拆分 */
 .wbench .wb-api-panel {
@@ -336,8 +332,6 @@
 }
 
 /* 手机窄屏适配（390px） */
-.wbench.is-compact .wb-sh-nav-seg { width: 100%; display: flex; }
-.wbench.is-compact .wb-sh-nav-seg .lw-seg-btn { flex: 1; }
 .wbench.is-compact .wb-api-assign-grid,
 .wbench.is-compact .wb-api-split-grid,
 .wbench.is-compact .wb-api-form-grid,

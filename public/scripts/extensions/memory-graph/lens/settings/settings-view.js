@@ -133,8 +133,14 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
     let lastPaintedMode = currentUiMode();
 
     const cadenceVisualizer = createCadenceVisualizer({}, { autoPlay: true });
-    const statusEl = h('div', { class: 'ml-settings-status', role: 'status' });
+    const statusEl = h('div', { class: 'ml-settings-status', role: 'status', hidden: true });
     const errorEl = h('div', { class: 'ml-settings-error', role: 'alert', hidden: true });
+
+    function syncStatusText(raw) {
+        const text = String(raw || '').trim();
+        statusEl.textContent = text;
+        statusEl.hidden = !text;
+    }
 
     const masterSummary = createBehaviorSummary({
         id: 'mg-master-notice',
@@ -203,7 +209,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         }
     }
 
-    const unsubscribeStatus = source.ops?.onStatus?.((text) => { statusEl.textContent = text; }) || (() => {});
+    const unsubscribeStatus = source.ops?.onStatus?.((text) => { syncStatusText(text); }) || (() => {});
     const unsubscribeSettings = source.settings?.subscribe?.(() => {
         needsReload = true;
         if (!el.isConnected || editingHere() || busy) return;
@@ -1153,7 +1159,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                 savedAdvanced = clone(latest.advanced.values);
                 if (editingHere()) {
                     needsReload = true;
-                    statusEl.textContent = source.ops.status();
+                    syncStatusText(source.ops.status());
                     syncErrorBanner();
                     syncStickyBar();
                     syncAllSummaries();
@@ -1561,7 +1567,6 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
 
             return h('section', { class: 'ml-aiset-group ml-settings-section', dataset: { settingsSection: 'simple-tag-filter' } },
                 sectionTitle(i18n('Tag filter'), headerControls),
-                h('p', { class: 'ml-settings-note', text: i18n('Automatically strip thinking chains or status bars before reading memories. Chat display is untouched.') }),
                 presetGrid,
                 activeDetails);
         };
@@ -1572,6 +1577,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
             renderCustomPackSection({
                 ctx: globalThis.Luker?.getContext?.() || null,
                 kind: 'memory',
+                hideEmptyHint: true,
                 toast: (msg, opts) => {
                     if (opts?.error) app.showToast?.(msg, opts);
                     else app.notify?.(msg);
@@ -1626,7 +1632,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
 
     function paint() {
         const scroll = el.scrollTop;
-        statusEl.textContent = source.ops.status();
+        syncStatusText(source.ops.status());
         syncErrorBanner();
         clear(el);
         const mode = currentUiMode();

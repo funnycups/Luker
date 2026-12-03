@@ -1,18 +1,40 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // 奶人版工作台首页（Simple Home）：
-//   1. 开箱预制方案（2×2 卡片网格，一键套用并高亮当前生效）
-//   2. 常用功能直达（记忆图 / 联网搜索 / 画图画室 / 编排增强，实时展示大白话当前预设 + 直达各模块奶人版）
-//   3. 基础配置（后台辅助模型与拒答覆写预设、入口样式三选一、切高级版轻引导）
+//   1. 顶部 4 页签导航 + 紧凑连接状态与一键备份条
+//   2. 开箱预制方案（6 套正交互斥 3×2 紧凑网格 + 顶栏导入/导出按钮 + 按需展示自定义预设）
+//   3. 常用功能模块（2×2 紧凑快控卡片网格，支持原地档位快切与专注态直达）
+//   4. 基础配置（后台辅助模型、拒答覆写折叠、入口样式三选一，零冗余说明小字，背景说明收进 `?` 弹窗）
 
 import { i18n, i18nFormat } from '../i18n.js';
 import { h, put, clear } from '../../lens-shared/util.js';
-import { switchControl } from '../../lens-shared/ui.js';
 import { icon } from '../icons.js';
-import { button, link, pillTag, select, segmented } from '../ui/components.js';
-import { SIMPLE_PRESET_BUNDLES, listSearchSimplePresets } from '../simple-presets.js';
-import { renderCustomPackSection } from '../../lens-shared/preset-pack-modal.js';
-import { PRESET_PACKS_CHANGED_EVENT, setActiveCustomPackId } from '../../lib/preset-pack.js';
+import {
+    button,
+    helpButton,
+    link,
+    pillTag,
+    select,
+    segmented,
+    simpleNavBar,
+} from '../ui/components.js';
+import {
+    SIMPLE_PRESET_BUNDLES,
+    listMemoryQuickTiers,
+    listOrchQuickTiers,
+    listSdQuickTiers,
+    listSearchSimplePresets,
+} from '../simple-presets.js';
+import {
+    openExportPresetModal,
+    openImportPresetModal,
+    renderCustomPackSection,
+} from '../../lens-shared/preset-pack-modal.js';
+import {
+    PRESET_PACKS_CHANGED_EVENT,
+    listCustomPresetPacks,
+    setActiveCustomPackId,
+} from '../../lib/preset-pack.js';
 
 const FEATURE_META = {
     memory: {
@@ -20,24 +42,28 @@ const FEATURE_META = {
         iconName: 'memory',
         tone: 'memory',
         wsId: 'memory',
+        openLabel: () => i18n('Graph & tune'),
     },
     search_tools: {
         title: () => i18n('Web Search'),
         iconName: 'globe',
         tone: 'other',
         wsId: '',
+        openLabel: null,
     },
     sd: {
         title: () => i18n('Drawing Studio'),
         iconName: 'image',
         tone: 'sd',
         wsId: 'sd',
+        openLabel: () => i18n('Open Studio'),
     },
     orch: {
         title: () => i18n('Orchestration Boost'),
         iconName: 'orch',
         tone: 'orch',
         wsId: 'orch',
+        openLabel: () => i18n('Plot notes'),
     },
 };
 
@@ -49,11 +75,14 @@ export function createSimpleHomePage(app) {
     let choicesVersion = 0;
     let auxDetailsOpen = false;
 
+    const getCtx = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+
     function choicesSignature(data) {
         if (!data) return '';
         return JSON.stringify([
             data.connections || [],
             data.presets || [],
+            data.currentConnection || '',
             data.auxiliary?.connection || '',
             data.auxiliary?.preset || '',
         ]);
@@ -63,16 +92,16 @@ export function createSimpleHomePage(app) {
         const ver = ++choicesVersion;
         const prevSig = choicesSignature(choices);
         try {
-            const loaded = await app.source.listAiChoices?.();
+            const loaded = await app.source?.listAiChoices?.();
             if (ver !== choicesVersion) return;
-            choices = loaded || { connections: [], presets: [], auxiliary: { connection: '', preset: '' } };
+            choices = loaded || { connections: [], presets: [], currentConnection: '', auxiliary: { connection: '', preset: '' } };
             if (String(choices?.auxiliary?.preset || '').trim()) {
                 auxDetailsOpen = true;
             }
         } catch {
             if (ver !== choicesVersion) return;
             if (!choices) {
-                choices = { connections: [], presets: [], auxiliary: { connection: '', preset: '' } };
+                choices = { connections: [], presets: [], currentConnection: '', auxiliary: { connection: '', preset: '' } };
             }
         }
         if (el.isConnected && choicesSignature(choices) !== prevSig) paint();
@@ -85,6 +114,7 @@ export function createSimpleHomePage(app) {
             chrome: 'focused',
             returnTo: {
                 label: i18n('Back to Simple Home'),
+                keepOpen: true,
                 onReturn: () => {
                     void app.open({ page: 'simple', chrome: 'full' });
                 },
@@ -92,8 +122,66 @@ export function createSimpleHomePage(app) {
         });
     }
 
+    function statusBar() {
+        const apiState = app.getApiConnectionsState?.() || {
+            profiles: [],
+            selectedProfileId: '',
+            auxiliaryProfile: '',
+        };
+        const profiles = Array.isArray(apiState.profiles) ? apiState.profiles : [];
+        const mainProf = profiles.find(p => p && (p.isMain || (apiState.selectedProfileId && p.id === apiState.selectedProfileId)));
+        const snapConn = String(app.snapshot?.()?.connection || choices?.currentConnection || '').trim();
+        const mainName = String(mainProf?.name || snapConn || '').trim();
+        const ctrl = app.readSimpleControls?.() || {};
+        const auxName = String(apiState.auxiliaryProfile || ctrl.auxiliaryProfile || choices?.auxiliary?.connection || '').trim();
+        const unconfigured = !mainName && profiles.length === 0;
+
+        const leftNode = unconfigured
+            ? h('div', { class: 'wb-sh-status-left is-warn' },
+                h('span', { class: 'wb-sh-status-dot is-warn', 'aria-hidden': 'true' }),
+                h('span', { class: 'wb-sh-status-warn-text', text: i18n('Main Chat API not configured yet') }),
+                button(i18n('Configure API'), () => app.go('api'), {
+                    iconName: 'plug',
+                    small: true,
+                    primary: true,
+                }))
+            : h('div', { class: 'wb-sh-status-left' },
+                h('span', { class: 'wb-sh-status-dot is-ok', 'aria-hidden': 'true' }),
+                h('span', {
+                    class: 'wb-sh-status-text',
+                    text: `${i18nFormat('Main chat: ${0}', mainName)} · ${i18nFormat('Helper: ${0}', auxName || i18n('Follow main chat'))}`,
+                }));
+
+        const backupBtn = button(
+            i18n('Backup setup'),
+            () => {
+                try {
+                    app.backups?.createManual?.();
+                    app.toast?.(i18n('Setup backed up — restore anytime in Backups & History'));
+                } catch (err) {
+                    app.toast?.(String(err?.message || err), { error: true });
+                }
+            },
+            { iconName: 'history', small: true },
+        );
+        backupBtn.dataset.shAction = 'quick-backup';
+
+        const askBtn = button(
+            i18n('Ask AI'),
+            () => app.go('ask'),
+            { iconName: 'ask', small: true, ghost: true },
+        );
+        askBtn.dataset.shAction = 'go-ask';
+
+        return h('div', { class: 'wb-sh-status-bar' },
+            leftNode,
+            h('div', { class: 'wb-sh-status-acts' }, backupBtn, askBtn));
+    }
+
     function presetsSection() {
         const activeId = app.matchSimplePreset?.() || '';
+        const liveCtx = getCtx();
+
         const cards = SIMPLE_PRESET_BUNDLES.map((bundle) => {
             const active = bundle.id === activeId;
             const title = bundle.title();
@@ -108,7 +196,7 @@ export function createSimpleHomePage(app) {
                 onClick: () => {
                     const applied = app.applySimplePreset?.(bundle.id);
                     if (applied) {
-                        setActiveCustomPackId(globalThis.Luker?.getContext?.(), 'bundle', '');
+                        setActiveCustomPackId(getCtx(), 'bundle', '');
                         app.toast(i18nFormat('Applied preset "${0}"', applied.title()));
                         paint();
                     }
@@ -117,96 +205,192 @@ export function createSimpleHomePage(app) {
             h('div', { class: 'wb-sh-preset-head' },
                 h('span', { class: 'wb-sh-preset-title', text: title }),
                 h('div', { class: 'wb-sh-preset-badges' },
-                    active ? pillTag(i18n('Active now'), 'ok') : null,
-                    badgeText ? pillTag(badgeText, bundle.badgeTone === 'neutral' ? '' : bundle.badgeTone) : null)),
+                    active
+                        ? pillTag(i18n('Active now'), 'ok')
+                        : (badgeText ? pillTag(badgeText, bundle.badgeTone === 'neutral' ? '' : bundle.badgeTone) : null))),
             h('p', { class: 'wb-sh-preset-desc', text: bundle.desc() }),
             tags.length
-                ? h('div', { class: 'wb-sh-preset-tags' }, tags.map(t => h('span', { class: 'wb-sh-tag', text: t })))
+                ? h('div', { class: 'wb-sh-preset-tags' }, tags.slice(0, 2).map(t => h('span', { class: 'wb-sh-tag', text: t })))
                 : null);
         });
 
+        const ensureBeforeCustomPackApply = () => {
+            app.backups?.ensureAutoBackup?.({ reason: i18n('Before applying custom preset pack') });
+        };
+
+        const importBtn = button(
+            i18n('Import preset'),
+            () => {
+                openImportPresetModal({
+                    ctx: getCtx(),
+                    expectedKind: 'bundle',
+                    registry: app.registry || null,
+                    toast: (msg, opts) => app.toast?.(msg, opts),
+                    onSaved: () => { if (el.isConnected) paint(); },
+                    onBeforeApply: ensureBeforeCustomPackApply,
+                    onApplied: () => {
+                        app.reload?.();
+                        if (el.isConnected) paint();
+                    },
+                });
+            },
+            { iconName: 'upload', small: true, ghost: true },
+        );
+        importBtn.dataset.shAction = 'import-preset';
+
+        const exportBtn = button(
+            i18n('Export bundle'),
+            () => openExportPresetModal({
+                ctx: getCtx(),
+                kind: 'bundle',
+                toast: (msg, opts) => app.toast?.(msg, opts),
+            }),
+            { iconName: 'download', small: true, ghost: true },
+        );
+        exportBtn.dataset.shAction = 'export-preset';
+
+        const customPacks = listCustomPresetPacks(liveCtx, null);
+        let customNode = null;
+        if (customPacks.length > 0) {
+            customNode = renderCustomPackSection({
+                ctx: liveCtx,
+                kind: 'bundle',
+                showAllInBundle: true,
+                registry: app.registry || null,
+                toast: (msg, opts) => app.toast?.(msg, opts),
+                onBeforeApply: ensureBeforeCustomPackApply,
+                onApplied: () => {
+                    app.reload?.();
+                    if (el.isConnected) paint();
+                },
+                onChanged: () => { if (el.isConnected) paint(); },
+            });
+        }
+
         return h('section', { class: 'wb-sh-sec' },
-            h('div', { class: 'wb-sh-sec-head' },
-                h('h2', { class: 'wb-h2', text: i18n('Out-of-the-box presets') }),
-                h('p', { class: 'wb-sub', text: i18n('Pick a ready-made setup with one click without losing your existing data') })),
-            h('div', { class: 'wb-sh-presets' }, cards));
+            h('div', { class: 'wb-sh-sec-head-row' },
+                h('div', { class: 'wb-title-with-help' },
+                    h('h2', { class: 'wb-h2', text: i18n('Out-of-the-box presets') }),
+                    helpButton(i18n('Out-of-the-box presets'), () => [
+                        { label: i18n('One-click safe switch:'), text: i18n('Switching bundles never deletes your chat history, saved memory nodes, character cards, or API keys.') },
+                        { label: i18n('Auto-backup protection:'), text: i18n('Your previous setup is backed up automatically before switching and can be restored anytime in Backups & History.') },
+                        { label: i18n('Share & import:'), text: i18n('Use Import preset or Export bundle to share setups as .json files with zero credentials leaked.') },
+                    ])),
+                h('div', { class: 'wb-sh-sec-acts' }, importBtn, exportBtn)),
+            h('div', { class: 'wb-sh-presets' }, cards),
+            customNode);
     }
 
     function featuresSection() {
         const rawList = app.quickFeatures?.() || [];
-        const byId = new Map(rawList.map(item => [item.id, item]));
-        const ordered = FEATURE_ORDER.map(id => byId.get(id)).filter(Boolean);
-        if (!ordered.length) return null;
-
         const ctrl = app.readSimpleControls?.() || { functionCalling: true };
         const modInfo = app.describeModuleSimplePresets?.() || {};
+        const byId = new Map(rawList.map(item => [item.id, item]));
+        const ordered = rawList.length
+            ? FEATURE_ORDER.map(id => byId.get(id)).filter(Boolean)
+            : FEATURE_ORDER.map(id => ({ id, enabled: Boolean(modInfo[id]?.enabled) }));
 
-        const rows = ordered.map((feat) => {
+        const cards = ordered.map((feat) => {
             const meta = FEATURE_META[feat.id] || {
-                title: () => feat.label,
+                title: () => feat.label || feat.id,
                 iconName: 'mark',
                 tone: feat.tone || 'other',
                 wsId: feat.wsId || '',
+                openLabel: null,
             };
             const titleText = meta.title();
             const info = modInfo[feat.id] || {
                 enabled: Boolean(feat.enabled),
                 presetId: feat.enabled ? 'active' : 'off',
+                tierId: feat.enabled ? 'custom' : 'off',
                 statusText: feat.enabled ? i18n('Active now') : i18n('Not enabled'),
             };
+            const isEnabled = Boolean(info.enabled ?? feat.enabled);
             const isSearch = feat.id === 'search_tools';
-            const needsFnCall = isSearch && feat.enabled && !ctrl.functionCalling;
-            const needsTavilyKey = isSearch && info.presetId === 'pro-key' && !info.hasTavilyKey;
+            const needsFnCall = isSearch && isEnabled && !ctrl.functionCalling;
+            const needsTavilyKey = isSearch && (info.tierId === 'pro-key' || info.presetId === 'pro-key') && !info.hasTavilyKey;
 
-            const actionControls = [];
-            if (isSearch) {
-                actionControls.push(segmented(
-                    listSearchSimplePresets(),
-                    info.presetId === 'custom' ? '' : info.presetId,
-                    (v) => {
-                        app.applySearchSimplePreset?.(v);
-                        paint();
-                    },
-                    { ariaLabel: i18n('Search preset'), className: 'is-sm wb-sh-search-seg' },
-                ));
-            } else {
-                const toggle = switchControl(
-                    '',
-                    Boolean(feat.enabled),
-                    (next) => {
-                        app.toggleQuickFeature?.(feat.id, next);
-                        paint();
-                    },
-                    { className: 'wb-sh-switch' },
-                );
-                toggle.setAttribute('aria-label', i18nFormat('Toggle ${0}', titleText));
-                if (meta.wsId) {
-                    actionControls.push(button(
-                        i18n('Presets & view'),
-                        () => openFocusedFeature(meta.wsId),
-                        { small: true, className: 'wb-sh-open-btn' },
+            let tierControl = null;
+            if (feat.id === 'memory') {
+                const curVal = (info.tierId === 'custom' || info.tierId === 'managed') ? '' : (info.tierId || 'off');
+                tierControl = h('div', { class: 'wb-sh-feat-seg-row' },
+                    segmented(
+                        listMemoryQuickTiers(),
+                        curVal,
+                        (v) => {
+                            app.backups?.ensureAutoBackup?.({ reason: i18n('Before changing Memory Graph tier') });
+                            app.applyMemoryQuickTier?.(v);
+                            paint();
+                        },
+                        { ariaLabel: titleText, className: 'is-sm wb-sh-tier-seg' },
+                    ),
+                    info.tierId === 'managed'
+                        ? pillTag(i18n('Managed by Orchestration'), 'warn')
+                        : null);
+            } else if (feat.id === 'search_tools') {
+                const curVal = (info.tierId === 'custom' || info.presetId === 'custom') ? '' : (info.tierId || info.presetId || 'off');
+                tierControl = h('div', { class: 'wb-sh-feat-seg-row' },
+                    segmented(
+                        listSearchSimplePresets(),
+                        curVal,
+                        (v) => {
+                            app.backups?.ensureAutoBackup?.({ reason: i18n('Before changing Web Search mode') });
+                            app.applySearchSimplePreset?.(v);
+                            paint();
+                        },
+                        { ariaLabel: titleText, className: 'is-sm wb-sh-tier-seg' },
                     ));
-                }
-                actionControls.push(toggle);
+            } else if (feat.id === 'sd') {
+                tierControl = h('div', { class: 'wb-sh-feat-seg-row' },
+                    segmented(
+                        listSdQuickTiers(),
+                        info.tierId || 'off',
+                        (v) => {
+                            app.backups?.ensureAutoBackup?.({ reason: i18n('Before changing Drawing Studio mode') });
+                            app.applySdQuickTier?.(v);
+                            paint();
+                        },
+                        { ariaLabel: titleText, className: 'is-sm wb-sh-tier-seg' },
+                    ));
+            } else if (feat.id === 'orch') {
+                const curVal = info.tierId === 'custom' ? '' : (info.tierId || 'off');
+                tierControl = h('div', { class: 'wb-sh-feat-seg-row' },
+                    segmented(
+                        listOrchQuickTiers(),
+                        curVal,
+                        (v) => {
+                            app.backups?.ensureAutoBackup?.({ reason: i18n('Before changing Orchestration mode') });
+                            app.applyOrchQuickTier?.(v);
+                            paint();
+                        },
+                        { ariaLabel: titleText, className: 'is-sm wb-sh-tier-seg' },
+                    ));
             }
 
+            const openBtn = meta.wsId && meta.openLabel
+                ? button(meta.openLabel(), () => openFocusedFeature(meta.wsId), {
+                    small: true,
+                    ghost: true,
+                    className: 'wb-sh-open-btn',
+                })
+                : null;
+
             return h('div', {
-                class: `wb-sh-feat ${feat.enabled ? 'is-on' : ''} ${needsFnCall ? 'is-alert' : ''}`.trim(),
+                class: `wb-sh-feat ${isEnabled ? 'is-on' : ''} ${needsFnCall ? 'is-alert' : ''}`.trim(),
                 style: { '--tone': `var(--wb-t-${meta.tone})` },
                 dataset: { feature: feat.id },
             },
             h('div', { class: 'wb-sh-feat-top' },
-                h('span', { class: 'wb-sh-feat-icon', 'aria-hidden': 'true' }, icon(meta.iconName, { size: 17 })),
-                h('div', { class: 'wb-sh-feat-info' },
-                    h('div', { class: 'wb-sh-feat-title' },
-                        h('span', { text: titleText }),
-                        pillTag(info.statusText, info.enabled ? 'ok' : '')),
-                    h('div', { class: 'wb-note', text: feat.note })),
-                h('div', { class: 'wb-sh-feat-ctl' }, ...actionControls)),
+                h('span', { class: 'wb-sh-feat-icon', 'aria-hidden': 'true' }, icon(meta.iconName, { size: 16 })),
+                h('div', { class: 'wb-sh-feat-title' },
+                    h('span', { class: 'wb-sh-feat-name', text: titleText }),
+                    pillTag(info.statusText, isEnabled ? 'ok' : '')),
+                openBtn),
+            tierControl,
             needsFnCall
                 ? h('div', { class: 'wb-sh-alert', role: 'alert' },
                     h('span', { class: 'wb-sh-alert-text' },
-                        icon('alert', { size: 14 }),
+                        icon('alert', { size: 13 }),
                         h('span', { text: i18n('Function Calling is off — Web Search cannot be invoked by the AI yet') })),
                     button(i18n('Enable Function Calling'), () => {
                         app.setFunctionCalling?.(true);
@@ -217,7 +401,7 @@ export function createSimpleHomePage(app) {
             needsTavilyKey
                 ? h('div', { class: 'wb-sh-warn', role: 'status' },
                     h('span', { class: 'wb-sh-alert-text' },
-                        icon('alert', { size: 14 }),
+                        icon('alert', { size: 13 }),
                         h('span', { text: i18n('Tavily search API key is not configured yet') })),
                     button(i18n('Configure Search API Key'), () => {
                         app.openSearchKeySettings?.();
@@ -226,10 +410,16 @@ export function createSimpleHomePage(app) {
         });
 
         return h('section', { class: 'wb-sh-sec' },
-            h('div', { class: 'wb-sh-sec-head' },
-                h('h2', { class: 'wb-h2', text: i18n('Quick features') }),
-                h('p', { class: 'wb-sub', text: i18n('Quickly toggle everyday capabilities or jump straight into their dedicated view') })),
-            h('div', { class: 'wb-sh-feats' }, rows));
+            h('div', { class: 'wb-sh-sec-head-row' },
+                h('div', { class: 'wb-title-with-help' },
+                    h('h2', { class: 'wb-h2', text: i18n('Quick features') }),
+                    helpButton(i18n('Quick features'), () => [
+                        { label: i18n('Memory Graph:'), text: i18n('Summarizes characters and plot events in the background every few turns so long stories stay coherent. Light cost.') },
+                        { label: i18n('Web Search:'), text: i18n('Lets the AI look up real-world facts on demand. Free search works out of the box with Function Calling enabled.') },
+                        { label: i18n('Drawing Studio:'), text: i18n('Generates scene illustrations manually on demand or automatically alongside story replies.') },
+                        { label: i18n('Orchestration Boost:'), text: i18n('Dispatches background scouts and directors before replying. Higher Token usage — pair with a fast budget Background Helper API.') },
+                    ]))),
+            h('div', { class: 'wb-sh-feats' }, cards));
     }
 
     function basicSetupSection() {
@@ -249,17 +439,26 @@ export function createSimpleHomePage(app) {
                 ...connNames.map(name => ({ value: name, label: name })),
             ],
             auxProfile,
-            (v) => {
-                if (typeof app.setAuxiliaryApiConfig === 'function') {
-                    void app.setAuxiliaryApiConfig({ profileName: v });
-                } else {
-                    app.setAuxiliaryAi?.({ profile: v });
+            async (v) => {
+                try {
+                    if (typeof app.setAuxiliaryApiConfig === 'function') {
+                        const res = await app.setAuxiliaryApiConfig({ profileName: v });
+                        if (res && res.ok === false) {
+                            app.toast(res.error || i18n('Operation failed'), { error: true });
+                            if (el.isConnected) paint();
+                            return;
+                        }
+                    } else {
+                        app.setAuxiliaryAi?.({ profile: v });
+                    }
+                    if (choices) {
+                        choices.auxiliary = { ...(choices.auxiliary || {}), connection: v };
+                    }
+                    app.toast(i18n('Auxiliary model updated'));
+                } catch (err) {
+                    app.toast(String(err?.message || err), { error: true });
                 }
-                if (choices) {
-                    choices.auxiliary = { ...(choices.auxiliary || {}), connection: v };
-                }
-                app.toast(i18n('Auxiliary model updated'));
-                paint();
+                if (el.isConnected) paint();
             },
             { ariaLabel: i18n('Background auxiliary model (shared)'), follow: true },
         );
@@ -270,17 +469,26 @@ export function createSimpleHomePage(app) {
                 ...presetNames.map(name => ({ value: name, label: name })),
             ],
             auxPreset,
-            (v) => {
-                if (typeof app.setAuxiliaryApiConfig === 'function') {
-                    void app.setAuxiliaryApiConfig({ presetName: v });
-                } else {
-                    app.setAuxiliaryAi?.({ preset: v });
+            async (v) => {
+                try {
+                    if (typeof app.setAuxiliaryApiConfig === 'function') {
+                        const res = await app.setAuxiliaryApiConfig({ presetName: v });
+                        if (res && res.ok === false) {
+                            app.toast(res.error || i18n('Operation failed'), { error: true });
+                            if (el.isConnected) paint();
+                            return;
+                        }
+                    } else {
+                        app.setAuxiliaryAi?.({ preset: v });
+                    }
+                    if (choices) {
+                        choices.auxiliary = { ...(choices.auxiliary || {}), preset: v };
+                    }
+                    app.toast(i18n('Auxiliary preset updated'));
+                } catch (err) {
+                    app.toast(String(err?.message || err), { error: true });
                 }
-                if (choices) {
-                    choices.auxiliary = { ...(choices.auxiliary || {}), preset: v };
-                }
-                app.toast(i18n('Auxiliary preset updated'));
-                paint();
+                if (el.isConnected) paint();
             },
             { ariaLabel: i18n('Override preset if model refuses (optional)'), follow: true },
         );
@@ -302,17 +510,21 @@ export function createSimpleHomePage(app) {
                 app.setEntryMode?.(v);
                 paint();
             },
-            { ariaLabel: i18n('Quick entry style') },
+            { ariaLabel: i18n('Quick entry style'), className: 'is-sm' },
         );
 
         return h('section', { class: 'wb-sh-sec' },
-            h('div', { class: 'wb-sh-sec-head' },
-                h('h2', { class: 'wb-h2', text: i18n('Basic setup (set once)') })),
+            h('div', { class: 'wb-sh-sec-head-row' },
+                h('div', { class: 'wb-title-with-help' },
+                    h('h2', { class: 'wb-h2', text: i18n('Basic setup (set once)') }),
+                    helpButton(i18n('Basic setup (set once)'), () => [
+                        { label: i18n('Background auxiliary model:'), text: i18n('Shared by Memory Graph, Web Search, Orchestration scouts, and Q&A. Picking a fast, cheap model (such as Flash or Mini) saves money and keeps chat snappy.') },
+                        { label: i18n('Override preset:'), text: i18n('Defaults to a clean built-in tool template. Only select a custom preset if your relay model refuses background tool tasks.') },
+                        { label: i18n('Quick entry style:'), text: i18n('Switches immediately without reload. The wand menu and Alt+W shortcut always remain available.') },
+                    ]))),
             h('div', { class: 'wb-sh-setup' },
                 h('div', { class: 'wb-sh-setup-row wb-sh-setup-row-aux' },
-                    h('div', { class: 'wb-sh-setup-label' },
-                        h('div', { class: 'wb-setrow-name', text: i18n('Background auxiliary model (shared)') }),
-                        h('div', { class: 'wb-note', text: i18n('Shared by Memory Graph, Web Search and background helpers, following your main chat model when empty') })),
+                    h('div', { class: 'wb-setrow-name', text: i18n('Background auxiliary model (shared)') }),
                     h('div', { class: 'wb-sh-setup-ctl wb-sh-aux-ctl' }, auxSelect, manageApiBtn)),
                 h('details', {
                     class: 'wb-sh-aux-details',
@@ -324,30 +536,12 @@ export function createSimpleHomePage(app) {
                     h('span', { text: i18n('Override preset if model refuses (optional)') })),
                 h('div', { class: 'wb-sh-aux-body' }, auxPresetSelect)),
                 h('div', { class: 'wb-sh-setup-row' },
-                    h('div', { class: 'wb-sh-setup-label' },
-                        h('div', { class: 'wb-setrow-name', text: i18n('Quick entry style') }),
-                        h('div', { class: 'wb-note', text: i18n('Switch immediately without reload. Wand menu and shortcut always remain available') })),
+                    h('div', { class: 'wb-setrow-name', text: i18n('Quick entry style') }),
                     h('div', { class: 'wb-sh-setup-ctl wb-sh-setup-seg' }, entrySeg))),
             h('div', { class: 'wb-sh-foot' },
-                h('span', { class: 'wb-note', text: i18n('Need AI editing for presets, cards or world books, context breakdown, Q&A diagnostics, or full tuning? ') }),
                 link(i18n('Switch to Advanced Edition'), () => {
                     app.setUiMode?.('advanced');
                 })));
-    }
-
-    function topNavBar() {
-        return h('div', { class: 'wb-sh-nav', dataset: { simpleNav: 'true' } },
-            segmented(
-                [
-                    { value: 'simple', label: i18n('Out-of-the-box') },
-                    { value: 'api', label: i18n('API Settings') },
-                ],
-                'simple',
-                (v) => {
-                    if (v === 'api') app.go('api');
-                },
-                { ariaLabel: i18n('Simple mode navigation'), className: 'wb-sh-nav-seg' },
-            ));
     }
 
     const onPacksChanged = () => {
@@ -355,25 +549,13 @@ export function createSimpleHomePage(app) {
     };
     globalThis.addEventListener?.(PRESET_PACKS_CHANGED_EVENT, onPacksChanged);
 
-    function customPacksSection() {
-        return renderCustomPackSection({
-            ctx: globalThis.Luker?.getContext?.() || null,
-            kind: 'bundle',
-            showAllInBundle: true,
-            registry: app.registry || null,
-            toast: (msg, opts) => app.toast?.(msg, opts),
-            onApplied: () => paint(),
-            onChanged: () => paint(),
-        });
-    }
-
     function paint() {
         clear(el);
         put(
             el,
-            topNavBar(),
+            simpleNavBar(app, 'simple'),
+            statusBar(),
             presetsSection(),
-            customPacksSection(),
             featuresSection(),
             basicSetupSection(),
         );

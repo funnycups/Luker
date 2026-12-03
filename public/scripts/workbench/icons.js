@@ -47,6 +47,8 @@ const PATHS = {
     arrowLeft: 'M19 12H5M12 19l-7-7 7-7',
     panelLeft: 'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM9 5v14',
     plug: 'M12 22v-5M9 8V3M15 8V3M18 8v4a6 6 0 0 1-12 0V8z',
+    download: 'M20 15v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3M8 11l4 4 4-4M12 15V4',
+    upload: 'M20 15v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3M8 8l4-4 4 4M12 4v11',
 };
 
 export function icon(name, { size = 16, className = '' } = {}) {

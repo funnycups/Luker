@@ -6,7 +6,6 @@
 
 import { h, clear, put } from '../../../../lens-shared/util.js';
 import { i18n, i18nFormat } from '../i18n.js';
-import { icon } from '../icons.js';
 import { button, switchControl, emptyState } from '../ui/components.js';
 import {
     ORCHESTRATOR_SIMPLE_PRESETS,
@@ -79,18 +78,14 @@ export function createSimpleView(app) {
         const activePresetId = enabled ? matchOrchestratorSimplePreset(ctx) : '';
         const isCustomActive = enabled && !activePresetId;
 
-        // 1. 顶部总开关卡片
+        // 1. 顶部总开关卡片（紧凑单行两端对齐）
         const headerCard = h('section', { class: 'ol-simple-header' },
             h('div', { class: 'ol-simple-header-main' },
                 switchControl(i18n('Enable orchestration boost'), enabled, (on) => void handleToggleEnabled(on)),
                 h('span', {
                     class: `ol-simple-status${enabled ? ' is-on' : ''}`,
                     text: enabled ? i18n('Enabled') : i18n('Off'),
-                })),
-            h('p', {
-                class: 'ol-simple-header-desc',
-                text: i18n('Pick an out-of-the-box preset below to give the AI extra plot planning and review before replying.'),
-            }));
+                })));
 
         // 2. 与记忆图双跑冲突守卫（仅冲突时自动亮出）
         const conflictCard = enabled
@@ -135,11 +130,12 @@ export function createSimpleView(app) {
                 : null,
             h('div', { class: 'ol-simple-grid' }, presetCards));
 
-        // 4. 编排社区与自定义预设导入 / 导出区
+        // 4. 编排社区与自定义预设导入 / 导出区（无自定义包时仅保留紧凑单行导入导出头，不画虚线空框）
         const customPacksSection = h('section', { class: 'ol-simple-section' },
             renderCustomPackSection({
                 ctx,
                 kind: 'orchestrator',
+                hideEmptyHint: true,
                 toast: (msg, opts) => app.notify?.(msg, opts),
                 onApplied: async () => {
                     await app.reload?.();
@@ -147,14 +143,7 @@ export function createSimpleView(app) {
                 onChanged: () => render(),
             }));
 
-        // 5. 一行极简大白话模型说明
-        const modelHint = h('div', { class: 'ol-simple-model-hint' },
-            icon('sparkle', { size: 14 }),
-            h('span', {
-                text: i18n('Scouting and organizing automatically use your global background model, while writing prose automatically uses your main chat model.'),
-            }));
-
-        // 6. 底部安静的切到高级版入口
+        // 5. 底部安静的切到高级版入口
         const footer = h('footer', { class: 'ol-simple-footer' },
             h('span', {
                 class: 'ol-simple-footer-text',
@@ -162,7 +151,7 @@ export function createSimpleView(app) {
             }),
             button(i18n('Switch to Advanced'), () => switchToAdvanced(), { className: 'ol-btn-sm ol-btn-ghost' }));
 
-        put(el, headerCard, conflictCard, presetsSection, customPacksSection, modelHint, footer);
+        put(el, headerCard, conflictCard, presetsSection, customPacksSection, footer);
     }
 
     return {

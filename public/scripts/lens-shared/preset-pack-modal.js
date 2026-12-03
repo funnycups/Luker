@@ -118,14 +118,31 @@ function detectActiveTheme(doc = globalThis.document) {
 }
 
 function mountModalDialog(dlg, doc = globalThis.document) {
+    const prevFocus = doc?.activeElement;
+    for (const existing of doc.querySelectorAll('dialog.lw-pp-dialog')) {
+        try {
+            if (typeof existing.close === 'function' && existing.open) existing.close();
+        } catch { /* ignore */ }
+        existing.remove();
+    }
     dlg.classList.add('lw-surface');
     dlg.setAttribute('data-theme', detectActiveTheme(doc));
     doc.body.appendChild(dlg);
+    let closed = false;
     const close = () => {
+        if (closed) return;
+        closed = true;
         try {
             if (typeof dlg.close === 'function' && dlg.open) dlg.close();
         } catch { /* ignore */ }
         dlg.remove();
+        if (prevFocus && prevFocus !== doc?.body && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+            try {
+                prevFocus.focus({ preventScroll: true });
+            } catch {
+                prevFocus.focus();
+            }
+        }
     };
     dlg.addEventListener('click', (event) => {
         if (event.target === dlg) close();
@@ -134,10 +151,31 @@ function mountModalDialog(dlg, doc = globalThis.document) {
         event.preventDefault();
         close();
     });
+    dlg.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+        }
+    });
     if (typeof dlg.showModal === 'function') {
-        dlg.showModal();
+        try {
+            dlg.showModal();
+        } catch {
+            dlg.setAttribute('open', '');
+        }
     } else {
         dlg.setAttribute('open', '');
+    }
+    if (!dlg.contains(doc?.activeElement)) {
+        const firstFocusable = dlg.querySelector('input:not([hidden]):not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled])');
+        if (typeof firstFocusable?.focus === 'function') {
+            try {
+                firstFocusable.focus({ preventScroll: true });
+            } catch {
+                firstFocusable.focus();
+            }
+        }
     }
     return close;
 }
@@ -385,6 +423,7 @@ export function openImportPresetModal({
     registry = null,
     toast = null,
     onSaved = null,
+    onBeforeApply = null,
     onApplied = null,
 } = {}) {
     ensurePresetPackStyles();
@@ -441,6 +480,7 @@ export function openImportPresetModal({
             applyNowBtn.disabled = true;
             try {
                 const saved = saveCustomPresetPack(liveCtx, parsedResult.pack);
+                await onBeforeApply?.(saved);
                 await applyPresetPackToContext(liveCtx, saved, { registry });
                 toast?.(i18nFormat('Imported and applied "${0}"', saved.meta.name));
                 onSaved?.(saved);
@@ -624,7 +664,9 @@ export function renderCustomPackSection({
     showAllInBundle = true,
     registry = null,
     title = '',
+    hideEmptyHint = false,
     toast = null,
+    onBeforeApply = null,
     onApplied = null,
     onChanged = null,
 } = {}) {
@@ -650,6 +692,7 @@ export function renderCustomPackSection({
         registry,
         toast,
         onSaved: () => onChanged?.(),
+        onBeforeApply,
         onApplied: async (pack) => {
             await onApplied?.(pack);
             onChanged?.();
@@ -684,17 +727,19 @@ export function renderCustomPackSection({
                 onClick: handleExport,
             }, ppIcon('download', 13), h('span', { text: isBundleHost ? i18n('Export bundle') : i18n('Export current') }))));
 
-    let bodyNode;
+    let bodyNode = null;
     if (!ordered.length) {
-        bodyNode = h('div', { class: 'lw-pp-empty' },
-            h('div', { class: 'lw-pp-empty-info' },
-                h('span', { class: 'lw-pp-empty-badge' }, ppIcon('package', 16)),
-                h('span', {
-                    class: 'lw-pp-empty-text',
-                    text: isBundleHost
-                        ? i18n('Import shared .json preset bundles or single-module presets from the community, or export your current setup to share.')
-                        : i18nFormat('Import a shared ${0} preset (.json) or export your current setup for others.', kindLabel(kind)),
-                })));
+        bodyNode = hideEmptyHint
+            ? null
+            : h('div', { class: 'lw-pp-empty' },
+                h('div', { class: 'lw-pp-empty-info' },
+                    h('span', { class: 'lw-pp-empty-badge' }, ppIcon('package', 16)),
+                    h('span', {
+                        class: 'lw-pp-empty-text',
+                        text: isBundleHost
+                            ? i18n('Import shared .json preset bundles or single-module presets from the community, or export your current setup to share.')
+                            : i18nFormat('Import a shared ${0} preset (.json) or export your current setup for others.', kindLabel(kind)),
+                    })));
     } else {
         const cards = ordered.map((pack) => {
             const activeId = getActiveCustomPackId(liveCtx, pack.kind);
@@ -703,6 +748,7 @@ export function renderCustomPackSection({
             const summary = summarizePresetPack(pack);
             const fallbackDesc = summary.items.map(it => it.text).join(' · ');
             let confirmingDelete = false;
+            let confirmTimer = 0;
 
             const delBtn = h('button', {
                 type: 'button',
@@ -716,8 +762,10 @@ export function renderCustomPackSection({
                         delBtn.classList.remove('is-ghost', 'is-icon');
                         delBtn.classList.add('is-danger');
                         delBtn.textContent = i18n('Confirm delete');
-                        setTimeout(() => {
-                            if (!confirmingDelete) return;
+                        if (confirmTimer) clearTimeout(confirmTimer);
+                        confirmTimer = setTimeout(() => {
+                            confirmTimer = 0;
+                            if (!confirmingDelete || !delBtn.isConnected) return;
                             confirmingDelete = false;
                             delBtn.classList.remove('is-danger');
                             delBtn.classList.add('is-ghost', 'is-icon');
@@ -725,6 +773,10 @@ export function renderCustomPackSection({
                             delBtn.appendChild(ppIcon('trash', 13));
                         }, 3200);
                         return;
+                    }
+                    if (confirmTimer) {
+                        clearTimeout(confirmTimer);
+                        confirmTimer = 0;
                     }
                     confirmingDelete = false;
                     deleteCustomPresetPack(liveCtx, pack.meta.id);
@@ -758,6 +810,7 @@ export function renderCustomPackSection({
                     dataset: { ppApply: pack.meta.id },
                     onClick: async () => {
                         try {
+                            await onBeforeApply?.(pack);
                             await applyPresetPackToContext(liveCtx, pack, { registry });
                             toast?.(i18nFormat('Applied preset "${0}"', pack.meta.name));
                             await onApplied?.(pack);

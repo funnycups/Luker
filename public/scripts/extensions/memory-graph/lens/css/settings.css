@@ -193,8 +193,10 @@
 
 /* ---- 奶人版精简预制设置页 & 空态引导 ---- */
 .mlens .ml-empty-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
-.mlens .ml-simple-head-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-.mlens .ml-simple-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mlens .ml-settings-status:empty { display: none; }
+.mlens .ml-simple-head-row { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.mlens .ml-simple-head-row > .lw-switch { width: auto; flex: 0 1 auto; margin: 0; padding: 0; }
+.mlens .ml-simple-head-actions { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 8px; flex: none; white-space: nowrap; }
 .mlens .ml-simple-strength-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -250,7 +252,10 @@
 
 /* ---- 奶人版极简标签过滤 ---- */
 .mlens .ml-simple-filter-head-right {
-    display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 8px; white-space: nowrap; flex: none;
+}
+.mlens .ml-simple-filter-head-right > .lw-switch {
+    width: auto; flex: none; margin: 0; padding: 0; white-space: nowrap;
 }
 .mlens .ml-simple-filter-box {
     display: flex; flex-direction: column; gap: 10px;

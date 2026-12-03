@@ -20,6 +20,9 @@ import { createSessionStore } from './model/sessions.js';
 import { runRules } from './model/suggest.js';
 import { defaultRegistry } from './registry.js';
 import {
+    applyMemoryQuickTier,
+    applyOrchQuickTier,
+    applySdQuickTier,
     applySimplePresetBundle,
     applySearchSimplePreset,
     describeModuleSimplePresets,
@@ -103,6 +106,7 @@ export const DEFAULT_SETTINGS = {
     rules: {},
     dismissed: {},
     ask: {
+        allowEdits: true,
         sources: { inspector: true, frontLogs: true, serverLogs: true, content: true, plugins: true },
         floors: 2,
         previewBeforeSend: false,
@@ -2142,7 +2146,10 @@ export function createLukerSource(registry = defaultRegistry) {
         applySimplePreset: (id) => applySimplePresetBundle(id, getContext(), registry),
         matchSimplePreset: () => matchSimplePresetBundle(getContext()),
         describeModuleSimplePresets: () => describeModuleSimplePresets(getContext()),
+        applyMemoryQuickTier: (tierId) => applyMemoryQuickTier(tierId, getContext(), registry),
         applySearchSimplePreset: (tierId) => applySearchSimplePreset(tierId, getContext(), registry),
+        applySdQuickTier: (tierId) => applySdQuickTier(tierId, getContext(), registry),
+        applyOrchQuickTier: (tierId) => applyOrchQuickTier(tierId, getContext(), registry),
         readSimpleControls: () => readSimpleControls(),
         setSearchProvider: (providerId) => setSearchProvider(providerId, getContext(), registry),
         setFunctionCalling: (enabled) => setFunctionCalling(enabled, getContext(), registry),

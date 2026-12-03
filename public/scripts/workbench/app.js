@@ -10,6 +10,7 @@ import { icon } from './icons.js';
 import { button, dot } from './ui/components.js';
 import { createWindow } from './ui/window.js';
 import { loadPrefs, savePrefs } from './prefs.js';
+import { createConfigBackupStore } from './model/config-backups.js';
 import { createHistory } from './model/history.js';
 import { defaultRegistry } from './registry.js';
 import { createLukerSource } from './source-luker.js';
@@ -33,6 +34,7 @@ const CORE_PAGES = [
 
 const API_PAGE = { id: 'api', label: () => i18n('API Settings'), iconName: 'plug' };
 const FOOTER_PAGE = { id: 'settings', label: () => i18n('Settings'), iconName: 'gear' };
+const SIMPLE_SHELL_PAGES = new Set(['simple', 'ask', 'hist', 'api']);
 
 export function ensureWorkbenchStyles(doc = globalThis.document, onLoad = null) {
     if (!doc?.head) return;
@@ -154,11 +156,24 @@ export function mountWorkbench({
         }
     }
 
+    function closeFloatingDialogs() {
+        const doc = container?.ownerDocument || globalThis.document;
+        if (!doc?.querySelectorAll) return;
+        for (const dlg of doc.querySelectorAll('dialog.wb-help-dialog, dialog.lw-pp-dialog')) {
+            try {
+                if (typeof dlg.close === 'function' && dlg.open) dlg.close();
+            } catch { /* ignore */ }
+            dlg.remove();
+        }
+    }
+
     function handleReturn() {
         const ret = returnTo;
         returnTo = null;
         syncTitlebar();
-        win.collapse();
+        if (!ret?.keepOpen) {
+            win.collapse();
+        }
         if (typeof ret?.onReturn === 'function') {
             try {
                 ret.onReturn();
@@ -196,6 +211,7 @@ export function mountWorkbench({
             current?.onLayout?.(info);
         },
         onCollapse: () => {
+            closeFloatingDialogs();
             current?.hide?.();
             for (const p of Object.values(corePages)) p.onCollapse?.();
             const dirtyList = dirtyWorkspaces();
@@ -219,13 +235,16 @@ export function mountWorkbench({
     const toast = h('div', { class: 'wb-toast', role: 'status', 'aria-live': 'polite', hidden: true });
     put(win.layer, toast);
 
-    const history = createHistory(activeSource.historyStorage?.() ?? null);
+    const storage = activeSource.historyStorage?.() ?? null;
+    const history = createHistory(storage);
+    const backups = createConfigBackupStore(storage, { registry });
     const workspaceViews = new Map();
 
     const app = {
         source: activeSource,
         registry,
         history,
+        backups,
         sessions: activeSource.createSessions?.() ?? null,
         refreshBadges() {
             computeSuggestions();
@@ -250,10 +269,16 @@ export function mountWorkbench({
         },
         quickFeatures: () => activeSource.listQuickFeatures?.() || [],
         toggleQuickFeature: (id, enabled) => activeSource.toggleQuickFeature?.(id, enabled) ?? false,
-        applySimplePreset: (id) => activeSource.applySimplePreset?.(id) ?? null,
+        applySimplePreset: (id) => {
+            backups.ensureAutoBackup({ reason: i18n('Before switching preset bundle') });
+            return activeSource.applySimplePreset?.(id) ?? null;
+        },
         matchSimplePreset: () => activeSource.matchSimplePreset?.() || '',
         describeModuleSimplePresets: () => activeSource.describeModuleSimplePresets?.() || {},
+        applyMemoryQuickTier: (tierId) => activeSource.applyMemoryQuickTier?.(tierId) ?? false,
         applySearchSimplePreset: (tierId) => activeSource.applySearchSimplePreset?.(tierId) ?? false,
+        applySdQuickTier: (tierId) => activeSource.applySdQuickTier?.(tierId) ?? false,
+        applyOrchQuickTier: (tierId) => activeSource.applyOrchQuickTier?.(tierId) ?? false,
         readSimpleControls: () => activeSource.readSimpleControls?.() || {},
         setSearchProvider: (id) => activeSource.setSearchProvider?.(id) ?? false,
         setFunctionCalling: (enabled) => activeSource.setFunctionCalling?.(enabled) ?? false,
@@ -323,7 +348,7 @@ export function mountWorkbench({
             }
             activeTab = id;
             if (opts?.ws) focusedWsHint = String(opts.ws);
-            if (id !== 'simple' && isKnownCore(id) && (id !== API_PAGE.id || registry.getUiMode() === 'advanced')) {
+            if (registry.getUiMode() === 'advanced' && id !== 'simple' && isKnownCore(id)) {
                 lastAdvancedTab = id;
                 savePrefs({ page: id });
             }
@@ -417,7 +442,7 @@ export function mountWorkbench({
 
     function syncTitlebar() {
         const mode = registry.getUiMode();
-        const simpleShell = mode === 'simple' && chrome !== 'focused' && (activeTab === 'simple' || activeTab === API_PAGE.id);
+        const simpleShell = mode === 'simple' && chrome !== 'focused' && SIMPLE_SHELL_PAGES.has(activeTab);
         win.setChrome(chrome);
         win.setSimpleShell(simpleShell);
         win.setUiMode(mode);
@@ -438,9 +463,14 @@ export function mountWorkbench({
             const wsId = activeTab.slice(3);
             const wsDef = registry.getWorkspaces({ enabledOnly: false }).find(w => w.id === wsId);
             win.setTitle(wsDef?.title || wsId);
-            // 奶人版专注态保持标题栏极简：隐藏极客「AI 迭代」星标与「展开工作台」，切回高级版即刻恢复
+            // 奶人版专注态保持标题栏极简：隐藏极客「AI 迭代」星标与「展开工作台」；若无左上角 returnTo 则提供回奶人版首页按钮
             if (mode === 'simple') {
-                win.setFocusedActions(null);
+                const homeBtn = returnTo
+                    ? null
+                    : button(i18n('Out-of-the-box presets'), () => {
+                        void app.open({ page: 'simple', chrome: 'full' });
+                    }, { iconName: 'home', className: 'is-ghost is-sm wb-focused-btn' });
+                win.setFocusedActions(homeBtn ? [homeBtn] : null);
                 return;
             }
             const matchTarget = findIterateTargetForWorkspace(wsId);
@@ -775,7 +805,7 @@ export function mountWorkbench({
         if (resolved === 'advanced' && activeTab === 'simple') {
             activeTab = lastAdvancedTab || 'home';
             if (shown) showPage();
-        } else if (resolved === 'simple' && chrome !== 'focused' && activeTab !== 'simple' && activeTab !== API_PAGE.id) {
+        } else if (resolved === 'simple' && chrome !== 'focused' && !SIMPLE_SHELL_PAGES.has(activeTab)) {
             activeTab = 'simple';
             if (shown) showPage();
         }
@@ -807,6 +837,7 @@ export function mountWorkbench({
     function close() {
         if (destroyed) return;
         destroyed = true;
+        closeFloatingDialogs();
         clearTimeout(toastTimer);
         cancelRailScrollRaf();
         unsubscribeSource();

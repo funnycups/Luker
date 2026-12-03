@@ -9,7 +9,7 @@ import { i18n, i18nFormat } from '../i18n.js';
 import { h, put, clear } from '../../lens-shared/util.js';
 import { switchControl } from '../../lens-shared/ui.js';
 import { icon } from '../icons.js';
-import { button, link, pillTag, select, segmented } from '../ui/components.js';
+import { button, helpButton, link, pillTag, select, segmented, simpleNavBar } from '../ui/components.js';
 import { BUILTIN_PRESET_REFS, isBuiltinPresetRef } from '../../lib/builtin-presets.js';
 
 const MODE_OPTIONS = Object.freeze([
@@ -387,24 +387,9 @@ export function createApiSettingsPage(app) {
 
     function paintTopNav() {
         clear(topNavHost);
-        const isSimple = typeof app.uiMode === 'function' ? app.uiMode() === 'simple' : false;
-        topNavHost.hidden = !isSimple;
-        if (!isSimple) return;
-        put(
-            topNavHost,
-            h('div', { class: 'wb-sh-nav', dataset: { simpleNav: 'true' } },
-                segmented(
-                    [
-                        { value: 'simple', label: i18n('Out-of-the-box') },
-                        { value: 'api', label: i18n('API Settings') },
-                    ],
-                    'api',
-                    (v) => {
-                        if (v === 'simple') app.go('simple');
-                    },
-                    { ariaLabel: i18n('Simple mode navigation'), className: 'wb-sh-nav-seg' },
-                )),
-        );
+        const nav = simpleNavBar(app, 'api');
+        topNavHost.hidden = !nav;
+        if (nav) put(topNavHost, nav);
     }
 
     function buildSplitSection(state, split) {
@@ -420,16 +405,15 @@ export function createApiSettingsPage(app) {
 
         const bar = h('div', { class: 'wb-api-split-bar', dataset: { splitToggleBar: 'true' } },
             h('div', { class: 'wb-api-split-bar-top' },
-                toggle,
+                h('div', { class: 'wb-title-with-help' },
+                    toggle,
+                    helpButton(i18n('Configure background models per feature (incl. Memory Embedding / Rerank)'), () => [
+                        i18n('All background tasks share the unified Background Helper API above. Enable this to customize each feature separately.'),
+                        i18n('Empty items automatically follow the unified Background Helper API above. Memory Embedding and Rerank use dedicated endpoints.'),
+                    ])),
                 split.overrideCount > 0
                     ? pillTag(i18nFormat('${0} custom', split.overrideCount), 'ok')
-                    : null),
-            h('div', {
-                class: 'wb-note',
-                text: split.splitEnabled
-                    ? i18n('Empty items automatically follow the unified Background Helper API above. Memory Embedding and Rerank use dedicated endpoints.')
-                    : i18n('All background tasks share the unified Background Helper API above. Enable this to customize each feature separately.'),
-            }));
+                    : null));
 
         if (!split.splitEnabled) {
             return h('div', { class: 'wb-api-split-wrap' }, bar);
@@ -577,9 +561,13 @@ export function createApiSettingsPage(app) {
         put(
             assignHost,
             h('div', { class: 'wb-api-sec-head' },
-                h('div', { class: 'wb-api-sec-title' },
+                h('div', { class: 'wb-title-with-help' },
                     h('h2', { class: 'wb-h2', text: i18n('Quick assignment') }),
-                    h('p', { class: 'wb-sub', text: i18n('Real-time two-way sync with the top bar Plug (API Connections)') })),
+                    helpButton(i18n('Quick assignment'), () => [
+                        i18n('Real-time two-way sync with the top bar Plug (API Connections)'),
+                        { label: i18n('Main Chat API (story writing)'), text: i18n('Your primary model for writing stories and roleplay replies') },
+                        { label: i18n('Background Helper API (Memory, Search, Orchestration, AI Edit)'), text: i18n('Leave empty to follow your main chat model automatically') },
+                    ])),
                 button(i18n('Open Plug advanced panel'), () => {
                     app.openPlugDrawer?.();
                 }, { iconName: 'plug', small: true, ghost: true, className: 'wb-api-plug-btn' })),
@@ -587,13 +575,11 @@ export function createApiSettingsPage(app) {
                 h('div', { class: 'wb-api-assign-grid' },
                     h('div', { class: 'wb-api-assign-item', dataset: { assignField: 'main' } },
                         h('div', { class: 'wb-api-field-head' },
-                            h('span', { class: 'wb-setrow-name', text: i18n('Main Chat API (story writing)') }),
-                            h('span', { class: 'wb-note', text: i18n('Your primary model for writing stories and roleplay replies') })),
+                            h('span', { class: 'wb-setrow-name', text: i18n('Main Chat API (story writing)') })),
                         mainSelect),
                     h('div', { class: 'wb-api-assign-item', dataset: { assignField: 'auxiliary' } },
                         h('div', { class: 'wb-api-field-head' },
-                            h('span', { class: 'wb-setrow-name', text: i18n('Background Helper API (Memory, Search, Orchestration, AI Edit)') }),
-                            h('span', { class: 'wb-note', text: i18n('Leave empty to follow your main chat model automatically') })),
+                            h('span', { class: 'wb-setrow-name', text: i18n('Background Helper API (Memory, Search, Orchestration, AI Edit)') })),
                         auxSelect)),
                 h('details', {
                     class: 'wb-api-aux-details',
@@ -618,11 +604,13 @@ export function createApiSettingsPage(app) {
         const countLabel = i18nFormat('${0} connections', total);
         put(
             listHeadHost,
-            h('div', { class: 'wb-api-sec-title' },
-                h('div', { class: 'wb-api-title-line' },
-                    h('h2', { class: 'wb-h2', text: i18n('Saved API connections') }),
-                    pillTag(countLabel, total > 0 ? 'ok' : '')),
-                h('p', { class: 'wb-sub', text: i18n('Add or manage connections directly here and sync straight into the top bar Plug') })),
+            h('div', { class: 'wb-api-title-line' },
+                h('h2', { class: 'wb-h2', text: i18n('Saved API connections') }),
+                pillTag(countLabel, total > 0 ? 'ok' : ''),
+                helpButton(i18n('Saved API connections'), () => [
+                    i18n('Add or manage connections directly here and sync straight into the top bar Plug'),
+                    i18n('Stored securely in the server secrets vault, never in plain settings. Leave blank to create a placeholder first.'),
+                ])),
             button(
                 formOpen ? i18n('Close form') : i18n('Add new API'),
                 () => {
@@ -1201,9 +1189,11 @@ export function createApiSettingsPage(app) {
         put(
             guideHost,
             h('div', { class: 'wb-api-sec-head' },
-                h('div', { class: 'wb-api-sec-title' },
+                h('div', { class: 'wb-title-with-help' },
                     h('h2', { class: 'wb-h2', text: i18n('API selection & Token usage guide') }),
-                    h('p', { class: 'wb-sub', text: i18n('Match the right model to each feature for better writing quality and lower bills') }))),
+                    helpButton(i18n('API selection & Token usage guide'), () => [
+                        i18n('Match the right model to each feature for better writing quality and lower bills'),
+                    ]))),
             h('div', { class: 'wb-api-guides' }, cards),
         );
     }

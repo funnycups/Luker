@@ -8506,7 +8506,7 @@ async function injectMemoryPrompts(context, payload) {
     if (!settings.enabled) {
         latestRecallSnapshot = null;
         await clearAllMemoryLorebookProjection(context, settings);
-        updateUiStatus(i18n('Memory disabled, cleared memory lorebook injections.'));
+        updateUiStatus(i18n('Memory disabled, cleared memory lorebook injections.'), { disabled: true });
         return false;
     }
 
@@ -9349,8 +9349,8 @@ async function stopMemoryRuntimeWork() {
     }
 }
 
-function updateUiStatus(text) {
-    emitMemoryStatus(text);
+function updateUiStatus(text, options = {}) {
+    emitMemoryStatus(text, options);
 }
 
 /** Kept for its callers; Memory Lens reads the stats when it renders. */
@@ -9535,15 +9535,21 @@ async function runVectorRecompute(context, settings, store, chatKey, { mode }) {
 
 const memoryStatusListeners = new Set();
 let lastMemoryStatus = '';
+let lastMemoryStatusDisabled = false;
 
-function emitMemoryStatus(text) {
+function emitMemoryStatus(text, { disabled = false } = {}) {
     lastMemoryStatus = String(text || '');
+    lastMemoryStatusDisabled = Boolean(disabled && lastMemoryStatus);
+    const effective = getMemoryStatus();
     for (const cb of memoryStatusListeners) {
-        try { cb(lastMemoryStatus); } catch { /* listener errors stay local */ }
+        try { cb(effective); } catch { /* listener errors stay local */ }
     }
 }
 
 export function getMemoryStatus() {
+    if (lastMemoryStatusDisabled && Boolean(getSettings()?.enabled)) {
+        return '';
+    }
     return lastMemoryStatus;
 }
 
@@ -9614,10 +9620,13 @@ const MEMORY_SETTING_RULES = {
             }
             getContext()?.workbench?.notify?.();
             if (settings.enabled) {
+                if (lastMemoryStatusDisabled) {
+                    updateUiStatus('');
+                }
                 void syncPersistentProjectionForCurrentChat(getContext());
             } else {
                 void stopMemoryRuntimeWork();
-                updateUiStatus(i18n('Memory disabled, cleared memory lorebook injections.'));
+                updateUiStatus(i18n('Memory disabled, cleared memory lorebook injections.'), { disabled: true });
             }
         },
     },

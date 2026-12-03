@@ -26,6 +26,7 @@ function isQuotaError(err) {
  */
 export function createHistory(storage = null, { onError = null } = {}) {
     const undos = new Map();
+    const inFlightUndos = new Set();
     const listeners = new Set();
     let list = [];
     let storageError = null;
@@ -95,14 +96,27 @@ export function createHistory(storage = null, { onError = null } = {}) {
             save();
             return id;
         },
-        canUndo: (id) => undos.has(id) && !list.find(e => e.id === id)?.undone,
+        canUndo: (id) => undos.has(id) && !inFlightUndos.has(id) && !list.find(e => e.id === id)?.undone,
         async undo(id) {
+            if (inFlightUndos.has(id)) return;
             const fn = undos.get(id);
-            if (!fn) throw new Error(i18n('This change was made in an earlier session and can no longer be undone here'));
-            await fn();
-            undos.delete(id);
-            list = list.map(e => (e.id === id ? { ...e, undone: true, undoneAt: Date.now() } : e));
-            save();
+            if (!fn || list.find(e => e.id === id)?.undone) {
+                throw new Error(i18n('This change was made in an earlier session and can no longer be undone here'));
+            }
+            inFlightUndos.add(id);
+            notify();
+            try {
+                await fn();
+                undos.delete(id);
+                list = list.map(e => (e.id === id ? { ...e, undone: true, undoneAt: Date.now() } : e));
+                save();
+            } catch (err) {
+                inFlightUndos.delete(id);
+                notify();
+                throw err;
+            } finally {
+                inFlightUndos.delete(id);
+            }
         },
         subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     };

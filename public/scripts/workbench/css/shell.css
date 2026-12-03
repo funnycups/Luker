@@ -112,6 +112,13 @@
 .wbench.is-focused .wb-rail,
 .wbench.is-simple-shell .wb-rail { display: none; }
 
+/* 专注态内嵌记忆图 / 编排子透镜时，隐藏与外层窗口标题栏完全重复的品牌图标、标题与角色上下文名 */
+.wbench.is-focused .mlens .ml-brand,
+.wbench.is-focused .olens .ol-brand,
+.wbench.is-focused .olens .ol-topbar-left {
+    display: none;
+}
+
 .wbench .wb-body { flex: 1; display: flex; min-height: 0; }
 .wbench .wb-rail { flex: none; width: 156px; padding: 10px 8px; border-right: 1px solid var(--wb-border); background: var(--wb-surface); display: flex; flex-direction: column; gap: 2px; overflow: auto; overscroll-behavior: contain; }
 .wbench .wb-rail-sep { flex: none; height: 1px; margin: 6px 6px 4px; background: var(--wb-border); }
