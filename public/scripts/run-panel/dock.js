@@ -26,7 +26,8 @@ import { createRecorder, serializeRunTrace } from './recorder.js';
 const PREF_KEY = 'orchestraLens.dock.v1';
 const TOKENS_CSS_ID = 'luker-lens-shared-tokens-css';
 const DOCK_CSS_ID = 'luker-run-panel-dock-css';
-const COMPACT_QUERY = '(max-width: 640px)';
+const COMPACT_MAX_WIDTH = 640;
+const COMPACT_QUERY = `(max-width: ${COMPACT_MAX_WIDTH}px)`;
 const DEFAULT_SIZE = { width: 300, height: 560 };
 const WIDTH_RANGE = [240, 560];
 const MIN_HEIGHT = 160;
@@ -278,7 +279,14 @@ export function createDock({
     let size = normalizeDefaultDockSize(prefs.defaultSize);
     let menuOpen = false;
     let shrinkTimer = 0;
-    const isCompact = () => Boolean(compactMql?.matches);
+    const isCompact = () => {
+        const layoutW = Number(globalThis.innerWidth);
+        if (Number.isFinite(layoutW) && layoutW > 0) {
+            return layoutW <= COMPACT_MAX_WIDTH;
+        }
+        return Boolean(compactMql?.matches);
+    };
+    let lastCompact = isCompact();
 
     const root = h('div', { class: 'rpdock lw-surface rp-dock', role: 'complementary', 'aria-label': i18n('Run panel'), tabIndex: -1, dataset: { state } });
     const head = h('header', { class: 'rp-dock-head' });
@@ -396,6 +404,11 @@ export function createDock({
         if (!root.isConnected) return;
         const { vw, vh, ox, oy } = viewportSize();
         const compact = isCompact();
+        root.classList.toggle('is-compact', compact);
+        floatPos = clampPos(wantPos, clampNum(wantSize.width, ...WIDTH_RANGE));
+        floatSize = clampSize(wantSize, floatPos);
+        const compactWidth = clampNum(MOBILE_DEFAULT_WIDTH, 220, Math.max(220, vw - 24));
+        mobileFloatPos = clampMobilePos(wantMobilePos, compactWidth);
         const st = root.style;
         if (size === 'large') {
             const marginX = compact ? 24 : 48;
@@ -417,8 +430,6 @@ export function createDock({
             return;
         }
         if (compact) {
-            const width = clampNum(MOBILE_DEFAULT_WIDTH, 220, Math.max(220, vw - 24));
-            mobileFloatPos = clampMobilePos(wantMobilePos, width);
             const maxH = clampNum(Math.min(Math.round(vh * 0.46), 340), 140, Math.max(140, vh - mobileFloatPos.bottom - 12)); // cap-ok: viewport hardware height limit for mobile floating card
             const vvRight = Math.max(0, Math.round((globalThis.innerWidth || vw) - (ox + vw)));
             const vvBottom = Math.max(0, Math.round((globalThis.innerHeight || vh) - (oy + vh)));
@@ -427,20 +438,24 @@ export function createDock({
                 top: '',
                 right: `${mobileFloatPos.right + vvRight}px`,
                 bottom: `${mobileFloatPos.bottom + vvBottom}px`,
-                width: `${width}px`,
+                width: `${compactWidth}px`,
                 height: '',
                 maxHeight: `${maxH}px`,
             });
-            root.classList.toggle('is-narrow', width < NARROW_WIDTH);
+            root.classList.toggle('is-narrow', compactWidth < NARROW_WIDTH);
             return;
         }
-        floatPos = clampPos(wantPos, clampNum(wantSize.width, ...WIDTH_RANGE));
-        floatSize = clampSize(wantSize, floatPos);
         Object.assign(st, { left: '', top: '', right: `${floatPos.right}px`, bottom: `${floatPos.bottom}px`, width: `${floatSize.width}px`, height: '', maxHeight: `${floatSize.height}px` });
         root.classList.toggle('is-narrow', floatSize.width < NARROW_WIDTH);
     }
 
     let sizing = null;
+    function cancelSizeDrag() {
+        if (!sizing) return;
+        if (resizer.hasPointerCapture?.(sizing.id)) resizer.releasePointerCapture?.(sizing.id);
+        sizing = null;
+        root.classList.remove('is-resizing');
+    }
     resizer.addEventListener('pointerdown', (event) => {
         if (isCompact() || size !== 'small' || event.button !== 0) return;
         const rect = root.getBoundingClientRect();
@@ -809,7 +824,23 @@ export function createDock({
         globalThis.addEventListener('blur', onBlur);
     });
     let orientTimer = 0;
-    const onResize = () => { placeFloat(); placePill(); };
+    const syncViewportLayout = () => {
+        if (destroyed) return;
+        const compact = isCompact();
+        if (compact !== lastCompact) {
+            lastCompact = compact;
+            cancelHeadDrag?.();
+            cancelPillDrag?.();
+            cancelSizeDrag();
+            if (menuOpen) setMenu(false);
+        }
+        root.classList.toggle('is-compact', compact);
+        pill.classList.toggle('is-compact', compact);
+        if (state === 'open' && size === 'large') scrimFit.refresh();
+        placeFloat();
+        placePill();
+    };
+    const onResize = () => syncViewportLayout();
     const onOrientation = () => {
         if (!root.isConnected) return;
         onResize();
@@ -830,6 +861,7 @@ export function createDock({
         syncPrefs();
         if (next !== 'open') {
             cancelHeadDrag?.();
+            cancelSizeDrag();
             setMenu(false);
             clearTimeout(shrinkTimer);
         }
@@ -837,6 +869,7 @@ export function createDock({
         state = next;
         root.dataset.state = state;
         const compact = isCompact();
+        lastCompact = compact;
         root.classList.toggle('is-compact', compact);
         pill.classList.toggle('is-compact', compact);
         root.dataset.size = size;
@@ -1155,8 +1188,15 @@ export function createDock({
         renderSoon();
     });
     const ticker = setInterval(() => { if (state !== 'closed' && recorder.isRunning()) render(); }, 1000);
-    const onCompact = () => setState(state);
-    compactMql?.addEventListener?.('change', onCompact);
+    const onCompact = () => {
+        syncViewportLayout();
+        setState(state);
+    };
+    if (compactMql?.addEventListener) {
+        compactMql.addEventListener('change', onCompact);
+    } else {
+        compactMql?.addListener?.(onCompact);
+    }
 
     container.appendChild(scrim);
     container.appendChild(root);
@@ -1209,6 +1249,7 @@ export function createDock({
             destroyed = true;
             cancelHeadDrag?.();
             cancelPillDrag?.();
+            cancelSizeDrag();
             clearTimeout(pillDragResetTimer);
             liveDocks.delete(api);
             unsubscribe();
@@ -1218,7 +1259,11 @@ export function createDock({
             clearTimeout(orientTimer);
             renderSoon.cancel?.();
             document.removeEventListener('pointerdown', onOutside, true);
-            compactMql?.removeEventListener?.('change', onCompact);
+            if (compactMql?.removeEventListener) {
+                compactMql.removeEventListener('change', onCompact);
+            } else {
+                compactMql?.removeListener?.(onCompact);
+            }
             scrimFit.destroy();
             dockCssLink?.removeEventListener?.('load', onResize);
             globalThis.removeEventListener('resize', onResize);

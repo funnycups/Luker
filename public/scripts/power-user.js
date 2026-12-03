@@ -62,8 +62,9 @@ import {
     releasePipKeepAlive,
     setKeepAliveMode,
     setPipPrimingEnabled,
+    updateIOSGenerationStatus,
 } from './luker-keep-alive.js';
-import { initAppEndpointControls } from './app-endpoint-controls.js';
+import { initAppEndpointControls, syncEndpointSettingsUi } from './app-endpoint-controls.js';
 import { applyComposerDraftLayout, refreshComposerDraftLayout } from './composer-draft-layout.js';
 import {
     groups,
@@ -943,6 +944,7 @@ const mobileKeepAliveController = createMobileKeepAliveController({
     hasKeepAliveHold: (...args) => hasKeepAliveHold(...args),
     subscribeActivityGuard: (...args) => subscribeActivityGuard(...args),
     syncMobileKeepAliveCheckbox: (...args) => syncMobileKeepAliveCheckbox(...args),
+    updateIOSGenerationStatus: (...args) => updateIOSGenerationStatus(...args),
     t: (...args) => t(...args),
 });
 
@@ -2605,6 +2607,7 @@ export function applyPowerUserSettings() {
     applyFontScale('forced');
     applyThemeColor();
     syncExternalLinkPolicyUi();
+    syncEndpointSettingsUi();
     applyChatWidth('forced');
     applyAvatarStyle();
     applyBlurStrength();

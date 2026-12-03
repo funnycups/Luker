@@ -8781,5 +8781,7 @@
     "Failed to open the temporary LAN migration listener (${0}). Check whether another program is using that port.": "無法開啟臨時區域網路遷移監聽（${0}）。請檢查連接埠是否被其他程式佔用。",
     "LAN sync protocol listener is active on ${0} (sync protocol only, web interface is not exposed). It closes automatically when all LAN devices are removed.": "區域網路同步協定監聽已開啟於 ${0}（僅同步協定，不暴露網頁介面）。移除所有區域網路同步物件後會自動關閉。",
     "Temporary LAN migration listener is active on ${0}. It closes automatically after the transfer finishes or expires.": "臨時區域網路遷移監聽已開啟於 ${0}。傳輸完成或連結過期後會自動關閉。",
-    "No LAN or hotspot network was detected. Connect both devices to the same Wi-Fi or hotspot, then generate the link again.": "未偵測到區域網路或熱點網路。請將兩台裝置連線到同一 Wi-Fi 或熱點，然後重新生成連結。"
+    "No LAN or hotspot network was detected. Connect both devices to the same Wi-Fi or hotspot, then generate the link again.": "未偵測到區域網路或熱點網路。請將兩台裝置連線到同一 Wi-Fi 或熱點，然後重新生成連結。",
+    "Server Address": "伺服器位址",
+    "Switch between the local service and a remote Luker server.": "在本機服務與遠端 Luker 伺服器之間切換。"
 }
