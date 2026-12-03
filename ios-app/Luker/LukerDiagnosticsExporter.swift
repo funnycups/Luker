@@ -91,12 +91,13 @@ final class LukerDiagnosticsExporter {
 
         lines.append("Luker iOS diagnostics bundle")
         lines.append("generatedAt=\(Self.readableStamp.string(from: Date()))")
-        lines.append("app=\(version) (\(build))")
+        lines.append("app=\(version) (\(build)) flavor=\(LukerBuildFlavor.name)")
         lines.append("bundle=\(bundle.bundleIdentifier ?? "<unknown>")")
         lines.append("ios=\(ui.systemName) \(ui.systemVersion)")
         lines.append("device=\(ui.deviceModel) (\(ui.vendorIdentifier))")
         lines.append("locale=\(ui.locale), timeZone=\(TimeZone.current.identifier)")
-        lines.append("screen=\(ui.screenWidth)x\(ui.screenHeight) @\(ui.screenScale)x")
+        lines.append("window=\(ui.windowWidth)x\(ui.windowHeight), screen=\(ui.screenWidth)x\(ui.screenHeight) @\(ui.screenScale)x")
+        lines.append("sizeClass=\(ui.horizontalSizeClass)x\(ui.verticalSizeClass), orientation=\(ui.interfaceOrientation)")
         lines.append("physicalMemory=\(process.physicalMemory) bytes, processors=\(process.processorCount)")
         lines.append("processMemory=\(Self.processMemorySummary())")
         lines.append("thermalState=\(Self.thermalStateName(process.thermalState)), lowPowerMode=\(process.isLowPowerModeEnabled)")
@@ -140,9 +141,14 @@ final class LukerDiagnosticsExporter {
         let deviceModel: String
         let vendorIdentifier: String
         let locale: String
+        let windowWidth: Int
+        let windowHeight: Int
         let screenWidth: Int
         let screenHeight: Int
         let screenScale: CGFloat
+        let horizontalSizeClass: String
+        let verticalSizeClass: String
+        let interfaceOrientation: String
         let applicationState: String
         let backgroundRefresh: String
     }
@@ -152,16 +158,29 @@ final class LukerDiagnosticsExporter {
     private func uiSnapshot() -> UISnapshot {
         let build: () -> UISnapshot = {
             let device = UIDevice.current
-            let screen = UIScreen.main
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let activeScene = scenes.first(where: { $0.activationState == .foregroundActive })
+                ?? scenes.first(where: { $0.activationState == .foregroundInactive })
+                ?? scenes.first
+            let keyWindow = activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
+            let windowBounds = keyWindow?.bounds ?? activeScene?.coordinateSpace.bounds ?? .zero
+            let screenBounds = activeScene?.screen.bounds ?? windowBounds
+            let screenScale = activeScene?.screen.scale ?? keyWindow?.traitCollection.displayScale ?? 1.0
+            let traits = keyWindow?.traitCollection ?? activeScene?.traitCollection
             return UISnapshot(
                 systemName: device.systemName,
                 systemVersion: device.systemVersion,
                 deviceModel: device.model,
                 vendorIdentifier: device.identifierForVendor?.uuidString ?? "<no-vendor-id>",
                 locale: Locale.current.identifier,
-                screenWidth: Int(screen.bounds.width),
-                screenHeight: Int(screen.bounds.height),
-                screenScale: screen.scale,
+                windowWidth: Int(windowBounds.width),
+                windowHeight: Int(windowBounds.height),
+                screenWidth: Int(screenBounds.width),
+                screenHeight: Int(screenBounds.height),
+                screenScale: screenScale,
+                horizontalSizeClass: Self.sizeClassName(traits?.horizontalSizeClass ?? .unspecified),
+                verticalSizeClass: Self.sizeClassName(traits?.verticalSizeClass ?? .unspecified),
+                interfaceOrientation: Self.orientationName(activeScene?.interfaceOrientation ?? .unknown),
                 applicationState: Self.applicationStateName(UIApplication.shared.applicationState),
                 backgroundRefresh: Self.backgroundRefreshName(UIApplication.shared.backgroundRefreshStatus)
             )
@@ -333,6 +352,26 @@ final class LukerDiagnosticsExporter {
         case .denied: return "denied"
         case .available: return "available"
         @unknown default: return "unknown(\(status.rawValue))"
+        }
+    }
+
+    private static func sizeClassName(_ sizeClass: UIUserInterfaceSizeClass) -> String {
+        switch sizeClass {
+        case .compact: return "compact"
+        case .regular: return "regular"
+        case .unspecified: return "unspecified"
+        @unknown default: return "unknown(\(sizeClass.rawValue))"
+        }
+    }
+
+    private static func orientationName(_ orientation: UIInterfaceOrientation) -> String {
+        switch orientation {
+        case .portrait: return "portrait"
+        case .portraitUpsideDown: return "portraitUpsideDown"
+        case .landscapeLeft: return "landscapeLeft"
+        case .landscapeRight: return "landscapeRight"
+        case .unknown: return "unknown"
+        @unknown default: return "unknown(\(orientation.rawValue))"
         }
     }
 }

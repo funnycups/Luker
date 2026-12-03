@@ -11,38 +11,28 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     CLANG_CXX_LANGUAGE_STANDARD: gnu++20
-    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     MARKETING_VERSION: "0.0.0"
     CURRENT_PROJECT_VERSION: "1"
-    SWIFT_OBJC_BRIDGING_HEADER: Luker/Luker-Bridging-Header.h
-    # The NodeMobile headers shipped in the nodejs-mobile-ios runtime zip.
-    HEADER_SEARCH_PATHS: ["$(SRCROOT)/vendor/include/node", "$(SRCROOT)/vendor/include"]
-targets:
-  Luker:
+    # Universal iPhone + iPad / iPhone Duo foldable inner-screen native layout
+    # (compiled against iOS 27.2 SDK via Xcode 27.2 to avoid compatibility letterboxing).
+    TARGETED_DEVICE_FAMILY: "1,2"
+
+targetTemplates:
+  LukerAppCommon:
     type: application
     platform: iOS
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.luker.app
-    sources:
-      - path: Luker
-        excludes:
-          - "Resources/nodejs-project/**"
-      - path: Luker/Resources/nodejs-project
-        type: folder
-        buildPhase: resources
-    dependencies:
-      - framework: vendor/NodeMobile.xcframework
-        embed: true
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: Luker/Luker-Bridging-Header.h
+        TARGETED_DEVICE_FAMILY: "1,2"
     info:
-      path: Luker/Info.plist
       properties:
-        CFBundleDisplayName: Luker
-        CFBundleName: Luker
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
+        UIRequiresFullScreen: false
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations:
@@ -51,33 +41,35 @@ targets:
                 UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        "UISupportedInterfaceOrientations~ipad":
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UIApplicationSupportsIndirectInputEvents: true
-        # The local server listens on the loopback interface only.
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
+        # Local runtime listens on loopback; custom endpoints may use LAN HTTP.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-          # A custom endpoint may be plain http on a LAN. The endpoint editor
-          # is not linked from the UI in this build.
           NSAllowsArbitraryLoads: true
           NSAllowsArbitraryLoadsInWebContent: true
         NSLocalNetworkUsageDescription: Luker connects to a Luker endpoint on your local network.
         NSCameraUsageDescription: Luker uses the camera for character card backgrounds and vision inputs.
         NSMicrophoneUsageDescription: Luker uses the microphone for speech-to-text inputs.
-        # Keeps a user-started generation alive after the app moves to the
-        # background. The frontend drives this through LukerIOS.
+        # Dual-layer generation keep-alive: non-intrusive .mixWithOthers silent
+        # audio plus iOS 26+ BGContinuedProcessingTask. Dynamic bundle-id macro
+        # ensures personal sideload re-signing continues to match at runtime.
         UIBackgroundModes:
+          - audio
           - processing
         BGTaskSchedulerPermittedIdentifiers:
-          - com.luker.app.continuedProcessingTask.*
-        CFBundleURLTypes:
-          - CFBundleURLName: com.luker.app
-            CFBundleURLSchemes:
-              - luker
+          - "$(PRODUCT_BUNDLE_IDENTIFIER).continuedProcessingTask.*"
         # Makes the character-card, lorebook, preset and log extensions
-        # selectable in the system document picker. WebKit filters the picker
-        # by UTI, so an undeclared extension is greyed out even when the page
-        # accepts it.
+        # selectable in the system document picker.
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: com.luker.file.charx
             UTTypeDescription: Luker Character Card
@@ -133,11 +125,148 @@ targets:
                 - jsonl
               public.mime-type:
                 - application/x-ndjson
+
+  LukerLiveActivityCommon:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.2"
+    sources:
+      - path: Shared
+      - path: LukerLiveActivityExtension
+        excludes:
+          - "Info.plist"
+          - "Info-Lite.plist"
+    settings:
+      base:
+        SKIP_INSTALL: true
+        TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+    info:
+      properties:
+        CFBundleDisplayName: Luker Live Activity
+        CFBundleName: "$(PRODUCT_NAME)"
+        CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+targets:
+  Luker:
+    templates:
+      - LukerAppCommon
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.luker.app
+        # The NodeMobile headers shipped in the nodejs-mobile-ios runtime zip.
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/vendor/include/node"
+          - "$(SRCROOT)/vendor/include"
+    sources:
+      - path: Shared
+      - path: Luker
+        excludes:
+          - "Resources/nodejs-project/**"
+          - "Info.plist"
+          - "Info-Lite.plist"
+      - path: Luker/Resources/nodejs-project
+        type: folder
+        buildPhase: resources
+        optional: true
+    dependencies:
+      - framework: vendor/NodeMobile.xcframework
+        embed: true
+      - target: LukerLiveActivityExtension
+        embed: true
+    info:
+      path: Luker/Info.plist
+      properties:
+        CFBundleDisplayName: Luker
+        CFBundleName: Luker
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleURLSchemes:
+              - luker
+
+  LukerLite:
+    templates:
+      - LukerAppCommon
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.luker.app.lite
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS:
+            - DEBUG
+            - LUKER_LITE
+          GCC_PREPROCESSOR_DEFINITIONS:
+            - DEBUG=1
+            - LUKER_LITE=1
+            - "$(inherited)"
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS:
+            - LUKER_LITE
+          GCC_PREPROCESSOR_DEFINITIONS:
+            - LUKER_LITE=1
+            - "$(inherited)"
+    sources:
+      - path: Shared
+      - path: Luker
+        excludes:
+          - "Resources/nodejs-project/**"
+          - "Info.plist"
+          - "Info-Lite.plist"
+    dependencies:
+      - target: LukerLiveActivityLiteExtension
+        embed: true
+    info:
+      path: Luker/Info-Lite.plist
+      properties:
+        CFBundleDisplayName: Luker Lite
+        CFBundleName: LukerLite
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleURLSchemes:
+              - luker-lite
+              - luker
+
+  LukerLiveActivityExtension:
+    templates:
+      - LukerLiveActivityCommon
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.luker.app.liveactivity
+    info:
+      path: LukerLiveActivityExtension/Info.plist
+
+  LukerLiveActivityLiteExtension:
+    templates:
+      - LukerLiveActivityCommon
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.luker.app.lite.liveactivity
+    info:
+      path: LukerLiveActivityExtension/Info-Lite.plist
+
 schemes:
   Luker:
     build:
       targets:
         Luker: all
+        LukerLiveActivityExtension: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+
+  LukerLite:
+    build:
+      targets:
+        LukerLite: all
+        LukerLiveActivityLiteExtension: all
     run:
       config: Debug
     archive:

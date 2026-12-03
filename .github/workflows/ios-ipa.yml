@@ -4,7 +4,9 @@
 name: Build iOS IPA
 
 # CI model mirrors .github/workflows/android-apk.yml: push on any branch
-# builds a debug artifact, push on a tag publishes the release asset.
+# builds unsigned debug artifacts (Full + Lite), push on a tag publishes both
+# unsigned release assets (`Luker-<ver>-ios-unsigned.ipa` and
+# `Luker-<ver>-ios-lite-unsigned.ipa`).
 #
 # Both flavors stay UNSIGNED on purpose. Apple's App Store distribution terms
 # conflict with the AGPL free-redistribution requirements, and signing with a
@@ -23,6 +25,15 @@ on:
         options:
           - debug
           - release
+      flavor:
+        description: App flavor to build (full, lite, or both)
+        required: false
+        default: both
+        type: choice
+        options:
+          - both
+          - full
+          - lite
   push:
     branches:
       - "**"
@@ -33,6 +44,7 @@ permissions:
   contents: write
 
 env:
+  XCODE_VERSION: ${{ vars.XCODE_VERSION || '27.2' }}
   NODEJS_MOBILE_ASSET_URL: https://github.com/funnycups/nodejs-mobile/releases/latest/download/nodejs-mobile-ios.zip
   NODEJS_MOBILE_ASSET_NAME: nodejs-mobile-ios.zip
   NODEJS_MOBILE_RUNTIME_MAJOR: "24"
@@ -44,32 +56,54 @@ jobs:
     if: >
       github.repository == 'funnycups/Luker' &&
       ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.build_type == 'debug'))
-    runs-on: macos-15
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor:
+          - full
+          - lite
     steps:
+      - name: Check selected flavor
+        id: filter
+        run: |
+          SELECTED="${{ github.event.inputs.flavor || 'both' }}"
+          if [[ "${SELECTED}" == "both" || "${SELECTED}" == "${{ matrix.flavor }}" ]]; then
+            echo "should_build=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "should_build=false" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Checkout
+        if: steps.filter.outputs.should_build == 'true'
         uses: actions/checkout@v4
 
       - name: Setup Node
+        if: steps.filter.outputs.should_build == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "24"
-          cache: "npm"
+          cache: ${{ matrix.flavor == 'full' && 'npm' || '' }}
 
       - name: Setup Xcode
+        if: steps.filter.outputs.should_build == 'true'
         uses: mobiledevops/xcode-select-version-action@v1
         with:
-          xcode-select-version: "26.3"
+          xcode-select-version: ${{ env.XCODE_VERSION }}
 
       - name: Install xcodegen
+        if: steps.filter.outputs.should_build == 'true'
         run: brew install xcodegen
 
-      - name: Build debug IPA
-        run: bash ios-app/scripts/build-ios-ipa.sh debug
+      - name: Build debug IPA (${{ matrix.flavor }})
+        if: steps.filter.outputs.should_build == 'true'
+        run: bash ios-app/scripts/build-ios-ipa.sh debug --flavor "${{ matrix.flavor }}"
 
-      - name: Upload debug IPA artifact
+      - name: Upload debug IPA artifact (${{ matrix.flavor }})
+        if: steps.filter.outputs.should_build == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: luker-ios-debug-ipa-${{ github.sha }}
+          name: luker-ios-${{ matrix.flavor }}-debug-ipa-${{ github.sha }}
           path: ios-app/dist/*.ipa
           if-no-files-found: error
 
@@ -77,7 +111,7 @@ jobs:
     if: >
       github.repository == 'funnycups/Luker' &&
       ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.build_type == 'release'))
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -101,15 +135,15 @@ jobs:
       - name: Setup Xcode
         uses: mobiledevops/xcode-select-version-action@v1
         with:
-          xcode-select-version: "26.3"
+          xcode-select-version: ${{ env.XCODE_VERSION }}
 
       - name: Install xcodegen
         run: brew install xcodegen
 
-      - name: Build release IPA
-        run: bash ios-app/scripts/build-ios-ipa.sh release
+      - name: Build release IPAs
+        run: bash ios-app/scripts/build-ios-ipa.sh release --flavor "${{ github.event.inputs.flavor || 'both' }}"
 
-      - name: Upload release IPA artifact
+      - name: Upload release IPA artifacts
         uses: actions/upload-artifact@v4
         with:
           name: luker-ios-release-ipa-${{ github.sha }}

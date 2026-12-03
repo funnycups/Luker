@@ -1,86 +1,76 @@
-# Luker iOS App (Backend-in-App)
+# Luker iOS App (Full Backend-in-App & Lite Remote Client)
 
-This directory contains an iOS shell app that runs the Luker backend locally on the device and opens it in a WKWebView. It mirrors the architecture of `android-app/`:
+This directory contains the native iOS / iPadOS / iPhone Duo shell for Luker. It builds in two unsigned flavors from a single `project.yml`:
 
-- **WebView UI**: loads `http://127.0.0.1:8000` (probes 8000..8049 when busy)
-- **Backend runtime**: Node.js Mobile (`NodeMobile.xcframework`, arm64 device, jitless)
-- **Endpoint**: local runtime by default; the reserved `luker://endpoint` deep link opens an editor that stores a remote http(s) base URL and skips the local Node process on the next launch
-- **App boot flow**:
-  1. copy the bundled `nodejs-project` tree to app-private storage (`Application Support/luker-runtime`)
-  2. start Node on a background thread with `bootstrap.js`
-  3. poll `POST /api/ping` until the local server answers
-  4. open the WKWebView
+- **Full (`Luker` / `--flavor full`)**: runs the Luker Node.js backend locally on the device (`NodeMobile.xcframework` + staged `nodejs-project`) and loads `http://127.0.0.1:8000` (probing `8000..8049` when busy), with optional switching to any remote `http(s)://` Luker server.
+  - Output: `ios-app/dist/Luker-<version>-ios-unsigned.ipa`
+- **Lite (`LukerLite` / `--flavor lite`)**: pure remote-client shell (`com.luker.app.lite`, a few megabytes) without `NodeMobile.xcframework` or `nodejs-project`. Connects directly to a self-hosted or LAN Luker server, compiles in seconds without downloading `nodejs-mobile`, and prompts for the remote server URL on first launch.
+  - Output: `ios-app/dist/Luker-<version>-ios-lite-unsigned.ipa`
 
-The bootstrap script itself is shared with Android: the build copies `android-app/app/src/main/assets/nodejs-project/bootstrap.js` into the staged bundle, so the two shells stay behavior-identical.
+## Key capabilities
+
+- **Xcode 27.2 / iOS 27.2 SDK & iPhone Duo foldable support**:
+  - Targets Xcode 27.2 (`iOS 27.2 SDK`, overridable via `XCODE_VERSION`) with `TARGETED_DEVICE_FAMILY = "1,2"` and `UIRequiresFullScreen = false` so the app runs natively across outer screens, the 7.6-inch unfolded iPhone Duo inner display, iPad Split View, and dynamic rotations without compatibility letterboxing or WebView page reloads.
+  - Dedicated top/bottom safe-area backdrops coordinate with `WKWebView` safe areas so Dynamic Island and the home indicator never overlap the top bar or input composer and never leave split color bands across fold/unfold transitions.
+- **Dynamic Island Live Activity & non-intrusive background keep-alive**:
+  - **Live Activity (`LukerLiveActivityExtension`)**: shows a native positive stopwatch (`Text(timerInterval:countsDown:)`), character name, character count, and streaming tail preview in Dynamic Island (Compact, Minimal, Expanded) and on the Lock Screen. Automatically launches with sensible defaults even when connected to an older remote server that only invokes `window.LukerIOS.setGenerationActive(true)`.
+  - **Dual background keep-alive**: combines `AVAudioSession` `.playback` + `[.mixWithOthers]` zero-amplitude audio keep-alive (never pauses or ducks music apps and never replaces Lock Screen lyrics cards) with `BGContinuedProcessingTask` (`$(PRODUCT_BUNDLE_IDENTIFIER).continuedProcessingTask.*`).
+  - **Personal sideload compatibility**: dynamic `Bundle.main.bundleIdentifier` resolution ensures rewritten Bundle IDs in AltStore/SideStore/Sideloadly continue to match `Info.plist`, and removing App Extensions during free-account signing cleanly falls back to audio + background-task keep-alive without crashing.
+- **In-app endpoint switching**:
+  - Switch endpoints anytime via **User Settings → UI Theme → Server Endpoint** (`window.LukerIOS.openEndpointSettings()`), the **Home Screen App Icon Quick Action** (long-press icon → *Server Endpoint*), `Cmd+Shift+E` / `Cmd+,` on hardware keyboards, or the `luker://endpoint` (`luker-lite://endpoint`) URL scheme.
 
 ## Demo
 
 ![Luker running in the iOS Simulator](../docs/public/images/branding/ios-demo.gif)
 
-The clip starts at first-run setup and ends on the main screen served by the in-app Node runtime.
-
 ## Distribution model
 
-Both CI flavors produce an **unsigned** IPA. Apple's App Store terms conflict with the AGPL free-redistribution requirements, so the app is not published to the App Store, and the project never ships a signed IPA. Users sign it with their own Apple ID via AltStore/SideStore (free Apple IDs expire after 7 days; paid developer accounts last a year). See `docs/guide/ios.md` for the user-facing install guide.
+Both flavors produce **unsigned** IPAs. Apple's App Store terms conflict with AGPL free-redistribution requirements, so users sign the IPA with their own Apple ID via AltStore, SideStore, Feather, or Sideloadly. See `docs/guide/ios.md` for installation details.
 
 ## Local build
 
-Prerequisites: macOS with Xcode, `brew install xcodegen`.
+Prerequisites: macOS with Xcode 27.2+ (`XCODE_VERSION=27.2` by default) and `brew install xcodegen`.
 
-From repository root:
+### Build Lite flavor only (no Node.js Mobile download, compiles in seconds)
+
+```bash
+bash ios-app/scripts/build-ios-ipa.sh release --flavor lite
+```
+
+### Build Full flavor (with embedded Node.js runtime)
 
 ```bash
 npm ci --omit=dev
-bash ios-app/scripts/build-ios-ipa.sh debug
+bash ios-app/scripts/build-ios-ipa.sh release --flavor full
 ```
 
-Equivalent manual steps:
+### Build both Full and Lite IPAs
 
 ```bash
-node ios-app/scripts/fetch-nodejs-mobile.mjs
-node docker/build-lib.js
-xcodegen generate --spec ios-app/project.yml
-xcodebuild -project ios-app/Luker.xcodeproj -scheme Luker -configuration Debug -sdk iphoneos -arch arm64 build
+npm ci --omit=dev
+bash ios-app/scripts/build-ios-ipa.sh release --flavor both
 ```
 
-The `Luker.xcodeproj` and `Luker/Info.plist` are generated by `xcodegen` from `project.yml` and are not committed; regenerate them after editing `project.yml` or adding sources.
+Equivalent manual Xcode steps for Lite:
 
-Output: `ios-app/dist/Luker-<version>-ios-unsigned.ipa`
+```bash
+xcodegen generate --spec ios-app/project.yml
+xcodebuild -project ios-app/Luker.xcodeproj -scheme LukerLite -configuration Release -sdk iphoneos -arch arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+```
 
-Runtime fetch policy (mirrors the Android script):
+`Luker.xcodeproj` and the per-target `Info*.plist` files are generated by `xcodegen` from `project.yml` and are ignored by Git.
 
-- Default runtime asset: the latest `nodejs-mobile-ios.zip` release of `funnycups/nodejs-mobile` containing `NodeMobile.xcframework` (ios-arm64 device slice) plus Node headers.
-- By default the script enforces `Node major >= 24`, verified against `include/node/node_version.h`.
-- Override knobs (same names as Android):
-  - `NODEJS_MOBILE_ASSET_URL` (direct runtime zip URL)
-  - `NODEJS_MOBILE_ASSET_NAME` (optional display/name hint)
-  - `NODEJS_MOBILE_ASSET_FILE` (local runtime zip path; if omitted, `./nodejs-mobile-ios.zip` is auto-detected when present)
-  - `NODEJS_MOBILE_RUNTIME_MAJOR` (manual major version hint)
-  - `NODEJS_MOBILE_TAG` (`latest` or concrete tag, used when no direct asset URL is provided)
+### Runtime fetch policy (Full flavor only)
+
+- Default runtime asset: latest `nodejs-mobile-ios.zip` release of `funnycups/nodejs-mobile` (`NodeMobile.xcframework` arm64 device slice + Node headers, enforcing `Node major >= 24`).
+- Override environment variables:
+  - `XCODE_VERSION` (default `27.2`)
+  - `NODEJS_MOBILE_ASSET_URL` / `NODEJS_MOBILE_ASSET_NAME` / `NODEJS_MOBILE_ASSET_FILE`
+  - `NODEJS_MOBILE_RUNTIME_MAJOR` / `NODEJS_MOBILE_TAG`
   - `NODEJS_MOBILE_OWNER` / `NODEJS_MOBILE_REPO`
-  - `NODEJS_MOBILE_MIN_MAJOR` (default `24`)
-  - `NODEJS_MOBILE_ENFORCE_MIN_MAJOR` (`1` by default; set `0` to bypass)
+  - `NODEJS_MOBILE_MIN_MAJOR` (default `24`) / `NODEJS_MOBILE_ENFORCE_MIN_MAJOR` (default `1`)
 
-## CI model
+## Data and update model (Full flavor)
 
-Mirrors `android-apk.yml`:
-
-- `push` on any branch: build unsigned debug IPA artifact.
-- `push` on any tag: validate tag against `package.json` version, build unsigned release IPA, publish to the GitHub Release for that tag.
-- `workflow_dispatch`: manual `debug` / `release` selection.
-
-## Data and update model
-
-- Runtime root: `Application Support/luker-runtime` (refreshed from the app bundle whenever the app build changes; `whitelist.txt` is carried across refreshes via `_runtime-persist`).
-- Data root: `Application Support/luker-data` — user chats, characters, server plugins (`plugins/`) and global third-party extensions (`extensions/third-party/`) live there and survive app updates.
-- Server plugins reach the runtime root through the `_server-plugins` symlink, same as Android.
-- Updates arrive as a new IPA installed over the old one; app data persists because the data root is outside the refreshed runtime root.
-
-## Platform limits (differences from Android)
-
-- iOS suspends the app in the background. Background generation uses a generation-scoped background task (`BGContinuedProcessingTask` on iOS 26+, `beginBackgroundTask` on older systems) and remains best effort; the system may end it at any time.
-- The embedded Node runtime is built jitless (no JIT, no WebAssembly on iOS); local inference, AVIF/WebP images and non-OpenAI exact tokenization are degraded — same as the HarmonyOS build.
-- Reply completion notifications are local notifications. There is no APNs, so nothing is delivered after the app is suspended or killed.
-- `luker://endpoint` opens the endpoint editor. No visible entry links to it yet.
-- The diagnostics bundle contains the native trail, crash reports, OSLog entries, the embedded service log and Node report artifacts.
-- The file picker declares the character-card, lorebook, preset, settings and JSONL extensions.
+- Runtime root: `Application Support/luker-runtime` (refreshed when the bundled server tree changes; `whitelist.txt` persists across updates via `_runtime-persist`).
+- Data root: `Application Support/luker-data` — user chats, characters, server plugins (`plugins/`), and third-party extensions (`extensions/third-party/`) survive IPA updates.

@@ -4,73 +4,119 @@
 import BackgroundTasks
 import UIKit
 
-/// Generation-scoped background lease.
+/// Generation-scoped dual-layer background keep-alive and Live Activity coordinator.
 ///
-/// The frontend calls `LukerIOS.setGenerationActive(true)` when a generation
-/// starts and `false` when the last in-flight generation ends. The lease is
-/// strictly best effort: iOS may expire it at any time, and the shell does not
-/// try to compensate for that.
-///
-/// iOS 26+ uses `BGContinuedProcessingTask`; older systems use
-/// `beginBackgroundTask`. Both paths are independent of notification
-/// permission.
+/// While a generation is active, Luker holds:
+/// 1. System background task (`BGContinuedProcessingTask` on iOS 26+ with dynamic
+///    `Bundle.main.bundleIdentifier` prefix so personal re-signing with a custom
+///    Bundle ID continues to match `Info.plist`, plus a short-term
+///    `beginBackgroundTask` bridge).
+/// 2. Non-intrusive silent audio keep-alive (`AVAudioSession` `.playback` with
+///    `[.mixWithOthers]`) so long multi-round generations never freeze on lock
+///    screen while never pausing, ducking, or replacing music apps' lyrics cards.
+/// 3. Dynamic Island & Lock Screen Live Activity stopwatch (`ActivityKit`), which
+///    works immediately even when a remote server only invokes the legacy
+///    `setGenerationActive(true)` bridge, and gracefully degrades if App
+///    Extensions were stripped during personal sideloading.
 final class LukerKeepAliveManager {
     static let shared = LukerKeepAliveManager()
 
-    static let continuedTaskIdentifierBase = "com.luker.app.continuedProcessingTask"
+    /// Dynamically resolves `<bundleIdentifier>.continuedProcessingTask` so
+    /// personal Apple ID sideloaders that rewrite `PRODUCT_BUNDLE_IDENTIFIER`
+    /// always match `$(PRODUCT_BUNDLE_IDENTIFIER).continuedProcessingTask.*` in `Info.plist`.
+    static var continuedTaskIdentifierBase: String {
+        let bundleId = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = (bundleId?.isEmpty == false) ? bundleId! : "com.luker.app"
+        return "\(prefix).continuedProcessingTask"
+    }
 
     /// Chained generations (tool loops, multi-agent rounds) can land back to
     /// back. Wait out a short gap before releasing the lease so the next
     /// `true` can renew it instead of tearing it down.
     private static let completionGrace: TimeInterval = 3
 
-    private var generationActive = false
+    private var explicitGenerationActive = false
+    private var statusDrivenActive = false
     private var completionWorkItem: DispatchWorkItem?
 
     private var legacyBackgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     private var continuedTask: Any?
     private var continuedTaskIdentifier: String?
+    private var isContinuedTaskPendingAdoption = false
 
     private init() {}
 
+    private var generationActive: Bool {
+        explicitGenerationActive || statusDrivenActive
+    }
+
     func setGenerationActive(_ active: Bool) {
         DispatchQueue.main.async { [weak self] in
-            self?.applyGenerationActive(active)
+            guard let self else { return }
+            self.explicitGenerationActive = active
+            if !active {
+                self.statusDrivenActive = false
+            }
+            self.syncKeepAliveState(triggeredByLegacyCall: true, legacyActiveValue: active)
         }
     }
 
-    private func applyGenerationActive(_ active: Bool) {
-        generationActive = active
-        if active {
+    func updateGenerationStatus(_ payload: LukerGenerationStatusPayload) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            LukerLiveActivityController.shared.handleStatusUpdate(payload)
+            switch payload.status {
+            case "generating":
+                self.statusDrivenActive = true
+            case "done", "stopped", "idle":
+                self.statusDrivenActive = false
+            default:
+                break
+            }
+            self.syncKeepAliveState(triggeredByLegacyCall: false, legacyActiveValue: false)
+        }
+    }
+
+    private func syncKeepAliveState(triggeredByLegacyCall: Bool, legacyActiveValue: Bool) {
+        assert(Thread.isMainThread)
+
+        if generationActive {
             cancelScheduledCompletion()
+            LukerSilentAudioKeepAlive.shared.start()
+            beginLegacyBackgroundTask()
+
             if #available(iOS 26.0, *) {
-                if continuedTask == nil {
-                    submitContinuedTask()
-                } else if let task = continuedTask as? BGContinuedProcessingTask {
+                if let task = continuedTask as? BGContinuedProcessingTask {
                     task.progress.completedUnitCount = 0
                     task.updateTitle(
-                        NSLocalizedString("keepalive_task_title", comment: ""),
-                        subtitle: NSLocalizedString("keepalive_task_subtitle", comment: "")
+                        LukerLiveActivityController.shared.activeCharacterTitle,
+                        subtitle: LukerLiveActivityController.shared.activeSubtitle
                     )
+                } else if !isContinuedTaskPendingAdoption {
+                    submitContinuedTask()
                 }
-            } else {
-                beginLegacyBackgroundTask()
+            }
+
+            if triggeredByLegacyCall, legacyActiveValue {
+                LukerLiveActivityController.shared.handleLegacyGenerationActive(true)
             }
         } else {
             scheduleCompletion()
         }
     }
 
-    // MARK: - iOS 26 continued processing
+    // MARK: - iOS 26+ continued processing
 
     @available(iOS 26.0, *)
     private func submitContinuedTask() {
+        guard continuedTask == nil, !isContinuedTaskPendingAdoption else { return }
+
         let identifier = "\(Self.continuedTaskIdentifierBase).\(UUID().uuidString)"
         let request = BGContinuedProcessingTaskRequest(
             identifier: identifier,
-            title: NSLocalizedString("keepalive_task_title", comment: ""),
-            subtitle: NSLocalizedString("keepalive_task_subtitle", comment: "")
+            title: LukerLiveActivityController.shared.activeCharacterTitle,
+            subtitle: LukerLiveActivityController.shared.activeSubtitle
         )
         request.strategy = .queue
 
@@ -88,25 +134,37 @@ final class LukerKeepAliveManager {
         }
 
         guard registered else {
-            NSLog("[LukerKeepAlive] Continued task identifier was rejected by the scheduler")
+            NSLog("[LukerKeepAlive] Continued task identifier was rejected by the scheduler: %@", identifier)
             LukerDebugTrail.shared.append(category: "native", text: "continuedTask register failed identifier=\(identifier)")
-            beginLegacyBackgroundTask()
             return
         }
 
         do {
             try BGTaskScheduler.shared.submit(request)
             continuedTaskIdentifier = identifier
+            isContinuedTaskPendingAdoption = true
             LukerDebugTrail.shared.append(category: "native", text: "continuedTask submitted \(identifier)")
         } catch {
+            isContinuedTaskPendingAdoption = false
+            continuedTaskIdentifier = nil
             NSLog("[LukerKeepAlive] Failed to submit continued task: %@", String(describing: error))
             LukerDebugTrail.shared.append(category: "native", text: "continuedTask submit failed: \(error)")
-            beginLegacyBackgroundTask()
         }
     }
 
     @available(iOS 26.0, *)
     private func adoptContinuedTask(_ task: BGContinuedProcessingTask, identifier: String) {
+        guard generationActive, continuedTaskIdentifier == identifier else {
+            if continuedTaskIdentifier == identifier {
+                continuedTaskIdentifier = nil
+                isContinuedTaskPendingAdoption = false
+            }
+            task.setTaskCompleted(success: true)
+            LukerDebugTrail.shared.append(category: "native", text: "continuedTask completed immediately after late adoption \(identifier)")
+            return
+        }
+
+        isContinuedTaskPendingAdoption = false
         continuedTask = task
         continuedTaskIdentifier = identifier
         task.progress.totalUnitCount = 1
@@ -114,32 +172,44 @@ final class LukerKeepAliveManager {
         task.expirationHandler = { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.continuedTask = nil
-                self.continuedTaskIdentifier = nil
-                self.endLegacyBackgroundTask()
+                if self.continuedTaskIdentifier == identifier {
+                    self.continuedTask = nil
+                    self.continuedTaskIdentifier = nil
+                    self.isContinuedTaskPendingAdoption = false
+                }
+                task.setTaskCompleted(success: false)
                 LukerDebugTrail.shared.append(category: "native", text: "continuedTask expired \(identifier)")
             }
         }
 
-        if generationActive {
-            task.updateTitle(
-                NSLocalizedString("keepalive_task_title", comment: ""),
-                subtitle: NSLocalizedString("keepalive_task_subtitle", comment: "")
-            )
-        } else {
-            completeContinuedTask(success: true)
-        }
+        task.updateTitle(
+            LukerLiveActivityController.shared.activeCharacterTitle,
+            subtitle: LukerLiveActivityController.shared.activeSubtitle
+        )
     }
 
     @available(iOS 26.0, *)
-    private func completeContinuedTask(success: Bool) {
-        guard let task = continuedTask as? BGContinuedProcessingTask else { return }
-        continuedTask = nil
-        continuedTaskIdentifier = nil
-        task.setTaskCompleted(success: success)
+    private func completeOrCancelContinuedTask(success: Bool) {
+        if let task = continuedTask as? BGContinuedProcessingTask {
+            continuedTask = nil
+            continuedTaskIdentifier = nil
+            isContinuedTaskPendingAdoption = false
+            task.setTaskCompleted(success: success)
+            return
+        }
+
+        if let pendingIdentifier = continuedTaskIdentifier {
+            continuedTaskIdentifier = nil
+            isContinuedTaskPendingAdoption = false
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: pendingIdentifier)
+            LukerDebugTrail.shared.append(
+                category: "native",
+                text: "continuedTask cancelled before adoption \(pendingIdentifier)"
+            )
+        }
     }
 
-    // MARK: - iOS 16-25
+    // MARK: - Short-term UIApplication background task
 
     private func beginLegacyBackgroundTask() {
         guard legacyBackgroundTask == .invalid else { return }
@@ -150,7 +220,9 @@ final class LukerKeepAliveManager {
                 LukerDebugTrail.shared.append(category: "native", text: "legacy background task expired")
             }
         }
-        LukerDebugTrail.shared.append(category: "native", text: "legacy background task started")
+        if legacyBackgroundTask != .invalid {
+            LukerDebugTrail.shared.append(category: "native", text: "legacy background task started")
+        }
     }
 
     private func endLegacyBackgroundTask() {
@@ -164,7 +236,10 @@ final class LukerKeepAliveManager {
 
     private func scheduleCompletion() {
         cancelScheduledCompletion()
-        guard hasActiveLease() else { return }
+        guard hasActiveLease() else {
+            LukerLiveActivityController.shared.handleLegacyGenerationActive(false)
+            return
+        }
         let item = DispatchWorkItem { [weak self] in
             self?.completeNow()
         }
@@ -179,19 +254,27 @@ final class LukerKeepAliveManager {
 
     private func completeNow() {
         completionWorkItem = nil
+        guard !generationActive else { return }
         if #available(iOS 26.0, *) {
-            completeContinuedTask(success: true)
+            completeOrCancelContinuedTask(success: true)
         }
         endLegacyBackgroundTask()
+        LukerSilentAudioKeepAlive.shared.stop()
+        LukerLiveActivityController.shared.handleLegacyGenerationActive(false)
         LukerDebugTrail.shared.append(category: "native", text: "generation lease released")
     }
 
     private func hasActiveLease() -> Bool {
+        if LukerSilentAudioKeepAlive.shared.isRunning {
+            return true
+        }
         if legacyBackgroundTask != .invalid {
             return true
         }
         if #available(iOS 26.0, *) {
-            return continuedTask != nil
+            if continuedTask != nil || isContinuedTaskPendingAdoption || continuedTaskIdentifier != nil {
+                return true
+            }
         }
         return false
     }

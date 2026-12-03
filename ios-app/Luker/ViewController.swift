@@ -6,6 +6,7 @@ import WebKit
 
 final class ViewController: UIViewController {
     private enum BootState {
+        case needsEndpointSetup
         case startingRuntime
         case waitingForServer
         case failed(reason: String)
@@ -15,16 +16,35 @@ final class ViewController: UIViewController {
 
     private static let serverReadyTimeout: TimeInterval = 90
     private static let serverReadyPollInterval: TimeInterval = 0.5
+    /// Matches the critical `body { background-color: rgb(36, 36, 37); }` in
+    /// `public/index.html` so top/bottom safe areas never flash bright white
+    /// before the web document reports its active theme palette.
+    private static let defaultWebCanvasColor = UIColor(
+        red: 36.0 / 255.0,
+        green: 36.0 / 255.0,
+        blue: 37.0 / 255.0,
+        alpha: 1.0
+    )
 
     private let runtime = LukerRuntimeManager.shared
     private let bridge = LukerBridge()
     private let runtimeQueue = DispatchQueue(label: "com.luker.app.runtime-lifecycle")
     private var webView: WKWebView?
     private var statusBarStyle: UIStatusBarStyle = .default
+    private var hasReceivedWebSystemBarColors = false
+    private var didAutoPresentInitialLiteSetup = false
+    private let topSafeAreaBackdrop: UIView = {
+        let view = UIView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.backgroundColor = .systemBackground
+        view.isUserInteractionEnabled = false
+        return view
+    }()
     private let bottomSafeAreaBackdrop: UIView = {
         let view = UIView()
         view.translatesAutoresizingMaskIntoConstraints = false
         view.backgroundColor = .systemBackground
+        view.isUserInteractionEnabled = false
         return view
     }()
     private var currentBootState: BootState = .startingRuntime
@@ -95,6 +115,14 @@ final class ViewController: UIViewController {
     }()
 
     private let failureButtonsStack = UIStackView()
+    private let setupEndpointButton: UIButton = {
+        var config = UIButton.Configuration.filled()
+        config.cornerStyle = .medium
+        config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20)
+        let button = UIButton(configuration: config)
+        button.isHidden = true
+        return button
+    }()
 
     // MARK: - Lifecycle
 
@@ -117,6 +145,23 @@ final class ViewController: UIViewController {
         statusBarStyle
     }
 
+    override var keyCommands: [UIKeyCommand]? {
+        let title = NSLocalizedString("endpoint_dialog_title", comment: "")
+        let cmdShiftE = UIKeyCommand(
+            title: title,
+            action: #selector(showEndpointSettings),
+            input: "e",
+            modifierFlags: [.command, .shift]
+        )
+        let cmdComma = UIKeyCommand(
+            title: title,
+            action: #selector(showEndpointSettings),
+            input: ",",
+            modifierFlags: [.command]
+        )
+        return [cmdShiftE, cmdComma]
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         #if DEBUG
@@ -128,10 +173,47 @@ final class ViewController: UIViewController {
         #endif
         if LukerDeepLinkRouter.shared.consumePendingEndpointSettings() {
             presentEndpointSettings()
+        } else if case .needsEndpointSetup = currentBootState, !didAutoPresentInitialLiteSetup {
+            didAutoPresentInitialLiteSetup = true
+            presentEndpointSettings()
         }
         // Do not wait for the WebView: a crash loop that never reaches the
         // home page must still show the previous run's report and export path.
         showPendingCrashIfNeeded()
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        // Fold/unfold on iPhone Duo, Split View divider drags, and device
+        // rotations must dynamically reflow the existing WKWebView in-place
+        // without reloading the page or losing in-flight generation streams.
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            guard let self else { return }
+            self.reanchorPresentedPopover(for: size)
+            self.view.layoutIfNeeded()
+        }, completion: { [weak self] _ in
+            guard let self, let webView = self.webView, !webView.isHidden else { return }
+            self.bridge.notifyViewportGeometryChanged(in: webView)
+        })
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        if let webView, !webView.isHidden {
+            bridge.notifyViewportGeometryChanged(in: webView)
+        }
+    }
+
+    private func reanchorPresentedPopover(for targetSize: CGSize) {
+        if let popover = presentedViewController?.popoverPresentationController,
+           popover.sourceView === view {
+            popover.sourceRect = CGRect(
+                x: targetSize.width * 0.5,
+                y: targetSize.height * 0.5,
+                width: 1,
+                height: 1
+            )
+        }
     }
 
     private func configureConstraints() {
@@ -139,6 +221,10 @@ final class ViewController: UIViewController {
         statusStack.addArrangedSubview(statusLabel)
         statusStack.addArrangedSubview(diagnosticsTextView)
         diagnosticsTextView.isHidden = true
+
+        setupEndpointButton.setTitle(NSLocalizedString("endpoint_configure_button", comment: ""), for: .normal)
+        setupEndpointButton.addTarget(self, action: #selector(showEndpointSettings), for: .touchUpInside)
+        statusStack.addArrangedSubview(setupEndpointButton)
 
         failureButtonsStack.axis = .horizontal
         failureButtonsStack.spacing = 16
@@ -159,13 +245,26 @@ final class ViewController: UIViewController {
         statusStack.addArrangedSubview(failureButtonsStack)
 
         view.addSubview(statusStack)
+        let preferredDiagWidth = diagnosticsTextView.widthAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.widthAnchor,
+            multiplier: 0.88
+        )
+        preferredDiagWidth.priority = .defaultHigh
+        let preferredDiagHeight = diagnosticsTextView.heightAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.heightAnchor,
+            multiplier: 0.42
+        )
+        preferredDiagHeight.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            statusStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            statusStack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            statusStack.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
-            view.trailingAnchor.constraint(greaterThanOrEqualTo: statusStack.trailingAnchor, constant: 24),
-            diagnosticsTextView.widthAnchor.constraint(lessThanOrEqualToConstant: 480),
-            diagnosticsTextView.heightAnchor.constraint(lessThanOrEqualToConstant: 320),
+            statusStack.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+            statusStack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
+            statusStack.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            view.safeAreaLayoutGuide.trailingAnchor.constraint(greaterThanOrEqualTo: statusStack.trailingAnchor, constant: 24),
+            statusLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
+            preferredDiagWidth,
+            preferredDiagHeight,
+            diagnosticsTextView.widthAnchor.constraint(lessThanOrEqualToConstant: 640),
+            diagnosticsTextView.heightAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.heightAnchor, multiplier: 0.5),
         ])
     }
 
@@ -174,6 +273,19 @@ final class ViewController: UIViewController {
     private func startRuntime(armWatchdog: Bool = true) {
         bootGeneration += 1
         let generation = bootGeneration
+
+        if LukerBuildFlavor.isLite, !LukerEndpointConfig.shared.selection.hasConfiguredRemoteEndpoint {
+            LukerDebugTrail.shared.append(
+                category: "native",
+                text: "lite build awaiting initial endpoint configuration"
+            )
+            setBootState(.needsEndpointSetup)
+            if viewIfLoaded?.window != nil, !didAutoPresentInitialLiteSetup {
+                didAutoPresentInitialLiteSetup = true
+                presentEndpointSettings()
+            }
+            return
+        }
 
         if !runtime.usesLocalRuntime {
             LukerDebugTrail.shared.append(
@@ -301,23 +413,38 @@ final class ViewController: UIViewController {
     private func setBootState(_ state: BootState) {
         currentBootState = state
         switch state {
-        case .ready, .failed, .navigationFailed:
+        case .needsEndpointSetup, .ready, .failed, .navigationFailed:
             UIApplication.shared.isIdleTimerDisabled = false
             endRuntimePrepareTask()
         case .startingRuntime, .waitingForServer:
             break
         }
         if case .ready = state {
-            // Keep the last theme color until the new document reports its own.
+            if !hasReceivedWebSystemBarColors {
+                applyCanvasBackdropColors(
+                    top: Self.defaultWebCanvasColor,
+                    bottom: Self.defaultWebCanvasColor,
+                    markWebReported: false
+                )
+            }
         } else {
             resetSystemBarsAppearance()
         }
         switch state {
+        case .needsEndpointSetup:
+            spinner.stopAnimating()
+            statusLabel.text = NSLocalizedString("endpoint_lite_setup_message", comment: "")
+            diagnosticsTextView.isHidden = true
+            failureButtonsStack.isHidden = true
+            setupEndpointButton.isHidden = false
+            webView?.isHidden = true
+            statusStack.isHidden = false
         case .startingRuntime:
             spinner.startAnimating()
             statusLabel.text = NSLocalizedString("loading_runtime", comment: "")
             diagnosticsTextView.isHidden = true
             failureButtonsStack.isHidden = true
+            setupEndpointButton.isHidden = true
             webView?.isHidden = true
             statusStack.isHidden = false
         case .waitingForServer:
@@ -325,6 +452,7 @@ final class ViewController: UIViewController {
             statusLabel.text = NSLocalizedString("loading_webview", comment: "")
             diagnosticsTextView.isHidden = true
             failureButtonsStack.isHidden = true
+            setupEndpointButton.isHidden = true
             webView?.isHidden = true
             statusStack.isHidden = false
         case .failed(let reason):
@@ -336,6 +464,7 @@ final class ViewController: UIViewController {
             diagnosticsTextView.text = runtime.collectDiagnostics()
             diagnosticsTextView.isHidden = false
             failureButtonsStack.isHidden = false
+            setupEndpointButton.isHidden = true
             webView?.isHidden = true
             statusStack.isHidden = false
         case .navigationFailed(let reason, _):
@@ -347,10 +476,12 @@ final class ViewController: UIViewController {
             diagnosticsTextView.text = runtime.collectDiagnostics()
             diagnosticsTextView.isHidden = false
             failureButtonsStack.isHidden = false
+            setupEndpointButton.isHidden = true
             webView?.isHidden = true
             statusStack.isHidden = false
         case .ready:
             spinner.stopAnimating()
+            setupEndpointButton.isHidden = true
             statusStack.isHidden = true
             webView?.isHidden = false
             LukerDebugTrail.shared.append(category: "native", text: "interface ready")
@@ -415,13 +546,28 @@ final class ViewController: UIViewController {
         webView.translatesAutoresizingMaskIntoConstraints = false
         // Keep the web layer inside the safe area (matching Android's layout
         // model) so custom CSS themes and third-party overlays never overlap
-        // the Dynamic Island or home indicator. Top/bottom safe areas are
-        // painted to match the page's top and bottom bars.
-        view.backgroundColor = .systemBackground
-        bottomSafeAreaBackdrop.backgroundColor = .systemBackground
+        // the Dynamic Island or home indicator. Dedicated top/bottom safe-area
+        // backdrops plus a non-opaque WebView canvas prevent split color bands
+        // or white edge flashes during iPhone Duo fold/unfold transitions.
+        let initialTop = topSafeAreaBackdrop.backgroundColor ?? Self.defaultWebCanvasColor
+        let initialBottom = bottomSafeAreaBackdrop.backgroundColor ?? Self.defaultWebCanvasColor
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.underPageBackgroundColor = initialBottom
+        view.backgroundColor = initialBottom
+        topSafeAreaBackdrop.backgroundColor = initialTop
+        bottomSafeAreaBackdrop.backgroundColor = initialBottom
+        view.addSubview(topSafeAreaBackdrop)
         view.addSubview(bottomSafeAreaBackdrop)
         view.addSubview(webView)
         NSLayoutConstraint.activate([
+            topSafeAreaBackdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            topSafeAreaBackdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            topSafeAreaBackdrop.topAnchor.constraint(equalTo: view.topAnchor),
+            topSafeAreaBackdrop.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+
             bottomSafeAreaBackdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bottomSafeAreaBackdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             bottomSafeAreaBackdrop.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
@@ -437,8 +583,23 @@ final class ViewController: UIViewController {
     }
 
     func applySystemBarsColor(top: UIColor, bottom: UIColor) {
-        view.backgroundColor = top
+        if Thread.isMainThread {
+            applyCanvasBackdropColors(top: top, bottom: bottom, markWebReported: true)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.applyCanvasBackdropColors(top: top, bottom: bottom, markWebReported: true)
+            }
+        }
+    }
+
+    private func applyCanvasBackdropColors(top: UIColor, bottom: UIColor, markWebReported: Bool) {
+        if markWebReported {
+            hasReceivedWebSystemBarColors = true
+        }
+        topSafeAreaBackdrop.backgroundColor = top
         bottomSafeAreaBackdrop.backgroundColor = bottom
+        view.backgroundColor = bottom
+        webView?.underPageBackgroundColor = bottom
         var red: CGFloat = 0
         var green: CGFloat = 0
         var blue: CGFloat = 0
@@ -453,8 +614,11 @@ final class ViewController: UIViewController {
     }
 
     private func resetSystemBarsAppearance() {
+        hasReceivedWebSystemBarColors = false
         view.backgroundColor = .systemBackground
+        topSafeAreaBackdrop.backgroundColor = .systemBackground
         bottomSafeAreaBackdrop.backgroundColor = .systemBackground
+        webView?.underPageBackgroundColor = .systemBackground
         statusBarStyle = .default
         setNeedsStatusBarAppearanceUpdate()
     }
@@ -591,18 +755,32 @@ final class ViewController: UIViewController {
         }
     }
 
-    // MARK: - Endpoint settings (reserved entry)
+    // MARK: - Endpoint settings
 
     @objc private func handleOpenEndpointSettingsNotification() {
         presentEndpointSettings()
     }
 
     func presentEndpointSettings() {
-        guard presentedViewController == nil else { return }
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.presentEndpointSettings()
+            }
+            return
+        }
+        guard view.window != nil, presentedViewController == nil else { return }
+        _ = LukerDeepLinkRouter.shared.consumePendingEndpointSettings()
         let selection = LukerEndpointConfig.shared.selection
+        let isLite = LukerBuildFlavor.isLite
         let alert = UIAlertController(
-            title: NSLocalizedString("endpoint_dialog_title", comment: ""),
-            message: NSLocalizedString("endpoint_dialog_message", comment: ""),
+            title: NSLocalizedString(
+                isLite ? "endpoint_lite_dialog_title" : "endpoint_dialog_title",
+                comment: ""
+            ),
+            message: NSLocalizedString(
+                isLite ? "endpoint_lite_dialog_message" : "endpoint_dialog_message",
+                comment: ""
+            ),
             preferredStyle: .alert
         )
         alert.addTextField { field in
@@ -611,6 +789,7 @@ final class ViewController: UIViewController {
             field.keyboardType = .URL
             field.autocapitalizationType = .none
             field.autocorrectionType = .no
+            field.clearButtonMode = .whileEditing
         }
         alert.addAction(UIAlertAction(
             title: NSLocalizedString("endpoint_dialog_save", comment: ""),
@@ -619,6 +798,7 @@ final class ViewController: UIViewController {
             let value = alert?.textFields?.first?.text ?? ""
             do {
                 _ = try LukerEndpointConfig.shared.save(value)
+                self?.refreshEndpointShortcutSubtitle()
                 self?.applyEndpointChange()
             } catch {
                 self?.showAlert(
@@ -627,13 +807,27 @@ final class ViewController: UIViewController {
                 )
             }
         })
-        alert.addAction(UIAlertAction(
-            title: NSLocalizedString("endpoint_dialog_reset", comment: ""),
-            style: .destructive
-        ) { [weak self] _ in
-            LukerEndpointConfig.shared.reset()
-            self?.applyEndpointChange()
-        })
+        if isLite {
+            if selection.hasConfiguredRemoteEndpoint {
+                alert.addAction(UIAlertAction(
+                    title: NSLocalizedString("endpoint_lite_dialog_clear", comment: ""),
+                    style: .destructive
+                ) { [weak self] _ in
+                    LukerEndpointConfig.shared.reset()
+                    self?.refreshEndpointShortcutSubtitle()
+                    self?.applyEndpointChange()
+                })
+            }
+        } else {
+            alert.addAction(UIAlertAction(
+                title: NSLocalizedString("endpoint_dialog_reset", comment: ""),
+                style: .destructive
+            ) { [weak self] _ in
+                LukerEndpointConfig.shared.reset()
+                self?.refreshEndpointShortcutSubtitle()
+                self?.applyEndpointChange()
+            })
+        }
         alert.addAction(UIAlertAction(
             title: NSLocalizedString("cancel", comment: ""),
             style: .cancel
@@ -641,9 +835,27 @@ final class ViewController: UIViewController {
         present(alert, animated: true)
     }
 
+    private func refreshEndpointShortcutSubtitle() {
+        let bundleId = Bundle.main.bundleIdentifier ?? "com.luker.app"
+        let endpointShortcut = UIApplicationShortcutItem(
+            type: bundleId + LukerDeepLinkRouter.endpointShortcutTypeSuffix,
+            localizedTitle: NSLocalizedString("endpoint_shortcut_title", comment: ""),
+            localizedSubtitle: LukerEndpointConfig.shared.selection.customBaseURL?.host,
+            icon: UIApplicationShortcutIcon(systemImageName: "network")
+        )
+        UIApplication.shared.shortcutItems = [endpointShortcut]
+    }
+
     func applyEndpointChange() {
+        if LukerBuildFlavor.isLite, !LukerEndpointConfig.shared.selection.hasConfiguredRemoteEndpoint {
+            UIApplication.shared.isIdleTimerDisabled = false
+            endRuntimePrepareTask()
+            bootGeneration += 1
+            setBootState(.needsEndpointSetup)
+            return
+        }
         let usesLocal = runtime.usesLocalRuntime
-        setBootState(usesLocal ? .startingRuntime : .waitingForServer)
+        setBootState(usesLocal ? .startingRuntime : .ready)
         if usesLocal {
             // The watchdog covers cold boots. An in-app switch must not arm it,
             // or a later relaunch within the window trips safe mode.
@@ -1086,8 +1298,7 @@ extension ViewController: WKDownloadDelegate {
             title: NSLocalizedString("download_share", comment: ""),
             style: .default
         ) { [weak self] _ in
-            let share = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
-            self?.present(share, animated: true)
+            self?.presentShareSheet(for: fileURL)
         })
         alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .cancel))
         present(alert, animated: true)

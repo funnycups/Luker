@@ -13,12 +13,8 @@ protocol LukerBridgePresenter: AnyObject {
     func applySystemBarsColor(top: UIColor, bottom: UIColor)
 }
 
-/// Installs `window.LukerIOS` and the console capture hook into the WebView.
-///
-/// Both handlers are native-only surfaces: the bridge is the same shape the
-/// HarmonyOS shell exposes for generation-scoped keep-alive, and the console
-/// hook records messages even when the page itself is too broken to export
-/// anything.
+/// Installs `window.LukerIOS`, safe-area/fold-resize coordination, and the
+/// console capture hook into the WebView.
 final class LukerBridge: NSObject {
     static let bridgeHandlerName = "lukerBridge"
     static let consoleHandlerName = "lukerConsole"
@@ -38,10 +34,25 @@ final class LukerBridge: NSObject {
             forMainFrameOnly: false
         ))
         userContentController.addUserScript(WKUserScript(
+            source: Self.viewportSyncScript,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        ))
+        userContentController.addUserScript(WKUserScript(
             source: Self.consoleScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         ))
+    }
+
+    /// Notifies the loaded document after an iPhone Duo fold/unfold, Split View
+    /// resize, or rotation transition settles so viewport-dependent panels and
+    /// safe-area bar colors stay in sync without reloading the page.
+    func notifyViewportGeometryChanged(in webView: WKWebView) {
+        webView.evaluateJavaScript(
+            "window.__lukerIOSViewportChanged && window.__lukerIOSViewportChanged();",
+            completionHandler: nil
+        )
     }
 
     // MARK: - Bridge
@@ -55,6 +66,11 @@ final class LukerBridge: NSObject {
         switch method {
         case "setGenerationActive":
             LukerKeepAliveManager.shared.setGenerationActive(body["active"] as? Bool ?? false)
+            reply(nil, nil)
+
+        case "updateGenerationStatus":
+            let payload = LukerGenerationStatusPayload.fromBridgeDictionary(body)
+            LukerKeepAliveManager.shared.updateGenerationStatus(payload)
             reply(nil, nil)
 
         case "notifyMessageFinished":
@@ -71,8 +87,9 @@ final class LukerBridge: NSObject {
         case "getEndpoint":
             let selection = LukerEndpointConfig.shared.selection
             reply([
-                "baseUrl": selection.baseURL.absoluteString,
+                "baseUrl": selection.reportedBaseURLString,
                 "usesLocalRuntime": selection.usesLocalRuntime,
+                "isLiteBuild": LukerBuildFlavor.isLite,
             ], nil)
 
         case "setEndpoint":
@@ -94,7 +111,13 @@ final class LukerBridge: NSObject {
             }
 
         case "openEndpointSettings":
-            LukerDeepLinkRouter.shared.handle(URL(string: "luker://endpoint")!)
+            DispatchQueue.main.async { [weak self] in
+                if let presenter = self?.presenter {
+                    presenter.presentEndpointSettings()
+                } else {
+                    LukerDeepLinkRouter.shared.requestEndpointSettings()
+                }
+            }
             reply(nil, nil)
 
         case "reloadWebView":
@@ -238,9 +261,26 @@ final class LukerBridge: NSObject {
         const handler = window.webkit.messageHandlers.\(bridgeHandlerName);
         if (!handler) return;
         const post = (payload) => handler.postMessage(payload);
+        const isLite = \(LukerBuildFlavor.isLite ? "true" : "false");
         window.LukerIOS = {
+            isLiteBuild: isLite,
             setGenerationActive(active) {
                 post({ method: 'setGenerationActive', active: !!active });
+            },
+            updateGenerationStatus(payload) {
+                if (!payload || typeof payload !== 'object') return;
+                post({
+                    method: 'updateGenerationStatus',
+                    status: String(payload.status == null ? '' : payload.status),
+                    characterName: payload.characterName == null ? null : String(payload.characterName),
+                    charCount: typeof payload.charCount === 'number' && Number.isFinite(payload.charCount)
+                        ? Math.max(0, Math.floor(payload.charCount))
+                        : null,
+                    previewText: payload.previewText == null ? null : String(payload.previewText).slice(-240),
+                    startedAt: typeof payload.startedAt === 'number' && Number.isFinite(payload.startedAt)
+                        ? payload.startedAt
+                        : null,
+                });
             },
             setSystemBarsColor(topColor, bottomColor) {
                 const top = String(topColor == null ? '' : topColor);
@@ -292,6 +332,106 @@ final class LukerBridge: NSObject {
                 post({ method: 'exportDiagnosticsBundle' });
             },
         };
+    })();
+    """
+
+    /// Keeps `html.luker-ios-app` and top/bottom safe-area backdrop colors in
+    /// sync across iPhone Duo fold/unfold breakpoint transitions and when
+    /// connected to older remote Luker servers.
+    private static let viewportSyncScript = """
+    (function() {
+        if (window.__lukerIOSViewportSyncInstalled) return;
+        window.__lukerIOSViewportSyncInstalled = true;
+
+        const root = document.documentElement;
+        if (root) {
+            root.classList.add('luker-ios-app');
+        }
+
+        const parseRgba = (cssColor) => {
+            const match = String(cssColor || '').match(/^rgba?\\(\\s*([0-9.]+)\\s*,\\s*([0-9.]+)\\s*,\\s*([0-9.]+)(?:\\s*,\\s*([0-9.]+))?\\s*\\)$/i);
+            if (!match) return null;
+            return {
+                r: Number(match[1]),
+                g: Number(match[2]),
+                b: Number(match[3]),
+                a: match[4] === undefined ? 1 : Number(match[4]),
+            };
+        };
+
+        const sampleComposite = (selectors) => {
+            const layers = [];
+            for (const selector of selectors) {
+                const el = typeof selector === 'string' ? document.querySelector(selector) : selector;
+                if (!el) continue;
+                const cs = getComputedStyle(el);
+                if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+                const parsed = parseRgba(cs.backgroundColor);
+                if (!parsed || parsed.a <= 0) continue;
+                layers.push(parsed);
+            }
+            if (!layers.length) return null;
+            let acc = { r: layers[0].r, g: layers[0].g, b: layers[0].b };
+            for (let i = 1; i < layers.length; i++) {
+                const layer = layers[i];
+                const a = Math.min(1, Math.max(0, layer.a));
+                acc = {
+                    r: layer.r * a + acc.r * (1 - a),
+                    g: layer.g * a + acc.g * (1 - a),
+                    b: layer.b * a + acc.b * (1 - a),
+                };
+            }
+            return `rgb(${Math.round(acc.r)}, ${Math.round(acc.g)}, ${Math.round(acc.b)})`;
+        };
+
+        let lastPair = '';
+        let rafPending = false;
+        const syncBars = () => {
+            rafPending = false;
+            if (!window.LukerIOS || typeof window.LukerIOS.setSystemBarsColor !== 'function') return;
+            if (!document.body) return;
+            const base = [document.documentElement, document.body, '#bg1'];
+            const topVisible = ['#top-bar', '#top-settings-holder'].some((sel) => {
+                const el = document.querySelector(sel);
+                if (!el) return false;
+                const cs = getComputedStyle(el);
+                return cs.display !== 'none' && cs.visibility !== 'hidden';
+            });
+            const topSelectors = topVisible
+                ? [...base, '#top-bar', '#top-settings-holder']
+                : [...base, '#sheld', '#chat'];
+            const bottomSelectors = [...base, '#sheld', '#form_sheld', '#send_form'];
+            const top = sampleComposite(topSelectors);
+            const bottom = sampleComposite(bottomSelectors) || top;
+            if (!top) return;
+            const pair = `${top}|${bottom || top}`;
+            if (pair === lastPair) return;
+            lastPair = pair;
+            try {
+                window.LukerIOS.setSystemBarsColor(top, bottom || top);
+            } catch (_) {}
+        };
+
+        const scheduleSync = () => {
+            if (rafPending) return;
+            rafPending = true;
+            requestAnimationFrame(syncBars);
+        };
+
+        window.__lukerIOSViewportChanged = function() {
+            if (document.documentElement) {
+                document.documentElement.classList.add('luker-ios-app');
+            }
+            lastPair = '';
+            try {
+                window.dispatchEvent(new Event('resize'));
+            } catch (_) {}
+            scheduleSync();
+        };
+
+        window.addEventListener('resize', scheduleSync, { passive: true });
+        window.addEventListener('load', scheduleSync, { once: true });
+        scheduleSync();
     })();
     """
 

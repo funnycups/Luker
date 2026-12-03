@@ -27,6 +27,12 @@
 
 "endpoint_dialog_title" = "Configure Service Endpoint";
 "endpoint_dialog_message" = "The default endpoint uses the app's built-in local service. Saving a custom http(s):// endpoint switches to it immediately and stops the local service; resetting to the default starts the local service again.";
+"endpoint_lite_dialog_title" = "Connect to Remote Luker Server";
+"endpoint_lite_dialog_message" = "Luker Lite is a lightweight remote client without an embedded local backend. Enter your remote or LAN http(s):// Luker server URL.";
+"endpoint_lite_dialog_clear" = "Clear Saved Endpoint";
+"endpoint_lite_setup_message" = "Welcome to Luker Lite.\nConfigure your remote or LAN Luker server URL to get started.";
+"endpoint_configure_button" = "Configure Server Endpoint";
+"endpoint_shortcut_title" = "Server Endpoint";
 "endpoint_dialog_hint" = "http://192.168.1.20:8000";
 "endpoint_dialog_save" = "Save";
 "endpoint_dialog_reset" = "Reset to Default Endpoint";
@@ -49,6 +55,7 @@
 
 "keepalive_task_title" = "Luker";
 "keepalive_task_subtitle" = "Generating a reply";
+"keepalive_task_subtitle_with_count" = "Generating a reply · %ld chars";
 "retry" = "Retry";
 "close" = "Close";
 "ok" = "OK";

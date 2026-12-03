@@ -3,6 +3,24 @@
 
 #import "NodeBridge.h"
 
+#if defined(LUKER_LITE) && LUKER_LITE
+
+extern "C" int luker_node_start(const char *const *argv, int argc) {
+    (void)argv;
+    (void)argc;
+    return -1;
+}
+
+extern "C" int luker_node_stop(void) {
+    return 0;
+}
+
+extern "C" bool luker_node_is_running(void) {
+    return false;
+}
+
+#else
+
 #include <atomic>
 #include <condition_variable>
 #include <exception>
@@ -273,3 +291,5 @@ extern "C" int luker_node_stop(void) {
 extern "C" bool luker_node_is_running(void) {
     return g_running.load();
 }
+
+#endif // defined(LUKER_LITE) && LUKER_LITE

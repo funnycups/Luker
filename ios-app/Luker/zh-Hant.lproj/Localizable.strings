@@ -27,6 +27,12 @@
 
 "endpoint_dialog_title" = "設定服務端點";
 "endpoint_dialog_message" = "預設端點使用應用程式內建的本地服務。儲存自訂的 http(s):// 端點後立即切換並停止本地服務；重設預設端點會重新啟動本地服務。";
+"endpoint_lite_dialog_title" = "連線遠端 Luker 伺服器";
+"endpoint_lite_dialog_message" = "Luker 輕量版不包含內建後端，請輸入遠端或區域網路 http(s):// 服務位址。";
+"endpoint_lite_dialog_clear" = "清除已儲存位址";
+"endpoint_lite_setup_message" = "歡迎使用 Luker 輕量版。\n請先設定遠端或區域網路 Luker 伺服器位址以開始使用。";
+"endpoint_configure_button" = "設定伺服器位址";
+"endpoint_shortcut_title" = "伺服器位址";
 "endpoint_dialog_hint" = "http://192.168.1.20:8000";
 "endpoint_dialog_save" = "儲存";
 "endpoint_dialog_reset" = "重設預設端點";
@@ -49,6 +55,7 @@
 
 "keepalive_task_title" = "Luker";
 "keepalive_task_subtitle" = "正在生成回覆";
+"keepalive_task_subtitle_with_count" = "正在生成回覆 · %ld 字";
 "retry" = "重試";
 "close" = "關閉";
 "ok" = "好";
