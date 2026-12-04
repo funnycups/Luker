@@ -297,7 +297,6 @@ export function createApiSettingsPage(app, { embed = '', featurePresets = {} } =
     let choicesVersion = 0;
     let fetchVersion = 0;
     let onEmbedChange = null;
-    let auxDetailsOpen = false;
     let formOpen = false;
     let submitting = false;
     let fetchingModels = false;
@@ -368,12 +367,18 @@ export function createApiSettingsPage(app, { embed = '', featurePresets = {} } =
     function readSplitState() {
         const raw = app.readSplitAuxiliaryModels?.();
         const overrides = raw?.overrides && typeof raw.overrides === 'object' ? raw.overrides : {};
+        const presetOverrides = raw?.presetOverrides && typeof raw.presetOverrides === 'object' ? raw.presetOverrides : {};
         const overrideCount = Object.values(overrides).filter(Boolean).length;
+        const presetOverrideCount = Object.values(presetOverrides).filter(Boolean).length;
+        const totalCustomCount = overrideCount + presetOverrideCount;
         return {
             splitEnabled: Boolean(raw?.splitEnabled),
-            hasAnyOverride: overrideCount > 0,
+            hasAnyOverride: totalCustomCount > 0,
             overrideCount,
+            presetOverrideCount,
+            totalCustomCount,
             overrides,
+            presetOverrides,
         };
     }
 
@@ -414,9 +419,9 @@ export function createApiSettingsPage(app, { embed = '', featurePresets = {} } =
         if (nav) put(topNavHost, nav);
     }
 
-    function buildSplitSection(state, split) {
+    function buildSplitSection(state, split, presetNames = []) {
         const toggle = switchControl(
-            i18n('Configure background models per feature (incl. Memory Embedding / Rerank)'),
+            i18n('Configure background models & presets per feature (incl. Memory Embedding / Rerank)'),
             split.splitEnabled,
             (next) => {
                 app.setSplitAuxiliaryEnabled?.(next);
@@ -429,12 +434,12 @@ export function createApiSettingsPage(app, { embed = '', featurePresets = {} } =
             h('div', { class: 'wb-api-split-bar-top' },
                 h('div', { class: 'wb-title-with-help' },
                     toggle,
-                    helpButton(i18n('Configure background models per feature (incl. Memory Embedding / Rerank)'), () => [
-                        i18n('All background tasks share the unified Background Helper API above. Enable this to customize each feature separately.'),
-                        i18n('Empty items automatically follow the unified Background Helper API above. Memory Embedding and Rerank use dedicated endpoints.'),
+                    helpButton(i18n('Configure background models & presets per feature (incl. Memory Embedding / Rerank)'), () => [
+                        i18n('All background tasks share the unified Background Helper API and global feature preset above. Enable this to customize each feature separately.'),
+                        i18n('Empty model items follow the unified Background Helper API. Empty preset items follow the global feature preset (or the official built-in default: plugin-only for tools, agent-director for Director orchestration).'),
                     ])),
-                split.overrideCount > 0
-                    ? pillTag(i18nFormat('${0} custom', split.overrideCount), 'ok')
+                split.totalCustomCount > 0
+                    ? pillTag(i18nFormat('${0} custom', split.totalCustomCount), 'ok')
                     : null));
 
         if (!split.splitEnabled) {
@@ -488,12 +493,49 @@ export function createApiSettingsPage(app, { embed = '', featurePresets = {} } =
                 },
                 { ariaLabel: def.label(), follow: true },
             );
+            sel.dataset.splitField = 'model';
+
+            let presetField = null;
+            if (def.kind === 'cc') {
+                const curPre = String(split.presetOverrides?.[def.slot] || '').trim();
+                const defaultPresetLabel = def.slot === 'orchSubagent'
+                    ? i18n('Follow global / built-in agent-director')
+                    : i18n('Follow global / built-in plugin-only');
+                const pOpts = [
+                    { value: '', label: defaultPresetLabel },
+                    { value: BUILTIN_PRESET_REFS.pluginOnly, label: i18n('Built-in plugin-only') },
+                    { value: BUILTIN_PRESET_REFS.agentDirector, label: i18n('Built-in agent-director') },
+                    ...presetNames.map(name => ({ value: name, label: name })),
+                ];
+                if (curPre && !pOpts.some(o => o.value === curPre)) {
+                    pOpts.push({ value: curPre, label: curPre });
+                }
+                const pSel = select(
+                    pOpts,
+                    curPre,
+                    (val) => {
+                        app.updateSplitAuxiliaryPreset?.(def.slot, val);
+                        app.toast(i18n('Per-feature preset assignment saved'));
+                        paintDynamic();
+                    },
+                    { ariaLabel: i18nFormat('${0} · Preset', def.label()), follow: true },
+                );
+                pSel.dataset.splitField = 'preset';
+                presetField = h('div', { class: 'wb-api-split-field' },
+                    h('span', { class: 'wb-api-split-sublabel', text: i18n('Preset') }),
+                    pSel);
+            }
 
             return h('div', { class: 'wb-api-split-item', dataset: { splitSlot: def.slot } },
                 h('div', { class: 'wb-api-field-head' },
                     h('span', { class: 'wb-api-split-name', text: def.label() }),
                     h('span', { class: 'wb-note', text: def.note() })),
-                sel,
+                def.kind === 'cc'
+                    ? h('div', { class: 'wb-api-split-field' },
+                        h('span', { class: 'wb-api-split-sublabel', text: i18n('Model') }),
+                        sel)
+                    : sel,
+                presetField,
                 emptyQuickAdd ? h('div', { class: 'wb-api-split-hint' }, emptyQuickAdd) : null);
         });
 
@@ -531,7 +573,7 @@ export function createApiSettingsPage(app, { embed = '', featurePresets = {} } =
             presetNames.push(auxPresetValue);
         }
         const presetOpts = [
-            { value: '', label: i18n('Built-in clean tool template (zero setup)') },
+            { value: '', label: i18n('Official built-in default (Tools: plugin-only · Director: agent-director)') },
             ...presetNames.map(name => ({ value: name, label: name })),
         ];
 
@@ -577,7 +619,7 @@ export function createApiSettingsPage(app, { embed = '', featurePresets = {} } =
                 }
                 paintDynamic();
             },
-            { ariaLabel: i18n('Override preset if model refuses (optional)'), follow: true },
+            { ariaLabel: i18n('Background feature preset (global default)'), follow: true },
         );
 
         const mainItem = h('div', { class: 'wb-api-assign-item', dataset: { assignField: 'main' } },
@@ -588,20 +630,19 @@ export function createApiSettingsPage(app, { embed = '', featurePresets = {} } =
             h('div', { class: 'wb-api-field-head' },
                 h('span', { class: 'wb-setrow-name', text: i18n('Background Helper API (Memory, Search, Orchestration, AI Edit)') })),
             auxSelect);
-        const presetDetails = h('details', {
-            class: 'wb-api-aux-details',
-            open: (auxDetailsOpen || Boolean(auxPresetValue)) || null,
-            onToggle: (e) => { auxDetailsOpen = e.target.open; },
-        },
-        h('summary', { class: 'wb-api-aux-summary' },
-            icon('chevronRight', { size: 13, className: 'wb-api-aux-chev' }),
-            h('span', { text: i18n('Override preset if model refuses (optional)') })),
-        h('div', { class: 'wb-api-aux-body' }, presetSelect));
+        const presetRow = h('div', { class: 'wb-api-preset-row', dataset: { assignField: 'aux-preset' } },
+            h('div', { class: 'wb-title-with-help' },
+                h('span', { class: 'wb-setrow-name', text: i18n('Background feature preset (global default)') }),
+                helpButton(i18n('Background feature preset (global default)'), () => [
+                    i18n('By default, Luker automatically uses official built-in presets for background features (plugin-only for Memory/Search/Q&A/Illustration, agent-director for Director orchestration).'),
+                    i18n('You only need to pick a custom preset here if your model refuses requests or you want custom instructions. Presets imported or uploaded below appear here immediately without changing your main chat preset.'),
+                ])),
+            presetSelect);
 
         if (embedMode) {
             put(assignHost, h('div', { class: 'wb-api-panel' },
                 h('div', { class: 'wb-api-assign-grid is-single' }, embedMode === 'main' ? mainItem : auxItem),
-                embedMode === 'aux' ? presetDetails : null));
+                embedMode === 'aux' ? presetRow : null));
             return;
         }
 
@@ -620,8 +661,8 @@ export function createApiSettingsPage(app, { embed = '', featurePresets = {} } =
                 }, { iconName: 'plug', small: true, ghost: true, className: 'wb-api-plug-btn' })),
             h('div', { class: 'wb-api-panel' },
                 h('div', { class: 'wb-api-assign-grid' }, mainItem, auxItem),
-                presetDetails,
-                buildSplitSection(state, split)),
+                presetRow,
+                buildSplitSection(state, split, presetNames)),
         );
     }
 

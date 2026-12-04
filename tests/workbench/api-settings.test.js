@@ -21,6 +21,7 @@ import {
     setSplitAuxiliaryEnabled,
     subscribe,
     updateSplitAuxiliaryModel,
+    updateSplitAuxiliaryPreset,
 } from '../../public/scripts/workbench/source-luker.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -223,7 +224,7 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
         expect(JSON.stringify(snap)).not.toContain('sk-r');
     });
 
-    test('readSplitAuxiliaryModels / setSplitAuxiliaryEnabled / updateSplitAuxiliaryModel read and write all 7 real module fields', () => {
+    test('readSplitAuxiliaryModels / setSplitAuxiliaryEnabled / updateSplitAuxiliaryModel / updateSplitAuxiliaryPreset read and write all 7 model fields and 5 preset fields', () => {
         const ctx = {
             extensionSettings: {
                 memory_graph: {},
@@ -241,6 +242,7 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
             splitEnabled: false,
             hasAnyOverride: false,
             overrideCount: 0,
+            presetOverrideCount: 0,
         });
 
         expect(updateSplitAuxiliaryModel('memoryExtract', 'Fast Flash', ctx, registry)).toBe(true);
@@ -251,6 +253,14 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
         expect(updateSplitAuxiliaryModel('searchAgent', 'Search Helper', ctx, registry)).toBe(true);
         expect(updateSplitAuxiliaryModel('workbenchAi', 'WB Helper', ctx, registry)).toBe(true);
 
+        expect(updateSplitAuxiliaryPreset('memoryExtract', 'Extract-Preset', ctx, registry)).toBe(true);
+        expect(updateSplitAuxiliaryPreset('memoryRecall', 'Recall-Preset', ctx, registry)).toBe(true);
+        expect(updateSplitAuxiliaryPreset('orchSubagent', 'Director-Custom', ctx, registry)).toBe(true);
+        expect(updateSplitAuxiliaryPreset('searchAgent', 'Search-Preset', ctx, registry)).toBe(true);
+        expect(updateSplitAuxiliaryPreset('workbenchAi', 'WB-Preset', ctx, registry)).toBe(true);
+        // embed/rerank 槽位不支持预设写入
+        expect(updateSplitAuxiliaryPreset('memoryEmbedding', 'Nope', ctx, registry)).toBe(false);
+
         expect(ctx.extensionSettings.memory_graph.extractApiPresetName).toBe('Fast Flash');
         expect(ctx.extensionSettings.memory_graph.recallApiPresetName).toBe('Recall Model');
         expect(ctx.extensionSettings.memory_graph.embeddingProfileId).toBe('embed-uuid-1');
@@ -259,6 +269,12 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
         expect(ctx.extensionSettings.search_tools.agentApiPresetName).toBe('Search Helper');
         expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('WB Helper');
 
+        expect(ctx.extensionSettings.memory_graph.extractPresetName).toBe('Extract-Preset');
+        expect(ctx.extensionSettings.memory_graph.recallPresetName).toBe('Recall-Preset');
+        expect(ctx.extensionSettings.orchestrator.llmNodePresetName).toBe('Director-Custom');
+        expect(ctx.extensionSettings.search_tools.agentPresetName).toBe('Search-Preset');
+        expect(ctx.extensionSettings.workbench.ai.default.preset).toBe('WB-Preset');
+
         // Orchestrator update emits config-changed event
         expect(ctx.eventSource.emit).toHaveBeenCalledWith('luker.orchestrator.config-changed');
 
@@ -266,6 +282,14 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
         const autoExpanded = readSplitAuxiliaryModels(ctx);
         expect(autoExpanded.splitEnabled).toBe(true);
         expect(autoExpanded.overrideCount).toBe(7);
+        expect(autoExpanded.presetOverrideCount).toBe(5);
+        expect(autoExpanded.presetOverrides).toEqual({
+            memoryExtract: 'Extract-Preset',
+            memoryRecall: 'Recall-Preset',
+            orchSubagent: 'Director-Custom',
+            searchAgent: 'Search-Preset',
+            workbenchAi: 'WB-Preset',
+        });
 
         // Explicit toggle persists in extension_settings.workbench.splitAuxiliaryModels
         expect(setSplitAuxiliaryEnabled(false, ctx, registry)).toBe(true);
@@ -322,6 +346,13 @@ describe('workbench API settings page', () => {
             searchAgent: '',
             workbenchAi: '',
         };
+        const presetOverrides = {
+            memoryExtract: '',
+            memoryRecall: '',
+            orchSubagent: '',
+            searchAgent: '',
+            workbenchAi: '',
+        };
         const state = {
             available: true,
             selectedProfileId: 'p1',
@@ -357,11 +388,14 @@ describe('workbench API settings page', () => {
             })),
             readSplitAuxiliaryModels: jest.fn(() => {
                 const overrideCount = Object.values(overrides).filter(Boolean).length;
+                const presetOverrideCount = Object.values(presetOverrides).filter(Boolean).length;
                 return {
                     splitEnabled,
-                    hasAnyOverride: overrideCount > 0,
+                    hasAnyOverride: (overrideCount + presetOverrideCount) > 0,
                     overrideCount,
+                    presetOverrideCount,
                     overrides: { ...overrides },
+                    presetOverrides: { ...presetOverrides },
                 };
             }),
             setSplitAuxiliaryEnabled: jest.fn((next) => {
@@ -370,6 +404,10 @@ describe('workbench API settings page', () => {
             }),
             updateSplitAuxiliaryModel: jest.fn((slot, val) => {
                 overrides[slot] = String(val || '').trim();
+                return true;
+            }),
+            updateSplitAuxiliaryPreset: jest.fn((slot, val) => {
+                presetOverrides[slot] = String(val || '').trim();
                 return true;
             }),
             selectMainApiProfile: jest.fn(async (id) => {
@@ -431,11 +469,12 @@ describe('workbench API settings page', () => {
             app,
             state,
             overrides,
+            presetOverrides,
             setMode: (next) => { mode = next; },
         };
     }
 
-    test('loads override presets via app.source.listAiChoices and filters out virtual built-in preset', async () => {
+    test('shows global background feature preset directly (not collapsed), filters built-in refs, and updates auxiliaryPreset', async () => {
         const { app } = buildHarness();
         const page = createApiSettingsPage(app);
         document.body.appendChild(page.el);
@@ -443,11 +482,18 @@ describe('workbench API settings page', () => {
         await flushMicrotasks();
 
         expect(app.source.listAiChoices).toHaveBeenCalledTimes(1);
-        const auxDetails = page.el.querySelector('.wb-api-aux-details');
-        const presetSelect = auxDetails?.querySelector('select');
+        expect(page.el.querySelector('.wb-api-aux-details')).toBeNull();
+        const presetRow = page.el.querySelector('[data-assign-field="aux-preset"]');
+        expect(presetRow).not.toBeNull();
+        const presetSelect = presetRow.querySelector('select');
         const values = Array.from(presetSelect?.options || []).map(o => o.value);
         expect(values).toEqual(['', 'Jailbreak-1', 'Clean-2']);
         expect(values).not.toContain(BUILTIN_PRESET_REFS.pluginOnly);
+
+        presetSelect.value = 'Clean-2';
+        presetSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        await flushMicrotasks();
+        expect(app.setAuxiliaryApiConfig).toHaveBeenCalledWith({ presetName: 'Clean-2' });
     });
 
     test('skips DOM repaints when disconnected and renders 7 guide cards including memory-vector and orch warning', async () => {
@@ -540,11 +586,30 @@ describe('workbench API settings page', () => {
         expect(splitPanel).not.toBeNull();
         expect(splitPanel.querySelectorAll('[data-split-slot]')).toHaveLength(7);
 
-        // Assign memoryExtract via split dropdown
-        const extractSelect = splitPanel.querySelector('[data-split-slot="memoryExtract"] select');
+        // Assign memoryExtract model & orchSubagent preset via split dropdowns
+        const extractSelect = splitPanel.querySelector('[data-split-slot="memoryExtract"] select[data-split-field="model"]');
         extractSelect.value = 'Main Claude';
         extractSelect.dispatchEvent(new Event('change', { bubbles: true }));
         expect(app.updateSplitAuxiliaryModel).toHaveBeenCalledWith('memoryExtract', 'Main Claude');
+
+        // 5 dialogue slots have preset selects; embed/rerank do not
+        for (const slot of ['memoryExtract', 'memoryRecall', 'orchSubagent', 'searchAgent', 'workbenchAi']) {
+            expect(splitPanel.querySelector(`[data-split-slot="${slot}"] select[data-split-field="preset"]`)).not.toBeNull();
+        }
+        expect(splitPanel.querySelector('[data-split-slot="memoryEmbedding"] select[data-split-field="preset"]')).toBeNull();
+        expect(splitPanel.querySelector('[data-split-slot="memoryRerank"] select[data-split-field="preset"]')).toBeNull();
+
+        const orchPresetSel = splitPanel.querySelector('[data-split-slot="orchSubagent"] select[data-split-field="preset"]');
+        expect(Array.from(orchPresetSel.options).map(o => o.value)).toEqual([
+            '',
+            BUILTIN_PRESET_REFS.pluginOnly,
+            BUILTIN_PRESET_REFS.agentDirector,
+            'Jailbreak-1',
+            'Clean-2',
+        ]);
+        orchPresetSel.value = 'Jailbreak-1';
+        orchPresetSel.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(app.updateSplitAuxiliaryPreset).toHaveBeenCalledWith('orchSubagent', 'Jailbreak-1');
 
         // Empty embed slot exposes quick-add link that opens create form directly in embed mode
         const addEmbedLink = splitPanel.querySelector('[data-split-slot="memoryEmbedding"] .wb-api-split-hint button');

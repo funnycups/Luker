@@ -2038,7 +2038,7 @@ function ensureSettingObj(parent, key) {
     return parent[key];
 }
 
-/** 读取「分开设置各功能后台模型」开关与 7 项子模块真实覆写配置。 */
+/** 读取「分开设置各功能后台模型与预设」开关与各子模块真实覆写配置。 */
 export function readSplitAuxiliaryModels(ctx = getContext()) {
     const ext = ctx?.extensionSettings || {};
     const mg = ext.memory_graph || {};
@@ -2054,14 +2054,24 @@ export function readSplitAuxiliaryModels(ctx = getContext()) {
         searchAgent: String(st.agentApiPresetName || '').trim(),
         workbenchAi: String(wb.ai?.default?.connection || '').trim(),
     };
+    const presetOverrides = {
+        memoryExtract: String(mg.extractPresetName || '').trim(),
+        memoryRecall: String(mg.recallPresetName || '').trim(),
+        orchSubagent: String(orch.llmNodePresetName || '').trim(),
+        searchAgent: String(st.agentPresetName || '').trim(),
+        workbenchAi: String(wb.ai?.default?.preset || '').trim(),
+    };
     const overrideCount = Object.values(overrides).filter(Boolean).length;
-    const hasAnyOverride = overrideCount > 0;
+    const presetOverrideCount = Object.values(presetOverrides).filter(Boolean).length;
+    const hasAnyOverride = overrideCount > 0 || presetOverrideCount > 0;
     const storedFlag = typeof wb.splitAuxiliaryModels === 'boolean' ? wb.splitAuxiliaryModels : null;
     return {
         splitEnabled: storedFlag === null ? hasAnyOverride : storedFlag,
         hasAnyOverride,
         overrideCount,
+        presetOverrideCount,
         overrides,
+        presetOverrides,
     };
 }
 
@@ -2096,6 +2106,31 @@ export function updateSplitAuxiliaryModel(slot, value, ctx = getContext(), regis
         const ai = ensureSettingObj(wb, 'ai');
         const def = ensureSettingObj(ai, 'default');
         def.connection = next;
+    } else {
+        return false;
+    }
+    persistAndNotify(ctx, registry, { emitOrchChanged: slot === 'orchSubagent' });
+    return true;
+}
+
+/** 读写 5 项分功能后台预设的真实配置字段（留空即跟随全局 / 内置默认）并立即落盘与通知刷新。 */
+export function updateSplitAuxiliaryPreset(slot, value, ctx = getContext(), registry = defaultRegistry) {
+    if (!ctx?.extensionSettings || typeof ctx.extensionSettings !== 'object') return false;
+    const ext = ctx.extensionSettings;
+    const next = String(value || '').trim();
+    if (slot === 'memoryExtract') {
+        ensureSettingObj(ext, 'memory_graph').extractPresetName = next;
+    } else if (slot === 'memoryRecall') {
+        ensureSettingObj(ext, 'memory_graph').recallPresetName = next;
+    } else if (slot === 'orchSubagent') {
+        ensureSettingObj(ext, 'orchestrator').llmNodePresetName = next;
+    } else if (slot === 'searchAgent') {
+        ensureSettingObj(ext, 'search_tools').agentPresetName = next;
+    } else if (slot === 'workbenchAi') {
+        const wb = ensureSettingObj(ext, 'workbench');
+        const ai = ensureSettingObj(wb, 'ai');
+        const def = ensureSettingObj(ai, 'default');
+        def.preset = next;
     } else {
         return false;
     }
@@ -2155,6 +2190,7 @@ export function createLukerSource(registry = defaultRegistry) {
         readSplitAuxiliaryModels: () => readSplitAuxiliaryModels(),
         setSplitAuxiliaryEnabled: (enabled) => setSplitAuxiliaryEnabled(enabled, getContext(), registry),
         updateSplitAuxiliaryModel: (slot, val) => updateSplitAuxiliaryModel(slot, val, getContext(), registry),
+        updateSplitAuxiliaryPreset: (slot, val) => updateSplitAuxiliaryPreset(slot, val, getContext(), registry),
         applySimplePreset: (id) => applySimplePresetBundle(id, getContext(), registry),
         matchSimplePreset: () => matchSimplePresetBundle(getContext()),
         describeModuleSimplePresets: () => describeModuleSimplePresets(getContext()),

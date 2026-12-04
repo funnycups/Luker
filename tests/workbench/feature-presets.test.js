@@ -11,6 +11,7 @@ import {
 } from '../../public/scripts/lib/builtin-presets.js';
 import {
     createFeaturePresetsSection,
+    importPresetJsonFileToLibrary,
     isBuiltinPresetImported,
     PRESET_IMPORT_SOURCES,
 } from '../../public/scripts/workbench/pages/feature-presets.js';
@@ -53,7 +54,7 @@ beforeEach(() => {
 });
 
 describe('workbench feature presets section', () => {
-    test('renders one row per real listBuiltinPresetMetas entry, no subtitle text, plus disabled "coming soon" import sources', () => {
+    test('renders one row per real listBuiltinPresetMetas entry with role tag, no subtitle text, and active file upload button (no disabled placeholders)', () => {
         expect(META_IDS).toEqual(expect.arrayContaining(['plugin-only', 'agent-director']));
         const lib = makeLibrary();
         const sec = mount({ toast: jest.fn() }, lib);
@@ -63,6 +64,7 @@ describe('workbench feature presets section', () => {
         for (const meta of listBuiltinPresetMetas()) {
             const row = rowFor(sec, meta.id);
             expect(row.querySelector('.wb-fp-row-name').textContent).toBe(meta.titleKey);
+            expect(row.querySelector('.wb-fp-role-tag')).not.toBeNull();
             expect(row.classList.contains('wb-api-card')).toBe(false);
             expect(row.querySelector('.wb-fp-view')).not.toBeNull();
             expect(row.querySelector('.wb-fp-import').textContent).toContain('Import to preset library');
@@ -70,19 +72,19 @@ describe('workbench feature presets section', () => {
             expect(row.textContent).not.toContain(meta.descriptionKey);
             expect(row.querySelector('.wb-note, .wb-api-card-meta, p')).toBeNull();
         }
+        expect(rowFor(sec, 'plugin-only').querySelector('.wb-fp-role-tag').textContent).toBe('Tools default');
+        expect(rowFor(sec, 'agent-director').querySelector('.wb-fp-role-tag').textContent).toBe('Director default');
 
         expect(sec.el.querySelector('h2').textContent).toBe('Feature presets');
         expect(sec.el.querySelector('.wb-help-btn')).not.toBeNull();
 
         const srcEls = [...sec.el.querySelectorAll('.wb-fp-src')];
         expect(srcEls.map(s => s.dataset.importSource)).toEqual(PRESET_IMPORT_SOURCES.map(s => s.id));
-        expect(srcEls.map(s => s.dataset.importSource)).toEqual(['url', 'file']);
-        for (const s of srcEls) {
-            const btn = s.querySelector('button');
-            expect(btn.disabled).toBe(true);
-            expect(btn.title).toBe('Coming soon');
-            expect(s.title).toBe('Coming soon');
-        }
+        expect(srcEls.map(s => s.dataset.importSource)).toEqual(['file']);
+        const fileBtn = srcEls[0].querySelector('button');
+        expect(fileBtn.disabled).toBe(false);
+        expect(fileBtn.title).toBe('Upload preset file');
+        expect(srcEls[0].dataset.ready).toBe('true');
     });
 
     test('help dialog lists each preset description from descriptionKey', () => {
@@ -120,7 +122,7 @@ describe('workbench feature presets section', () => {
 
         expect(lib.copyToLibrary).toHaveBeenCalledWith(meta.ref, meta.defaultCopyName);
         expect(onImported).toHaveBeenCalledWith(meta.defaultCopyName);
-        expect(app.toast).toHaveBeenCalledWith(`Imported to preset library as "${meta.defaultCopyName}"`);
+        expect(app.toast).toHaveBeenCalledWith(`Imported to preset library as "${meta.defaultCopyName}" (main preset unchanged)`);
         expect(rowFor(sec, meta.id).dataset.imported).toBe('true');
     });
 
@@ -163,20 +165,110 @@ describe('workbench feature presets section', () => {
         }
     });
 
-    test('import sources are a registry: an entry with run() becomes enabled without changing the page', async () => {
-        const run = jest.fn(async () => {});
+    test('import sources are a registry: entries with run() are enabled and entries without run() stay disabled', async () => {
+        const run = jest.fn(async () => ({ saved: true, name: 'Remote Preset' }));
+        const onImported = jest.fn();
         const sources = [
             { id: 'url', label: () => 'Import from link', iconName: 'globe', run },
-            PRESET_IMPORT_SOURCES[1],
+            { id: 'future', label: () => 'Future source', iconName: 'upload', run: null },
         ];
         const app = { toast: jest.fn() };
-        const sec = mount(app, { ...makeLibrary(), sources });
+        const sec = mount(app, { ...makeLibrary(), sources, onImported });
         const urlBtn = sec.el.querySelector('[data-import-source="url"] button');
+        const futureBtn = sec.el.querySelector('[data-import-source="future"] button');
         expect(urlBtn.disabled).toBe(false);
-        expect(sec.el.querySelector('[data-import-source="file"] button').disabled).toBe(true);
+        expect(futureBtn.disabled).toBe(true);
+        expect(futureBtn.title).toBe('Coming soon');
         urlBtn.click();
         await flush();
         expect(run).toHaveBeenCalledWith(expect.objectContaining({ app }));
+        expect(onImported).toHaveBeenCalledWith('Remote Preset');
+    });
+
+    test('importPresetJsonFileToLibrary strips connection fields, saves with select:false, handles overwrite prompts, and rejects invalid/unsafe JSON', async () => {
+        const saved = [];
+        const manager = {
+            getAllPresets: () => saved.map(s => s.name),
+            savePreset: jest.fn(async (name, body, opts) => {
+                const idx = saved.findIndex(s => s.name === name);
+                if (idx >= 0) saved[idx] = { name, body, opts };
+                else saved.push({ name, body, opts });
+            }),
+        };
+        const context = { getPresetManager: () => manager };
+        const confirmOverwrite = jest.fn(async () => false);
+
+        const raw = JSON.stringify({
+            temperature: 0.7,
+            openai_model: 'gpt-4o',
+            custom_url: 'https://secret.example.com/v1',
+            reverse_proxy: 'https://proxy.example.com',
+            proxy_password: 'sk-should-be-stripped',
+            prompts: [{ identifier: 'main', content: 'clean tool prompt' }],
+        });
+
+        // 首次导入：去掉 .json 后缀、剥离连接与密钥字段、严格 select: false 不切主聊天预设
+        const res1 = await importPresetJsonFileToLibrary('My Tool Preset.json', raw, { context, confirmOverwrite });
+        expect(res1).toEqual({ saved: true, name: 'My Tool Preset' });
+        expect(confirmOverwrite).not.toHaveBeenCalled();
+        expect(manager.savePreset).toHaveBeenCalledWith(
+            'My Tool Preset',
+            expect.objectContaining({ name: 'My Tool Preset', temperature: 0.7 }),
+            { select: false },
+        );
+        expect(saved[0].body).not.toHaveProperty('openai_model');
+        expect(saved[0].body).not.toHaveProperty('custom_url');
+        expect(saved[0].body).not.toHaveProperty('reverse_proxy');
+        expect(saved[0].body).not.toHaveProperty('proxy_password');
+
+        // 同名撞名取消覆盖
+        const res2 = await importPresetJsonFileToLibrary('my tool preset.json', raw, { context, confirmOverwrite });
+        expect(confirmOverwrite).toHaveBeenCalledWith('my tool preset');
+        expect(res2).toEqual({ saved: false, name: 'my tool preset' });
+        expect(manager.savePreset).toHaveBeenCalledTimes(1);
+
+        // 同名撞名确认覆盖，依然传 select: false
+        confirmOverwrite.mockResolvedValueOnce(true);
+        const res3 = await importPresetJsonFileToLibrary('My Tool Preset.json', raw, { context, confirmOverwrite });
+        expect(res3).toEqual({ saved: true, name: 'My Tool Preset' });
+        expect(manager.savePreset).toHaveBeenCalledTimes(2);
+        expect(manager.savePreset).toHaveBeenLastCalledWith('My Tool Preset', expect.any(Object), { select: false });
+
+        // 非法输入与安全边界拦截
+        await expect(importPresetJsonFileToLibrary('empty.json', '   ', { context })).rejects.toThrow('Preset file is empty');
+        await expect(importPresetJsonFileToLibrary('bad.json', '{not json', { context })).rejects.toThrow('Preset file is not valid JSON');
+        await expect(importPresetJsonFileToLibrary('arr.json', '[1,2]', { context })).rejects.toThrow('Preset file must be a JSON object');
+        await expect(importPresetJsonFileToLibrary('proto.json', '{"__proto__":{"polluted":1}}', { context })).rejects.toThrow('Preset file must be a JSON object');
+        await expect(importPresetJsonFileToLibrary('luker:builtin:plugin-only.json', '{}', { context })).rejects.toThrow('This preset name is reserved by Luker');
+        await expect(importPresetJsonFileToLibrary('luker:current-preset.json', '{}', { context })).rejects.toThrow('This preset name is reserved by Luker');
+    });
+
+    test('clicking "Upload preset file" reads chosen JSON file, toasts non-activating notice, and notifies onImported', async () => {
+        const app = { toast: jest.fn() };
+        const importFile = jest.fn(async (fileName) => ({ saved: true, name: fileName.replace(/\.json$/i, '') }));
+        const onImported = jest.fn();
+        const sec = mount(app, { ...makeLibrary(), importFile, onImported });
+
+        const clickSpy = jest.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+        try {
+            sec.el.querySelector('[data-import-source="file"] button').click();
+            const fileInput = document.querySelector('input[data-wb-fp-file-input="true"]');
+            expect(fileInput).not.toBeNull();
+            expect(clickSpy).toHaveBeenCalledTimes(1);
+
+            const fakeFile = { name: 'Custom Director.json', text: async () => '{"temperature":0.8}' };
+            Object.defineProperty(fileInput, 'files', { value: [fakeFile], configurable: true });
+            fileInput.dispatchEvent(new Event('change'));
+            await flush();
+            await flush();
+
+            expect(importFile).toHaveBeenCalledWith('Custom Director.json', '{"temperature":0.8}');
+            expect(app.toast).toHaveBeenCalledWith('Imported to preset library as "Custom Director" (main preset unchanged)');
+            expect(onImported).toHaveBeenCalledWith('Custom Director');
+            expect(document.querySelector('input[data-wb-fp-file-input="true"]')).toBeNull();
+        } finally {
+            clickSpy.mockRestore();
+        }
     });
 
     test('end-to-end with the real core copyBuiltinPresetToLibrary: saves into the preset manager without selecting it', async () => {

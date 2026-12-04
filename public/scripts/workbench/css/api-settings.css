@@ -347,7 +347,29 @@
 /* 设置向导内嵌：单列指派 */
 .wbench .wb-api-assign-grid.is-single { grid-template-columns: minmax(0, 1fr); }
 
-/* 区块 3：功能预设（内置预设导入到预设库 + 预留导入来源，独立类名避免污染 .wb-api-card 查询） */
+/* 区块 3：功能预设（内置预设导入到预设库 + 本地上传预设文件，独立类名避免污染 .wb-api-card 查询） */
+.wbench .wb-api-page select.lw-select {
+    padding-right: 28px;
+    text-overflow: ellipsis;
+}
+.wbench .wb-api-preset-row {
+    display: flex; flex-direction: column; gap: 6px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--wb-border);
+}
+.wbench .wb-api-preset-row .lw-select { width: 100%; }
+.wbench .wb-api-split-field {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+    align-items: center;
+    gap: 6px;
+}
+.wbench .wb-api-split-sublabel {
+    font-size: 11px;
+    font-weight: 550;
+    color: var(--wb-muted);
+    white-space: nowrap;
+}
 .wbench .wb-fp-sources { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .wbench .wb-fp-src { display: inline-flex; }
 .wbench .wb-fp-src[data-ready="false"] { cursor: not-allowed; }
@@ -367,6 +389,12 @@
 .wbench .wb-fp-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .wbench .wb-fp-row-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .wbench .wb-fp-row-name { font-size: 13px; font-weight: 650; color: var(--wb-text); }
+.wbench .wb-fp-role-tag {
+    display: inline-flex; align-items: center;
+    padding: 1px 7px; border-radius: 999px;
+    font-size: 11px; font-weight: 550; white-space: nowrap;
+    background: var(--wb-hover); color: var(--wb-muted);
+}
 .wbench .wb-fp-row-acts { display: inline-flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap; }
 .wbench.is-compact .wb-fp-row { flex-direction: column; align-items: stretch; }
 .wbench.is-compact .wb-fp-row-acts { justify-content: flex-end; }

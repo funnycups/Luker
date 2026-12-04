@@ -2,28 +2,186 @@
 //
 // 「API 设置与功能预设」页里的「功能预设」区块（奶人版 & 高级版共用）：
 //   - 把 Luker 内置预设（清单来自 lib/builtin-presets.js 的 listBuiltinPresetMetas）导入到用户的预设库；
-//   - 每行：名称 + 「已导入」状态 + 查看 / 导入；
-//   - 顶部导入来源按钮由 PRESET_IMPORT_SOURCES 注册表驱动：没有 run 的来源显示为禁用的「即将支持」，
-//     以后接上「从链接导入」「上传预设文件」只需给对应条目补 run，不用改页面结构。
+//   - 支持上传本地 .json 预设文件导入到 OpenAI 预设库（严格 select: false，绝不切换当前主聊天预设）；
+//   - 每行：名称 + 默认用途轻徽标 + 「已导入」状态 + 查看 / 导入到预设库；
+//   - 顶部导入来源由 PRESET_IMPORT_SOURCES 注册表驱动，所有展示出的按钮均为真实可用功能，不放灰色假占位。
 
 import { i18n, i18nFormat } from '../i18n.js';
 import { h, put, clear } from '../../lens-shared/util.js';
 import { button, helpButton, pillTag } from '../ui/components.js';
-import { listBuiltinPresetMetas } from '../../lib/builtin-presets.js';
-import { copyBuiltinPresetToLibrary, openBuiltinPresetViewer } from '../../lens-shared/preset-examples.js';
+import {
+    isAnyBuiltinPresetRefSyntax,
+    isCurrentPresetSentinel,
+    listBuiltinPresetMetas,
+} from '../../lib/builtin-presets.js';
+import { stripOpenAIConnectionFieldsFromPreset } from '../../lib/openai-preset-fields.js';
+import {
+    confirmPresetOverwrite,
+    copyBuiltinPresetToLibrary,
+    openBuiltinPresetViewer,
+} from '../../lens-shared/preset-examples.js';
 import { suggestCopyName } from '../../lens-shared/builtin-preset-viewer.js';
 
+const MAX_UPLOAD_PRESET_BYTES = 2 * 1024 * 1024;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function defaultContext() {
+    return globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+}
+
+function hasUnsafeKeys(val, depth = 0) {
+    if (depth > 32) return true;
+    if (!val || typeof val !== 'object') return false;
+    if (Array.isArray(val)) return val.some(item => hasUnsafeKeys(item, depth + 1));
+    for (const key of Object.keys(val)) {
+        if (FORBIDDEN_KEYS.has(key)) return true;
+        if (hasUnsafeKeys(val[key], depth + 1)) return true;
+    }
+    return false;
+}
+
 /**
- * 额外导入来源注册表。`run(ctx)` 存在即视为可用；`ctx` = { app, refresh }。
- * @type {ReadonlyArray<{ id: string, label: () => string, iconName: string, run?: (ctx: { app: object, refresh: () => void }) => Promise<unknown> | unknown }>}
+ * 将本地 .json 预设文件清洗后导入到用户 OpenAI 预设库，绝不切换当前生效的主聊天预设。
+ * @param {string} fileName 文件名（自动去掉 .json 后缀作为预设名）
+ * @param {string} rawText JSON 原文
+ * @param {{ context?: object, confirmOverwrite?: ((name: string) => Promise<boolean>) | null }} [opts]
+ * @returns {Promise<{ saved: boolean, name: string }>}
+ */
+export async function importPresetJsonFileToLibrary(fileName, rawText, {
+    context = defaultContext(),
+    confirmOverwrite = confirmPresetOverwrite,
+} = {}) {
+    const str = typeof rawText === 'string' ? rawText.trim() : '';
+    if (!str) {
+        throw new Error(i18n('Preset file is empty'));
+    }
+    if (str.length > MAX_UPLOAD_PRESET_BYTES) {
+        throw new Error(i18n('Preset file is too large'));
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(str);
+    } catch {
+        throw new Error(i18n('Preset file is not valid JSON'));
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || hasUnsafeKeys(parsed)) {
+        throw new Error(i18n('Preset file must be a JSON object'));
+    }
+
+    const baseName = String(fileName || '').trim().replace(/\.json$/i, '').trim()
+        || String(parsed.name || '').trim();
+    if (!baseName) {
+        throw new Error(i18n('Preset name cannot be empty'));
+    }
+    if (isAnyBuiltinPresetRefSyntax(baseName) || isCurrentPresetSentinel(baseName)) {
+        throw new Error(i18n('This preset name is reserved by Luker'));
+    }
+
+    const manager = context?.getPresetManager?.('openai');
+    if (!manager || typeof manager.savePreset !== 'function') {
+        throw new Error(i18n('OpenAI preset manager is unavailable.'));
+    }
+
+    const existingNames = typeof manager.getAllPresets === 'function' ? manager.getAllPresets() : [];
+    const targetLower = baseName.toLowerCase();
+    const exists = Array.isArray(existingNames)
+        && existingNames.some(n => String(n ?? '').trim().toLowerCase() === targetLower);
+    if (exists && typeof confirmOverwrite === 'function') {
+        const proceed = await confirmOverwrite(baseName);
+        if (!proceed) return { saved: false, name: baseName };
+    }
+
+    const cleanBody = typeof context?.openai?.stripPresetConnectionFields === 'function'
+        ? context.openai.stripPresetConnectionFields(parsed)
+        : stripOpenAIConnectionFieldsFromPreset(parsed);
+    cleanBody.name = baseName;
+
+    // 严格传 select: false，仅入库供插件/用户选用，绝不覆盖当前主聊天预设
+    await manager.savePreset(baseName, cleanBody, { select: false });
+    return { saved: true, name: baseName };
+}
+
+function readFileText(file) {
+    if (typeof file?.text === 'function') {
+        return file.text();
+    }
+    if (typeof FileReader !== 'undefined') {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result ?? ''));
+            reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
+            reader.readAsText(file);
+        });
+    }
+    return Promise.reject(new Error('File reading is unavailable.'));
+}
+
+function pickLocalPresetFile({ app, importFile }) {
+    if (typeof document === 'undefined') return Promise.resolve({ saved: false, name: '' });
+    // 清理之前未触发 cancel 而可能残留的隐藏文件输入框
+    for (const stale of document.querySelectorAll('input[data-wb-fp-file-input="true"]')) {
+        stale.remove();
+    }
+    return new Promise((resolve, reject) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.json,application/json';
+        input.style.display = 'none';
+        input.dataset.wbFpFileInput = 'true';
+        let settled = false;
+        const cleanup = () => {
+            input.remove();
+        };
+        const finish = (val) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(val);
+        };
+        const fail = (err) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err);
+        };
+        input.addEventListener('change', async () => {
+            const file = input.files?.[0];
+            if (!file) {
+                finish({ saved: false, name: '' });
+                return;
+            }
+            try {
+                const text = await readFileText(file);
+                const res = await importFile(file.name, text);
+                if (res?.saved) {
+                    app?.toast?.(i18nFormat('Imported to preset library as "${0}" (main preset unchanged)', res.name));
+                }
+                finish(res || { saved: false, name: '' });
+            } catch (err) {
+                fail(err);
+            }
+        }, { once: true });
+        input.addEventListener('cancel', () => finish({ saved: false, name: '' }), { once: true });
+        document.body.appendChild(input);
+        input.click();
+    });
+}
+
+/**
+ * 额外导入来源注册表。`run(ctx)` 存在即视为可用；`ctx` = { app, refresh, importFile }。
+ * 仅注册真实可用的来源，不放无法点击的灰色占位按钮。
  */
 export const PRESET_IMPORT_SOURCES = Object.freeze([
-    Object.freeze({ id: 'url', label: () => i18n('Import from link'), iconName: 'globe' }),
-    Object.freeze({ id: 'file', label: () => i18n('Upload preset file'), iconName: 'upload' }),
+    Object.freeze({
+        id: 'file',
+        label: () => i18n('Upload preset file'),
+        iconName: 'upload',
+        run: ({ app, importFile }) => pickLocalPresetFile({ app, importFile }),
+    }),
 ]);
 
 function defaultListLibraryNames() {
-    const ctx = globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+    const ctx = defaultContext();
     try {
         const names = ctx?.getPresetManager?.('openai')?.getAllPresets?.();
         return Array.isArray(names) ? names.map(n => String(n ?? '').trim()).filter(Boolean) : [];
@@ -40,6 +198,12 @@ export function isBuiltinPresetImported(meta, libraryNames = []) {
         .some(name => String(name ?? '').trim().toLowerCase() === target);
 }
 
+function defaultRoleLabel(metaId) {
+    if (metaId === 'agent-director') return i18n('Director default');
+    if (metaId === 'plugin-only') return i18n('Tools default');
+    return '';
+}
+
 /**
  * @param {object} app
  * @param {{
@@ -47,6 +211,7 @@ export function isBuiltinPresetImported(meta, libraryNames = []) {
  *   listLibraryNames?: () => string[],
  *   openViewer?: typeof openBuiltinPresetViewer,
  *   copyToLibrary?: typeof copyBuiltinPresetToLibrary,
+ *   importFile?: typeof importPresetJsonFileToLibrary,
  *   sources?: typeof PRESET_IMPORT_SOURCES,
  *   onImported?: (name: string) => void,
  * }} [deps]
@@ -56,6 +221,7 @@ export function createFeaturePresetsSection(app, {
     listLibraryNames = defaultListLibraryNames,
     openViewer = openBuiltinPresetViewer,
     copyToLibrary = copyBuiltinPresetToLibrary,
+    importFile = importPresetJsonFileToLibrary,
     sources = PRESET_IMPORT_SOURCES,
     onImported = null,
 } = {}) {
@@ -109,7 +275,7 @@ export function createFeaturePresetsSection(app, {
         try {
             const res = await copyToLibrary(meta.ref, targetName);
             if (res?.saved) {
-                app.toast?.(i18nFormat('Imported to preset library as "${0}"', res.name));
+                app.toast?.(i18nFormat('Imported to preset library as "${0}" (main preset unchanged)', res.name));
                 onImported?.(res.name);
             }
         } catch (err) {
@@ -126,7 +292,11 @@ export function createFeaturePresetsSection(app, {
             const label = src.label();
             const btn = button(label, ready ? async () => {
                 try {
-                    const res = await src.run({ app, refresh: () => { if (el.isConnected) paint(); } });
+                    const res = await src.run({
+                        app,
+                        refresh: () => { if (el.isConnected) paint(); },
+                        importFile,
+                    });
                     if (res && typeof res === 'object' && res.saved && res.name) {
                         onImported?.(res.name);
                     }
@@ -137,11 +307,9 @@ export function createFeaturePresetsSection(app, {
             } : null, {
                 iconName: src.iconName,
                 small: true,
-                ghost: true,
                 disabled: !ready,
                 title: ready ? label : i18n('Coming soon'),
             });
-            // 禁用按钮在部分浏览器不触发悬停提示，外层再挂一次 title
             return h('span', {
                 class: 'wb-fp-src',
                 title: ready ? null : i18n('Coming soon'),
@@ -159,8 +327,9 @@ export function createFeaturePresetsSection(app, {
             h('div', { class: 'wb-title-with-help' },
                 h('h2', { class: 'wb-h2', text: i18n('Feature presets') }),
                 helpButton(i18n('Feature presets'), () => [
-                    i18n('Built-in presets are ready-made prompt setups shipped with Luker. Import one to get an editable copy in your preset library. Your current main preset does not change.'),
+                    i18n('Built-in presets are already active by default (Tools use plugin-only, Director uses agent-director). You only need to import or upload a copy if you want to tweak prompts or handle model refusals.'),
                     ...metas.map(m => ({ label: presetTitle(m), text: m.descriptionKey ? i18n(m.descriptionKey) : '' })),
+                    i18n('Imported or uploaded presets are saved to your preset library without switching your active main chat preset. Select them in Quick assignment or per-feature settings above when needed.'),
                     i18n('If a preset with the same name already exists, you will be asked before it is overwritten. Importing again creates a renamed copy.'),
                 ])),
             h('div', { class: 'wb-fp-sources' }, buildSourceButtons()));
@@ -169,6 +338,7 @@ export function createFeaturePresetsSection(app, {
             const imported = isBuiltinPresetImported(meta, names);
             const isBusy = busyId === meta.id;
             const isViewing = viewingRef === meta.ref;
+            const roleTag = defaultRoleLabel(meta.id);
             return h('div', {
                 class: `wb-fp-row ${imported ? 'is-imported' : ''}`.trim(),
                 dataset: { builtinPreset: meta.id, imported: String(imported) },
@@ -176,6 +346,7 @@ export function createFeaturePresetsSection(app, {
             h('div', { class: 'wb-fp-row-main' },
                 h('div', { class: 'wb-fp-row-head' },
                     h('span', { class: 'wb-fp-row-name', text: presetTitle(meta) }),
+                    roleTag ? h('span', { class: 'wb-fp-role-tag', text: roleTag }) : null,
                     imported ? pillTag(i18n('Imported'), 'ok') : null)),
             h('div', { class: 'wb-fp-row-acts' },
                 button(i18n('View'), () => handleView(meta), {
