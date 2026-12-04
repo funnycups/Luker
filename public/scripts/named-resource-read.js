@@ -296,22 +296,33 @@ export async function loadLazyPresetDocumentEntries(
 }
 
 export async function listThemeDirectory({ signal } = {}) {
-    const query = await resourceQuery();
+    const query = await resourceQuery({}, { signal });
     const { value } = await readResourceJson(`/api/themes/list?${query}`, { signal });
     const names = Array.isArray(value?.names) ? value.names : [];
     const builtin = Array.isArray(value?.builtin) ? value.builtin : [];
-    return { names, builtin };
+    const user = Array.isArray(value?.user) ? value.user : [];
+    return { names, builtin, user };
 }
 
-export async function readThemeDocument(name, { signal } = {}) {
+export async function readThemeDocument(name, { source, signal } = {}) {
     if (typeof name !== 'string' || !name) {
         return null;
     }
+    const normalizedSource = (source === 'builtin' || source === 'user') ? source : undefined;
     try {
-        const query = await resourceQuery({ name });
+        const params = normalizedSource ? { name, source: normalizedSource } : { name };
+        const query = await resourceQuery(params, { signal });
         const { value } = await readResourceJson(`/api/themes/get?${query}`, { signal });
         if (value && typeof value === 'object' && !Array.isArray(value)) {
-            return typeof value.name === 'string' && value.name ? value : { ...value, name };
+            const doc = typeof value.name === 'string' && value.name ? value : { ...value, name };
+            if (normalizedSource) {
+                return {
+                    ...doc,
+                    source: normalizedSource,
+                    builtin: normalizedSource === 'builtin',
+                };
+            }
+            return doc;
         }
         return null;
     } catch (error) {
@@ -324,6 +335,49 @@ export async function readThemeDocument(name, { signal } = {}) {
         }
         throw error;
     }
+}
+
+export async function loadAllThemeDocuments(directory = null, { signal, concurrency = BULK_RESOURCE_READ_CONCURRENCY } = {}) {
+    const dir = directory && typeof directory === 'object'
+        ? directory
+        : await listThemeDirectory({ signal });
+    const builtinNames = Array.isArray(dir.builtin) ? dir.builtin : [];
+    const builtinSet = new Set(builtinNames);
+    const rawUserNames = Array.isArray(dir.user) ? dir.user : [];
+    const fallbackUserNames = Array.isArray(dir.names)
+        ? dir.names.filter(name => !builtinSet.has(name))
+        : [];
+    const userNames = Array.from(new Set([...rawUserNames, ...fallbackUserNames]))
+        .filter(name => typeof name === 'string' && name.length > 0)
+        .sort((a, b) => a.localeCompare(b));
+    const sortedBuiltinNames = Array.from(new Set(builtinNames))
+        .filter(name => typeof name === 'string' && name.length > 0)
+        .sort((a, b) => a.localeCompare(b));
+
+    const tasks = [
+        ...userNames.map(name => ({ name, source: 'user' })),
+        ...sortedBuiltinNames.map(name => ({ name, source: 'builtin' })),
+    ];
+    if (tasks.length === 0) {
+        return [];
+    }
+
+    const docs = await mapWithConcurrency(tasks, concurrency, async (task, _index, itemSignal) => {
+        const doc = await readThemeDocument(task.name, { source: task.source, signal: itemSignal });
+        if (!doc) {
+            return null;
+        }
+        return {
+            ...doc,
+            name: typeof doc.name === 'string' && doc.name ? doc.name : task.name,
+            source: task.source,
+            builtin: task.source === 'builtin',
+        };
+    }, { signal, abortOnError: true });
+
+    return docs
+        .filter(Boolean)
+        .sort((a, b) => a.name.localeCompare(b.name) || (a.source === 'user' ? -1 : 1));
 }
 
 export function invalidateThemeResourceReads() {

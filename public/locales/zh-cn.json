@@ -8781,5 +8781,17 @@
     "Failed to open the temporary LAN migration listener (${0}). Check whether another program is using that port.": "无法开启临时局域网迁移监听（${0}）。请检查端口是否被其他程序占用。",
     "LAN sync protocol listener is active on ${0} (sync protocol only, web interface is not exposed). It closes automatically when all LAN devices are removed.": "局域网同步协议监听已开启于 ${0}（仅同步协议，不暴露网页界面）。移除所有局域网同步对象后会自动关闭。",
     "Temporary LAN migration listener is active on ${0}. It closes automatically after the transfer finishes or expires.": "临时局域网迁移监听已开启于 ${0}。传输完成或链接过期后会自动关闭。",
-    "No LAN or hotspot network was detected. Connect both devices to the same Wi-Fi or hotspot, then generate the link again.": "未检测到局域网或热点网络。请将两台设备连接到同一 Wi-Fi 或热点，然后重新生成链接。"
+    "No LAN or hotspot network was detected. Connect both devices to the same Wi-Fi or hotspot, then generate the link again.": "未检测到局域网或热点网络。请将两台设备连接到同一 Wi-Fi 或热点，然后重新生成链接。",
+    "Built-in": "内置",
+    "You have unsaved Custom CSS changes for this theme.": "此主题有未保存的自定义 CSS 修改。",
+    "Save update": "保存更新",
+    "Discard draft": "放弃还原",
+    "This theme was updated on another device, and an older local Custom CSS draft was found.": "此主题已从其他设备更新，检测到较早的本机自定义 CSS 草稿。",
+    "Keep remote version": "保留远端新版",
+    "Load local draft": "载入本机草稿",
+    "Theme name \"${0}\" is reserved by a built-in theme. Enter a new name to import it as a copy:": "主题名“${0}”已被内置主题占用，请输入新名称以副本导入：",
+    "A theme named \"${0}\" already exists. Enter a new name to import it as a copy:": "已存在名为“${0}”的主题，请输入新名称以副本导入：",
+    "Theme with that name already exists": "已存在同名主题",
+    "Theme \"${0}\" was not found. If you use cross-device sync, check that the \"Themes\" category is enabled.": "未找到主题“${0}”。如使用了跨设备同步，请检查“主题”分类是否已开启。",
+    "Theme not found": "未找到主题"
 }

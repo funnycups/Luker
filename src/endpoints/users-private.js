@@ -2255,6 +2255,7 @@ router.post('/reset-settings', async (request, response) => {
         const pathToFile = path.join(request.user.directories.root, SETTINGS_FILE);
         await fsPromises.rm(pathToFile, { force: true });
         await checkForNewContent([request.user.directories], [CONTENT_TYPES.SETTINGS]);
+        invalidateLegacyThemeMigration(request.user.profile.handle);
 
         return response.sendStatus(204);
     } catch (error) {
