@@ -4,11 +4,12 @@
 // 动态免刷新切换，并安全挂载角色卡与世界书原生面板的「AI 帮改」直达按钮。
 
 import { registerLensSharedLocaleData } from '../lens-shared/locale-data.js';
-import { i18n } from './i18n.js';
+import { i18n, i18nFormat } from './i18n.js';
 import { registerWorkbenchLocaleData } from './locale-data.js';
 import { getEntryMode, notify, setOpenHandler, subscribe } from './registry.js';
 import { ensureWorkbenchStyles, mountWorkbench } from './app.js';
 import { registerBuiltinTargets } from './targets/index.js';
+import { probeFreshAccount, seedDefaultBundleIfFresh, syncCardProfileOnSwitch } from './model/simple-state.js';
 
 const MENU_ID = 'luker_workbench_wand_item';
 const TOPBAR_HOLDER_ID = 'workbench_topbar_holder';
@@ -26,6 +27,8 @@ let unsubRegistry = null;
 let keydownBound = false;
 let unregisterBuiltinTargets = null;
 let syncingEntry = false;
+let boundChatChanged = null;
+let freshAccountProbe = null;
 
 function workbenchSettings() {
     const ext = getContext()?.extensionSettings || {};
@@ -246,6 +249,8 @@ export function initWorkbench() {
     if (!ctx) return;
 
     const { addLocaleData, eventSource, eventTypes } = ctx;
+    // 必须在任何扩展写入默认值之前取样：initWorkbench 运行于设置加载之后、扩展引导之前
+    freshAccountProbe = probeFreshAccount(ctx.extensionSettings, { remember: true });
     if (typeof addLocaleData === 'function') {
         registerLensSharedLocaleData(addLocaleData);
         registerWorkbenchLocaleData(addLocaleData);
@@ -267,8 +272,32 @@ export function initWorkbench() {
     unsubRegistry = subscribe(() => syncEntrySurfaces());
 
     if (eventSource && eventTypes?.APP_READY) {
-        boundAppReady = syncEntrySurfaces;
+        boundAppReady = () => {
+            try {
+                if (seedDefaultBundleIfFresh(getContext(), freshAccountProbe)) notify();
+            } catch (err) {
+                console.error('[workbench] failed to apply the default setup for a new account', err);
+            }
+            syncEntrySurfaces();
+        };
         eventSource.on(eventTypes.APP_READY, boundAppReady);
+    }
+    if (eventSource && eventTypes?.CHAT_CHANGED) {
+        boundChatChanged = () => {
+            try {
+                const res = syncCardProfileOnSwitch(getContext());
+                if (res.switched) {
+                    notify();
+                    const msg = res.to === 'card'
+                        ? i18nFormat('Switched to the setup remembered for "${0}"', res.name)
+                        : i18n('Switched back to the shared setup');
+                    globalThis.toastr?.info?.(msg, i18n('Simple Home'));
+                }
+            } catch (err) {
+                console.error('[workbench] failed to switch the per-card setup', err);
+            }
+        };
+        eventSource.on(eventTypes.CHAT_CHANGED, boundChatChanged);
     }
     if (eventSource && eventTypes?.SETTINGS_UPDATED) {
         boundSettingsUpdated = () => {
@@ -290,6 +319,11 @@ export function resetWorkbenchForTest() {
         ctx.eventSource.off?.(ctx.eventTypes.SETTINGS_UPDATED, boundSettingsUpdated);
     }
     boundSettingsUpdated = null;
+    if (boundChatChanged && ctx?.eventSource && ctx?.eventTypes?.CHAT_CHANGED) {
+        ctx.eventSource.off?.(ctx.eventTypes.CHAT_CHANGED, boundChatChanged);
+    }
+    boundChatChanged = null;
+    freshAccountProbe = null;
     unsubRegistry?.();
     unsubRegistry = null;
     if (typeof document !== 'undefined' && keydownBound) {

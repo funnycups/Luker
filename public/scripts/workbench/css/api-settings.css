@@ -343,3 +343,6 @@
 .wbench.is-compact .wb-api-card-meta { white-space: normal; }
 .wbench.is-compact .wb-api-card-acts { justify-content: flex-end; }
 .wbench.is-compact .wb-api-form-foot { flex-wrap: wrap; }
+
+/* 设置向导内嵌：单列指派 */
+.wbench .wb-api-assign-grid.is-single { grid-template-columns: minmax(0, 1fr); }

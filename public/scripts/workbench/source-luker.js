@@ -11,6 +11,18 @@ import { describeToolChoice, normalizeRequestId, normalizeWireTools } from '../r
 import { joinReasoningDetailsText } from '../util/reasoning-details.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { askSystemPrompt } from './model/ask.js';
+import { simpleStateSummary } from './model/ask-actions.js';
+import { testSimpleConnections } from './model/connection-test.js';
+import { checkSimpleSetupHealth } from './model/setting-paths.js';
+import {
+    bindCurrentCard,
+    currentCardAvatar,
+    currentCardName,
+    isCardBound,
+    isWizardDone,
+    markWizardDone,
+    unbindCurrentCard,
+} from './model/simple-state.js';
 import { buildBudget } from './model/budget.js';
 import { SourceError } from './model/errors.js';
 import { listLukerDocs, readLukerDoc } from '../iteration-library/tools/ctx-and-docs-discovery.js';
@@ -1564,6 +1576,12 @@ export async function askOverview({
         }
     }
 
+    if (ctx && (effectiveSources.content || effectiveSources.plugins)) {
+        // 与「问问」修改卡片使用同一套识别函数与文案，AI 文字和卡片读的是同一份当前状态
+        const tiers = simpleStateSummary(ctx);
+        if (tiers) raw.功能档位 = tiers;
+    }
+
     if (effectiveSources.plugins && ctx) {
         for (const p of registry.getAskProviders({ enabledOnly: true, ctx })) {
             if (typeof p.getOverview !== 'function') continue;
@@ -2154,5 +2172,16 @@ export function createLukerSource(registry = defaultRegistry) {
         setSearchProvider: (providerId) => setSearchProvider(providerId, getContext(), registry),
         setFunctionCalling: (enabled) => setFunctionCalling(enabled, getContext(), registry),
         setAuxiliaryAi: (patch) => setAuxiliaryAi(patch, getContext(), registry),
+        testSimpleConnections: () => testSimpleConnections(getContext()),
+        checkSimpleSetupHealth: () => checkSimpleSetupHealth(getContext()),
+        readCardBinding: () => {
+            const ctx = getContext();
+            const avatar = currentCardAvatar(ctx);
+            return { avatar, name: currentCardName(ctx), bound: isCardBound(ctx, avatar) };
+        },
+        bindCurrentCard: () => bindCurrentCard(getContext(), registry),
+        unbindCurrentCard: () => unbindCurrentCard(getContext(), registry),
+        isWizardDone: () => isWizardDone(getContext()),
+        markWizardDone: () => markWizardDone(getContext()),
     };
 }

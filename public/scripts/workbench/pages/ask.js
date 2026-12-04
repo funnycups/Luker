@@ -568,7 +568,7 @@ export function createAskPage(app) {
                         applyingTurnKey = turnKey;
                         paintBody({ scroll: 'preserve' });
                         try {
-                            await app.history.undo(t.appliedHistoryId);
+                            const undoRes = await app.history.undo(t.appliedHistoryId);
                             await persistTurnPatch(capturedSessionId, capturedScope, capturedSession, turnIndex, (prev) => {
                                 const copy = { ...prev };
                                 delete copy.appliedAt;
@@ -576,7 +576,9 @@ export function createAskPage(app) {
                                 delete copy.appliedLines;
                                 return copy;
                             });
-                            app.toast?.(i18n('Undone'));
+                            app.toast?.(undoRes?.skipped > 0
+                                ? i18nFormat('Undone · ${0} item(s) changed again later were kept', undoRes.skipped)
+                                : i18n('Undone'));
                             app.reload?.();
                         } catch (err) {
                             app.toast?.(i18nFormat('Could not undo: ${0}', err?.message || err), { error: true });
@@ -596,7 +598,7 @@ export function createAskPage(app) {
             return h('div', { class: 'wb-ask-prop-applied', dataset: { askProposal: 'applied' } },
                 h('div', { class: 'wb-ask-prop-applied-info' },
                     h('span', { class: 'wb-ask-prop-ok-icon', 'aria-hidden': 'true' }, icon('check', { size: 14 })),
-                    h('span', { text: i18nFormat('Applied ${0} fix(es) · Auto-backed up', appliedCount) })),
+                    h('span', { text: i18nFormat('Applied ${0} fix(es) · Undo anytime', appliedCount) })),
                 actionBtn);
         }
 
@@ -627,7 +629,8 @@ export function createAskPage(app) {
                             title: res.appliedLines[0] || i18n('Applied Q&A fixes'),
                             lines: res.appliedLines,
                             from: i18n('Q&A'),
-                            undo: res.undo,
+                            undoKind: res.undoKind,
+                            undoData: res.undoData,
                         })
                         : '';
                     await persistTurnPatch(capturedSessionId, capturedScope, capturedSession, turnIndex, prev => ({
@@ -636,7 +639,7 @@ export function createAskPage(app) {
                         appliedLines: res.appliedLines,
                         appliedHistoryId: histId,
                     }));
-                    app.toast?.(i18n('Fixes applied and previous setup backed up'));
+                    app.toast?.(i18n('Fixes applied — undo anytime'));
                     app.reload?.();
                 } catch (err) {
                     app.toast?.(String(err?.message || err), { error: true });
@@ -684,7 +687,7 @@ export function createAskPage(app) {
         return h('div', { class: 'wb-ask-prop-card', dataset: { askProposal: 'pending' } },
             h('div', { class: 'wb-ask-prop-head' },
                 icon('spark', { size: 14 }),
-                h('span', { class: 'wb-ask-prop-title', text: i18n('Proposed fixes (confirm to apply & auto-backup)') }),
+                h('span', { class: 'wb-ask-prop-title', text: i18n('Proposed fixes (nothing changes until you confirm)') }),
                 undoneInHistory ? pillTag(i18n('Undone'), '') : null),
             h('div', { class: 'wb-ask-prop-list' }, rows),
             h('div', { class: 'wb-ask-prop-foot' }, applyBtn));
@@ -855,7 +858,7 @@ export function createAskPage(app) {
                 }, icon('eye', { size: 11 }), h('span', { text: id.length > 18 ? `${id.slice(0, 16)}…` : id })))) : null,
             canJumpSuggest ? h('div', { class: 'wb-ans-acts' },
                 button(i18nFormat('Go edit ${0}', suggestLabel), () => app.go('ai', { ws: t.suggest, draft: t.fixPrompt || '', from: t.answer }), { iconName: 'spark' })) : null,
-            t.sent ? h('details', { class: 'wb-sent' },
+            t.sent && !isSimpleMode() ? h('details', { class: 'wb-sent' },
                 h('summary', null, icon('up', { size: 12 }), h('span', { text: i18nFormat('Sent to the AI (about ${0} tokens)', formatTokens(Math.round(t.sent / 1.6))) })),
                 h('ul', null,
                     h('li', { text: askSources.inspector !== false ? i18n('The question and an overview (chat, preset, prompt usage, status of the last 8 requests)') : i18n('The question and an overview (chat, preset, prompt usage)') }),
@@ -868,11 +871,14 @@ export function createAskPage(app) {
         clear(opts);
         const s = app.settings();
         const busy = currentBusy();
-        put(opts, checkRow({
-            checked: s.ask?.previewBeforeSend,
-            label: i18n('Show me before sending to the AI'),
-            onChange: (v) => { const n = JSON.parse(JSON.stringify(app.settings())); n.ask = n.ask || {}; n.ask.previewBeforeSend = v; app.saveSettings(n); },
-        }));
+        opts.hidden = isSimpleMode();
+        if (!isSimpleMode()) {
+            put(opts, checkRow({
+                checked: s.ask?.previewBeforeSend,
+                label: i18n('Show me before sending to the AI'),
+                onChange: (v) => { const n = JSON.parse(JSON.stringify(app.settings())); n.ask = n.ask || {}; n.ask.previewBeforeSend = v; app.saveSettings(n); },
+            }));
+        }
         sendBtn.disabled = busy;
         input.disabled = busy;
         attachmentTray.setDisabled(busy);
@@ -917,7 +923,7 @@ export function createAskPage(app) {
             const questionPreview = pendingCount > 0
                 ? `${question || i18n('[Image]')} (${i18n('[Image]')} ×${pendingCount})`
                 : question;
-            if (askCfg.previewBeforeSend) {
+            if (askCfg.previewBeforeSend && !isSimpleMode()) {
                 const approved = await confirmDialog(app.layer || el, {
                     title: i18n('Preview before sending'),
                     lines: [

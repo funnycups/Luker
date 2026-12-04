@@ -347,3 +347,145 @@
 .wbench.is-compact .wb-sh-setup-seg { justify-content: flex-start; }
 .wbench.is-compact .wb-sh-setup-seg .lw-seg { width: 100%; display: flex; }
 .wbench.is-compact .wb-sh-setup-seg .lw-seg-btn { flex: 1; justify-content: center; }
+
+/* 连接测试结果（状态条内，单行胶囊） */
+.wbench .wb-sh-test-results {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    flex: 1 1 100%;
+    min-width: 0;
+}
+.wbench .wb-sh-test-results .lw-pilltag {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 自定义组合：最接近的方案描虚线框 */
+.wbench .wb-sh-preset.is-near {
+    border-style: dashed;
+    border-color: color-mix(in srgb, var(--wb-amber) 60%, var(--wb-border));
+}
+.wbench .wb-sh-preset.is-near::before { opacity: 0.85; }
+/* 方案失效：不可套用 */
+.wbench .wb-sh-preset.is-broken {
+    cursor: not-allowed;
+    opacity: 0.62;
+}
+.wbench .wb-sh-preset.is-broken:hover {
+    border-color: var(--wb-border);
+    background: var(--wb-surface-2);
+}
+.wbench .wb-title-with-help > .lw-pilltag[data-sh-combo] {
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.wbench .wb-sh-card-bind.is-bound {
+    color: var(--wb-accent);
+    border-color: color-mix(in srgb, var(--wb-accent) 45%, var(--wb-border));
+    background: var(--wb-accent-soft);
+}
+
+/* 设置向导 */
+.wbench .wb-sh-wiz-steps {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.wbench .wb-sh-wiz-step {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    padding: 7px 9px;
+    border: 1px solid var(--wb-border);
+    border-radius: var(--wb-r-sm);
+    background: var(--wb-surface-2);
+    color: var(--wb-muted);
+    font-size: 12px;
+}
+.wbench .wb-sh-wiz-step.is-current {
+    border-color: var(--wb-accent);
+    color: var(--wb-text);
+    background: color-mix(in srgb, var(--wb-accent) 9%, var(--wb-surface-2));
+}
+.wbench .wb-sh-wiz-step.is-done { color: var(--wb-text); }
+.wbench .wb-sh-wiz-num {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--wb-hover);
+}
+.wbench .wb-sh-wiz-step.is-current .wb-sh-wiz-num,
+.wbench .wb-sh-wiz-step.is-done .wb-sh-wiz-num {
+    background: var(--wb-accent);
+    color: var(--lw-accent-text);
+}
+.wbench .wb-sh-wiz-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.wbench .wb-sh-wiz-body { min-width: 0; }
+.wbench .wb-sh-wiz-body > .wb-api-page.is-embed { padding: 0; gap: 10px; }
+.wbench .wb-sh-wiz-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 4px;
+}
+.wbench .wb-sh-wiz-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.wbench .wb-sh-wiz-skip { font-size: 12px; }
+
+.wbench.is-compact .wb-sh-wiz-steps { grid-template-columns: minmax(0, 1fr); }
+
+/* 手机窄屏（≤480px）：方案卡两列紧凑，只留名称与徽章，说明进 `?` */
+@media (max-width: 480px) {
+    .wbench.is-compact .wb-simple-home > .wb-sh-sec .wb-sh-presets {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+    }
+    .wbench.is-compact .wb-simple-home .wb-sh-preset {
+        padding: 8px 8px 8px 11px;
+        gap: 3px;
+    }
+    .wbench.is-compact .wb-simple-home .wb-sh-preset-head {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 3px;
+    }
+    .wbench.is-compact .wb-simple-home .wb-sh-preset-title {
+        max-width: 100%;
+        font-size: 12.5px;
+    }
+    .wbench.is-compact .wb-simple-home .wb-sh-presets:not(.wb-sh-wiz-presets) .wb-sh-preset-desc,
+    .wbench.is-compact .wb-simple-home .wb-sh-preset-tags {
+        display: none;
+    }
+    .wbench.is-compact .wb-simple-home .wb-sh-preset-badges .lw-pilltag {
+        font-size: 10.5px;
+    }
+    .wbench.is-compact .wb-simple-home .wb-sh-feat { padding: 8px 9px; gap: 6px; }
+    .wbench.is-compact .wb-simple-home .wb-sh-feat-icon { width: 24px; height: 24px; }
+    .wbench.is-compact .wb-simple-home { gap: 10px; }
+    .wbench.is-compact .wb-title-with-help > .lw-pilltag[data-sh-combo] { max-width: 100%; }
+}

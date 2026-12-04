@@ -260,8 +260,13 @@ function profileOptionLabel(p) {
     return model ? i18nFormat('${0} (${1})', name, model) : name;
 }
 
-export function createApiSettingsPage(app) {
-    const el = h('div', { class: 'wb-page wb-api-page' });
+/**
+ * @param {object} app
+ * @param {{ embed?: '' | 'main' | 'aux' }} [options] 设置向导内嵌：'main' 只显示主聊天指派与连接列表 / 新增表单，'aux' 只显示后台模型指派。
+ */
+export function createApiSettingsPage(app, { embed = '' } = {}) {
+    const embedMode = embed === 'main' || embed === 'aux' ? embed : '';
+    const el = h('div', { class: `wb-page wb-api-page ${embedMode ? `is-embed is-embed-${embedMode}` : ''}`.trim() });
     const topNavHost = h('div', { class: 'wb-api-topnav-slot' });
     const assignHost = h('section', { class: 'wb-api-sec', dataset: { apiSection: 'assign' } });
     const listSec = h('section', { class: 'wb-api-sec', dataset: { apiSection: 'profiles' } });
@@ -271,11 +276,18 @@ export function createApiSettingsPage(app) {
     const guideHost = h('section', { class: 'wb-api-sec', dataset: { apiSection: 'guide' } });
 
     put(listSec, listHeadHost, formHost, cardsHost);
-    put(el, topNavHost, assignHost, listSec, guideHost);
+    if (embedMode === 'main') {
+        put(el, assignHost, listSec);
+    } else if (embedMode === 'aux') {
+        put(el, assignHost);
+    } else {
+        put(el, topNavHost, assignHost, listSec, guideHost);
+    }
 
     let choices = null;
     let choicesVersion = 0;
     let fetchVersion = 0;
+    let onEmbedChange = null;
     let auxDetailsOpen = false;
     let formOpen = false;
     let submitting = false;
@@ -558,6 +570,31 @@ export function createApiSettingsPage(app) {
             { ariaLabel: i18n('Override preset if model refuses (optional)'), follow: true },
         );
 
+        const mainItem = h('div', { class: 'wb-api-assign-item', dataset: { assignField: 'main' } },
+            h('div', { class: 'wb-api-field-head' },
+                h('span', { class: 'wb-setrow-name', text: i18n('Main Chat API (story writing)') })),
+            mainSelect);
+        const auxItem = h('div', { class: 'wb-api-assign-item', dataset: { assignField: 'auxiliary' } },
+            h('div', { class: 'wb-api-field-head' },
+                h('span', { class: 'wb-setrow-name', text: i18n('Background Helper API (Memory, Search, Orchestration, AI Edit)') })),
+            auxSelect);
+        const presetDetails = h('details', {
+            class: 'wb-api-aux-details',
+            open: (auxDetailsOpen || Boolean(auxPresetValue)) || null,
+            onToggle: (e) => { auxDetailsOpen = e.target.open; },
+        },
+        h('summary', { class: 'wb-api-aux-summary' },
+            icon('chevronRight', { size: 13, className: 'wb-api-aux-chev' }),
+            h('span', { text: i18n('Override preset if model refuses (optional)') })),
+        h('div', { class: 'wb-api-aux-body' }, presetSelect));
+
+        if (embedMode) {
+            put(assignHost, h('div', { class: 'wb-api-panel' },
+                h('div', { class: 'wb-api-assign-grid is-single' }, embedMode === 'main' ? mainItem : auxItem),
+                embedMode === 'aux' ? presetDetails : null));
+            return;
+        }
+
         put(
             assignHost,
             h('div', { class: 'wb-api-sec-head' },
@@ -572,24 +609,8 @@ export function createApiSettingsPage(app) {
                     app.openPlugDrawer?.();
                 }, { iconName: 'plug', small: true, ghost: true, className: 'wb-api-plug-btn' })),
             h('div', { class: 'wb-api-panel' },
-                h('div', { class: 'wb-api-assign-grid' },
-                    h('div', { class: 'wb-api-assign-item', dataset: { assignField: 'main' } },
-                        h('div', { class: 'wb-api-field-head' },
-                            h('span', { class: 'wb-setrow-name', text: i18n('Main Chat API (story writing)') })),
-                        mainSelect),
-                    h('div', { class: 'wb-api-assign-item', dataset: { assignField: 'auxiliary' } },
-                        h('div', { class: 'wb-api-field-head' },
-                            h('span', { class: 'wb-setrow-name', text: i18n('Background Helper API (Memory, Search, Orchestration, AI Edit)') })),
-                        auxSelect)),
-                h('details', {
-                    class: 'wb-api-aux-details',
-                    open: (auxDetailsOpen || Boolean(auxPresetValue)) || null,
-                    onToggle: (e) => { auxDetailsOpen = e.target.open; },
-                },
-                h('summary', { class: 'wb-api-aux-summary' },
-                    icon('chevronRight', { size: 13, className: 'wb-api-aux-chev' }),
-                    h('span', { text: i18n('Override preset if model refuses (optional)') })),
-                h('div', { class: 'wb-api-aux-body' }, presetSelect)),
+                h('div', { class: 'wb-api-assign-grid' }, mainItem, auxItem),
+                presetDetails,
                 buildSplitSection(state, split)),
         );
     }
@@ -1200,16 +1221,24 @@ export function createApiSettingsPage(app) {
 
     function paintDynamic() {
         const state = readState();
-        paintTopNav();
+        if (!embedMode) paintTopNav();
         paintAssign(state);
-        paintListHeader(state);
-        paintCards(state);
+        if (embedMode !== 'aux') {
+            paintListHeader(state);
+            paintCards(state);
+        }
+        if (embedMode) onEmbedChange?.(state);
     }
 
     function paintAll() {
+        if (embedMode === 'main' && !formOpen && readState().profiles.length === 0) {
+            // 向导第一步且还没有任何连接：直接展开新增表单，少点一次
+            resetDraft(false, 'cc');
+            formOpen = true;
+        }
         paintDynamic();
-        paintForm();
-        paintGuide();
+        if (embedMode !== 'aux') paintForm();
+        if (!embedMode) paintGuide();
     }
 
     return {
@@ -1228,8 +1257,12 @@ export function createApiSettingsPage(app) {
             void refreshChoices();
         },
         onUiModeChange() {
-            if (!el.isConnected) return;
+            if (!el.isConnected || embedMode) return;
             paintTopNav();
+        },
+        /** 设置向导用：连接状态变化时回调（如新建并指派了主聊天连接）。 */
+        setOnChange(fn) {
+            onEmbedChange = typeof fn === 'function' ? fn : null;
         },
         onEscape() {
             if (confirmDeleteId) {

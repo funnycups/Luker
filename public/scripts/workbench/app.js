@@ -12,6 +12,8 @@ import { createWindow } from './ui/window.js';
 import { loadPrefs, savePrefs } from './prefs.js';
 import { createConfigBackupStore } from './model/config-backups.js';
 import { createHistory } from './model/history.js';
+import { ASK_UNDO_KIND, executeAskActions, undoAskActionData } from './model/ask-actions.js';
+import { DEFAULT_BUNDLE_ID } from './model/simple-state.js';
 import { defaultRegistry } from './registry.js';
 import { createLukerSource } from './source-luker.js';
 import { createHomePage } from './pages/home.js';
@@ -252,7 +254,12 @@ export function mountWorkbench({
     put(win.layer, toast);
 
     const storage = activeSource.historyStorage?.() ?? null;
-    const history = createHistory(storage);
+    const getLiveCtx = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+    const history = createHistory(storage, {
+        undoHandlers: {
+            [ASK_UNDO_KIND]: (data) => undoAskActionData(data, getLiveCtx(), { registry }),
+        },
+    });
     const backups = createConfigBackupStore(storage, { registry });
     const workspaceViews = new Map();
 
@@ -290,6 +297,29 @@ export function mountWorkbench({
             return activeSource.applySimplePreset?.(id) ?? null;
         },
         matchSimplePreset: () => activeSource.matchSimplePreset?.() || '',
+        /** 「回到推荐设置」：先自动备份，再切到「长剧情防遗忘」并把其余模块恢复为干净默认值，写入可撤回的改动记录。 */
+        async restoreRecommended() {
+            const ctx = getLiveCtx();
+            if (!ctx) throw new Error(i18n('Luker context is unavailable'));
+            backups.ensureAutoBackup({ reason: i18n('Before going back to the recommended setup') });
+            const res = await executeAskActions([{ kind: 'apply_bundle', bundle_id: DEFAULT_BUNDLE_ID }], ctx, { registry });
+            const changed = Array.isArray(res.undoData?.records) && res.undoData.records.length > 0;
+            const id = history.record({
+                ws: 'memory',
+                title: i18n('Back to recommended setup'),
+                lines: res.appliedLines,
+                from: i18n('Backups & History'),
+                ...(changed ? { undoKind: res.undoKind, undoData: res.undoData } : {}),
+            });
+            return { id, changed };
+        },
+        setupHealth: () => activeSource.checkSimpleSetupHealth?.() || null,
+        testSimpleConnections: () => activeSource.testSimpleConnections?.() ?? Promise.resolve(null),
+        readCardBinding: () => activeSource.readCardBinding?.() || { avatar: '', name: '', bound: false },
+        bindCurrentCard: () => activeSource.bindCurrentCard?.() ?? false,
+        unbindCurrentCard: () => activeSource.unbindCurrentCard?.() ?? false,
+        isWizardDone: () => activeSource.isWizardDone?.() ?? true,
+        markWizardDone: () => activeSource.markWizardDone?.() ?? false,
         describeModuleSimplePresets: () => activeSource.describeModuleSimplePresets?.() || {},
         applyMemoryQuickTier: (tierId) => activeSource.applyMemoryQuickTier?.(tierId) ?? false,
         applySearchSimplePreset: (tierId) => activeSource.applySearchSimplePreset?.(tierId) ?? false,

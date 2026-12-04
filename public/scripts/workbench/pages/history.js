@@ -58,7 +58,10 @@ export function createHistoryPage(app) {
     let confirmDeleteTimer = 0;
     let restoringId = '';
     let undoingId = '';
+    let resettingRecommended = false;
     let subPainted = false;
+
+    const isSimpleMode = () => (typeof app.uiMode === 'function' ? app.uiMode() === 'simple' : false);
 
     function safePaint() {
         if (el.isConnected) paint();
@@ -172,6 +175,30 @@ export function createHistoryPage(app) {
         );
         importBtn.dataset.bkAction = 'import-json';
 
+        const recommendedBtn = typeof app.restoreRecommended === 'function'
+            ? button(
+                i18n('Back to recommended setup'),
+                async () => {
+                    if (resettingRecommended) return;
+                    resettingRecommended = true;
+                    subPainted = false;
+                    safePaint();
+                    try {
+                        await app.restoreRecommended();
+                        app.toast?.(i18n('Recommended setup restored — the previous setup was backed up and can be undone below'));
+                        app.reload?.();
+                    } catch (err) {
+                        app.toast?.(String(err?.message || err), { error: true });
+                    } finally {
+                        resettingRecommended = false;
+                        safePaint();
+                    }
+                },
+                { iconName: 'undo', small: true, ghost: true, disabled: resettingRecommended || Boolean(restoringId), className: 'wb-bk-recommended-btn' },
+            )
+            : null;
+        if (recommendedBtn) recommendedBtn.dataset.bkAction = 'restore-recommended';
+
         const head = h('div', { class: 'wb-bk-head' },
             h('div', { class: 'wb-title-with-help' },
                 h('h2', { class: 'wb-h2', text: i18n('Setup backups') }),
@@ -180,8 +207,9 @@ export function createHistoryPage(app) {
                     { label: i18n('Manual & auto snapshots:'), text: i18n('Back up anytime manually, or let Workbench automatically save a snapshot before switching presets or applying Q&A fixes.') },
                     { label: i18n('Survives reloads:'), text: i18n('Stored persistently per account across page reloads. Restoring an older backup automatically saves an unsaved current state first.') },
                     { label: i18n('Zero secrets stored:'), text: i18n('API keys and credentials are physically stripped and never written into backup files.') },
+                    { label: i18n('Back to recommended setup:'), text: i18n('Switches to "Long Story Memory" and turns the other features back to their clean defaults. Your current setup is backed up first, and the switch can be undone in Change history.') },
                 ])),
-            h('div', { class: 'wb-bk-toolbar' }, noteInput, createBtn, importBtn, fileInput));
+            h('div', { class: 'wb-bk-toolbar' }, noteInput, createBtn, importBtn, recommendedBtn, fileInput));
 
         const listNode = entries.length === 0
             ? h('div', { class: 'wb-bk-empty' },
@@ -287,8 +315,9 @@ export function createHistoryPage(app) {
     function paint() {
         clear(el);
         const allRecords = app.history.list();
+        const simple = isSimpleMode();
         const filterEntries = buildFilterEntries(allRecords);
-        if (filter && !filterEntries.some(([k]) => k === filter)) {
+        if (simple || (filter && !filterEntries.some(([k]) => k === filter))) {
             filter = '';
         }
         const list = allRecords.filter(e => !filter || e.ws === filter);
@@ -301,12 +330,17 @@ export function createHistoryPage(app) {
             h('section', { class: 'wb-hist-sec', dataset: { historySection: 'changes' } },
                 h('div', { class: 'wb-title-with-help' },
                     h('h2', { class: 'wb-h2', text: i18n('Change history') }),
-                    helpButton(i18n('Change history'), () => [
-                        i18n('Everything applied from the workbench in this session (AI edits, Q&A fixes, or rule suggestions).'),
-                        i18n('Each entry can be undone independently until the page is reloaded.'),
-                    ])),
+                    helpButton(i18n('Change history'), () => (simple
+                        ? [
+                            i18n('Changes you confirmed in the Q&A Assistant, and switches back to the recommended setup, are listed here.'),
+                            i18n('Each entry can be undone on its own, even after reloading the page. Anything you changed again afterwards is kept.'),
+                        ]
+                        : [
+                            i18n('Everything applied from the workbench in this session (AI edits, Q&A fixes, or rule suggestions).'),
+                            i18n('Each entry can be undone independently until the page is reloaded.'),
+                        ]))),
                 storageErr ? h('p', { class: 'wb-msg-error', text: storageErr.message }) : null,
-                h('div', { class: 'wb-filters' },
+                simple ? null : h('div', { class: 'wb-filters' },
                     [['', i18n('All')], ...filterEntries].map(([k, n]) => h('button', {
                         type: 'button',
                         class: 'wb-chip',
@@ -316,9 +350,11 @@ export function createHistoryPage(app) {
                 !list.length
                     ? h('p', {
                         class: 'wb-note',
-                        text: filter
-                            ? i18n('No changes for this workbench yet.')
-                            : i18n('No changes yet. Changes applied in AI iteration or through a suggestion button are recorded here.'),
+                        text: simple
+                            ? i18n('No changes yet. Changes you confirm in the Q&A Assistant show up here and can be undone.')
+                            : (filter
+                                ? i18n('No changes for this workbench yet.')
+                                : i18n('No changes yet. Changes applied in AI iteration or through a suggestion button are recorded here.')),
                     })
                     : (() => {
                         const toneOf = (ws) => (app.iterateTargets?.({ enabledOnly: false }) || []).find(t => t.id === ws)?.tone || TONE_FALLBACK[ws] || ws;
@@ -357,8 +393,10 @@ export function createHistoryPage(app) {
         undoingId = e.id;
         subPainted = false;
         try {
-            await app.history.undo(e.id);
-            app.toast(i18n('Undone'));
+            const res = await app.history.undo(e.id);
+            app.toast(res?.skipped > 0
+                ? i18nFormat('Undone · ${0} item(s) changed again later were kept', res.skipped)
+                : i18n('Undone'));
             app.reload();
         } catch (err) {
             app.toast(i18nFormat('Could not undo: ${0}', err?.message || err), { error: true });
