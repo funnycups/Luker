@@ -31,6 +31,33 @@ import { makeStagingPath, swapDirectoryInto, fingerprintDirectory, isStagingEntr
 
 const getConfiguredGitBackend = () => getConfigValue('git.backend', 'auto');
 
+function hasExtensionManifest(directory, folder) {
+    return fs.existsSync(path.join(directory, folder, 'manifest.json'));
+}
+
+/**
+ * Find the installed Tavern Helper before the browser starts activating extensions.
+ * User installations take precedence over global installations.
+ * @param {{ extensions: string }} directories
+ * @returns {string|null}
+ */
+export function getInstalledTavernHelperExtension(directories) {
+    for (const directory of [directories.extensions, PUBLIC_DIRECTORIES.globalExtensions]) {
+        try {
+            const folder = fs.readdirSync(directory).find(name =>
+                name.toLowerCase() === 'js-slash-runner' && hasExtensionManifest(directory, name));
+            if (folder) {
+                return `third-party/${folder}`;
+            }
+        } catch (error) {
+            if (error?.code !== 'ENOENT') {
+                console.warn('Could not check for a Tavern Helper installation:', redactError(error));
+            }
+        }
+    }
+    return null;
+}
+
 /**
  * @type {Partial<import('simple-git').SimpleGitOptions>}
  */
@@ -1421,7 +1448,7 @@ router.get('/discover', function (request, response) {
      * @returns {boolean} Whether the folder contains a manifest
      */
     const hasManifest = (parentDirectory, folder) => {
-        const manifestExists = fs.existsSync(path.join(parentDirectory, folder, 'manifest.json'));
+        const manifestExists = hasExtensionManifest(parentDirectory, folder);
         if (!manifestExists) {
             console.warn(color.yellow(`Extension folder "${path.join(parentDirectory, folder)}" has no manifest.json and was skipped. Remove the folder to get rid of this warning.`));
         }

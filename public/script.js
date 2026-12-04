@@ -412,6 +412,7 @@ import {
 } from './scripts/floor-state.js';
 import { initAccessibility } from './scripts/a11y.js';
 import { applyStreamFadeIn } from './scripts/util/stream-fadein.js';
+import { setTavernHelperHighlightExtension, skipTavernHelperCodeHighlight } from './scripts/lib/tavern-helper-code-highlight.js';
 import { initDomHandlers } from './scripts/dom-handlers.js';
 import { SimpleMutex } from './scripts/util/SimpleMutex.js';
 import { applyCommittedSnapshotOperations, applyPatch as applyJsonPatch, compare as compareJsonPatch } from './scripts/util/fast-json-patch.js';
@@ -5160,16 +5161,20 @@ export function appendMediaToMessage(mes, messageElement, scrollBehavior = SCROL
 export function addCopyToCodeBlocks(messageElement) {
     const codeBlocks = $(messageElement).find('pre code');
     for (let i = 0; i < codeBlocks.length; i++) {
-        hljs.highlightElement(codeBlocks.get(i));
+        const code = codeBlocks.get(i);
+        if (code.querySelector(':scope > .code-copy')) continue;
+        if (!skipTavernHelperCodeHighlight(code, extension_settings)) {
+            hljs.highlightElement(code);
+        }
         const copyButton = document.createElement('i');
         copyButton.classList.add('fa-solid', 'fa-copy', 'code-copy', 'interactable');
         copyButton.title = 'Copy code';
-        codeBlocks.get(i).appendChild(copyButton);
+        code.appendChild(copyButton);
         copyButton.addEventListener('click', function (e) {
             e.stopPropagation();
         });
         copyButton.addEventListener('pointerup', async function () {
-            const text = codeBlocks.get(i).textContent;
+            const text = code.textContent;
             await copyText(text);
             toastr.info(t`Copied!`, '', { timeOut: 2000 });
         });
@@ -16577,6 +16582,9 @@ export async function getSettings(options = {}) {
         initVariableOpLog();
         initVarOpsPanelHandler();
 
+        if (useBootstrap) {
+            setTavernHelperHighlightExtension(data.enable_extensions ? data.tavern_helper_extension : null);
+        }
         if (data.enable_extensions) {
             const enableAutoUpdate = Boolean(data.enable_extensions_auto_update);
             const isVersionChanged = settings.currentVersion !== currentVersion;

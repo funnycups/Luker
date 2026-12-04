@@ -181,6 +181,7 @@ export async function loadSettingsEnvelope({ bootstrap = false, signal } = {}) {
         sysprompt,
         reasoning,
         enable_extensions: metadata.enable_extensions,
+        tavern_helper_extension: metadata.tavern_helper_extension,
         enable_extensions_auto_update: metadata.enable_extensions_auto_update,
         enable_accounts: metadata.enable_accounts,
         request_compression: metadata.request_compression,
