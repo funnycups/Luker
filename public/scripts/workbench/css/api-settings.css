@@ -348,14 +348,11 @@
 .wbench .wb-api-assign-grid.is-single { grid-template-columns: minmax(0, 1fr); }
 
 /* 区块 3：功能预设（内置预设导入到预设库 + 本地上传预设文件，独立类名避免污染 .wb-api-card 查询） */
-.wbench .wb-api-page select.lw-select {
-    padding-right: 28px;
-    text-overflow: ellipsis;
-}
 .wbench .wb-api-preset-row {
-    display: flex; flex-direction: column; gap: 6px;
-    padding-top: 8px;
+    display: flex; flex-direction: column; gap: 7px;
+    padding: 11px 13px 13px;
     border-top: 1px dashed var(--wb-border);
+    background: color-mix(in srgb, var(--wb-surface) 45%, var(--wb-surface-2));
 }
 .wbench .wb-api-preset-row .lw-select { width: 100%; }
 .wbench .wb-api-split-field {
