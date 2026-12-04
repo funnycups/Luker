@@ -1,3 +1,4 @@
+import { devices } from '@playwright/test';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
@@ -75,6 +76,24 @@ test('iOS PWA composer follows keyboard size and pan without losing the draft', 
     await page.evaluate(() => window.__setTestViewport({ height: 852 }));
     await expectComposerAtBottom(page, 852);
     await expect(input).toHaveValue('我把地图放在桌上，等你看完再继续。');
+});
+
+test.describe('iPhone composer focus', () => {
+    test.use({ userAgent: devices['iPhone 13'].userAgent });
+
+    test('Tab enters the composer while automatic focus leaves the current control selected', async ({ page }) => {
+        await openApp(page);
+        const previousControl = page.locator('#extensionsMenuButton[tabindex="0"]:visible');
+        await previousControl.focus();
+        const input = page.locator('#send_textarea');
+        await input.evaluate(el => el.focus());
+        await expect(previousControl).toBeFocused();
+
+        await page.keyboard.press('Tab');
+        await expect(input).toBeFocused();
+        await page.keyboard.insertText('地图');
+        await expect(input).toHaveValue('地图');
+    });
 });
 
 test('iOS retains native layout positioning when zooming', async ({ page }) => {
