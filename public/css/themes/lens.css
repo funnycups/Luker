@@ -48,7 +48,7 @@
     --lt-good: #2fae7a;
     --lt-good-soft: color-mix(in srgb, #2fae7a 14%, transparent);
     --lt-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-    --lt-font: "Inter", "SF Pro Text", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    --lt-font: var(--luker-user-font, "Inter", "SF Pro Text", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif);
     --lt-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, "Noto Sans Mono", monospace;
 
     /* 面板底色与磨砂参数：纯色配色设为 none 彻底跳过 GPU 离屏回读，磨砂配色在配色块中覆写 */
@@ -547,7 +547,8 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
     font-size: var(--lt-size);
 }
 
-.mes_text p {
+.mes_text p,
+.mes_reasoning p {
     margin: 0 0 var(--lt-para);
     line-height: var(--lt-line);
     text-wrap: wrap;
@@ -558,7 +559,8 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
     text-align-last: start;
 }
 
-.mes_text p:last-child {
+.mes_text p:last-child,
+.mes_reasoning p:last-child {
     margin-bottom: 0;
 }
 
@@ -706,25 +708,25 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
 
 /* ====== 输入区 ====== */
 #form_sheld {
-    margin: 0;
-    padding: 6px 12px 14px;
+    margin: 0 !important;
+    padding: 0;
 }
 
 #form_sheld > #send_form {
     margin: 0 !important;
-    padding: 8px;
+    padding: 0;
     background-color: var(--lt-panel) !important;
     -webkit-backdrop-filter: var(--lt-backdrop);
     backdrop-filter: var(--lt-backdrop);
     border: 1px solid var(--lt-hair) !important;
-    border-radius: 27px;
-    box-shadow: var(--lt-composer-shadow) !important;
-    align-items: flex-end;
+    border-radius: 18px 18px 0 0;
+    box-shadow: inset 0 1px 0 var(--lt-glass-hi) !important;
+    align-items: center;
     transition: border-color 0.18s var(--lt-ease), box-shadow 0.18s var(--lt-ease);
 }
 
 #form_sheld > #send_form[data-composer-draft-wrap] {
-    border-radius: 24px;
+    border-radius: 18px 18px 0 0;
 }
 
 #form_sheld > #send_form:has(#send_textarea:focus-visible) {
@@ -735,12 +737,12 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
 
 #nonQRFormItems {
     min-width: 0;
-    align-items: flex-end;
-    column-gap: 6px;
+    align-items: center;
+    column-gap: 4px;
 }
 
 #send_form[data-composer-draft-wrap] > #nonQRFormItems {
-    row-gap: 8px;
+    row-gap: 4px;
     padding-bottom: 0;
 }
 
@@ -748,14 +750,20 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
     background: transparent !important;
     border: 0 !important;
     box-shadow: none !important;
-    resize: none;
-    clip-path: none;
+    box-sizing: border-box !important;
+    resize: none !important;
     min-width: 0;
     flex: 1 1 0;
     min-height: 36px;
     height: auto;
     line-height: 22px;
     padding: 7px 8px;
+}
+
+/* 平时去掉原生进度条用的 clip-path，避免顶边 5px 被裁导致文字垂直偏下、换行跳动 */
+#form_sheld:not(.isExecutingCommandsFromChatInput) #send_textarea {
+    clip-path: none !important;
+    border-top: 0 !important;
 }
 
 #form_sheld.isExecutingCommandsFromChatInput #send_textarea {
@@ -768,18 +776,18 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
 }
 
 #send_form[data-composer-draft-wrap] #send_textarea {
-    min-height: 32px;
-    padding: 6px 12px 4px;
+    min-height: 44px;
+    padding: 6px 11px 2px 11px;
 }
 
 /* 按钮：小圆钮，悬停有底色 */
 #leftSendForm,
 #rightSendForm {
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     flex-wrap: nowrap;
     flex-shrink: 0;
-    align-self: flex-end;
+    align-self: center;
     padding-inline: 0;
 }
 
@@ -789,8 +797,8 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
 
 #leftSendForm > div,
 #rightSendForm > div:not(.mes_stop) {
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
     border-radius: 50%;
     font-size: 16px;
     color: var(--lt-dim);
@@ -817,8 +825,8 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
 }
 
 #send_form #mes_stop {
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
     border-radius: 50%;
     font-size: 15px;
     padding: 0;
@@ -856,13 +864,21 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
     text-align: left;
 }
 
-/* 纯色模式下桌面聊天列两侧加 1px 细边收口，延展至悬浮输入区下方 */
-@media screen and (min-width: 1001px) {
-    body:not(.movingUI) #sheld {
-        height: calc(var(--doc-height) - var(--topBarBlockSize));
-        max-height: calc(var(--doc-height) - var(--topBarBlockSize));
-    }
+/* 全端撑满视口：贴顶栏下沿到底部，不留额外缝隙 */
+body:not(.movingUI):not(.waifuMode):not(.luker-immersive-mode) #sheld {
+    top: var(--topBarBlockSize) !important;
+    height: calc(var(--doc-height) - var(--topBarBlockSize)) !important;
+    max-height: calc(var(--doc-height) - var(--topBarBlockSize)) !important;
+}
 
+#chat {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+}
+
+/* 桌面端：聊天列 1px 细边收口 + 贴底零底缝输入栏，单行垂直居中、换行与下方按钮对齐 */
+@media screen and (min-width: 1001px) {
     #chat,
     #form_sheld {
         border-left: 1px solid var(--lt-chat-edge);
@@ -870,47 +886,210 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
     }
 
     #form_sheld {
+        margin: 0 !important;
+        padding: 0 !important;
         background-color: var(--SmartThemeChatTintColor);
     }
-}
 
-/* 手机：输入框离边 8px，按钮触控目标更大，角上按钮与圆角同心 */
-@media screen and (max-width: 1000px) {
-    #form_sheld {
-        padding: 4px 8px max(8px, env(safe-area-inset-bottom, 0px)) !important;
-    }
-
-    #form_sheld > #send_form {
-        padding: 6px;
-        border-radius: 28px;
-    }
-
+    #form_sheld > #send_form,
     #form_sheld > #send_form[data-composer-draft-wrap] {
-        border-radius: 24px;
+        margin: 0 !important;
+        padding: 0 !important;
+        border-bottom: 0 !important;
+        border-radius: 18px 18px 0 0 !important;
+    }
+
+    #send_form > #qr--bar,
+    #send_form > #catgod-oracle-qrbar {
+        padding: 4px 10px 0 !important;
+        margin: 0 !important;
+    }
+
+    #nonQRFormItems {
+        padding: 4px 6px !important;
+        align-items: center;
+        column-gap: 4px;
+    }
+
+    #leftSendForm,
+    #rightSendForm {
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+        align-self: center;
     }
 
     #send_textarea {
-        min-height: 40px;
-        padding: 9px 8px;
-        line-height: 22px;
+        min-width: 0;
+        flex: 1 1 0;
+        min-height: 36px !important;
+        height: 36px;
+        padding: 7px 6px !important;
+        line-height: 22px !important;
+    }
+
+    #send_form[data-composer-draft-wrap] > #nonQRFormItems {
+        flex-wrap: wrap;
+        row-gap: 4px;
+        align-items: center;
     }
 
     #send_form[data-composer-draft-wrap] #send_textarea {
-        min-height: 34px;
-        padding: 8px 12px 4px;
+        order: 0;
+        flex: 1 0 100%;
+        width: 100%;
+        padding: 6px 11px 2px 11px !important;
+        min-height: 44px !important;
+        height: auto;
+        line-height: 22px !important;
+    }
+
+    #send_form[data-composer-draft-wrap] :is(#leftSendForm, #rightSendForm) {
+        width: unset;
+        flex-wrap: nowrap;
+        align-self: center;
+    }
+
+    #send_form[data-composer-draft-wrap] #rightSendForm {
+        margin-left: auto;
+    }
+}
+
+/* 手机与折叠屏（横竖屏/外屏/分屏）：消除 PWA 双重安全区留白，贴底满屏并配更圆润的大 R 角 */
+@media screen and (max-width: 1000px) {
+    #top-bar {
+        width: 100dvw !important;
+        left: 0 !important;
+    }
+
+    body:not(.movingUI):not(.waifuMode) #sheld,
+    body.PWA:not(.movingUI):not(.waifuMode) #sheld {
+        width: 100dvw !important;
+        max-width: 100dvw !important;
+        left: 0 !important;
+        right: 0 !important;
+        margin: 0 !important;
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
+        padding-left: env(safe-area-inset-left, 0px) !important;
+        padding-right: env(safe-area-inset-right, 0px) !important;
+    }
+
+    /* 仅由 #form_sheld 单独控制底边距，消除 iOS PWA 双重 34px 底部留白 */
+    #form_sheld {
+        margin: 0 !important;
+        padding: 4px 8px clamp(6px, calc(env(safe-area-inset-bottom, 0px) * 0.26), 10px) !important;
+    }
+
+    #form_sheld > #send_form {
+        margin: 0 !important;
+        padding: 6px 9px !important;
+        border: 1px solid var(--lt-hair) !important;
+        border-radius: 36px !important;
+        box-shadow: var(--lt-composer-shadow) !important;
+        align-items: center;
+    }
+
+    #send_form > #qr--bar,
+    #send_form > #catgod-oracle-qrbar {
+        padding: 2px 12px 2px !important;
+        margin: 0 !important;
+    }
+
+    #nonQRFormItems {
+        min-width: 0;
+        align-items: center;
+        column-gap: 4px;
+    }
+
+    #send_textarea {
+        min-width: 0;
+        flex: 1 1 0;
+        min-height: 38px !important;
+        height: 38px;
+        padding: 8px 6px !important;
+        line-height: 22px !important;
     }
 
     #leftSendForm,
     #rightSendForm {
         gap: 2px;
+        flex-wrap: nowrap;
+        flex-shrink: 0;
+        align-self: center;
     }
 
     #leftSendForm > div,
     #rightSendForm > div:not(.mes_stop),
     #send_form #mes_stop {
-        width: 40px;
-        height: 40px;
-        font-size: 18px;
+        width: 38px;
+        height: 38px;
+        font-size: 17px;
+    }
+
+    /* 长草稿换行展开态：保持大 R 角，首行文字与下方 ••• / ↑ 图标基线严格对齐 */
+    #form_sheld > #send_form[data-composer-draft-wrap] {
+        border-radius: 30px !important;
+    }
+
+    #send_form[data-composer-draft-wrap] > #nonQRFormItems {
+        flex-wrap: wrap;
+        row-gap: 4px;
+        align-items: center;
+    }
+
+    #send_form[data-composer-draft-wrap] #send_textarea {
+        order: 0;
+        flex: 1 0 100%;
+        width: 100%;
+        min-height: 44px !important;
+        height: auto;
+        padding: 8px 15px 2px 15px !important;
+        line-height: 22px !important;
+    }
+
+    #send_form[data-composer-draft-wrap] :is(#leftSendForm, #rightSendForm) {
+        width: unset;
+        flex-wrap: nowrap;
+        align-self: center;
+    }
+
+    #send_form[data-composer-draft-wrap] #rightSendForm {
+        margin-left: auto;
+    }
+}
+
+/* 手机竖屏 / 窄屏 / 分屏（<= 520px）：匹配 32px / 28px 大 R 角与紧凑边距 */
+@media screen and (max-width: 520px) {
+    #form_sheld {
+        padding: 4px 6px clamp(6px, calc(env(safe-area-inset-bottom, 0px) * 0.26), 10px) !important;
+    }
+
+    #form_sheld > #send_form {
+        padding: 6px 8px !important;
+        border-radius: 32px !important;
+    }
+
+    #send_textarea {
+        min-height: 36px !important;
+        height: 36px;
+        padding: 7px 6px !important;
+        line-height: 22px !important;
+    }
+
+    #leftSendForm > div,
+    #rightSendForm > div:not(.mes_stop),
+    #send_form #mes_stop {
+        width: 36px;
+        height: 36px;
+        font-size: 16px;
+    }
+
+    #form_sheld > #send_form[data-composer-draft-wrap] {
+        border-radius: 28px !important;
+    }
+
+    #send_form[data-composer-draft-wrap] #send_textarea {
+        padding: 7px 14px 2px 14px !important;
     }
 }
 
@@ -1209,21 +1388,21 @@ body.no-blur #shadow_select_chat_popup {
     #select_chat_popup {
         -webkit-backdrop-filter: none !important;
         backdrop-filter: none !important;
-        background-color: color-mix(in srgb, var(--lt-surface) 94%, transparent) !important;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28) !important;
+        background-color: var(--lt-drawer-mobile-bg, color-mix(in srgb, var(--lt-surface) 94%, transparent)) !important;
+        box-shadow: var(--lt-shadow-mobile, 0 8px 24px rgba(0, 0, 0, 0.28)) !important;
         contain: layout style;
     }
 
     /* Do not set contain:layout on dialog.popup so position:fixed #toast-container
      * descendants stay viewport-anchored when reparented into open modal dialogs. */
     dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader)) {
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28) !important;
+        box-shadow: var(--lt-shadow-mobile, 0 8px 24px rgba(0, 0, 0, 0.28)) !important;
     }
 
     dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader))::before {
         -webkit-backdrop-filter: none !important;
         backdrop-filter: none !important;
-        background-color: color-mix(in srgb, var(--lt-surface) 94%, transparent) !important;
+        background-color: var(--lt-drawer-mobile-bg, color-mix(in srgb, var(--lt-surface) 94%, transparent)) !important;
     }
 
     dialog::backdrop,
@@ -1259,12 +1438,13 @@ body.no-blur #shadow_select_chat_popup {
     --lt-bubble: 100%;
 }
 
-body::before {
+#bg1::after {
     content: "";
     display: var(--lt-scene-display);
-    position: fixed;
+    position: absolute;
     inset: 0;
-    z-index: -2;
+    width: 100%;
+    height: 100%;
     pointer-events: none;
     contain: strict;
     transform: translateZ(0);

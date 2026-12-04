@@ -188,49 +188,104 @@ async function namedDocsFromRepo(handle, bucket) {
     });
 }
 
-async function loadThemesForSettings(handle, { includeContents = true, selectedThemeName = '' } = {}) {
+async function loadThemesForSettings(handle, { includeContents = true, selectedThemeName = '', selectedThemeSource = undefined } = {}) {
+    const builtinNames = listBuiltinThemeNames();
+    const builtinSet = new Set(builtinNames);
+    const normalizedSource = selectedThemeSource === 'builtin' || selectedThemeSource === 'user'
+        ? selectedThemeSource
+        : undefined;
+
     if (includeContents) {
-        const byName = new Map();
-        for (const builtinTheme of listBuiltinThemes()) {
-            byName.set(builtinTheme.name, builtinTheme);
-        }
+        const builtinThemes = listBuiltinThemes();
         const userThemes = await namedDocsFromRepo(handle, 'themes');
+        const userNameSet = new Set();
+        const combined = [];
         for (const userTheme of userThemes) {
-            if (userTheme?.name && !byName.has(userTheme.name)) {
-                byName.set(userTheme.name, userTheme);
+            if (userTheme?.name) {
+                userNameSet.add(userTheme.name);
+                // Preserve exact user doc shape when non-colliding (legacy callers
+                // expect unmodified user docs), while tagging colliding entries so
+                // consumers can distinguish user vs built-in explicitly.
+                if (builtinSet.has(userTheme.name)) {
+                    combined.push({ ...userTheme, source: 'user', builtin: false });
+                } else {
+                    combined.push(userTheme);
+                }
             }
         }
-        return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+        for (const builtinTheme of builtinThemes) {
+            combined.push({ ...builtinTheme, source: 'builtin', builtin: true });
+        }
+        combined.sort((a, b) => {
+            const cmp = a.name.localeCompare(b.name);
+            if (cmp !== 0) return cmp;
+            return (a.builtin ? 1 : 0) - (b.builtin ? 1 : 0);
+        });
+        const userNames = [...userNameSet].sort((a, b) => a.localeCompare(b));
+        const allNames = [...new Set([...builtinNames, ...userNames])].sort((a, b) => a.localeCompare(b));
+        return {
+            themes: combined,
+            theme_directory: { names: allNames, builtin: builtinNames, user: userNames },
+        };
     }
 
-    const builtinNames = new Set(listBuiltinThemeNames());
     const userEntries = await getNamedDocRepo().list(handle, 'themes');
-    const allNames = new Set(builtinNames);
+    const userNameSet = new Set();
     for (const entry of userEntries) {
         const name = entry?.key?.name;
         if (typeof name === 'string' && name.length > 0) {
-            allNames.add(name);
+            userNameSet.add(name);
         }
     }
-    const sortedNames = [...allNames].sort((a, b) => a.localeCompare(b));
+    const userNames = [...userNameSet].sort((a, b) => a.localeCompare(b));
+    const allNames = [...new Set([...builtinNames, ...userNames])].sort((a, b) => a.localeCompare(b));
+
     let selectedDoc = null;
-    if (typeof selectedThemeName === 'string' && selectedThemeName && allNames.has(selectedThemeName)) {
-        if (isBuiltinThemeName(selectedThemeName)) {
-            selectedDoc = getBuiltinTheme(selectedThemeName);
-        } else {
+    let resolvedSelectedSource = null;
+    if (typeof selectedThemeName === 'string' && selectedThemeName) {
+        const wantUser = normalizedSource === 'user'
+            || (!normalizedSource && userNameSet.has(selectedThemeName));
+        const wantBuiltin = normalizedSource === 'builtin'
+            || (!normalizedSource && !wantUser && isBuiltinThemeName(selectedThemeName));
+
+        if (wantUser && userNameSet.has(selectedThemeName)) {
             const readResult = await getNamedDocRepo().read(handle, 'themes', selectedThemeName);
             const raw = readResult.exists && readResult.valid ? readResult.value : null;
             if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-                selectedDoc = typeof raw.name === 'string' && raw.name ? raw : { ...raw, name: selectedThemeName };
+                const stamped = typeof raw.name === 'string' && raw.name ? raw : { ...raw, name: selectedThemeName };
+                selectedDoc = { ...stamped, source: 'user', builtin: false };
+                resolvedSelectedSource = 'user';
+            }
+        } else if (wantBuiltin && isBuiltinThemeName(selectedThemeName)) {
+            const builtin = getBuiltinTheme(selectedThemeName);
+            if (builtin) {
+                selectedDoc = { ...builtin, source: 'builtin', builtin: true };
+                resolvedSelectedSource = 'builtin';
             }
         }
     }
-    return sortedNames.map((name) => {
-        if (selectedDoc && name === selectedThemeName) {
-            return selectedDoc;
+
+    const themes = [];
+    for (const name of allNames) {
+        if (userNameSet.has(name)) {
+            if (selectedDoc && name === selectedThemeName && resolvedSelectedSource === 'user') {
+                themes.push(selectedDoc);
+            } else {
+                themes.push({ name, source: 'user', builtin: false, _summary: true });
+            }
         }
-        return { name, builtin: builtinNames.has(name), _summary: true };
-    });
+        if (builtinSet.has(name)) {
+            if (selectedDoc && name === selectedThemeName && resolvedSelectedSource === 'builtin') {
+                themes.push(selectedDoc);
+            } else {
+                themes.push({ name, source: 'builtin', builtin: true, _summary: true });
+            }
+        }
+    }
+    return {
+        themes,
+        theme_directory: { names: allNames, builtin: builtinNames, user: userNames },
+    };
 }
 
 async function loadOrInitializeSettings(request) {
@@ -322,9 +377,11 @@ export async function buildSettingsResponse(request, { includePresetContents = t
     const world_names = await getWorldInfoRepo().listNames(handle);
 
     const selectedThemeName = parsedSettings?.power_user?.theme;
-    const themes = await loadThemesForSettings(handle, {
+    const selectedThemeSource = parsedSettings?.power_user?.theme_source;
+    const { themes, theme_directory } = await loadThemesForSettings(handle, {
         includeContents: includeThemeContents,
         selectedThemeName,
+        selectedThemeSource,
     });
     const movingUIPresets = await namedDocsFromRepo(handle, 'movingUI');
     const quickReplyPresets = includeQuickReplyPresets
@@ -374,6 +431,7 @@ export async function buildSettingsResponse(request, { includePresetContents = t
             : retainSelectedPresetContents(textgenerationwebui_presets, textgenerationwebui_preset_names, selectedTextGenPreset),
         textgenerationwebui_preset_names,
         themes,
+        theme_directory,
         movingUIPresets,
         quickReplyPresets,
         instruct,

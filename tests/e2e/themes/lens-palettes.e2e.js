@@ -53,14 +53,6 @@ async function selectTheme(page, themeName) {
     await closeUserSettingsDrawerIfOpen(page);
 }
 
-async function openOptionsMenu(page) {
-    const options = page.locator('#options');
-    if (!(await options.isVisible())) {
-        await page.locator('#options_button').click();
-    }
-    await expect(options).toBeVisible();
-}
-
 test('Lens theme declarative palettes switch styles, persist across reload, sync native bars, and clean up on theme switch', async ({ page }) => {
     await installNativeBarSpies(page);
     await page.emulateMedia({ colorScheme: 'dark' });
@@ -91,22 +83,23 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
     await page.emulateMedia({ colorScheme: 'dark' });
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themePalette)).toBe('night');
 
-    // Night ambient layer sits behind #bg1 so user background images remain visible
-    const layerOrder = await page.evaluate(() => {
-        const before = getComputedStyle(document.body, '::before');
-        const bg1 = getComputedStyle(document.getElementById('bg1'));
+    // Night ambient glow renders on #bg1::after with pointer-events disabled
+    const ambientGlow = await page.evaluate(() => {
+        const after = getComputedStyle(document.getElementById('bg1'), '::after');
         return {
-            beforeDisplay: before.display,
-            beforeZIndex: Number(before.zIndex),
-            bg1ZIndex: Number(bg1.zIndex),
+            display: after.display,
+            pointerEvents: after.pointerEvents,
         };
     });
-    expect(layerOrder.beforeDisplay).toBe('block');
-    expect(layerOrder.beforeZIndex).toBeLessThan(layerOrder.bg1ZIndex);
+    expect(ambientGlow.display).not.toBe('none');
+    expect(ambientGlow.pointerEvents).toBe('none');
 
-    // Open #options menu and verify 5 palette radios
-    await openOptionsMenu(page);
-    const strip = page.locator('#theme-palette-strip');
+    // Open User Settings drawer and verify 5 palette radios in #theme-palette-row (no strip left in #options)
+    await expect(page.locator('#options #theme-palette-strip')).toHaveCount(0);
+    await openUserSettingsDrawer(page);
+    const paletteRow = page.locator('#theme-palette-row');
+    await expect(paletteRow).toBeVisible();
+    const strip = paletteRow.locator('#theme-palette-strip');
     await expect(strip).toBeVisible();
     const radios = strip.locator('[role="radio"]');
     await expect(radios).toHaveCount(5);
@@ -132,18 +125,18 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
     expect(Number(mistRgb[2])).toBeGreaterThan(200);
     expect(Number(mistRgb[3])).toBeGreaterThan(200);
 
-    // Click Paper (flat warm light, 0 backdrop blur, no ambient layer)
+    // Click Paper (flat warm light, 0 backdrop blur, no ambient glow on #bg1::after)
     await strip.locator('[data-mode="paper"]').click();
     await expect.poll(() => page.evaluate(() => ({
         palette: document.documentElement.dataset.themePalette,
         meta: document.querySelector('meta[name="theme-color"]')?.getAttribute('content'),
-        beforeDisplay: getComputedStyle(document.body, '::before').display,
+        afterDisplay: getComputedStyle(document.getElementById('bg1'), '::after').display,
         topBarBlur: getComputedStyle(document.getElementById('top-bar')).backdropFilter,
         lastAndroid: window.__androidBarCalls.at(-1),
     }))).toEqual({
         palette: 'paper',
         meta: '#efece5',
-        beforeDisplay: 'none',
+        afterDisplay: 'none',
         topBarBlur: 'none',
         lastAndroid: ['#efece5', '#efece5'],
     });
@@ -180,7 +173,7 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
         lastAndroid: ['#0f1219', '#0f1219'],
     });
 
-    // Switch away to Azure: strip hides, attributes clear, and meta + Android receive Azure's blur tint (not stale #333)
+    // Switch away to Azure: palette row hides, attributes clear, and meta + Android receive Azure's blur tint (not stale #333)
     await selectTheme(page, 'Azure');
     await expect.poll(() => page.evaluate(() => ({
         active: document.documentElement.classList.contains('theme-palettes-active'),
@@ -194,8 +187,8 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
         lastAndroid: ['rgba(23, 30, 33, 0.61)', 'rgba(23, 30, 33, 0.61)'],
     });
 
-    await openOptionsMenu(page);
-    await expect(page.locator('#theme-palette-strip')).toBeHidden();
+    await openUserSettingsDrawer(page);
+    await expect(page.locator('#theme-palette-row')).toBeHidden();
 });
 
 test('imported themes honor declarative palettes without leaking palettes from Lens', async ({ page }) => {
@@ -251,11 +244,11 @@ test('imported themes honor declarative palettes without leaking palettes from L
         meta: 'rgba(18, 24, 32, 1)',
     });
 
-    // Selecting Dual Tone renders its own 2-button strip (no Auto) and switches cleanly
+    // Selecting Dual Tone renders its own 2-button palette row (no Auto) inside User Settings and switches cleanly
     await page.locator('#themes').selectOption('Dual Tone');
-    await closeUserSettingsDrawerIfOpen(page);
-    await openOptionsMenu(page);
-    const strip = page.locator('#theme-palette-strip');
+    const paletteRow = page.locator('#theme-palette-row');
+    await expect(paletteRow).toBeVisible();
+    const strip = paletteRow.locator('#theme-palette-strip');
     await expect(strip).toBeVisible();
     await expect(strip.locator('[role="radio"]')).toHaveCount(2);
 
@@ -273,27 +266,23 @@ test('imported themes honor declarative palettes without leaking palettes from L
     });
 });
 
-test('palette strip stays within viewport and mobile drawers disable backdrop blur on narrow screens', async ({ page }) => {
+test('palette row stays within viewport and mobile drawers disable backdrop blur on narrow screens', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await awaitMainUI(page, server.baseURL);
     await selectTheme(page, 'Lens');
 
-    // Open User Settings drawer on mobile and confirm full-screen drawer disables blur
+    // Open User Settings drawer on mobile, confirm full-screen drawer disables blur, and verify every palette radio fits inside drawer and viewport
     await openUserSettingsDrawer(page);
-    const drawerBlur = await page.evaluate(() => {
-        const drawer = document.querySelector('#user-settings-block')?.closest('.drawer-content');
-        return drawer ? getComputedStyle(drawer).backdropFilter : null;
-    });
-    expect(drawerBlur).toBe('none');
-    await closeUserSettingsDrawerIfOpen(page);
+    const paletteRow = page.locator('#theme-palette-row');
+    await expect(paletteRow).toBeVisible();
+    await paletteRow.scrollIntoViewIfNeeded();
 
-    // Open #options menu and verify every palette radio fits inside #options and viewport
-    await openOptionsMenu(page);
     const layout = await page.evaluate(() => {
-        const options = document.getElementById('options');
-        const strip = document.getElementById('theme-palette-strip');
-        const optionsRect = options.getBoundingClientRect();
-        const stripRect = strip.getBoundingClientRect();
+        const drawer = document.querySelector('#user-settings-block')?.closest('.drawer-content');
+        const row = document.getElementById('theme-palette-row');
+        const strip = row.querySelector('#theme-palette-strip');
+        const drawerRect = drawer.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
         const items = Array.from(strip.querySelectorAll('[role="radio"]')).map((btn) => {
             const r = btn.getBoundingClientRect();
             const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -301,27 +290,33 @@ test('palette strip stays within viewport and mobile drawers disable backdrop bl
                 mode: btn.dataset.mode,
                 width: r.width,
                 height: r.height,
+                left: r.left,
+                right: r.right,
                 hitOk: Boolean(hit && btn.contains(hit)),
             };
         });
         return {
+            drawerBlur: getComputedStyle(drawer).backdropFilter,
             viewportWidth: window.innerWidth,
-            optionsLeft: optionsRect.left,
-            optionsRight: optionsRect.right,
-            stripLeft: stripRect.left,
-            stripRight: stripRect.right,
+            drawerLeft: drawerRect.left,
+            drawerRight: drawerRect.right,
+            rowLeft: rowRect.left,
+            rowRight: rowRect.right,
             items,
         };
     });
 
-    expect(layout.optionsLeft).toBeGreaterThanOrEqual(0);
-    expect(layout.optionsRight).toBeLessThanOrEqual(layout.viewportWidth);
-    expect(layout.stripLeft).toBeGreaterThanOrEqual(layout.optionsLeft - 1);
-    expect(layout.stripRight).toBeLessThanOrEqual(layout.optionsRight + 1);
+    expect(layout.drawerBlur).toBe('none');
+    expect(layout.drawerLeft).toBeGreaterThanOrEqual(0);
+    expect(layout.drawerRight).toBeLessThanOrEqual(layout.viewportWidth + 1);
+    expect(layout.rowLeft).toBeGreaterThanOrEqual(layout.drawerLeft - 1);
+    expect(layout.rowRight).toBeLessThanOrEqual(layout.drawerRight + 1);
     expect(layout.items).toHaveLength(5);
     for (const item of layout.items) {
         expect(item.width).toBeGreaterThan(0);
         expect(item.height).toBeGreaterThanOrEqual(40);
+        expect(item.left).toBeGreaterThanOrEqual(0);
+        expect(item.right).toBeLessThanOrEqual(layout.viewportWidth + 1);
         expect(item.hitOk).toBe(true);
     }
 });
@@ -407,12 +402,21 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     expect(derivedOnDisk.builtin_stylesheet).toBeUndefined();
     expect(derivedOnDisk.custom_css.length).toBeGreaterThan(10000);
 
-    // Edit Custom CSS via real CodeMirror input -> writes via /api/themes/patch, NEVER settings.json
-    const patchPromise = page.waitForResponse((res) => res.url().includes('/api/themes/patch') && res.status() === 200);
+    // Edit Custom CSS via real CodeMirror input -> stays as an unsaved local draft until explicitly saved
     const markerRule = '\n/* e2e-marker */ #send_form { --e2e-theme-patch: 42px; }';
     const currentCss = await readCodeEditorText(customCssEditor);
     await replaceCodeEditorText(page, customCssEditor, currentCss + markerRule);
-    await patchPromise;
+    await page.waitForTimeout(500);
+
+    await expect(page.locator('#customCSS_draft_notice')).toBeVisible();
+    const unpatchedOnDisk = JSON.parse(fs.readFileSync(derivedPath, 'utf8'));
+    expect(unpatchedOnDisk.custom_css).not.toContain('--e2e-theme-patch: 42px;');
+
+    // Explicitly save the draft via the draft notice primary button -> writes via /api/themes/save, NEVER settings.json
+    const savePromise = page.waitForResponse((res) => res.url().includes('/api/themes/save') && res.status() === 200);
+    await page.locator('#customCSS_draft_primary_btn').click();
+    await savePromise;
+    await expect(page.locator('#customCSS_draft_notice')).toBeHidden();
 
     const updatedOnDisk = JSON.parse(fs.readFileSync(derivedPath, 'utf8'));
     expect(updatedOnDisk.custom_css).toContain('--e2e-theme-patch: 42px;');
@@ -432,12 +436,71 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     await page.locator('.popup-button-ok').click();
     await expect(page.locator('#themes')).toHaveValue('Lens Independent Fork');
 
-    const forkPatchPromise = page.waitForResponse((res) => res.url().includes('/api/themes/patch') && res.status() === 200);
     await replaceCodeEditorText(page, customCssEditor, '/* fork only */ #send_form { --e2e-fork-only: 99px; }');
-    await forkPatchPromise;
+    await expect(page.locator('#customCSS_draft_notice')).toBeVisible();
+    const forkSavePromise = page.waitForResponse((res) => res.url().includes('/api/themes/save') && res.status() === 200);
+    await page.locator('#customCSS_draft_primary_btn').click();
+    await forkSavePromise;
 
     // Original user theme must remain completely untouched
     const originalAfterForkEdit = JSON.parse(fs.readFileSync(derivedPath, 'utf8'));
     expect(originalAfterForkEdit.custom_css).toContain('--e2e-theme-patch: 42px;');
     expect(originalAfterForkEdit.custom_css).not.toContain('--e2e-fork-only');
+});
+
+test('Reading & Appearance drawer toggles minimal mode cleanly without overwriting fast_ui_mode in settings.json', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await awaitMainUI(page, server.baseURL);
+    await selectTheme(page, 'Lens');
+    await openUserSettingsDrawer(page);
+
+    // Ensure Night palette is active so #bg1::after ambient glow is visible before minimal mode
+    await page.locator('#theme-palette-row [data-mode="night"]').click();
+    await expect.poll(() => page.evaluate(() => ({
+        palette: document.documentElement.dataset.themePalette,
+        afterDisplay: getComputedStyle(document.getElementById('bg1'), '::after').display,
+    }))).toEqual({
+        palette: 'night',
+        afterDisplay: 'block',
+    });
+
+    // Expand Reading & Appearance drawer and toggle minimal mode ON
+    const appearanceDrawer = page.locator('#theme-appearance-drawer');
+    await expect(appearanceDrawer).toBeVisible();
+    await appearanceDrawer.locator('.inline-drawer-toggle').click();
+
+    const minimalCheckbox = page.locator('#ui_minimal_mode');
+    await expect(minimalCheckbox).toBeVisible();
+    await minimalCheckbox.check();
+
+    await expect.poll(() => page.evaluate(() => ({
+        minimalAttr: document.documentElement.getAttribute('data-ui-minimal'),
+        afterDisplay: getComputedStyle(document.getElementById('bg1'), '::after').display,
+    }))).toEqual({
+        minimalAttr: 'true',
+        afterDisplay: 'none',
+    });
+
+    // Confirm override persists to settings.json without clobbering fast_ui_mode
+    const settingsPath = path.join(server.dataRoot, 'default-user', 'settings.json');
+    await expect.poll(() => {
+        const persisted = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        return {
+            minimalOverride: persisted.power_user?.theme_overrides?.Lens?.minimal_mode ?? null,
+            fastUiMode: persisted.power_user?.fast_ui_mode ?? null,
+        };
+    }, { timeout: 5000 }).toEqual({
+        minimalOverride: true,
+        fastUiMode: false,
+    });
+
+    // Toggle minimal mode OFF and verify clean restoration
+    await minimalCheckbox.uncheck();
+    await expect.poll(() => page.evaluate(() => ({
+        minimalAttr: document.documentElement.getAttribute('data-ui-minimal'),
+        afterDisplay: getComputedStyle(document.getElementById('bg1'), '::after').display,
+    }))).toEqual({
+        minimalAttr: null,
+        afterDisplay: 'block',
+    });
 });

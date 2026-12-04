@@ -101,7 +101,7 @@
     /*base variable calculated in rems*/
     --fontScale: 1;
     --mainFontSize: calc(var(--fontScale) * 15px);
-    --mainFontFamily: "Noto Sans", sans-serif;
+    --mainFontFamily: var(--luker-user-font, "Noto Sans", sans-serif);
     --monoFontFamily: 'Noto Sans Mono', 'Courier New', Consolas, monospace;
 
     /* base variable for blur strength slider calculations */
@@ -399,7 +399,7 @@ input[type='checkbox']:focus-visible {
 .mes_text p,
 .mes_reasoning p {
     margin-top: 0;
-    margin-bottom: 10px;
+    margin-bottom: var(--luker-reading-para-spacing, 10px);
 }
 
 .mes_text p:last-child,
@@ -1698,13 +1698,14 @@ body.hideAllSwipeButtons :is(.swipe_left, .swipe_right),
 
 .mes_text,
 .mes_reasoning {
-    font-weight: 500;
-    line-height: calc(var(--mainFontSize) + .5rem);
+    font-weight: var(--luker-reading-weight, 500);
+    line-height: var(--luker-reading-line-height, calc(var(--mainFontSize) + .5rem));
     max-width: 100%;
     overflow-wrap: anywhere;
 }
 
 .mes_text {
+    font-size: var(--luker-reading-size, inherit);
     padding-left: 0;
     padding-top: 5px;
     padding-bottom: 5px;
