@@ -45,7 +45,7 @@ function hasConfiguredSecret(ctx, key) {
     return Boolean(val);
 }
 
-function hasStatusbarTagFiltered(ext) {
+export function hasStatusbarTagFiltered(ext) {
     const raw = ext?.memory_lens?.tagFilter;
     if (!raw || raw.enabled === false || !Array.isArray(raw.presets) || !raw.presets.length) return false;
     const cur = raw.presets.find(p => p && p.id === raw.active) || raw.presets[0];
@@ -483,6 +483,8 @@ export function describeModuleSimplePresets(ctx) {
 export const SIMPLE_PRESET_BUNDLES = Object.freeze([
     {
         id: 'pure-chat',
+        expect: { memory: 'off', search: 'off', sd: 'off', orch: 'off' },
+        onModules: [],
         title: () => i18n('Pure Chat'),
         desc: () => i18n('Chat only with zero background calls — fastest replies and zero extra token cost.'),
         badge: () => i18n('Zero extra cost'),
@@ -515,6 +517,8 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
     },
     {
         id: 'long-story-memory',
+        expect: { memory: 'on', filter: 'plain', search: 'off', sd: 'off', orch: 'off' },
+        onModules: ['memory'],
         title: () => i18n('Long Story Memory'),
         desc: () => i18n('Automatically tracks characters, events, and plot threads so long chats never lose memory.'),
         badge: () => i18n('Recommended'),
@@ -564,6 +568,8 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
     },
     {
         id: 'statusbar-clean-memory',
+        expect: { memory: 'on', filter: 'statusbar', search: 'off', sd: 'off', orch: 'off' },
+        onModules: ['memory'],
         title: () => i18n('Status-Bar Card Setup'),
         desc: () => i18n('Fine memory tracking plus automatic cleanup of status bars, folds, and HTML comments.'),
         badge: () => i18n('Card favorite'),
@@ -613,6 +619,8 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
     },
     {
         id: 'web-research',
+        expect: { memory: 'off', search: 'free-auto', sd: 'off', orch: 'off', fc: true },
+        onModules: ['search_tools'],
         title: () => i18n('Web Research'),
         desc: () => i18n('Looks up real-world facts and news online automatically with zero API key setup.'),
         badge: () => i18n('Light cost'),
@@ -648,6 +656,8 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
     },
     {
         id: 'illustrated-story',
+        expect: { memory: 'on', search: 'off', sd: 'manual-studio', orch: 'off' },
+        onModules: ['memory', 'sd'],
         title: () => i18n('Illustrated Story'),
         desc: () => i18n('Pairs auto story memory with on-demand Drawing Studio tools to illustrate key scenes anytime.'),
         badge: () => i18n('Visual immersive'),
@@ -705,6 +715,8 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
     },
     {
         id: 'all-in-director',
+        expect: { memory: 'managed', search: 'on', sd: 'off', orch: 'director-memory' },
+        onModules: ['memory', 'search_tools', 'orch'],
         title: () => i18n('Full Auto Story Boost'),
         desc: () => i18n('Director team plans scenes ahead with Memory Graph and Web Search while preventing duplicate runs.'),
         badge: () => i18n('High boost'),
@@ -776,4 +788,66 @@ export function applySimplePresetBundle(bundleId, ctx, registry = null) {
     bundle.apply(ctx);
     persistAndNotify(ctx, registry, { emitOrchChanged: true });
     return bundle;
+}
+
+function bundleDimMismatches(bundle, ctx) {
+    const exp = bundle?.expect;
+    if (!exp) return Number.POSITIVE_INFINITY;
+    const ext = ctx?.extensionSettings || {};
+    const mem = matchMemoryQuickTier(ctx);
+    const search = matchSearchSimplePreset(ext.search_tools);
+    const sd = matchSdQuickTier(ctx);
+    const orch = matchOrchQuickTier(ctx);
+    let diff = 0;
+    if (exp.memory === 'off') {
+        if (mem !== 'off') diff++;
+    } else if (exp.memory === 'managed') {
+        if (mem !== 'managed') diff++;
+    } else if (mem === 'off' || mem === 'managed') {
+        diff++;
+    }
+    if (exp.filter && exp.memory !== 'off' && mem !== 'off') {
+        const isStatusbar = hasStatusbarTagFiltered(ext);
+        if ((exp.filter === 'statusbar') !== isStatusbar) diff++;
+    }
+    if (exp.search === 'on') {
+        if (search === 'off') diff++;
+    } else if (search !== exp.search) {
+        diff++;
+    }
+    if (sd !== exp.sd) diff++;
+    if (orch !== exp.orch) diff++;
+    if (exp.fc === true && !ctx?.chatCompletionSettings?.function_calling) diff++;
+    return diff;
+}
+
+/**
+ * 当前设置不完全匹配任何方案时，找出最接近的方案与相差项数（供首页「基于某方案 · 改了 N 项」与备份标签共用）。
+ * @returns {{ id: string, exact: boolean, changed: number } | null}
+ */
+export function nearestSimplePresetBundle(ctx) {
+    if (!ctx?.extensionSettings) return null;
+    const exactId = matchSimplePresetBundle(ctx);
+    if (exactId) return { id: exactId, exact: true, changed: 0 };
+    let best = null;
+    for (const bundle of SIMPLE_PRESET_BUNDLES) {
+        let diff;
+        try {
+            diff = bundleDimMismatches(bundle, ctx);
+        } catch {
+            continue;
+        }
+        if (!Number.isFinite(diff)) continue;
+        if (!best || diff < best.changed) best = { id: bundle.id, exact: false, changed: Math.max(1, diff) };
+    }
+    return best;
+}
+
+/** 「基于「长剧情防遗忘」· 改了 2 项」这类自定义组合说明；完全匹配某方案时返回空串。 */
+export function describeCustomCombo(ctx) {
+    const near = nearestSimplePresetBundle(ctx);
+    if (!near || near.exact) return '';
+    const bundle = SIMPLE_PRESET_BUNDLES.find(b => b.id === near.id);
+    if (!bundle) return '';
+    return i18nFormat('Based on "${0}" · ${1} changed', bundle.title(), near.changed);
 }

@@ -10,6 +10,7 @@
 import { i18n, i18nFormat } from '../i18n.js';
 import {
     SIMPLE_PRESET_BUNDLES,
+    describeCustomCombo,
     describeModuleSimplePresets,
     matchSimplePresetBundle,
     persistAndNotify,
@@ -517,6 +518,9 @@ export function buildSnapshotSummaryTags(payload) {
     if (bundleId) {
         const hit = SIMPLE_PRESET_BUNDLES.find(b => b.id === bundleId);
         if (hit) tags.push(hit.title());
+    } else {
+        const combo = describeCustomCombo(mockCtx);
+        if (combo) tags.push(combo);
     }
 
     const mods = describeModuleSimplePresets(mockCtx);

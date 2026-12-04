@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Change history: everything the workbench wrote to Luker, newest first. Undo
-// functions live only in memory (they close over Luker state); entries from
-// earlier page loads keep their text but can no longer be undone here.
+// functions passed as closures live only in memory; entries recorded with a
+// serializable `undoKind` + `undoData` are undone through a handler registered
+// for that kind, so they stay undoable after a page reload.
 // Persisted list: 'workbench.history.v1' in the storage the caller passes,
 // which is scoped to the signed-in account.
 
@@ -22,9 +23,11 @@ function isQuotaError(err) {
 
 /**
  * @param {{ getItem: Function, setItem: Function, removeItem?: Function } | null} [storage]
- * @param {{ onError?: (error: { type: string, message: string, cause?: unknown }) => void }} [options]
+ * @param {{ onError?: (error: { type: string, message: string, cause?: unknown }) => void, undoHandlers?: Record<string, (data: any, entry: object) => Promise<any>> }} [options]
  */
-export function createHistory(storage = null, { onError = null } = {}) {
+export function createHistory(storage = null, { onError = null, undoHandlers = null } = {}) {
+    const handlers = new Map(Object.entries(undoHandlers && typeof undoHandlers === 'object' ? undoHandlers : {})
+        .filter(([, fn]) => typeof fn === 'function'));
     const undos = new Map();
     const inFlightUndos = new Set();
     const listeners = new Set();
@@ -56,6 +59,8 @@ export function createHistory(storage = null, { onError = null } = {}) {
             reportError('parse', err);
         }
     }
+
+    const hasPersistentUndo = (entry) => Boolean(entry?.undoKind && entry.undoData && handlers.has(entry.undoKind));
 
     const notify = () => {
         for (const fn of [...listeners]) {
@@ -96,20 +101,31 @@ export function createHistory(storage = null, { onError = null } = {}) {
             save();
             return id;
         },
-        canUndo: (id) => undos.has(id) && !inFlightUndos.has(id) && !list.find(e => e.id === id)?.undone,
+        canUndo(id) {
+            if (inFlightUndos.has(id)) return false;
+            const entry = list.find(e => e.id === id);
+            if (!entry || entry.undone) return false;
+            return undos.has(id) || hasPersistentUndo(entry);
+        },
+        isUndoing: (id) => inFlightUndos.has(id),
         async undo(id) {
-            if (inFlightUndos.has(id)) return;
+            if (inFlightUndos.has(id)) return null;
+            const entry = list.find(e => e.id === id);
             const fn = undos.get(id);
-            if (!fn || list.find(e => e.id === id)?.undone) {
+            if (!entry || entry.undone || (!fn && !hasPersistentUndo(entry))) {
                 throw new Error(i18n('This change was made in an earlier session and can no longer be undone here'));
             }
             inFlightUndos.add(id);
             notify();
             try {
-                await fn();
+                const result = fn
+                    ? await fn()
+                    : await handlers.get(entry.undoKind)(entry.undoData, entry);
                 undos.delete(id);
                 list = list.map(e => (e.id === id ? { ...e, undone: true, undoneAt: Date.now() } : e));
+                inFlightUndos.delete(id);
                 save();
+                return result ?? null;
             } catch (err) {
                 inFlightUndos.delete(id);
                 notify();

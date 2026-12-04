@@ -16,15 +16,27 @@ import {
     applySearchSimplePreset,
     applySimplePresetBundle,
     applyTagFilterMode,
+    describeCustomCombo,
+    hasStatusbarTagFiltered,
     matchMemoryQuickTier,
     matchOrchQuickTier,
     matchSdQuickTier,
     matchSearchSimplePreset,
     matchSimplePresetBundle,
+    nearestSimplePresetBundle,
     persistAndNotify,
     syncCheckboxEl,
 } from '../simple-presets.js';
-import { applyConfigPayload, captureConfigPayload } from './config-backups.js';
+import {
+    ALL_MODULE_SETTING_PATHS,
+    MODULE_SETTING_PATHS,
+    captureSettingPaths,
+    checkSimpleSetupHealth,
+    diffSettingCaptures,
+    revertSettingChanges,
+    sameSettingState,
+    syncModuleDomControls,
+} from './setting-paths.js';
 
 const VALID_BUNDLE_IDS = new Set(SIMPLE_PRESET_BUNDLES.map(b => b.id));
 const VALID_MEMORY_TIERS = new Set(['off', 'light', 'balanced', 'fine']);
@@ -336,6 +348,35 @@ const REGEX_SCOPE_LABELS = {
     preset: () => i18n('Preset-scoped'),
 };
 
+/**
+ * 用与修改卡片完全相同的识别函数与文案生成「当前档位」摘要，随概况发给模型，
+ * 保证 AI 文字与卡片读的是同一份状态。
+ */
+export function simpleStateSummary(ctx) {
+    if (!ctx?.extensionSettings) return null;
+    const ext = ctx.extensionSettings;
+    const near = nearestSimplePresetBundle(ctx);
+    const bundle = near ? SIMPLE_PRESET_BUNDLES.find(b => b.id === near.id) : null;
+    const bundleText = !bundle
+        ? i18n('Custom setup')
+        : (near.exact ? bundle.title() : `${i18n('Custom setup')}（${describeCustomCombo(ctx)}）`);
+    const mem = matchMemoryQuickTier(ctx);
+    const search = matchSearchSimplePreset(ext.search_tools);
+    const sd = matchSdQuickTier(ctx);
+    const orch = matchOrchQuickTier(ctx);
+    return {
+        开箱方案: bundleText,
+        记忆图: MEMORY_TIER_LABELS[mem]?.() || mem,
+        记忆图标签过滤: ext.memory_lens?.tagFilter?.enabled === false
+            ? FILTER_MODE_LABELS.off()
+            : (hasStatusbarTagFiltered(ext) ? FILTER_MODE_LABELS['think-and-ui']() : FILTER_MODE_LABELS['think-only']()),
+        联网搜索: SEARCH_TIER_LABELS[search]?.() || search,
+        画图: SD_TIER_LABELS[sd]?.() || sd,
+        编排: ORCH_TIER_LABELS[orch]?.() || orch,
+        函数调用: ctx.chatCompletionSettings?.function_calling ? i18n('On') : i18n('Off'),
+    };
+}
+
 /** 生成单条待确认修改提议的可读描述与前后值对比。 */
 export function describeAskAction(action, ctx = null) {
     if (!action || typeof action !== 'object') {
@@ -586,10 +627,37 @@ function samePresetIdentity(refA, refB) {
  * 前置只读预检：在真正写入任何配置、正则、世界书或预设前校验所有目标均存在且可写，
  * 一旦发现非法项或只读内置预设，立即抛错零污染退出。
  */
+const TIER_KIND_MODULE = Object.freeze({
+    set_memory_tier: 'memory',
+    set_search_tier: 'search_tools',
+    set_sd_tier: 'sd',
+    set_orch_tier: 'orch',
+});
+
+/** 方案失效自检不通过时拒绝套用，避免只生效一半。 */
+function assertSetupHealthy(act, health) {
+    if (act.kind === 'apply_bundle') {
+        const res = health.bundles[act.bundle_id];
+        if (res && !res.ok) {
+            throw new Error(i18nFormat('This setup needs an update before it can be applied (missing: ${0})', res.missing.join(', ')));
+        }
+        return;
+    }
+    const moduleId = TIER_KIND_MODULE[act.kind];
+    if (!moduleId || act.tier === 'off') return;
+    const moduleIds = act.kind === 'set_orch_tier' && act.tier === 'director-memory' ? [moduleId, 'memory'] : [moduleId];
+    const missing = moduleIds.flatMap(id => health.modules[id]?.missing || []);
+    if (missing.length) {
+        throw new Error(i18nFormat('This setup needs an update before it can be applied (missing: ${0})', [...new Set(missing)].join(', ')));
+    }
+}
+
 async function preflightValidateActions(list, ctx) {
     const worldBookCache = new Map();
+    const health = checkSimpleSetupHealth(ctx);
 
     for (const act of list) {
+        if (act && typeof act === 'object') assertSetupHealthy(act, health);
         if (!act || typeof act !== 'object') {
             throw new Error(i18n('Operation failed'));
         }
@@ -681,8 +749,215 @@ async function preflightValidateActions(list, ctx) {
     return worldBookCache;
 }
 
+/** 每类配置型动作执行前后需要对比的设置路径。 */
+const SETTING_PATHS_BY_KIND = Object.freeze({
+    apply_bundle: ALL_MODULE_SETTING_PATHS,
+    set_memory_tier: MODULE_SETTING_PATHS.memory,
+    set_memory_tag_filter: Object.freeze(['ext:memory_lens.tagFilter']),
+    set_search_tier: MODULE_SETTING_PATHS.search_tools,
+    set_sd_tier: MODULE_SETTING_PATHS.sd,
+    set_orch_tier: Object.freeze([...MODULE_SETTING_PATHS.orch, ...MODULE_SETTING_PATHS.memory]),
+});
+
+export const ASK_UNDO_KIND = 'ask-actions';
+const UNDO_DATA_VERSION = 1;
+
+function cloneJson(value) {
+    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function readAuxBindings(ctx) {
+    const cm = ctx?.extensionSettings?.connectionManager || {};
+    return {
+        profileName: String(cm.auxiliaryProfile || ''),
+        presetName: String(cm.auxiliaryPreset || ''),
+    };
+}
+
+async function writeAuxBindings(ctx, payload, registry) {
+    const cmApi = ctx.getExtensionApi?.('connection-manager');
+    if (typeof cmApi?.setAuxiliaryConfig === 'function') {
+        const res = await cmApi.setAuxiliaryConfig(payload);
+        if (res && res.ok === false) {
+            throw new Error(res.error || i18n('Operation failed'));
+        }
+        return;
+    }
+    ctx.extensionSettings = ctx.extensionSettings || {};
+    ctx.extensionSettings.connectionManager = ctx.extensionSettings.connectionManager || {};
+    if (payload.profileName !== undefined) ctx.extensionSettings.connectionManager.auxiliaryProfile = payload.profileName;
+    if (payload.presetName !== undefined) ctx.extensionSettings.connectionManager.auxiliaryPreset = payload.presetName;
+    persistAndNotify(ctx, registry);
+}
+
+function findWorldEntryKey(data, uid) {
+    if (!data || typeof data.entries !== 'object') return '';
+    return Object.keys(data.entries).find(k => Number(data.entries[k]?.uid) === Number(uid))
+        ?? (data.entries[uid] ? String(uid) : '');
+}
+
+function readLatestPresetBody(ctx, ref) {
+    const curLive = ctx.presets?.getLive?.('openai');
+    const curRef = curLive?.ref || ctx.presets?.getSelected?.('openai');
+    if (curLive?.body && samePresetIdentity(curRef, ref)) {
+        return cloneJson(curLive.body);
+    }
+    if (typeof ctx.presets?.getStored === 'function') {
+        const storedSnap = ctx.presets.getStored(ref);
+        if (storedSnap?.body) return cloneJson(storedSnap.body);
+    }
+    return null;
+}
+
 /**
- * 执行用户确认勾选的「问问」修改动作，返回变更明细与一键无损撤回函数。
+ * 按可序列化的改动记录逐条写回「改前值」（刷新页面后同样可用）。
+ * `force = false`：若某项在应用之后又被改过，保留后来的修改并计入 skipped；`force = true` 仅用于执行中途失败的原子回滚。
+ * @returns {Promise<{ restored: number, skipped: number }>}
+ */
+export async function undoAskActionData(undoData, ctx, { registry = null, force = false } = {}) {
+    if (!ctx || typeof ctx !== 'object') {
+        throw new Error(i18n('Luker context is unavailable'));
+    }
+    const records = Array.isArray(undoData?.records) ? undoData.records : [];
+    if (undoData?.version !== UNDO_DATA_VERSION || !records.length) {
+        throw new Error(i18n('This change was made in an earlier session and can no longer be undone here'));
+    }
+    let restored = 0;
+    let skipped = 0;
+    let touchedSettings = false;
+    const errors = [];
+
+    for (const rec of [...records].reverse()) {
+        try {
+            if (rec?.type === 'settings') {
+                const res = revertSettingChanges(ctx, rec.changes, { force });
+                restored += res.restored;
+                skipped += res.skipped.length;
+                if (res.restored > 0) {
+                    touchedSettings = true;
+                    for (const change of rec.changes || []) {
+                        if (String(change.path).startsWith('chat:') && !res.skipped.includes(change.path)) {
+                            const key = String(change.path).slice(5);
+                            const prev = change.before?.exists ? change.before.value : undefined;
+                            syncChatOptionDom(key, Object.hasOwn(CHAT_BOOL_DOM_IDS, key) ? Boolean(prev) : prev);
+                        }
+                    }
+                }
+                continue;
+            }
+            if (rec?.type === 'aux') {
+                const cur = readAuxBindings(ctx);
+                if (!force && (cur.profileName !== rec.after.profileName || cur.presetName !== rec.after.presetName)) {
+                    skipped++;
+                    continue;
+                }
+                await writeAuxBindings(ctx, { ...rec.before }, registry);
+                restored++;
+                continue;
+            }
+            if (rec?.type === 'regex') {
+                if (!ctx.regex?.getScriptsByType || !ctx.regex?.saveScriptsByType) {
+                    throw new Error(i18n('Regex interface is unavailable'));
+                }
+                const scripts = cloneJson(ctx.regex.getScriptsByType(rec.typeCode, { allowedOnly: false }) || []);
+                const target = findRegexScript(scripts, { script_id: rec.scriptId, script_name: rec.scriptName });
+                if (!target) {
+                    skipped++;
+                    continue;
+                }
+                if (!force && Boolean(target.disabled) !== Boolean(rec.afterDisabled)) {
+                    skipped++;
+                    continue;
+                }
+                target.disabled = Boolean(rec.beforeDisabled);
+                await ctx.regex.saveScriptsByType(scripts, rec.typeCode);
+                registry?.notify?.();
+                restored++;
+                continue;
+            }
+            if (rec?.type === 'world') {
+                if (typeof ctx.loadWorldInfo !== 'function' || typeof ctx.saveWorldInfo !== 'function') {
+                    throw new Error(i18n('World book interface is unavailable'));
+                }
+                const data = await ctx.loadWorldInfo(rec.book);
+                const entryKey = findWorldEntryKey(data, rec.uid);
+                if (!entryKey || !data.entries[entryKey]) {
+                    skipped++;
+                    continue;
+                }
+                const next = cloneJson(data);
+                const entry = next.entries[entryKey];
+                let changed = false;
+                if (rec.disable) {
+                    const cur = { exists: Object.hasOwn(entry, 'disable'), value: entry.disable };
+                    if (force || sameSettingState(cur, rec.disable.after)) {
+                        if (rec.disable.before.exists) entry.disable = rec.disable.before.value;
+                        else delete entry.disable;
+                        changed = true;
+                    } else {
+                        skipped++;
+                    }
+                }
+                if (Array.isArray(rec.addedKeys) && rec.addedKeys.length && Array.isArray(entry.key)) {
+                    const drop = new Set(rec.addedKeys.map(k => String(k).toLowerCase()));
+                    const kept = entry.key.filter(k => !drop.has(String(k).toLowerCase()));
+                    if (kept.length !== entry.key.length) {
+                        entry.key = kept;
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    await ctx.saveWorldInfo(rec.book, next, true, { refreshEditor: true });
+                    registry?.notify?.();
+                    restored++;
+                }
+                continue;
+            }
+            if (rec?.type === 'preset') {
+                if (typeof ctx.presets?.save !== 'function') {
+                    throw new Error(i18n('Failed to save the preset'));
+                }
+                const latestBody = readLatestPresetBody(ctx, rec.ref);
+                if (!latestBody) {
+                    throw new Error(i18n('Failed to save the preset'));
+                }
+                const undoHit = findPresetOrderItem(latestBody, rec.identifier, rec.charId);
+                if (!undoHit) {
+                    skipped++;
+                    continue;
+                }
+                if (!force && Boolean(undoHit.orderItem.enabled) !== Boolean(rec.afterEnabled)) {
+                    skipped++;
+                    continue;
+                }
+                undoHit.orderItem.enabled = Boolean(rec.beforeEnabled);
+                // 不传 { select: true }：若用户已切至其他预设，仅静默还原原预设文件而不强切用户当前选中预设
+                const undoSaved = await ctx.presets.save(rec.ref, cleanPresetForSave(ctx, latestBody));
+                if (!undoSaved || undoSaved.ok === false) {
+                    throw new Error(i18n('Failed to save the preset'));
+                }
+                registry?.notify?.();
+                restored++;
+            }
+        } catch (err) {
+            errors.push(err);
+        }
+    }
+
+    if (touchedSettings) {
+        syncModuleDomControls(ctx);
+        persistAndNotify(ctx, registry, { emitOrchChanged: true });
+    }
+    if (errors.length > 0) {
+        const firstMsg = String(errors[0]?.message || errors[0] || '');
+        throw new Error(firstMsg || i18n('Rollback partially failed'));
+    }
+    return { restored, skipped };
+}
+
+/**
+ * 执行用户确认勾选的「问问」修改动作。
+ * 返回变更明细、可序列化的改动记录 `undoData`（存进持久化改动记录，刷新后仍可撤回）与便捷 `undo()`。
  */
 export async function executeAskActions(actions, ctx, { registry = null } = {}) {
     if (!ctx || typeof ctx !== 'object') {
@@ -695,32 +970,22 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
 
     const preflightBooks = await preflightValidateActions(list, ctx);
 
-    const configBefore = captureConfigPayload(ctx);
-    let touchedConfig = false;
-    const customUndos = [];
+    const records = [];
     const appliedLines = [];
     let primaryWs = '';
+    const undoData = { version: UNDO_DATA_VERSION, records };
 
-    const rollbackAll = async () => {
-        const rollbackErrors = [];
-        for (const fn of [...customUndos].reverse()) {
-            try {
-                await fn();
-            } catch (err) {
-                rollbackErrors.push(err);
-            }
+    const runSettingsAction = (kind, paths, fn) => {
+        const before = captureSettingPaths(ctx, paths);
+        let ok = false;
+        try {
+            ok = fn();
+        } finally {
+            const after = captureSettingPaths(ctx, paths);
+            const changes = diffSettingCaptures(before, after);
+            if (changes.length) records.push({ type: 'settings', kind, changes });
         }
-        if (touchedConfig) {
-            try {
-                await applyConfigPayload(ctx, configBefore, { registry });
-            } catch (err) {
-                rollbackErrors.push(err);
-            }
-        }
-        if (rollbackErrors.length > 0) {
-            const firstMsg = String(rollbackErrors[0]?.message || rollbackErrors[0] || '');
-            throw new Error(firstMsg || i18n('Rollback partially failed'));
-        }
+        if (!ok) throw new Error(i18n('Operation failed'));
     };
 
     try {
@@ -729,130 +994,71 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
             if (!primaryWs && desc.ws) primaryWs = desc.ws;
 
             if (act.kind === 'apply_bundle') {
-                const applied = applySimplePresetBundle(act.bundle_id, ctx, registry);
-                if (!applied) throw new Error(i18n('Unknown preset'));
-                touchedConfig = true;
+                runSettingsAction(act.kind, SETTING_PATHS_BY_KIND.apply_bundle, () => Boolean(applySimplePresetBundle(act.bundle_id, ctx, registry)));
                 appliedLines.push(i18nFormat('${0} (${1})', desc.title, desc.detail));
                 continue;
             }
 
             if (act.kind === 'set_memory_tier') {
-                if (!applyMemoryQuickTier(act.tier, ctx, registry)) {
-                    throw new Error(i18n('Operation failed'));
-                }
-                touchedConfig = true;
+                runSettingsAction(act.kind, SETTING_PATHS_BY_KIND.set_memory_tier, () => applyMemoryQuickTier(act.tier, ctx, registry));
                 appliedLines.push(i18nFormat('${0}: ${1}', desc.title, desc.detail));
                 continue;
             }
 
             if (act.kind === 'set_memory_tag_filter') {
                 ctx.extensionSettings = ctx.extensionSettings || {};
-                if (act.filter_mode) {
-                    applyTagFilterMode(ctx.extensionSettings, act.filter_mode);
-                }
-                if (act.extra_tags) {
-                    appendExtraTagsToFilter(ctx.extensionSettings, act.extra_tags);
-                }
-                persistAndNotify(ctx, registry);
-                touchedConfig = true;
+                runSettingsAction(act.kind, SETTING_PATHS_BY_KIND.set_memory_tag_filter, () => {
+                    if (act.filter_mode) applyTagFilterMode(ctx.extensionSettings, act.filter_mode);
+                    if (act.extra_tags) appendExtraTagsToFilter(ctx.extensionSettings, act.extra_tags);
+                    persistAndNotify(ctx, registry);
+                    return true;
+                });
                 appliedLines.push(i18nFormat('${0}: ${1}', desc.title, desc.detail));
                 continue;
             }
 
             if (act.kind === 'set_search_tier') {
-                if (!applySearchSimplePreset(act.tier, ctx, registry)) {
-                    throw new Error(i18n('Operation failed'));
-                }
-                touchedConfig = true;
+                runSettingsAction(act.kind, SETTING_PATHS_BY_KIND.set_search_tier, () => applySearchSimplePreset(act.tier, ctx, registry));
                 appliedLines.push(i18nFormat('${0}: ${1}', desc.title, desc.detail));
                 continue;
             }
 
             if (act.kind === 'set_sd_tier') {
-                if (!applySdQuickTier(act.tier, ctx, registry)) {
-                    throw new Error(i18n('Operation failed'));
-                }
-                touchedConfig = true;
+                runSettingsAction(act.kind, SETTING_PATHS_BY_KIND.set_sd_tier, () => applySdQuickTier(act.tier, ctx, registry));
                 appliedLines.push(i18nFormat('${0}: ${1}', desc.title, desc.detail));
                 continue;
             }
 
             if (act.kind === 'set_orch_tier') {
-                if (!applyOrchQuickTier(act.tier, ctx, registry)) {
-                    throw new Error(i18n('Operation failed'));
-                }
-                touchedConfig = true;
+                runSettingsAction(act.kind, SETTING_PATHS_BY_KIND.set_orch_tier, () => applyOrchQuickTier(act.tier, ctx, registry));
                 appliedLines.push(i18nFormat('${0}: ${1}', desc.title, desc.detail));
                 continue;
             }
 
             if (act.kind === 'set_chat_option') {
                 ctx.chatCompletionSettings = ctx.chatCompletionSettings || {};
-                const hadKey = Object.prototype.hasOwnProperty.call(ctx.chatCompletionSettings, act.key);
-                const prevVal = ctx.chatCompletionSettings[act.key];
-                const boolDomId = CHAT_BOOL_DOM_IDS[act.key];
-                const prevDomChecked = boolDomId && typeof document !== 'undefined' && document.getElementById(boolDomId)
-                    ? Boolean(document.getElementById(boolDomId).checked)
-                    : Boolean(prevVal);
-                const numDomIds = CHAT_NUM_DOM_IDS[act.key];
-                const prevDomNum = numDomIds && typeof document !== 'undefined' && document.getElementById(numDomIds[0])
-                    ? document.getElementById(numDomIds[0]).value
-                    : undefined;
-
-                if (typeof act.bool_value === 'boolean') {
-                    ctx.chatCompletionSettings[act.key] = act.bool_value;
-                    syncChatOptionDom(act.key, act.bool_value);
-                    if (act.key === 'function_calling') {
-                        touchedConfig = true;
-                    }
-                } else if (act.num_value !== undefined) {
-                    ctx.chatCompletionSettings[act.key] = act.num_value;
-                    syncChatOptionDom(act.key, act.num_value);
-                }
-                persistAndNotify(ctx, registry);
-
-                customUndos.push(async () => {
-                    if (ctx.chatCompletionSettings) {
-                        if (!hadKey || prevVal === undefined) {
-                            delete ctx.chatCompletionSettings[act.key];
-                        } else {
-                            ctx.chatCompletionSettings[act.key] = prevVal;
-                        }
-                    }
-                    if (typeof act.bool_value === 'boolean') {
-                        syncChatOptionDom(act.key, prevVal !== undefined ? Boolean(prevVal) : prevDomChecked);
-                    } else if (prevVal !== undefined) {
-                        syncChatOptionDom(act.key, prevVal);
-                    } else if (prevDomNum !== undefined && numDomIds && typeof document !== 'undefined') {
-                        for (const id of numDomIds) {
-                            const el = document.getElementById(id);
-                            if (el && 'value' in el) el.value = prevDomNum;
-                        }
-                    }
+                runSettingsAction(act.kind, [`chat:${act.key}`], () => {
+                    const next = typeof act.bool_value === 'boolean' ? act.bool_value : act.num_value;
+                    if (next === undefined) return false;
+                    ctx.chatCompletionSettings[act.key] = next;
+                    syncChatOptionDom(act.key, next);
                     persistAndNotify(ctx, registry);
+                    return true;
                 });
                 appliedLines.push(`${desc.title} ${desc.detail}`);
                 continue;
             }
 
             if (act.kind === 'set_auxiliary_model') {
-                const cmApi = ctx.getExtensionApi?.('connection-manager');
+                const before = readAuxBindings(ctx);
                 const payload = {};
                 if (act.profile_name !== undefined) payload.profileName = act.profile_name;
                 if (act.preset_name !== undefined) payload.presetName = act.preset_name;
-                if (typeof cmApi?.setAuxiliaryConfig === 'function') {
-                    const auxRes = await cmApi.setAuxiliaryConfig(payload);
-                    if (auxRes && auxRes.ok === false) {
-                        throw new Error(auxRes.error || i18n('Operation failed'));
-                    }
-                } else {
-                    ctx.extensionSettings = ctx.extensionSettings || {};
-                    ctx.extensionSettings.connectionManager = ctx.extensionSettings.connectionManager || {};
-                    if (act.profile_name !== undefined) ctx.extensionSettings.connectionManager.auxiliaryProfile = act.profile_name;
-                    if (act.preset_name !== undefined) ctx.extensionSettings.connectionManager.auxiliaryPreset = act.preset_name;
-                    persistAndNotify(ctx, registry);
+                await writeAuxBindings(ctx, payload, registry);
+                const after = readAuxBindings(ctx);
+                if (after.profileName !== before.profileName || after.presetName !== before.presetName) {
+                    records.push({ type: 'aux', before, after });
                 }
-                touchedConfig = true;
                 appliedLines.push(i18nFormat('${0}: ${1}', desc.title, desc.detail));
                 continue;
             }
@@ -863,19 +1069,25 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
                 }
                 const typeCode = resolveRegexTypeCode(ctx, act.scope);
                 const rawScripts = ctx.regex.getScriptsByType(typeCode, { allowedOnly: false }) || [];
-                const prevCopy = JSON.parse(JSON.stringify(rawScripts));
-                const nextCopy = JSON.parse(JSON.stringify(rawScripts));
+                const nextCopy = cloneJson(rawScripts);
                 const target = findRegexScript(nextCopy, act);
                 if (!target) {
                     throw new Error(i18nFormat('Regex script "${0}" not found', act.script_name || act.script_id));
                 }
+                const beforeDisabled = Boolean(target.disabled);
                 target.disabled = !act.bool_value;
                 await ctx.regex.saveScriptsByType(nextCopy, typeCode);
                 registry?.notify?.();
-                customUndos.push(async () => {
-                    await ctx.regex.saveScriptsByType(prevCopy, typeCode);
-                    registry?.notify?.();
-                });
+                if (beforeDisabled !== Boolean(target.disabled)) {
+                    records.push({
+                        type: 'regex',
+                        typeCode,
+                        scriptId: String(target.id || ''),
+                        scriptName: String(target.scriptName || ''),
+                        beforeDisabled,
+                        afterDisabled: Boolean(target.disabled),
+                    });
+                }
                 appliedLines.push(`${desc.title}`);
                 continue;
             }
@@ -894,14 +1106,14 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
                 if (!data || typeof data.entries !== 'object') {
                     throw new Error(i18nFormat('Could not read "${0}", so nothing was changed', act.book));
                 }
-                const entryKey = Object.keys(data.entries).find(k => Number(data.entries[k]?.uid) === Number(act.uid))
-                    ?? (data.entries[act.uid] ? String(act.uid) : '');
+                const entryKey = findWorldEntryKey(data, act.uid);
                 if (!entryKey || !data.entries[entryKey]) {
                     throw new Error(i18nFormat('Entry #${0} not found in "${1}"', act.uid, act.book));
                 }
-                const prevBook = JSON.parse(JSON.stringify(data));
-                const nextBook = JSON.parse(JSON.stringify(data));
+                const nextBook = cloneJson(data);
                 const targetEntry = nextBook.entries[entryKey];
+                const disableBefore = { exists: Object.hasOwn(targetEntry, 'disable'), value: cloneJson(targetEntry.disable) };
+                const addedKeys = [];
                 if (typeof act.bool_value === 'boolean') {
                     targetEntry.disable = !act.bool_value;
                 }
@@ -912,16 +1124,24 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
                         if (!seen.has(k.toLowerCase())) {
                             seen.add(k.toLowerCase());
                             existingKeys.push(k);
+                            addedKeys.push(k);
                         }
                     }
                     targetEntry.key = existingKeys;
                 }
+                const disableAfter = { exists: Object.hasOwn(targetEntry, 'disable'), value: cloneJson(targetEntry.disable) };
                 await ctx.saveWorldInfo(act.book, nextBook, true, { refreshEditor: true });
                 registry?.notify?.();
-                customUndos.push(async () => {
-                    await ctx.saveWorldInfo(act.book, prevBook, true, { refreshEditor: true });
-                    registry?.notify?.();
-                });
+                const disableChanged = !sameSettingState(disableBefore, disableAfter);
+                if (disableChanged || addedKeys.length) {
+                    records.push({
+                        type: 'world',
+                        book: act.book,
+                        uid: Number(act.uid),
+                        ...(disableChanged ? { disable: { before: disableBefore, after: disableAfter } } : {}),
+                        addedKeys,
+                    });
+                }
                 appliedLines.push(i18nFormat('${0} (${1})', desc.title, desc.detail));
                 continue;
             }
@@ -935,59 +1155,38 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
                 if (isAnyBuiltinPresetRefSyntax(selectedRef.name)) {
                     throw new Error(i18n('Built-in presets are read-only — save a copy first'));
                 }
-                const nextBody = JSON.parse(JSON.stringify(live.body));
+                const nextBody = cloneJson(live.body);
                 const hit = findPresetOrderItem(nextBody, act.identifier);
                 if (!hit) {
                     throw new Error(i18nFormat('Preset entry "${0}" not found', act.identifier));
                 }
-                const targetIdentifier = hit.promptHit.identifier;
-                const targetCharId = hit.orderGroup?.character_id ?? null;
-                const prevEnabled = Boolean(hit.orderItem.enabled);
-
+                const beforeEnabled = Boolean(hit.orderItem.enabled);
                 hit.orderItem.enabled = Boolean(act.bool_value);
-                const cleanBody = cleanPresetForSave(ctx, nextBody);
-                const saved = await ctx.presets.save(selectedRef, cleanBody, { select: true });
+                const saved = await ctx.presets.save(selectedRef, cleanPresetForSave(ctx, nextBody), { select: true });
                 if (!saved || saved.ok === false) {
                     throw new Error(i18n('Failed to save the preset'));
                 }
                 registry?.notify?.();
-
-                customUndos.push(async () => {
-                    const curLive = ctx.presets?.getLive?.('openai');
-                    const curRef = curLive?.ref || ctx.presets?.getSelected?.('openai');
-                    let latestBody = null;
-                    if (curLive?.body && samePresetIdentity(curRef, selectedRef)) {
-                        latestBody = JSON.parse(JSON.stringify(curLive.body));
-                    } else if (typeof ctx.presets?.getStored === 'function') {
-                        const storedSnap = ctx.presets.getStored(selectedRef);
-                        if (storedSnap?.body) {
-                            latestBody = JSON.parse(JSON.stringify(storedSnap.body));
-                        }
-                    }
-                    if (!latestBody) {
-                        throw new Error(i18n('Failed to save the preset'));
-                    }
-                    const undoHit = findPresetOrderItem(latestBody, targetIdentifier, targetCharId);
-                    if (!undoHit) {
-                        throw new Error(i18nFormat('Preset entry "${0}" not found', targetIdentifier));
-                    }
-                    undoHit.orderItem.enabled = prevEnabled;
-                    const cleanUndoBody = cleanPresetForSave(ctx, latestBody);
-                    // 不传 { select: true }：若用户已切至其他预设，仅静默还原原预设文件而不强切用户当前选中预设
-                    const undoSaved = await ctx.presets.save(selectedRef, cleanUndoBody);
-                    if (!undoSaved || undoSaved.ok === false) {
-                        throw new Error(i18n('Failed to save the preset'));
-                    }
-                    registry?.notify?.();
-                });
+                if (beforeEnabled !== Boolean(act.bool_value)) {
+                    records.push({
+                        type: 'preset',
+                        ref: cloneJson({ name: selectedRef.name, ...(selectedRef.origin ? { origin: selectedRef.origin } : {}) }),
+                        identifier: hit.promptHit.identifier,
+                        charId: hit.orderGroup?.character_id ?? null,
+                        beforeEnabled,
+                        afterEnabled: Boolean(act.bool_value),
+                    });
+                }
                 appliedLines.push(`${desc.title}`);
             }
         }
     } catch (execErr) {
-        try {
-            await rollbackAll();
-        } catch (rbErr) {
-            console.warn('[workbench/ask-actions] partial rollback error after execution failure:', rbErr);
+        if (records.length) {
+            try {
+                await undoAskActionData(undoData, ctx, { registry, force: true });
+            } catch (rbErr) {
+                console.warn('[workbench/ask-actions] partial rollback error after execution failure:', rbErr);
+            }
         }
         throw execErr;
     }
@@ -995,6 +1194,10 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
     return {
         appliedLines,
         primaryWs: primaryWs || 'preset',
-        undo: rollbackAll,
+        undoKind: ASK_UNDO_KIND,
+        undoData,
+        undo: () => (records.length
+            ? undoAskActionData(undoData, ctx, { registry })
+            : Promise.resolve({ restored: 0, skipped: 0 })),
     };
 }
