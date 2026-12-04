@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// 工作台「API 设置」页（奶人版 & 高级版共用）：
+// 工作台「API 设置与功能预设」页（奶人版 & 高级版共用）：
 //   1. 快速指派（主聊天 API + 统一后台打杂 API + 拒答覆写预设 + 可选「分开设置各功能后台模型（含记忆图嵌入 / 重排）」）
 //   2. 已有 API 列表（对话 / 向量嵌入 / 重排三类清晰区分）+ 内嵌「+ 添加新 API」表单（支持一键「拉取模型」与快选）
-//   3. 7 大功能 API 选型与 Token 消耗大白话指南
+//   3. 功能预设：把 Luker 内置预设导入到预设库（见 ./feature-presets.js）
+//   4. 7 大功能 API 选型与 Token 消耗大白话指南
 
 import { i18n, i18nFormat } from '../i18n.js';
 import { h, put, clear } from '../../lens-shared/util.js';
@@ -11,6 +12,7 @@ import { switchControl } from '../../lens-shared/ui.js';
 import { icon } from '../icons.js';
 import { button, helpButton, link, pillTag, select, segmented, simpleNavBar } from '../ui/components.js';
 import { BUILTIN_PRESET_REFS, isBuiltinPresetRef } from '../../lib/builtin-presets.js';
+import { createFeaturePresetsSection } from './feature-presets.js';
 
 const MODE_OPTIONS = Object.freeze([
     { value: 'cc', label: () => i18n('Chat model') },
@@ -264,7 +266,7 @@ function profileOptionLabel(p) {
  * @param {object} app
  * @param {{ embed?: '' | 'main' | 'aux' }} [options] 设置向导内嵌：'main' 只显示主聊天指派与连接列表 / 新增表单，'aux' 只显示后台模型指派。
  */
-export function createApiSettingsPage(app, { embed = '' } = {}) {
+export function createApiSettingsPage(app, { embed = '', featurePresets = {} } = {}) {
     const embedMode = embed === 'main' || embed === 'aux' ? embed : '';
     const el = h('div', { class: `wb-page wb-api-page ${embedMode ? `is-embed is-embed-${embedMode}` : ''}`.trim() });
     const topNavHost = h('div', { class: 'wb-api-topnav-slot' });
@@ -274,6 +276,13 @@ export function createApiSettingsPage(app, { embed = '' } = {}) {
     const formHost = h('div', { class: 'wb-api-form-slot' });
     const cardsHost = h('div', { class: 'wb-api-cards-slot' });
     const guideHost = h('section', { class: 'wb-api-sec', dataset: { apiSection: 'guide' } });
+    const presetsSec = embedMode ? null : createFeaturePresetsSection(app, {
+        ...featurePresets,
+        onImported: (name) => {
+            featurePresets?.onImported?.(name);
+            void refreshChoices();
+        },
+    });
 
     put(listSec, listHeadHost, formHost, cardsHost);
     if (embedMode === 'main') {
@@ -281,7 +290,7 @@ export function createApiSettingsPage(app, { embed = '' } = {}) {
     } else if (embedMode === 'aux') {
         put(el, assignHost);
     } else {
-        put(el, topNavHost, assignHost, listSec, guideHost);
+        put(el, topNavHost, assignHost, listSec, presetsSec.el, guideHost);
     }
 
     let choices = null;
@@ -394,6 +403,7 @@ export function createApiSettingsPage(app, { embed = '' } = {}) {
         const nextSig = presetSignature(filterUserPresets(choices?.presets, choices?.builtinToolCleanId));
         if (el.isConnected && nextSig !== prevSig) {
             paintAssign(readState());
+            presetsSec?.paint();
         }
     }
 
@@ -1238,7 +1248,16 @@ export function createApiSettingsPage(app, { embed = '' } = {}) {
         }
         paintDynamic();
         if (embedMode !== 'aux') paintForm();
-        if (!embedMode) paintGuide();
+        if (!embedMode) {
+            presetsSec.paint();
+            paintGuide();
+        }
+    }
+
+    function resetTransient() {
+        formOpen = false;
+        confirmDeleteId = '';
+        resetDraft(readState().profiles.length > 0, 'cc');
     }
 
     return {
@@ -1247,9 +1266,15 @@ export function createApiSettingsPage(app, { embed = '' } = {}) {
             paintAll();
             void refreshChoices();
         },
+        hide() {
+            if (!submitting) resetTransient();
+        },
+        resetTransient,
         onSnapshot() {
             if (!el.isConnected) return;
             paintDynamic();
+            if (!embedMode) presetsSec.paint();
+            void refreshChoices();
         },
         onRegistryUpdate() {
             if (!el.isConnected) return;
@@ -1283,6 +1308,7 @@ export function createApiSettingsPage(app, { embed = '' } = {}) {
         destroy() {
             choicesVersion++;
             fetchVersion++;
+            resetTransient();
             clear(el);
         },
     };

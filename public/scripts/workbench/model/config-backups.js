@@ -18,13 +18,15 @@ import {
     syncSelectEl,
 } from '../simple-presets.js';
 
+import { syncCardProfileAfterBackupRestore } from './simple-state.js';
+
 export const BACKUP_STORAGE_KEY = 'workbench.configBackups.v1';
 export const BACKUP_FILE_FORMAT = 'luker-workbench-backup';
 export const BACKUP_SCHEMA_VERSION = 1;
 
 const MAX_MANUAL_BACKUPS = 20;
 const MAX_AUTO_BACKUPS = 12;
-const MAX_FILE_BYTES = 512 * 1024;
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_PARSE_DEPTH = 32;
 const MAX_CLONE_DEPTH = 24;
 const MAX_ARRAY_ITEMS = 2000;
@@ -59,7 +61,7 @@ const SECRET_KEY_RE = new RegExp([
 ].join('|'), 'i');
 
 /** 对外分享导出 JSON 时额外剥离的本机连接标识字段。 */
-const LOCAL_BINDING_KEY_RE = /^(?:connection_profile|connectionProfile|.*ApiPresetName|.*LlmPresetName|.*ProfileId|embeddingProfileId|rerankProfileId)$/i;
+const LOCAL_BINDING_KEY_RE = /^(?:connection_profile|connectionProfile|.*ApiPresetName|.*LlmPresetName|.*PresetName|.*ProfileId|embeddingProfileId|rerankProfileId)$/i;
 
 const EXT_SNAPSHOT_KEYS = Object.freeze([
     'memory_graph',
@@ -77,7 +79,7 @@ const ALLOWED_EXTENSION_KEYS = new Set([
 
 const VALID_UI_MODES = new Set(['simple', 'advanced']);
 const VALID_ENTRY_MODES = new Set(['topbar', 'pill', 'menu']);
-const VALID_ORCH_MODES = new Set(['spec', 'loop', 'agenda', 'director', 'plan_execute', 'pipeline']);
+const VALID_ORCH_MODES = new Set(['spec', 'single', 'loop', 'agenda', 'director', 'plan_execute', 'pipeline']);
 const VALID_SAFE_SEARCH = new Set(['off', 'moderate', 'strict']);
 const VALID_PROVIDER_ID_RE = /^[a-z0-9_-]{1,40}$/i;
 
@@ -166,8 +168,42 @@ function safeRawClone(value, depth = 0) {
     return out;
 }
 
+function stableArrayItemKey(item) {
+    if (!isPlainObject(item)) return '';
+    if (typeof item.id === 'string' && item.id.trim()) return `id:${item.id.trim()}`;
+    if (typeof item.name === 'string' && item.name.trim()) return `name:${item.name.trim()}`;
+    return '';
+}
+
+function extractPreservedFromArray(currentArr, incomingArr, opts, depth) {
+    if (!Array.isArray(currentArr) || depth > MAX_CLONE_DEPTH) return null;
+    const incomingList = Array.isArray(incomingArr) ? incomingArr : [];
+    const incomingByKey = new Map();
+    for (const item of incomingList) {
+        const k = stableArrayItemKey(item);
+        if (k && !incomingByKey.has(k)) incomingByKey.set(k, item);
+    }
+    const byKey = {};
+    const byIndex = {};
+    let hasAny = false;
+    for (let i = 0; i < currentArr.length; i++) {
+        const curItem = currentArr[i];
+        if (!isPlainObject(curItem)) continue;
+        const k = stableArrayItemKey(curItem);
+        const matchIncoming = (k && incomingByKey.get(k)) || (isPlainObject(incomingList[i]) ? incomingList[i] : undefined);
+        const child = extractLocalPreservedFields(curItem, matchIncoming, opts, depth + 1);
+        if (child) {
+            if (k) byKey[k] = child;
+            byIndex[i] = child;
+            hasAny = true;
+        }
+    }
+    return hasAny ? { __preservedArray: true, byKey, byIndex } : null;
+}
+
 /**
  * 从当前宿主扩展对象递归提取需要原地保留的本机敏感凭据、私有地址、本地连接标识（当外部快照未携带时）与单聊覆写。
+ * 支持对象数组（如 `sd.generationPresets.presets[*].config`、`sd.illustration.presets[*]`、`orchestrator` 子代理数组）按 id/name/索引对齐保留。
  */
 function extractLocalPreservedFields(currentObj, incomingObj, { preserveLocalBindings = false } = {}, depth = 0) {
     if (!isPlainObject(currentObj) || depth > MAX_CLONE_DEPTH) return null;
@@ -183,6 +219,15 @@ function extractLocalPreservedFields(currentObj, incomingObj, { preserveLocalBin
             const cloned = safeRawClone(val, depth + 1);
             if (cloned !== undefined) {
                 preserved[key] = cloned;
+                hasAny = true;
+            }
+            continue;
+        }
+        if (Array.isArray(val)) {
+            const nextIncoming = isPlainObject(incomingObj) ? incomingObj[key] : undefined;
+            const childArr = extractPreservedFromArray(val, nextIncoming, { preserveLocalBindings }, depth + 1);
+            if (childArr) {
+                preserved[key] = childArr;
                 hasAny = true;
             }
             continue;
@@ -203,6 +248,21 @@ function mergePreservedFieldsInPlace(targetObj, preservedTree, depth = 0) {
     if (!isPlainObject(targetObj) || !isPlainObject(preservedTree) || depth > MAX_CLONE_DEPTH) return;
     for (const [key, val] of Object.entries(preservedTree)) {
         if (PROTOTYPE_POLLUTION_KEYS.has(key)) continue;
+        if (isPlainObject(val) && val.__preservedArray === true) {
+            const targetArr = targetObj[key];
+            if (!Array.isArray(targetArr)) continue;
+            for (let i = 0; i < targetArr.length; i++) {
+                const item = targetArr[i];
+                if (!isPlainObject(item)) continue;
+                const k = stableArrayItemKey(item);
+                const itemPreserved = (k && Object.hasOwn(val.byKey, k) ? val.byKey[k] : null)
+                    || (Object.hasOwn(val.byIndex, i) ? val.byIndex[i] : null);
+                if (itemPreserved) {
+                    mergePreservedFieldsInPlace(item, itemPreserved, depth + 1);
+                }
+            }
+            continue;
+        }
         if (SCOPED_OVERRIDE_KEYS.has(key) || SECRET_KEY_RE.test(key) || LOCAL_BINDING_KEY_RE.test(key) || !isPlainObject(val)) {
             targetObj[key] = val;
             continue;
@@ -214,9 +274,27 @@ function mergePreservedFieldsInPlace(targetObj, preservedTree, depth = 0) {
     }
 }
 
+/** 递归原地更新 plain object，保留顶层及嵌套子对象（如 `sd.illustration`、`sd.generationPresets`）的运行时引用不断裂。 */
+function replacePlainObjectInPlace(targetObj, nextObj, depth = 0) {
+    if (!isPlainObject(targetObj) || !isPlainObject(nextObj) || depth > MAX_CLONE_DEPTH) return;
+    for (const oldKey of Object.keys(targetObj)) {
+        if (!Object.hasOwn(nextObj, oldKey)) {
+            delete targetObj[oldKey];
+        }
+    }
+    for (const [k, nextVal] of Object.entries(nextObj)) {
+        if (PROTOTYPE_POLLUTION_KEYS.has(k)) continue;
+        if (isPlainObject(targetObj[k]) && isPlainObject(nextVal)) {
+            replacePlainObjectInPlace(targetObj[k], nextVal, depth + 1);
+        } else {
+            targetObj[k] = nextVal;
+        }
+    }
+}
+
 /**
- * 原地替换宿主扩展对象键值：保持 `ext[key]` 对象引用地址不变（避免断裂扩展内部缓存引用），
- * 同时保留宿主本机的认证凭据、私有服务 URL 与单聊级覆写不被抹除。
+ * 原地替换宿主扩展对象键值：递归保持 `ext[key]` 及其嵌套子对象引用地址不变（避免断裂扩展内部缓存引用），
+ * 同时保留宿主本机的认证凭据、私有服务 URL、对象数组内凭据与单聊级覆写不被抹除。
  */
 function restoreExtensionObjectInPlace(extContainer, key, incomingCleanObj, { preserveLocalBindings = false } = {}) {
     const cleanNext = isPlainObject(incomingCleanObj) ? sanitizeClone(incomingCleanObj) : {};
@@ -226,14 +304,29 @@ function restoreExtensionObjectInPlace(extContainer, key, incomingCleanObj, { pr
         return;
     }
     const preserved = extractLocalPreservedFields(existing, cleanNext, { preserveLocalBindings });
-    for (const oldKey of Object.keys(existing)) {
-        delete existing[oldKey];
-    }
-    if (isPlainObject(cleanNext)) {
-        Object.assign(existing, cleanNext);
-    }
+    replacePlainObjectInPlace(existing, isPlainObject(cleanNext) ? cleanNext : {});
     if (preserved) {
         mergePreservedFieldsInPlace(existing, preserved);
+    }
+}
+
+/** 剥离编排器预设库内可执行 JS 自定义工具（防止外部备份 JSON 绕过安全审查注入代码）。 */
+function stripOrchestratorCustomTools(orchBlock) {
+    const libs = orchBlock?.presetLibraries;
+    if (!isPlainObject(libs)) return;
+    for (const modeMap of Object.values(libs)) {
+        if (!isPlainObject(modeMap)) continue;
+        for (const preset of Object.values(modeMap)) {
+            if (!isPlainObject(preset)) continue;
+            if (Object.hasOwn(preset, 'customTools')) delete preset.customTools;
+            if (Array.isArray(preset.subAgents)) {
+                for (const agent of preset.subAgents) {
+                    if (isPlainObject(agent) && Object.hasOwn(agent, 'customTools')) {
+                        delete agent.customTools;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -306,6 +399,9 @@ function validateAndNormalizePayload(rawPayload, { strict = false, stripLocalBin
                 if (strict) throw new Error(i18n('Invalid backup data'));
                 delete block.executionMode;
             }
+            if (strict || stripLocalBindings) {
+                stripOrchestratorCustomTools(block);
+            }
         } else if (key === 'memory_graph') {
             for (const bKey of ['enabled', 'autoExtractionEnabled', 'autoCompressionEnabled', 'recallEnabled']) {
                 if (block[bKey] !== undefined && typeof block[bKey] !== 'boolean') {
@@ -371,6 +467,9 @@ function validateAndNormalizePayload(rawPayload, { strict = false, stripLocalBin
             const wb = sanitizeClone(wbSrc, 0, cloneOpts) || {};
             for (const exKey of WORKBENCH_EXCLUDED_KEYS) {
                 delete wb[exKey];
+            }
+            if (stripLocalBindings) {
+                delete wb.ai;
             }
             if (wb.uiMode !== undefined && !VALID_UI_MODES.has(wb.uiMode)) {
                 if (strict) throw new Error(i18n('Invalid backup data'));
@@ -614,14 +713,15 @@ export async function applyConfigPayload(ctx, payload, { registry = null } = {})
         const preservedPacks = ext.workbench?.customPresetPacks;
         const preservedActive = ext.workbench?.activeCustomPacks;
         const preservedLegacy = ext.workbench?.customPacks;
+        const preservedAi = (isExternalSharePayload || snapExt.workbench.ai === undefined) && isPlainObject(ext.workbench?.ai)
+            ? safeRawClone(ext.workbench.ai)
+            : null;
         const wbTarget = isPlainObject(ext.workbench) ? ext.workbench : {};
-        for (const oldKey of Object.keys(wbTarget)) {
-            delete wbTarget[oldKey];
-        }
-        Object.assign(wbTarget, sanitizeClone(snapExt.workbench) || {});
+        replacePlainObjectInPlace(wbTarget, sanitizeClone(snapExt.workbench) || {});
         if (Array.isArray(preservedPacks)) wbTarget.customPresetPacks = preservedPacks;
         if (isPlainObject(preservedActive)) wbTarget.activeCustomPacks = preservedActive;
         if (Array.isArray(preservedLegacy)) wbTarget.customPacks = preservedLegacy;
+        if (preservedAi) wbTarget.ai = preservedAi;
         ext.workbench = wbTarget;
 
         if (VALID_UI_MODES.has(ext.workbench.uiMode)) {
@@ -679,6 +779,7 @@ export async function applyConfigPayload(ctx, payload, { registry = null } = {})
     syncCheckboxEl('memory_graph_drawer_enabled', Boolean(ext.memory_graph?.enabled));
     syncCheckboxEl('orchestrator_drawer_enabled', Boolean(ext.orchestrator?.enabled));
     syncCheckboxEl('search_tools_enabled', Boolean(ext.search_tools?.enabled));
+    syncCheckboxEl('search_tools_pre_request_enabled', Boolean(ext.search_tools?.preRequestEnabled));
     if (ext.search_tools?.provider) {
         syncSelectEl('search_tools_provider', String(ext.search_tools.provider));
     }
@@ -686,9 +787,9 @@ export async function applyConfigPayload(ctx, payload, { registry = null } = {})
     syncCheckboxEl('sd_illustration_auto_generate', Boolean(ext.sd?.illustration?.autoGenerate));
     syncCheckboxEl('sd_interactive_mode', Boolean(ext.sd?.interactive_mode));
     syncCheckboxEl('sd_function_tool', Boolean(ext.sd?.function_tool));
-    syncCheckboxEl('sd_wand_visible', Boolean(ext.sd?.wand_visible));
-    syncCheckboxEl('sd_command_visible', Boolean(ext.sd?.command_visible));
 
+    // 与按角色卡记住方案保持一致，避免切卡或取消记住时把刚还原的快照弹回旧全局
+    syncCardProfileAfterBackupRestore(ctx);
     persistAndNotify(ctx, registry, { emitOrchChanged: true });
 }
 

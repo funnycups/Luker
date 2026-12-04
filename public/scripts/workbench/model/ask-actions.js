@@ -5,7 +5,7 @@
 //   - 前端展示清晰的修改前后摘要清单，用户勾选并点击「一键应用」后才真正写入；
 //   - 执行前先跑前置只读预检，执行中途任意一步异常立即触发全链路原子回滚，应用后随时可一键无损撤回。
 
-import { isAnyBuiltinPresetRefSyntax } from '../../lib/builtin-presets.js';
+import { isAnyBuiltinPresetRefSyntax, isBuiltinPresetRef } from '../../lib/builtin-presets.js';
 import { stripOpenAIConnectionFieldsFromPreset } from '../../lib/openai-preset-fields.js';
 import { i18n, i18nFormat } from '../i18n.js';
 import {
@@ -64,6 +64,13 @@ const VALID_CHAT_NUM_BOUNDS = Object.freeze({
     openai_max_tokens: { min: 64, max: 65536 },
     openai_max_context: { min: 512, max: 2000000 },
 });
+/** 逻辑键名到 `oai_settings`（`ctx.chatCompletionSettings`）真实运行时键名映射。 */
+const CHAT_RUNTIME_KEY_MAP = Object.freeze({
+    temperature: 'temp_openai',
+});
+function resolveChatRuntimeKey(key) {
+    return Object.hasOwn(CHAT_RUNTIME_KEY_MAP, key) ? CHAT_RUNTIME_KEY_MAP[key] : key;
+}
 const ALL_VALID_CHAT_KEYS = Object.freeze([
     ...VALID_CHAT_BOOL_KEYS,
     ...Object.keys(VALID_CHAT_NUM_BOUNDS),
@@ -211,7 +218,8 @@ export function normalizeProposedActions(rawList) {
             normalized = { kind, tier: cleanStr(raw.tier) };
         } else if (kind === 'set_memory_tag_filter') {
             const mode = cleanStr(raw.filter_mode);
-            const extra = cleanStr(raw.extra_tags, 200);
+            const extraTokens = parseExtraTagTokens(cleanStr(raw.extra_tags, 200));
+            const extra = extraTokens.join(', ');
             if (VALID_FILTER_MODES.has(mode) || extra) {
                 normalized = {
                     kind,
@@ -243,11 +251,14 @@ export function normalizeProposedActions(rawList) {
                     num_value: key === 'temperature' ? Math.round(clamped * 100) / 100 : Math.round(clamped),
                 };
             }
-        } else if (kind === 'set_auxiliary_model' && (raw.profile_name !== undefined || raw.preset_name !== undefined)) {
+        } else if (
+            kind === 'set_auxiliary_model'
+            && (typeof raw.profile_name === 'string' || typeof raw.preset_name === 'string')
+        ) {
             normalized = {
                 kind,
-                ...(raw.profile_name !== undefined ? { profile_name: cleanStr(raw.profile_name, 80) } : {}),
-                ...(raw.preset_name !== undefined ? { preset_name: cleanStr(raw.preset_name, 80) } : {}),
+                ...(typeof raw.profile_name === 'string' ? { profile_name: cleanStr(raw.profile_name, 80) } : {}),
+                ...(typeof raw.preset_name === 'string' ? { preset_name: cleanStr(raw.preset_name, 80) } : {}),
             };
         } else if (kind === 'toggle_regex' && typeof raw.bool_value === 'boolean' && (cleanStr(raw.script_id) || cleanStr(raw.script_name))) {
             const scope = ['global', 'character', 'preset'].includes(cleanStr(raw.scope)) ? cleanStr(raw.scope) : 'global';
@@ -447,7 +458,8 @@ export function describeAskAction(action, ctx = null) {
                 ws: 'preset',
             };
         }
-        const curVal = ctx?.chatCompletionSettings?.[action.key];
+        const runtimeKey = resolveChatRuntimeKey(action.key);
+        const curVal = ctx?.chatCompletionSettings?.[runtimeKey];
         return {
             title: i18nFormat('Adjust ${0}', label),
             detail: curVal !== undefined ? `${curVal} → ${action.num_value}` : `→ ${action.num_value}`,
@@ -506,13 +518,27 @@ export function describeAskAction(action, ctx = null) {
     return { title: kind, detail: '', ws: 'other' };
 }
 
-function appendExtraTagsToFilter(ext, extraTagsRaw) {
+/** 与 memory-graph `tag-filter.js` 对齐的标签清洗：支持中文标签、`</tag>` 闭合写法与 `[time]` 方括号标签。 */
+function parseExtraTagTokens(raw) {
+    return String(raw || '')
+        .split(/[,，\s]+/)
+        .map((s) => {
+            const trimmed = s.trim();
+            if (!trimmed) return '';
+            if (/^\[[\p{L}\p{N}_.:-]+\]$/u.test(trimmed)) return trimmed;
+            const stripped = trimmed.replace(/^<\/?/, '').replace(/\/?>$/, '').trim();
+            return stripped;
+        })
+        .filter(s => s && (/^\[[\p{L}\p{N}_.:-]+\]$/u.test(s) || /^[\p{L}\p{N}_!:.-]+$/u.test(s)));
+}
+
+function appendExtraTagsToFilter(ext, extraTagsRaw, { preserveEnabled = false } = {}) {
     if (!ext.memory_lens || typeof ext.memory_lens !== 'object') ext.memory_lens = {};
     if (!ext.memory_lens.tagFilter || typeof ext.memory_lens.tagFilter !== 'object') {
-        applyTagFilterMode(ext, 'think-only');
+        applyTagFilterMode(ext, preserveEnabled ? 'off' : 'think-only');
     }
     const tf = ext.memory_lens.tagFilter;
-    tf.enabled = true;
+    if (!preserveEnabled) tf.enabled = true;
     if (!Array.isArray(tf.presets) || !tf.presets.length) {
         tf.presets = [{ id: 'default', name: i18n('Default'), black: 'think, thinking', white: '' }];
         tf.active = 'default';
@@ -523,10 +549,7 @@ function appendExtraTagsToFilter(ext, extraTagsRaw) {
         .map(s => s.trim())
         .filter(Boolean);
     const seen = new Set(existing.map(s => s.toLowerCase()));
-    const incoming = String(extraTagsRaw || '')
-        .split(/[,，\s]+/)
-        .map(s => s.replace(/^<+|\/?>+$/g, '').trim())
-        .filter(s => s && /^[a-zA-Z0-9_!:.-]+$/.test(s));
+    const incoming = parseExtraTagTokens(extraTagsRaw);
     for (const token of incoming) {
         if (!seen.has(token.toLowerCase())) {
             seen.add(token.toLowerCase());
@@ -547,6 +570,7 @@ const CHAT_BOOL_DOM_IDS = Object.freeze({
 
 const CHAT_NUM_DOM_IDS = Object.freeze({
     temperature: ['temp_openai', 'temp_counter_openai'],
+    temp_openai: ['temp_openai', 'temp_counter_openai'],
     openai_max_tokens: ['openai_max_tokens'],
     openai_max_context: ['openai_max_context', 'openai_max_context_counter'],
 });
@@ -576,10 +600,31 @@ function resolveRegexTypeCode(ctx, scope) {
 }
 
 function findRegexScript(scripts, act) {
+    const list = Array.isArray(scripts) ? scripts : [];
     const needleId = String(act.script_id || '').trim();
+    if (needleId) {
+        const byId = list.find(s => String(s?.id || '') === needleId);
+        if (byId) return byId;
+    }
     const needleName = String(act.script_name || '').trim().toLowerCase();
-    return (Array.isArray(scripts) ? scripts : []).find(s => (needleId && String(s?.id || '') === needleId)
-        || (needleName && String(s?.scriptName || '').trim().toLowerCase() === needleName));
+    if (!needleName) return undefined;
+    return list.find(s => String(s?.scriptName || '').trim().toLowerCase() === needleName);
+}
+
+/** 捕获当前正则作用域对应的可序列化目标身份，确保刷新或切卡/切预设后撤回精准落到原目标。 */
+function captureRegexTarget(ctx, scope) {
+    if (scope === 'character') {
+        const ch = Array.isArray(ctx?.characters) ? ctx.characters[ctx.characterId] : null;
+        const avatar = String(ch?.avatar || '').trim();
+        return avatar ? { avatar } : null;
+    }
+    if (scope === 'preset') {
+        const presetApiId = String(ctx?.mainApi || 'openai').trim() || 'openai';
+        const pm = ctx?.getPresetManager?.(presetApiId);
+        const presetName = String(pm?.getSelectedPresetName?.() || ctx?.presets?.getSelected?.(presetApiId)?.name || '').trim();
+        return presetName ? { presetApiId, presetName } : null;
+    }
+    return null;
 }
 
 function findPresetOrderItem(body, identifierRaw, preferredCharId = null) {
@@ -670,7 +715,8 @@ async function preflightValidateActions(list, ctx) {
             continue;
         }
         if (act.kind === 'set_memory_tag_filter') {
-            if (!act.filter_mode && !act.extra_tags) throw new Error(i18n('Operation failed'));
+            const extraTokens = act.extra_tags ? parseExtraTagTokens(act.extra_tags) : [];
+            if (!act.filter_mode && !extraTokens.length) throw new Error(i18n('Operation failed'));
             if (act.filter_mode && !VALID_FILTER_MODES.has(act.filter_mode)) throw new Error(i18n('Operation failed'));
             continue;
         }
@@ -688,7 +734,12 @@ async function preflightValidateActions(list, ctx) {
         }
         if (act.kind === 'set_chat_option') {
             const isBool = VALID_CHAT_BOOL_KEYS.has(act.key) && typeof act.bool_value === 'boolean';
-            const isNum = Object.hasOwn(VALID_CHAT_NUM_BOUNDS, act.key) && Number.isFinite(Number(act.num_value));
+            const bounds = Object.hasOwn(VALID_CHAT_NUM_BOUNDS, act.key) ? VALID_CHAT_NUM_BOUNDS[act.key] : null;
+            const isNum = Boolean(bounds)
+                && typeof act.num_value === 'number'
+                && Number.isFinite(act.num_value)
+                && act.num_value >= bounds.min
+                && act.num_value <= bounds.max;
             if (!isBool && !isNum) {
                 throw new Error(i18n('Operation failed'));
             }
@@ -698,11 +749,42 @@ async function preflightValidateActions(list, ctx) {
             if (act.profile_name === undefined && act.preset_name === undefined) {
                 throw new Error(i18n('Operation failed'));
             }
+            if (typeof act.profile_name === 'string' && act.profile_name) {
+                const profiles = Array.isArray(ctx.extensionSettings?.connectionManager?.profiles)
+                    ? ctx.extensionSettings.connectionManager.profiles
+                    : null;
+                if (profiles) {
+                    const hit = profiles.find(p => String(p?.name || '').trim() === act.profile_name
+                        && (!p.mode || p.mode === 'cc'));
+                    if (!hit) {
+                        throw new Error(i18nFormat('Profile "${0}" not found', act.profile_name));
+                    }
+                }
+            }
+            if (typeof act.preset_name === 'string' && act.preset_name) {
+                const rawPreset = act.preset_name;
+                if (isAnyBuiltinPresetRefSyntax(rawPreset)) {
+                    if (!isBuiltinPresetRef(rawPreset)) {
+                        throw new Error(i18nFormat('Preset "${0}" not found', rawPreset));
+                    }
+                } else if (rawPreset !== 'luker:current-preset') {
+                    const allPresets = ctx.getPresetManager?.('openai')?.getAllPresets?.();
+                    if (Array.isArray(allPresets) && !allPresets.includes(rawPreset)) {
+                        throw new Error(i18nFormat('Preset "${0}" not found', rawPreset));
+                    }
+                }
+            }
             continue;
         }
         if (act.kind === 'toggle_regex') {
             if (!ctx.regex?.getScriptsByType || !ctx.regex?.saveScriptsByType) {
                 throw new Error(i18n('Regex interface is unavailable'));
+            }
+            if (act.scope === 'preset') {
+                const regexTarget = captureRegexTarget(ctx, 'preset');
+                if (regexTarget?.presetName && isAnyBuiltinPresetRefSyntax(regexTarget.presetName)) {
+                    throw new Error(i18n('Built-in presets are read-only — save a copy first'));
+                }
             }
             const typeCode = resolveRegexTypeCode(ctx, act.scope);
             const rawScripts = ctx.regex.getScriptsByType(typeCode, { allowedOnly: false }) || [];
@@ -718,7 +800,7 @@ async function preflightValidateActions(list, ctx) {
             let data = worldBookCache.get(act.book);
             if (!data) {
                 data = await ctx.loadWorldInfo(act.book);
-                if (!data || typeof data.entries !== 'object') {
+                if (!data || !data.entries || typeof data.entries !== 'object') {
                     throw new Error(i18nFormat('Could not read "${0}", so nothing was changed', act.book));
                 }
                 worldBookCache.set(act.book, data);
@@ -791,7 +873,7 @@ async function writeAuxBindings(ctx, payload, registry) {
 }
 
 function findWorldEntryKey(data, uid) {
-    if (!data || typeof data.entries !== 'object') return '';
+    if (!data || !data.entries || typeof data.entries !== 'object') return '';
     return Object.keys(data.entries).find(k => Number(data.entries[k]?.uid) === Number(uid))
         ?? (data.entries[uid] ? String(uid) : '');
 }
@@ -819,8 +901,11 @@ export async function undoAskActionData(undoData, ctx, { registry = null, force 
         throw new Error(i18n('Luker context is unavailable'));
     }
     const records = Array.isArray(undoData?.records) ? undoData.records : [];
-    if (undoData?.version !== UNDO_DATA_VERSION || !records.length) {
+    if (undoData?.version !== UNDO_DATA_VERSION) {
         throw new Error(i18n('This change was made in an earlier session and can no longer be undone here'));
+    }
+    if (!records.length) {
+        return { restored: 0, skipped: 0 };
     }
     let restored = 0;
     let skipped = 0;
@@ -859,7 +944,8 @@ export async function undoAskActionData(undoData, ctx, { registry = null, force 
                 if (!ctx.regex?.getScriptsByType || !ctx.regex?.saveScriptsByType) {
                     throw new Error(i18n('Regex interface is unavailable'));
                 }
-                const scripts = cloneJson(ctx.regex.getScriptsByType(rec.typeCode, { allowedOnly: false }) || []);
+                const targetOpts = rec.target ? { target: rec.target } : {};
+                const scripts = cloneJson(ctx.regex.getScriptsByType(rec.typeCode, { allowedOnly: false, ...targetOpts }) || []);
                 const target = findRegexScript(scripts, { script_id: rec.scriptId, script_name: rec.scriptName });
                 if (!target) {
                     skipped++;
@@ -870,7 +956,7 @@ export async function undoAskActionData(undoData, ctx, { registry = null, force 
                     continue;
                 }
                 target.disabled = Boolean(rec.beforeDisabled);
-                await ctx.regex.saveScriptsByType(scripts, rec.typeCode);
+                await ctx.regex.saveScriptsByType(scripts, rec.typeCode, targetOpts);
                 registry?.notify?.();
                 restored++;
                 continue;
@@ -880,6 +966,13 @@ export async function undoAskActionData(undoData, ctx, { registry = null, force 
                     throw new Error(i18n('World book interface is unavailable'));
                 }
                 const data = await ctx.loadWorldInfo(rec.book);
+                if (!data || !data.entries || typeof data.entries !== 'object') {
+                    if (!force) {
+                        skipped++;
+                        continue;
+                    }
+                    throw new Error(i18nFormat('Could not read "${0}", so nothing was changed', rec.book));
+                }
                 const entryKey = findWorldEntryKey(data, rec.uid);
                 if (!entryKey || !data.entries[entryKey]) {
                     skipped++;
@@ -919,6 +1012,10 @@ export async function undoAskActionData(undoData, ctx, { registry = null, force 
                 }
                 const latestBody = readLatestPresetBody(ctx, rec.ref);
                 if (!latestBody) {
+                    if (!force) {
+                        skipped++;
+                        continue;
+                    }
                     throw new Error(i18n('Failed to save the preset'));
                 }
                 const undoHit = findPresetOrderItem(latestBody, rec.identifier, rec.charId);
@@ -1009,7 +1106,7 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
                 ctx.extensionSettings = ctx.extensionSettings || {};
                 runSettingsAction(act.kind, SETTING_PATHS_BY_KIND.set_memory_tag_filter, () => {
                     if (act.filter_mode) applyTagFilterMode(ctx.extensionSettings, act.filter_mode);
-                    if (act.extra_tags) appendExtraTagsToFilter(ctx.extensionSettings, act.extra_tags);
+                    if (act.extra_tags) appendExtraTagsToFilter(ctx.extensionSettings, act.extra_tags, { preserveEnabled: act.filter_mode === 'off' });
                     persistAndNotify(ctx, registry);
                     return true;
                 });
@@ -1037,11 +1134,12 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
 
             if (act.kind === 'set_chat_option') {
                 ctx.chatCompletionSettings = ctx.chatCompletionSettings || {};
-                runSettingsAction(act.kind, [`chat:${act.key}`], () => {
+                const runtimeKey = resolveChatRuntimeKey(act.key);
+                runSettingsAction(act.kind, [`chat:${runtimeKey}`], () => {
                     const next = typeof act.bool_value === 'boolean' ? act.bool_value : act.num_value;
                     if (next === undefined) return false;
-                    ctx.chatCompletionSettings[act.key] = next;
-                    syncChatOptionDom(act.key, next);
+                    ctx.chatCompletionSettings[runtimeKey] = next;
+                    syncChatOptionDom(runtimeKey, next);
                     persistAndNotify(ctx, registry);
                     return true;
                 });
@@ -1054,10 +1152,13 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
                 const payload = {};
                 if (act.profile_name !== undefined) payload.profileName = act.profile_name;
                 if (act.preset_name !== undefined) payload.presetName = act.preset_name;
-                await writeAuxBindings(ctx, payload, registry);
-                const after = readAuxBindings(ctx);
-                if (after.profileName !== before.profileName || after.presetName !== before.presetName) {
-                    records.push({ type: 'aux', before, after });
+                try {
+                    await writeAuxBindings(ctx, payload, registry);
+                } finally {
+                    const after = readAuxBindings(ctx);
+                    if (after.profileName !== before.profileName || after.presetName !== before.presetName) {
+                        records.push({ type: 'aux', before, after });
+                    }
                 }
                 appliedLines.push(i18nFormat('${0}: ${1}', desc.title, desc.detail));
                 continue;
@@ -1068,7 +1169,9 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
                     throw new Error(i18n('Regex interface is unavailable'));
                 }
                 const typeCode = resolveRegexTypeCode(ctx, act.scope);
-                const rawScripts = ctx.regex.getScriptsByType(typeCode, { allowedOnly: false }) || [];
+                const regexTarget = captureRegexTarget(ctx, act.scope);
+                const targetOpts = regexTarget ? { target: regexTarget } : {};
+                const rawScripts = ctx.regex.getScriptsByType(typeCode, { allowedOnly: false, ...targetOpts }) || [];
                 const nextCopy = cloneJson(rawScripts);
                 const target = findRegexScript(nextCopy, act);
                 if (!target) {
@@ -1076,12 +1179,13 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
                 }
                 const beforeDisabled = Boolean(target.disabled);
                 target.disabled = !act.bool_value;
-                await ctx.regex.saveScriptsByType(nextCopy, typeCode);
+                await ctx.regex.saveScriptsByType(nextCopy, typeCode, targetOpts);
                 registry?.notify?.();
                 if (beforeDisabled !== Boolean(target.disabled)) {
                     records.push({
                         type: 'regex',
                         typeCode,
+                        ...(regexTarget ? { target: regexTarget } : {}),
                         scriptId: String(target.id || ''),
                         scriptName: String(target.scriptName || ''),
                         beforeDisabled,
@@ -1103,7 +1207,7 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
                 } else {
                     data = await ctx.loadWorldInfo(act.book);
                 }
-                if (!data || typeof data.entries !== 'object') {
+                if (!data || !data.entries || typeof data.entries !== 'object') {
                     throw new Error(i18nFormat('Could not read "${0}", so nothing was changed', act.book));
                 }
                 const entryKey = findWorldEntryKey(data, act.uid);
@@ -1170,7 +1274,11 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
                 if (beforeEnabled !== Boolean(act.bool_value)) {
                     records.push({
                         type: 'preset',
-                        ref: cloneJson({ name: selectedRef.name, ...(selectedRef.origin ? { origin: selectedRef.origin } : {}) }),
+                        ref: cloneJson({
+                            collection: selectedRef.collection || 'openai',
+                            name: selectedRef.name,
+                            ...(selectedRef.origin ? { origin: selectedRef.origin } : {}),
+                        }),
                         identifier: hit.promptHit.identifier,
                         charId: hit.orderGroup?.character_id ?? null,
                         beforeEnabled,
@@ -1186,6 +1294,9 @@ export async function executeAskActions(actions, ctx, { registry = null } = {}) 
                 await undoAskActionData(undoData, ctx, { registry, force: true });
             } catch (rbErr) {
                 console.warn('[workbench/ask-actions] partial rollback error after execution failure:', rbErr);
+                const origMsg = String(execErr?.message || execErr || i18n('Operation failed'));
+                const rbMsg = String(rbErr?.message || rbErr || '');
+                throw new Error(`${origMsg} (${i18nFormat('Rollback also failed (${0}) — please restore from Backups', rbMsg)})`);
             }
         }
         throw execErr;

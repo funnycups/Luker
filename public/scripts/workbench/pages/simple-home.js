@@ -32,6 +32,7 @@ import {
     renderCustomPackSection,
 } from '../../lens-shared/preset-pack-modal.js';
 import { getSessionFreshProbe } from '../model/simple-state.js';
+import { classifyConnectionError } from '../model/connection-test.js';
 import { createApiSettingsPage } from './api-settings.js';
 import {
     PRESET_PACKS_CHANGED_EVENT,
@@ -88,6 +89,7 @@ export function createSimpleHomePage(app) {
     let auxDetailsOpen = false;
     let connTest = null;
     let connTestVersion = 0;
+    let lastConnSig = '';
     let wizardOpen = false;
     let wizardStep = 0;
     let autoWizardChecked = false;
@@ -122,7 +124,7 @@ export function createSimpleHomePage(app) {
                 choices = { connections: [], presets: [], currentConnection: '', auxiliary: { connection: '', preset: '' } };
             }
         }
-        if (el.isConnected && choicesSignature(choices) !== prevSig) paint();
+        if (el.isConnected && !wizardOpen && choicesSignature(choices) !== prevSig) paint();
     }
 
     function openFocusedFeature(wsId) {
@@ -152,7 +154,17 @@ export function createSimpleHomePage(app) {
         const mainName = String(mainProf?.name || snapConn || '').trim();
         const ctrl = app.readSimpleControls?.() || {};
         const auxName = String(apiState.auxiliaryProfile || ctrl.auxiliaryProfile || choices?.auxiliary?.connection || '').trim();
-        return { mainName, auxName, unconfigured: !mainName && profiles.length === 0 };
+        const sig = `${apiState.selectedProfileId || mainName}|${auxName}`;
+        return { mainName, auxName, sig, unconfigured: !mainName && profiles.length === 0 };
+    }
+
+    function syncConnectionTestState() {
+        const { sig } = readMainConnection();
+        if (lastConnSig && sig !== lastConnSig) {
+            connTest = null;
+            connTestVersion++;
+        }
+        lastConnSig = sig;
     }
 
     async function runConnectionTest() {
@@ -164,7 +176,7 @@ export function createSimpleHomePage(app) {
         try {
             result = await app.testSimpleConnections?.();
         } catch (err) {
-            result = { main: { ok: false, reason: String(err?.message || err) }, aux: null };
+            result = { main: { ok: false, ...classifyConnectionError(err) }, aux: null };
         }
         if (ver !== connTestVersion) return;
         connTest = { running: false, main: result?.main || null, aux: result?.aux || null };
@@ -173,6 +185,7 @@ export function createSimpleHomePage(app) {
 
     function statusBar() {
         const { mainName, auxName, unconfigured } = readMainConnection();
+        const missingMain = !unconfigured && !mainName;
 
         const leftNode = unconfigured
             ? h('div', { class: 'wb-sh-status-left is-warn' },
@@ -183,14 +196,23 @@ export function createSimpleHomePage(app) {
                     small: true,
                     primary: true,
                 }))
-            : h('div', { class: 'wb-sh-status-left' },
-                h('span', { class: 'wb-sh-status-dot is-ok', 'aria-hidden': 'true' }),
-                h('span', {
-                    class: 'wb-sh-status-text',
-                    text: `${i18nFormat('Main chat: ${0}', mainName)} · ${i18nFormat('Helper: ${0}', auxName || i18n('Follow main chat'))}`,
-                }));
+            : missingMain
+                ? h('div', { class: 'wb-sh-status-left is-warn' },
+                    h('span', { class: 'wb-sh-status-dot is-warn', 'aria-hidden': 'true' }),
+                    h('span', { class: 'wb-sh-status-warn-text', text: i18n('No main chat connection selected') }),
+                    button(i18n('Configure API'), () => app.go?.('api'), {
+                        iconName: 'plug',
+                        small: true,
+                        ghost: true,
+                    }))
+                : h('div', { class: 'wb-sh-status-left' },
+                    h('span', { class: 'wb-sh-status-dot is-ok', 'aria-hidden': 'true' }),
+                    h('span', {
+                        class: 'wb-sh-status-text',
+                        text: `${i18nFormat('Main chat: ${0}', mainName)} · ${i18nFormat('Helper: ${0}', auxName || i18n('Follow main chat'))}`,
+                    }));
 
-        const testBtn = unconfigured
+        const testBtn = (unconfigured || missingMain)
             ? null
             : button(
                 connTest?.running ? i18n('Testing…') : i18n('Test'),
@@ -199,7 +221,7 @@ export function createSimpleHomePage(app) {
             );
         if (testBtn) testBtn.dataset.shAction = 'test-connections';
 
-        const results = connTest && !unconfigured
+        const results = connTest && !unconfigured && !missingMain
             ? h('div', { class: 'wb-sh-test-results', role: 'status', 'aria-live': 'polite' },
                 connResultPill(i18n('Main chat'), connTest.running ? { running: true } : connTest.main),
                 connResultPill(i18n('Helper'), connTest.running ? { running: true } : connTest.aux))
@@ -247,12 +269,14 @@ export function createSimpleHomePage(app) {
             const active = bundle.id === activeId;
             const isNear = bundle.id === nearId;
             const bundleHealth = health?.bundles?.[bundle.id];
+            const disabledExt = Boolean(bundleHealth?.disabled);
             const broken = Boolean(bundleHealth && !bundleHealth.ok);
             const title = bundle.title();
             const badgeText = bundle.badge?.() || '';
             const tags = typeof bundle.tags === 'function' ? bundle.tags() : [];
             let badge = null;
-            if (broken) badge = pillTag(i18n('Needs update'), 'warn');
+            if (disabledExt) badge = pillTag(i18n('Extension disabled'), 'warn');
+            else if (broken) badge = pillTag(i18n('Needs update'), 'warn');
             else if (active) badge = pillTag(i18n('Active now'), 'ok');
             else if (isNear) badge = pillTag(i18nFormat('${0} changed', near.changed), 'warn');
             else if (badgeText) badge = pillTag(badgeText, bundle.badgeTone === 'neutral' ? '' : bundle.badgeTone);
@@ -265,6 +289,10 @@ export function createSimpleHomePage(app) {
                 'aria-disabled': broken ? 'true' : null,
                 title: isNear ? i18nFormat('Custom setup · Based on "${0}" · ${1} changed', title, near.changed) : null,
                 onClick: () => {
+                    if (disabledExt) {
+                        app.toast(i18n('One of the extensions required by this setup is currently disabled'), { error: true });
+                        return;
+                    }
                     if (broken) {
                         app.toast(i18nFormat('This setup needs an update before it can be applied (missing: ${0})', bundleHealth.missing.join(', ')), { error: true });
                         return;
@@ -394,19 +422,39 @@ export function createSimpleHomePage(app) {
             };
             const isEnabled = Boolean(info.enabled ?? feat.enabled);
             const isSearch = feat.id === 'search_tools';
-            const needsFnCall = isSearch && isEnabled && !ctrl.functionCalling;
+            const isSdManual = feat.id === 'sd' && info.tierId === 'manual-studio';
+            const needsFnCall = (isSearch && isEnabled && !ctrl.functionCalling)
+                || (isSdManual && !ctrl.functionCalling);
             const needsTavilyKey = isSearch && (info.tierId === 'pro-key' || info.presetId === 'pro-key') && !info.hasTavilyKey;
 
             const modHealth = health?.modules?.[feat.id];
             let tierControl = null;
             if (modHealth && !modHealth.ok) {
+                const offApplyMap = {
+                    memory: () => app.applyMemoryQuickTier?.('off'),
+                    search_tools: () => app.applySearchSimplePreset?.('off'),
+                    sd: () => app.applySdQuickTier?.('off'),
+                    orch: () => app.applyOrchQuickTier?.('off'),
+                };
                 tierControl = h('div', { class: 'wb-sh-feat-seg-row', dataset: { broken: 'true' } },
-                    pillTag(i18n('Needs update'), 'warn'),
-                    helpButton(i18n('Needs update'), () => [
-                        i18n('Some settings this feature relies on were not found in this Luker version (the extension may be off or was updated), so quick switching is paused to avoid a half-applied setup.'),
-                        { label: i18n('Missing:'), text: modHealth.missing.join(', ') },
-                        i18n('You can still adjust it in the Advanced Edition or the extension panel.'),
-                    ]));
+                    pillTag(modHealth.disabled ? i18n('Extension disabled') : i18n('Needs update'), 'warn'),
+                    isEnabled && typeof offApplyMap[feat.id] === 'function'
+                        ? button(i18n('Off (Simple)'), () => {
+                            app.backups?.ensureAutoBackup?.({ reason: i18n('Before switching preset bundle') });
+                            offApplyMap[feat.id]();
+                            paint();
+                        }, { small: true, ghost: true })
+                        : null,
+                    helpButton(modHealth.disabled ? i18n('Extension disabled') : i18n('Needs update'), () => (modHealth.disabled
+                        ? [
+                            i18n('This built-in extension is currently disabled in Luker extension settings.'),
+                            i18n('You can still adjust it in the Advanced Edition or the extension panel.'),
+                        ]
+                        : [
+                            i18n('Some settings this feature relies on were not found in this Luker version (the extension may be off or was updated), so quick switching is paused to avoid a half-applied setup.'),
+                            { label: i18n('Missing:'), text: modHealth.missing.join(', ') },
+                            i18n('You can still adjust it in the Advanced Edition or the extension panel.'),
+                        ])));
             } else if (feat.id === 'memory') {
                 const curVal = (info.tierId === 'custom' || info.tierId === 'managed') ? '' : (info.tierId || 'off');
                 tierControl = h('div', { class: 'wb-sh-feat-seg-row' },
@@ -450,11 +498,22 @@ export function createSimpleHomePage(app) {
                     ));
             } else if (feat.id === 'orch') {
                 const curVal = info.tierId === 'custom' ? '' : (info.tierId || 'off');
+                const memHealth = health?.modules?.memory;
                 tierControl = h('div', { class: 'wb-sh-feat-seg-row' },
                     segmented(
                         listOrchQuickTiers(),
                         curVal,
                         (v) => {
+                            if (v === 'director-memory' && memHealth && !memHealth.ok) {
+                                app.toast(
+                                    memHealth.disabled
+                                        ? i18n('One of the extensions required by this setup is currently disabled')
+                                        : i18nFormat('This setup needs an update before it can be applied (missing: ${0})', memHealth.missing.join(', ')),
+                                    { error: true },
+                                );
+                                paint();
+                                return;
+                            }
                             app.backups?.ensureAutoBackup?.({ reason: i18n('Before changing Orchestration mode') });
                             app.applyOrchQuickTier?.(v);
                             paint();
@@ -487,7 +546,11 @@ export function createSimpleHomePage(app) {
                 ? h('div', { class: 'wb-sh-alert', role: 'alert' },
                     h('span', { class: 'wb-sh-alert-text' },
                         icon('alert', { size: 13 }),
-                        h('span', { text: i18n('Function Calling is off — Web Search cannot be invoked by the AI yet') })),
+                        h('span', {
+                            text: isSdManual
+                                ? i18n('Function Calling is off — Drawing Studio tools cannot be invoked by the AI yet')
+                                : i18n('Function Calling is off — Web Search cannot be invoked by the AI yet'),
+                        })),
                     button(i18n('Enable Function Calling'), () => {
                         app.setFunctionCalling?.(true);
                         app.toast(i18n('Function Calling enabled'));
@@ -664,6 +727,8 @@ export function createSimpleHomePage(app) {
 
     function closeWizard({ done = true } = {}) {
         wizardOpen = false;
+        wizardPages.main?.resetTransient?.();
+        wizardPages.aux?.resetTransient?.();
         if (done) app.markWizardDone?.();
         paint();
     }
@@ -792,11 +857,12 @@ export function createSimpleHomePage(app) {
     }
 
     const onPacksChanged = () => {
-        if (el.isConnected) paint();
+        if (el.isConnected && !wizardOpen) paint();
     };
     globalThis.addEventListener?.(PRESET_PACKS_CHANGED_EVENT, onPacksChanged);
 
     function paint() {
+        syncConnectionTestState();
         clear(el);
         if (wizardOpen) {
             put(el, simpleNavBar(app, 'simple'), wizardPanel());
@@ -820,11 +886,24 @@ export function createSimpleHomePage(app) {
             paint();
             void ensureChoices();
         },
+        hide() {
+            wizardPages.main?.resetTransient?.();
+            wizardPages.aux?.resetTransient?.();
+        },
         onSnapshot() {
-            if (el.isConnected && !wizardOpen) paint();
+            if (!el.isConnected) return;
+            syncConnectionTestState();
+            if (wizardOpen) {
+                if (wizardStep === 0) wizardPages.main?.onSnapshot?.();
+                else if (wizardStep === 1) wizardPages.aux?.onSnapshot?.();
+                paintWizardFoot();
+                return;
+            }
+            paint();
         },
         onRegistryUpdate() {
             if (!el.isConnected) return;
+            syncConnectionTestState();
             if (wizardOpen) {
                 // 向导内嵌的 API 页自己刷新，避免整页重绘打断正在填写的表单
                 wizardPages.main?.onRegistryUpdate?.();

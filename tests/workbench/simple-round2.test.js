@@ -93,7 +93,7 @@ function makeCtx(extra = {}) {
                 ],
             },
         },
-        chatCompletionSettings: { function_calling: false, temperature: 0.9, openai_max_tokens: 1024 },
+        chatCompletionSettings: { function_calling: false, temp_openai: 0.9, openai_max_tokens: 1024 },
         saveSettingsDebounced: jest.fn(),
         eventTypes: { SETTINGS_UPDATED: 'settings_updated' },
         eventSource: { on: jest.fn(), off: jest.fn(), emit: jest.fn() },
@@ -154,7 +154,8 @@ describe('1. Ask changes stay undoable after a page reload (serializable undo da
 
         const id = history.record({ ws: 'memory', title: 't', lines: res.appliedLines, undoKind: res.undoKind, undoData: res.undoData });
         expect(ctx.extensionSettings.memory_graph.enabled).toBe(true);
-        expect(ctx.chatCompletionSettings.temperature).toBe(1.3);
+        expect(ctx.chatCompletionSettings.temp_openai).toBe(1.3);
+        expect(ctx.chatCompletionSettings.temperature).toBeUndefined();
 
         // 模拟刷新：同一份存储重新创建改动记录，没有任何内存闭包
         const reloaded = createHistory(storage, { undoHandlers: { [ASK_UNDO_KIND]: handler } });
@@ -163,11 +164,11 @@ describe('1. Ask changes stay undoable after a page reload (serializable undo da
         expect(createHistory(storage).canUndo(id)).toBe(false);
 
         // 应用后用户又手动改了温度：撤回时保留这项，其余全部恢复
-        ctx.chatCompletionSettings.temperature = 0.5;
+        ctx.chatCompletionSettings.temp_openai = 0.5;
         const [first, second] = await Promise.all([reloaded.undo(id), reloaded.undo(id)]);
         expect(second).toBeNull(); // 防重入：并发第二次直接忽略
         expect(first.skipped).toBe(1);
-        expect(ctx.chatCompletionSettings.temperature).toBe(0.5);
+        expect(ctx.chatCompletionSettings.temp_openai).toBe(0.5);
         expect(ctx.chatCompletionSettings.openai_max_tokens).toBe(1024);
         expect(ctx.extensionSettings.memory_graph.enabled).toBe(false);
         expect(ctx.extensionSettings.memory_graph.updateEvery).toBe(UPSTREAM.memory_graph.updateEvery);

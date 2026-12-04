@@ -1,4 +1,4 @@
-/* 工作台「API 设置」页（奶人版与高级版共用） */
+/* 工作台「API 设置与功能预设」页（奶人版与高级版共用） */
 .wbench .wb-api-page { gap: 16px; }
 .wbench .wb-api-sec { display: flex; flex-direction: column; gap: 9px; }
 .wbench .wb-api-sec-head {
@@ -346,3 +346,27 @@
 
 /* 设置向导内嵌：单列指派 */
 .wbench .wb-api-assign-grid.is-single { grid-template-columns: minmax(0, 1fr); }
+
+/* 区块 3：功能预设（内置预设导入到预设库 + 预留导入来源，独立类名避免污染 .wb-api-card 查询） */
+.wbench .wb-fp-sources { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wbench .wb-fp-src { display: inline-flex; }
+.wbench .wb-fp-src[data-ready="false"] { cursor: not-allowed; }
+.wbench .wb-fp-src .lw-btn:disabled { pointer-events: none; }
+.wbench .wb-fp-list { display: flex; flex-direction: column; gap: 8px; }
+.wbench .wb-fp-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 13px;
+    border: 1px solid var(--wb-border);
+    border-radius: var(--wb-r);
+    background: var(--wb-surface-2);
+    transition: border-color var(--wb-dur);
+}
+.wbench .wb-fp-row.is-imported {
+    border-color: color-mix(in srgb, var(--wb-accent) 35%, var(--wb-border));
+}
+.wbench .wb-fp-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.wbench .wb-fp-row-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wbench .wb-fp-row-name { font-size: 13px; font-weight: 650; color: var(--wb-text); }
+.wbench .wb-fp-row-acts { display: inline-flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap; }
+.wbench.is-compact .wb-fp-row { flex-direction: column; align-items: stretch; }
+.wbench.is-compact .wb-fp-row-acts { justify-content: flex-end; }

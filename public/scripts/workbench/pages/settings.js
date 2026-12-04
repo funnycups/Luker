@@ -16,6 +16,7 @@ import { buildPluginGroupedPresetModel, formatPluginPresetDisplayName } from '..
 import { createGroupedPresetSelect, isGroupedPresetSelectActive } from '../../lens-shared/grouped-preset-select.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
 import { getRunDockPrefs, setRunDockPrefs, resetRunDockPosition, subscribeRunDockPrefs } from '../../run-panel/index.js';
+import { redactSecrets } from '../model/connection-test.js';
 
 function fieldKey(key, node) {
     if (node instanceof Element) node.dataset.fieldKey = key;
@@ -431,7 +432,7 @@ export function createSettingsPage(app) {
             const ms = await app.source.aiTest('ask');
             app.toast(i18nFormat('Connection OK, took ${0}s', (ms / 1000).toFixed(1)));
         } catch (err) {
-            app.toast(i18nFormat('Connection failed: ${0}', err?.message || err), { error: true, duration: 6000 });
+            app.toast(i18nFormat('Connection failed: ${0}', redactSecrets(err?.message || err)), { error: true, duration: 6000 });
         }
         testing = '';
         paint();

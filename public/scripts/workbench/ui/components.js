@@ -135,20 +135,34 @@ export function loading(text = i18n('Reading data…')) {
 export function simpleNavBar(app, activeId) {
     const isSimple = typeof app?.uiMode === 'function' ? app.uiMode() === 'simple' : false;
     if (!isSimple) return null;
-    return h('div', { class: 'wb-sh-nav', dataset: { simpleNav: 'true' } },
-        segmented(
-            [
-                { value: 'simple', label: i18n('Out-of-the-box'), iconName: 'home' },
-                { value: 'ask', label: i18n('Q&A Assistant'), iconName: 'ask' },
-                { value: 'hist', label: i18n('Backups & History'), iconName: 'history' },
-                { value: 'api', label: i18n('API Settings'), iconName: 'plug' },
-            ],
-            activeId,
-            (v) => {
-                if (v && v !== activeId) app.go?.(v);
-            },
-            { ariaLabel: i18n('Simple mode navigation'), className: 'wb-sh-nav-seg' },
-        ));
+    const options = [
+        { value: 'simple', label: i18n('Out-of-the-box'), iconName: 'home' },
+        { value: 'ask', label: i18n('Q&A Assistant'), iconName: 'ask' },
+        { value: 'hist', label: i18n('Backups & History'), iconName: 'history' },
+        { value: 'api', label: i18n('API & Feature Presets'), shortLabel: i18n('API & Presets'), iconName: 'plug' },
+    ];
+    const seg = segmented(options, activeId, (v) => {
+        if (v && v !== activeId) app.go?.(v);
+    }, { ariaLabel: i18n('Simple mode navigation'), className: 'wb-sh-nav-seg' });
+    return h('div', { class: 'wb-sh-nav', dataset: { simpleNav: 'true' } }, attachShortLabels(seg, options));
+}
+
+/**
+ * 给分段按钮补一个窄屏用的缩写标签（CSS 在 is-compact 下切换显示），避免长标签被截成省略号。
+ * @param {HTMLElement} seg segmented() 的返回值
+ * @param {{ label: string, shortLabel?: string, hidden?: boolean }[]} options 与 segmented() 相同的选项
+ */
+function attachShortLabels(seg, options) {
+    const visible = options.filter(o => !o.hidden);
+    const btns = seg?.querySelectorAll?.('.lw-seg-btn') || [];
+    visible.forEach((o, i) => {
+        const btn = btns[i];
+        if (!btn || !o.shortLabel || o.shortLabel === o.label) return;
+        btn.classList.add('has-short-label');
+        if (!btn.getAttribute('title')) btn.setAttribute('title', o.label);
+        btn.querySelector('.lw-seg-label')?.after(h('span', { class: 'lw-seg-label-short', text: o.shortLabel, 'aria-hidden': 'true' }));
+    });
+    return seg;
 }
 
 function detectHelpDialogTheme(doc = globalThis.document) {

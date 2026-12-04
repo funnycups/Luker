@@ -250,7 +250,10 @@ export function initWorkbench() {
 
     const { addLocaleData, eventSource, eventTypes } = ctx;
     // 必须在任何扩展写入默认值之前取样：initWorkbench 运行于设置加载之后、扩展引导之前
-    freshAccountProbe = probeFreshAccount(ctx.extensionSettings, { remember: true });
+    freshAccountProbe = probeFreshAccount(ctx.extensionSettings, {
+        remember: true,
+        settingsReady: ctx.settingsReady !== false,
+    });
     if (typeof addLocaleData === 'function') {
         registerLensSharedLocaleData(addLocaleData);
         registerWorkbenchLocaleData(addLocaleData);
@@ -273,10 +276,17 @@ export function initWorkbench() {
 
     if (eventSource && eventTypes?.APP_READY) {
         boundAppReady = () => {
+            const liveCtx = getContext();
             try {
-                if (seedDefaultBundleIfFresh(getContext(), freshAccountProbe)) notify();
+                if (seedDefaultBundleIfFresh(liveCtx, freshAccountProbe)) notify();
             } catch (err) {
                 console.error('[workbench] failed to apply the default setup for a new account', err);
+            }
+            try {
+                // 刷新后停在欢迎首页（未触发 CHAT_CHANGED）时，对齐当前无卡状态回全局方案
+                if (syncCardProfileOnSwitch(liveCtx).switched) notify();
+            } catch (err) {
+                console.error('[workbench] failed to align per-card setup on ready', err);
             }
             syncEntrySurfaces();
         };

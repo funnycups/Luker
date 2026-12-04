@@ -224,7 +224,8 @@ export function createAskPage(app) {
 
     function currentBusy() {
         return Boolean(
-            (session?.id && (activeRunForSession(session.id) || pendingSessions.has(session.id)))
+            applyingTurnKey
+            || (session?.id && (activeRunForSession(session.id) || pendingSessions.has(session.id)))
             || (!session && pendingNewSelection === selectionVersion),
         );
     }
@@ -515,12 +516,13 @@ export function createAskPage(app) {
 
     const getCtx = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
 
-    /** 持久化更新指定会话中第 turnIndex 条记录（绑定触发瞬间的会话 ID 与作用域，防止异步等待期间切会话串改）。 */
-    async function persistTurnPatch(targetSessionId, targetScope, fallbackSession, turnIndex, transformTurn) {
+    /** 持久化更新指定会话中第 turnIndex 条记录（绑定触发瞬间的会话 ID、作用域与时间戳，防止异步等待期间切会话或重新回答串改）。 */
+    async function persistTurnPatch(targetSessionId, targetScope, fallbackSession, turnIndex, expectedAt, transformTurn) {
+        const matchesTurn = (item) => Boolean(item) && (expectedAt == null || item.at === expectedAt);
         if (store && targetSessionId) {
             const existing = await store.get(targetSessionId, targetScope);
             const baseTurns = existing?.turns || fallbackSession?.turns;
-            if (!Array.isArray(baseTurns) || !baseTurns[turnIndex]) return null;
+            if (!Array.isArray(baseTurns) || !matchesTurn(baseTurns[turnIndex])) return null;
             const nextTurns = baseTurns.map((item, idx) => (idx === turnIndex ? transformTurn(item) : item));
             const updated = await store.update(targetSessionId, { turns: nextTurns }, targetScope);
             if (updated) {
@@ -534,7 +536,7 @@ export function createAskPage(app) {
             }
             return null;
         }
-        if (!targetSessionId && session === fallbackSession && Array.isArray(session?.turns) && session.turns[turnIndex]) {
+        if (!targetSessionId && session === fallbackSession && Array.isArray(session?.turns) && matchesTurn(session.turns[turnIndex])) {
             const nextTurns = session.turns.map((item, idx) => (idx === turnIndex ? transformTurn(item) : item));
             session = { ...session, turns: nextTurns };
             return session;
@@ -565,11 +567,21 @@ export function createAskPage(app) {
                         const capturedSession = session;
                         const capturedSessionId = capturedSession?.id || '';
                         const capturedScope = scopeOf(capturedSession);
+                        const capturedTurnAt = t.at ?? null;
                         applyingTurnKey = turnKey;
                         paintBody({ scroll: 'preserve' });
                         try {
-                            const undoRes = await app.history.undo(t.appliedHistoryId);
-                            await persistTurnPatch(capturedSessionId, capturedScope, capturedSession, turnIndex, (prev) => {
+                            const runExclusive = typeof app.runExclusiveWrite === 'function'
+                                ? app.runExclusiveWrite
+                                : async (fn) => ({ busy: false, value: await fn() });
+                            const run = await runExclusive(() => app.history.undo(t.appliedHistoryId));
+                            if (run.busy) {
+                                app.toast?.(i18n('Another change is in progress — please wait a moment'), { warn: true });
+                                return;
+                            }
+                            const undoRes = run.value;
+                            if (undoRes === null) return;
+                            await persistTurnPatch(capturedSessionId, capturedScope, capturedSession, turnIndex, capturedTurnAt, (prev) => {
                                 const copy = { ...prev };
                                 delete copy.appliedAt;
                                 delete copy.appliedHistoryId;
@@ -618,28 +630,41 @@ export function createAskPage(app) {
                 const capturedSession = session;
                 const capturedSessionId = capturedSession?.id || '';
                 const capturedScope = scopeOf(capturedSession);
+                const capturedTurnAt = t.at ?? null;
                 applyingTurnKey = turnKey;
                 paintBody({ scroll: 'preserve' });
                 try {
-                    app.backups?.ensureAutoBackup?.({ reason: i18n('Before applying Q&A fixes') });
-                    const res = await executeAskActions(selected, getCtx(), { registry: app.registry || null });
+                    const runExclusive = typeof app.runExclusiveWrite === 'function'
+                        ? app.runExclusiveWrite
+                        : async (fn) => ({ busy: false, value: await fn() });
+                    const run = await runExclusive(async () => {
+                        app.backups?.ensureAutoBackup?.({ reason: i18n('Before applying Q&A fixes') });
+                        return executeAskActions(selected, getCtx(), { registry: app.registry || null });
+                    });
+                    if (run.busy) {
+                        app.toast?.(i18n('Another change is in progress — please wait a moment'), { warn: true });
+                        return;
+                    }
+                    const res = run.value;
+                    const hasChanges = Array.isArray(res.undoData?.records) && res.undoData.records.length > 0;
                     const histId = app.history?.record
                         ? app.history.record({
                             ws: res.primaryWs,
                             title: res.appliedLines[0] || i18n('Applied Q&A fixes'),
                             lines: res.appliedLines,
                             from: i18n('Q&A'),
-                            undoKind: res.undoKind,
-                            undoData: res.undoData,
+                            ...(hasChanges ? { undoKind: res.undoKind, undoData: res.undoData } : {}),
                         })
                         : '';
-                    await persistTurnPatch(capturedSessionId, capturedScope, capturedSession, turnIndex, prev => ({
+                    await persistTurnPatch(capturedSessionId, capturedScope, capturedSession, turnIndex, capturedTurnAt, prev => ({
                         ...prev,
                         appliedAt: Date.now(),
                         appliedLines: res.appliedLines,
                         appliedHistoryId: histId,
                     }));
-                    app.toast?.(i18n('Fixes applied — undo anytime'));
+                    app.toast?.(hasChanges
+                        ? i18n('Fixes applied — undo anytime')
+                        : i18n('No settings needed to change (already up to date)'));
                     app.reload?.();
                 } catch (err) {
                     app.toast?.(String(err?.message || err), { error: true });
@@ -1016,7 +1041,10 @@ export function createAskPage(app) {
                 paintBody({ scroll: 'bottom' });
             }
 
-            const history = buildAskHistory(priorTurns);
+            const undoneHistoryIds = new Set(
+                (app.history?.list?.() || []).filter(e => e?.undone).map(e => e.id),
+            );
+            const history = buildAskHistory(priorTurns, { undoneHistoryIds });
             let turn;
             try {
                 const result = await withActivityLease({

@@ -34,7 +34,8 @@ const CORE_PAGES = [
     { id: 'hist', label: () => i18n('Change history'), iconName: 'history' },
 ];
 
-const API_PAGE = { id: 'api', label: () => i18n('API Settings'), iconName: 'plug' };
+// 侧栏宽 156px 放不下全称：侧栏显示缩写，悬停提示全称
+const API_PAGE = { id: 'api', label: () => i18n('API & Presets'), fullLabel: () => i18n('API & Feature Presets'), iconName: 'plug' };
 const FOOTER_PAGE = { id: 'settings', label: () => i18n('Settings'), iconName: 'gear' };
 const SIMPLE_SHELL_PAGES = new Set(['simple', 'ask', 'hist', 'api']);
 
@@ -262,6 +263,7 @@ export function mountWorkbench({
     });
     const backups = createConfigBackupStore(storage, { registry });
     const workspaceViews = new Map();
+    let exclusiveWriteBusy = false;
 
     const app = {
         source: activeSource,
@@ -269,6 +271,17 @@ export function mountWorkbench({
         history,
         backups,
         sessions: activeSource.createSessions?.() ?? null,
+        isWriteBusy: () => exclusiveWriteBusy,
+        async runExclusiveWrite(fn) {
+            if (exclusiveWriteBusy) return { busy: true, value: null };
+            exclusiveWriteBusy = true;
+            try {
+                const value = await fn();
+                return { busy: false, value };
+            } finally {
+                exclusiveWriteBusy = false;
+            }
+        },
         refreshBadges() {
             computeSuggestions();
             paintRail();
@@ -299,19 +312,23 @@ export function mountWorkbench({
         matchSimplePreset: () => activeSource.matchSimplePreset?.() || '',
         /** 「回到推荐设置」：先自动备份，再切到「长剧情防遗忘」并把其余模块恢复为干净默认值，写入可撤回的改动记录。 */
         async restoreRecommended() {
-            const ctx = getLiveCtx();
-            if (!ctx) throw new Error(i18n('Luker context is unavailable'));
-            backups.ensureAutoBackup({ reason: i18n('Before going back to the recommended setup') });
-            const res = await executeAskActions([{ kind: 'apply_bundle', bundle_id: DEFAULT_BUNDLE_ID }], ctx, { registry });
-            const changed = Array.isArray(res.undoData?.records) && res.undoData.records.length > 0;
-            const id = history.record({
-                ws: 'memory',
-                title: i18n('Back to recommended setup'),
-                lines: res.appliedLines,
-                from: i18n('Backups & History'),
-                ...(changed ? { undoKind: res.undoKind, undoData: res.undoData } : {}),
+            const run = await app.runExclusiveWrite(async () => {
+                const ctx = getLiveCtx();
+                if (!ctx) throw new Error(i18n('Luker context is unavailable'));
+                backups.ensureAutoBackup({ reason: i18n('Before going back to the recommended setup') });
+                const res = await executeAskActions([{ kind: 'apply_bundle', bundle_id: DEFAULT_BUNDLE_ID }], ctx, { registry });
+                const changed = Array.isArray(res.undoData?.records) && res.undoData.records.length > 0;
+                const id = history.record({
+                    ws: 'memory',
+                    title: i18n('Back to recommended setup'),
+                    lines: res.appliedLines,
+                    from: i18n('Backups & History'),
+                    ...(changed ? { undoKind: res.undoKind, undoData: res.undoData } : {}),
+                });
+                return { id, changed };
             });
-            return { id, changed };
+            if (run.busy) return null;
+            return run.value;
         },
         setupHealth: () => activeSource.checkSimpleSetupHealth?.() || null,
         testSimpleConnections: () => activeSource.testSimpleConnections?.() ?? Promise.resolve(null),
@@ -403,20 +420,30 @@ export function mountWorkbench({
             return showPage(opts);
         },
         open(opts = {}) {
-            const nextChrome = opts?.chrome === 'focused' ? 'focused' : 'full';
+            const prevTab = activeTab;
+            const target = resolveNavigationTarget(opts);
+            const autoFocusInSimple = registry.getUiMode() === 'simple'
+                && !opts?.chrome
+                && !SIMPLE_SHELL_PAGES.has(target);
+            const nextChrome = opts?.chrome === 'focused' || autoFocusInSimple ? 'focused' : 'full';
             chrome = nextChrome;
             if (opts && Object.hasOwn(opts, 'returnTo')) {
                 returnTo = opts.returnTo || null;
+            } else if (autoFocusInSimple) {
+                const backPage = SIMPLE_SHELL_PAGES.has(prevTab) ? prevTab : 'simple';
+                returnTo = {
+                    label: i18n('Back'),
+                    onReturn: () => { void app.open({ page: backPage, chrome: 'full' }); },
+                };
             } else if (nextChrome === 'full') {
                 returnTo = null;
             }
             focusedWsHint = opts?.ws ? String(opts.ws) : '';
-            focusedExplicitWs = nextChrome === 'focused' && opts?.ws && !opts?.page ? String(opts.ws) : '';
+            focusedExplicitWs = opts?.chrome === 'focused' && opts?.ws && !opts?.page ? String(opts.ws) : '';
             if (win.isCollapsed()) {
                 shown = true;
                 win.expand();
             }
-            const target = resolveNavigationTarget(opts);
             preserveReturnToOnce = true;
             return app.go(target, opts);
         },
@@ -564,7 +591,7 @@ export function mountWorkbench({
             return;
         }
         const coreDef = [...CORE_PAGES, API_PAGE, FOOTER_PAGE].find(p => p.id === activeTab);
-        win.setTitle(coreDef ? coreDef.label() : i18n('Workbench'));
+        win.setTitle(coreDef ? (coreDef.fullLabel ? coreDef.fullLabel() : coreDef.label()) : i18n('Workbench'));
         win.setFocusedActions(mode === 'simple' ? null : [expandBtn]);
     }
 
@@ -647,6 +674,7 @@ export function mountWorkbench({
                 role: 'tab',
                 class: 'wb-tab',
                 'aria-selected': String(activeTab === def.id),
+                title: def.fullLabel ? def.fullLabel() : null,
                 onClick: () => app.go(def.id),
             },
             icon(def.iconName),

@@ -184,7 +184,11 @@ export function createHistoryPage(app) {
                     subPainted = false;
                     safePaint();
                     try {
-                        await app.restoreRecommended();
+                        const res = await app.restoreRecommended();
+                        if (res === null) {
+                            app.toast?.(i18n('Another change is in progress — please wait a moment'), { warn: true });
+                            return;
+                        }
                         app.toast?.(i18n('Recommended setup restored — the previous setup was backed up and can be undone below'));
                         app.reload?.();
                     } catch (err) {
@@ -226,7 +230,14 @@ export function createHistoryPage(app) {
                         restoringId = item.id;
                         paint();
                         try {
-                            await app.backups.restore(item.id);
+                            const runExclusive = typeof app.runExclusiveWrite === 'function'
+                                ? app.runExclusiveWrite
+                                : async (fn) => ({ busy: false, value: await fn() });
+                            const run = await runExclusive(() => app.backups.restore(item.id));
+                            if (run.busy) {
+                                app.toast?.(i18n('Another change is in progress — please wait a moment'), { warn: true });
+                                return;
+                            }
                             app.toast?.(i18nFormat('Restored backup "${0}"', item.title));
                             app.reload?.();
                         } catch (err) {
@@ -393,7 +404,16 @@ export function createHistoryPage(app) {
         undoingId = e.id;
         subPainted = false;
         try {
-            const res = await app.history.undo(e.id);
+            const runExclusive = typeof app.runExclusiveWrite === 'function'
+                ? app.runExclusiveWrite
+                : async (fn) => ({ busy: false, value: await fn() });
+            const run = await runExclusive(() => app.history.undo(e.id));
+            if (run.busy) {
+                app.toast?.(i18n('Another change is in progress — please wait a moment'), { warn: true });
+                return;
+            }
+            const res = run.value;
+            if (res === null) return;
             app.toast(res?.skipped > 0
                 ? i18nFormat('Undone · ${0} item(s) changed again later were kept', res.skipped)
                 : i18n('Undone'));

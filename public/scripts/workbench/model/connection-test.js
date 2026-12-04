@@ -10,15 +10,22 @@ export const CONNECTION_TEST_TIMEOUT_MS = 25000;
 const PING_MAX_TOKENS = 32;
 
 const SECRET_PATTERNS = [
-    /\b(?:sk|tvly|pk|rk|ak|key|api[_-]?key)[-_][A-Za-z0-9_-]{6,}/gi,
-    /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi,
+    /(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi,
+    /([?&](?:api[_-]?key|key|token|access[_-]?token|secret|auth)=)[^&\s"'<>]+/gi,
+    /((?:x-api-key|api[_-]?key|authorization|access[_-]?token|secret)\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?[^\s"',;}{]+/gi,
+    /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi,
+    /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g,
+    /\b(?:sk|tvly|pk|rk|ak|key|api[_-]?key)[-_][A-Za-z0-9._-]{6,}/gi,
     /\b[A-Za-z0-9_-]{32,}\b/g,
 ];
 
 /** 抹掉错误文字里疑似密钥的片段。 */
 export function redactSecrets(text) {
     let out = String(text ?? '');
-    for (const re of SECRET_PATTERNS) out = out.replace(re, '***');
+    out = out.replace(SECRET_PATTERNS[0], '$1***@');
+    out = out.replace(SECRET_PATTERNS[1], '$1***');
+    out = out.replace(SECRET_PATTERNS[2], '$1***');
+    for (const re of SECRET_PATTERNS.slice(3)) out = out.replace(re, '***');
     return out;
 }
 
@@ -45,12 +52,13 @@ function collectErrorText(err) {
  * 把请求异常归类成一句话原因。
  * @returns {{ code: 'timeout'|'auth'|'forbidden'|'model'|'rate'|'network'|'server'|'other', reason: string }}
  */
-export function classifyConnectionError(err, { timedOut = false } = {}) {
+export function classifyConnectionError(err, { timedOut = false, timeoutMs = CONNECTION_TEST_TIMEOUT_MS } = {}) {
     const text = collectErrorText(err);
+    const secs = Math.max(1, Math.round((Number(timeoutMs) || CONNECTION_TEST_TIMEOUT_MS) / 1000));
     if (timedOut || /AbortError|timed? ?out|timeout/i.test(text)) {
-        return { code: 'timeout', reason: i18nFormat('Timed out (no reply in ${0}s)', Math.round(CONNECTION_TEST_TIMEOUT_MS / 1000)) };
+        return { code: 'timeout', reason: i18nFormat('Timed out (no reply in ${0}s)', secs) };
     }
-    if (/\b401\b|unauthori[sz]ed|invalid[ _-]?api[ _-]?key|incorrect api key|authentication/i.test(text)) {
+    if (/\b401\b|unauthori[sz]ed|invalid[ _-]?api[ _-]?key|incorrect api key|(?:missing|empty|no)[ _-]?api[ _-]?key|authentication/i.test(text)) {
         return { code: 'auth', reason: i18n('API key is invalid or expired (401)') };
     }
     if (/\b403\b|forbidden|permission denied/i.test(text)) {
@@ -89,24 +97,31 @@ export async function pingProfile(ctx, profile, { timeoutMs = CONNECTION_TEST_TI
     }
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     let timedOut = false;
-    const timer = setTimeout(() => {
-        timedOut = true;
-        controller?.abort();
-    }, timeoutMs);
+    let timer = null;
+    const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+            timedOut = true;
+            controller?.abort();
+            reject(new Error('timeout'));
+        }, timeoutMs);
+    });
     const started = Date.now();
     try {
-        await service.sendRequest(
+        const reqPromise = Promise.resolve(service.sendRequest(
             String(profile.id),
             [{ role: 'user', content: 'Reply with OK.' }],
             PING_MAX_TOKENS,
             { stream: false, signal: controller?.signal || null, extractData: true, includePreset: false, includeInstruct: false },
-        );
+        ));
+        // 避免超时竞态后原请求再 reject 触发 unhandledRejection
+        reqPromise.catch(() => {});
+        await Promise.race([reqPromise, timeoutPromise]);
         if (timedOut) {
-            return { ok: false, ...classifyConnectionError(null, { timedOut: true }) };
+            return { ok: false, ...classifyConnectionError(null, { timedOut: true, timeoutMs }) };
         }
         return { ok: true, ms: Date.now() - started };
     } catch (err) {
-        return { ok: false, ...classifyConnectionError(err, { timedOut }) };
+        return { ok: false, ...classifyConnectionError(err, { timedOut, timeoutMs }) };
     } finally {
         clearTimeout(timer);
     }

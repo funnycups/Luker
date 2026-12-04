@@ -1695,9 +1695,7 @@ export function listQuickFeatures(ctx = getContext()) {
             enabled: Boolean(
                 ext.sd?.illustration?.enabled
                 || ext.sd?.interactive_mode
-                || ext.sd?.function_tool
-                || ext.sd?.wand_visible
-                || ext.sd?.command_visible,
+                || ext.sd?.function_tool,
             ),
         },
         {
@@ -1750,12 +1748,8 @@ export function toggleQuickFeature(id, enabled, ctx = getContext(), registry = d
         if (!next) {
             ext.sd.interactive_mode = false;
             ext.sd.function_tool = false;
-            ext.sd.wand_visible = false;
-            ext.sd.command_visible = false;
             syncCheckboxElement('sd_interactive_mode', false);
             syncCheckboxElement('sd_function_tool', false);
-            syncCheckboxElement('sd_wand_visible', false);
-            syncCheckboxElement('sd_command_visible', false);
         }
     } else if (id === 'search_tools') {
         ext.search_tools = ext.search_tools && typeof ext.search_tools === 'object' ? ext.search_tools : {};

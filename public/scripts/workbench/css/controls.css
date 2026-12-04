@@ -78,6 +78,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
 }
+/* 长标签（如「API 设置与功能预设」）窄屏与桌面窄浮窗换成缩写，不截成省略号 */
+.wbench .wb-sh-nav-seg .lw-seg-label-short { display: none; }
+.wbench.is-compact .wb-sh-nav-seg .lw-seg-btn.has-short-label,
+.wbench.is-narrow-main .wb-sh-nav-seg .lw-seg-btn.has-short-label { flex: 1 0 auto; }
+.wbench.is-compact .wb-sh-nav-seg .lw-seg-btn.has-short-label .lw-seg-label,
+.wbench.is-narrow-main .wb-sh-nav-seg .lw-seg-btn.has-short-label .lw-seg-label { display: none !important; }
+.wbench.is-compact .wb-sh-nav-seg .lw-seg-btn.has-short-label .lw-seg-label-short,
+.wbench.is-narrow-main .wb-sh-nav-seg .lw-seg-btn.has-short-label .lw-seg-label-short { display: inline; white-space: nowrap; }
 
 /* ---- 区块标题与紧凑 `?` 帮助说明弹窗 ---- */
 .wbench .wb-title-with-help {

@@ -9,7 +9,7 @@
 // 也不进入设置快照备份（config-backups 只认白名单键），还原旧备份不会抹掉卡片绑定。
 
 import { i18n } from '../i18n.js';
-import { applySimplePresetBundle, persistAndNotify } from '../simple-presets.js';
+import { applySimplePresetBundle, isSdActive, persistAndNotify } from '../simple-presets.js';
 import {
     ALL_MODULE_SETTING_PATHS,
     applySettingCapture,
@@ -99,10 +99,28 @@ function sameCapture(a, b) {
     return JSON.stringify(a || null) === JSON.stringify(b || null);
 }
 
+function currentCardHasOwnOrchMode(ctx) {
+    const avatar = currentCardAvatar(ctx);
+    if (!avatar) return false;
+    try {
+        const orchApi = ctx?.getExtensionApi?.('orchestrator');
+        if (typeof orchApi?.getCharacterSavedExecutionModeByAvatar === 'function') {
+            return Boolean(orchApi.getCharacterSavedExecutionModeByAvatar(avatar));
+        }
+    } catch { /* ignore */ }
+    const ch = Array.isArray(ctx?.characters) ? ctx.characters[ctx.characterId] : null;
+    const chOrch = ch?.data?.extensions?.orchestrator;
+    return Boolean(chOrch && typeof chOrch === 'object' && chOrch.executionMode);
+}
+
 /** 把当前生效的设置记到当前归属方（全局或某张已绑定的卡）。只有内容变化才写盘。 */
 function stashLiveIntoOwner(ctx, st, owner) {
     const live = captureProfile(ctx);
     if (owner === GLOBAL_OWNER) {
+        // 未绑定但自带编排模式的角色卡会临时覆写全局 executionMode：回存全局时保留原全局 executionMode 防污染其他卡
+        if (currentCardHasOwnOrchMode(ctx) && st.globalProfile?.capture?.['ext:orchestrator.executionMode']) {
+            live['ext:orchestrator.executionMode'] = st.globalProfile.capture['ext:orchestrator.executionMode'];
+        }
         if (!sameCapture(st.globalProfile?.capture, live)) {
             st.globalProfile = { capture: live, savedAt: Date.now() };
             return true;
@@ -114,6 +132,24 @@ function stashLiveIntoOwner(ctx, st, owner) {
         return true;
     }
     return false;
+}
+
+/** 备份还原后同步当前归属方与全局快照，防止切卡或取消记住时把刚还原的配置弹回旧全局。 */
+export function syncCardProfileAfterBackupRestore(ctx) {
+    const st0 = readSimpleState(ctx);
+    const hasAnyBinding = isPlainObject(st0.cardProfiles) && Object.keys(st0.cardProfiles).length > 0;
+    const owner = activeOwner(ctx);
+    if (!hasAnyBinding && owner === GLOBAL_OWNER && !isPlainObject(st0.globalProfile)) return false;
+    const st = ensureSimpleState(ctx);
+    if (!st) return false;
+    const live = captureProfile(ctx);
+    const now = Date.now();
+    st.globalProfile = { capture: live, savedAt: now };
+    if (owner !== GLOBAL_OWNER && isPlainObject(st.cardProfiles[owner])) {
+        st.cardProfiles[owner] = { ...st.cardProfiles[owner], capture: live, savedAt: now };
+    }
+    saveState(ctx);
+    return true;
 }
 
 function applyCapture(ctx, capture, registry) {
@@ -131,8 +167,8 @@ export function bindCurrentCard(ctx, registry = null) {
     const st = ensureSimpleState(ctx);
     if (!avatar || !st) return false;
     const owner = activeOwner(ctx);
-    if (owner === GLOBAL_OWNER) {
-        // 绑定前的设置属于全局：先留一份，日后切到未绑定的卡时用它
+    if (owner === GLOBAL_OWNER && !isPlainObject(st.globalProfile?.capture)) {
+        // 首次绑定时留存一份全局基线；若已有全局快照则不拿刚为这张卡调好的配置覆写全局
         stashLiveIntoOwner(ctx, st, GLOBAL_OWNER);
     }
     st.cardProfiles[avatar] = {
@@ -213,14 +249,43 @@ export function markWizardDone(ctx) {
 // ---------------------------------------------------------------------------
 
 /**
- * 在扩展初始化（写入各自默认值）之前调用：记录加载时有哪些设置键已存在。
+ * 在扩展初始化（写入各自默认值）之前调用：记录加载时有哪些老账号设置特征已存在。
+ * 只要设置尚未水合（`settingsReady === false`）、7 个核心键任一存在、或已有非空连接/禁用扩展/已激活画图/已有正则，均判定为老账号绝不覆盖。
  * @returns {{ fresh: boolean, presentKeys: string[] }}
  */
-export function probeFreshAccount(extensionSettings, { remember = false } = {}) {
+export function probeFreshAccount(extensionSettings, { remember = false, settingsReady = true } = {}) {
+    if (settingsReady === false) {
+        const probe = { fresh: false, presentKeys: ['settings-not-ready'] };
+        if (remember) sessionProbe = probe;
+        return probe;
+    }
     const ext = isPlainObject(extensionSettings) ? extensionSettings : null;
     const presentKeys = ext
         ? FRESH_ACCOUNT_PROBE_KEYS.filter(k => Object.hasOwn(ext, k) && ext[k] !== undefined && ext[k] !== null)
         : [];
+    if (ext) {
+        const cm = ext.connectionManager;
+        if (isPlainObject(cm) && (
+            (Array.isArray(cm.profiles) && cm.profiles.length > 0)
+            || Boolean(String(cm.selectedProfile || '').trim())
+            || Boolean(String(cm.auxiliaryProfile || '').trim())
+        )) {
+            presentKeys.push('connectionManager');
+        }
+        if (Array.isArray(ext.disabledExtensions) && ext.disabledExtensions.length > 0) {
+            presentKeys.push('disabledExtensions');
+        }
+        if (
+            isSdActive(ext)
+            || ext.sd?.illustration?.initialized === true
+            || (Array.isArray(ext.sd?.generationPresets?.presets) && ext.sd.generationPresets.presets.length > 0)
+        ) {
+            presentKeys.push('sd');
+        }
+        if (Array.isArray(ext.regex) && ext.regex.length > 0) {
+            presentKeys.push('regex');
+        }
+    }
     const probe = { fresh: Boolean(ext) && presentKeys.length === 0, presentKeys };
     if (remember) sessionProbe = probe;
     return probe;
@@ -238,6 +303,8 @@ export function getSessionFreshProbe() {
 export function seedDefaultBundleIfFresh(ctx, probe, registry = null) {
     if (!probe || probe.fresh !== true) return false;
     if (!ctx?.extensionSettings) return false;
+    const disabled = ctx.extensionSettings.disabledExtensions;
+    if (Array.isArray(disabled) && disabled.includes('memory-graph')) return false;
     const st0 = readSimpleState(ctx);
     if (st0.seeded) return false;
     const applied = applySimplePresetBundle(DEFAULT_BUNDLE_ID, ctx, registry);

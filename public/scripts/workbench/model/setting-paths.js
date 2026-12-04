@@ -32,8 +32,6 @@ export const MODULE_SETTING_PATHS = Object.freeze({
     sd: Object.freeze([
         'ext:sd.interactive_mode',
         'ext:sd.function_tool',
-        'ext:sd.wand_visible',
-        'ext:sd.command_visible',
         'ext:sd.illustration.enabled',
         'ext:sd.illustration.autoGenerate',
         'chat:function_calling',
@@ -63,19 +61,17 @@ export const MODULE_REQUIRED_SHAPES = Object.freeze({
         ['ext:memory_graph.updateEvery', 'number'],
         ['ext:memory_graph.extractBatchTurns', 'number'],
         ['ext:memory_graph.extractExcludeRecentTurns', 'number'],
-        ['ext:memory_graph.llmVisibleRecentMessages', 'number|string'],
+        ['ext:memory_graph.llmVisibleRecentMessages', 'number|string|null'],
     ]),
     search_tools: Object.freeze([
         ['ext:search_tools.enabled', 'boolean'],
         ['ext:search_tools.preRequestEnabled', 'boolean'],
         ['ext:search_tools.provider', 'string'],
-        ['chat:function_calling', 'boolean'],
+        ['chat:function_calling', 'boolean|optional'],
     ]),
     sd: Object.freeze([
         ['ext:sd.interactive_mode', 'boolean'],
         ['ext:sd.function_tool', 'boolean'],
-        ['ext:sd.wand_visible', 'boolean'],
-        ['ext:sd.command_visible', 'boolean'],
         ['ext:sd.illustration.enabled', 'boolean'],
         ['ext:sd.illustration.autoGenerate', 'boolean'],
     ]),
@@ -231,6 +227,7 @@ export function syncModuleDomControls(ctx) {
     syncCheckboxEl('memory_graph_drawer_enabled', Boolean(ext.memory_graph?.enabled));
     syncCheckboxEl('orchestrator_drawer_enabled', Boolean(ext.orchestrator?.enabled));
     syncCheckboxEl('search_tools_enabled', Boolean(ext.search_tools?.enabled));
+    syncCheckboxEl('search_tools_pre_request_enabled', Boolean(ext.search_tools?.preRequestEnabled));
     if (ext.search_tools?.provider) {
         syncSelectEl('search_tools_provider', String(ext.search_tools.provider));
     }
@@ -238,8 +235,6 @@ export function syncModuleDomControls(ctx) {
     syncCheckboxEl('sd_illustration_auto_generate', Boolean(ext.sd?.illustration?.autoGenerate));
     syncCheckboxEl('sd_interactive_mode', Boolean(ext.sd?.interactive_mode));
     syncCheckboxEl('sd_function_tool', Boolean(ext.sd?.function_tool));
-    syncCheckboxEl('sd_wand_visible', Boolean(ext.sd?.wand_visible));
-    syncCheckboxEl('sd_command_visible', Boolean(ext.sd?.command_visible));
     if (typeof ctx?.chatCompletionSettings?.function_calling === 'boolean') {
         syncCheckboxEl('openai_function_calling', ctx.chatCompletionSettings.function_calling);
     }
@@ -254,18 +249,53 @@ function typeOfValue(v) {
     return typeof v;
 }
 
+const MODULE_EXTENSION_IDS = Object.freeze({
+    memory: 'memory-graph',
+    search_tools: 'search-tools',
+    sd: 'stable-diffusion',
+    orch: 'orchestrator',
+});
+
 /**
  * 方案失效自检：逐模块核对依赖路径是否真实存在且类型匹配。
- * @returns {Record<string, { ok: boolean, missing: string[] }>}
+ * - `optional` 类型标记允许路径尚未写入（如第三方预设未含 `function_calling`），只要求根对象可读且已存在时类型匹配；
+ * - 若扩展明确被用户在 `disabledExtensions` 禁用，返回 `disabled: true` 避免误报成「需要更新」；
+ * - 画图扩展的 `sd.illustration` 为异步加载写入：当 `ext.sd` 核心字段正常且 `illustration` 尚未初始化完成时暂不误判为过期。
+ * @returns {Record<string, { ok: boolean, missing: string[], disabled?: boolean }>}
  */
 export function checkModuleSettingShapes(ctx, shapes = MODULE_REQUIRED_SHAPES) {
+    const disabledList = Array.isArray(ctx?.extensionSettings?.disabledExtensions)
+        ? ctx.extensionSettings.disabledExtensions
+        : [];
     const out = {};
     for (const [moduleId, reqs] of Object.entries(shapes)) {
+        const extId = MODULE_EXTENSION_IDS[moduleId];
+        if (extId && disabledList.includes(extId)) {
+            out[moduleId] = { ok: false, missing: [], disabled: true };
+            continue;
+        }
+        const sdIllusPending = moduleId === 'sd'
+            && isPlainObject(ctx?.extensionSettings?.sd)
+            && !Object.hasOwn(ctx.extensionSettings.sd, 'illustration')
+            && typeof ctx.extensionSettings.sd.interactive_mode === 'boolean'
+            && typeof ctx.extensionSettings.sd.function_tool === 'boolean';
         const missing = [];
         for (const [path, typeSpec] of reqs) {
-            const state = readSettingPath(ctx, path);
+            if (sdIllusPending && path.startsWith('ext:sd.illustration.')) {
+                continue;
+            }
             const allowed = String(typeSpec).split('|');
-            if (!state.exists || !allowed.includes(typeOfValue(state.value))) {
+            const isOptional = allowed.includes('optional');
+            const state = readSettingPath(ctx, path);
+            if (!state.exists) {
+                if (isOptional) {
+                    const parsed = parsePath(path);
+                    if (parsed && isPlainObject(rootObject(ctx, parsed.root))) continue;
+                }
+                missing.push(path.replace(/^(ext|chat):/, ''));
+                continue;
+            }
+            if (!allowed.includes(typeOfValue(state.value))) {
                 missing.push(path.replace(/^(ext|chat):/, ''));
             }
         }
@@ -276,17 +306,23 @@ export function checkModuleSettingShapes(ctx, shapes = MODULE_REQUIRED_SHAPES) {
 
 /**
  * 汇总自检结果：模块卡与方案卡各自是否可用。方案只要求它「打开」的模块路径齐全（关闭别的模块不依赖额外字段）。
- * @returns {{ modules: Record<string, { ok: boolean, missing: string[] }>, bundles: Record<string, { ok: boolean, missing: string[] }> }}
+ * @returns {{ modules: Record<string, { ok: boolean, missing: string[], disabled?: boolean }>, bundles: Record<string, { ok: boolean, missing: string[], disabled?: boolean }> }}
  */
 export function checkSimpleSetupHealth(ctx) {
     const modules = checkModuleSettingShapes(ctx);
     const bundles = {};
     for (const bundle of SIMPLE_PRESET_BUNDLES) {
         const missing = [];
+        let disabled = false;
         for (const moduleId of bundle.onModules || []) {
+            if (modules[moduleId]?.disabled) disabled = true;
             missing.push(...(modules[moduleId]?.missing || []));
         }
-        bundles[bundle.id] = { ok: missing.length === 0, missing: [...new Set(missing)] };
+        bundles[bundle.id] = {
+            ok: !disabled && missing.length === 0,
+            missing: [...new Set(missing)],
+            ...(disabled ? { disabled: true } : {}),
+        };
     }
     return { modules, bundles };
 }

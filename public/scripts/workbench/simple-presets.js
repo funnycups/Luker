@@ -12,8 +12,6 @@ import { i18n, i18nFormat } from './i18n.js';
 const SD_FLAGS = [
     ['interactive_mode', 'sd_interactive_mode'],
     ['function_tool', 'sd_function_tool'],
-    ['wand_visible', 'sd_wand_visible'],
-    ['command_visible', 'sd_command_visible'],
 ];
 
 const TAG_FILTER_CHANGED_EVENT = 'memory-lens:tagfilter';
@@ -33,10 +31,44 @@ export function isSdActive(ext) {
     return Boolean(
         sd.illustration?.enabled
         || sd.interactive_mode
-        || sd.function_tool
-        || sd.wand_visible
-        || sd.command_visible,
+        || sd.function_tool,
     );
+}
+
+/** 解除编排对记忆图的托管态：当编排关闭或切离含记忆的导演方案时，自动恢复记忆图 3 项自动开关，避免记忆停摆。 */
+function releaseManagedMemoryIfNeeded(ext) {
+    const mg = ext?.memory_graph;
+    if (!mg || typeof mg !== 'object') return;
+    if (mg.autoExtractionEnabled === false && mg.autoCompressionEnabled === false && mg.recallEnabled === false) {
+        mg.autoExtractionEnabled = true;
+        mg.autoCompressionEnabled = true;
+        mg.recallEnabled = true;
+    }
+}
+
+/** 若当前标签黑名单恰好是系统写入的状态栏默认黑名单（非用户手改），重置回 think-only，避免切离状态栏方案后残留错配。 */
+function resetBuiltInStatusbarTagFilterIfExact(ext) {
+    const raw = ext?.memory_lens?.tagFilter;
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.presets) || !raw.presets.length) return;
+    const cur = raw.presets.find(p => p && p.id === raw.active) || raw.presets[0];
+    if (cur && String(cur.black || '').trim() === UI_NOISE_FILTER_BLACK && !String(cur.white || '').trim()) {
+        applyTagFilterMode(ext, 'think-only');
+    }
+}
+
+/** 若当前角色卡对记忆图设置了高级节奏覆写，通过扩展公开 API 同步更新，避免奶人版切换被角色覆写静默遮蔽。 */
+function syncMemoryCharacterOverrideIfPresent(ctx, cadence) {
+    try {
+        const api = ctx?.getExtensionApi?.('memory-graph');
+        if (typeof api?.getAdvancedScopeInfo !== 'function' || typeof api?.persistCharacterAdvancedOverride !== 'function') {
+            return;
+        }
+        const info = api.getAdvancedScopeInfo(ctx);
+        if (info?.hasOverride && info?.hasAvatar && info?.avatar) {
+            const nextValues = { ...(info.values || {}), ...cadence };
+            void Promise.resolve(api.persistCharacterAdvancedOverride(info.avatar, nextValues, ctx)).catch(() => {});
+        }
+    } catch { /* ignore */ }
 }
 
 function hasConfiguredSecret(ctx, key) {
@@ -190,6 +222,7 @@ export function applyMemoryQuickTier(tierId, ctx, registry = null) {
     const mg = ensureObj(ext, 'memory_graph');
     if (tierId === 'off') {
         mg.enabled = false;
+        releaseManagedMemoryIfNeeded(ext);
         syncCheckboxEl('memory_graph_drawer_enabled', false);
         persistAndNotify(ctx, registry);
         return true;
@@ -209,6 +242,7 @@ export function applyMemoryQuickTier(tierId, ctx, registry = null) {
     if (!ext.memory_lens?.tagFilter) {
         applyTagFilterMode(ext, 'think-only');
     }
+    syncMemoryCharacterOverrideIfPresent(ctx, cadence);
     syncCheckboxEl('memory_graph_drawer_enabled', true);
     persistAndNotify(ctx, registry);
     return true;
@@ -243,11 +277,13 @@ export function applySearchSimplePreset(presetId, ctx, registry = null) {
         st.enabled = false;
         st.preRequestEnabled = false;
         syncCheckboxEl('search_tools_enabled', false);
+        syncCheckboxEl('search_tools_pre_request_enabled', false);
     } else if (presetId === 'free-auto') {
         st.enabled = true;
         st.preRequestEnabled = false;
         st.provider = 'ddg';
         syncCheckboxEl('search_tools_enabled', true);
+        syncCheckboxEl('search_tools_pre_request_enabled', false);
         syncSelectEl('search_tools_provider', 'ddg');
         setFunctionCallingInCtx(ctx, true);
     } else if (presetId === 'pro-key') {
@@ -255,6 +291,7 @@ export function applySearchSimplePreset(presetId, ctx, registry = null) {
         st.preRequestEnabled = false;
         st.provider = 'tavily';
         syncCheckboxEl('search_tools_enabled', true);
+        syncCheckboxEl('search_tools_pre_request_enabled', false);
         syncSelectEl('search_tools_provider', 'tavily');
         setFunctionCallingInCtx(ctx, true);
     } else {
@@ -294,20 +331,21 @@ export function applySdQuickTier(tierId, ctx, registry = null) {
         illus.enabled = false;
         illus.autoGenerate = false;
         sd.interactive_mode = false;
-        sd.wand_visible = true;
         sd.function_tool = true;
         syncCheckboxEl('sd_illustration_enabled', false);
         syncCheckboxEl('sd_illustration_auto_generate', false);
         syncCheckboxEl('sd_interactive_mode', false);
-        syncCheckboxEl('sd_wand_visible', true);
         syncCheckboxEl('sd_function_tool', true);
+        setFunctionCallingInCtx(ctx, true);
     } else if (tierId === 'auto-illustrate') {
         illus.enabled = true;
         illus.autoGenerate = true;
         sd.interactive_mode = false;
+        sd.function_tool = false;
         syncCheckboxEl('sd_illustration_enabled', true);
         syncCheckboxEl('sd_illustration_auto_generate', true);
         syncCheckboxEl('sd_interactive_mode', false);
+        syncCheckboxEl('sd_function_tool', false);
     } else {
         return false;
     }
@@ -350,6 +388,7 @@ export function applyOrchQuickTier(tierId, ctx, registry = null) {
     const orch = ensureObj(ext, 'orchestrator');
     if (tierId === 'off') {
         orch.enabled = false;
+        releaseManagedMemoryIfNeeded(ext);
         syncCheckboxEl('orchestrator_drawer_enabled', false);
         persistAndNotify(ctx, registry, { emitOrchChanged: true });
         return true;
@@ -362,14 +401,18 @@ export function applyOrchQuickTier(tierId, ctx, registry = null) {
         if (!String(activeIds.loop || '').trim() || orch.presetLibraries?.loop?.default) {
             activeIds.loop = 'default';
         }
+        releaseManagedMemoryIfNeeded(ext);
         syncCheckboxEl('orchestrator_drawer_enabled', true);
     } else if (tierId === 'director-standard') {
+        ctx.getExtensionApi?.('orchestrator')?.ensureFactoryPreset?.(orch, 'director', 'default');
         orch.enabled = true;
         orch.executionMode = 'director';
         orch.singleAgentModeEnabled = false;
         ensureObj(orch, 'activePresetIds').director = 'default';
+        releaseManagedMemoryIfNeeded(ext);
         syncCheckboxEl('orchestrator_drawer_enabled', true);
     } else if (tierId === 'director-memory') {
+        ctx.getExtensionApi?.('orchestrator')?.ensureFactoryPreset?.(orch, 'director', 'default-full');
         orch.enabled = true;
         orch.executionMode = 'director';
         orch.singleAgentModeEnabled = false;
@@ -380,6 +423,7 @@ export function applyOrchQuickTier(tierId, ctx, registry = null) {
         mg.autoExtractionEnabled = false;
         mg.autoCompressionEnabled = false;
         mg.recallEnabled = false;
+        mg.llmVisibleRecentMessages = 5;
         syncCheckboxEl('memory_graph_drawer_enabled', true);
     } else {
         return false;
@@ -502,12 +546,15 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
         apply(ctx) {
             const ext = ctx.extensionSettings;
             ensureObj(ext, 'memory_graph').enabled = false;
+            releaseManagedMemoryIfNeeded(ext);
+            resetBuiltInStatusbarTagFilterIfExact(ext);
             syncCheckboxEl('memory_graph_drawer_enabled', false);
 
             const st = ensureObj(ext, 'search_tools');
             st.enabled = false;
             st.preRequestEnabled = false;
             syncCheckboxEl('search_tools_enabled', false);
+            syncCheckboxEl('search_tools_pre_request_enabled', false);
 
             ensureObj(ext, 'orchestrator').enabled = false;
             syncCheckboxEl('orchestrator_drawer_enabled', false);
@@ -553,6 +600,7 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
                 delete mg.nodeTypeSchema;
             }
             applyTagFilterMode(ext, 'think-only');
+            syncMemoryCharacterOverrideIfPresent(ctx, { updateEvery: 2, extractBatchTurns: 2, extractExcludeRecentTurns: 0, llmVisibleRecentMessages: 5 });
             syncCheckboxEl('memory_graph_drawer_enabled', true);
 
             ensureObj(ext, 'orchestrator').enabled = false;
@@ -562,6 +610,7 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
             st.enabled = false;
             st.preRequestEnabled = false;
             syncCheckboxEl('search_tools_enabled', false);
+            syncCheckboxEl('search_tools_pre_request_enabled', false);
 
             setAllSdEnabled(ext, false);
         },
@@ -604,6 +653,7 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
                 delete mg.nodeTypeSchema;
             }
             applyTagFilterMode(ext, 'think-and-ui');
+            syncMemoryCharacterOverrideIfPresent(ctx, { updateEvery: 1, extractBatchTurns: 1, extractExcludeRecentTurns: 0, llmVisibleRecentMessages: 5 });
             syncCheckboxEl('memory_graph_drawer_enabled', true);
 
             ensureObj(ext, 'orchestrator').enabled = false;
@@ -613,6 +663,7 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
             st.enabled = false;
             st.preRequestEnabled = false;
             syncCheckboxEl('search_tools_enabled', false);
+            syncCheckboxEl('search_tools_pre_request_enabled', false);
 
             setAllSdEnabled(ext, false);
         },
@@ -630,6 +681,7 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
         matches(ctx) {
             const ext = ctx?.extensionSettings || {};
             return Boolean(ext.search_tools?.enabled)
+                && !ext.search_tools?.preRequestEnabled
                 && Boolean(ctx?.chatCompletionSettings?.function_calling)
                 && !ext.orchestrator?.enabled
                 && !ext.memory_graph?.enabled
@@ -642,6 +694,7 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
             st.preRequestEnabled = false;
             st.provider = 'ddg';
             syncCheckboxEl('search_tools_enabled', true);
+            syncCheckboxEl('search_tools_pre_request_enabled', false);
             syncSelectEl('search_tools_provider', 'ddg');
             setFunctionCallingInCtx(ctx, true);
 
@@ -649,6 +702,8 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
             syncCheckboxEl('orchestrator_drawer_enabled', false);
 
             ensureObj(ext, 'memory_graph').enabled = false;
+            releaseManagedMemoryIfNeeded(ext);
+            resetBuiltInStatusbarTagFilterIfExact(ext);
             syncCheckboxEl('memory_graph_drawer_enabled', false);
 
             setAllSdEnabled(ext, false);
@@ -687,7 +742,11 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
             mg.extractBatchTurns = 2;
             mg.extractExcludeRecentTurns = 0;
             mg.llmVisibleRecentMessages = 5;
+            if (Array.isArray(mg.nodeTypeSchema) && mg.nodeTypeSchema.length === 0) {
+                delete mg.nodeTypeSchema;
+            }
             applyTagFilterMode(ext, 'think-only');
+            syncMemoryCharacterOverrideIfPresent(ctx, { updateEvery: 2, extractBatchTurns: 2, extractExcludeRecentTurns: 0, llmVisibleRecentMessages: 5 });
             syncCheckboxEl('memory_graph_drawer_enabled', true);
 
             const sd = ensureObj(ext, 'sd');
@@ -695,12 +754,10 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
             illus.enabled = false;
             illus.autoGenerate = false;
             sd.interactive_mode = false;
-            sd.wand_visible = true;
             sd.function_tool = true;
             syncCheckboxEl('sd_illustration_enabled', false);
             syncCheckboxEl('sd_illustration_auto_generate', false);
             syncCheckboxEl('sd_interactive_mode', false);
-            syncCheckboxEl('sd_wand_visible', true);
             syncCheckboxEl('sd_function_tool', true);
             setFunctionCallingInCtx(ctx, true);
 
@@ -711,6 +768,7 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
             st.enabled = false;
             st.preRequestEnabled = false;
             syncCheckboxEl('search_tools_enabled', false);
+            syncCheckboxEl('search_tools_pre_request_enabled', false);
         },
     },
     {
@@ -735,6 +793,7 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
                 && mg.autoCompressionEnabled === false
                 && mg.recallEnabled === false
                 && Boolean(ext.search_tools?.enabled)
+                && !ext.search_tools?.preRequestEnabled
                 && !isSdActive(ext);
         },
         apply(ctx) {
@@ -744,19 +803,24 @@ export const SIMPLE_PRESET_BUNDLES = Object.freeze([
             mg.autoExtractionEnabled = false;
             mg.autoCompressionEnabled = false;
             mg.recallEnabled = false;
+            mg.llmVisibleRecentMessages = 5;
+            resetBuiltInStatusbarTagFilterIfExact(ext);
             syncCheckboxEl('memory_graph_drawer_enabled', true);
 
             const st = ensureObj(ext, 'search_tools');
             st.enabled = true;
             st.preRequestEnabled = false;
-            if (!String(st.provider || '').trim()) {
+            const curProvider = String(st.provider || '').trim().toLowerCase();
+            if (!curProvider || (curProvider === 'tavily' && !hasConfiguredSecret(ctx, 'api_key_tavily'))) {
                 st.provider = 'ddg';
             }
             syncCheckboxEl('search_tools_enabled', true);
+            syncCheckboxEl('search_tools_pre_request_enabled', false);
             syncSelectEl('search_tools_provider', st.provider);
             setFunctionCallingInCtx(ctx, true);
 
             const orch = ensureObj(ext, 'orchestrator');
+            ctx.getExtensionApi?.('orchestrator')?.ensureFactoryPreset?.(orch, 'director', 'default-full');
             orch.enabled = true;
             orch.executionMode = 'director';
             orch.singleAgentModeEnabled = false;

@@ -209,7 +209,7 @@ function serializeToolResult(value) {
  * 从已保存的问答记录构造多轮对话历史，跳过失败或空回答回合。
  * @param {Array<{ role: string, text?: string, answer?: string, error?: string, requestIds?: string[], appliedLines?: string[] }>} turns
  */
-export function buildAskHistory(turns) {
+export function buildAskHistory(turns, { undoneHistoryIds = null } = {}) {
     const out = [];
     const list = Array.isArray(turns) ? turns : [];
     for (let i = 0; i < list.length; i++) {
@@ -234,7 +234,8 @@ export function buildAskHistory(turns) {
             const answer = String(t.answer || '').trim();
             if (t.error || !answer) continue;
             const reqIds = Array.isArray(t.requestIds) ? t.requestIds.map(String).filter(Boolean) : [];
-            const appliedNote = Array.isArray(t.appliedLines) && t.appliedLines.length
+            const undone = Boolean(t.appliedHistoryId && undoneHistoryIds?.has?.(t.appliedHistoryId));
+            const appliedNote = !undone && Array.isArray(t.appliedLines) && t.appliedLines.length
                 ? `\n（已确认应用修改：${t.appliedLines.join('；')}）`
                 : '';
             const reqNote = reqIds.length ? `\n（关联请求 ID：${reqIds.join(', ')}）` : '';
@@ -288,13 +289,15 @@ export async function runAsk({
     let sent = messages.reduce((n, m) => n + extractTextContent(m.content).length, 0);
 
     const mergeProposed = (rawActions) => {
+        const total = Array.isArray(rawActions) ? rawActions.length : 0;
         const cleaned = normalizeProposedActions(rawActions);
-        if (!cleaned.length) return 0;
+        const dropped = Math.max(0, total - cleaned.length);
+        if (!cleaned.length) return { added: 0, dropped };
         stagedActions = [...stagedActions, ...cleaned].slice(0, 8).map((item, idx) => ({
             ...item,
             id: `act_${idx + 1}`,
         }));
-        return cleaned.length;
+        return { added: cleaned.length, dropped };
     };
 
     while (true) {
@@ -326,8 +329,13 @@ export async function runAsk({
         }
         const hasReadCalls = calls.some(c => c.name !== 'wb_answer' && c.name !== 'wb_propose_changes');
         const hasAnswer = calls.some(c => c.name === 'wb_answer');
-        const hasInvalidProposeCall = calls.some(c => c.name === 'wb_propose_changes'
-            && (!canPropose || normalizeProposedActions(c.args?.actions).length === 0));
+        const hasInvalidProposeCall = calls.some((c) => {
+            if (c.name !== 'wb_propose_changes') return false;
+            if (!canPropose) return true;
+            const rawList = Array.isArray(c.args?.actions) ? c.args.actions : [];
+            const cleaned = normalizeProposedActions(rawList);
+            return cleaned.length === 0 || cleaned.length < rawList.length;
+        });
         const canFinishTurn = hasAnswer && !hasReadCalls && !hasInvalidProposeCall;
         let proposeRejectedThisTurn = hasInvalidProposeCall;
         let executedTurn;
@@ -347,19 +355,22 @@ export async function runAsk({
                                 proposeRejectedThisTurn = true;
                                 return { ok: false, error: 'Read-only mode is active; changes cannot be proposed.' };
                             }
-                            const added = mergeProposed(call.args?.actions);
-                            if (added <= 0) {
+                            const { added, dropped } = mergeProposed(call.args?.actions);
+                            if (added <= 0 || dropped > 0) {
                                 proposeRejectedThisTurn = true;
                             }
                             return {
-                                ok: added > 0,
+                                ok: added > 0 && dropped === 0,
                                 stagedCount: stagedActions.length,
+                                ...(dropped > 0 ? { droppedCount: dropped } : {}),
                                 ...(added <= 0
                                     ? { error: 'No valid actions matched schema; omit unused fields (never pass null) and verify tier/key values.' }
-                                    : {}),
-                                note: added > 0
+                                    : (dropped > 0
+                                        ? { warning: `${dropped} invalid action(s) were dropped; fix them or call wb_answer describing only the ${stagedActions.length} staged action(s).` }
+                                        : {})),
+                                note: added > 0 && dropped === 0
                                     ? 'Changes staged for user confirmation. Now call wb_answer to explain the findings and proposed fixes.'
-                                    : 'No valid actions matched schema; fix the parameters and call wb_propose_changes again before wb_answer.',
+                                    : 'Some or all actions did not match schema; adjust the proposal or explain only the staged fixes in wb_answer.',
                             };
                         }
                         if (call.name === 'wb_answer') {

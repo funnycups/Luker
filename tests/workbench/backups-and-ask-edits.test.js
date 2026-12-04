@@ -638,7 +638,8 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
         applySimplePresetBundle('illustrated-story', ctx);
         ctx.extensionSettings.memory_lens = { tagFilter: { enabled: true, presets: [] } };
         ctx.chatCompletionSettings.preset_settings_openai = 'SwitchedMainPreset';
-        expect(ctx.extensionSettings.sd.wand_visible).toBe(true);
+        expect(ctx.extensionSettings.sd.function_tool).toBe(true);
+        expect(ctx.extensionSettings.sd.wand_visible).toBeUndefined();
 
         // Restore -> preserves cachedSdRef identity, local auth/URLs, searxng.baseUrl, and chatOverrides!
         await store.restore(snap.id);
@@ -646,7 +647,7 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
         expect(cachedSdRef.auto_auth).toBe('alice:hunter2');
         expect(cachedSdRef.vlad_auth).toBe('bob:vladpass');
         expect(cachedSdRef.comfy_url).toBe('http://10.0.0.8:8188');
-        expect(cachedSdRef.wand_visible).toBeUndefined();
+        expect(cachedSdRef.function_tool).toBeUndefined();
         expect(ctx.extensionSettings.search_tools.providers.searxng.baseUrl).toBe('https://searx.myhome.lan');
         expect(ctx.extensionSettings.orchestrator.chatOverrides['private-chat-1']).toEqual({
             enabled: true,

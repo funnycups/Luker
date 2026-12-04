@@ -10,6 +10,7 @@
 import { i18n } from '../i18n.js';
 
 const KEY = 'workbench.history.v1';
+const MAX_HISTORY_ENTRIES = 100;
 
 function isQuotaError(err) {
     return Boolean(
@@ -46,21 +47,36 @@ export function createHistory(storage = null, { onError = null, undoHandlers = n
         try { onError?.(storageError); } catch (err) { console.error('[workbench/history] onError failed', err); }
     }
 
-    const raw = storage?.getItem?.(KEY);
-    if (raw != null && raw !== '') {
+    const readFromStorage = ({ silent = false } = {}) => {
+        const raw = storage?.getItem?.(KEY);
+        if (raw == null || raw === '') return null;
         try {
             const parsed = JSON.parse(raw);
             if (!Array.isArray(parsed)) {
-                reportError('parse', new TypeError('Change history JSON is not an array'));
-            } else {
-                list = parsed;
+                if (!silent) reportError('parse', new TypeError('Change history JSON is not an array'));
+                return null;
             }
+            return parsed;
         } catch (err) {
-            reportError('parse', err);
+            if (!silent) reportError('parse', err);
+            return null;
         }
-    }
+    };
 
-    const hasPersistentUndo = (entry) => Boolean(entry?.undoKind && entry.undoData && handlers.has(entry.undoKind));
+    const initial = readFromStorage({ silent: false });
+    if (initial) list = initial.slice(0, MAX_HISTORY_ENTRIES);
+
+    const refreshFromStorage = () => {
+        if (storageError?.type === 'parse') return;
+        const fresh = readFromStorage({ silent: true });
+        if (fresh) list = fresh.slice(0, MAX_HISTORY_ENTRIES);
+    };
+
+    const hasPersistentUndo = (entry) => {
+        if (!entry?.undoKind || !entry.undoData || !handlers.has(entry.undoKind)) return false;
+        if (Array.isArray(entry.undoData.records) && entry.undoData.records.length === 0) return false;
+        return true;
+    };
 
     const notify = () => {
         for (const fn of [...listeners]) {
@@ -74,6 +90,9 @@ export function createHistory(storage = null, { onError = null, undoHandlers = n
             notify();
             return false;
         }
+        if (list.length > MAX_HISTORY_ENTRIES) {
+            list = list.slice(0, MAX_HISTORY_ENTRIES);
+        }
         try {
             storage?.setItem?.(KEY, JSON.stringify(list));
             if (storageError?.type === 'quota' || storageError?.type === 'storage') {
@@ -82,11 +101,38 @@ export function createHistory(storage = null, { onError = null, undoHandlers = n
             notify();
             return true;
         } catch (err) {
+            if (isQuotaError(err) && list.length > 1) {
+                // 配额满时优先丢弃最旧的已撤回或最旧条目，确保最新改动记录能落盘
+                const trimmed = list.slice();
+                while (trimmed.length > 1) {
+                    const dropIdx = trimmed.findLastIndex?.(e => e.undone);
+                    trimmed.splice(dropIdx >= 0 ? dropIdx : trimmed.length - 1, 1);
+                    try {
+                        storage?.setItem?.(KEY, JSON.stringify(trimmed));
+                        list = trimmed;
+                        if (storageError?.type === 'quota' || storageError?.type === 'storage') {
+                            storageError = null;
+                        }
+                        notify();
+                        return true;
+                    } catch (retryErr) {
+                        if (!isQuotaError(retryErr)) break;
+                    }
+                }
+            }
             reportError(isQuotaError(err) ? 'quota' : 'storage', err);
             notify();
             return false;
         }
     };
+
+    if (typeof globalThis.addEventListener === 'function') {
+        globalThis.addEventListener('storage', (ev) => {
+            if (ev?.key && !String(ev.key).startsWith(KEY)) return;
+            refreshFromStorage();
+            notify();
+        });
+    }
 
     return {
         list: () => list.slice(),
@@ -95,8 +141,9 @@ export function createHistory(storage = null, { onError = null, undoHandlers = n
          * @param {{ ws, title, lines?: string[], from?: string, scope?: string, undo?: () => Promise<void> }} entry
          */
         record({ undo, ...entry }) {
+            refreshFromStorage();
             const id = `h${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
-            list = [{ id, at: Date.now(), lines: [], from: i18n('AI chat'), undone: false, ...entry }, ...list];
+            list = [{ id, at: Date.now(), lines: [], from: i18n('AI chat'), undone: false, ...entry }, ...list].slice(0, MAX_HISTORY_ENTRIES);
             if (typeof undo === 'function') undos.set(id, undo);
             save();
             return id;
@@ -110,6 +157,7 @@ export function createHistory(storage = null, { onError = null, undoHandlers = n
         isUndoing: (id) => inFlightUndos.has(id),
         async undo(id) {
             if (inFlightUndos.has(id)) return null;
+            refreshFromStorage();
             const entry = list.find(e => e.id === id);
             const fn = undos.get(id);
             if (!entry || entry.undone || (!fn && !hasPersistentUndo(entry))) {
@@ -122,10 +170,11 @@ export function createHistory(storage = null, { onError = null, undoHandlers = n
                     ? await fn()
                     : await handlers.get(entry.undoKind)(entry.undoData, entry);
                 undos.delete(id);
+                refreshFromStorage();
                 list = list.map(e => (e.id === id ? { ...e, undone: true, undoneAt: Date.now() } : e));
                 inFlightUndos.delete(id);
                 save();
-                return result ?? null;
+                return result ?? { restored: 0, skipped: 0 };
             } catch (err) {
                 inFlightUndos.delete(id);
                 notify();
