@@ -258,6 +258,10 @@ function formatElapsed(ms: number): string {
 export class LukerHarmonyBridge {
   onOpenEndpointSettings: (() => void) | null = null;
   onReloadWebView: (() => void) | null = null;
+  onCaptureHeapSnapshot: (() => boolean) | null = null;
+  onStartPerformanceTrace: (() => boolean) | null = null;
+  onStopPerformanceTrace: (() => boolean) | null = null;
+  onIsPerformanceTraceRecording: (() => boolean) | null = null;
 
   setGenerationActive(active: boolean): void {
     KeepAliveManager.setGenerationActive(active === true);
@@ -309,5 +313,21 @@ export class LukerHarmonyBridge {
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'writeStartupDiagnostics failed: %{public}s', JSON.stringify(e));
     }
+  }
+
+  captureHeapSnapshot(): boolean {
+    return this.onCaptureHeapSnapshot !== null ? this.onCaptureHeapSnapshot() : false;
+  }
+
+  startPerformanceTrace(): boolean {
+    return this.onStartPerformanceTrace !== null ? this.onStartPerformanceTrace() : false;
+  }
+
+  stopPerformanceTrace(): boolean {
+    return this.onStopPerformanceTrace !== null ? this.onStopPerformanceTrace() : false;
+  }
+
+  isPerformanceTraceRecording(): boolean {
+    return this.onIsPerformanceTraceRecording !== null ? this.onIsPerformanceTraceRecording() : false;
   }
 }

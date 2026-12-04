@@ -9,8 +9,8 @@ import java.io.IOException
 
 /**
  * One per detected renderer pid. Talks HTTP GET /json/list over
- * @webview_devtools_remote_<pid>, filters for a target whose URL starts with
- * http://127.0.0.1: (our local server), opens a WebSocket to its
+ * @webview_devtools_remote_<pid>, filters for a target whose URL matches
+ * the collector's allowed origin, opens a WebSocket to its
  * webSocketDebuggerUrl, subscribes to Log/Runtime/Inspector, and forwards
  * every incoming CDP message string to the collector's writer queue.
  *
@@ -35,7 +35,7 @@ class LukerCdpClient(
 
     override fun run() {
         try {
-            val target = LukerCdpTarget.fetchTarget(pid)
+            val target = LukerCdpTarget.fetchTarget(pid, collector.currentAllowedOrigin())
             if (target == null) {
                 // The devtools socket exists as soon as the renderer starts,
                 // but it has no page target until the server URL loads — tens
@@ -53,20 +53,30 @@ class LukerCdpClient(
             }
             runWebSocket(wsPath)
         } catch (e: IOException) {
-            LukerDebugTrail.append("native", "cdp-collector state=client-io pid=$pid err=${e.message ?: "io"}")
-            collector.markFailedPid(pid)
+            if (!stopping) {
+                LukerDebugTrail.append("native", "cdp-collector state=client-io pid=$pid err=${e.message ?: "io"}")
+                collector.markFailedPid(pid)
+            }
         } catch (t: Throwable) {
-            LukerDebugTrail.append("native", "cdp-collector state=client-err pid=$pid err=${t.message ?: t.javaClass.simpleName}")
-            collector.markFailedPid(pid)
+            if (!stopping) {
+                LukerDebugTrail.append("native", "cdp-collector state=client-err pid=$pid err=${t.message ?: t.javaClass.simpleName}")
+                collector.markFailedPid(pid)
+            }
         } finally {
-            collector.removeClient(pid)
+            collector.removeClient(pid, this)
         }
     }
 
     private fun runWebSocket(wsPath: String) {
+        if (stopping) return
         val sock = LocalSocket()
         sock.connect(LocalSocketAddress(LukerCdpTarget.socketName(pid), LocalSocketAddress.Namespace.ABSTRACT))
         socket = sock
+        if (stopping) {
+            socket = null
+            runCatching { sock.close() }
+            return
+        }
         try {
             val ws = LukerWebSocketClient(sock.inputStream, sock.outputStream)
             ws.handshake(wsPath)

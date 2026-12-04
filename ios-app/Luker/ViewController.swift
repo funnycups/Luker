@@ -407,6 +407,9 @@ final class ViewController: UIViewController {
         bridge.presenter = self
         bridge.install(into: configuration.userContentController)
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        if #available(iOS 16.4, *) {
+            webView.isInspectable = true
+        }
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.translatesAutoresizingMaskIntoConstraints = false

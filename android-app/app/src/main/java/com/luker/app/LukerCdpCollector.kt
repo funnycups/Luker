@@ -36,17 +36,40 @@ object LukerCdpCollector {
     private lateinit var cdpDir: File
     private val lastDropLogAtMs = AtomicLong(0L)
 
+    @Volatile
+    private var allowedOrigin: String = ""
+
     val rotateLock: Any = Any()
+
+    fun currentAllowedOrigin(): String = allowedOrigin
+
+    fun updateAllowedOrigin(origin: String) {
+        val normalized = LukerExternalLinkPolicy.originOf(origin)
+        if (normalized == allowedOrigin) return
+        val previous = allowedOrigin
+        allowedOrigin = normalized
+        failedPids.clear()
+        for (pid in clients.keys.toList()) {
+            clients.remove(pid)?.requestStop()
+        }
+        LukerDebugTrail.append(
+            "native",
+            "cdp-collector state=origin-changed from=$previous to=$normalized",
+        )
+    }
 
     fun start(context: Context) {
         if (!startedFlag.compareAndSet(false, true)) return
         try {
+            allowedOrigin = LukerExternalLinkPolicy.originOf(
+                LukerEndpointConfig.load(context).resolveBaseUrl(),
+            )
             cdpDir = File(context.filesDir, CDP_DIR_NAME).also { it.mkdirs() }
             val w = LukerCdpWriter(cdpDir, rotateLock).also { it.start() }
             writer = w
             val d = LukerCdpDiscovery(this).also { it.start() }
             discovery = d
-            LukerDebugTrail.append("native", "cdp-collector state=start")
+            LukerDebugTrail.append("native", "cdp-collector state=start origin=$allowedOrigin")
         } catch (t: Throwable) {
             LukerDebugTrail.append("native", "cdp-collector state=abort-cdp-start err=${t.message ?: t.javaClass.simpleName}")
         }
@@ -85,8 +108,10 @@ object LukerCdpCollector {
         failedPids.remove(pid)
     }
 
-    fun removeClient(pid: Int) {
-        clients.remove(pid)
+    internal fun failedCountForTest(pid: Int): Int = failedPids[pid] ?: 0
+
+    fun removeClient(pid: Int, client: LukerCdpClient) {
+        clients.remove(pid, client)
     }
 
     fun enqueueEvent(entry: LukerCdpWriter.Entry) {

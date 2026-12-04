@@ -3,21 +3,16 @@ import { assembleEntryParams, formatSystemProxyEnv, SystemProxyEnv } from '../ma
 
 export default function backendEntryParamsTest(): void {
   describe('BackendEntryParams', () => {
-    it('carries the host pid so the capture client can name the devtools socket', 0, () => {
-      const params: string = assembleEntryParams('/data/x', '/bootstrap.js', 8000, 4321);
-      expect(params.includes('LUKER_HOST_PID=4321')).assertTrue();
-    });
-
     it('keeps the keys the native launcher already parses', 0, () => {
-      const params: string = assembleEntryParams('/data/x', '/bootstrap.js', 8000, 4321);
+      const params: string = assembleEntryParams('/data/x', '/bootstrap.js', 8000);
       expect(params.includes('dataDir=/data/x')).assertTrue();
       expect(params.includes('script=/bootstrap.js')).assertTrue();
       expect(params.includes('port=8000')).assertTrue();
     });
 
     it('separates every parameter with a newline', 0, () => {
-      const params: string = assembleEntryParams('/data/x', '/bootstrap.js', 8000, 4321);
-      expect(params.split('\n').length).assertEqual(4);
+      const params: string = assembleEntryParams('/data/x', '/bootstrap.js', 8000);
+      expect(params.split('\n').length).assertEqual(3);
     });
 
     it('formats valid IPv4 and IPv6 system HTTP proxies and rejects invalid entries', 0, () => {
@@ -36,10 +31,10 @@ export default function backendEntryParamsTest(): void {
 
     it('forwards system proxy url and bypass env vars when configured', 0, () => {
       const proxy: SystemProxyEnv = { url: 'http://127.0.0.1:7890', bypass: ['localhost', '*.internal'] };
-      const params: string = assembleEntryParams('/data/x', '/bootstrap.js', 8000, 4321, proxy);
+      const params: string = assembleEntryParams('/data/x', '/bootstrap.js', 8000, proxy);
       expect(params.includes('LUKER_SYSTEM_PROXY_URL=http://127.0.0.1:7890')).assertTrue();
       expect(params.includes('LUKER_SYSTEM_PROXY_BYPASS=localhost,*.internal')).assertTrue();
-      expect(params.split('\n').length).assertEqual(6);
+      expect(params.split('\n').length).assertEqual(5);
     });
   });
 }

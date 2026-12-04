@@ -167,3 +167,59 @@ export function createChatTransitionCoordinator({
         runWithGenerateRawLease,
     };
 }
+
+/**
+ * Fetches a solo character's full card data and its chat payload.
+ *
+ * When the shallow character already has a non-empty `chat` pointer, both
+ * requests run in parallel because `unshallowCharacter` preserves that
+ * pointer (`preserveChat: true`) and `/api/chats/get` only needs `avatar_url`
+ * and `file_name`. Both promises are awaited before returning so downstream
+ * rendering observes the full character object. When the pointer is empty,
+ * unshallowing completes first to discover any card-persisted chat name.
+ *
+ * @template T
+ * @param {object} options
+ * @param {string} options.initialChat
+ * @param {() => Promise<void>} options.unshallowCharacter
+ * @param {() => string} options.resolveChatName
+ * @param {(chatName: string) => void} options.onExpectedChatResolved
+ * @param {(chatName: string) => Promise<T>} options.fetchChatData
+ * @param {() => boolean} options.isCurrent
+ * @returns {Promise<{ stale: true } | { stale: false, data: T }>}
+ */
+export async function loadSoloCharacterAndChat({
+    initialChat,
+    unshallowCharacter,
+    resolveChatName,
+    onExpectedChatResolved,
+    fetchChatData,
+    isCurrent,
+}) {
+    if (initialChat) {
+        onExpectedChatResolved(initialChat);
+        const unshallowPromise = unshallowCharacter();
+        const chatDataPromise = fetchChatData(initialChat);
+        // Prevent unhandled rejection when one branch rejects before Promise.all settles the sibling.
+        unshallowPromise.catch(() => {});
+        chatDataPromise.catch(() => {});
+        const [, data] = await Promise.all([unshallowPromise, chatDataPromise]);
+        if (!isCurrent()) {
+            return { stale: true };
+        }
+        return { stale: false, data };
+    }
+
+    await unshallowCharacter();
+    if (!isCurrent()) {
+        return { stale: true };
+    }
+
+    const resolvedChat = resolveChatName();
+    onExpectedChatResolved(resolvedChat);
+    const data = await fetchChatData(resolvedChat);
+    if (!isCurrent()) {
+        return { stale: true };
+    }
+    return { stale: false, data };
+}

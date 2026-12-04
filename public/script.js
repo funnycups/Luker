@@ -309,7 +309,10 @@ import { getCurrentLocale, initLocales, t, translate } from './scripts/i18n.js';
 import { setToastTranslator } from './scripts/luker-toast.js';
 import { hasUnloadGuard } from './scripts/activity-guard.js';
 import { createBeforeUnloadCoordinator } from './scripts/lib/before-unload-coordinator.js';
-import { createChatTransitionCoordinator } from './scripts/lib/chat-transition-coordinator.js';
+import {
+    createChatTransitionCoordinator,
+    loadSoloCharacterAndChat,
+} from './scripts/lib/chat-transition-coordinator.js';
 import {
     characterDataPatchOperations,
     planCharacterFormEdit,
@@ -15594,6 +15597,7 @@ export async function getChat() {
         return;
     }
     const expectedAvatar = String(initialCharacter.avatar || '');
+    const initialChat = String(initialCharacter.chat || '');
     let expectedChat = null;
     const loadGuard = chatTransitionCoordinator.beginSoloChatLoad(() => {
         if (selected_group || String(this_chid) !== String(expectedChid)) {
@@ -15610,36 +15614,45 @@ export async function getChat() {
     });
 
     try {
-        await unshallowCharacter(expectedChid);
-        if (!loadGuard.isCurrent()) {
-            return;
-        }
+        const loadResult = await loadSoloCharacterAndChat({
+            initialChat,
+            unshallowCharacter: () => unshallowCharacter(expectedChid),
+            resolveChatName: () => String(characters[expectedChid].chat || ''),
+            onExpectedChatResolved: (chatName) => {
+                expectedChat = chatName;
+            },
+            fetchChatData: async (chatName) => {
+                const targetCharacter = characters[expectedChid];
+                const response = await fetch('/api/chats/get', {
+                    method: 'POST',
+                    headers: getRequestHeaders(),
+                    cache: 'no-cache',
+                    body: JSON.stringify({
+                        ch_name: getCharacterName(targetCharacter),
+                        file_name: chatName,
+                        avatar_url: expectedAvatar,
+                    }),
+                });
+                if (!loadGuard.isCurrent()) {
+                    return null;
+                }
 
-        const activeCharacter = characters[expectedChid];
-        expectedChat = String(activeCharacter.chat || '');
+                if (!response.ok) {
+                    throw new Error('Chat could not be loaded');
+                }
 
-        const response = await fetch('/api/chats/get', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            cache: 'no-cache',
-            body: JSON.stringify({
-                ch_name: getCharacterName(activeCharacter),
-                file_name: expectedChat,
-                avatar_url: expectedAvatar,
-            }),
+                const payload = await response.json();
+                if (!loadGuard.isCurrent()) {
+                    return null;
+                }
+                return payload;
+            },
+            isCurrent: () => loadGuard.isCurrent(),
         });
-        if (!loadGuard.isCurrent()) {
+        if (loadResult.stale) {
             return;
         }
-
-        if (!response.ok) {
-            throw new Error('Chat could not be loaded');
-        }
-
-        const data = await response.json();
-        if (!loadGuard.isCurrent()) {
-            return;
-        }
+        const data = loadResult.data;
 
         // Corrupted chat file — do NOT overwrite server data
         if (data?.corrupted) {

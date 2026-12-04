@@ -508,4 +508,47 @@ describe('world-info-cache-coordinator saveWorldInfo cache rollback and delete f
         expect(prepared[0].content).toBe('clean-saved');
         expect(prepared[0].decorators).toEqual(['@@activate']);
     });
+
+    test('background prefetchOnly shares in-flight requests with immediate loadWorldInfo and yields to concurrent saves', async () => {
+        let releaseBookA;
+        let releaseBookB;
+        const gateA = new Promise((resolve) => { releaseBookA = resolve; });
+        const gateB = new Promise((resolve) => { releaseBookB = resolve; });
+        const readCalls = [];
+        const cache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: true });
+        const coord = createWorldInfoPersistenceCoordinator({
+            worldInfoCache: cache,
+            readWorldInfoDocument: async (name) => {
+                readCalls.push(name);
+                if (name === 'BookA') {
+                    await gateA;
+                    return { entries: { 0: { uid: 0, content: 'from-prefetch-a' } } };
+                }
+                await gateB;
+                return { entries: { 0: { uid: 0, content: 'stale-prefetch-b' } } };
+            },
+            buildObjectPatchOperationsAsync: async () => [],
+            debounce: (fn) => fn,
+        });
+
+        // Fire-and-forget prefetch (mirrors non-blocking CHAT_CHANGED preload)
+        const prefetchPromise = coord.loadWorldInfoBatch(['BookA', 'BookB'], { prefetchOnly: true });
+
+        // Subsequent listener immediately requesting BookA reuses the same in-flight fetch
+        const immediateRead = coord.loadWorldInfo('BookA');
+        expect(readCalls).toEqual(['BookA', 'BookB']);
+
+        // Subsequent listener saving BookB while prefetch is still in flight wins over stale prefetch
+        globalThis.fetch = jest.fn(async () => ({ ok: true, status: 200 }));
+        const savedBookB = { entries: { 0: { uid: 0, content: 'saved-b' } } };
+        await coord.saveWorldInfo('BookB', savedBookB, true);
+
+        releaseBookA();
+        releaseBookB();
+        await prefetchPromise;
+
+        expect(await immediateRead).toEqual({ entries: { 0: { uid: 0, content: 'from-prefetch-a' } } });
+        expect(readCalls).toEqual(['BookA', 'BookB']);
+        expect(cache.get('BookB')).toEqual(savedBookB);
+    });
 });

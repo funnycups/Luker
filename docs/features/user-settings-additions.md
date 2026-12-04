@@ -12,11 +12,12 @@ The top row adds three troubleshooting controls:
 - **Inspector** — opens the [Request Inspector](/improvements/request-inspector): the lifecycle and token usage of every generation request, including image generation and embedding / rerank calls.
 - **Diagnostics** — opens a menu of troubleshooting actions:
   - **Export Debug Logs** — downloads one bundled report for troubleshooting: `luker-debug-<timestamp>.json`, containing frontend logs, performance marks, device and viewport details, server logs, the [Request Inspector](/improvements/request-inspector) buffer, and runtime information. In the Android app, this entry invokes the app's native diagnostics export instead.
-  - **Download Performance Profile** — saves a profile snapshot from the browser's JS Self-Profiling API. The entry is shown in browsers only; Chrome and Edge currently implement the API.
-  - **Enable JS Self-Profiling (Experimental)** — shown in browsers only. Starts the browser's JS Self-Profiling API as early as possible and keeps sampling until you turn it off. While the switch stays on, sampling continues after a profile download.
+  - **Download Performance Profile** — saves a profile snapshot from the browser's JS Self-Profiling API. Shown in browsers that support the JS Self-Profiling API.
+  - **Enable JS Self-Profiling (Experimental)** — shown in browsers that support the JS Self-Profiling API. Starts the browser's JS Self-Profiling API as early as possible and keeps sampling until you turn it off. While the switch stays on, sampling continues after a profile download.
   - **Frontend debug logs** — lets all console levels reach the browser console. Console output is written to the in-memory buffer regardless of this switch.
   - **Android debug recording** — Android app only. Records extra diagnostics (console output, heap samples, render markers, web view crashes) into the native debug trail used by crash reports. It takes effect after the next app restart.
-  - **Capture Memory Snapshot** and **Start Performance Recording** — shown to administrators in apps that support capture. The first saves a heap snapshot; the second starts a performance trace and turns into **Stop Performance Recording**, which saves the trace when stopped.
+  - **Capture Memory Snapshot** and **Start Performance Recording** — available in the Android and HarmonyOS apps for both local and custom endpoints. The first saves a heap snapshot; the second starts a performance trace and turns into **Stop Performance Recording**, which saves the trace when stopped.
+  - **Capture Backend Memory Snapshot** — available to administrators. Captures and downloads a memory snapshot of the backend.
 
 The Logs viewer and the frontend log buffer are described in more detail under [Logging](/features/logging).
 

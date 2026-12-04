@@ -47,6 +47,12 @@ final class LukerDiagnosticsExporter {
             }
         }
 
+        for file in metricKitFiles(in: root) {
+            if let data = try? Data(contentsOf: file) {
+                entries.append(("\(LukerMetricKitSubscriber.metricsArchiveDirName)/\(file.lastPathComponent)", data))
+            }
+        }
+
         let trail = LukerDebugTrail.shared
         let persistedTrail = trail.readPersisted()
         entries.append(("debug-trail.txt", Data(persistedTrail.utf8)))
@@ -111,17 +117,17 @@ final class LukerDiagnosticsExporter {
         } else {
             lines.append("sentinel=<absent>")
         }
-        lines.append("")
-        lines.append("--- crash files ---")
-        let crashes = crashFiles(in: runtime.diagnosticsRootURL)
-        if crashes.isEmpty {
-            lines.append("<none>")
-        } else {
-            for file in crashes {
-                let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-                lines.append("  \(file.path) (\(size) bytes)")
-            }
-        }
+        appendFileListSection(
+            title: "crash files",
+            files: crashFiles(in: runtime.diagnosticsRootURL),
+            to: &lines
+        )
+        appendFileListSection(
+            title: "metrickit files",
+            note: "note: mixed crash+diagnostic MetricKit payloads are archived under crashes/",
+            files: metricKitFiles(in: runtime.diagnosticsRootURL),
+            to: &lines
+        )
         lines.append("")
         lines.append("--- runtime diagnostics ---")
         lines.append(runtime.collectDiagnostics())
@@ -181,11 +187,35 @@ final class LukerDiagnosticsExporter {
             guard size > 0 else { continue }
             files.append(file)
         }
-        files.append(contentsOf: LukerCrashReporter.shared.archivedReports(in: root).filter { file in
+        files.append(contentsOf: LukerCrashReporter.shared.archivedReports(in: root))
+        return nonEmptyFiles(files)
+    }
+
+    private func metricKitFiles(in root: URL) -> [URL] {
+        nonEmptyFiles(LukerMetricKitSubscriber.shared.archivedMetricKitFiles(in: root))
+    }
+
+    private func nonEmptyFiles(_ files: [URL]) -> [URL] {
+        files.filter { file in
             let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
             return size > 0
-        })
-        return files
+        }
+    }
+
+    private func appendFileListSection(title: String, note: String? = nil, files: [URL], to lines: inout [String]) {
+        lines.append("")
+        lines.append("--- \(title) ---")
+        if let note {
+            lines.append(note)
+        }
+        if files.isEmpty {
+            lines.append("<none>")
+            return
+        }
+        for file in files {
+            let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            lines.append("  \(file.path) (\(size) bytes)")
+        }
     }
 
     private func buildOSLogText() -> String {

@@ -1,6 +1,5 @@
 import fs from '@ohos.file.fs';
 import { common } from '@kit.AbilityKit';
-import { process } from '@kit.ArkTS';
 import { connection } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { startBackend } from 'libnode_ctl.so';
@@ -89,7 +88,7 @@ export function buildEntryParams(context: common.Context, systemProxy?: SystemPr
   const dataDir: string = pickDataDir(context);
   BackendManager.dataDir = dataDir;
   const scriptPath: string = resolveScriptPath(context.bundleCodeDir);
-  const entryParams: string = assembleEntryParams(dataDir, scriptPath, BACKEND_PORT, process.pid, systemProxy);
+  const entryParams: string = assembleEntryParams(dataDir, scriptPath, BACKEND_PORT, systemProxy);
   BackendManager.entryParams = entryParams;
   return entryParams;
 }

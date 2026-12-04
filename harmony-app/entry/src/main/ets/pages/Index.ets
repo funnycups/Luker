@@ -4,7 +4,15 @@ import { picker, fileIo } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import http from '@ohos.net.http';
-import { getBackendStatus } from 'libnode_ctl.so';
+import {
+  captureHeapSnapshot,
+  finalizePerformanceTrace,
+  getBackendStatus,
+  isPerformanceTraceRecording,
+  setTraceStateListener,
+  startPerformanceTrace,
+  stopPerformanceTrace,
+} from 'libnode_ctl.so';
 import { BackendManager } from '../BackendManager';
 import { launchInProcessEarly } from '../BackendLauncher';
 import { promptAction } from '@kit.ArkUI';
@@ -99,10 +107,24 @@ struct Index {
   private endpointFailureShown: boolean = false;
   private pendingEndpointFailureUrl: string = '';
   private startToken: number = 0;
+  private heapCaptureInFlight: boolean = false;
+  private pendingTraceFinalize: Promise<string> | null = null;
+  private captureSequence: number = 0;
+  private pageDisappeared: boolean = false;
 
   aboutToAppear(): void {
+    this.pageDisappeared = false;
     this.bridge.onOpenEndpointSettings = () => this.requestEndpointDialog();
     this.bridge.onReloadWebView = () => this.reloadWeb();
+    this.bridge.onCaptureHeapSnapshot = () => this.handleCaptureHeapSnapshot();
+    this.bridge.onStartPerformanceTrace = () => this.handleStartPerformanceTrace();
+    this.bridge.onStopPerformanceTrace = () => this.handleStopPerformanceTrace();
+    this.bridge.onIsPerformanceTraceRecording = () => this.handleIsPerformanceTraceRecording();
+    setTraceStateListener((_savedPath: string) => {
+      if (this.isPageLive()) {
+        this.notifyDebugCapture('onCaptureStateChanged');
+      }
+    });
     if (AppConfig.warning().length > 0) {
       promptAction.showToast({ message: this.res($r('app.string.endpoint_config_failed').id) });
     }
@@ -121,6 +143,11 @@ struct Index {
       }
       this.start();
     }
+  }
+
+  aboutToDisappear(): void {
+    this.pageDisappeared = true;
+    setTraceStateListener(null);
   }
 
   onPageShow(): void {
@@ -157,12 +184,148 @@ struct Index {
     return (getContext(this) as common.UIAbilityContext).filesDir;
   }
 
+  private captureDir(): string {
+    return `${this.crashFilesDir()}/cdp`;
+  }
+
+  private captureStamp(): string {
+    const now: Date = new Date();
+    const pad2 = (n: number): string => (n < 10 ? `0${n}` : `${n}`);
+    const pad3 = (n: number): string => (n < 10 ? `00${n}` : (n < 100 ? `0${n}` : `${n}`));
+    const datePart: string =
+      `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}` +
+      `-${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}` +
+      `-${pad3(now.getMilliseconds())}`;
+    this.captureSequence += 1;
+    return `${datePart}-${this.captureSequence}`;
+  }
+
+  private baseNameOf(filePath: string): string {
+    const idx: number = filePath.lastIndexOf('/');
+    return idx >= 0 ? filePath.substring(idx + 1) : filePath;
+  }
+
+  private formatError(e: Object): string {
+    return e instanceof Error ? e.message : String(e);
+  }
+
+  private isPageLive(): boolean {
+    return !this.pageDisappeared && this.serverReady && this.controllerAttached && !this.rendererExited;
+  }
+
+  private notifyDebugCapture(fn: string, kind?: string, message?: string): void {
+    if (!this.isPageLive()) {
+      return;
+    }
+    let args: string = '';
+    if (kind !== undefined) {
+      args = message !== undefined
+        ? `${JSON.stringify(kind)}, ${JSON.stringify(message)}`
+        : JSON.stringify(kind);
+    }
+    const fnLit: string = JSON.stringify(fn);
+    const script: string =
+      `(function(){try{if(window.LukerDebugCapture&&typeof window.LukerDebugCapture[${fnLit}]==='function'){window.LukerDebugCapture[${fnLit}](${args});}}catch(e){}})();`;
+    try {
+      this.controller.runJavaScript(script).catch((err: BusinessError) => {
+        hilog.warn(DOMAIN, TAG, 'notifyDebugCapture failed: %{public}s', JSON.stringify(err));
+      });
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'notifyDebugCapture threw: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  private finalizeActiveTrace(): Promise<string> {
+    const promise: Promise<string> = finalizePerformanceTrace().catch((e: Object) => {
+      hilog.warn(DOMAIN, TAG, 'finalizePerformanceTrace failed: %{public}s', this.formatError(e));
+      return '';
+    }).finally(() => {
+      if (this.pendingTraceFinalize === promise) {
+        this.pendingTraceFinalize = null;
+      }
+    });
+    this.pendingTraceFinalize = promise;
+    return promise;
+  }
+
+  private handleCaptureHeapSnapshot(): boolean {
+    if (this.heapCaptureInFlight) {
+      return false;
+    }
+    this.heapCaptureInFlight = true;
+    try {
+      const fileName: string = `luker-heap-${this.captureStamp()}.heapsnapshot`;
+      const targetPath: string = `${this.captureDir()}/${fileName}`;
+      const allowedOrigin: string = originOf(this.serverUrl);
+      captureHeapSnapshot(targetPath, allowedOrigin).then((savedPath: string) => {
+        this.heapCaptureInFlight = false;
+        this.notifyDebugCapture('onCaptureReady', 'heap');
+        this.saveLocalCaptureFile(savedPath, fileName, true);
+      }).catch((e: Object) => {
+        this.heapCaptureInFlight = false;
+        const msg: string = this.formatError(e);
+        hilog.error(DOMAIN, TAG, 'captureHeapSnapshot failed: %{public}s', msg);
+        this.notifyDebugCapture('onCaptureFailed', 'heap', msg);
+      });
+      return true;
+    } catch (e) {
+      this.heapCaptureInFlight = false;
+      const msg: string = this.formatError(e as Object);
+      hilog.error(DOMAIN, TAG, 'captureHeapSnapshot failed: %{public}s', msg);
+      this.notifyDebugCapture('onCaptureFailed', 'heap', msg);
+      return false;
+    }
+  }
+
+  private handleStartPerformanceTrace(): boolean {
+    if (isPerformanceTraceRecording()) {
+      return false;
+    }
+    const fileName: string = `luker-trace-${this.captureStamp()}.json`;
+    const targetPath: string = `${this.captureDir()}/${fileName}`;
+    const allowedOrigin: string = originOf(this.serverUrl);
+    startPerformanceTrace(targetPath, allowedOrigin).then((_savedPath: string) => {
+      this.notifyDebugCapture('onCaptureStateChanged');
+    }).catch((e: Object) => {
+      const msg: string = this.formatError(e);
+      hilog.error(DOMAIN, TAG, 'startPerformanceTrace failed: %{public}s', msg);
+      this.notifyDebugCapture('onCaptureFailed', 'trace', msg);
+    });
+    return true;
+  }
+
+  private handleStopPerformanceTrace(): boolean {
+    if (!isPerformanceTraceRecording()) {
+      return false;
+    }
+    stopPerformanceTrace().then((savedPath: string) => {
+      if (savedPath.length > 0) {
+        this.notifyDebugCapture('onCaptureReady', 'trace');
+        this.saveLocalCaptureFile(savedPath, this.baseNameOf(savedPath), false);
+      } else {
+        this.notifyDebugCapture('onCaptureStateChanged');
+      }
+    }).catch((e: Object) => {
+      const msg: string = this.formatError(e);
+      hilog.error(DOMAIN, TAG, 'stopPerformanceTrace failed: %{public}s', msg);
+      this.notifyDebugCapture('onCaptureFailed', 'trace', msg);
+    });
+    return true;
+  }
+
+  private handleIsPerformanceTraceRecording(): boolean {
+    return isPerformanceTraceRecording();
+  }
+
   private async doExport(): Promise<void> {
     if (this.exporting) {
       return;
     }
     this.exporting = true;
     try {
+      while (this.pendingTraceFinalize !== null) {
+        await this.pendingTraceFinalize;
+      }
       await exportTo(getContext(this) as common.UIAbilityContext);
     } catch (e) {
       promptAction.showToast({
@@ -617,6 +780,7 @@ struct Index {
     KeepAliveManager.release();
     RuntimeNotification.setServerReady(false);
     RuntimeNotification.setKeepAliveActive(false);
+    this.finalizeActiveTrace();
     this.serverUrl = nextUrl;
     this.customEndpoint = nextCustom;
     this.controller = new webview.WebviewController();
@@ -738,22 +902,70 @@ struct Index {
     return result[0];
   }
 
-  private async copyToUserPath(sourcePath: string, targetUri: string): Promise<void> {
+  private unlinkBestEffort(path: string): void {
     try {
-      const src = fileIo.openSync(sourcePath, fileIo.OpenMode.READ_ONLY);
-      const dst = fileIo.openSync(targetUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE);
-      await fileIo.copyFile(src.fd, dst.fd);
-      fileIo.closeSync(src);
-      fileIo.closeSync(dst);
-      try {
-        fileIo.unlinkSync(sourcePath);
-      } catch {
-        // best effort
+      fileIo.unlinkSync(path);
+    } catch {
+      // best effort
+    }
+  }
+
+  private async saveLocalCaptureFile(
+    sourcePath: string,
+    fileName: string,
+    deleteSource: boolean,
+  ): Promise<void> {
+    try {
+      const targetUri: string = await this.pickSavePath(fileName);
+      if (targetUri.length === 0) {
+        if (deleteSource) {
+          this.unlinkBestEffort(sourcePath);
+        }
+        return;
       }
+      await this.copyToUserPath(sourcePath, targetUri, deleteSource);
+    } catch (e) {
+      if (deleteSource) {
+        this.unlinkBestEffort(sourcePath);
+      }
+      hilog.error(DOMAIN, TAG, 'saveLocalCaptureFile failed: %{public}s', JSON.stringify(e));
+      promptAction.showToast({ message: this.res($r('app.string.download_failed').id) });
+    }
+  }
+
+  private async copyToUserPath(
+    sourcePath: string,
+    targetUri: string,
+    deleteSource: boolean = true,
+  ): Promise<void> {
+    let src: fileIo.File | null = null;
+    let dst: fileIo.File | null = null;
+    try {
+      src = fileIo.openSync(sourcePath, fileIo.OpenMode.READ_ONLY);
+      dst = fileIo.openSync(targetUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE);
+      await fileIo.copyFile(src.fd, dst.fd);
       promptAction.showToast({ message: this.res($r('app.string.download_saved').id) });
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'download copy failed: %{public}s', JSON.stringify(e));
       promptAction.showToast({ message: this.res($r('app.string.download_failed').id) });
+    } finally {
+      if (src !== null) {
+        try {
+          fileIo.closeSync(src);
+        } catch {
+          // best effort
+        }
+      }
+      if (dst !== null) {
+        try {
+          fileIo.closeSync(dst);
+        } catch {
+          // best effort
+        }
+      }
+      if (deleteSource) {
+        this.unlinkBestEffort(sourcePath);
+      }
     }
   }
 
@@ -896,6 +1108,10 @@ struct Index {
                 'openEndpointSettings',
                 'reloadWebView',
                 'writeStartupDiagnostics',
+                'captureHeapSnapshot',
+                'startPerformanceTrace',
+                'stopPerformanceTrace',
+                'isPerformanceTraceRecording',
               ],
               controller: this.controller
             })
@@ -938,6 +1154,13 @@ struct Index {
               if (pageBegin.recoveredFromExit) {
                 acknowledge(this.crashFilesDir(), Date.now());
               }
+              this.finalizeActiveTrace().then((savedPath: string) => {
+                if (savedPath.length > 0) {
+                  this.notifyDebugCapture('onCaptureReady', 'trace');
+                } else {
+                  this.notifyDebugCapture('onCaptureStateChanged');
+                }
+              });
             })
             .onErrorReceive((event) => {
               if (!event || !event.request.isMainFrame()) {
@@ -974,6 +1197,7 @@ struct Index {
               this.closePopupDialog();
               KeepAliveManager.setGenerationActive(false);
               SafeAreaManager.resetToNativeChrome();
+              this.finalizeActiveTrace();
               const reason: number = event ? event.renderExitReason : -1;
               this.applyRecoverySnapshot(onRendererExitedState(this.recoverySnapshot(), reason));
               if (event && isArkWebCrashReason(reason)) {

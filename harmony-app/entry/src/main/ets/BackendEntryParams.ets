@@ -57,21 +57,18 @@ export function formatSystemProxyEnv(
  * Kept apart from the launcher so the parameter contract can be checked
  * without loading the native node library. The launcher passes every key it
  * does not recognise straight into the node process environment, which is how
- * the capture client learns which process hosts the WebView and how the
- * backend receives the OS HTTP proxy settings.
+ * the backend receives the OS HTTP proxy settings.
  */
 export function assembleEntryParams(
   dataDir: string,
   scriptPath: string,
   port: number,
-  hostPid: number,
   systemProxy?: SystemProxyEnv
 ): string {
   const lines: string[] = [
     `dataDir=${dataDir}`,
     `script=${scriptPath}`,
-    `port=${port}`,
-    `LUKER_HOST_PID=${hostPid}`
+    `port=${port}`
   ];
   if (systemProxy !== undefined && systemProxy.url.length > 0) {
     lines.push(`LUKER_SYSTEM_PROXY_URL=${systemProxy.url}`);

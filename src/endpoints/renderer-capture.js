@@ -1,22 +1,18 @@
 /**
- * On-demand capture of the renderer behind the webview.
+ * On-demand Node.js backend diagnostics and capture artifact download endpoints.
  *
- * Admin-only: a heap snapshot carries the whole page's JavaScript state, so a
- * secondary account must not be able to trigger one.
+ * Admin-only: a heap snapshot exposes process memory state, so a secondary
+ * account must not be able to trigger or download one.
  */
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import {
     captureDir,
-    captureHeapSnapshot,
-    isTraceRecording,
-    probeCapture,
+    captureNodeHeapSnapshot,
+    readNodeMemoryStats,
     removeArtifact,
-    startTrace,
-    stopTrace,
-} from '../renderer-capture/index.js';
-import { captureNodeHeapSnapshot, readNodeMemoryStats } from '../node-heap-snapshot.js';
+} from '../node-heap-snapshot.js';
 
 /**
  * @param {{ isAdmin: (request: import('express').Request) => boolean }} options
@@ -36,21 +32,12 @@ export function createRendererCaptureRouter({ isAdmin }) {
         next();
     });
 
-    router.get('/status', async (_request, response) => {
-        const probe = await probeCapture();
-        response.json({ ...probe, recording: isTraceRecording(), nodeHeapAvailable: true });
+    router.get('/status', (_request, response) => {
+        response.json({ nodeHeapAvailable: true });
     });
 
     router.get('/memory', (_request, response) => {
         response.json(readNodeMemoryStats());
-    });
-
-    router.post('/heap', async (_request, response) => {
-        try {
-            response.json(await captureHeapSnapshot());
-        } catch (error) {
-            response.status(500).json({ error: error.message });
-        }
     });
 
     router.post('/node-heap', async (_request, response) => {
@@ -59,32 +46,6 @@ export function createRendererCaptureRouter({ isAdmin }) {
         } catch (error) {
             const status = Number.isInteger(error?.status) ? error.status : 500;
             response.status(status).json({ error: error.message });
-        }
-    });
-
-    router.post('/trace/start', async (_request, response) => {
-        if (isTraceRecording()) {
-            response.status(409).json({ error: 'a recording is already running' });
-            return;
-        }
-
-        try {
-            response.json(await startTrace());
-        } catch (error) {
-            response.status(500).json({ error: error.message });
-        }
-    });
-
-    router.post('/trace/stop', async (_request, response) => {
-        if (!isTraceRecording()) {
-            response.status(409).json({ error: 'no recording is running' });
-            return;
-        }
-
-        try {
-            response.json(await stopTrace());
-        } catch (error) {
-            response.status(500).json({ error: error.message });
         }
     });
 

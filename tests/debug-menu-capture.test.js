@@ -10,11 +10,14 @@ const MENU_DOM = `
         <div class="debug-menu-item" data-debug-action="capture-heap" hidden></div>
         <div class="debug-menu-item" data-debug-action="capture-node-heap" hidden></div>
         <div class="debug-menu-item" data-debug-action="toggle-perf-recording" hidden></div>
+        <div class="debug-menu-item luker-web-only" data-debug-action="download-perf-report"></div>
+        <div class="debug-menu-item debug-menu-toggle luker-web-only" data-debug-action="toggle-self-profiling"></div>
     </div>`;
 
 const item = (action) => document.querySelector(`#debug-menu-list [data-debug-action="${action}"]`);
 
 describe('diagnostics menu capture entries', () => {
+    const originalProfiler = globalThis.Profiler;
     let actions;
     let toggles;
     let toastr;
@@ -30,10 +33,7 @@ describe('diagnostics menu capture entries', () => {
         toastr = { success: jest.fn(), error: jest.fn(), warning: jest.fn() };
         client = {
             readCaptureStatus: jest.fn(),
-            requestHeapSnapshot: jest.fn(),
             requestNodeHeapSnapshot: jest.fn(),
-            requestTraceStart: jest.fn(),
-            requestTraceStop: jest.fn(),
             downloadArtifact: jest.fn(),
         };
         globalThis.toastr = toastr;
@@ -50,8 +50,14 @@ describe('diagnostics menu capture entries', () => {
 
     afterEach(() => {
         delete window.LukerAndroid;
+        delete window.LukerHarmony;
         delete globalThis.LukerDebugCapture;
-        document.documentElement.classList.remove('luker-native-client');
+        if (originalProfiler === undefined) {
+            delete globalThis.Profiler;
+        } else {
+            globalThis.Profiler = originalProfiler;
+        }
+        document.documentElement.classList.remove('luker-native-client', 'luker-no-self-profiler');
         document.getElementById('debug-recording-indicator')?.remove();
     });
 
@@ -59,7 +65,7 @@ describe('diagnostics menu capture entries', () => {
         return await import('../public/scripts/debug-menu-capture.js');
     }
 
-    test('capture entries stay hidden when the bridge cannot capture', async () => {
+    test('capture entries stay hidden when the Android bridge cannot capture', async () => {
         window.LukerAndroid = { exportDiagnosticsBundle: () => {} };
 
         const mod = await loadModule();
@@ -68,6 +74,20 @@ describe('diagnostics menu capture entries', () => {
         expect(item('capture-heap').hidden).toBe(true);
         expect(item('toggle-perf-recording').hidden).toBe(true);
         expect(actions.has('capture-heap')).toBe(false);
+        expect(document.documentElement.classList.contains('luker-native-client')).toBe(false);
+    });
+
+    test('capture entries stay hidden when the Harmony bridge has no capture methods', async () => {
+        window.LukerHarmony = { setGenerationActive: () => {} };
+
+        const mod = await loadModule();
+        mod.initDebugMenuCapture();
+
+        expect(item('capture-heap').hidden).toBe(true);
+        expect(item('toggle-perf-recording').hidden).toBe(true);
+        expect(actions.has('capture-heap')).toBe(false);
+        expect(actions.has('toggle-perf-recording')).toBe(false);
+        expect(document.documentElement.classList.contains('luker-native-client')).toBe(false);
     });
 
     test('a heap capture routes to the bridge and reports acceptance', async () => {
@@ -82,6 +102,41 @@ describe('diagnostics menu capture entries', () => {
 
         expect(captureHeapSnapshot).toHaveBeenCalledTimes(1);
         expect(toastr.success).toHaveBeenCalledTimes(1);
+    });
+
+    test('Harmony bridge with capture methods reveals entries, sets luker-native-client, and routes actions', async () => {
+        const captureHeapSnapshot = jest.fn(() => true);
+        const startPerformanceTrace = jest.fn(() => true);
+        const stopPerformanceTrace = jest.fn(() => true);
+        let recording = false;
+        const isPerformanceTraceRecording = jest.fn(() => recording);
+        window.LukerHarmony = {
+            captureHeapSnapshot,
+            startPerformanceTrace,
+            stopPerformanceTrace,
+            isPerformanceTraceRecording,
+        };
+
+        const mod = await loadModule();
+        mod.initDebugMenuCapture();
+
+        expect(document.documentElement.classList.contains('luker-native-client')).toBe(true);
+        expect(item('capture-heap').hidden).toBe(false);
+        expect(item('toggle-perf-recording').hidden).toBe(false);
+
+        actions.get('capture-heap')();
+        expect(captureHeapSnapshot).toHaveBeenCalledTimes(1);
+
+        actions.get('toggle-perf-recording')();
+        expect(startPerformanceTrace).toHaveBeenCalledTimes(1);
+        expect(item('toggle-perf-recording').textContent).toBe('Stop Performance Recording');
+        expect(document.getElementById('debug-recording-indicator')).not.toBeNull();
+
+        recording = true;
+        actions.get('toggle-perf-recording')();
+        expect(stopPerformanceTrace).toHaveBeenCalledTimes(1);
+        expect(item('toggle-perf-recording').textContent).toBe('Start Performance Recording');
+        expect(document.getElementById('debug-recording-indicator')).toBeNull();
     });
 
     test('a second capture while one is in flight is refused', async () => {
@@ -161,6 +216,92 @@ describe('diagnostics menu capture entries', () => {
         expect(String(toastr.error.mock.calls[0][0])).toContain('renderer gone');
     });
 
+    test('onCaptureFailed for trace resets recording UI and indicator to bridge state and shows error toast', async () => {
+        let recording = false;
+        window.LukerHarmony = {
+            startPerformanceTrace: jest.fn(() => true),
+            stopPerformanceTrace: jest.fn(() => true),
+            isPerformanceTraceRecording: jest.fn(() => recording),
+        };
+
+        const mod = await loadModule();
+        mod.initDebugMenuCapture();
+
+        actions.get('toggle-perf-recording')();
+        expect(item('toggle-perf-recording').textContent).toBe('Stop Performance Recording');
+        expect(document.getElementById('debug-recording-indicator')).not.toBeNull();
+
+        recording = false;
+        window.LukerDebugCapture.onCaptureFailed('trace', 'no target');
+
+        expect(item('toggle-perf-recording').textContent).toBe('Start Performance Recording');
+        expect(toggles[toggles.length - 1]).toEqual(['toggle-perf-recording', false]);
+        expect(document.getElementById('debug-recording-indicator')).toBeNull();
+        expect(toastr.error).toHaveBeenCalledTimes(1);
+        expect(String(toastr.error.mock.calls[0][0])).toContain('no target');
+    });
+
+    test('onCaptureReady for trace reconciles recording UI with bridge state and shows success toast', async () => {
+        let recording = true;
+        window.LukerHarmony = {
+            startPerformanceTrace: jest.fn(() => true),
+            stopPerformanceTrace: jest.fn(() => true),
+            isPerformanceTraceRecording: jest.fn(() => recording),
+        };
+
+        const mod = await loadModule();
+        mod.initDebugMenuCapture();
+
+        expect(item('toggle-perf-recording').textContent).toBe('Stop Performance Recording');
+        expect(document.getElementById('debug-recording-indicator')).not.toBeNull();
+
+        recording = false;
+        window.LukerDebugCapture.onCaptureReady('trace');
+
+        expect(item('toggle-perf-recording').textContent).toBe('Start Performance Recording');
+        expect(toggles[toggles.length - 1]).toEqual(['toggle-perf-recording', false]);
+        expect(document.getElementById('debug-recording-indicator')).toBeNull();
+        expect(toastr.success).toHaveBeenCalledTimes(1);
+    });
+
+    test('onCaptureStateChanged silently reconciles UI with bridge state without emitting any toast', async () => {
+        let recording = false;
+        window.LukerHarmony = {
+            startPerformanceTrace: jest.fn(() => true),
+            stopPerformanceTrace: jest.fn(() => true),
+            isPerformanceTraceRecording: jest.fn(() => recording),
+        };
+
+        const mod = await loadModule();
+        mod.initDebugMenuCapture();
+
+        // Start completion
+        recording = true;
+        window.LukerDebugCapture.onCaptureStateChanged();
+        expect(item('toggle-perf-recording').textContent).toBe('Stop Performance Recording');
+        expect(toggles[toggles.length - 1]).toEqual(['toggle-perf-recording', true]);
+        expect(document.getElementById('debug-recording-indicator')).not.toBeNull();
+
+        // Cooperative start cancel / empty nav finalize / reader EOF -> back to idle
+        recording = false;
+        window.LukerDebugCapture.onCaptureStateChanged();
+        expect(item('toggle-perf-recording').textContent).toBe('Start Performance Recording');
+        expect(toggles[toggles.length - 1]).toEqual(['toggle-perf-recording', false]);
+        expect(document.getElementById('debug-recording-indicator')).toBeNull();
+
+        // Cooperative start cancel after optimistic start
+        actions.get('toggle-perf-recording')();
+        toastr.success.mockClear();
+        recording = false;
+        window.LukerDebugCapture.onCaptureStateChanged();
+        expect(item('toggle-perf-recording').textContent).toBe('Start Performance Recording');
+        expect(document.getElementById('debug-recording-indicator')).toBeNull();
+
+        expect(toastr.success).not.toHaveBeenCalled();
+        expect(toastr.error).not.toHaveBeenCalled();
+        expect(toastr.warning).not.toHaveBeenCalled();
+    });
+
     test('a bridge that throws is reported, not swallowed', async () => {
         window.LukerAndroid = {
             captureHeapSnapshot: jest.fn(() => {
@@ -174,128 +315,6 @@ describe('diagnostics menu capture entries', () => {
         actions.get('capture-heap')();
 
         expect(toastr.error).toHaveBeenCalledTimes(1);
-    });
-
-    test('the capture entries stay hidden when the server cannot capture', async () => {
-        client.readCaptureStatus.mockResolvedValue({ available: false, recording: false, reason: 'no socket' });
-
-        const mod = await loadModule();
-        mod.initDebugMenuCapture();
-        await flush();
-
-        expect(item('capture-heap').hidden).toBe(true);
-        expect(item('toggle-perf-recording').hidden).toBe(true);
-        expect(actions.has('capture-heap')).toBe(false);
-        expect(document.documentElement.classList.contains('luker-native-client')).toBe(false);
-    });
-
-    test('the capture entries appear when the server can capture', async () => {
-        client.readCaptureStatus.mockResolvedValue({ available: true, recording: false, reason: null });
-
-        const mod = await loadModule();
-        mod.initDebugMenuCapture();
-        await flush();
-
-        expect(item('capture-heap').hidden).toBe(false);
-        expect(item('toggle-perf-recording').hidden).toBe(false);
-        expect(document.documentElement.classList.contains('luker-native-client')).toBe(true);
-    });
-
-    test('a server capture downloads the artifact the server produced', async () => {
-        client.readCaptureStatus.mockResolvedValue({ available: true, recording: false, reason: null });
-        client.requestHeapSnapshot.mockResolvedValue({ name: 'luker-heap-1.heapsnapshot', bytes: 12 });
-
-        const mod = await loadModule();
-        mod.initDebugMenuCapture();
-        await flush();
-
-        actions.get('capture-heap')();
-        await flush();
-
-        expect(client.downloadArtifact).toHaveBeenCalledWith('luker-heap-1.heapsnapshot');
-        expect(toastr.success).toHaveBeenCalledTimes(1);
-    });
-
-    test('a server capture failure surfaces the server message', async () => {
-        client.readCaptureStatus.mockResolvedValue({ available: true, recording: false, reason: null });
-        client.requestHeapSnapshot.mockRejectedValue(new Error('renderer-capture: no local page target'));
-
-        const mod = await loadModule();
-        mod.initDebugMenuCapture();
-        await flush();
-
-        actions.get('capture-heap')();
-        await flush();
-
-        expect(client.downloadArtifact).not.toHaveBeenCalled();
-        expect(String(toastr.error.mock.calls[0][0])).toContain('no local page target');
-    });
-
-    test('a second server capture while one is in flight is refused', async () => {
-        client.readCaptureStatus.mockResolvedValue({ available: true, recording: false, reason: null });
-        client.requestHeapSnapshot.mockReturnValue(new Promise(() => {}));
-
-        const mod = await loadModule();
-        mod.initDebugMenuCapture();
-        await flush();
-
-        actions.get('capture-heap')();
-        actions.get('capture-heap')();
-
-        expect(client.requestHeapSnapshot).toHaveBeenCalledTimes(1);
-        expect(toastr.warning).toHaveBeenCalledTimes(1);
-    });
-
-    test('starting a server recording flips the entry to the stop label', async () => {
-        client.readCaptureStatus.mockResolvedValue({ available: true, recording: false, reason: null });
-        client.requestTraceStart.mockResolvedValue({ name: 'luker-trace-1.json' });
-
-        const mod = await loadModule();
-        mod.initDebugMenuCapture();
-        await flush();
-
-        expect(item('toggle-perf-recording').textContent).toBe('Start Performance Recording');
-
-        actions.get('toggle-perf-recording')();
-        await flush();
-
-        expect(client.requestTraceStart).toHaveBeenCalledTimes(1);
-        expect(item('toggle-perf-recording').textContent).toBe('Stop Performance Recording');
-        expect(document.getElementById('debug-recording-indicator')).not.toBeNull();
-    });
-
-    test('stopping a server recording downloads the trace', async () => {
-        client.readCaptureStatus.mockResolvedValue({ available: true, recording: true, reason: null });
-        client.requestTraceStop.mockResolvedValue({ name: 'luker-trace-2.json', bytes: 34 });
-
-        const mod = await loadModule();
-        mod.initDebugMenuCapture();
-        await flush();
-
-        expect(item('toggle-perf-recording').textContent).toBe('Stop Performance Recording');
-
-        actions.get('toggle-perf-recording')();
-        await flush();
-
-        expect(client.requestTraceStop).toHaveBeenCalledTimes(1);
-        expect(client.downloadArtifact).toHaveBeenCalledWith('luker-trace-2.json');
-        expect(item('toggle-perf-recording').textContent).toBe('Start Performance Recording');
-        expect(document.getElementById('debug-recording-indicator')).toBeNull();
-    });
-
-    test('a server recording toggle failure surfaces the server message', async () => {
-        client.readCaptureStatus.mockResolvedValue({ available: true, recording: false, reason: null });
-        client.requestTraceStart.mockRejectedValue(new Error('renderer-capture: a recording is already running'));
-
-        const mod = await loadModule();
-        mod.initDebugMenuCapture();
-        await flush();
-
-        actions.get('toggle-perf-recording')();
-        await flush();
-
-        expect(String(toastr.error.mock.calls[0][0])).toContain('already running');
-        expect(item('toggle-perf-recording').textContent).toBe('Start Performance Recording');
     });
 
     test('a native client marks the document so web-only entries can hide', async () => {
@@ -341,12 +360,7 @@ describe('diagnostics menu capture entries', () => {
     });
 
     test('backend node heap capture appears when nodeHeapAvailable is true without setting luker-native-client', async () => {
-        client.readCaptureStatus.mockResolvedValue({
-            available: false,
-            recording: false,
-            reason: 'no socket',
-            nodeHeapAvailable: true,
-        });
+        client.readCaptureStatus.mockResolvedValue({ nodeHeapAvailable: true });
         client.requestNodeHeapSnapshot.mockResolvedValue({ name: 'luker-node-heap-1.heapsnapshot', bytes: 42 });
 
         const mod = await loadModule();
@@ -367,12 +381,7 @@ describe('diagnostics menu capture entries', () => {
 
     test('backend node heap capture also appears alongside the Android bridge', async () => {
         window.LukerAndroid = { captureHeapSnapshot: jest.fn(() => true) };
-        client.readCaptureStatus.mockResolvedValue({
-            available: false,
-            recording: false,
-            reason: 'no socket',
-            nodeHeapAvailable: true,
-        });
+        client.readCaptureStatus.mockResolvedValue({ nodeHeapAvailable: true });
 
         const mod = await loadModule();
         mod.initDebugMenuCapture();
@@ -381,5 +390,31 @@ describe('diagnostics menu capture entries', () => {
         expect(item('capture-heap').hidden).toBe(false);
         expect(item('capture-node-heap').hidden).toBe(false);
         expect(actions.has('capture-node-heap')).toBe(true);
+    });
+
+    test('marks document with luker-no-self-profiler when globalThis.Profiler is absent while keeping backend and native capture active', async () => {
+        delete globalThis.Profiler;
+        window.LukerHarmony = { captureHeapSnapshot: jest.fn(() => true) };
+        client.readCaptureStatus.mockResolvedValue({ nodeHeapAvailable: true });
+
+        const mod = await loadModule();
+        mod.initDebugMenuCapture();
+        await flush();
+
+        expect(document.documentElement.classList.contains('luker-no-self-profiler')).toBe(true);
+        expect(item('capture-node-heap').hidden).toBe(false);
+        expect(item('capture-heap').hidden).toBe(false);
+    });
+
+    test('does not mark document with luker-no-self-profiler when globalThis.Profiler is supported', async () => {
+        globalThis.Profiler = function Profiler() {};
+        client.readCaptureStatus.mockResolvedValue({ nodeHeapAvailable: true });
+
+        const mod = await loadModule();
+        mod.initDebugMenuCapture();
+        await flush();
+
+        expect(document.documentElement.classList.contains('luker-no-self-profiler')).toBe(false);
+        expect(item('capture-node-heap').hidden).toBe(false);
     });
 });
