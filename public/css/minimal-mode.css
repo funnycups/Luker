@@ -1,0 +1,224 @@
+/*
+ * Pure-static Minimal Mode (zero runtime JS overhead).
+ * Mounted as the tail anchor <link id="minimal-mode-style"> after
+ * #builtin-theme-style and #custom-style; dormant unless html[data-ui-minimal="true"].
+ *
+ * Hard invariants:
+ * - No @import rules
+ * - No universal descendant selectors
+ * - No :has() selectors
+ * - Never touch custom webkit scrollbars with standard track properties
+ * - Never restyle character card internals (.mes_text content, status bars, iframes, media)
+ * - Keep dialog.popup::before visible as an opaque flat layer (avoids transparent popup conflict)
+ */
+
+/* 1. Master CSS custom property overrides — specificity (0,2,1) beats :root[data-theme-palette="..."] (0,2,0) */
+html:root[data-ui-minimal="true"] {
+    --lt-backdrop: none !important;
+    --lt-backdrop-mobile: none !important;
+    --lt-scene-display: none !important;
+    --lt-bubble: 100% !important;
+    --lt-panel: var(--lt-surface) !important;
+    --lt-drawer-mobile-bg: var(--lt-surface) !important;
+    --lt-shadow-mobile: none !important;
+    --lt-glass-hi: transparent !important;
+    --lt-bubble-hi: transparent !important;
+    /* Keep compound box-shadow declarations syntactically valid across lens.css */
+    --lt-shadow: 0 0 0 0 transparent !important;
+    --lt-shadow-lg: 0 0 0 0 transparent !important;
+    --lt-composer-shadow: 0 0 0 0 transparent !important;
+    --lt-radius: 6px;
+    --lt-radius-sm: 4px;
+    --SmartThemeBackdropFilter: none !important;
+    --SmartThemeBackdropFilter2x: none !important;
+    --blurStrength: 0 !important;
+    --shadowWidth: 0 !important;
+    --animation-duration: 0ms !important;
+}
+
+/* 2. Disable full-viewport ambient layer & wallpaper (preserve Visual Novel / waifuMode backgrounds) */
+html[data-ui-minimal="true"] body::before,
+html[data-ui-minimal="true"] #bg1::after {
+    display: none !important;
+}
+
+html[data-ui-minimal="true"] body:not(.waifuMode) #bg1,
+html[data-ui-minimal="true"] body:not(.waifuMode) #bg_custom {
+    display: none !important;
+}
+
+/* 3. Opaque solid floor fallback (prevents transparent chat_tint themes like Azure from showing dark gray body) */
+html[data-ui-minimal="true"] body {
+    background-color: var(--lt-theme-color, var(--SmartThemeBlurTintColor)) !important;
+    background-color: var(--lt-theme-color, rgb(from var(--SmartThemeBlurTintColor) r g b / 1)) !important;
+    background-image: none !important;
+    background-attachment: scroll !important;
+}
+
+html[data-ui-minimal="true"] #chat {
+    background-color: var(--lt-theme-color, var(--SmartThemeBlurTintColor)) !important;
+    background-color: var(--lt-theme-color, rgb(from var(--SmartThemeBlurTintColor) r g b / 1)) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+}
+
+/* Protect cards using mix-blend-mode: difference when messages have no opaque bubble container */
+html[data-ui-minimal="true"] body:not(.bubblechat) #chat .mes {
+    contain: none;
+}
+
+/* 4. Opaque flat chrome panels & targeted backdrop-filter elimination (includes Safari -webkit- prefix) */
+html[data-ui-minimal="true"] #top-bar,
+html[data-ui-minimal="true"] #send_form,
+html[data-ui-minimal="true"] .drawer-content,
+html[data-ui-minimal="true"] #character_popup,
+html[data-ui-minimal="true"] #dialogue_popup,
+html[data-ui-minimal="true"] #select_chat_popup,
+html[data-ui-minimal="true"] #world_popup,
+html[data-ui-minimal="true"] #left-nav-panel,
+html[data-ui-minimal="true"] #right-nav-panel,
+html[data-ui-minimal="true"] #options,
+html[data-ui-minimal="true"] #extensionsMenu,
+html[data-ui-minimal="true"] #character_context_menu,
+html[data-ui-minimal="true"] .list-group,
+html[data-ui-minimal="true"] #qr--popout,
+html[data-ui-minimal="true"] .select2-dropdown,
+html[data-ui-minimal="true"] #current_chat_tools_panel,
+html[data-ui-minimal="true"] .model_metadata_tap_hint,
+html[data-ui-minimal="true"] .streaming-display {
+    background-color: var(--lt-surface, var(--SmartThemeBlurTintColor)) !important;
+    background-color: var(--lt-surface, rgb(from var(--SmartThemeBlurTintColor) r g b / 1)) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+}
+
+html[data-ui-minimal="true"] dialog.popup::before,
+html[data-ui-minimal="true"] dialog::backdrop,
+html[data-ui-minimal="true"] .popup[open]::backdrop,
+html[data-ui-minimal="true"] .popup .popper-modal,
+html[data-ui-minimal="true"] #shadow_popup,
+html[data-ui-minimal="true"] #shadow_character_popup,
+html[data-ui-minimal="true"] #character_popup_ok,
+html[data-ui-minimal="true"] #shadow_select_chat_popup,
+html[data-ui-minimal="true"] body .ui-widget-content,
+html[data-ui-minimal="true"] .draggable,
+html[data-ui-minimal="true"] .info-block,
+html[data-ui-minimal="true"] #groupMemberListPopoutClose,
+html[data-ui-minimal="true"] #preloader,
+html[data-ui-minimal="true"] #toast-container > .toast,
+html[data-ui-minimal="true"] #toast-container .luker-toast,
+html[data-ui-minimal="true"] .activity-pill,
+html[data-ui-minimal="true"] #floatingPrompt,
+html[data-ui-minimal="true"] #cfgConfig,
+html[data-ui-minimal="true"] #logprobsViewer,
+html[data-ui-minimal="true"] #movingDivs > div,
+html[data-ui-minimal="true"] .bg_example .jg-button,
+html[data-ui-minimal="true"] .bg_folder_tile .jg-button {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+}
+
+/* 5. Remove expensive drop/inset shadows & text shadows on chrome/bubbles (keep checkbox ticks & .mes.selected intact) */
+html[data-ui-minimal="true"] #top-bar,
+html[data-ui-minimal="true"] #form_sheld > #send_form,
+html[data-ui-minimal="true"] #send_form,
+html[data-ui-minimal="true"] .drawer-content,
+html[data-ui-minimal="true"] dialog.popup,
+html[data-ui-minimal="true"] dialog.popup::before,
+html[data-ui-minimal="true"] #character_popup,
+html[data-ui-minimal="true"] #dialogue_popup,
+html[data-ui-minimal="true"] #select_chat_popup,
+html[data-ui-minimal="true"] #options,
+html[data-ui-minimal="true"] #extensionsMenu,
+html[data-ui-minimal="true"] #character_context_menu,
+html[data-ui-minimal="true"] .list-group,
+html[data-ui-minimal="true"] #qr--popout,
+html[data-ui-minimal="true"] .select2-dropdown,
+html[data-ui-minimal="true"] body.bubblechat .mes:not(.selected),
+html[data-ui-minimal="true"] .avatar img,
+html[data-ui-minimal="true"] #toast-container > .toast,
+html[data-ui-minimal="true"] #toast-container .luker-toast,
+html[data-ui-minimal="true"] #toast-container .luker-toast-stack-badge,
+html[data-ui-minimal="true"] .model_metadata_tap_hint,
+html[data-ui-minimal="true"] .streaming-display,
+html[data-ui-minimal="true"] .streaming-display-led,
+html[data-ui-minimal="true"] .activity-pill {
+    box-shadow: none !important;
+}
+
+html[data-ui-minimal="true"] body,
+html[data-ui-minimal="true"] #top-bar,
+html[data-ui-minimal="true"] #chat,
+html[data-ui-minimal="true"] .mes,
+html[data-ui-minimal="true"] .drawer-content,
+html[data-ui-minimal="true"] .menu_button,
+html[data-ui-minimal="true"] dialog.popup,
+html[data-ui-minimal="true"] #send_form,
+html[data-ui-minimal="true"] #options,
+html[data-ui-minimal="true"] #extensionsMenu {
+    text-shadow: none !important;
+}
+
+/* 6. Disable GPU filter promotions on UI buttons/icons (never touch .mes_text or character sprites) */
+html[data-ui-minimal="true"] .menu_button,
+html[data-ui-minimal="true"] .menu_button:hover,
+html[data-ui-minimal="true"] .menu_button.popup-button-ok:hover,
+html[data-ui-minimal="true"] .mes_edit_done:hover,
+html[data-ui-minimal="true"] #send_but:hover,
+html[data-ui-minimal="true"] .drag-grabber,
+html[data-ui-minimal="true"] .add_avatar:hover,
+html[data-ui-minimal="true"] .dragClose,
+html[data-ui-minimal="true"] .ch_fav_icon,
+html[data-ui-minimal="true"] .extraMesButtons > div,
+html[data-ui-minimal="true"] .mes_edit_buttons,
+html[data-ui-minimal="true"] .PastChat_cross:hover,
+html[data-ui-minimal="true"] .mes_img_swipe_counter,
+html[data-ui-minimal="true"] .draggable,
+html[data-ui-minimal="true"] .splash-logo {
+    filter: none !important;
+}
+
+/* 7. Disable hardcoded transitions, streaming fade-in segments, and idle infinite animations */
+html[data-ui-minimal="true"] #top-settings-holder .drawer-icon,
+html[data-ui-minimal="true"] #options .options-content a,
+html[data-ui-minimal="true"] #options .options-content #option_impersonate_settings,
+html[data-ui-minimal="true"] #extensionsMenu .list-group-item,
+html[data-ui-minimal="true"] #extensionsMenu > .extension_container > div,
+html[data-ui-minimal="true"] #extensionsMenu > div:not(.extension_container),
+html[data-ui-minimal="true"] .menu_button,
+html[data-ui-minimal="true"] .text_pole,
+html[data-ui-minimal="true"] select,
+html[data-ui-minimal="true"] input[type="checkbox"],
+html[data-ui-minimal="true"] #form_sheld > #send_form,
+html[data-ui-minimal="true"] #leftSendForm > div,
+html[data-ui-minimal="true"] #rightSendForm > div,
+html[data-ui-minimal="true"] .completion_prompt_manager_prompt,
+html[data-ui-minimal="true"] .character_select,
+html[data-ui-minimal="true"] .group_select,
+html[data-ui-minimal="true"] .bogus_folder_select,
+html[data-ui-minimal="true"] #theme-palette-strip .theme-palette-item,
+html[data-ui-minimal="true"] #theme-palette-strip .theme-palette-swatch,
+html[data-ui-minimal="true"] #theme-typography-section .theme-weight-item,
+html[data-ui-minimal="true"] #bg1,
+html[data-ui-minimal="true"] .streaming-display,
+html[data-ui-minimal="true"] #load-spinner,
+html[data-ui-minimal="true"] #loader.splash-screen,
+html[data-ui-minimal="true"] #groupMemberListPopoutClose {
+    transition: none !important;
+}
+
+html[data-ui-minimal="true"] .mes_text .text_segment,
+html[data-ui-minimal="true"] .mes_reasoning_details[data-state="thinking"] .mes_reasoning .text_segment,
+html[data-ui-minimal="true"] .streaming-display-led,
+html[data-ui-minimal="true"] .activity-pill-spin,
+html[data-ui-minimal="true"] .activity-pill-progress::after,
+html[data-ui-minimal="true"] #toast-container .luker-toast-task-spinner,
+html[data-ui-minimal="true"] #toast-container .toast-progress,
+html[data-ui-minimal="true"] .slide,
+html[data-ui-minimal="true"] .flash,
+html[data-ui-minimal="true"] .dragover,
+html[data-ui-minimal="true"] .PastChat_cross {
+    animation: none !important;
+    -webkit-animation: none !important;
+    will-change: auto !important;
+}

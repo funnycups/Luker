@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 import {
     BUILTIN_THEME_STYLE_ID,
     CUSTOM_STYLE_ID,
+    MINIMAL_MODE_STYLE_ID,
     createThemeManager,
     reconcileThemeCssDraft,
     sanitizeImportedTheme,
@@ -50,6 +51,7 @@ describe('Phase 1 theme backward compatibility: sparse import, drafts, coexisten
             name: '  Minimal Community  ',
             main_text_color: 'rgba(240, 240, 240, 1)',
             custom_css: '.mes { color: #eee; }',
+            typography: true,
             author: 'community-dev',
             theme_meta: { version: 2 },
             builtin: true,
@@ -62,6 +64,7 @@ describe('Phase 1 theme backward compatibility: sparse import, drafts, coexisten
             name: 'Minimal Community',
             main_text_color: 'rgba(240, 240, 240, 1)',
             custom_css: '.mes { color: #eee; }',
+            typography: true,
             author: 'community-dev',
             theme_meta: { version: 2 },
         });
@@ -79,9 +82,10 @@ describe('Phase 1 theme backward compatibility: sparse import, drafts, coexisten
         expect(renamed.name).toBe('Lens (Imported)');
         expect(renamed.custom_css).toBe('body{}');
 
-        // Strips invalid palettes without dropping valid fields
+        // Strips invalid typography / palettes without dropping valid fields
         const cleaned = sanitizeImportedTheme({
             name: 'OddMeta',
+            typography: 'invalid-string',
             palettes: { items: [{ id: 'only-one', label: 'One' }] },
         });
         expect(cleaned).toEqual({ name: 'OddMeta' });
@@ -140,6 +144,13 @@ describe('Phase 1 theme backward compatibility: sparse import, drafts, coexisten
     });
 
     test('theme-manager abolishes automatic disk overwrite, keeps built-in extension overlays session-only, and disambiguates same-name coexistence', async () => {
+        // Place static tail anchor #minimal-mode-style in <head>
+        const minimalLink = document.createElement('link');
+        minimalLink.id = MINIMAL_MODE_STYLE_ID;
+        minimalLink.rel = 'stylesheet';
+        minimalLink.href = 'css/minimal-mode.css';
+        document.head.appendChild(minimalLink);
+
         const readTheme = jest.fn(async (name, options) => {
             if (name === 'Lens' && options?.source === 'builtin') {
                 return {
@@ -148,7 +159,7 @@ describe('Phase 1 theme backward compatibility: sparse import, drafts, coexisten
                     builtin: true,
                     builtin_stylesheet: 'css/themes/lens.css',
                     custom_css: '',
-                    theme_meta: { upstream: 'lens' },
+                    typography: { font_weight: { css_var: '--lt-weight', default: 400, options: [300, 400, 500] } },
                 };
             }
             if (name === 'Lens' && options?.source === 'user') {
@@ -174,7 +185,7 @@ describe('Phase 1 theme backward compatibility: sparse import, drafts, coexisten
             onCustomCssDraftChanged,
         });
 
-        // 1. Only built-in Lens exists -> themeKey stays 'Lens' (backward-compatible with saved palette preferences)
+        // 1. Only built-in Lens exists -> themeKey stays 'Lens' (backward-compatible with theme_overrides['Lens'])
         manager.hydrateFromSettingsData({
             theme_directory: { names: ['Lens'], builtin: ['Lens'], user: [] },
         });
@@ -246,20 +257,19 @@ describe('Phase 1 theme backward compatibility: sparse import, drafts, coexisten
         expect(manager.getActiveThemeBaseCss()).toBe('');
         expect(onCustomCssApplied).toHaveBeenLastCalledWith('/* extension session overlay */', { builtinSessionOverlay: true });
 
-        // Verify <head> stylesheet ordering: #builtin-theme-style precedes #custom-style
+        // Verify strict <head> tail-anchor ordering: #builtin-theme-style -> #custom-style -> #minimal-mode-style
         const headIds = Array.from(document.head.children).map((el) => el.id);
-        expect(headIds.indexOf(BUILTIN_THEME_STYLE_ID)).toBeGreaterThanOrEqual(0);
-        expect(headIds.indexOf(CUSTOM_STYLE_ID)).toBeGreaterThanOrEqual(0);
         expect(headIds.indexOf(BUILTIN_THEME_STYLE_ID)).toBeLessThan(headIds.indexOf(CUSTOM_STYLE_ID));
+        expect(headIds.indexOf(CUSTOM_STYLE_ID)).toBeLessThan(headIds.indexOf(MINIMAL_MODE_STYLE_ID));
 
-        // Snapshot derived from built-in Lens uses builtin_stylesheet (not extension session overlay) and preserves metadata
+        // Snapshot derived from built-in Lens uses builtin_stylesheet (not extension session overlay) and preserves typography
         const snapshot = await manager.buildIndependentThemeSnapshot({
             name: 'Lens (Copy)',
             baseFields: { font_scale: 1.05 },
             sourceTheme: builtinLens,
         });
         expect(snapshot.custom_css).toBe('/* built-in lens.css */');
-        expect(snapshot.theme_meta).toEqual({ upstream: 'lens' });
+        expect(snapshot.typography).toEqual(builtinLens.typography);
         expect(snapshot.builtin).toBeUndefined();
         expect(snapshot.source).toBeUndefined();
 
