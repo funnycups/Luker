@@ -264,8 +264,8 @@ private struct LukerPulseStatusIcon: View {
             .font(.system(size: fontSize, weight: .semibold))
             .foregroundStyle(LukerLiveActivityWidget.phaseColor(phase))
 
-        if #available(iOS 17.0, *), phase == .generating {
-            base.symbolEffect(.pulse, isActive: true)
+        if #available(iOS 17.0, *) {
+            base.symbolEffect(.pulse, isActive: phase == .generating)
         } else {
             base
         }

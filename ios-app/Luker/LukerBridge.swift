@@ -39,6 +39,11 @@ final class LukerBridge: NSObject {
             forMainFrameOnly: true
         ))
         userContentController.addUserScript(WKUserScript(
+            source: Self.generationAutoSyncScript,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        ))
+        userContentController.addUserScript(WKUserScript(
             source: Self.consoleScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
@@ -262,25 +267,33 @@ final class LukerBridge: NSObject {
         if (!handler) return;
         const post = (payload) => handler.postMessage(payload);
         const isLite = \(LukerBuildFlavor.isLite ? "true" : "false");
+        const postGenerationStatus = (payload) => {
+            if (!payload || typeof payload !== 'object') return;
+            post({
+                method: 'updateGenerationStatus',
+                status: String(payload.status == null ? '' : payload.status),
+                characterName: payload.characterName == null ? null : String(payload.characterName),
+                charCount: typeof payload.charCount === 'number' && Number.isFinite(payload.charCount)
+                    ? Math.max(0, Math.floor(payload.charCount))
+                    : null,
+                previewText: payload.previewText == null ? null : String(payload.previewText).slice(-240),
+                startedAt: typeof payload.startedAt === 'number' && Number.isFinite(payload.startedAt)
+                    ? payload.startedAt
+                    : null,
+            });
+        };
+        window.__lukerIOSAutoPostGenerationStatus = function(payload) {
+            if (window.__lukerIOSPageDrivesStatus) return;
+            postGenerationStatus(payload);
+        };
         window.LukerIOS = {
             isLiteBuild: isLite,
             setGenerationActive(active) {
                 post({ method: 'setGenerationActive', active: !!active });
             },
             updateGenerationStatus(payload) {
-                if (!payload || typeof payload !== 'object') return;
-                post({
-                    method: 'updateGenerationStatus',
-                    status: String(payload.status == null ? '' : payload.status),
-                    characterName: payload.characterName == null ? null : String(payload.characterName),
-                    charCount: typeof payload.charCount === 'number' && Number.isFinite(payload.charCount)
-                        ? Math.max(0, Math.floor(payload.charCount))
-                        : null,
-                    previewText: payload.previewText == null ? null : String(payload.previewText).slice(-240),
-                    startedAt: typeof payload.startedAt === 'number' && Number.isFinite(payload.startedAt)
-                        ? payload.startedAt
-                        : null,
-                });
+                window.__lukerIOSPageDrivesStatus = true;
+                postGenerationStatus(payload);
             },
             setSystemBarsColor(topColor, bottomColor) {
                 const top = String(topColor == null ? '' : topColor);
@@ -346,6 +359,16 @@ final class LukerBridge: NSObject {
         const root = document.documentElement;
         if (root) {
             root.classList.add('luker-ios-app');
+        }
+        if (document.head && !document.getElementById('luker-ios-native-viewport-style')) {
+            const style = document.createElement('style');
+            style.id = 'luker-ios-native-viewport-style';
+            style.textContent = [
+                'html.luker-ios-app, html.luker-ios-app body { width: 100% !important; max-width: 100% !important; height: 100dvh !important; margin: 0 !important; padding: 0 !important; overflow: hidden; }',
+                'html.luker-ios-app #top-bar { top: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; max-width: 100% !important; box-sizing: border-box; }',
+                'html.luker-ios-app #sheld { box-sizing: border-box; width: 100% !important; max-width: 100% !important; padding-left: 0 !important; padding-right: 0 !important; }',
+            ].join('\\n');
+            document.head.appendChild(style);
         }
 
         const parseRgba = (cssColor) => {
@@ -432,6 +455,309 @@ final class LukerBridge: NSObject {
         window.addEventListener('resize', scheduleSync, { passive: true });
         window.addEventListener('load', scheduleSync, { once: true });
         scheduleSync();
+    })();
+    """
+
+    /// Automatically bridges SillyTavern/Luker generation lifecycle events to
+    /// the native Live Activity & silent audio keep-alive coordinator even when
+    /// connected to older remote servers (e.g. upstream `release`) or when the
+    /// legacy web keep-alive checkbox was left at its historical `false` default.
+    private static let generationAutoSyncScript = """
+    (function() {
+        if (window.__lukerIOSAutoGenSyncInstalled) return;
+        window.__lukerIOSAutoGenSyncInstalled = true;
+
+        const THROTTLE_MS = 750;
+        const AUTO_SEED_KEY = 'luker_ios_keepalive_auto_seeded_v1';
+        const USER_DISABLED_KEY = 'luker_ios_keepalive_user_disabled_v1';
+        let active = false;
+        let stopped = false;
+        let startedAt = 0;
+        let charName = '';
+        let rawText = '';
+        let lastPushAt = 0;
+        let throttleTimer = null;
+        let userOptedOut = false;
+        try {
+            userOptedOut = localStorage.getItem(USER_DISABLED_KEY) === '1';
+        } catch (_) {}
+
+        const syncCheckboxDom = (checked) => {
+            const box = document.getElementById('luker_mobile_keep_alive');
+            if (box && box.checked !== checked) {
+                box.checked = checked;
+            }
+        };
+
+        const isKeepAliveEnabledInContext = () => {
+            if (userOptedOut) return false;
+            try {
+                const ctx = window.SillyTavern && typeof window.SillyTavern.getContext === 'function'
+                    ? window.SillyTavern.getContext()
+                    : null;
+                const pu = ctx && ctx.powerUserSettings;
+                if (pu && typeof pu.luker_mobile_keep_alive_ios_enabled === 'boolean') {
+                    return pu.luker_mobile_keep_alive_ios_enabled;
+                }
+            } catch (_) {}
+            return true;
+        };
+
+        document.addEventListener('change', (ev) => {
+            const target = ev && ev.target;
+            if (target && target.id === 'luker_mobile_keep_alive') {
+                userOptedOut = !target.checked;
+                try {
+                    localStorage.setItem(AUTO_SEED_KEY, '1');
+                    localStorage.setItem(USER_DISABLED_KEY, userOptedOut ? '1' : '0');
+                } catch (_) {}
+                if (userOptedOut && active) {
+                    active = false;
+                    pushNow('idle');
+                }
+            }
+        }, true);
+
+        const cleanMetrics = (input) => {
+            let s = String(input || '');
+            if (!s) return { charCount: 0, previewText: '' };
+            s = s.replace(/<think\\b[^>]*>[\\s\\S]*?(?:<\\/think>|$)/gi, ' ');
+            s = s.replace(/<thinking\\b[^>]*>[\\s\\S]*?(?:<\\/thinking>|$)/gi, ' ');
+            s = s.replace(/<reasoning\\b[^>]*>[\\s\\S]*?(?:<\\/reasoning>|$)/gi, ' ');
+            s = s.replace(/<style\\b[^>]*>[\\s\\S]*?<\\/style>/gi, ' ');
+            s = s.replace(/<script\\b[^>]*>[\\s\\S]*?<\\/script>/gi, ' ');
+            s = s.replace(/<[^>]+>/g, ' ');
+            s = s.replace(/```+/g, ' ');
+            const collapsed = s.replace(/\\s+/g, ' ').trim();
+            if (!collapsed) return { charCount: 0, previewText: '' };
+            const chars = Array.from(collapsed);
+            const charCount = chars.length;
+            const previewText = charCount <= 140 ? collapsed : ('…' + chars.slice(-139).join(''));
+            return { charCount, previewText };
+        };
+
+        const resolveCharacterName = (overrideName) => {
+            if (overrideName && String(overrideName).trim()) return String(overrideName).trim();
+            try {
+                const ctx = window.SillyTavern && typeof window.SillyTavern.getContext === 'function'
+                    ? window.SillyTavern.getContext()
+                    : null;
+                if (ctx) {
+                    const ch = ctx.characters && ctx.characterId !== undefined
+                        ? ctx.characters[ctx.characterId]
+                        : null;
+                    if (ch && ch.name) return String(ch.name);
+                    if (ctx.name2) return String(ctx.name2);
+                }
+            } catch (_) {}
+            const domName = document.querySelector('.mes:not([is_user="true"]) .ch_name .name_text, .mes:not([is_user="true"]) .name_text');
+            if (domName && domName.textContent && domName.textContent.trim()) {
+                return domName.textContent.trim();
+            }
+            return 'Luker';
+        };
+
+        const clearThrottle = () => {
+            if (throttleTimer) {
+                clearTimeout(throttleTimer);
+                throttleTimer = null;
+            }
+        };
+
+        const pushNow = (status) => {
+            clearThrottle();
+            if (window.__lukerIOSPageDrivesStatus) return;
+            if (!isKeepAliveEnabledInContext() && status !== 'idle') return;
+            if (typeof window.__lukerIOSAutoPostGenerationStatus !== 'function') return;
+            const metrics = status === 'idle' ? { charCount: 0, previewText: '' } : cleanMetrics(rawText);
+            lastPushAt = Date.now();
+            window.__lukerIOSAutoPostGenerationStatus({
+                status,
+                characterName: charName || resolveCharacterName(),
+                charCount: metrics.charCount,
+                previewText: metrics.previewText,
+                startedAt: status === 'idle' ? 0 : (startedAt || Date.now()),
+            });
+        };
+
+        const pushThrottledGenerating = () => {
+            if (window.__lukerIOSPageDrivesStatus || !isKeepAliveEnabledInContext()) return;
+            const elapsed = Date.now() - lastPushAt;
+            if (elapsed >= THROTTLE_MS) {
+                pushNow('generating');
+                return;
+            }
+            if (!throttleTimer) {
+                throttleTimer = setTimeout(() => {
+                    throttleTimer = null;
+                    if (active) pushNow('generating');
+                }, Math.max(50, THROTTLE_MS - elapsed));
+            }
+        };
+
+        let hookedContext = false;
+        let attempts = 0;
+        const tryHookContext = () => {
+            if (hookedContext) return;
+            attempts += 1;
+            const st = window.SillyTavern;
+            if (!st || typeof st.getContext !== 'function') {
+                if (attempts < 120) setTimeout(tryHookContext, 500);
+                return;
+            }
+            let ctx = null;
+            try {
+                ctx = st.getContext();
+            } catch (_) {}
+            const ev = ctx && ctx.eventSource;
+            const et = ctx && (ctx.eventTypes || ctx.event_types);
+            if (!ev || typeof ev.on !== 'function' || !et) {
+                if (attempts < 120) setTimeout(tryHookContext, 500);
+                return;
+            }
+            hookedContext = true;
+
+            try {
+                if (!userOptedOut && localStorage.getItem(AUTO_SEED_KEY) !== '1') {
+                    if (ctx.powerUserSettings && typeof ctx.powerUserSettings.luker_mobile_keep_alive_ios_enabled === 'boolean') {
+                        if (ctx.powerUserSettings.luker_mobile_keep_alive_ios_enabled === false) {
+                            ctx.powerUserSettings.luker_mobile_keep_alive_ios_enabled = true;
+                            syncCheckboxDom(true);
+                            if (typeof ctx.saveSettingsDebounced === 'function') {
+                                ctx.saveSettingsDebounced();
+                            } else if (typeof ctx.saveSettings === 'function') {
+                                ctx.saveSettings();
+                            }
+                        }
+                        localStorage.setItem(AUTO_SEED_KEY, '1');
+                    }
+                }
+            } catch (_) {}
+
+            const beginGen = (type) => {
+                if (type === 'quiet') return;
+                stopped = false;
+                active = true;
+                startedAt = Date.now();
+                charName = resolveCharacterName();
+                rawText = '';
+                pushNow('generating');
+            };
+
+            if (et.GENERATION_STARTED) ev.on(et.GENERATION_STARTED, beginGen);
+            if (et.GENERATION_AFTER_COMMANDS) {
+                ev.on(et.GENERATION_AFTER_COMMANDS, (type) => {
+                    if (!active && type !== 'quiet') beginGen(type);
+                });
+            }
+            if (et.STREAM_TOKEN_RECEIVED) {
+                ev.on(et.STREAM_TOKEN_RECEIVED, (text) => {
+                    rawText = String(text || '');
+                    if (!active) {
+                        stopped = false;
+                        active = true;
+                        startedAt = startedAt || Date.now();
+                        charName = resolveCharacterName();
+                        pushNow('generating');
+                    } else {
+                        pushThrottledGenerating();
+                    }
+                });
+            }
+            if (et.MESSAGE_RECEIVED) {
+                ev.on(et.MESSAGE_RECEIVED, (messageId) => {
+                    if (stopped) return;
+                    try {
+                        const latestCtx = st.getContext();
+                        const msg = latestCtx && Array.isArray(latestCtx.chat) ? latestCtx.chat[messageId] : null;
+                        if (msg && msg.is_user) return;
+                        if (msg) {
+                            charName = resolveCharacterName(msg.name);
+                            if (msg.mes) rawText = String(msg.mes);
+                        }
+                    } catch (_) {}
+                    active = false;
+                    pushNow('done');
+                });
+            }
+            if (et.IMPERSONATE_READY) {
+                ev.on(et.IMPERSONATE_READY, (text) => {
+                    stopped = false;
+                    rawText = String(text || rawText || '');
+                    charName = resolveCharacterName();
+                    active = false;
+                    pushNow('done');
+                });
+            }
+            if (et.GENERATION_STOPPED) {
+                ev.on(et.GENERATION_STOPPED, () => {
+                    stopped = true;
+                    active = false;
+                    charName = charName || resolveCharacterName();
+                    pushNow('stopped');
+                });
+            }
+            if (et.GENERATION_ENDED) {
+                ev.on(et.GENERATION_ENDED, () => {
+                    if (!active) return;
+                    active = false;
+                    pushNow(stopped ? 'stopped' : 'done');
+                });
+            }
+            if (et.CHAT_CHANGED) {
+                ev.on(et.CHAT_CHANGED, () => {
+                    active = false;
+                    stopped = false;
+                    rawText = '';
+                    startedAt = 0;
+                    pushNow('idle');
+                });
+            }
+        };
+        tryHookContext();
+
+        // DOM fallback on #mes_stop visibility for custom extensions or older builds
+        const isStopButtonVisible = () => {
+            const btn = document.getElementById('mes_stop');
+            if (!btn) return false;
+            const cs = getComputedStyle(btn);
+            return cs.display !== 'none' && cs.visibility !== 'hidden' && btn.offsetParent !== null;
+        };
+        const attachStopObserver = () => {
+            const btn = document.getElementById('mes_stop');
+            if (!btn || typeof MutationObserver !== 'function') return;
+            const obs = new MutationObserver(() => {
+                if (window.__lukerIOSPageDrivesStatus || !isKeepAliveEnabledInContext()) return;
+                const vis = isStopButtonVisible();
+                if (vis && !active) {
+                    setTimeout(() => {
+                        if (!active && isStopButtonVisible() && !window.__lukerIOSPageDrivesStatus) {
+                            stopped = false;
+                            active = true;
+                            startedAt = Date.now();
+                            charName = resolveCharacterName();
+                            rawText = '';
+                            pushNow('generating');
+                        }
+                    }, 180);
+                } else if (!vis && active) {
+                    setTimeout(() => {
+                        if (active && !isStopButtonVisible() && !window.__lukerIOSPageDrivesStatus) {
+                            const lastMes = Array.from(document.querySelectorAll('#chat .mes:not([is_user="true"]) .mes_text')).pop();
+                            if (lastMes && lastMes.textContent) rawText = lastMes.textContent;
+                            active = false;
+                            pushNow(stopped ? 'stopped' : 'done');
+                        }
+                    }, 260);
+                }
+            });
+            obs.observe(btn, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+        };
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', attachStopObserver, { once: true });
+        } else {
+            attachStopObserver();
+        }
     })();
     """
 

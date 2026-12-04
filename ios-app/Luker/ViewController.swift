@@ -31,22 +31,7 @@ final class ViewController: UIViewController {
     private let runtimeQueue = DispatchQueue(label: "com.luker.app.runtime-lifecycle")
     private var webView: WKWebView?
     private var statusBarStyle: UIStatusBarStyle = .default
-    private var hasReceivedWebSystemBarColors = false
     private var didAutoPresentInitialLiteSetup = false
-    private let topSafeAreaBackdrop: UIView = {
-        let view = UIView()
-        view.translatesAutoresizingMaskIntoConstraints = false
-        view.backgroundColor = .systemBackground
-        view.isUserInteractionEnabled = false
-        return view
-    }()
-    private let bottomSafeAreaBackdrop: UIView = {
-        let view = UIView()
-        view.translatesAutoresizingMaskIntoConstraints = false
-        view.backgroundColor = .systemBackground
-        view.isUserInteractionEnabled = false
-        return view
-    }()
     private var currentBootState: BootState = .startingRuntime
     private var bootGeneration = 0
     private var navigationFailureAlertShown = false
@@ -143,6 +128,25 @@ final class ViewController: UIViewController {
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         statusBarStyle
+    }
+
+    override var prefersStatusBarHidden: Bool {
+        true
+    }
+
+    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation {
+        .fade
+    }
+
+    override var prefersHomeIndicatorAutoHidden: Bool {
+        true
+    }
+
+    @available(iOS 27.1, *)
+    override var preferredVerticalBarBehavior: UIVerticalBarBehavior {
+        // Opt out of the iOS 27.1+ side vertical status bar so iPhone Duo
+        // outer and inner displays render true 4-edge full-bleed WebView layout.
+        .disabled
     }
 
     override var keyCommands: [UIKeyCommand]? {
@@ -420,16 +424,12 @@ final class ViewController: UIViewController {
             break
         }
         if case .ready = state {
-            if !hasReceivedWebSystemBarColors {
-                applyCanvasBackdropColors(
-                    top: Self.defaultWebCanvasColor,
-                    bottom: Self.defaultWebCanvasColor,
-                    markWebReported: false
-                )
-            }
+            view.backgroundColor = Self.defaultWebCanvasColor
         } else {
             resetSystemBarsAppearance()
         }
+        setNeedsStatusBarAppearanceUpdate()
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
         switch state {
         case .needsEndpointSetup:
             spinner.stopAnimating()
@@ -544,39 +544,22 @@ final class ViewController: UIViewController {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.translatesAutoresizingMaskIntoConstraints = false
-        // Keep the web layer inside the safe area (matching Android's layout
-        // model) so custom CSS themes and third-party overlays never overlap
-        // the Dynamic Island or home indicator. Dedicated top/bottom safe-area
-        // backdrops plus a non-opaque WebView canvas prevent split color bands
-        // or white edge flashes during iPhone Duo fold/unfold transitions.
-        let initialTop = topSafeAreaBackdrop.backgroundColor ?? Self.defaultWebCanvasColor
-        let initialBottom = bottomSafeAreaBackdrop.backgroundColor ?? Self.defaultWebCanvasColor
+        // True 4-edge full-screen WebView: pin directly to the physical root
+        // view edges (top, bottom, leading, trailing) with status bar hidden
+        // and home indicator auto-hidden so Luker fills 100% of both the outer
+        // and unfolded inner iPhone Duo displays with zero safe-area bands.
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.contentInsetAdjustmentBehavior = .never
-        webView.underPageBackgroundColor = initialBottom
-        view.backgroundColor = initialBottom
-        topSafeAreaBackdrop.backgroundColor = initialTop
-        bottomSafeAreaBackdrop.backgroundColor = initialBottom
-        view.addSubview(topSafeAreaBackdrop)
-        view.addSubview(bottomSafeAreaBackdrop)
+        webView.underPageBackgroundColor = Self.defaultWebCanvasColor
+        view.backgroundColor = Self.defaultWebCanvasColor
         view.addSubview(webView)
         NSLayoutConstraint.activate([
-            topSafeAreaBackdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            topSafeAreaBackdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            topSafeAreaBackdrop.topAnchor.constraint(equalTo: view.topAnchor),
-            topSafeAreaBackdrop.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-
-            bottomSafeAreaBackdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            bottomSafeAreaBackdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            bottomSafeAreaBackdrop.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            bottomSafeAreaBackdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-            webView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: view.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
         self.webView = webView
         webView.load(URLRequest(url: runtime.serverURL))
@@ -593,11 +576,7 @@ final class ViewController: UIViewController {
     }
 
     private func applyCanvasBackdropColors(top: UIColor, bottom: UIColor, markWebReported: Bool) {
-        if markWebReported {
-            hasReceivedWebSystemBarColors = true
-        }
-        topSafeAreaBackdrop.backgroundColor = top
-        bottomSafeAreaBackdrop.backgroundColor = bottom
+        _ = markWebReported
         view.backgroundColor = bottom
         webView?.underPageBackgroundColor = bottom
         var red: CGFloat = 0
@@ -614,10 +593,7 @@ final class ViewController: UIViewController {
     }
 
     private func resetSystemBarsAppearance() {
-        hasReceivedWebSystemBarColors = false
         view.backgroundColor = .systemBackground
-        topSafeAreaBackdrop.backgroundColor = .systemBackground
-        bottomSafeAreaBackdrop.backgroundColor = .systemBackground
         webView?.underPageBackgroundColor = .systemBackground
         statusBarStyle = .default
         setNeedsStatusBarAppearanceUpdate()
@@ -1353,7 +1329,7 @@ extension ViewController: WKUIDelegate {
     func webView(
         _ webView: WKWebView,
         runJavaScriptTextInputPanelWithPrompt prompt: String,
-        defaultText defaultText: String?,
+        defaultText: String?,
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping (String?) -> Void
     ) {

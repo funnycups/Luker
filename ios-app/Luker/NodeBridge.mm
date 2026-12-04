@@ -5,7 +5,7 @@
 
 #if defined(LUKER_LITE) && LUKER_LITE
 
-extern "C" int luker_node_start(const char *const *argv, int argc) {
+extern "C" int luker_node_start(const char * _Nullable const * _Nullable argv, int argc) {
     (void)argv;
     (void)argc;
     return -1;
@@ -220,7 +220,7 @@ void node_thread_main(std::vector<std::string> argv) {
 
 }  // namespace
 
-extern "C" int luker_node_start(const char *const *argv, int argc) {
+extern "C" int luker_node_start(const char * _Nullable const * _Nullable argv, int argc) {
     if (argv == nullptr || argc <= 0) {
         return -1;
     }

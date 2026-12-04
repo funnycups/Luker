@@ -43,6 +43,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         LukerNotificationManager.shared.refreshAuthorizationStatus()
+        LukerLiveActivityController.shared.retryActiveGenerationIfNeeded()
     }
 
     private func installQuickActions() {

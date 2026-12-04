@@ -103,6 +103,15 @@ final class LukerLiveActivityController {
         return NSLocalizedString("keepalive_task_subtitle", comment: "")
     }
 
+    /// Retries starting a Live Activity when the scene enters foregroundActive
+    /// if an earlier `Activity.request` failed transiently due to visibility.
+    func retryActiveGenerationIfNeeded() {
+        assert(Thread.isMainThread)
+        guard #available(iOS 16.2, *) else { return }
+        guard currentPhaseRaw == "generating", currentActivityBox == nil else { return }
+        flushGeneratingStateNow()
+    }
+
     /// Cleans up any orphaned Live Activities left behind by a previous process termination.
     func cleanupOrphanedActivities() {
         guard #available(iOS 16.2, *) else { return }
