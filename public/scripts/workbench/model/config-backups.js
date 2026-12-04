@@ -19,6 +19,17 @@ import {
 } from '../simple-presets.js';
 
 import { syncCardProfileAfterBackupRestore } from './simple-state.js';
+import {
+    buildFeaturePresetsMapSync,
+    collectReferencedFeaturePresetNamesFromBackupPayload,
+    hydrateFeaturePresetsFromContext,
+    installBundledFeaturePresets,
+    isApplicableFeaturePresetRef,
+    remapOrchEntryPresetRefsInPlace,
+    remapPresetRef,
+    sanitizeFeaturePresetRef,
+    validateFeaturePresetsMap,
+} from '../../lib/feature-preset-bundle.js';
 
 export const BACKUP_STORAGE_KEY = 'workbench.configBackups.v1';
 export const BACKUP_FILE_FORMAT = 'luker-workbench-backup';
@@ -60,8 +71,8 @@ const SECRET_KEY_RE = new RegExp([
     '[a-z]Headers?$',
 ].join('|'), 'i');
 
-/** 对外分享导出 JSON 时额外剥离的本机连接标识字段。 */
-const LOCAL_BINDING_KEY_RE = /^(?:connection_profile|connectionProfile|.*ApiPresetName|.*LlmPresetName|.*PresetName|.*ProfileId|embeddingProfileId|rerankProfileId)$/i;
+/** 对外分享导出 JSON 时额外剥离的本机 API 连接与 Profile ID 字段（保留功能预设名供随包附带的 featurePresets 恢复）。 */
+const LOCAL_BINDING_KEY_RE = /^(?:connection_profile|connectionProfile|.*ApiPresetName|.*ProfileId|embeddingProfileId|rerankProfileId)$/i;
 
 const EXT_SNAPSHOT_KEYS = Object.freeze([
     'memory_graph',
@@ -70,7 +81,7 @@ const EXT_SNAPSHOT_KEYS = Object.freeze([
     'sd',
 ]);
 
-const ALLOWED_PAYLOAD_TOP_KEYS = new Set(['extensions', 'bindings', 'chatCompletion']);
+const ALLOWED_PAYLOAD_TOP_KEYS = new Set(['extensions', 'bindings', 'chatCompletion', 'auxiliaryPreset', 'featurePresets']);
 const ALLOWED_EXTENSION_KEYS = new Set([
     ...EXT_SNAPSHOT_KEYS,
     'memory_lens',
@@ -469,7 +480,21 @@ function validateAndNormalizePayload(rawPayload, { strict = false, stripLocalBin
                 delete wb[exKey];
             }
             if (stripLocalBindings) {
-                delete wb.ai;
+                if (isPlainObject(wb.ai)) {
+                    const cleanAiPresets = {};
+                    for (const [slotKey, slotVal] of Object.entries(wb.ai)) {
+                        if (!isPlainObject(slotVal)) continue;
+                        const presetRef = sanitizeFeaturePresetRef(slotVal.preset);
+                        if (presetRef) cleanAiPresets[slotKey] = { preset: presetRef };
+                    }
+                    if (Object.keys(cleanAiPresets).length > 0) {
+                        wb.ai = cleanAiPresets;
+                    } else {
+                        delete wb.ai;
+                    }
+                } else {
+                    delete wb.ai;
+                }
             }
             if (wb.uiMode !== undefined && !VALID_UI_MODES.has(wb.uiMode)) {
                 if (strict) throw new Error(i18n('Invalid backup data'));
@@ -500,6 +525,20 @@ function validateAndNormalizePayload(rawPayload, { strict = false, stripLocalBin
                 auxiliaryProfile: typeof b.auxiliaryProfile === 'string' ? b.auxiliaryProfile.slice(0, 200) : '',
                 auxiliaryPreset: typeof b.auxiliaryPreset === 'string' ? b.auxiliaryPreset.slice(0, 200) : '',
             };
+        }
+    }
+
+    if (rawPayload.auxiliaryPreset !== undefined) {
+        const auxPre = sanitizeFeaturePresetRef(rawPayload.auxiliaryPreset);
+        if (auxPre) out.auxiliaryPreset = auxPre;
+    }
+
+    if (rawPayload.featurePresets !== undefined && rawPayload.featurePresets !== null) {
+        const fpCheck = validateFeaturePresetsMap(rawPayload.featurePresets);
+        if (!fpCheck.ok) {
+            if (strict) throw new Error(i18n('Invalid backup data'));
+        } else if (fpCheck.count > 0) {
+            out.featurePresets = fpCheck.map;
         }
     }
 
@@ -642,6 +681,10 @@ export function buildSnapshotSummaryTags(payload) {
     if (auxName) {
         tags.push(i18nFormat('Helper: ${0}', auxName));
     }
+    const fpCount = isPlainObject(payload.featurePresets) ? Object.keys(payload.featurePresets).length : 0;
+    if (fpCount > 0) {
+        tags.push(i18nFormat('${0} feature preset(s) bundled', fpCount));
+    }
     return [...new Set(tags)].slice(0, 5);
 }
 
@@ -674,6 +717,42 @@ function formatExportFilename(title = '', now = new Date()) {
     return slug ? `luker-backup-${stamp}-${slug}.json` : `luker-backup-${stamp}.json`;
 }
 
+function remapBackupPayloadPresetRefsInPlace(snapExt, nameMap) {
+    if (!isPlainObject(snapExt) || !isPlainObject(nameMap) || Object.keys(nameMap).length === 0) return;
+    if (isPlainObject(snapExt.memory_graph)) {
+        for (const k of ['extractPresetName', 'recallPresetName', 'ragRewriteLlmPresetName', 'requestLlmPresetName']) {
+            if (typeof snapExt.memory_graph[k] === 'string' && snapExt.memory_graph[k].trim()) {
+                snapExt.memory_graph[k] = remapPresetRef(snapExt.memory_graph[k], nameMap);
+            }
+        }
+    }
+    if (isPlainObject(snapExt.orchestrator)) {
+        if (typeof snapExt.orchestrator.llmNodePresetName === 'string' && snapExt.orchestrator.llmNodePresetName.trim()) {
+            snapExt.orchestrator.llmNodePresetName = remapPresetRef(snapExt.orchestrator.llmNodePresetName, nameMap);
+        }
+        if (isPlainObject(snapExt.orchestrator.presetLibraries)) {
+            for (const modeMap of Object.values(snapExt.orchestrator.presetLibraries)) {
+                if (!isPlainObject(modeMap)) continue;
+                for (const presetEntry of Object.values(modeMap)) {
+                    remapOrchEntryPresetRefsInPlace(presetEntry, nameMap);
+                }
+            }
+        }
+    }
+    if (isPlainObject(snapExt.search_tools)) {
+        if (typeof snapExt.search_tools.agentPresetName === 'string' && snapExt.search_tools.agentPresetName.trim()) {
+            snapExt.search_tools.agentPresetName = remapPresetRef(snapExt.search_tools.agentPresetName, nameMap);
+        }
+    }
+    if (isPlainObject(snapExt.workbench?.ai)) {
+        for (const slotVal of Object.values(snapExt.workbench.ai)) {
+            if (isPlainObject(slotVal) && typeof slotVal.preset === 'string' && slotVal.preset.trim()) {
+                slotVal.preset = remapPresetRef(slotVal.preset, nameMap);
+            }
+        }
+    }
+}
+
 /**
  * 将配置快照安全原地写回宿主上下文，保留本机敏感字段与扩展对象引用，同步原生控件并触发全局刷新。
  */
@@ -683,11 +762,16 @@ export async function applyConfigPayload(ctx, payload, { registry = null } = {})
     }
     const normalized = validateAndNormalizePayload(payload, { strict: false });
 
+    // 先将随包附带的 Luker 功能预设安全写入 OpenAI 预设库（严格 select: false 绝不切主聊天预设，撞名自动避让）
+    const presetInstall = await installBundledFeaturePresets(ctx, normalized.featurePresets);
+    const nameMap = presetInstall.nameMap;
+
     if (!ctx.extensionSettings || typeof ctx.extensionSettings !== 'object') {
         ctx.extensionSettings = {};
     }
     const ext = ctx.extensionSettings;
     const snapExt = normalized.extensions;
+    remapBackupPayloadPresetRefsInPlace(snapExt, nameMap);
     const isExternalSharePayload = !isPlainObject(normalized.bindings);
 
     for (const key of EXT_SNAPSHOT_KEYS) {
@@ -721,7 +805,20 @@ export async function applyConfigPayload(ctx, payload, { registry = null } = {})
         if (Array.isArray(preservedPacks)) wbTarget.customPresetPacks = preservedPacks;
         if (isPlainObject(preservedActive)) wbTarget.activeCustomPacks = preservedActive;
         if (Array.isArray(preservedLegacy)) wbTarget.customPacks = preservedLegacy;
-        if (preservedAi) wbTarget.ai = preservedAi;
+        if (preservedAi) {
+            // 外部导入合并功能预设名时，绝不覆盖本机已绑定的 connection 连接名
+            if (isExternalSharePayload && isPlainObject(snapExt.workbench.ai)) {
+                for (const [slotKey, slotVal] of Object.entries(snapExt.workbench.ai)) {
+                    if (!isPlainObject(slotVal)) continue;
+                    const presetRef = sanitizeFeaturePresetRef(slotVal.preset);
+                    if (presetRef && isApplicableFeaturePresetRef(ctx, presetRef)) {
+                        preservedAi[slotKey] = isPlainObject(preservedAi[slotKey]) ? preservedAi[slotKey] : {};
+                        preservedAi[slotKey].preset = presetRef;
+                    }
+                }
+            }
+            wbTarget.ai = preservedAi;
+        }
         ext.workbench = wbTarget;
 
         if (VALID_UI_MODES.has(ext.workbench.uiMode)) {
@@ -764,6 +861,20 @@ export async function applyConfigPayload(ctx, payload, { registry = null } = {})
                 }
             } else {
                 ext.connectionManager.selectedProfile = mainId;
+            }
+        }
+    } else if (normalized.auxiliaryPreset) {
+        const mappedAuxPreset = remapPresetRef(normalized.auxiliaryPreset, nameMap);
+        if (isApplicableFeaturePresetRef(ctx, mappedAuxPreset)) {
+            ext.connectionManager = isPlainObject(ext.connectionManager) ? ext.connectionManager : {};
+            const cmApi = ctx.getExtensionApi?.('connection-manager');
+            if (typeof cmApi?.setAuxiliaryConfig === 'function') {
+                const res = await cmApi.setAuxiliaryConfig({ presetName: mappedAuxPreset });
+                if (!res || res.ok !== false) {
+                    ext.connectionManager.auxiliaryPreset = mappedAuxPreset;
+                }
+            } else {
+                ext.connectionManager.auxiliaryPreset = mappedAuxPreset;
             }
         }
     }
@@ -1061,15 +1172,34 @@ export function createConfigBackupStore(storage = null, {
     }
 
     /**
-     * 导出标准备份 JSON。默认 `redactBindings = true` 面向外部分享，额外剥离所有本机连接名称与 Profile ID。
+     * 导出标准备份 JSON（同步版）。默认 `redactBindings = true` 面向外部分享，剥离所有本机 API 连接名称与 Profile ID，
+     * 同时自动附带后台功能实际引用的自定义 OpenAI 预设（已清洗连接与密钥字段，绝不带主聊天预设）。
      */
-    function exportJson(id, { redactBindings = true } = {}) {
+    function exportJson(id, { redactBindings = true, preloadedFeaturePresets = null } = {}, ctx = getContext()) {
         const target = entries.find(e => e.id === id);
         if (!target) throw new Error(i18n('Backup entry not found'));
+        const stripBindings = redactBindings !== false;
         const exportedPayload = validateAndNormalizePayload(target.payload, {
             strict: false,
-            stripLocalBindings: redactBindings !== false,
+            stripLocalBindings: stripBindings,
         });
+        if (stripBindings) {
+            const auxPresetRef = sanitizeFeaturePresetRef(
+                target.payload?.bindings?.auxiliaryPreset || target.payload?.auxiliaryPreset,
+            );
+            if (auxPresetRef) {
+                exportedPayload.auxiliaryPreset = auxPresetRef;
+            }
+        }
+        const refNames = collectReferencedFeaturePresetNamesFromBackupPayload(exportedPayload);
+        const existingBundled = isPlainObject(target.payload?.featurePresets) ? target.payload.featurePresets : null;
+        const mergedPreloaded = existingBundled || preloadedFeaturePresets
+            ? { ...(existingBundled || {}), ...(isPlainObject(preloadedFeaturePresets) ? preloadedFeaturePresets : {}) }
+            : null;
+        const bundledPresets = buildFeaturePresetsMapSync(ctx, refNames, mergedPreloaded);
+        if (Object.keys(bundledPresets).length > 0) {
+            exportedPayload.featurePresets = bundledPresets;
+        }
         const doc = {
             format: BACKUP_FILE_FORMAT,
             schemaVersion: BACKUP_SCHEMA_VERSION,
@@ -1083,6 +1213,19 @@ export function createConfigBackupStore(storage = null, {
             filename: formatExportFilename(target.title),
             json: `${JSON.stringify(doc, null, 2)}\n`,
         };
+    }
+
+    /**
+     * 异步导出标准备份 JSON：先按需水合所有被引用的自定义 OpenAI 功能预设（避开 Luker 2.9+ 未水合空壳），再执行导出。
+     */
+    async function exportJsonAsync(id, { redactBindings = true } = {}, ctx = getContext()) {
+        const target = entries.find(e => e.id === id);
+        if (!target) throw new Error(i18n('Backup entry not found'));
+        const refNames = collectReferencedFeaturePresetNamesFromBackupPayload(target.payload);
+        const preloadedFeaturePresets = refNames.length > 0 && ctx
+            ? await hydrateFeaturePresetsFromContext(ctx, refNames)
+            : null;
+        return exportJson(id, { redactBindings, preloadedFeaturePresets }, ctx);
     }
 
     async function importJson(rawText, { applyImmediately = false } = {}, ctx = getContext()) {
@@ -1130,6 +1273,7 @@ export function createConfigBackupStore(storage = null, {
         restore,
         remove,
         exportJson,
+        exportJsonAsync,
         importJson,
         subscribe(fn) {
             listeners.add(fn);

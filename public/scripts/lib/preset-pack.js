@@ -10,6 +10,20 @@
 //   - 铁律红线：双道白名单 + 递归敏感键剥离，严禁导出或导入任何 API Key、连接配置名、私有凭据与聊天记录。
 //   - 零跨插件导入：位于平台公共层 `public/scripts/lib/`，所有模块仅通过 Luker context 与 extensionSettings 交互。
 
+import {
+    buildFeaturePresetsMapSync,
+    collectOrchEntryPresetRefs,
+    collectReferencedFeaturePresetNamesFromContext,
+    hydrateFeaturePresetsFromContext,
+    installBundledFeaturePresets,
+    isApplicableFeaturePresetRef,
+    isCustomOpenAIPresetRef,
+    remapOrchEntryPresetRefsInPlace,
+    remapPresetRef,
+    sanitizeFeaturePresetRef,
+    validateFeaturePresetsMap,
+} from './feature-preset-bundle.js';
+
 export const PRESET_PACK_FORMAT = 'luker-preset-pack';
 export const PRESET_PACK_SCHEMA_VERSION = 1;
 
@@ -29,7 +43,7 @@ export const BUNDLE_MODULE_KINDS = Object.freeze([
 ]);
 
 export const PRESET_PACK_LIMITS = Object.freeze({
-    maxFileBytes: 512 * 1024,
+    maxFileBytes: 2 * 1024 * 1024,
     maxNameLen: 40,
     maxAuthorLen: 24,
     maxDescLen: 160,
@@ -74,8 +88,8 @@ const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype
 /** 递归黑名单：无论处于对象哪一层，一律物理剔除，绝不把 API Key 或连接名带入/带出分享包。 */
 const BANNED_SECRET_KEY_RE = /^(?:api[_-]?key|secret(?:[_-]?id)?|password|proxy[_-]?password|token|access[_-]?token|refresh[_-]?token|authorization|cookie|bearer|private[_-]?key|webhook(?:[_-]?url)?|chatOverrides|chat_metadata|.*ApiPresetName|.*LlmPresetName|.*PresetName|.*ProfileId|embeddingProfileId|rerankProfileId|apiUrl|api_url|customUrl|custom_url|baseUrl|base_url|connection|connectionProfile)$/i;
 
-/** 但保留编排器内部合法的非凭据配置键（如 presetName 仅当指内置角色名时也不需保留，这里仅放行明确安全的字段）。 */
-const SAFE_KEY_ALLOWLIST = new Set(['profileName']);
+/** 放行明确安全的非凭据配置键（如标签方案名、编排节点绑定的 OpenAI 提示词预设名；API 连接名与密钥依然严格剥离）。 */
+const SAFE_KEY_ALLOWLIST = new Set(['profileName', 'promptPresetName']);
 
 const TAG_FILTER_CHANGED_EVENT = 'memory-lens:tagfilter';
 const ORCH_CONFIG_CHANGED_EVENT = 'luker.orchestrator.config-changed';
@@ -409,6 +423,15 @@ function validateMemoryPayload(raw, path, errors, warnings, stripped) {
         }
     }
 
+    if (isPlainObject(raw.presetBindings)) {
+        const pb = {};
+        for (const k of ['extract', 'recall', 'ragRewrite', 'request']) {
+            const ref = sanitizeFeaturePresetRef(raw.presetBindings[k]);
+            if (ref) pb[k] = ref;
+        }
+        if (Object.keys(pb).length > 0) out.presetBindings = pb;
+    }
+
     if (Object.keys(out).length === 0) {
         errors.push({ code: 'empty_memory_payload', path, message: '记忆图预设包不包含任何有效配置项。' });
         return null;
@@ -472,6 +495,13 @@ function validateOrchestratorPayload(raw, path, errors, _warnings, stripped) {
         if (Object.keys(rt).length > 0) out.runtime = rt;
     }
 
+    if (isPlainObject(raw.presetBindings)) {
+        const pb = {};
+        const llmNode = sanitizeFeaturePresetRef(raw.presetBindings.llmNode);
+        if (llmNode) pb.llmNode = llmNode;
+        if (Object.keys(pb).length > 0) out.presetBindings = pb;
+    }
+
     return out;
 }
 
@@ -495,6 +525,12 @@ function validateSearchPayload(raw, path, errors, _warnings, stripped) {
     }
     if (raw.maxResults !== undefined) out.maxResults = clampInt(raw.maxResults, 1, 20, 5);
     if (raw.snippetLength !== undefined) out.snippetLength = clampInt(raw.snippetLength, 100, 4000, 600);
+    if (isPlainObject(raw.presetBindings)) {
+        const pb = {};
+        const agent = sanitizeFeaturePresetRef(raw.presetBindings.agent);
+        if (agent) pb.agent = agent;
+        if (Object.keys(pb).length > 0) out.presetBindings = pb;
+    }
     if (Object.keys(out).length === 0) {
         errors.push({ code: 'empty_search_payload', path, message: '联网搜索预设包不包含有效配置项。' });
         return null;
@@ -557,7 +593,12 @@ function validateBundlePayload(raw, path, errors, warnings, stripped) {
         errors.push({ code: 'empty_bundle', path: `${path}.modules`, message: '总体预设包至少需要包含 1 个模块配置或开关。' });
         return null;
     }
-    return { features, modules };
+    const out = { features, modules };
+    const auxPreset = sanitizeFeaturePresetRef(raw.auxiliaryPreset);
+    if (auxPreset) out.auxiliaryPreset = auxPreset;
+    const wbPreset = sanitizeFeaturePresetRef(raw.workbenchPreset);
+    if (wbPreset) out.workbenchPreset = wbPreset;
+    return out;
 }
 
 /** 生成用于导入预览弹窗展示的大白话人类可读摘要。 */
@@ -619,6 +660,15 @@ export function summarizePresetPack(pack) {
         items.push({ kind: 'search', text: describeSearch(pack.payload) });
     } else if (pack.kind === 'image') {
         items.push({ kind: 'image', text: describeImage(pack.payload) });
+    }
+
+    const fpNames = isPlainObject(pack.featurePresets) ? Object.keys(pack.featurePresets) : [];
+    if (fpNames.length > 0) {
+        const preview = fpNames.slice(0, 3).join('、') + (fpNames.length > 3 ? ` 等 ${fpNames.length} 个` : '');
+        items.push({
+            kind: 'feature-presets',
+            text: `附带 ${fpNames.length} 个功能预设：${preview}（仅入库，不改主聊天预设）`,
+        });
     }
 
     return {
@@ -727,12 +777,31 @@ export function validatePresetPack(rawInput, { expectedKind = null } = {}) {
         return { ok: false, errors };
     }
 
+    let featurePresets = null;
+    if (obj.featurePresets !== undefined && obj.featurePresets !== null) {
+        const fpCheck = validateFeaturePresetsMap(obj.featurePresets);
+        if (!fpCheck.ok) {
+            return {
+                ok: false,
+                errors: [{
+                    code: 'invalid_feature_presets',
+                    path: 'featurePresets',
+                    message: fpCheck.error || '附带的功能预设数据无效。',
+                }],
+            };
+        }
+        if (fpCheck.count > 0) {
+            featurePresets = fpCheck.map;
+        }
+    }
+
     let finalPack = {
         format: PRESET_PACK_FORMAT,
         schemaVersion: PRESET_PACK_SCHEMA_VERSION,
         kind,
         meta,
         payload,
+        ...(featurePresets ? { featurePresets } : {}),
     };
     let extractedFromBundle = false;
     let routedFromSingleKind = false;
@@ -742,7 +811,9 @@ export function validatePresetPack(rawInput, { expectedKind = null } = {}) {
             // 在首页总体入口拖入单模块包：放行并清晰标注真实 kind
             routedFromSingleKind = true;
         } else if (kind === 'bundle' && payload.modules?.[expectedKind]) {
-            // 在单模块入口拖入总体包：自动拆出对应模块，防呆极顺手
+            // 在单模块入口拖入总体包：自动拆出对应模块，同时筛选附带该模块引用的功能预设
+            const singlePayload = payload.modules[expectedKind];
+            const singleFeaturePresets = filterFeaturePresetsForSingleModule(expectedKind, singlePayload, featurePresets);
             finalPack = {
                 format: PRESET_PACK_FORMAT,
                 schemaVersion: PRESET_PACK_SCHEMA_VERSION,
@@ -751,7 +822,8 @@ export function validatePresetPack(rawInput, { expectedKind = null } = {}) {
                     ...meta,
                     id: generatePackId(expectedKind, meta.name),
                 },
-                payload: payload.modules[expectedKind],
+                payload: singlePayload,
+                ...(singleFeaturePresets ? { featurePresets: singleFeaturePresets } : {}),
             };
             extractedFromBundle = true;
         } else {
@@ -864,6 +936,18 @@ function extractMemoryPayloadFromCtx(ctx, stripped) {
     if (Object.keys(prompts).length > 0) {
         out.prompts = prompts;
     }
+    const presetBindings = {};
+    const extractRef = sanitizeFeaturePresetRef(mg.extractPresetName);
+    const recallRef = sanitizeFeaturePresetRef(mg.recallPresetName);
+    const ragRewriteRef = sanitizeFeaturePresetRef(mg.ragRewriteLlmPresetName);
+    const requestRef = sanitizeFeaturePresetRef(mg.requestLlmPresetName);
+    if (extractRef) presetBindings.extract = extractRef;
+    if (recallRef) presetBindings.recall = recallRef;
+    if (ragRewriteRef) presetBindings.ragRewrite = ragRewriteRef;
+    if (requestRef) presetBindings.request = requestRef;
+    if (Object.keys(presetBindings).length > 0) {
+        out.presetBindings = presetBindings;
+    }
     return out;
 }
 
@@ -912,6 +996,10 @@ function extractOrchestratorPayloadFromCtx(ctx, stripped) {
     if (Object.keys(runtime).length > 0) {
         out.runtime = runtime;
     }
+    const llmNodeRef = sanitizeFeaturePresetRef(orch.llmNodePresetName);
+    if (llmNodeRef) {
+        out.presetBindings = { llmNode: llmNodeRef };
+    }
     return out;
 }
 
@@ -920,7 +1008,7 @@ function extractSearchPayloadFromCtx(ctx) {
     const st = ext.search_tools || {};
     const rawProvider = String(st.provider || 'ddg').trim().toLowerCase();
     const provider = VALID_SEARCH_PROVIDERS.has(rawProvider) ? rawProvider : 'ddg';
-    return {
+    const out = {
         enabled: Boolean(st.enabled),
         preRequestEnabled: Boolean(st.preRequestEnabled),
         provider,
@@ -928,6 +1016,11 @@ function extractSearchPayloadFromCtx(ctx) {
         maxResults: clampInt(st.maxResults, 1, 20, 5),
         snippetLength: clampInt(st.snippetLength, 100, 4000, 600),
     };
+    const agentRef = sanitizeFeaturePresetRef(st.agentPresetName);
+    if (agentRef) {
+        out.presetBindings = { agent: agentRef };
+    }
+    return out;
 }
 
 function extractImagePayloadFromCtx(ctx) {
@@ -948,17 +1041,109 @@ function extractImagePayloadFromCtx(ctx) {
     return out;
 }
 
+function collectRefsFromModulePayload(modKind, modPayload) {
+    const refs = [];
+    const seen = new Set();
+    const add = (r) => {
+        const name = String(r ?? '').trim();
+        if (!isCustomOpenAIPresetRef(name)) return;
+        const lower = name.toLowerCase();
+        if (seen.has(lower)) return;
+        seen.add(lower);
+        refs.push(name);
+    };
+    if (!isPlainObject(modPayload)) return refs;
+    if (isPlainObject(modPayload.presetBindings)) {
+        for (const v of Object.values(modPayload.presetBindings)) add(v);
+    }
+    if (modKind === 'orchestrator' && isPlainObject(modPayload.presetEntry)) {
+        for (const r of collectOrchEntryPresetRefs(modPayload.presetEntry)) add(r);
+    }
+    return refs;
+}
+
+function filterFeaturePresetsForSingleModule(modKind, modPayload, featurePresets) {
+    if (!isPlainObject(featurePresets)) return null;
+    const needed = new Set(collectRefsFromModulePayload(modKind, modPayload).map(r => r.toLowerCase()));
+    if (needed.size === 0) return null;
+    const filtered = {};
+    for (const [k, v] of Object.entries(featurePresets)) {
+        if (needed.has(k.toLowerCase())) filtered[k] = v;
+    }
+    return Object.keys(filtered).length > 0 ? filtered : null;
+}
+
+function collectPackFeaturePresetRefs(safeKind, payload) {
+    const refs = [];
+    const seen = new Set();
+    const add = (r) => {
+        const name = String(r ?? '').trim();
+        if (!isCustomOpenAIPresetRef(name)) return;
+        const lower = name.toLowerCase();
+        if (seen.has(lower)) return;
+        seen.add(lower);
+        refs.push(name);
+    };
+    if (safeKind === 'bundle') {
+        add(payload?.auxiliaryPreset);
+        add(payload?.workbenchPreset);
+        const mods = payload?.modules || {};
+        for (const [mk, mp] of Object.entries(mods)) {
+            for (const r of collectRefsFromModulePayload(mk, mp)) add(r);
+        }
+    } else {
+        for (const r of collectRefsFromModulePayload(safeKind, payload)) add(r);
+    }
+    return refs;
+}
+
 /**
- * 从当前 Luker 上下文生成符合 v1 写死规范的脱敏预设包。
+ * 预览导出当前配置时将自动附带的自定义 OpenAI 功能预设名列表（不含官方内置预设，也不含主聊天预设）。
+ */
+export function listReferencedFeaturePresetsForExport(ctx, { kind = 'bundle', includeModules = null } = {}) {
+    const liveCtx = resolveCtx(ctx) || { extensionSettings: {} };
+    const safeKind = PRESET_PACK_KINDS.includes(kind) ? kind : 'bundle';
+    const picked = safeKind === 'bundle'
+        ? (Array.isArray(includeModules) && includeModules.length
+            ? includeModules.filter(k => BUNDLE_MODULE_KINDS.includes(k))
+            : [...BUNDLE_MODULE_KINDS])
+        : [safeKind];
+    const mods = safeKind === 'bundle' ? [...picked, 'workbench'] : picked;
+    let orchEntry = null;
+    if (picked.includes('orchestrator')) {
+        const orch = liveCtx.extensionSettings?.orchestrator || {};
+        const rawMode = String(orch.executionMode || 'loop').trim().toLowerCase();
+        const mode = VALID_ORCH_MODES.has(rawMode) ? rawMode : 'loop';
+        const activeId = trimStr(orch.activePresetIds?.[mode] || '', 64);
+        const modeLib = isPlainObject(orch.presetLibraries?.[mode]) ? orch.presetLibraries[mode] : {};
+        orchEntry = (activeId && isPlainObject(modeLib[activeId]))
+            ? modeLib[activeId]
+            : Object.values(modeLib).find(v => isPlainObject(v)) || null;
+    }
+    return collectReferencedFeaturePresetNamesFromContext(liveCtx, {
+        includeGlobal: safeKind === 'bundle',
+        modules: mods,
+        orchPresetEntry: orchEntry,
+    });
+}
+
+/**
+ * 从当前 Luker 上下文生成符合 v1 写死规范的脱敏预设包（同步版；若已水合或通过 `preloadedFeaturePresets` 传入则一并附带功能预设）。
  *
  * @param {object | null} ctx
  * @param {{
  *   kind: 'bundle'|'memory'|'orchestrator'|'search'|'image',
  *   meta: { name: string, author?: string, description?: string, tags?: string[], id?: string },
  *   includeModules?: string[] | null,
+ *   preloadedFeaturePresets?: Record<string, object> | null,
  * }} options
  */
-export function buildPresetPackFromContext(ctx, { kind = 'bundle', meta = {}, includeModules = null } = {}) {
+export function buildPresetPackFromContext(ctx, {
+    kind = 'bundle',
+    meta = {},
+    includeModules = null,
+    preloadedFeaturePresets = null,
+} = {}) {
     const liveCtx = resolveCtx(ctx) || { extensionSettings: {} };
     const safeKind = PRESET_PACK_KINDS.includes(kind) ? kind : 'bundle';
     const stripped = [];
@@ -1003,6 +1188,10 @@ export function buildPresetPackFromContext(ctx, { kind = 'bundle', meta = {}, in
             }
         }
         payload = { features, modules };
+        const auxRef = sanitizeFeaturePresetRef(liveCtx.extensionSettings?.connectionManager?.auxiliaryPreset);
+        if (auxRef) payload.auxiliaryPreset = auxRef;
+        const wbRef = sanitizeFeaturePresetRef(liveCtx.extensionSettings?.workbench?.ai?.default?.preset);
+        if (wbRef) payload.workbenchPreset = wbRef;
     } else if (safeKind === 'memory') {
         payload = extractMemoryPayloadFromCtx(liveCtx, stripped);
     } else if (safeKind === 'orchestrator') {
@@ -1013,12 +1202,16 @@ export function buildPresetPackFromContext(ctx, { kind = 'bundle', meta = {}, in
         payload = extractImagePayloadFromCtx(liveCtx);
     }
 
+    const referencedNames = collectPackFeaturePresetRefs(safeKind, payload);
+    const bundledFeaturePresets = buildFeaturePresetsMapSync(liveCtx, referencedNames, preloadedFeaturePresets);
+
     const candidate = {
         format: PRESET_PACK_FORMAT,
         schemaVersion: PRESET_PACK_SCHEMA_VERSION,
         kind: safeKind,
         meta: safeMeta,
         payload,
+        ...(Object.keys(bundledFeaturePresets).length > 0 ? { featurePresets: bundledFeaturePresets } : {}),
     };
     const checked = validatePresetPack(candidate, { expectedKind: safeKind });
     if (!checked.ok) {
@@ -1027,11 +1220,26 @@ export function buildPresetPackFromContext(ctx, { kind = 'bundle', meta = {}, in
     return checked.pack;
 }
 
+/**
+ * 异步构建预设包：先按需水合所有被引用的自定义 OpenAI 功能预设（避开 Luker 2.9+ 未水合空壳），再打包并剥离敏感连接字段。
+ */
+export async function buildPresetPackFromContextAsync(ctx, options = {}) {
+    const liveCtx = resolveCtx(ctx) || { extensionSettings: {} };
+    const names = listReferencedFeaturePresetsForExport(liveCtx, options);
+    const preloadedFeaturePresets = names.length > 0
+        ? await hydrateFeaturePresetsFromContext(liveCtx, names)
+        : null;
+    return buildPresetPackFromContext(liveCtx, {
+        ...options,
+        preloadedFeaturePresets,
+    });
+}
+
 // ---------------------------------------------------------------------------
 // 将校验通过的规范预设包安全写入当前宿主（绝不修改 API 密钥/连接）
 // ---------------------------------------------------------------------------
 
-function applyMemoryPayload(ctx, m) {
+function applyMemoryPayload(ctx, m, nameMap = {}) {
     const ext = ensureObj(ctx, 'extensionSettings');
     const mg = ensureObj(ext, 'memory_graph');
     if (typeof m.enabled === 'boolean') {
@@ -1098,9 +1306,25 @@ function applyMemoryPayload(ctx, m) {
             globalThis.dispatchEvent?.(new CustomEvent(TAG_FILTER_CHANGED_EVENT));
         } catch { /* ignore */ }
     }
+
+    if (isPlainObject(m.presetBindings)) {
+        const mapField = [
+            ['extract', 'extractPresetName'],
+            ['recall', 'recallPresetName'],
+            ['ragRewrite', 'ragRewriteLlmPresetName'],
+            ['request', 'requestLlmPresetName'],
+        ];
+        for (const [srcKey, dstKey] of mapField) {
+            if (!m.presetBindings[srcKey]) continue;
+            const mapped = remapPresetRef(m.presetBindings[srcKey], nameMap);
+            if (isApplicableFeaturePresetRef(ctx, mapped)) {
+                mg[dstKey] = mapped;
+            }
+        }
+    }
 }
 
-function applyOrchestratorPayload(ctx, o, packMeta) {
+function applyOrchestratorPayload(ctx, o, packMeta, nameMap = {}) {
     const ext = ensureObj(ctx, 'extensionSettings');
     const orch = ensureObj(ext, 'orchestrator');
     const mode = o.executionMode;
@@ -1119,6 +1343,7 @@ function applyOrchestratorPayload(ctx, o, packMeta) {
         // 写入独立社区槽位，永不覆盖内置 default / default-full
         const safeSlotId = `pack-${slugifyId(packMeta?.id || packMeta?.name || 'custom', 'custom').replace(/[^a-z0-9_-]/g, '').slice(0, 32)}`;
         const entryCopy = JSON.parse(JSON.stringify(o.presetEntry));
+        remapOrchEntryPresetRefsInPlace(entryCopy, nameMap);
         entryCopy.id = safeSlotId;
         entryCopy.name = trimStr(packMeta?.name || entryCopy.name, 40) || '导入方案';
         modeLib[safeSlotId] = entryCopy;
@@ -1141,9 +1366,16 @@ function applyOrchestratorPayload(ctx, o, packMeta) {
         mg.recallEnabled = false;
         syncCheckboxEl('memory_graph_drawer_enabled', true);
     }
+
+    if (isPlainObject(o.presetBindings) && o.presetBindings.llmNode) {
+        const mapped = remapPresetRef(o.presetBindings.llmNode, nameMap);
+        if (isApplicableFeaturePresetRef(ctx, mapped)) {
+            orch.llmNodePresetName = mapped;
+        }
+    }
 }
 
-function applySearchPayload(ctx, s) {
+function applySearchPayload(ctx, s, nameMap = {}) {
     const ext = ensureObj(ctx, 'extensionSettings');
     const st = ensureObj(ext, 'search_tools');
     if (typeof s.enabled === 'boolean') {
@@ -1162,6 +1394,12 @@ function applySearchPayload(ctx, s) {
             ctx.chatCompletionSettings.function_calling = s.functionCalling;
         }
         syncCheckboxEl('openai_function_calling', s.functionCalling);
+    }
+    if (isPlainObject(s.presetBindings) && s.presetBindings.agent) {
+        const mapped = remapPresetRef(s.presetBindings.agent, nameMap);
+        if (isApplicableFeaturePresetRef(ctx, mapped)) {
+            st.agentPresetName = mapped;
+        }
     }
 }
 
@@ -1211,6 +1449,9 @@ export async function applyPresetPackToContext(ctx, pack, { registry = null } = 
         throw new Error(checked.errors[0]?.message || '预设包校验失败。');
     }
     const valid = checked.pack;
+    // 第一步：将随包附带的 Luker 功能预设安全入库（严格 select: false 不动主聊天预设，撞名自动避让并返回 nameMap）
+    const presetInstall = await installBundledFeaturePresets(liveCtx, valid.featurePresets);
+    const nameMap = presetInstall.nameMap;
     let emitOrch = false;
 
     if (valid.kind === 'bundle') {
@@ -1220,7 +1461,7 @@ export async function applyPresetPackToContext(ctx, pack, { registry = null } = 
             applyMemoryPayload(liveCtx, {
                 ...mods.memory,
                 ...(typeof feats.memory === 'boolean' ? { enabled: feats.memory } : {}),
-            });
+            }, nameMap);
         } else if (typeof feats.memory === 'boolean') {
             const mg = ensureObj(ensureObj(liveCtx, 'extensionSettings'), 'memory_graph');
             mg.enabled = feats.memory;
@@ -1231,7 +1472,7 @@ export async function applyPresetPackToContext(ctx, pack, { registry = null } = 
             applyOrchestratorPayload(liveCtx, {
                 ...mods.orchestrator,
                 ...(typeof feats.orchestrator === 'boolean' ? { enabled: feats.orchestrator } : {}),
-            }, valid.meta);
+            }, valid.meta, nameMap);
             emitOrch = true;
         } else if (typeof feats.orchestrator === 'boolean') {
             const orch = ensureObj(ensureObj(liveCtx, 'extensionSettings'), 'orchestrator');
@@ -1244,7 +1485,7 @@ export async function applyPresetPackToContext(ctx, pack, { registry = null } = 
             applySearchPayload(liveCtx, {
                 ...mods.search,
                 ...(typeof feats.search === 'boolean' && mods.search.enabled === undefined ? { enabled: feats.search } : {}),
-            });
+            }, nameMap);
         } else if (typeof feats.search === 'boolean') {
             const st = ensureObj(ensureObj(liveCtx, 'extensionSettings'), 'search_tools');
             st.enabled = feats.search;
@@ -1264,13 +1505,37 @@ export async function applyPresetPackToContext(ctx, pack, { registry = null } = 
                 ...(feats.image ? {} : { interactiveMode: false, functionTool: false, wandVisible: false, commandVisible: false }),
             });
         }
+
+        if (valid.payload.auxiliaryPreset) {
+            const mappedAux = remapPresetRef(valid.payload.auxiliaryPreset, nameMap);
+            if (isApplicableFeaturePresetRef(liveCtx, mappedAux)) {
+                const cmApi = liveCtx.getExtensionApi?.('connection-manager');
+                const ext = ensureObj(liveCtx, 'extensionSettings');
+                const cm = ensureObj(ext, 'connectionManager');
+                if (typeof cmApi?.setAuxiliaryConfig === 'function') {
+                    const res = await cmApi.setAuxiliaryConfig({ presetName: mappedAux });
+                    if (!res || res.ok !== false) cm.auxiliaryPreset = mappedAux;
+                } else {
+                    cm.auxiliaryPreset = mappedAux;
+                }
+            }
+        }
+        if (valid.payload.workbenchPreset) {
+            const mappedWb = remapPresetRef(valid.payload.workbenchPreset, nameMap);
+            if (isApplicableFeaturePresetRef(liveCtx, mappedWb)) {
+                const wb = ensureObj(ensureObj(liveCtx, 'extensionSettings'), 'workbench');
+                const ai = ensureObj(wb, 'ai');
+                const def = ensureObj(ai, 'default');
+                def.preset = mappedWb;
+            }
+        }
     } else if (valid.kind === 'memory') {
-        applyMemoryPayload(liveCtx, valid.payload);
+        applyMemoryPayload(liveCtx, valid.payload, nameMap);
     } else if (valid.kind === 'orchestrator') {
-        applyOrchestratorPayload(liveCtx, valid.payload, valid.meta);
+        applyOrchestratorPayload(liveCtx, valid.payload, valid.meta, nameMap);
         emitOrch = true;
     } else if (valid.kind === 'search') {
-        applySearchPayload(liveCtx, valid.payload);
+        applySearchPayload(liveCtx, valid.payload, nameMap);
     } else if (valid.kind === 'image') {
         applyImagePayload(liveCtx, valid.payload);
     }

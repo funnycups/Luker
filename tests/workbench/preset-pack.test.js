@@ -8,7 +8,9 @@ import {
     PRESET_PACK_LIMITS,
     validatePresetPack,
     buildPresetPackFromContext,
+    buildPresetPackFromContextAsync,
     applyPresetPackToContext,
+    summarizePresetPack,
     listCustomPresetPacks,
     saveCustomPresetPack,
     deleteCustomPresetPack,
@@ -217,6 +219,104 @@ describe('preset-pack strict v1 protocol & zero-secret enforcement', () => {
         expect(targetCtx.extensionSettings.orchestrator.presetLibraries.director['default-full']).toBeTruthy();
         expect(events).toContain('settings_updated');
         expect(events).toContain('luker.orchestrator.config-changed');
+    });
+
+    test('bundle export automatically hydrates & includes referenced Luker feature presets (never main chat preset), and import installs with select:false and conflict-free renaming', async () => {
+        const { ctx: sourceCtx } = makeHostCtx();
+        sourceCtx.extensionSettings.connectionManager = { auxiliaryPreset: 'Aux Global Clean' };
+        sourceCtx.extensionSettings.memory_graph.extractPresetName = 'Mem Extract Custom';
+        sourceCtx.extensionSettings.orchestrator.llmNodePresetName = 'Director Custom';
+        sourceCtx.extensionSettings.search_tools.agentPresetName = 'luker:builtin:plugin-only';
+        sourceCtx.extensionSettings.workbench.ai = { default: { connection: 'SecretConn', preset: 'Aux Global Clean' } };
+
+        const sourcePresets = {
+            'Main Story Private': { temperature: 1.2, prompts: [{ identifier: 'main', content: 'PRIVATE STORY STYLE' }] },
+            'Aux Global Clean': { temperature: 0.4, openai_model: 'gpt-4o', proxy_password: 'sk-leak-1', prompts: [{ identifier: 'main', content: 'clean aux' }] },
+            'Mem Extract Custom': { temperature: 0.2, custom_url: 'https://private.relay/v1', prompts: [{ identifier: 'main', content: 'extract prompt' }] },
+            'Director Custom': { temperature: 0.7, prompts: [{ identifier: 'main', content: 'director prompt' }] },
+        };
+        sourceCtx.getPresetManager = () => ({
+            getSelectedPresetName: () => 'Main Story Private',
+            getAllPresets: () => Object.keys(sourcePresets),
+            // 模拟 Luker 2.9+ 按需水合：同步只有 _summary 占位，ensurePresetHydrated 才返回完整本体
+            getStoredPreset: () => ({ _summary: true }),
+            ensurePresetHydrated: jest.fn(async (name) => JSON.parse(JSON.stringify(sourcePresets[name] || null))),
+        });
+
+        const bundle = await buildPresetPackFromContextAsync(sourceCtx, {
+            kind: 'bundle',
+            meta: { name: '带功能预设整包' },
+            includeModules: ['memory', 'orchestrator', 'search'],
+        });
+        const text = serializePresetPack(bundle);
+
+        // 1. 主聊天预设、内置预设本体、连接名和密钥绝对不会进包
+        expect(text).not.toContain('Main Story Private');
+        expect(text).not.toContain('PRIVATE STORY STYLE');
+        expect(text).not.toContain('sk-leak-1');
+        expect(text).not.toContain('private.relay');
+        expect(text).not.toContain('SecretConn');
+        // 2. 引用的 3 个自定义功能预设全部完整随包导出，内置引用名原样保留
+        expect(Object.keys(bundle.featurePresets || {}).sort()).toEqual([
+            'Aux Global Clean',
+            'Director Custom',
+            'Mem Extract Custom',
+        ]);
+        expect(bundle.payload.auxiliaryPreset).toBe('Aux Global Clean');
+        expect(bundle.payload.workbenchPreset).toBe('Aux Global Clean');
+        expect(bundle.payload.modules.memory.presetBindings).toEqual({ extract: 'Mem Extract Custom' });
+        expect(bundle.payload.modules.orchestrator.presetBindings).toEqual({ llmNode: 'Director Custom' });
+        expect(bundle.payload.modules.search.presetBindings).toEqual({ agent: 'luker:builtin:plugin-only' });
+
+        // 摘要包含功能预设提示
+        const summary = summarizePresetPack(bundle);
+        expect(summary.items.some(it => it.kind === 'feature-presets' && it.text.includes('3 个功能预设'))).toBe(true);
+
+        // 跨入口拆包到 memory 时，仅附带 memory 用到的 Mem Extract Custom
+        const extractedMem = validatePresetPack(text, { expectedKind: 'memory' });
+        expect(extractedMem.ok).toBe(true);
+        expect(Object.keys(extractedMem.pack.featurePresets || {})).toEqual(['Mem Extract Custom']);
+
+        // 3. 导入到目标机器：目标机器已有同内容 Aux Global Clean（应复用）和不同内容 Director Custom（应自动改名避让）
+        const { ctx: targetCtx } = makeHostCtx();
+        const targetPresets = {
+            'Target Main Story': { temperature: 1.0, prompts: [{ identifier: 'main', content: 'target main' }] },
+            'Aux Global Clean': { name: 'Aux Global Clean', temperature: 0.4, prompts: [{ identifier: 'main', content: 'clean aux' }] },
+            'Director Custom': { name: 'Director Custom', temperature: 0.9, prompts: [{ identifier: 'main', content: 'USER OWN DIRECTOR' }] },
+        };
+        let activeMainPreset = 'Target Main Story';
+        const savePreset = jest.fn(async (name, body, opts) => {
+            targetPresets[name] = JSON.parse(JSON.stringify(body));
+            if (opts?.select !== false) activeMainPreset = name;
+        });
+        targetCtx.getPresetManager = () => ({
+            getSelectedPresetName: () => activeMainPreset,
+            getAllPresets: () => Object.keys(targetPresets),
+            getStoredPreset: (name) => (targetPresets[name] ? JSON.parse(JSON.stringify(targetPresets[name])) : null),
+            ensurePresetHydrated: async (name) => (targetPresets[name] ? JSON.parse(JSON.stringify(targetPresets[name])) : null),
+            savePreset,
+        });
+        const setAuxiliaryConfig = jest.fn(async () => ({ ok: true }));
+        targetCtx.getExtensionApi = (name) => (name === 'connection-manager' ? { setAuxiliaryConfig } : null);
+
+        await applyPresetPackToContext(targetCtx, bundle);
+
+        // 严格 select: false，目标机主聊天预设丝毫未变
+        expect(activeMainPreset).toBe('Target Main Story');
+        for (const call of savePreset.mock.calls) {
+            expect(call[2]).toEqual({ select: false });
+        }
+        // 新预设直接入库、同内容复用不重复保存、不同内容撞名自动改名为 "(imported)" 不覆盖原预设
+        expect(targetPresets['Mem Extract Custom']).toBeTruthy();
+        expect(targetPresets['Director Custom'].prompts[0].content).toBe('USER OWN DIRECTOR');
+        expect(targetPresets['Director Custom (imported)'].prompts[0].content).toBe('director prompt');
+        // 各模块预设绑定已自动挂好并重映射到避让后的新名
+        expect(targetCtx.extensionSettings.memory_graph.extractPresetName).toBe('Mem Extract Custom');
+        expect(targetCtx.extensionSettings.orchestrator.llmNodePresetName).toBe('Director Custom (imported)');
+        expect(targetCtx.extensionSettings.search_tools.agentPresetName).toBe('luker:builtin:plugin-only');
+        expect(targetCtx.extensionSettings.connectionManager.auxiliaryPreset).toBe('Aux Global Clean');
+        expect(targetCtx.extensionSettings.workbench.ai.default.preset).toBe('Aux Global Clean');
+        expect(setAuxiliaryConfig).toHaveBeenCalledWith({ presetName: 'Aux Global Clean' });
     });
 });
 

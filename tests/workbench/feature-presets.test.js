@@ -11,6 +11,7 @@ import {
 } from '../../public/scripts/lib/builtin-presets.js';
 import {
     createFeaturePresetsSection,
+    importPresetFromUrlToLibrary,
     importPresetJsonFileToLibrary,
     isBuiltinPresetImported,
     PRESET_IMPORT_SOURCES,
@@ -80,11 +81,13 @@ describe('workbench feature presets section', () => {
 
         const srcEls = [...sec.el.querySelectorAll('.wb-fp-src')];
         expect(srcEls.map(s => s.dataset.importSource)).toEqual(PRESET_IMPORT_SOURCES.map(s => s.id));
-        expect(srcEls.map(s => s.dataset.importSource)).toEqual(['file']);
-        const fileBtn = srcEls[0].querySelector('button');
-        expect(fileBtn.disabled).toBe(false);
-        expect(fileBtn.title).toBe('Upload preset file');
-        expect(srcEls[0].dataset.ready).toBe('true');
+        expect(srcEls.map(s => s.dataset.importSource)).toEqual(['url', 'file']);
+        for (const s of srcEls) {
+            const btn = s.querySelector('button');
+            expect(btn.disabled).toBe(false);
+            expect(btn.title).not.toBe('Coming soon');
+            expect(s.dataset.ready).toBe('true');
+        }
     });
 
     test('help dialog lists each preset description from descriptionKey', () => {
@@ -269,6 +272,75 @@ describe('workbench feature presets section', () => {
         } finally {
             clickSpy.mockRestore();
         }
+    });
+
+    test('importPresetFromUrlToLibrary calls /api/presets/import-url, strips secrets, and saves with select:false', async () => {
+        const saved = [];
+        const manager = {
+            getAllPresets: () => saved.map(s => s.name),
+            savePreset: jest.fn(async (name, body, opts) => { saved.push({ name, body, opts }); }),
+        };
+        const context = {
+            getRequestHeaders: () => ({ 'X-CSRF-Token': 'tok-123' }),
+            getPresetManager: () => manager,
+        };
+        const fetchImpl = jest.fn(async () => ({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                ok: true,
+                suggestedName: 'Remote Tool Preset',
+                preset: {
+                    temperature: 0.6,
+                    openai_model: 'gpt-4o',
+                    proxy_password: 'sk-remote-secret',
+                    prompts: [{ identifier: 'main', content: 'from link' }],
+                },
+            }),
+        }));
+
+        const res = await importPresetFromUrlToLibrary('https://github.com/user/repo/blob/main/tool.json', {
+            context,
+            fetchImpl,
+            confirmOverwrite: jest.fn(async () => true),
+        });
+        expect(res).toEqual({ saved: true, name: 'Remote Tool Preset' });
+        expect(fetchImpl).toHaveBeenCalledWith('/api/presets/import-url', expect.objectContaining({
+            method: 'POST',
+            headers: expect.objectContaining({ 'X-CSRF-Token': 'tok-123', 'Content-Type': 'application/json' }),
+        }));
+        expect(manager.savePreset).toHaveBeenCalledWith(
+            'Remote Tool Preset',
+            expect.objectContaining({ name: 'Remote Tool Preset', temperature: 0.6 }),
+            { select: false },
+        );
+        expect(saved[0].body).not.toHaveProperty('openai_model');
+        expect(saved[0].body).not.toHaveProperty('proxy_password');
+
+        // Rejects non-http(s) URLs before issuing fetch
+        await expect(importPresetFromUrlToLibrary('file:///etc/passwd', { context, fetchImpl }))
+            .rejects.toThrow('Invalid preset URL');
+    });
+
+    test('clicking "Import from link" opens URL dialog, submits link, toasts non-activating notice, and notifies onImported', async () => {
+        const app = { toast: jest.fn() };
+        const importUrl = jest.fn(async () => ({ saved: true, name: 'Link Director' }));
+        const onImported = jest.fn();
+        const sec = mount(app, { ...makeLibrary(), importUrl, onImported });
+
+        sec.el.querySelector('[data-import-source="url"] button').click();
+        const dlg = document.querySelector('dialog[data-fp-url-dialog="true"]');
+        expect(dlg).not.toBeNull();
+        const input = dlg.querySelector('input[type="url"]');
+        input.value = 'https://example.com/director.json';
+        dlg.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await flush();
+        await flush();
+
+        expect(importUrl).toHaveBeenCalledWith('https://example.com/director.json');
+        expect(app.toast).toHaveBeenCalledWith('Imported to preset library as "Link Director" (main preset unchanged)');
+        expect(onImported).toHaveBeenCalledWith('Link Director');
+        expect(document.querySelector('dialog[data-fp-url-dialog="true"]')).toBeNull();
     });
 
     test('end-to-end with the real core copyBuiltinPresetToLibrary: saves into the preset manager without selecting it', async () => {

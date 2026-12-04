@@ -8,7 +8,8 @@ import {
     PRESET_PACK_SCHEMA_VERSION,
     BUNDLE_MODULE_KINDS,
     validatePresetPack,
-    buildPresetPackFromContext,
+    buildPresetPackFromContextAsync,
+    listReferencedFeaturePresetsForExport,
     applyPresetPackToContext,
     listCustomPresetPacks,
     saveCustomPresetPack,
@@ -87,6 +88,7 @@ function kindLabel(kind) {
     if (kind === 'orchestrator') return i18n('Orchestration Boost');
     if (kind === 'search') return i18n('Web Search');
     if (kind === 'image') return i18n('Drawing Studio');
+    if (kind === 'feature-presets') return i18n('Feature presets');
     return String(kind || '');
 }
 
@@ -260,30 +262,46 @@ export function openExportPresetModal({
     });
     const errBox = h('div', { class: 'lw-pp-error-box', role: 'alert', hidden: true });
     const modBox = h('div', { class: 'lw-pp-mod-picks' });
+    const fpNote = h('div', { class: 'lw-pp-shield', dataset: { ppExportFeaturePresets: 'true' } });
+
+    const paintFeaturePresetHint = () => {
+        clear(fpNote);
+        const names = listReferencedFeaturePresetsForExport(liveCtx, {
+            kind,
+            includeModules: isBundle ? [...selectedModules] : null,
+        });
+        const text = names.length > 0
+            ? i18nFormat('Auto-includes ${0} custom feature preset(s): ${1} (sanitized, main chat preset is never included).', names.length, names.slice(0, 3).join(', ') + (names.length > 3 ? '…' : ''))
+            : i18n('Your features currently use official built-in presets, so no extra OpenAI preset files need to be bundled.');
+        put(fpNote, ppIcon('package', 15), h('span', { text }));
+    };
 
     const paintModules = () => {
-        if (!isBundle) return;
-        clear(modBox);
-        for (const m of BUNDLE_MODULE_KINDS) {
-            const checked = selectedModules.has(m);
-            modBox.appendChild(h('button', {
-                type: 'button',
-                class: `lw-pp-mod-chip ${checked ? 'is-checked' : ''}`.trim(),
-                dataset: { ppExportMod: m },
-                'aria-pressed': String(checked),
-                onClick: () => {
-                    if (selectedModules.has(m)) selectedModules.delete(m);
-                    else selectedModules.add(m);
-                    paintModules();
+        if (isBundle) {
+            clear(modBox);
+            for (const m of BUNDLE_MODULE_KINDS) {
+                const checked = selectedModules.has(m);
+                modBox.appendChild(h('button', {
+                    type: 'button',
+                    class: `lw-pp-mod-chip ${checked ? 'is-checked' : ''}`.trim(),
+                    dataset: { ppExportMod: m },
+                    'aria-pressed': String(checked),
+                    onClick: () => {
+                        if (selectedModules.has(m)) selectedModules.delete(m);
+                        else selectedModules.add(m);
+                        paintModules();
+                    },
                 },
-            },
-            h('span', { text: checked ? '✓' : '+' }),
-            h('span', { text: kindLabel(m) })));
+                h('span', { text: checked ? '✓' : '+' }),
+                h('span', { text: kindLabel(m) })));
+            }
         }
+        paintFeaturePresetHint();
     };
     paintModules();
 
-    const buildPackOrShowError = () => {
+    let exporting = false;
+    const buildPackOrShowError = async () => {
         errBox.hidden = true;
         errBox.textContent = '';
         const name = nameInput.value.trim();
@@ -303,7 +321,7 @@ export function openExportPresetModal({
             .map(t => t.trim())
             .filter(Boolean);
         try {
-            return buildPresetPackFromContext(liveCtx, {
+            return await buildPresetPackFromContextAsync(liveCtx, {
                 kind,
                 meta: {
                     name,
@@ -352,6 +370,7 @@ export function openExportPresetModal({
                 h('span', { class: 'lw-pp-label', text: i18n('Modules included in this bundle') }),
                 modBox)
             : null,
+        fpNote,
         h('div', { class: 'lw-pp-shield' },
             ppIcon('shield', 15),
             h('span', { text: i18n('Auto-sanitized: never includes API keys, base URLs, connection names, or chat history.') })),
@@ -368,17 +387,23 @@ export function openExportPresetModal({
             class: 'lw-pp-btn',
             dataset: { ppAction: 'copy-json' },
             onClick: async () => {
-                const pack = buildPackOrShowError();
-                if (!pack) return;
-                const text = serializePresetPack(pack);
-                const ok = await copyText(text).catch(() => false);
-                if (ok) {
-                    toast?.(i18n('Preset JSON copied to clipboard'));
-                    onExported?.(pack);
-                    closeRef.fn();
-                } else {
-                    errBox.textContent = i18n('Clipboard unavailable — please use Download JSON instead.');
-                    errBox.hidden = false;
+                if (exporting) return;
+                exporting = true;
+                try {
+                    const pack = await buildPackOrShowError();
+                    if (!pack) return;
+                    const text = serializePresetPack(pack);
+                    const ok = await copyText(text).catch(() => false);
+                    if (ok) {
+                        toast?.(i18n('Preset JSON copied to clipboard'));
+                        onExported?.(pack);
+                        closeRef.fn();
+                    } else {
+                        errBox.textContent = i18n('Clipboard unavailable — please use Download JSON instead.');
+                        errBox.hidden = false;
+                    }
+                } finally {
+                    exporting = false;
                 }
             },
         }, ppIcon('copy', 13), h('span', { text: i18n('Copy JSON') })),
@@ -386,13 +411,19 @@ export function openExportPresetModal({
             type: 'button',
             class: 'lw-pp-btn is-primary',
             dataset: { ppAction: 'download-json' },
-            onClick: () => {
-                const pack = buildPackOrShowError();
-                if (!pack) return;
-                triggerJsonDownload(buildPresetPackFilename(pack), serializePresetPack(pack));
-                toast?.(i18nFormat('Exported preset "${0}"', pack.meta.name));
-                onExported?.(pack);
-                closeRef.fn();
+            onClick: async () => {
+                if (exporting) return;
+                exporting = true;
+                try {
+                    const pack = await buildPackOrShowError();
+                    if (!pack) return;
+                    triggerJsonDownload(buildPresetPackFilename(pack), serializePresetPack(pack));
+                    toast?.(i18nFormat('Exported preset "${0}"', pack.meta.name));
+                    onExported?.(pack);
+                    closeRef.fn();
+                } finally {
+                    exporting = false;
+                }
             },
         }, ppIcon('download', 13), h('span', { text: i18n('Download .json') })));
 

@@ -260,9 +260,11 @@ export function createHistoryPage(app) {
                 const exportBtn = iconButton(
                     'download',
                     i18n('Export .json'),
-                    () => {
+                    async () => {
                         try {
-                            const { filename, json } = app.backups.exportJson(item.id);
+                            const { filename, json } = typeof app.backups.exportJsonAsync === 'function'
+                                ? await app.backups.exportJsonAsync(item.id)
+                                : app.backups.exportJson(item.id);
                             triggerJsonDownload(filename, json);
                             app.toast?.(i18nFormat('Exported backup "${0}"', item.title));
                         } catch (err) {

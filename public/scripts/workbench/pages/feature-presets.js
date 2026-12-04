@@ -101,6 +101,192 @@ export async function importPresetJsonFileToLibrary(fileName, rawText, {
     return { saved: true, name: baseName };
 }
 
+/**
+ * 通过后端安全代理接口从远端 URL 拉取预设 JSON 并导入到 OpenAI 预设库（严格 select: false 不切主聊天预设）。
+ * @param {string} rawUrl
+ * @param {{
+ *   context?: object,
+ *   fetchImpl?: typeof fetch,
+ *   confirmOverwrite?: ((name: string) => Promise<boolean>) | null,
+ * }} [opts]
+ * @returns {Promise<{ saved: boolean, name: string }>}
+ */
+export async function importPresetFromUrlToLibrary(rawUrl, {
+    context = defaultContext(),
+    fetchImpl = globalThis.fetch,
+    confirmOverwrite = confirmPresetOverwrite,
+} = {}) {
+    const trimmed = String(rawUrl ?? '').trim();
+    if (!trimmed) {
+        throw new Error(i18n('Preset URL cannot be empty.'));
+    }
+    let parsedUrl;
+    try {
+        parsedUrl = new URL(trimmed);
+    } catch {
+        throw new Error(i18n('Invalid preset URL. Please include http:// or https://.'));
+    }
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+        throw new Error(i18n('Invalid preset URL. Please include http:// or https://.'));
+    }
+    if (typeof fetchImpl !== 'function') {
+        throw new Error(i18n('Failed to fetch preset from URL.'));
+    }
+
+    const baseHeaders = typeof context?.getRequestHeaders === 'function'
+        ? context.getRequestHeaders()
+        : {};
+    const res = await fetchImpl('/api/presets/import-url', {
+        method: 'POST',
+        headers: {
+            ...baseHeaders,
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ url: trimmed }),
+    });
+
+    let data = null;
+    try {
+        data = await res.json();
+    } catch {
+        data = null;
+    }
+    if (!res.ok || data?.ok === false || !data?.preset || typeof data.preset !== 'object') {
+        const msg = String(data?.error || '').trim();
+        throw new Error(msg ? i18n(msg) : i18n('Failed to fetch preset from URL.'));
+    }
+
+    const suggestedName = String(data.suggestedName || data.preset?.name || 'Imported Preset').trim();
+    return await importPresetJsonFileToLibrary(
+        `${suggestedName}.json`,
+        JSON.stringify(data.preset),
+        { context, confirmOverwrite },
+    );
+}
+
+function syncDialogTheme(dlg) {
+    const host = document.querySelector('.wbench[data-theme], .lw-surface[data-theme]');
+    const theme = host?.getAttribute('data-theme');
+    if (theme) dlg.setAttribute('data-theme', theme);
+}
+
+function openImportFromUrlDialog({ app, importUrl }) {
+    if (typeof document === 'undefined') return Promise.resolve({ saved: false, name: '' });
+    return new Promise((resolve) => {
+        let settled = false;
+        let busy = false;
+        const dlg = h('dialog', {
+            class: 'wb-fp-url-dialog lw-surface',
+            dataset: { fpUrlDialog: 'true' },
+            'aria-label': i18n('Import preset from link'),
+        });
+        syncDialogTheme(dlg);
+
+        const finish = (val) => {
+            if (settled) return;
+            settled = true;
+            try { if (dlg.open) dlg.close(); } catch { /* ignore */ }
+            dlg.remove();
+            resolve(val);
+        };
+
+        const urlInput = h('input', {
+            type: 'url',
+            class: 'lw-prompt-input wb-fp-url-input',
+            placeholder: 'https://raw.githubusercontent.com/.../preset.json',
+            'aria-label': i18n('Preset JSON URL'),
+            autocomplete: 'off',
+            spellcheck: false,
+        });
+        const errBox = h('div', { class: 'wb-api-error', role: 'alert', hidden: true });
+        const cancelBtn = button(i18n('Cancel'), () => {
+            if (!busy) finish({ saved: false, name: '' });
+        }, { small: true, ghost: true });
+        const submitBtn = button(i18n('Import to preset library'), () => void handleSubmit(), {
+            iconName: 'download',
+            small: true,
+            primary: true,
+            className: 'wb-fp-url-submit',
+        });
+
+        const setSubmitLabel = (label) => {
+            const span = submitBtn.querySelector('span');
+            if (span) span.textContent = label;
+            else submitBtn.textContent = label;
+        };
+
+        async function handleSubmit() {
+            if (busy) return;
+            const val = urlInput.value.trim();
+            if (!val) {
+                errBox.textContent = i18n('Preset URL cannot be empty.');
+                errBox.hidden = false;
+                urlInput.focus();
+                return;
+            }
+            busy = true;
+            errBox.hidden = true;
+            errBox.textContent = '';
+            urlInput.disabled = true;
+            cancelBtn.disabled = true;
+            submitBtn.disabled = true;
+            setSubmitLabel(i18n('Importing…'));
+            try {
+                const res = await importUrl(val);
+                if (res?.saved) {
+                    app?.toast?.(i18nFormat('Imported to preset library as "${0}" (main preset unchanged)', res.name));
+                }
+                finish(res || { saved: false, name: '' });
+            } catch (err) {
+                errBox.textContent = String(err?.message || err);
+                errBox.hidden = false;
+                busy = false;
+                urlInput.disabled = false;
+                cancelBtn.disabled = false;
+                submitBtn.disabled = false;
+                setSubmitLabel(i18n('Import to preset library'));
+                urlInput.focus();
+            }
+        }
+
+        const form = h('form', {
+            class: 'wb-fp-url-form',
+            onSubmit: (e) => {
+                e.preventDefault();
+                void handleSubmit();
+            },
+        },
+        h('div', { class: 'wb-fp-url-head' },
+            h('h3', { class: 'wb-h2', text: i18n('Import preset from link') })),
+        h('div', { class: 'wb-fp-url-body' },
+            h('label', { class: 'wb-fp-url-label', text: i18n('Preset JSON URL') }),
+            urlInput,
+            h('div', { class: 'wb-note', text: i18n('Supports direct .json URLs and GitHub file links. Saved to your preset library without changing your active main chat preset.') }),
+            errBox),
+        h('div', { class: 'wb-fp-url-foot' }, cancelBtn, submitBtn));
+
+        dlg.addEventListener('click', (e) => {
+            if (e.target === dlg && !busy) finish({ saved: false, name: '' });
+        });
+        dlg.addEventListener('cancel', (e) => {
+            if (busy) {
+                e.preventDefault();
+                return;
+            }
+            finish({ saved: false, name: '' });
+        });
+
+        put(dlg, form);
+        document.body.appendChild(dlg);
+        if (typeof dlg.showModal === 'function') {
+            try { dlg.showModal(); } catch { dlg.setAttribute('open', ''); }
+        } else {
+            dlg.setAttribute('open', '');
+        }
+        urlInput.focus();
+    });
+}
+
 function readFileText(file) {
     if (typeof file?.text === 'function') {
         return file.text();
@@ -173,6 +359,12 @@ function pickLocalPresetFile({ app, importFile }) {
  */
 export const PRESET_IMPORT_SOURCES = Object.freeze([
     Object.freeze({
+        id: 'url',
+        label: () => i18n('Import from link'),
+        iconName: 'globe',
+        run: ({ app, importUrl }) => openImportFromUrlDialog({ app, importUrl }),
+    }),
+    Object.freeze({
         id: 'file',
         label: () => i18n('Upload preset file'),
         iconName: 'upload',
@@ -212,6 +404,7 @@ function defaultRoleLabel(metaId) {
  *   openViewer?: typeof openBuiltinPresetViewer,
  *   copyToLibrary?: typeof copyBuiltinPresetToLibrary,
  *   importFile?: typeof importPresetJsonFileToLibrary,
+ *   importUrl?: typeof importPresetFromUrlToLibrary,
  *   sources?: typeof PRESET_IMPORT_SOURCES,
  *   onImported?: (name: string) => void,
  * }} [deps]
@@ -222,6 +415,7 @@ export function createFeaturePresetsSection(app, {
     openViewer = openBuiltinPresetViewer,
     copyToLibrary = copyBuiltinPresetToLibrary,
     importFile = importPresetJsonFileToLibrary,
+    importUrl = importPresetFromUrlToLibrary,
     sources = PRESET_IMPORT_SOURCES,
     onImported = null,
 } = {}) {
@@ -296,6 +490,7 @@ export function createFeaturePresetsSection(app, {
                         app,
                         refresh: () => { if (el.isConnected) paint(); },
                         importFile,
+                        importUrl,
                     });
                     if (res && typeof res === 'object' && res.saved && res.name) {
                         onImported?.(res.name);

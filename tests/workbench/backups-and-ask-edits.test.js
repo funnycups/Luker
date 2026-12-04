@@ -1052,4 +1052,92 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
         wb = null;
         expect(document.querySelectorAll('dialog.wb-help-dialog, dialog.lw-pp-dialog')).toHaveLength(0);
     });
+
+    test('Regression 6: backup exportJsonAsync bundles referenced Luker feature presets (never main preset or connection keys) and restores with select:false & conflict rename', async () => {
+        const storage1 = createMemoryStorage();
+        const { ctx: srcCtx } = makeMockCtx();
+        srcCtx.extensionSettings.connectionManager.auxiliaryPreset = 'Shared Tool Preset';
+        srcCtx.extensionSettings.memory_graph.extractPresetName = 'Mem Extract Preset';
+        srcCtx.extensionSettings.orchestrator.llmNodePresetName = 'Director Custom';
+        srcCtx.extensionSettings.workbench.ai = {
+            default: { connection: 'SecretLocalRelay', preset: 'Shared Tool Preset' },
+        };
+
+        const srcPresets = {
+            'My Private Main': { temperature: 1.3, prompts: [{ identifier: 'main', content: 'SECRET MAIN RP' }] },
+            'Shared Tool Preset': { temperature: 0.4, openai_model: 'gpt-4o', proxy_password: 'sk-bak-leak', prompts: [{ identifier: 'main', content: 'tool body' }] },
+            'Mem Extract Preset': { temperature: 0.2, custom_url: 'https://priv.internal/v1', prompts: [{ identifier: 'main', content: 'mem body' }] },
+            'Director Custom': { temperature: 0.7, prompts: [{ identifier: 'main', content: 'dir body' }] },
+        };
+        srcCtx.getPresetManager = () => ({
+            getSelectedPresetName: () => 'My Private Main',
+            getAllPresets: () => Object.keys(srcPresets),
+            getStoredPreset: () => ({ _summary: true }),
+            ensurePresetHydrated: jest.fn(async (name) => JSON.parse(JSON.stringify(srcPresets[name] || null))),
+        });
+
+        const srcStore = createConfigBackupStore(storage1, { getContext: () => srcCtx });
+        const snap = srcStore.createManual({ title: 'WithFeaturePresets' });
+        const exported = await srcStore.exportJsonAsync(snap.id);
+
+        // 严格脱敏：绝不泄露主聊天预设、密钥、私有 URL 和本地连接名
+        expect(exported.json).not.toContain('My Private Main');
+        expect(exported.json).not.toContain('SECRET MAIN RP');
+        expect(exported.json).not.toContain('sk-bak-leak');
+        expect(exported.json).not.toContain('priv.internal');
+        expect(exported.json).not.toContain('SecretLocalRelay');
+
+        const parsedDoc = JSON.parse(exported.json);
+        expect(parsedDoc.payload.bindings).toBeUndefined();
+        expect(parsedDoc.payload.auxiliaryPreset).toBe('Shared Tool Preset');
+        expect(Object.keys(parsedDoc.payload.featurePresets || {}).sort()).toEqual([
+            'Director Custom',
+            'Mem Extract Preset',
+            'Shared Tool Preset',
+        ]);
+        expect(parsedDoc.payload.extensions.workbench.ai).toEqual({ default: { preset: 'Shared Tool Preset' } });
+
+        // 导入到目标机并应用：目标机已有不同内容的 Director Custom 与独立连接 KeepTargetConn
+        const storage2 = createMemoryStorage();
+        const { ctx: dstCtx } = makeMockCtx();
+        dstCtx.extensionSettings.workbench.ai = { default: { connection: 'KeepTargetConn', preset: '' } };
+        const dstPresets = {
+            'Target Active Main': { temperature: 1.0, prompts: [{ identifier: 'main', content: 'target main' }] },
+            'Director Custom': { name: 'Director Custom', temperature: 0.9, prompts: [{ identifier: 'main', content: 'EXISTING DIR' }] },
+        };
+        let activeMain = 'Target Active Main';
+        const savePreset = jest.fn(async (name, body, opts) => {
+            dstPresets[name] = JSON.parse(JSON.stringify(body));
+            if (opts?.select !== false) activeMain = name;
+        });
+        dstCtx.getPresetManager = () => ({
+            getSelectedPresetName: () => activeMain,
+            getAllPresets: () => Object.keys(dstPresets),
+            getStoredPreset: (n) => (dstPresets[n] ? JSON.parse(JSON.stringify(dstPresets[n])) : null),
+            ensurePresetHydrated: async (n) => (dstPresets[n] ? JSON.parse(JSON.stringify(dstPresets[n])) : null),
+            savePreset,
+        });
+        const setAuxiliaryConfig = jest.fn(async () => ({ ok: true }));
+        dstCtx.getExtensionApi = (name) => (name === 'connection-manager' ? { setAuxiliaryConfig } : null);
+
+        const dstStore = createConfigBackupStore(storage2, { getContext: () => dstCtx });
+        await dstStore.importJson(exported.json, { applyImmediately: true }, dstCtx);
+
+        // 主聊天预设与本机连接名纹丝不动
+        expect(activeMain).toBe('Target Active Main');
+        expect(dstCtx.extensionSettings.workbench.ai.default.connection).toBe('KeepTargetConn');
+        for (const call of savePreset.mock.calls) {
+            expect(call[2]).toEqual({ select: false });
+        }
+        // 附带功能预设安全入库且撞名自动避让改名，模块预设绑定同步生效
+        expect(dstPresets['Shared Tool Preset']).toBeTruthy();
+        expect(dstPresets['Mem Extract Preset']).toBeTruthy();
+        expect(dstPresets['Director Custom'].prompts[0].content).toBe('EXISTING DIR');
+        expect(dstPresets['Director Custom (imported)'].prompts[0].content).toBe('dir body');
+        expect(dstCtx.extensionSettings.memory_graph.extractPresetName).toBe('Mem Extract Preset');
+        expect(dstCtx.extensionSettings.orchestrator.llmNodePresetName).toBe('Director Custom (imported)');
+        expect(dstCtx.extensionSettings.connectionManager.auxiliaryPreset).toBe('Shared Tool Preset');
+        expect(dstCtx.extensionSettings.workbench.ai.default.preset).toBe('Shared Tool Preset');
+        expect(setAuxiliaryConfig).toHaveBeenCalledWith({ presetName: 'Shared Tool Preset' });
+    });
 });
