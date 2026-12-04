@@ -1,4 +1,48 @@
 /* Shared by Q&A and AI iteration: side column, chat, composer, answers. */
+.wbench .wb-ask-page {
+    flex: 1 1 0%;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+}
+.wbench .wb-ask-nav-slot {
+    flex: none;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--wb-border);
+    background: var(--wb-surface-2);
+}
+.wbench .wb-ask-split {
+    position: relative;
+    flex: 1 1 0%;
+    min-height: 0;
+    display: flex;
+    flex-direction: row;
+    gap: 0;
+    overflow: hidden;
+}
+.wbench.is-compact .wb-ask-nav-slot {
+    padding: 8px 10px;
+}
+.wbench.is-compact .wb-ask-split {
+    flex-direction: column;
+}
+/* 奶人版默认隐藏左侧极客数据源栏，提供顶部按钮按需展开抽屉 */
+.wbench[data-ui-mode="simple"] .wb-ask-page .wb-src:not(.is-open) {
+    display: none;
+}
+.wbench[data-ui-mode="simple"] .wb-ask-page .wb-src.is-open {
+    display: flex;
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    width: auto;
+}
+.wbench[data-ui-mode="simple"] .wb-ask-page .wb-src-toggle {
+    display: grid;
+}
+
 .wbench .wb-src, .wbench .wb-sess { flex: none; width: 210px; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--wb-border); background: var(--wb-surface); }
 .wbench .wb-src-head { position: relative; padding: 10px 12px 4px; }
 .wbench .wb-src-title { font-size: 12.5px; font-weight: 650; }
@@ -103,3 +147,106 @@
 .wbench .wb-msg-turn .wb-msg-acts { margin: 0 -6px 0 0; opacity: 0; }
 .wbench .wb-fork-note { align-self: center; font-size: 11.5px; color: var(--wb-faint); padding: 2px 10px; border-radius: 999px; background: var(--wb-hover); }
 @media (hover: none) { .wbench .wb-msg-acts, .wbench .wb-msg-turn .wb-msg-acts { opacity: 1; } }
+
+/* ---- 问问待确认一键修改提议卡 & 已应用状态条 ---- */
+.wbench .wb-ask-mode-seg .lw-seg-btn {
+    padding: 0 9px;
+    font-size: 11.5px;
+}
+.wbench .wb-ask-prop-card {
+    width: 100%;
+    max-width: 560px;
+    border: 1px solid color-mix(in srgb, var(--wb-accent) 42%, var(--wb-border));
+    border-radius: var(--wb-r);
+    background: var(--wb-surface-2);
+    overflow: hidden;
+}
+.wbench .wb-ask-prop-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 11px;
+    border-bottom: 1px solid var(--wb-border);
+    background: color-mix(in srgb, var(--wb-accent) 9%, var(--wb-surface-2));
+    color: var(--wb-accent);
+    font-size: 12px;
+    font-weight: 650;
+}
+.wbench .wb-ask-prop-list {
+    display: flex;
+    flex-direction: column;
+}
+.wbench .wb-ask-prop-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 8px 11px;
+    border-top: 1px solid var(--wb-border);
+    cursor: pointer;
+    line-height: 1.45;
+}
+.wbench .wb-ask-prop-row:first-child { border-top: 0; }
+.wbench .wb-ask-prop-row:hover { background: var(--wb-hover); }
+.wbench .wb-ask-prop-check {
+    margin-top: 3px;
+    flex: none;
+    accent-color: var(--wb-accent);
+    cursor: pointer;
+}
+.wbench .wb-ask-prop-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.wbench .wb-ask-prop-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.wbench .wb-ask-prop-act-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--wb-text);
+}
+.wbench .wb-ask-prop-reason {
+    font-size: 11.5px;
+    color: var(--wb-muted);
+}
+.wbench .wb-ask-prop-foot {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 8px 11px;
+    border-top: 1px solid var(--wb-border);
+    background: var(--wb-surface);
+}
+.wbench .wb-ask-prop-applied {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    width: 100%;
+    max-width: 560px;
+    padding: 7px 11px;
+    border: 1px solid color-mix(in srgb, var(--wb-accent) 45%, var(--wb-border));
+    border-radius: var(--wb-r);
+    background: color-mix(in srgb, var(--wb-accent) 10%, var(--wb-surface-2));
+    font-size: 12px;
+}
+.wbench .wb-ask-prop-applied-info {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--wb-accent);
+    font-weight: 600;
+}
+.wbench .wb-ask-prop-ok-icon {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+}

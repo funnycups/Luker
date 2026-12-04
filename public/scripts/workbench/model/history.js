@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Change history: everything the workbench wrote to Luker, newest first. Undo
-// functions live only in memory (they close over Luker state); entries from
-// earlier page loads keep their text but can no longer be undone here.
+// functions passed as closures live only in memory; entries recorded with a
+// serializable `undoKind` + `undoData` are undone through a handler registered
+// for that kind, so they stay undoable after a page reload.
 // Persisted list: 'workbench.history.v1' in the storage the caller passes,
 // which is scoped to the signed-in account.
 
 import { i18n } from '../i18n.js';
 
 const KEY = 'workbench.history.v1';
+const MAX_HISTORY_ENTRIES = 100;
 
 function isQuotaError(err) {
     return Boolean(
@@ -22,10 +24,13 @@ function isQuotaError(err) {
 
 /**
  * @param {{ getItem: Function, setItem: Function, removeItem?: Function } | null} [storage]
- * @param {{ onError?: (error: { type: string, message: string, cause?: unknown }) => void }} [options]
+ * @param {{ onError?: (error: { type: string, message: string, cause?: unknown }) => void, undoHandlers?: Record<string, (data: any, entry: object) => Promise<any>> }} [options]
  */
-export function createHistory(storage = null, { onError = null } = {}) {
+export function createHistory(storage = null, { onError = null, undoHandlers = null } = {}) {
+    const handlers = new Map(Object.entries(undoHandlers && typeof undoHandlers === 'object' ? undoHandlers : {})
+        .filter(([, fn]) => typeof fn === 'function'));
     const undos = new Map();
+    const inFlightUndos = new Set();
     const listeners = new Set();
     let list = [];
     let storageError = null;
@@ -42,19 +47,36 @@ export function createHistory(storage = null, { onError = null } = {}) {
         try { onError?.(storageError); } catch (err) { console.error('[workbench/history] onError failed', err); }
     }
 
-    const raw = storage?.getItem?.(KEY);
-    if (raw != null && raw !== '') {
+    const readFromStorage = ({ silent = false } = {}) => {
+        const raw = storage?.getItem?.(KEY);
+        if (raw == null || raw === '') return null;
         try {
             const parsed = JSON.parse(raw);
             if (!Array.isArray(parsed)) {
-                reportError('parse', new TypeError('Change history JSON is not an array'));
-            } else {
-                list = parsed;
+                if (!silent) reportError('parse', new TypeError('Change history JSON is not an array'));
+                return null;
             }
+            return parsed;
         } catch (err) {
-            reportError('parse', err);
+            if (!silent) reportError('parse', err);
+            return null;
         }
-    }
+    };
+
+    const initial = readFromStorage({ silent: false });
+    if (initial) list = initial.slice(0, MAX_HISTORY_ENTRIES);
+
+    const refreshFromStorage = () => {
+        if (storageError?.type === 'parse') return;
+        const fresh = readFromStorage({ silent: true });
+        if (fresh) list = fresh.slice(0, MAX_HISTORY_ENTRIES);
+    };
+
+    const hasPersistentUndo = (entry) => {
+        if (!entry?.undoKind || !entry.undoData || !handlers.has(entry.undoKind)) return false;
+        if (Array.isArray(entry.undoData.records) && entry.undoData.records.length === 0) return false;
+        return true;
+    };
 
     const notify = () => {
         for (const fn of [...listeners]) {
@@ -68,6 +90,9 @@ export function createHistory(storage = null, { onError = null } = {}) {
             notify();
             return false;
         }
+        if (list.length > MAX_HISTORY_ENTRIES) {
+            list = list.slice(0, MAX_HISTORY_ENTRIES);
+        }
         try {
             storage?.setItem?.(KEY, JSON.stringify(list));
             if (storageError?.type === 'quota' || storageError?.type === 'storage') {
@@ -76,11 +101,38 @@ export function createHistory(storage = null, { onError = null } = {}) {
             notify();
             return true;
         } catch (err) {
+            if (isQuotaError(err) && list.length > 1) {
+                // 配额满时优先丢弃最旧的已撤回或最旧条目，确保最新改动记录能落盘
+                const trimmed = list.slice();
+                while (trimmed.length > 1) {
+                    const dropIdx = trimmed.findLastIndex?.(e => e.undone);
+                    trimmed.splice(dropIdx >= 0 ? dropIdx : trimmed.length - 1, 1);
+                    try {
+                        storage?.setItem?.(KEY, JSON.stringify(trimmed));
+                        list = trimmed;
+                        if (storageError?.type === 'quota' || storageError?.type === 'storage') {
+                            storageError = null;
+                        }
+                        notify();
+                        return true;
+                    } catch (retryErr) {
+                        if (!isQuotaError(retryErr)) break;
+                    }
+                }
+            }
             reportError(isQuotaError(err) ? 'quota' : 'storage', err);
             notify();
             return false;
         }
     };
+
+    if (typeof globalThis.addEventListener === 'function') {
+        globalThis.addEventListener('storage', (ev) => {
+            if (ev?.key && !String(ev.key).startsWith(KEY)) return;
+            refreshFromStorage();
+            notify();
+        });
+    }
 
     return {
         list: () => list.slice(),
@@ -89,20 +141,47 @@ export function createHistory(storage = null, { onError = null } = {}) {
          * @param {{ ws, title, lines?: string[], from?: string, scope?: string, undo?: () => Promise<void> }} entry
          */
         record({ undo, ...entry }) {
+            refreshFromStorage();
             const id = `h${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
-            list = [{ id, at: Date.now(), lines: [], from: i18n('AI chat'), undone: false, ...entry }, ...list];
+            list = [{ id, at: Date.now(), lines: [], from: i18n('AI chat'), undone: false, ...entry }, ...list].slice(0, MAX_HISTORY_ENTRIES);
             if (typeof undo === 'function') undos.set(id, undo);
             save();
             return id;
         },
-        canUndo: (id) => undos.has(id) && !list.find(e => e.id === id)?.undone,
+        canUndo(id) {
+            if (inFlightUndos.has(id)) return false;
+            const entry = list.find(e => e.id === id);
+            if (!entry || entry.undone) return false;
+            return undos.has(id) || hasPersistentUndo(entry);
+        },
+        isUndoing: (id) => inFlightUndos.has(id),
         async undo(id) {
+            if (inFlightUndos.has(id)) return null;
+            refreshFromStorage();
+            const entry = list.find(e => e.id === id);
             const fn = undos.get(id);
-            if (!fn) throw new Error(i18n('This change was made in an earlier session and can no longer be undone here'));
-            await fn();
-            undos.delete(id);
-            list = list.map(e => (e.id === id ? { ...e, undone: true, undoneAt: Date.now() } : e));
-            save();
+            if (!entry || entry.undone || (!fn && !hasPersistentUndo(entry))) {
+                throw new Error(i18n('This change was made in an earlier session and can no longer be undone here'));
+            }
+            inFlightUndos.add(id);
+            notify();
+            try {
+                const result = fn
+                    ? await fn()
+                    : await handlers.get(entry.undoKind)(entry.undoData, entry);
+                undos.delete(id);
+                refreshFromStorage();
+                list = list.map(e => (e.id === id ? { ...e, undone: true, undoneAt: Date.now() } : e));
+                inFlightUndos.delete(id);
+                save();
+                return result ?? { restored: 0, skipped: 0 };
+            } catch (err) {
+                inFlightUndos.delete(id);
+                notify();
+                throw err;
+            } finally {
+                inFlightUndos.delete(id);
+            }
         },
         subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     };

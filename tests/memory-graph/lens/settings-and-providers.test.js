@@ -873,3 +873,132 @@ describe('Workbench providers for memory-graph', () => {
         expect(ensureMemoryStoreLoaded).not.toHaveBeenCalled();
     });
 });
+
+describe('memory-graph simple mode settings & beginner-friendly tag filter', () => {
+    beforeEach(() => {
+        document.body.innerHTML = '';
+    });
+
+    afterEach(() => {
+        document.body.innerHTML = '';
+    });
+
+    test('renders renamed 记忆图 label and supports presets, chips, extra tags, AI auto-detect, and advanced modal', async () => {
+        const snap = makeSettingsSnapshot();
+        let filterState = {
+            enabled: true,
+            active: 'default',
+            presets: [{ id: 'default', name: '默认配置', black: 'think, thinking', white: '' }],
+            mirrorPrompt: true,
+        };
+        const writtenStates = [];
+        const notifications = [];
+        const diagnoseFilter = jest.fn(async () => ({
+            black: 'think, statusbar',
+            white: 'content',
+            body: 'wrapped',
+            reason: '检测到正文包在 <content> 中，且附带 <statusbar> 状态栏。',
+            notes: [],
+        }));
+
+        const root = document.createElement('div');
+        document.body.appendChild(root);
+        const app = {
+            root,
+            uiMode: () => 'simple',
+            notify: (msg) => notifications.push(msg),
+            showToast: jest.fn(),
+            refresh: jest.fn(),
+            registerModal: () => () => {},
+        };
+        const source = {
+            settings: {
+                read: () => clone(snap),
+                set: (k, v) => { snap.values[k] = v; return v; },
+                saveAdvanced: jest.fn(async () => {}),
+                subscribe: () => () => {},
+                resolveAuxAiInfo: () => ({ connection: 'DeepSeek', preset: '', isBuiltinPreset: true }),
+                openConnectionManager: jest.fn(),
+            },
+            schema: {
+                detectTemplateId: () => 'default',
+                applyTemplateDirect: jest.fn(async () => {}),
+            },
+            ops: {
+                status: () => '',
+                onStatus: () => () => {},
+                fill: jest.fn(async () => {}),
+                stop: jest.fn(),
+            },
+            filter: {
+                read: () => clone(filterState),
+                write: (next) => {
+                    filterState = clone(next);
+                    writtenStates.push(clone(next));
+                },
+                recentReplies: () => [{ floor: 20, text: '<think>推理</think><content>正文</content><statusbar>HP 90</statusbar>' }],
+                preview: (_floor, plan) => ({
+                    before: '<think>推理</think><content>正文</content><statusbar>HP 90</statusbar>',
+                    after: plan.black ? '正文' : '<think>推理</think><content>正文</content><statusbar>HP 90</statusbar>',
+                    real: true,
+                }),
+                status: () => ({ registered: true, active: 2, mirrored: [], userRules: [] }),
+            },
+            ai: {
+                diagnoseFilter,
+            },
+        };
+
+        const view = createSettingsView(app, source);
+        root.appendChild(view.el);
+        view.render();
+
+        // 1. 名称已统一为「启用记忆图」，无「记忆本」残留
+        expect(view.el.textContent).toContain('启用记忆图');
+        expect(view.el.textContent).not.toContain('记忆本');
+
+        // 2. 标签过滤区块已渲染且默认命中「只去思考链」
+        const filterSec = view.el.querySelector('[data-settings-section="simple-tag-filter"]');
+        expect(filterSec).toBeTruthy();
+        expect(filterSec.querySelector('[data-simple-filter-preset="think-only"]').classList.contains('is-active')).toBe(true);
+
+        // 3. 点击预设「思考链 + 状态栏」立即保存生效
+        filterSec.querySelector('[data-simple-filter-preset="think-and-ui"]').click();
+        expect(filterState.enabled).toBe(true);
+        expect(filterState.presets[0].black).toContain('statusbar');
+        expect(view.el.querySelector('[data-simple-filter-chip="statusbar"]').classList.contains('is-active')).toBe(true);
+
+        // 4. 点选取消「状态栏」胶囊立即生效
+        view.el.querySelector('[data-simple-filter-chip="statusbar"]').click();
+        expect(filterState.presets[0].black).not.toContain('statusbar');
+
+        // 5. 输入额外忽略标签按回车合并保存
+        const extraInput = view.el.querySelector('.ml-simple-filter-input');
+        extraInput.value = 'ooc, tips';
+        extraInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        expect(filterState.presets[0].black).toContain('ooc');
+        expect(filterState.presets[0].black).toContain('tips');
+        expect(filterState.presets[0].black).toContain('think');
+
+        // 6. 点击「让 AI 自动识别」自动调用并保存、显示白名单保护提示与结果横幅
+        const aiBtn = Array.from(view.el.querySelectorAll('button')).find(b => b.textContent.includes('让 AI 自动识别'));
+        expect(aiBtn).toBeTruthy();
+        aiBtn.click();
+        await flushMicrotasks();
+        expect(diagnoseFilter).toHaveBeenCalledTimes(1);
+        expect(filterState.presets[0].black).toBe('think, statusbar');
+        expect(filterState.presets[0].white).toBe('content');
+        expect(view.el.querySelector('.ml-simple-filter-banner')?.textContent).toContain('AI 已自动识别并生效');
+        expect(view.el.querySelector('.ml-simple-filter-white-note')?.textContent).toContain('content');
+
+        // 7. 点击「高级过滤与预览」正常打开原版全宽弹窗
+        const advBtn = Array.from(view.el.querySelectorAll('button')).find(b => b.textContent.includes('高级过滤与预览'));
+        expect(advBtn).toBeTruthy();
+        advBtn.click();
+        expect(root.querySelector('.ml-dialog.is-xwide')).toBeTruthy();
+        expect(writtenStates.length).toBeGreaterThanOrEqual(4);
+        expect(notifications.length).toBeGreaterThanOrEqual(2);
+
+        view.destroy();
+    });
+});

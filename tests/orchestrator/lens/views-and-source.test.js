@@ -70,37 +70,53 @@ describe('orchestrator/lens/views/history-view.js — pagination and composite k
         expect(view.el.querySelectorAll('.ol-hrow.is-anchor').length).toBe(65);
     });
 
-    test('Clear records removes by composite source:runId key without wiping other sources sharing runId', () => {
+    test('Clear records removes by composite source:runId key without wiping other sources sharing runId', async () => {
         const runs = [
             { runId: 'r1', source: 'orchestrator', chatId: 'c1', mode: 'spec', status: 'done', startedAtWall: 1000, rounds: [] },
             { runId: 'r1', source: 'search', chatId: 'c2', mode: 'search', status: 'done', startedAtWall: 1000, rounds: [] },
         ];
         const removed = [];
-        const origConfirm = globalThis.confirm;
-        globalThis.confirm = () => true;
-        try {
-            const app = {
-                snapshot: () => ({ chatId: 'c1', anchors: [] }),
-                recorder: {
-                    history: () => runs,
-                    currents: () => [],
-                    removeWhere: (pred) => {
-                        for (const item of runs) if (pred(item)) removed.push(`${item.source}:${item.runId}`);
-                    },
+        const app = {
+            snapshot: () => ({ chatId: 'c1', anchors: [] }),
+            recorder: {
+                history: () => runs,
+                currents: () => [],
+                removeWhere: (pred) => {
+                    for (const item of runs) if (pred(item)) removed.push(`${item.source}:${item.runId}`);
                 },
-                runKey: (r) => `${r.source || 'orchestrator'}:${r.runId}`,
-                openRun: jest.fn(),
-                showText: jest.fn(),
-            };
-            const view = createHistoryView(app);
+            },
+            runKey: (r) => `${r.source || 'orchestrator'}:${r.runId}`,
+            openRun: jest.fn(),
+            showText: jest.fn(),
+        };
+        const view = createHistoryView(app);
+        document.body.appendChild(view.el);
+        try {
             view.render();
 
             const clearBtn = [...view.el.querySelectorAll('button')].find(b => b.textContent.includes('清空') || b.textContent.includes('Clear'));
             clearBtn.click();
 
+            // Cancel first -> nothing removed
+            const cancelBtn = document.body.querySelector('.lw-dialog .lw-btn.is-ghost');
+            expect(cancelBtn).toBeTruthy();
+            cancelBtn.click();
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(removed).toEqual([]);
+
+            // Click again and confirm -> removes only current chat run
+            clearBtn.click();
+            const confirmBtn = document.body.querySelector('.lw-dialog .lw-btn.is-danger');
+            expect(confirmBtn).toBeTruthy();
+            confirmBtn.click();
+            await Promise.resolve();
+            await Promise.resolve();
+
             expect(removed).toEqual(['orchestrator:r1']);
         } finally {
-            globalThis.confirm = origConfirm;
+            view.el.remove();
+            document.body.querySelectorAll('.lw-dialog-backdrop').forEach(n => n.remove());
         }
     });
 });
@@ -294,10 +310,11 @@ describe('orchestrator/lens zero innerHTML & no legacy dock/ai imports', () => {
             expect(modeBtn.getAttribute('aria-expanded')).toBe('false');
 
             // Selecting an execution mode calls source.setMode and closes menu.
+            // 现 MODES 首项已前置为 loop（轻量剧情指引）
             modeBtn.click();
             menu.querySelector('[role="menuitemradio"]').click();
             await Promise.resolve();
-            expect(setMode).toHaveBeenCalledWith('spec');
+            expect(setMode).toHaveBeenCalledWith('loop');
             expect(menu.hidden).toBe(true);
         } finally {
             compactHandle.destroy();
@@ -340,7 +357,8 @@ describe('orchestrator/lens zero innerHTML & no legacy dock/ai imports', () => {
         expect(panelsCss).toMatch(/\.olens\s+\.ol-mobilebar\s*\{[^}]*flex:\s*none;/);
         expect(shellCss).not.toMatch(/\.olens\s+\.ol-topbar\s*\{[^}]*z-index:/);
         expect(wbShellCss).toMatch(/\.wbench\s+\.wb-win\s*\{[^}]*transform:\s*translateZ\(0\)/);
-        expect(wbShellCss).toMatch(/\.wbench\.is-compact\s+\.wb-win\s*\{[^}]*border-radius:\s*0;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;[^}]*overflow:\s*visible;/);
+        // 移动端采用底部抽屉（Bottom Sheet）+ 不透明实色底板，防止下方宿主页面透字并杜绝透明圆角 saveLayer
+        expect(wbShellCss).toMatch(/\.wbench\.is-compact\s+\.wb-win\s*\{[^}]*border-radius:\s*16px 16px 0 0;[^}]*background:\s*var\(--wb-surface\);[^}]*overflow:\s*clip;/);
         expect(tokensCss).not.toMatch(/--lw-border(?:-strong)?:\s*rgba\(/);
         const dockCss = fs.readFileSync(path.join(ROOT, 'public/scripts/run-panel/dock.css'), 'utf8');
         expect(dockCss).toMatch(/\.rpdock\s+\.rp-dock-pill-main\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/);

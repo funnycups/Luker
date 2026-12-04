@@ -18,6 +18,8 @@ import { createStatsView } from './views/stats-view.js';
 import { createSetupView } from './views/setup-view.js';
 import { createSettingsView } from './views/settings-view.js';
 import { createNotesView } from './views/notes-view.js';
+import { createSimpleView } from './views/simple-view.js';
+import { detectMemoryGraphDirectorConflict, handoffMemoryGraphToOrchestrator } from './views/conflict-guard.js';
 import { changeList } from './panels/change-list.js';
 import { createDrafts } from './model/drafts.js';
 import { agentFields, invertChanges } from './model/edit.js';
@@ -26,8 +28,10 @@ import { createDialog } from './panels/dialog.js';
 import { iconButton, segmented, emptyState, button, switchControl, isTouch } from './ui/components.js';
 
 const COMPACT_QUERY = '(max-width: 860px)';
-const VIEWS = ['flow', 'run', 'history', 'stats', 'setup', 'settings', 'notes'];
-const VALID_VIEWS = new Set(VIEWS);
+const ADVANCED_VIEWS = ['flow', 'run', 'history', 'stats', 'setup', 'settings', 'notes'];
+const SIMPLE_VIEWS = ['simple', 'notes'];
+const VALID_SIMPLE_VIEWS = new Set(SIMPLE_VIEWS);
+const VALID_ADVANCED_VIEWS = new Set(ADVANCED_VIEWS);
 const ERROR_TEXT = { 'no-extension': 'Orchestrator extension not detected. Make sure it is enabled.' };
 
 function detectTheme() {
@@ -89,11 +93,24 @@ export function buildStatsDiagnoseDraft({ stats, mode, focus = '' } = {}) {
 export function mountOrchestraLens({ source, container = document.body, hostApp = null, opts = null, onClose = null, recorder = null, embedded = true }) {
     const prefs = loadPrefs();
     const compactMql = globalThis.matchMedia?.(COMPACT_QUERY);
-    const initialView = VALID_VIEWS.has(opts?.subview)
-        ? opts.subview
-        : (opts?.runKey ? 'run' : (VIEWS.includes(prefs.view) ? prefs.view : 'flow'));
+    const ctxRef = () => globalThis.Luker?.getContext?.() ?? null;
+    const readUiMode = () => {
+        const fromHost = hostApp?.getUiMode?.();
+        if (fromHost === 'simple' || fromHost === 'advanced') return fromHost;
+        const fromWb = ctxRef()?.workbench?.getUiMode?.();
+        if (fromWb === 'simple' || fromWb === 'advanced') return fromWb;
+        // 无工作台上下文的独立/单测环境保持高级版 7 页签视图，确保兼容性
+        return 'advanced';
+    };
+    const initialUiMode = readUiMode();
+    const initialView = initialUiMode === 'simple'
+        ? (opts?.subview === 'notes' ? 'notes' : 'simple')
+        : (VALID_ADVANCED_VIEWS.has(opts?.subview)
+            ? opts.subview
+            : (opts?.runKey ? 'run' : (VALID_ADVANCED_VIEWS.has(prefs.view) ? prefs.view : 'flow')));
     const store = createStore({
         theme: prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : detectTheme(),
+        uiMode: initialUiMode,
         view: initialView,
         inspectorOpen: prefs.inspectorOpen !== false,
         compact: Boolean(compactMql?.matches || hostApp?.isCompact?.()),
@@ -108,7 +125,6 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     const drafts = createDrafts();
     let modelOptions = { connections: [], presets: [] };
     let modelOptionsLoaded = false;
-    const ctxRef = () => globalThis.Luker?.getContext?.() ?? null;
     const rec = recorder || ctxRef()?.runPanel?.getRunRecorder?.() || createRecorder({ getRunContext: (from) => source.runContext?.(from) || {} });
     const runKey = (raw) => `${raw.source || 'orchestrator'}:${raw.runId}`;
     const runViewOf = (raw) => {
@@ -215,8 +231,22 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
             setupView.invalidate?.();
             return load();
         },
+        setUiMode(nextMode) {
+            const normalized = nextMode === 'advanced' ? 'advanced' : 'simple';
+            const wbApi = ctxRef()?.workbench;
+            if (typeof wbApi?.setUiMode === 'function') {
+                wbApi.setUiMode(normalized);
+                return;
+            }
+            const cur = store.get();
+            const patch = { uiMode: normalized, modeMenu: false };
+            if (normalized === 'simple' && !VALID_SIMPLE_VIEWS.has(cur.view)) patch.view = 'simple';
+            if (normalized === 'advanced' && !VALID_ADVANCED_VIEWS.has(cur.view)) patch.view = 'flow';
+            store.set(patch);
+        },
     };
 
+    const simpleView = createSimpleView(app);
     const flowView = createFlowView(app);
     const runView = createRunView(app);
     const historyView = createHistoryView(app);
@@ -224,7 +254,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     const setupView = createSetupView(app);
     const settingsView = createSettingsView(app);
     const notesView = createNotesView(app);
-    const views = { flow: flowView, run: runView, history: historyView, stats: statsView, setup: setupView, settings: settingsView, notes: notesView };
+    const views = { simple: simpleView, flow: flowView, run: runView, history: historyView, stats: statsView, setup: setupView, settings: settingsView, notes: notesView };
     const inspector = createInspector(app);
     const dialog = createDialog();
     Object.assign(app, {
@@ -338,7 +368,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
 
     function renderModeMenu() {
         const state = store.get();
-        const open = Boolean(state.modeMenu && snapshot);
+        const open = Boolean(state.uiMode !== 'simple' && state.modeMenu && snapshot);
         for (const btn of root.querySelectorAll('.ol-modebtn')) {
             btn.setAttribute('aria-expanded', String(open));
         }
@@ -374,7 +404,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     let lastMobileBarKey = '';
     function renderMobileBar() {
         const state = store.get();
-        if (!state.compact || !snapshot) {
+        if (state.uiMode === 'simple' || !state.compact || !snapshot) {
             if (lastMobileBarKey !== '' || !mobileBar.hidden) {
                 clear(mobileBar);
                 mobileBar.hidden = true;
@@ -392,8 +422,26 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     let lastLiveBarKey = '';
     function renderTopbar() {
         const state = store.get();
+        const isSimple = state.uiMode === 'simple';
         titleChat.textContent = snapshot?.chatLabel || '';
         titleChat.hidden = !snapshot?.chatLabel;
+        if (isSimple) {
+            // 奶人版顶部只保留「预制方案」与「剧情笔记」两个带清晰文字的清爽页签
+            put(clear(viewSwitch), segmented([
+                { value: 'simple', label: i18n('Presets'), icon: 'layers' },
+                { value: 'notes', label: i18n('Plot notes'), icon: 'doc' },
+            ], VALID_SIMPLE_VIEWS.has(state.view) ? state.view : 'simple', (value) => store.set({ view: value, modeMenu: false }), {
+                ariaLabel: i18n('Presets'),
+                iconOnlyMobile: false,
+            }));
+            lastLiveBarKey = 'simple';
+            renderMobileBar();
+            put(clear(topbarRight),
+                !hostApp ? iconButton(state.theme === 'dark' ? 'sun' : 'moon', i18n('Toggle theme'), () => store.set({ theme: state.theme === 'dark' ? 'light' : 'dark' })) : null,
+                embedded ? null : iconButton('x', i18n('Close'), () => destroy(), { className: 'ol-close' }));
+            renderModeMenu();
+            return;
+        }
         const run = rec.current();
         const hasRunningBadge = Boolean(run?.status === 'running' && !run.quiet);
         const badge = hasRunningBadge ? h('span', { class: 'ol-seg-live', 'aria-hidden': 'true' }) : null;
@@ -424,15 +472,40 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     }
 
     function renderBanner() {
-        const show = snapshot && !snapshot.enabled;
-        banner.hidden = !show;
-        if (!show) return;
-        put(clear(banner), icon('power', { size: 15 }), h('span', { text: i18n('Orchestration is off, so it will not run when you send a message.') }),
-            source.setEnabled ? button(i18n('Enable now'), async () => {
-                await source.setEnabled(true);
-                snapshot = { ...snapshot, enabled: true };
-                renderAll();
-            }, { className: 'ol-btn-sm' }) : null);
+        // 奶人版下由预制主屏内联承载开关与冲突提示条，不重复堆叠顶部横幅
+        if (store.get().uiMode === 'simple') {
+            banner.hidden = true;
+            return;
+        }
+        const showOff = Boolean(snapshot && !snapshot.enabled);
+        const conflict = snapshot && snapshot.enabled
+            ? detectMemoryGraphDirectorConflict({ ctx: ctxRef(), mode: snapshot.mode, profile: snapshot.profile })
+            : { hasConflict: false, activeItems: [] };
+        const showConflict = Boolean(!showOff && conflict.hasConflict);
+        banner.hidden = !showOff && !showConflict;
+        if (banner.hidden) return;
+        if (showOff) {
+            put(clear(banner), icon('power', { size: 15 }), h('span', { text: i18n('Orchestration is off, so it will not run when you send a message.') }),
+                source.setEnabled ? button(i18n('Enable now'), async () => {
+                    await source.setEnabled(true);
+                    snapshot = { ...snapshot, enabled: true };
+                    renderAll();
+                }, { className: 'ol-btn-sm' }) : null);
+            return;
+        }
+        put(clear(banner), icon('alert', { size: 15 }),
+            h('span', { text: i18n('Memory Graph auto-extract/recall is also enabled alongside Director memory sub-agents.') }),
+            button(i18n('Hand off to Orchestrator (pause Memory Graph auto-extract/recall)'), async () => {
+                try {
+                    const ok = await handoffMemoryGraphToOrchestrator(ctxRef());
+                    if (ok) {
+                        showToast(i18n('Memory Graph auto-extraction, compression, and recall paused. Orchestrator is now in charge.'));
+                        renderAll();
+                    }
+                } catch (err) {
+                    showToast(String(err?.message || err), { error: true });
+                }
+            }, { className: 'ol-btn-sm ol-btn-primary' }));
     }
 
     // ----- Drafts: save bar, save / undo ------------------------------------
@@ -442,6 +515,10 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         if (totalDrafts !== lastReportedDraftCount) {
             lastReportedDraftCount = totalDrafts;
             hostApp?.refreshBadges?.();
+        }
+        if (store.get().uiMode === 'simple') {
+            savebar.hidden = true;
+            return;
         }
         const count = draftsActive() ? totalDrafts : 0;
         const foreignCount = drafts.foreignCount();
@@ -557,12 +634,14 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
 
     function applyLayout() {
         const state = store.get();
+        const isSimple = state.uiMode === 'simple';
         if (!hostApp) root.dataset.theme = state.theme;
         root.classList.toggle('is-compact', state.compact);
         root.classList.toggle('is-touch', isTouch());
-        const inspectorWanted = state.inspectorOpen && (!['flow', 'stats'].includes(state.view) || Boolean(state.selectedAgent));
-        root.classList.toggle('inspector-open', state.compact ? state.sheet : inspectorWanted);
-        root.classList.toggle('sheet-open', state.compact && state.sheet);
+        root.classList.toggle('is-simple-mode', isSimple);
+        const inspectorWanted = !isSimple && state.inspectorOpen && (!['flow', 'stats'].includes(state.view) || Boolean(state.selectedAgent));
+        root.classList.toggle('inspector-open', !isSimple && (state.compact ? state.sheet : inspectorWanted));
+        root.classList.toggle('sheet-open', !isSimple && state.compact && state.sheet);
         for (const wrap of stage.children) wrap.hidden = wrap.dataset.view !== state.view;
         renderState();
     }
@@ -679,11 +758,32 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         scheduleReload();
     }) || (() => {});
 
+    // 实时感知工作台「奶人版 / 高级版」模式切换，即时调整页签与视图
+    const syncUiMode = () => {
+        if (destroyed) return;
+        const nextMode = readUiMode();
+        const cur = store.get();
+        if (nextMode === cur.uiMode) return;
+        const patch = { uiMode: nextMode, modeMenu: false };
+        if (nextMode === 'simple') {
+            if (!VALID_SIMPLE_VIEWS.has(cur.view)) patch.view = 'simple';
+            patch.sheet = false;
+        } else if (!VALID_ADVANCED_VIEWS.has(cur.view)) {
+            patch.view = VALID_ADVANCED_VIEWS.has(prefs.view) ? prefs.view : 'flow';
+        }
+        store.set(patch);
+    };
+    const workbenchApi = ctxRef()?.workbench;
+    const unsubscribeUiMode = workbenchApi?.onUiModeChange?.(() => syncUiMode()) || (() => {});
+    const unsubscribeWorkbench = workbenchApi?.subscribe?.(() => syncUiMode()) || (() => {});
+
     const renderLive = () => {
         if (destroyed) return;
-        const view = store.get().view;
+        const state = store.get();
+        if (state.uiMode === 'simple') return;
+        const view = state.view;
         if (view === 'flow') flowView.onRunUpdate?.();
-        if (view === 'run' && !store.get().pinnedRunId) runView.render();
+        if (view === 'run' && !state.pinnedRunId) runView.render();
         if (view === 'history') historyView.render();
         inspector.onRunUpdate?.();
         const run = rec.current();
@@ -718,9 +818,9 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     store.subscribe((state, changed) => {
         if (changed.has('view') && state.compact && state.sheet) store.set({ sheet: false });
         if (changed.has('theme') && !hostApp) root.dataset.theme = state.theme;
-        if (changed.has('compact') || changed.has('sheet') || changed.has('inspectorOpen') || changed.has('view')) applyLayout();
+        if (changed.has('compact') || changed.has('sheet') || changed.has('inspectorOpen') || changed.has('view') || changed.has('uiMode')) applyLayout();
         if (changed.has('compact')) flowView.onLayoutChange?.();
-        if (changed.has('view') || changed.has('pinnedRunId')) views[state.view].render();
+        if (changed.has('view') || changed.has('pinnedRunId') || changed.has('uiMode')) views[state.view].render();
         if (changed.has('view')) views[state.view].onShow?.();
         if (changed.has('selectedAgent') || changed.has('selectedSegment')) {
             if (changed.has('selectedAgent')) applyLayout();
@@ -728,7 +828,12 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
             inspector.render();
         }
         if (changed.has('pinnedRunId')) inspector.render();
-        if (['theme', 'view', 'inspectorOpen', 'compact', 'status'].some(key => changed.has(key))) renderTopbar();
+        if (changed.has('uiMode')) {
+            renderBanner();
+            renderSavebar();
+            inspector.render();
+        }
+        if (['theme', 'view', 'inspectorOpen', 'compact', 'status', 'uiMode'].some(key => changed.has(key))) renderTopbar();
         else if (changed.has('modeMenu')) renderModeMenu();
     });
 
@@ -779,7 +884,12 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
             return;
         }
         if (isTypingTarget(event.target) || event.ctrlKey || event.metaKey || event.altKey) return;
-        if (['1', '2', '3', '4', '5', '6', '7'].includes(event.key)) store.set({ view: VIEWS[Number(event.key) - 1] });
+        const isSimple = store.get().uiMode === 'simple';
+        if (isSimple) {
+            if (event.key === '1' || event.key === '2') store.set({ view: SIMPLE_VIEWS[Number(event.key) - 1] });
+            return;
+        }
+        if (['1', '2', '3', '4', '5', '6', '7'].includes(event.key)) store.set({ view: ADVANCED_VIEWS[Number(event.key) - 1] });
         else if (event.key === ']') toggleInspector();
     }
     root.addEventListener('keydown', onKeydown);
@@ -791,9 +901,18 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
 
     function applyOpts(nextOpts) {
         if (!nextOpts || typeof nextOpts !== 'object') return;
+        const isSimple = store.get().uiMode === 'simple';
+        if (isSimple) {
+            if (nextOpts.subview === 'notes') {
+                store.set({ view: 'notes' });
+            } else if (nextOpts.subview === 'simple' || !VALID_SIMPLE_VIEWS.has(store.get().view)) {
+                store.set({ view: 'simple' });
+            }
+            return;
+        }
         if (nextOpts.runKey) {
             store.set({ pinnedRunId: String(nextOpts.runKey), selectedSegment: '', view: 'run' });
-        } else if (VALID_VIEWS.has(nextOpts.subview)) {
+        } else if (VALID_ADVANCED_VIEWS.has(nextOpts.subview)) {
             store.set({ view: nextOpts.subview });
         }
         if (nextOpts.focusId) {
@@ -814,6 +933,8 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
             ticker = null;
         }
         unsubscribeSource();
+        unsubscribeUiMode();
+        unsubscribeWorkbench();
         unsubscribeRecorder();
         compactMql?.removeEventListener?.('change', syncCompact);
         for (const view of Object.values(views)) view.destroy?.();
@@ -825,6 +946,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     return {
         show(showOpts) {
             visible = true;
+            syncUiMode();
             applyOpts(showOpts);
             syncCompact();
             syncTicker();

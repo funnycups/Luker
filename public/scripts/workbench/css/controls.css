@@ -13,3 +13,209 @@
 .wbench .wb-loading { display: flex; align-items: center; gap: 8px; color: var(--wb-muted); font-size: 12.5px; }
 .wbench .wb-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--wb-border-strong); border-top-color: var(--wb-accent); animation: wb-spin 0.8s linear infinite; }
 @keyframes wb-spin { to { transform: rotate(360deg); } }
+
+/* 统一工作台下拉框单箭头：屏蔽各内核原生三角，只保留唯一干净下拉箭头 */
+.wbench select,
+.wbench select.lw-select,
+.wbench select.wb-select {
+    -webkit-appearance: none !important;
+    -moz-appearance: none !important;
+    appearance: none !important;
+    background-image: url('/img/down-arrow.svg') !important;
+    background-repeat: no-repeat !important;
+    background-position: right 10px center !important;
+    background-size: 9px 6px !important;
+    padding-right: 28px !important;
+}
+.wbench select::picker-icon,
+.wbench select.lw-select::picker-icon,
+.wbench select.wb-select::picker-icon {
+    display: none !important;
+}
+.wbench select::-ms-expand,
+.wbench select.lw-select::-ms-expand,
+.wbench select.wb-select::-ms-expand {
+    display: none;
+}
+
+/* ---- 奶人版统一 4 页签顶部导航栏 ---- */
+.wbench .wb-sh-nav {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    min-width: 0;
+}
+.wbench .wb-sh-nav-seg {
+    display: inline-flex;
+    max-width: 100%;
+    flex-wrap: nowrap;
+}
+.wbench .wb-sh-nav-seg .lw-seg-btn {
+    gap: 5px;
+    padding: 0 11px;
+    white-space: nowrap;
+}
+.wbench.is-compact .wb-sh-nav-seg {
+    width: 100%;
+    display: flex;
+}
+.wbench.is-compact .wb-sh-nav-seg .lw-seg-btn {
+    flex: 1 1 0%;
+    min-width: 0;
+    justify-content: center;
+    gap: 4px;
+    padding: 0 5px;
+    font-size: 11.5px;
+}
+.wbench.is-compact .wb-sh-nav-seg .lw-seg-btn svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
+}
+.wbench.is-compact .wb-sh-nav-seg .lw-seg-label {
+    display: inline !important;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+/* 长标签（如「API 设置与功能预设」）窄屏与桌面窄浮窗换成缩写，不截成省略号 */
+.wbench .wb-sh-nav-seg .lw-seg-label-short { display: none; }
+.wbench.is-compact .wb-sh-nav-seg .lw-seg-btn.has-short-label,
+.wbench.is-narrow-main .wb-sh-nav-seg .lw-seg-btn.has-short-label { flex: 1 0 auto; }
+.wbench.is-compact .wb-sh-nav-seg .lw-seg-btn.has-short-label .lw-seg-label,
+.wbench.is-narrow-main .wb-sh-nav-seg .lw-seg-btn.has-short-label .lw-seg-label { display: none !important; }
+.wbench.is-compact .wb-sh-nav-seg .lw-seg-btn.has-short-label .lw-seg-label-short,
+.wbench.is-narrow-main .wb-sh-nav-seg .lw-seg-btn.has-short-label .lw-seg-label-short { display: inline; white-space: nowrap; }
+
+/* ---- 区块标题与紧凑 `?` 帮助说明弹窗 ---- */
+.wbench .wb-title-with-help {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.wbench .wb-help-btn,
+.wb-help-btn {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 1px solid var(--wb-border-strong, var(--lw-border-strong, #3b404a));
+    border-radius: 999px;
+    background: var(--wb-surface-2, var(--lw-surface-2, #181b21));
+    color: var(--wb-muted, var(--lw-muted, #9aa3b2));
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+.wbench .wb-help-btn:hover,
+.wb-help-btn:hover {
+    border-color: var(--wb-accent, var(--lw-accent, #3fd0b4));
+    color: var(--wb-accent, var(--lw-accent, #3fd0b4));
+    background: var(--wb-accent-soft, var(--lw-accent-soft, rgba(63, 208, 180, 0.14)));
+}
+
+dialog.wb-help-dialog {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    z-index: 2147482500;
+    width: min(440px, calc(100vw - 28px));
+    max-height: min(76vh, 520px);
+    padding: 0;
+    border: 1px solid var(--lw-border-strong, #3b404a);
+    border-radius: 14px;
+    background: var(--lw-surface, #121418);
+    color: var(--lw-text, #eef1f6);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.62);
+    font-family: var(--lw-font, system-ui, -apple-system, sans-serif);
+    font-size: 13px;
+    line-height: 1.55;
+    overflow: hidden;
+}
+dialog.wb-help-dialog[open] {
+    display: flex;
+    flex-direction: column;
+}
+dialog.wb-help-dialog[data-theme="light"] {
+    background: #ffffff;
+    color: #181c24;
+    border-color: #d6dbe4;
+    box-shadow: 0 20px 56px rgba(15, 23, 42, 0.22);
+}
+dialog.wb-help-dialog::backdrop {
+    background: rgba(4, 6, 12, 0.52);
+}
+dialog.wb-help-dialog .wb-help-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 12px 10px 15px;
+    border-bottom: 1px solid var(--lw-border, rgba(148, 163, 184, 0.18));
+}
+dialog.wb-help-dialog .wb-help-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+dialog.wb-help-dialog .wb-help-mark {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: var(--lw-accent-soft, rgba(63, 208, 180, 0.14));
+    color: var(--lw-accent, #3fd0b4);
+}
+dialog.wb-help-dialog .wb-help-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 650;
+}
+dialog.wb-help-dialog .wb-help-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin: 0;
+    padding: 12px 16px 15px;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    overflow-y: auto;
+}
+dialog.wb-help-dialog .wb-help-item {
+    position: relative;
+    padding-left: 13px;
+    font-size: 12.5px;
+    line-height: 1.58;
+    color: var(--lw-muted, #9aa3b2);
+}
+dialog.wb-help-dialog[data-theme="light"] .wb-help-item {
+    color: #4b5563;
+}
+dialog.wb-help-dialog .wb-help-item::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 7px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--lw-accent, #3fd0b4);
+}
+dialog.wb-help-dialog .wb-help-label {
+    color: var(--lw-text, #eef1f6);
+    font-weight: 650;
+    margin-right: 4px;
+}
+dialog.wb-help-dialog[data-theme="light"] .wb-help-label {
+    color: #111827;
+}

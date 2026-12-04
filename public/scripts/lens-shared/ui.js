@@ -76,6 +76,7 @@ export function button(label, onClick, {
     small = false,
     disabled = false,
     title = '',
+    ariaLabel = '',
 } = {}) {
     const classes = [
         'lw-btn',
@@ -86,9 +87,16 @@ export function button(label, onClick, {
         className,
     ].filter(Boolean).join(' ');
     const iconEl = icon instanceof Node ? icon : (iconName ? resolveIcon(iconName, 14, renderIcon) : null);
-    return h('button', { type: 'button', class: classes, disabled, title: title || null, onClick },
-        iconEl,
-        h('span', { text: label }));
+    return h('button', {
+        type: 'button',
+        class: classes,
+        disabled,
+        title: title || null,
+        'aria-label': ariaLabel || null,
+        onClick,
+    },
+    iconEl,
+    h('span', { text: label }));
 }
 
 export function iconButton(name, label, onClick, {
@@ -235,48 +243,229 @@ export function formField(label, control, { className = '' } = {}) {
         control);
 }
 
+const TOKENS_CSS_ID = 'luker-lens-shared-tokens-css';
+const SURFACE_SELECTOR = '.lw-surface, .wbench, .mlens, .olens, .rpdock';
+
+/**
+ * 幂等确保页面已加载 `lens-shared/tokens.css`（供工作台未打开时直接从原生扩展抽屉唤起弹窗兜底样式）。
+ * @param {Document} [doc]
+ */
+export function ensureDialogStyles(doc = globalThis.document) {
+    if (!doc?.head) return null;
+    let link = doc.getElementById(TOKENS_CSS_ID) || doc.querySelector('link[href*="lens-shared/tokens.css"]');
+    if (!link) {
+        link = doc.createElement('link');
+        link.id = TOKENS_CSS_ID;
+        link.rel = 'stylesheet';
+        link.href = new URL('./tokens.css', import.meta.url).href;
+        doc.head.appendChild(link);
+    }
+    return link;
+}
+
+function resolveDialogSurface(host, explicitTheme = '') {
+    const doc = host?.ownerDocument || globalThis.document;
+    const hasSurfaceAncestor = host instanceof Element && Boolean(host.closest(SURFACE_SELECTOR));
+    if (hasSurfaceAncestor) {
+        return {
+            hasSurfaceAncestor: true,
+            resolvedTheme: (explicitTheme === 'light' || explicitTheme === 'dark') ? explicitTheme : '',
+        };
+    }
+    if (explicitTheme === 'light' || explicitTheme === 'dark') {
+        return { hasSurfaceAncestor: false, resolvedTheme: explicitTheme };
+    }
+    const openSurface = doc?.querySelector?.('.wbench[data-theme], .olens[data-theme], .mlens[data-theme], .rpdock[data-theme]');
+    const surfaceTheme = openSurface?.dataset?.theme;
+    if (surfaceTheme === 'light' || surfaceTheme === 'dark') {
+        return { hasSurfaceAncestor: false, resolvedTheme: surfaceTheme };
+    }
+    const rootTheme = doc?.documentElement?.dataset?.theme;
+    if (rootTheme === 'light' || rootTheme === 'dark') {
+        return { hasSurfaceAncestor: false, resolvedTheme: rootTheme };
+    }
+    const rootLum = String(doc?.documentElement?.dataset?.themeLuminance || '').trim().toLowerCase();
+    if (rootLum === 'light' || rootLum === 'dark') {
+        return { hasSurfaceAncestor: false, resolvedTheme: rootLum };
+    }
+    return { hasSurfaceAncestor: false, resolvedTheme: '' };
+}
+
+function isImeComposing(event) {
+    return Boolean(event?.isComposing || event?.keyCode === 229);
+}
+
+const FOCUSABLE_SELECTOR = [
+    'input:not([disabled]):not([hidden]):not([type="hidden"])',
+    'textarea:not([disabled]):not([hidden])',
+    'select:not([disabled]):not([hidden])',
+    'button:not([disabled]):not([hidden])',
+    '[tabindex]:not([tabindex="-1"]):not([disabled]):not([hidden])',
+].join(', ');
+
+const activeModalStack = [];
+
+function normalizeDialogCall(hostOrOptions, maybeOptions) {
+    const hasHost = hostOrOptions instanceof Node;
+    const options = (maybeOptions !== undefined ? maybeOptions : (hasHost ? {} : hostOrOptions)) || {};
+    const host = hasHost ? hostOrOptions : (options.host || globalThis.document?.body);
+    return { host, options };
+}
+
+/**
+ * 统一挂载模态键盘捕获、Focus Trap、外层原生 `<dialog>` cancel/close 隔离与视口校准。
+ */
+function attachModalLifecycle({
+    doc,
+    host,
+    backdrop,
+    panel,
+    isBusy = () => false,
+    onDismiss,
+    focusInitial,
+}) {
+    activeModalStack.push(backdrop);
+    const isTopmost = () => backdrop.isConnected && activeModalStack[activeModalStack.length - 1] === backdrop;
+    const ownerDialog = host instanceof Element ? host.closest('dialog') : null;
+
+    let viewportFit = null;
+    let rafId = 0;
+
+    const onDocKeydownCapture = (event) => {
+        if (!isTopmost() || isImeComposing(event)) return;
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation?.();
+            if (!isBusy()) {
+                onDismiss();
+            }
+            return;
+        }
+        if (event.key === 'Tab') {
+            const focusables = [...panel.querySelectorAll(FOCUSABLE_SELECTOR)];
+            if (focusables.length === 0) {
+                event.preventDefault();
+                panel.focus({ preventScroll: true });
+                return;
+            }
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const active = doc?.activeElement;
+            if (!panel.contains(active)) {
+                event.preventDefault();
+                (event.shiftKey ? last : first).focus({ preventScroll: true });
+            } else if (event.shiftKey && active === first) {
+                event.preventDefault();
+                last.focus({ preventScroll: true });
+            } else if (!event.shiftKey && active === last) {
+                event.preventDefault();
+                first.focus({ preventScroll: true });
+            }
+        }
+    };
+
+    const onOwnerDialogCancel = (event) => {
+        if (!isTopmost()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        if (!isBusy()) {
+            onDismiss();
+        }
+    };
+
+    const onOwnerDialogClose = () => {
+        onDismiss();
+    };
+
+    doc?.addEventListener?.('keydown', onDocKeydownCapture, true);
+    if (ownerDialog) {
+        ownerDialog.addEventListener('cancel', onOwnerDialogCancel, true);
+        ownerDialog.addEventListener('close', onOwnerDialogClose);
+    }
+
+    const isViewportAnchoredHost = host === (doc?.body || globalThis.document?.body) || host?.tagName === 'DIALOG';
+    if (isViewportAnchoredHost) {
+        backdrop.style.position = 'fixed';
+        viewportFit = fitToViewport(backdrop, { resetAnimation: false });
+    }
+
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+        rafId = globalThis.requestAnimationFrame(() => {
+            rafId = 0;
+            if (!backdrop.isConnected) return;
+            focusInitial?.();
+        });
+    } else {
+        focusInitial?.();
+    }
+
+    return () => {
+        if (rafId && typeof globalThis.cancelAnimationFrame === 'function') {
+            globalThis.cancelAnimationFrame(rafId);
+            rafId = 0;
+        }
+        const stackIdx = activeModalStack.lastIndexOf(backdrop);
+        if (stackIdx >= 0) activeModalStack.splice(stackIdx, 1);
+        doc?.removeEventListener?.('keydown', onDocKeydownCapture, true);
+        if (ownerDialog) {
+            ownerDialog.removeEventListener('cancel', onOwnerDialogCancel, true);
+            ownerDialog.removeEventListener('close', onOwnerDialogClose);
+        }
+        viewportFit?.destroy();
+        viewportFit = null;
+    };
+}
+
 /**
  * Confirmation dialog mounted on `host` (defaults to `document.body`).
  * Accepts `(host, options)` or `(options)`. Resolves `true` on confirm, `false` on cancel.
  */
 export function confirmDialog(hostOrOptions, maybeOptions) {
-    const hasHost = hostOrOptions instanceof Node;
-    const options = (hasHost ? maybeOptions : hostOrOptions) || {};
-    const host = hasHost ? hostOrOptions : (options.host || document.body);
+    const { host, options } = normalizeDialogCall(hostOrOptions, maybeOptions);
+    const doc = host?.ownerDocument || globalThis.document;
+    ensureDialogStyles(doc);
+
     const {
         title = '',
         message = '',
         lines = [],
+        codeBlock = '',
+        wide = false,
         okLabel = '',
         cancelLabel = '',
         danger = false,
+        initialFocus = '',
         theme = '',
         onOk = null,
         onCancel = null,
     } = options;
 
-    const surfaceSelector = '.lw-surface, .wbench, .mlens, .olens, .rpdock';
-    const hasSurfaceAncestor = host instanceof Element && Boolean(host.closest(surfaceSelector));
-    const resolvedTheme = !hasSurfaceAncestor
-        ? (theme || document.documentElement?.dataset?.theme || '')
-        : '';
+    const { hasSurfaceAncestor, resolvedTheme } = resolveDialogSurface(host, theme);
 
     const textLines = [message, ...(Array.isArray(lines) ? lines : [])]
         .map(line => String(line ?? '').trim())
         .filter(Boolean);
+    const cleanCode = String(codeBlock ?? '');
+    const hasCodeBlock = cleanCode.trim().length > 0;
 
-    const returnFocus = document.activeElement;
+    const returnFocus = doc?.activeElement ?? null;
+    const fromWorkbench = Boolean(
+        (host instanceof Element && host.closest('.wbench'))
+        || (returnFocus instanceof Element && returnFocus.closest('.wbench')),
+    );
     let settled = false;
     let busy = false;
-
-    let viewportFit = null;
+    let pointerDownInsideDialog = false;
+    let detachLifecycle = null;
 
     return new Promise((resolve) => {
         const close = (result) => {
             if (settled) return;
             settled = true;
-            viewportFit?.destroy();
-            viewportFit = null;
+            detachLifecycle?.();
+            detachLifecycle = null;
             backdrop.remove();
             if (returnFocus?.isConnected && typeof returnFocus.focus === 'function') {
                 returnFocus.focus({ preventScroll: true });
@@ -285,21 +474,31 @@ export function confirmDialog(hostOrOptions, maybeOptions) {
             resolve(result);
         };
 
-        const cancelBtn = button(cancelLabel || i18n('Cancel'), () => close(false), { ghost: true });
+        const cancelBtn = button(cancelLabel || i18n('Cancel'), () => {
+            if (busy) return;
+            close(false);
+        }, { ghost: true });
+
         const confirmBtn = button(okLabel || i18n('Confirm'), async () => {
             if (busy) return;
             busy = true;
+            cancelBtn.disabled = true;
+            confirmBtn.disabled = true;
             try {
                 const outcome = await onOk?.();
                 if (outcome === false) return;
                 close(true);
             } finally {
                 busy = false;
+                if (!settled) {
+                    cancelBtn.disabled = false;
+                    confirmBtn.disabled = false;
+                }
             }
         }, { primary: !danger, danger });
 
         const panel = h('div', {
-            class: 'lw-dialog',
+            class: `lw-dialog ${wide ? 'is-wide' : ''}`.trim(),
             role: 'alertdialog',
             'aria-modal': 'true',
             'aria-label': title || null,
@@ -307,24 +506,223 @@ export function confirmDialog(hostOrOptions, maybeOptions) {
         },
         h('header', { class: 'lw-dialog-head' }, h('h3', { class: 'lw-dialog-title', text: title })),
         h('div', { class: 'lw-dialog-body' },
-            h('div', { class: 'lw-confirm-text' }, textLines.map(line => h('p', { text: line })))),
+            textLines.length > 0
+                ? h('div', { class: 'lw-confirm-text' }, textLines.map(line => h('p', { text: line })))
+                : null,
+            hasCodeBlock
+                ? h('pre', { class: 'lw-confirm-code', text: cleanCode })
+                : null),
         h('footer', { class: 'lw-dialog-foot' }, cancelBtn, confirmBtn));
+
+        const dataset = {};
+        if (resolvedTheme) dataset.theme = resolvedTheme;
+        if (fromWorkbench) dataset.fromWorkbench = 'true';
 
         const backdrop = h('div', {
             class: hasSurfaceAncestor ? 'lw-dialog-backdrop' : 'lw-dialog-backdrop lw-surface',
-            dataset: resolvedTheme ? { theme: resolvedTheme } : null,
-            onMousedown: (event) => { if (event.target === backdrop) close(false); },
+            dataset: Object.keys(dataset).length ? dataset : null,
+            onMousedown: (event) => {
+                pointerDownInsideDialog = event.target !== backdrop;
+            },
+            onClick: (event) => {
+                const startedInside = pointerDownInsideDialog;
+                pointerDownInsideDialog = false;
+                if (!busy && event.target === backdrop && !startedInside) {
+                    close(false);
+                }
+            },
             onKeydown: (event) => {
                 event.stopPropagation();
-                if (event.key === 'Escape') close(false);
+                if (!busy && event.key === 'Escape' && !isImeComposing(event)) {
+                    event.preventDefault();
+                    close(false);
+                }
             },
         }, panel);
+        backdrop.__lwDismiss = () => close(false);
 
         host.appendChild(backdrop);
-        if (host === (host?.ownerDocument?.body || document.body)) {
-            backdrop.style.position = 'fixed';
-            viewportFit = fitToViewport(backdrop, { resetAnimation: false });
-        }
-        globalThis.requestAnimationFrame?.(() => confirmBtn.focus({ preventScroll: true }));
+        const focusTarget = initialFocus === 'cancel'
+            ? cancelBtn
+            : (initialFocus === 'ok' ? confirmBtn : (danger ? cancelBtn : confirmBtn));
+
+        detachLifecycle = attachModalLifecycle({
+            doc,
+            host,
+            backdrop,
+            panel,
+            isBusy: () => busy,
+            onDismiss: () => close(false),
+            focusInitial: () => {
+                if (!settled) focusTarget.focus({ preventScroll: true });
+            },
+        });
+    });
+}
+
+/**
+ * 统一文本输入弹窗，支持 `(host, options)` 或 `(options)`。
+ * 点击确认返回输入字符串（未填默认返回 `""`）；点击取消、按 `Esc` 或点击遮罩严格返回 `null`。
+ */
+export function promptDialog(hostOrOptions, maybeOptions) {
+    const { host, options } = normalizeDialogCall(hostOrOptions, maybeOptions);
+    const doc = host?.ownerDocument || globalThis.document;
+    ensureDialogStyles(doc);
+
+    const {
+        title = '',
+        message = '',
+        lines = [],
+        placeholder = '',
+        defaultValue = '',
+        multiline = false,
+        maxLength = 500,
+        required = false,
+        trim = true,
+        okLabel = '',
+        cancelLabel = '',
+        danger = false,
+        theme = '',
+        ariaLabel = '',
+    } = options;
+
+    const { hasSurfaceAncestor, resolvedTheme } = resolveDialogSurface(host, theme);
+    const textLines = [message, ...(Array.isArray(lines) ? lines : [])]
+        .map(line => String(line ?? '').trim())
+        .filter(Boolean);
+
+    const returnFocus = doc?.activeElement ?? null;
+    const fromWorkbench = Boolean(
+        (host instanceof Element && host.closest('.wbench'))
+        || (returnFocus instanceof Element && returnFocus.closest('.wbench')),
+    );
+    let settled = false;
+    let pointerDownInsideDialog = false;
+    let detachLifecycle = null;
+
+    return new Promise((resolve) => {
+        const close = (result) => {
+            if (settled) return;
+            settled = true;
+            detachLifecycle?.();
+            detachLifecycle = null;
+            backdrop.remove();
+            if (returnFocus?.isConnected && typeof returnFocus.focus === 'function') {
+                returnFocus.focus({ preventScroll: true });
+            }
+            resolve(result);
+        };
+
+        const resolvedMaxLen = Number.isFinite(Number(maxLength)) && Number(maxLength) > 0
+            ? Math.floor(Number(maxLength))
+            : null;
+        const resolvedAria = ariaLabel || title || placeholder || null;
+
+        const submit = () => {
+            const rawVal = String(inputEl.value ?? '');
+            if (required && !rawVal.trim()) {
+                inputEl.setAttribute('aria-invalid', 'true');
+                inputEl.focus({ preventScroll: true });
+                return;
+            }
+            close(trim ? rawVal.trim() : rawVal);
+        };
+
+        const inputAttrs = {
+            class: multiline ? 'lw-prompt-textarea' : 'lw-prompt-input',
+            placeholder: placeholder || null,
+            maxLength: resolvedMaxLen,
+            'aria-label': resolvedAria,
+            onInput: () => {
+                if (inputEl.getAttribute('aria-invalid') === 'true' && (!required || inputEl.value.trim())) {
+                    inputEl.removeAttribute('aria-invalid');
+                }
+            },
+            onKeydown: (event) => {
+                if (isImeComposing(event)) return;
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    close(null);
+                    return;
+                }
+                if (!multiline && event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    submit();
+                } else if (multiline && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    submit();
+                }
+            },
+        };
+
+        const inputEl = multiline
+            ? h('textarea', { ...inputAttrs, rows: 3 })
+            : h('input', { type: 'text', ...inputAttrs });
+        inputEl.value = String(defaultValue ?? '');
+
+        const cancelBtn = button(cancelLabel || i18n('Cancel'), () => close(null), { ghost: true });
+        const confirmBtn = button(okLabel || i18n('Confirm'), () => submit(), { primary: !danger, danger });
+
+        const panel = h('div', {
+            class: 'lw-dialog',
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-label': title || ariaLabel || null,
+            tabIndex: -1,
+        },
+        h('header', { class: 'lw-dialog-head' }, h('h3', { class: 'lw-dialog-title', text: title })),
+        h('div', { class: 'lw-dialog-body' },
+            textLines.length > 0
+                ? h('div', { class: 'lw-confirm-text' }, textLines.map(line => h('p', { text: line })))
+                : null,
+            inputEl),
+        h('footer', { class: 'lw-dialog-foot' }, cancelBtn, confirmBtn));
+
+        const dataset = {};
+        if (resolvedTheme) dataset.theme = resolvedTheme;
+        if (fromWorkbench) dataset.fromWorkbench = 'true';
+
+        const backdrop = h('div', {
+            class: hasSurfaceAncestor ? 'lw-dialog-backdrop' : 'lw-dialog-backdrop lw-surface',
+            dataset: Object.keys(dataset).length ? dataset : null,
+            onMousedown: (event) => {
+                pointerDownInsideDialog = event.target !== backdrop;
+            },
+            onClick: (event) => {
+                const startedInside = pointerDownInsideDialog;
+                pointerDownInsideDialog = false;
+                if (event.target === backdrop && !startedInside) {
+                    close(null);
+                }
+            },
+            onKeydown: (event) => {
+                event.stopPropagation();
+                if (event.key === 'Escape' && !isImeComposing(event)) {
+                    event.preventDefault();
+                    close(null);
+                }
+            },
+        }, panel);
+        backdrop.__lwDismiss = () => close(null);
+
+        host.appendChild(backdrop);
+        detachLifecycle = attachModalLifecycle({
+            doc,
+            host,
+            backdrop,
+            panel,
+            isBusy: () => false,
+            onDismiss: () => close(null),
+            focusInitial: () => {
+                if (settled) return;
+                inputEl.focus({ preventScroll: true });
+                if (inputEl.value.length > 0 && typeof inputEl.select === 'function') {
+                    inputEl.select();
+                }
+            },
+        });
     });
 }

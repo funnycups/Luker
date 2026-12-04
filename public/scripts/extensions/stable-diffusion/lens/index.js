@@ -9,6 +9,18 @@ import { createSdAskProvider, createSdSuggestRuleProvider } from './providers.js
 
 let activeUnregisters = [];
 
+// 判断图像生成或 AI 插图任一核心入口是否处于启用状态
+function isSdFeatureActive(sdSettings) {
+    if (!sdSettings || typeof sdSettings !== 'object') {
+        return false;
+    }
+    return Boolean(
+        sdSettings.illustration?.enabled
+        || sdSettings.function_tool
+        || sdSettings.interactive_mode,
+    );
+}
+
 export function initSdLens({
     getContext = () => globalThis.Luker?.getContext?.(),
     imageService = null,
@@ -27,6 +39,39 @@ export function initSdLens({
         unreg?.();
     }
 
+    // 当用户在当前会话奶人版下主动点击「在工作台中打开画室」等直达入口时，
+    // 即使尚未勾选插图开关也临时放行展示；一旦任一 SD 开关由开启变为全部关闭，自动清除该放行标记防止门控黏死。
+    let openedInSession = false;
+    let lastFeatureActive = isSdFeatureActive(ctx?.extensionSettings?.sd);
+
+    const resolveUiMode = (currentCtx) => (
+        currentCtx?.workbench?.getUiMode?.()
+        ?? currentCtx?.extensionSettings?.workbench?.uiMode
+        ?? 'simple'
+    );
+
+    const syncFeatureTransition = (sdSettings) => {
+        const featureActive = isSdFeatureActive(sdSettings);
+        if (lastFeatureActive && !featureActive && openedInSession) {
+            openedInSession = false;
+        }
+        lastFeatureActive = featureActive;
+        return featureActive;
+    };
+
+    const resolveSdEnabled = (liveCtx = null) => {
+        const currentCtx = liveCtx || getContext?.();
+        const sdSettings = currentCtx?.extensionSettings?.sd;
+        const featureActive = syncFeatureTransition(sdSettings);
+        if (featureActive || openedInSession) {
+            return true;
+        }
+        if (resolveUiMode(currentCtx) === 'advanced') {
+            return true;
+        }
+        return false;
+    };
+
     const resolveRunStore = typeof getRunStore === 'function'
         ? getRunStore
         : () => {
@@ -36,6 +81,35 @@ export function initSdLens({
                 return null;
             }
         };
+
+    const notifyIfChanged = (() => {
+        let lastActive = resolveSdEnabled(ctx);
+        return (force = false) => {
+            const currentCtx = getContext?.();
+            const nextActive = resolveSdEnabled(currentCtx);
+            if (force || nextActive !== lastActive) {
+                lastActive = nextActive;
+                currentCtx?.workbench?.notify?.();
+            }
+        };
+    })();
+
+    const markSessionOpened = ({ fromExplicitButton = false } = {}) => {
+        const currentCtx = getContext?.();
+        const featureActive = syncFeatureTransition(currentCtx?.extensionSettings?.sd);
+        // 仅当 SD 开关均关闭、且处于奶人版（或显式点击抽屉内直达按钮）时才记录会话放行，
+        // 避免高级版正常浏览工作区或开关已开启时留下黏死的 openedInSession 标记。
+        if (featureActive) {
+            return;
+        }
+        if (!fromExplicitButton && resolveUiMode(currentCtx) === 'advanced') {
+            return;
+        }
+        if (!openedInSession) {
+            openedInSession = true;
+            notifyIfChanged(true);
+        }
+    };
 
     if (workbench) {
         if (typeof workbench.registerWorkspace === 'function') {
@@ -47,7 +121,9 @@ export function initSdLens({
                     order: 30,
                     tone: 'sd',
                     flush: true,
+                    isEnabled: resolveSdEnabled,
                     mount(container, { app: hostApp, opts } = {}) {
+                        markSessionOpened();
                         return mountSdLens({
                             container,
                             hostApp,
@@ -61,19 +137,74 @@ export function initSdLens({
             );
         }
         if (typeof workbench.registerIterateTarget === 'function') {
-            activeUnregisters.push(
-                workbench.registerIterateTarget(createSdIterateTarget(getContext, { comfyBridge, onPresetsCommitted })),
+            // 使用 Object.assign 附加 isEnabled，保留原对象上的动态 getter 描述符
+            const target = Object.assign(
+                createSdIterateTarget(getContext, { comfyBridge, onPresetsCommitted }),
+                { isEnabled: resolveSdEnabled },
             );
+            activeUnregisters.push(workbench.registerIterateTarget(target));
         }
         if (typeof workbench.registerAskProvider === 'function') {
-            activeUnregisters.push(
-                workbench.registerAskProvider(createSdAskProvider(getContext)),
+            const askProvider = Object.assign(
+                createSdAskProvider(getContext),
+                { isEnabled: resolveSdEnabled },
             );
+            activeUnregisters.push(workbench.registerAskProvider(askProvider));
         }
         if (typeof workbench.registerSuggestRuleProvider === 'function') {
-            activeUnregisters.push(
-                workbench.registerSuggestRuleProvider(createSdSuggestRuleProvider(getContext)),
+            const suggestProvider = Object.assign(
+                createSdSuggestRuleProvider(getContext),
+                { isEnabled: resolveSdEnabled },
             );
+            activeUnregisters.push(workbench.registerSuggestRuleProvider(suggestProvider));
+        }
+
+        // 监听设置变更与 SD 抽屉内开关/直达画室按钮，即时通知工作台刷新门控状态
+        const eventSource = ctx?.eventSource;
+        const settingsUpdatedEvent = ctx?.eventTypes?.SETTINGS_UPDATED;
+        if (eventSource && settingsUpdatedEvent && typeof eventSource.on === 'function') {
+            const onSettingsUpdated = () => notifyIfChanged(false);
+            eventSource.on(settingsUpdatedEvent, onSettingsUpdated);
+            activeUnregisters.push(() => {
+                if (typeof eventSource.removeListener === 'function') {
+                    eventSource.removeListener(settingsUpdatedEvent, onSettingsUpdated);
+                } else if (typeof eventSource.off === 'function') {
+                    eventSource.off(settingsUpdatedEvent, onSettingsUpdated);
+                }
+            });
+        }
+
+        if (typeof document !== 'undefined' && typeof AbortController !== 'undefined') {
+            const ac = new AbortController();
+            const toggleIds = new Set([
+                'sd_illustration_enabled',
+                'sd_function_tool',
+                'sd_interactive_mode',
+            ]);
+            const openButtonIds = new Set([
+                'sd_open_workbench_studio',
+                'sd_illustration_iterate_ai',
+                'sd_comfy_iterate_workflow',
+            ]);
+            const onToggleEvent = (event) => {
+                const targetEl = event?.target;
+                const id = targetEl?.id || '';
+                if (!toggleIds.has(id)) return;
+                // 等待同事件循环中的 SD 处理器先写入 extension_settings.sd，再通知工作台刷新
+                setTimeout(() => notifyIfChanged(false), 0);
+            };
+            const onClickCapture = (event) => {
+                const el = event?.target instanceof Element
+                    ? event.target.closest('#sd_open_workbench_studio, #sd_illustration_iterate_ai, #sd_comfy_iterate_workflow')
+                    : null;
+                if (el && openButtonIds.has(el.id)) {
+                    markSessionOpened({ fromExplicitButton: true });
+                }
+            };
+            document.addEventListener('change', onToggleEvent, { signal: ac.signal });
+            document.addEventListener('input', onToggleEvent, { signal: ac.signal });
+            document.addEventListener('click', onClickCapture, { capture: true, signal: ac.signal });
+            activeUnregisters.push(() => ac.abort());
         }
     }
 

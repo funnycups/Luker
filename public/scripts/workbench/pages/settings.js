@@ -7,7 +7,7 @@
 import { i18n, i18nFormat } from '../i18n.js';
 import { h, put, clear, prefersReducedMotion, scrollChildIntoView } from '../../lens-shared/util.js';
 import { createBehaviorSummary } from '../../lens-shared/behavior-summary.js';
-import { button, link, dot, checkRow, select, sectionTitle, loading } from '../ui/components.js';
+import { button, link, dot, checkRow, select, segmented, sectionTitle, loading } from '../ui/components.js';
 import { listRules } from '../model/suggest.js';
 import { resolveAiRow } from '../model/ai-source.js';
 import { buildWorkbenchAiSummary, buildWorkbenchQaSummary } from '../model/behavior-summary-models.js';
@@ -16,6 +16,7 @@ import { buildPluginGroupedPresetModel, formatPluginPresetDisplayName } from '..
 import { createGroupedPresetSelect, isGroupedPresetSelectActive } from '../../lens-shared/grouped-preset-select.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
 import { getRunDockPrefs, setRunDockPrefs, resetRunDockPosition, subscribeRunDockPrefs } from '../../run-panel/index.js';
+import { redactSecrets } from '../model/connection-test.js';
 
 function fieldKey(key, node) {
     if (node instanceof Element) node.dataset.fieldKey = key;
@@ -76,6 +77,15 @@ export function createSettingsPage(app) {
     let targetsOpen = false;
     let liveSettings = null;
     const currentSettings = () => liveSettings ?? app.settings() ?? {};
+    const resolvedUiMode = () => (typeof app.uiMode === 'function' ? app.uiMode() : (currentSettings().uiMode || 'advanced'));
+    const isSimpleMode = () => resolvedUiMode() === 'simple';
+    const resolvedEntryMode = () => {
+        if (typeof app.entryMode === 'function') return app.entryMode();
+        const s = currentSettings();
+        if (s.entryMode === 'topbar' || s.entryMode === 'pill' || s.entryMode === 'menu') return s.entryMode;
+        if (s.pill === false) return 'menu';
+        return 'topbar';
+    };
     const unsubDockPrefs = subscribeRunDockPrefs(() => {
         if (el.isConnected) paint();
     });
@@ -88,7 +98,7 @@ export function createSettingsPage(app) {
         for (const t of targets) {
             if (!t?.id || seen.has(t.id)) continue;
             seen.add(t.id);
-            rows.push({ key: t.id, label: t.label || t.id, tone: t.tone || t.id });
+            rows.push({ key: t.id, label: typeof t.label === 'function' ? t.label() : (t.label || t.id), tone: t.tone || t.id });
         }
         return rows;
     }
@@ -111,17 +121,23 @@ export function createSettingsPage(app) {
             const shared = s.ai?.default || {};
             const rows = activeRows();
             let targetOverrideCount = 0;
-            for (const row of rows) {
-                const own = s.ai?.[row.key];
-                if (String(own?.connection || '').trim() || String(own?.preset || '').trim()) {
-                    targetOverrideCount += 1;
+            if (!isSimpleMode()) {
+                for (const row of rows) {
+                    const own = s.ai?.[row.key];
+                    if (String(own?.connection || '').trim() || String(own?.preset || '').trim()) {
+                        targetOverrideCount += 1;
+                    }
                 }
             }
+            const sharedConnection = String(shared.connection || '').trim()
+                || String(choices?.auxiliary?.connection || '').trim();
+            const sharedPreset = String(shared.preset || '').trim()
+                || String(choices?.auxiliary?.preset || '').trim();
             return buildWorkbenchAiSummary({
-                sharedConnection: shared.connection || '',
-                sharedPreset: String(shared.preset || '').trim(),
+                sharedConnection,
+                sharedPreset,
                 userPresets: choices ? (choices.presets || []) : null,
-                reviewChanges: s.reviewChanges !== false,
+                reviewChanges: isSimpleMode() ? true : s.reviewChanges !== false,
                 targetOverrideCount,
             });
         },
@@ -206,7 +222,14 @@ export function createSettingsPage(app) {
 
     function inheritLabelFor(key, field, isShared) {
         if (isShared) {
-            if (field === 'connection') return i18n('Not selected, using Luker\'s current connection');
+            if (field === 'connection') {
+                return choices.auxiliary?.connection
+                    ? i18nFormat('Follow global auxiliary model (${0})', choices.auxiliary.connection)
+                    : i18n('Not selected, using Luker\'s current connection');
+            }
+            if (choices.auxiliary?.preset) {
+                return i18nFormat('Follow global auxiliary preset (${0})', choices.auxiliary.preset);
+            }
             return '';
         }
         return choices.native?.[key]
@@ -228,6 +251,10 @@ export function createSettingsPage(app) {
             return field === 'connection'
                 ? i18n('Luker\'s current connection')
                 : i18n('Luker\'s current preset');
+        }
+        if (source.scope === 'auxiliary') {
+            const auxDisplay = field === 'preset' ? formatPresetSourceValue(source.value) : source.value;
+            return i18nFormat('Global auxiliary model · ${0}', auxDisplay);
         }
         if (source.scope === 'builtin') {
             if (field !== 'preset') return i18n('Luker\'s current connection');
@@ -309,10 +336,12 @@ export function createSettingsPage(app) {
         const own = s.ai?.[row.key] || {};
         const shared = s.ai?.default || {};
         const native = choices.native?.[row.key] || {};
+        const auxiliary = choices.auxiliary || {};
         const sources = resolveAiRow({
             own,
             native,
             shared,
+            auxiliary,
             fallbackConnection: { scope: 'current' },
             fallbackPreset: { scope: 'builtin', value: BUILTIN_PRESET_REFS.pluginOnly },
         });
@@ -346,16 +375,53 @@ export function createSettingsPage(app) {
             h('tbody', null, rows.map(aiRow)))));
     }
 
+    function auxiliaryCard() {
+        const auxConn = String(choices?.auxiliary?.connection || '').trim();
+        const auxPreset = String(choices?.auxiliary?.preset || '').trim();
+        const curConn = String(choices?.currentConnection || '').trim();
+        const hasNamedCur = Boolean(curConn) && Array.isArray(choices?.connections) && choices.connections.includes(curConn);
+        const connText = auxConn
+            ? i18nFormat('Global auxiliary model: ${0}', auxConn)
+            : (hasNamedCur
+                ? i18nFormat('Following current connection (${0})', curConn)
+                : i18n('Follow current main chat model'));
+        const presetText = auxPreset
+            ? i18nFormat('Auxiliary preset override: ${0}', auxPreset)
+            : i18n('Built-in clean tool template (zero setup)');
+        return h('div', { class: 'wb-aux-card' },
+            h('div', { class: 'wb-aux-card-body' },
+                h('div', { class: 'wb-aux-card-title', text: i18n('Global auxiliary model source') }),
+                h('div', { class: 'wb-aux-card-meta', text: `${connText} · ${presetText}` })),
+            typeof app.go === 'function'
+                ? h('div', { class: 'wb-aux-card-acts' },
+                    button(i18n('Manage in API Settings'), () => app.go('api'), { iconName: 'plug', className: 'is-sm' }))
+                : (typeof app.openConnectionManager === 'function'
+                    ? h('div', { class: 'wb-aux-card-acts' },
+                        button(i18n('Open Connection Manager'), () => app.openConnectionManager(), { className: 'is-sm' }))
+                    : null));
+    }
+
     function aiSection() {
         const errs = Object.values(choices?.errors || {}).filter(Boolean);
+        const simple = isSimpleMode();
         return h('section', null,
             sectionTitle(i18n('AI used inside Workbench'), testing ? h('span', { class: 'wb-note', text: i18n('Testing…') }) : link(i18n('Test default'), () => test())),
             aiSummary.el,
             errs.length ? h('p', { class: 'wb-msg-error', text: errs.join(' · ') }) : null,
             !choices
                 ? loading(i18n('Reading connection profiles…'))
-                : h('div', null, sharedBlock(), targetsBlock()),
-            h('div', { class: 'wb-checks' },
+                : simple
+                    ? h('div', null,
+                        auxiliaryCard(),
+                        h('p', { class: 'wb-note wb-api-note' },
+                            i18n('Need separate models per target or direct auto-apply? '),
+                            link(i18n('Switch to Advanced mode'), () => {
+                                if (typeof app.setUiMode === 'function') app.setUiMode('advanced');
+                                else edit(n => { n.uiMode = 'advanced'; });
+                                paint();
+                            })))
+                    : h('div', null, auxiliaryCard(), sharedBlock(), targetsBlock()),
+            simple ? null : h('div', { class: 'wb-checks' },
                 fieldKey('reviewChanges', checkRow({ checked: currentSettings().reviewChanges !== false, label: i18n('Show me the changes first — do not apply them directly'), onChange: (v) => edit(n => { n.reviewChanges = v; }, aiSummary) }))));
     }
 
@@ -366,7 +432,7 @@ export function createSettingsPage(app) {
             const ms = await app.source.aiTest('ask');
             app.toast(i18nFormat('Connection OK, took ${0}s', (ms / 1000).toFixed(1)));
         } catch (err) {
-            app.toast(i18nFormat('Connection failed: ${0}', err?.message || err), { error: true, duration: 6000 });
+            app.toast(i18nFormat('Connection failed: ${0}', redactSecrets(err?.message || err)), { error: true, duration: 6000 });
         }
         testing = '';
         paint();
@@ -393,24 +459,71 @@ export function createSettingsPage(app) {
                 fieldKey('qaRedact', checkRow({ checked: askCfg.redact !== false, label: i18n('Remove API keys and addresses before sending'), onChange: (v) => edit(n => { n.ask = n.ask || {}; n.ask.redact = v; }, qaSummary) }))));
     }
 
+    function modeAndEntrySection() {
+        const mode = resolvedUiMode();
+        const entry = resolvedEntryMode();
+        return h('section', null,
+            sectionTitle(i18n('Interface & entry')),
+            h('div', { class: 'wb-list' },
+                setRow(
+                    i18n('Interface mode'),
+                    mode === 'simple'
+                        ? i18n('Simple mode hides complex tuning and keeps edits reviewed before applying')
+                        : i18n('Advanced mode unlocks per-target overrides, custom prompts and full plugin tuning'),
+                    segmented(
+                        [
+                            { value: 'simple', label: i18n('Simple mode') },
+                            { value: 'advanced', label: i18n('Advanced mode') },
+                        ],
+                        mode,
+                        (v) => {
+                            if (typeof app.setUiMode === 'function') app.setUiMode(v);
+                            else edit(n => { n.uiMode = v; });
+                            paint();
+                        },
+                        { ariaLabel: i18n('Interface mode') },
+                    ),
+                ),
+                setRow(
+                    i18n('Quick entry style'),
+                    i18n('Switch immediately without reload. Wand menu and shortcut always remain available'),
+                    select(
+                        [
+                            { value: 'topbar', label: i18n('Top bar icon') },
+                            { value: 'pill', label: i18n('Bottom-right floating pill') },
+                            { value: 'menu', label: i18n('Wand menu and shortcut only') },
+                        ],
+                        entry,
+                        (v) => {
+                            if (typeof app.setEntryMode === 'function') app.setEntryMode(v);
+                            else edit(n => { n.entryMode = v; n.pill = v === 'pill'; });
+                            paint();
+                        },
+                        { ariaLabel: i18n('Quick entry style') },
+                    ),
+                )));
+    }
+
     function paint() {
         clear(el);
         liveSettings = JSON.parse(JSON.stringify(app.settings() || {}));
         const s = currentSettings();
+        const simple = isSimpleMode();
+        const showRunPanelPrefs = !simple || Boolean(app.hasEnabledRunPanelProducer?.());
         const aiSec = aiSection();
         const qaSec = qaSection();
         put(el,
             h('div', null, h('h2', { class: 'wb-h2', text: i18n('Settings') })),
+            modeAndEntrySection(),
             aiSec,
-            promptSection(),
+            simple ? null : promptSection(),
             qaSec,
             h('section', null,
                 sectionTitle(i18n('Window')),
                 h('div', { class: 'wb-list' },
-                    setRow(i18n('Corner entry'), i18n('Stays in the corner, shows prompt usage and to-do count. Click to open, drag to move'), checkRow({ checked: s.pill !== false, label: i18n('Show'), onChange: (v) => edit(n => { n.pill = v; }) })),
                     setRow(i18n('Workbench default size'), null, select([{ value: 'small', label: i18n('Small window') }, { value: 'large', label: i18n('Large window') }], s.defaultSize === 'large' ? 'large' : 'small', (v) => { const next = v === 'large' ? 'large' : 'small'; edit(n => { n.defaultSize = next; }); app.setWindowSize?.(next); paint(); }, { ariaLabel: i18n('Workbench default size') })),
-                    setRow(i18n('Run panel'), null, checkRow({ checked: getRunDockPrefs().autoOpen !== false, label: i18n('Open automatically on run'), onChange: (v) => { setRunDockPrefs({ autoOpen: Boolean(v) }); paint(); } })),
-                    setRow(i18n('Run panel default size'), null, select([{ value: 'small', label: i18n('Small window') }, { value: 'large', label: i18n('Large window') }], getRunDockPrefs().defaultSize === 'large' ? 'large' : 'small', (v) => { setRunDockPrefs({ defaultSize: v === 'large' ? 'large' : 'small' }); paint(); }, { ariaLabel: i18n('Run panel default size') })),
+                    showRunPanelPrefs ? setRow(i18n('Run panel'), null, checkRow({ checked: getRunDockPrefs().autoOpen !== false, label: i18n('Open automatically on run'), onChange: (v) => { setRunDockPrefs({ autoOpen: Boolean(v) }); paint(); } })) : null,
+                    showRunPanelPrefs ? setRow(i18n('Run panel default size'), null, select([{ value: 'small', label: i18n('Small window') }, { value: 'large', label: i18n('Large window') }], getRunDockPrefs().defaultSize === 'large' ? 'large' : 'small', (v) => { setRunDockPrefs({ defaultSize: v === 'large' ? 'large' : 'small' }); paint(); }, { ariaLabel: i18n('Run panel default size') })) : null,
                     setRow(i18n('Shortcut'), i18n('Can also be opened from the wand menu'), select([{ value: 'alt+w', label: 'Alt + W' }, { value: '', label: i18n('No shortcut') }], s.hotkey ?? 'alt+w', (v) => edit(n => { n.hotkey = v; }), { ariaLabel: i18n('Shortcut') })),
                     setRow(i18n('Window and entry position'), i18n('Drag the title bar to move, the bottom-right corner to resize, double-click the title bar to maximize'), button(i18n('Reset position'), () => { app.resetWindowPosition?.(); resetRunDockPosition(); app.toast(i18n('Window position restored')); }, { className: 'is-sm' })))),
             rulesSection());
@@ -507,9 +620,14 @@ export function createSettingsPage(app) {
             choices = null;
             if (el.isConnected) {
                 ensureChoices();
-                loadPrompts();
+                if (!isSimpleMode()) loadPrompts();
                 paint();
             }
+        },
+        onUiModeChange() {
+            if (!el.isConnected) return;
+            if (!isSimpleMode() && !prompts) loadPrompts();
+            paint();
         },
         destroy() {
             unsubDockPrefs?.();

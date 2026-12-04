@@ -8,6 +8,41 @@ import { saveSettingsChecked } from './model/patch.js';
 
 export { saveSettingsChecked };
 
+const SETTINGS_KEY = 'workbench';
+const LEGACY_SETTINGS_KEY = 'luker_workbench';
+const ENTRY_MODES = new Set(['topbar', 'pill', 'menu']);
+
+const defaultGetContext = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+
+function readRawWorkbenchSettings(ctx = defaultGetContext()) {
+    const ext = ctx?.extensionSettings;
+    if (!ext || typeof ext !== 'object') return null;
+    const raw = ext[SETTINGS_KEY] ?? ext[LEGACY_SETTINGS_KEY];
+    return raw && typeof raw === 'object' ? raw : null;
+}
+
+function normalizeUiMode(mode) {
+    return mode === 'advanced' ? 'advanced' : 'simple';
+}
+
+function normalizeEntryMode(mode) {
+    return ENTRY_MODES.has(mode) ? mode : 'topbar';
+}
+
+function resolveUiMode(ctx = defaultGetContext(), fallback = 'simple') {
+    const raw = readRawWorkbenchSettings(ctx);
+    if (raw?.uiMode === 'simple' || raw?.uiMode === 'advanced') return raw.uiMode;
+    return normalizeUiMode(fallback);
+}
+
+function resolveEntryMode(ctx = defaultGetContext(), fallback = 'topbar') {
+    const raw = readRawWorkbenchSettings(ctx);
+    if (ENTRY_MODES.has(raw?.entryMode)) return raw.entryMode;
+    // 老配置中若显式关闭了悬浮胶囊，则温和兼容为仅菜单与快捷键模式
+    if (raw && raw.pill === false) return 'menu';
+    return normalizeEntryMode(fallback);
+}
+
 function cloneDescriptorObject(obj, overrides = {}) {
     const descriptors = Object.getOwnPropertyDescriptors(obj);
     for (const [key, value] of Object.entries(overrides)) {
@@ -27,17 +62,36 @@ function sortEntries(entries) {
         .map(entry => cloneDescriptorObject(entry.def));
 }
 
-export function isWorkspaceEnabled(ws) {
-    if (!ws) return false;
-    if (typeof ws.isEnabled === 'function') {
+/**
+ * 统一判断已注册条目（工作区、迭代目标、问问数据提供方、建议规则提供方）当前是否启用。
+ * 支持 `isEnabled(ctx)` / `isEnabled: boolean`，以及奶人模式下的 `advancedOnly: true` 门控。
+ */
+export function isEntryEnabled(entry, { ctx = null, uiMode = null } = {}) {
+    if (!entry) return false;
+    const resolvedCtx = ctx || defaultGetContext();
+    const hasPredicate = typeof entry.isEnabled === 'function';
+    if (hasPredicate) {
         try {
-            return Boolean(ws.isEnabled());
+            if (!entry.isEnabled(resolvedCtx)) return false;
         } catch (err) {
-            console.error('[workbench/registry] isEnabled check failed for', ws.id, err);
+            console.error('[workbench/registry] isEnabled check failed for', entry.id, err);
             return false;
         }
+    } else if (entry.isEnabled === false) {
+        return false;
     }
-    return ws.isEnabled !== false;
+    const mode = uiMode === 'simple' || uiMode === 'advanced'
+        ? uiMode
+        : resolveUiMode(resolvedCtx);
+    if (mode === 'simple' && entry.advancedOnly === true) {
+        // 奶人模式下，仅在条目通过 isEnabled(ctx) 显式启用时展示 advancedOnly 条目
+        return hasPredicate;
+    }
+    return true;
+}
+
+export function isWorkspaceEnabled(ws, opts = {}) {
+    return isEntryEnabled(ws, opts);
 }
 
 export function createWorkbenchRegistry() {
@@ -46,9 +100,12 @@ export function createWorkbenchRegistry() {
     const askProviders = new Map();
     const suggestRuleProviders = new Map();
     const listeners = new Set();
+    const uiModeListeners = new Set();
     let seq = 0;
     let openHandler = null;
     let pendingOpen = null;
+    let fallbackUiMode = 'simple';
+    let fallbackEntryMode = 'topbar';
 
     function notify() {
         for (const fn of [...listeners]) {
@@ -58,6 +115,72 @@ export function createWorkbenchRegistry() {
                 console.error('[workbench/registry] subscriber failed', err);
             }
         }
+    }
+
+    function notifyUiMode(next, prev) {
+        for (const fn of [...uiModeListeners]) {
+            try {
+                fn(next, prev);
+            } catch (err) {
+                console.error('[workbench/registry] uiMode listener failed', err);
+            }
+        }
+    }
+
+    function getUiMode(ctx = null) {
+        return resolveUiMode(ctx || defaultGetContext(), fallbackUiMode);
+    }
+
+    function setUiMode(mode, ctx = null) {
+        const resolvedCtx = ctx || defaultGetContext();
+        const prev = getUiMode(resolvedCtx);
+        const next = normalizeUiMode(mode);
+        fallbackUiMode = next;
+        if (resolvedCtx?.extensionSettings && typeof resolvedCtx.extensionSettings === 'object') {
+            const existing = readRawWorkbenchSettings(resolvedCtx);
+            resolvedCtx.extensionSettings[SETTINGS_KEY] = {
+                ...(existing || {}),
+                uiMode: next,
+            };
+            resolvedCtx.saveSettingsDebounced?.();
+        }
+        if (next !== prev) {
+            notifyUiMode(next, prev);
+            notify();
+        }
+        return next;
+    }
+
+    function onUiModeChange(fn) {
+        if (typeof fn !== 'function') {
+            throw new Error('workbench.onUiModeChange: listener must be a function');
+        }
+        uiModeListeners.add(fn);
+        return () => uiModeListeners.delete(fn);
+    }
+
+    function getEntryMode(ctx = null) {
+        return resolveEntryMode(ctx || defaultGetContext(), fallbackEntryMode);
+    }
+
+    function setEntryMode(mode, ctx = null) {
+        const resolvedCtx = ctx || defaultGetContext();
+        const prev = getEntryMode(resolvedCtx);
+        const next = normalizeEntryMode(mode);
+        fallbackEntryMode = next;
+        if (resolvedCtx?.extensionSettings && typeof resolvedCtx.extensionSettings === 'object') {
+            const existing = readRawWorkbenchSettings(resolvedCtx);
+            resolvedCtx.extensionSettings[SETTINGS_KEY] = {
+                ...(existing || {}),
+                entryMode: next,
+                pill: next === 'pill',
+            };
+            resolvedCtx.saveSettingsDebounced?.();
+        }
+        if (next !== prev) {
+            notify();
+        }
+        return next;
     }
 
     function registerInMap(map, def, kind) {
@@ -102,21 +225,27 @@ export function createWorkbenchRegistry() {
         return registerInMap(suggestRuleProviders, providerDef, 'registerSuggestRuleProvider');
     }
 
-    function getWorkspaces({ enabledOnly = false } = {}) {
-        const list = sortEntries(workspaces.values());
-        return enabledOnly ? list.filter(isWorkspaceEnabled) : list;
+    function filterIfNeeded(list, { enabledOnly = false, ctx = null, uiMode = null } = {}) {
+        if (!enabledOnly) return list;
+        const resolvedCtx = ctx || defaultGetContext();
+        const resolvedMode = uiMode === 'simple' || uiMode === 'advanced' ? uiMode : getUiMode(resolvedCtx);
+        return list.filter(entry => isEntryEnabled(entry, { ctx: resolvedCtx, uiMode: resolvedMode }));
     }
 
-    function getIterateTargets() {
-        return sortEntries(iterateTargets.values());
+    function getWorkspaces(opts = {}) {
+        return filterIfNeeded(sortEntries(workspaces.values()), opts);
     }
 
-    function getAskProviders() {
-        return sortEntries(askProviders.values());
+    function getIterateTargets(opts = {}) {
+        return filterIfNeeded(sortEntries(iterateTargets.values()), opts);
     }
 
-    function getSuggestRuleProviders() {
-        return sortEntries(suggestRuleProviders.values());
+    function getAskProviders(opts = {}) {
+        return filterIfNeeded(sortEntries(askProviders.values()), opts);
+    }
+
+    function getSuggestRuleProviders(opts = {}) {
+        return filterIfNeeded(sortEntries(suggestRuleProviders.values()), opts);
     }
 
     function subscribe(fn) {
@@ -165,8 +294,11 @@ export function createWorkbenchRegistry() {
         askProviders.clear();
         suggestRuleProviders.clear();
         listeners.clear();
+        uiModeListeners.clear();
         openHandler = null;
         pendingOpen = null;
+        fallbackUiMode = 'simple';
+        fallbackEntryMode = 'topbar';
     }
 
     return {
@@ -181,6 +313,11 @@ export function createWorkbenchRegistry() {
         getIterateTargets,
         getAskProviders,
         getSuggestRuleProviders,
+        getUiMode,
+        setUiMode,
+        onUiModeChange,
+        getEntryMode,
+        setEntryMode,
         subscribe,
         notify,
         reset,
@@ -199,6 +336,11 @@ export const getWorkspaces = (...args) => defaultRegistry.getWorkspaces(...args)
 export const getIterateTargets = (...args) => defaultRegistry.getIterateTargets(...args);
 export const getAskProviders = (...args) => defaultRegistry.getAskProviders(...args);
 export const getSuggestRuleProviders = (...args) => defaultRegistry.getSuggestRuleProviders(...args);
+export const getUiMode = (...args) => defaultRegistry.getUiMode(...args);
+export const setUiMode = (...args) => defaultRegistry.setUiMode(...args);
+export const onUiModeChange = (...args) => defaultRegistry.onUiModeChange(...args);
+export const getEntryMode = (...args) => defaultRegistry.getEntryMode(...args);
+export const setEntryMode = (...args) => defaultRegistry.setEntryMode(...args);
 export const subscribe = (...args) => defaultRegistry.subscribe(...args);
 export const notify = (...args) => defaultRegistry.notify(...args);
 export const resetRegistry = () => defaultRegistry.reset();

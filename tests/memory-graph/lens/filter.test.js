@@ -1,6 +1,15 @@
 import './_mocks/luker-zh.js';
 import { test, expect } from '@jest/globals';
 import { parseTag, parseTagList, addToList, buildScripts, filterText, inspectText, planWarnings, invalidTokens } from '../../../public/scripts/extensions/memory-graph/lens/filter/tag-filter.js';
+import {
+    MEMORY_FILTER_PRESETS,
+    SIMPLE_FILTER_CHIPS,
+    matchMemoryFilterPreset,
+    applyMemoryFilterPreset,
+    toggleSimpleFilterChip,
+    extractExtraFilterTags,
+    setSimpleFilterExtraTags,
+} from '../../../public/scripts/extensions/memory-graph/lens/simple-presets.js';
 
 const { startTagFilter, readFilterSettings, activePlan, isPromptRule, collapse, depthOf, previewFloor } = await import('../../../public/scripts/extensions/memory-graph/lens/filter/filter-runtime.js');
 
@@ -98,8 +107,13 @@ test('AI diagnosis: bare body never gets a whitelist', () => {
 
 test('filter settings default and active plan', () => {
     const s = readFilterSettings({ extensionSettings: {} });
-    expect(s.enabled).toBe(false);
+    // 新用户未配置过标签过滤时默认开启基础思维链去噪，并保留对显式关闭配置的尊重
+    expect(s.enabled).toBe(true);
+    expect(s.mirrorPrompt).toBe(true);
     expect(s.presets.length).toBe(1);
+    expect(s.presets[0].black).toBe('think, thinking');
+    const disabledCtx = { extensionSettings: { memory_lens: { tagFilter: { enabled: false, active: 'default', presets: [{ id: 'default', black: 'think, thinking', white: '' }] } } } };
+    expect(readFilterSettings(disabledCtx).enabled).toBe(false);
     const ctx = { extensionSettings: { memory_lens: { tagFilter: { enabled: true, active: 'b', presets: [{ id: 'a', black: 'x' }, { id: 'b', black: 'think', white: 'content' }] } } } };
     expect(activePlan(readFilterSettings(ctx))).toEqual({ enabled: true, black: 'think', white: 'content', mirrorPrompt: true });
 });
@@ -148,4 +162,46 @@ test('previewFloor does not mask applyRegex runtime exceptions as missing engine
     } finally {
         stop();
     }
+});
+
+test('simple-mode tag filter presets, chips, and extra tags stay lossless', () => {
+    expect(MEMORY_FILTER_PRESETS.map(p => p.id)).toEqual(['think-only', 'think-and-ui', 'off']);
+    expect(SIMPLE_FILTER_CHIPS.length).toBeGreaterThanOrEqual(6);
+
+    const base = {
+        enabled: true,
+        active: 'default',
+        presets: [{ id: 'default', name: '默认配置', black: 'think, thinking', white: '' }],
+        mirrorPrompt: true,
+    };
+    expect(matchMemoryFilterPreset(base)).toBe('think-only');
+
+    // 切到「思考链 + 状态栏」
+    const uiPreset = applyMemoryFilterPreset('think-and-ui', base);
+    expect(uiPreset.enabled).toBe(true);
+    expect(matchMemoryFilterPreset(uiPreset)).toBe('think-and-ui');
+
+    // 切到「不过滤」只停用，不丢弃原本配置
+    const offPreset = applyMemoryFilterPreset('off', uiPreset);
+    expect(offPreset.enabled).toBe(false);
+    expect(matchMemoryFilterPreset(offPreset)).toBe('off');
+    expect(offPreset.presets[0].black).toContain('statusbar');
+
+    // 点选胶囊加入 statusbar、再点取消；合并额外标签同时保留常用胶囊与白名单
+    const withStatus = toggleSimpleFilterChip(base, 'statusbar');
+    expect(withStatus.presets[0].black).toContain('statusbar');
+    expect(matchMemoryFilterPreset(withStatus)).toBe(null);
+
+    const withWhite = {
+        ...withStatus,
+        presets: [{ ...withStatus.presets[0], white: 'content' }],
+    };
+    const { nextState, invalid } = setSimpleFilterExtraTags(withWhite, 'ooc, <<bad, tips');
+    expect(invalid).toEqual(['<<bad']);
+    expect(nextState.presets[0].black).toContain('think');
+    expect(nextState.presets[0].black).toContain('statusbar');
+    expect(nextState.presets[0].black).toContain('ooc');
+    expect(nextState.presets[0].black).toContain('tips');
+    expect(nextState.presets[0].white).toBe('content');
+    expect(extractExtraFilterTags(nextState.presets[0].black)).toBe('ooc, tips');
 });

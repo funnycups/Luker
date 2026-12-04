@@ -120,6 +120,28 @@ export const TEMPLATES = [
     },
 ];
 
+// 根据题材模板自定义类型的名称与列定义生成清晰实用的结构化提取规范，避免留空导致模型随意乱填
+function buildTemplateExtractionInstructions(def) {
+    const typeName = String(def.label || def.id || '').trim();
+    const intro = String(def.intro || '').trim();
+    const requiredSet = new Set(Array.isArray(def.required) ? def.required : []);
+    const colLines = (Array.isArray(def.columns) ? def.columns : []).map((c) => {
+        const reqTag = requiredSet.has(c.key) ? '（必填）' : '（可选，未明确提及则留空）';
+        const hint = String(c.hint || c.label || '').trim();
+        return `- ${c.key}（${c.label || c.key}）${reqTag}：${hint}`;
+    });
+    const dedupRule = def.latest
+        ? '写入前先核对已有同名节点：若对象已存在则直接编辑更新对应字段，严禁重复创建同名条目。'
+        : '仅在出现值得后续回溯的关键节点时新增条目，跳过琐碎的日常过场。';
+    return [
+        `仅在本轮对话出现明确的「${typeName}」事实或状态变化时写入；默认跳过，不要臆测或记录一次性情绪/闲聊。`,
+        intro ? `定位说明：${intro}` : '',
+        dedupRule,
+        '字段规范：',
+        ...colLines,
+    ].filter(Boolean).join('\n');
+}
+
 /** Converts a template's own type into a memory-graph spec. */
 function toSpec(def) {
     const keys = def.columns.map(c => c.key);
@@ -131,7 +153,7 @@ function toSpec(def) {
         embeddingColumns: keys.slice(),
         level: 'semantic',
         extractHint: def.intro,
-        extractionInstructions: '',
+        extractionInstructions: buildTemplateExtractionInstructions(def),
         extractEveryN: 1,
         keywords: def.keywords.slice(),
         columnHints: Object.fromEntries(def.columns.map(c => [c.key, c.hint])),

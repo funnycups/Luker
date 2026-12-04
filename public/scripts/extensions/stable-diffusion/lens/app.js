@@ -2,15 +2,17 @@
 
 import { h, clear, put } from '../../../lens-shared/util.js';
 import { segmented } from '../../../lens-shared/ui.js';
+import { createSimplePresetsView } from './views/simple-presets-view.js';
 import { createStudioView } from './views/studio-view.js';
 import { createCharactersView } from './views/characters-view.js';
 import { createRunView } from './views/run-view.js';
 import { openCharacterBuilderDialog } from './views/character-builder-dialog.js';
 import { icon } from './icons.js';
 import { i18n } from './i18n.js';
+import { sdSimpleText } from './simple-presets.js';
 
 const STYLE_LINK_ID = 'luker-sd-lens-css';
-const VALID_SUBVIEWS = new Set(['studio', 'characters', 'run']);
+const VALID_SUBVIEWS = new Set(['presets', 'studio', 'characters', 'run']);
 
 export function ensureSdLensStyles(doc = globalThis.document) {
     if (!doc?.head) return;
@@ -33,7 +35,22 @@ export function mountSdLens({
 } = {}) {
     ensureSdLensStyles(container?.ownerDocument || globalThis.document);
 
-    let activeView = VALID_SUBVIEWS.has(opts?.subview) ? opts.subview : 'studio';
+    function resolveUiMode() {
+        const ctx = getContext?.();
+        if (typeof ctx?.workbench?.getUiMode === 'function') {
+            return ctx.workbench.getUiMode() === 'advanced' ? 'advanced' : 'simple';
+        }
+        const stored = ctx?.extensionSettings?.workbench?.uiMode;
+        if (stored === 'simple' || stored === 'advanced') {
+            return stored;
+        }
+        return 'simple';
+    }
+
+    let currentUiMode = resolveUiMode();
+    let activeView = VALID_SUBVIEWS.has(opts?.subview)
+        ? opts.subview
+        : (currentUiMode === 'simple' ? 'presets' : 'studio');
     const root = h('div', {
         class: 'lw-surface sdlens',
         role: 'region',
@@ -87,6 +104,7 @@ export function mountSdLens({
     };
 
     const views = {
+        presets: createSimplePresetsView(app),
         studio: createStudioView(app),
         characters: createCharactersView(app),
         run: createRunView(app),
@@ -94,17 +112,25 @@ export function mountSdLens({
 
     function renderTopBar() {
         clear(topBar);
-        const navOptions = [
-            { value: 'studio', label: i18n('Image Studio'), iconName: 'image', tone: 'sd' },
-            { value: 'characters', label: i18n('Character Archive'), iconName: 'users', dirty: Boolean(views.characters.isDirty?.()) },
-            { value: 'run', label: i18n('Run Traces'), iconName: 'run' },
-        ];
+        const ctx = getContext?.();
+        const isSimple = resolveUiMode() === 'simple';
+        // 奶人版仅展示「画图预设」与「画室」2 个直白中文页签，彻底隐藏角色库与运行轨迹调试页
+        const navOptions = isSimple
+            ? [
+                { value: 'presets', label: sdSimpleText('tabPresets', ctx), iconName: 'spark', tone: 'sd' },
+                { value: 'studio', label: sdSimpleText('tabStudio', ctx), iconName: 'image', tone: 'sd' },
+            ]
+            : [
+                { value: 'studio', label: i18n('Image Studio'), iconName: 'image', tone: 'sd' },
+                { value: 'characters', label: i18n('Character Archive'), iconName: 'users', dirty: Boolean(views.characters.isDirty?.()) },
+                { value: 'run', label: i18n('Run Traces'), iconName: 'run' },
+            ];
         const seg = segmented(navOptions, activeView, (next) => {
             app.switchView(next);
         }, {
             ariaLabel: i18n('Image Generation'),
             renderIcon: icon,
-            iconOnlyMobile: true,
+            iconOnlyMobile: !isSimple,
         });
         const segBtns = seg.querySelectorAll('.lw-seg-btn');
         navOptions.forEach((opt, idx) => {
@@ -114,11 +140,43 @@ export function mountSdLens({
     }
 
     function renderShell(viewOpts = {}) {
+        currentUiMode = resolveUiMode();
         renderTopBar();
         clear(body);
-        const current = views[activeView] || views.studio;
+        const fallbackView = currentUiMode === 'simple' ? views.presets : views.studio;
+        const current = views[activeView] || fallbackView;
         put(body, current.el);
         current.show?.(viewOpts);
+    }
+
+    // 订阅工作台 uiMode 与注册表刷新，实现奶人版 ↔ 高级版实时无缝切换
+    let destroyed = false;
+    const wbUnsubscribes = [];
+    const onWorkbenchChange = () => {
+        if (destroyed) return;
+        const nextMode = resolveUiMode();
+        if (nextMode !== currentUiMode) {
+            currentUiMode = nextMode;
+            if (nextMode === 'simple' && (activeView === 'characters' || activeView === 'run')) {
+                activeView = 'presets';
+            } else if (nextMode === 'advanced' && activeView === 'presets') {
+                activeView = 'studio';
+            }
+            renderShell({});
+            return;
+        }
+        if (activeView === 'presets') {
+            views.presets.show?.();
+        }
+    };
+    const wb = getContext?.()?.workbench;
+    if (typeof wb?.subscribe === 'function') {
+        const unsub = wb.subscribe(onWorkbenchChange);
+        if (typeof unsub === 'function') wbUnsubscribes.push(unsub);
+    }
+    if (typeof wb?.onUiModeChange === 'function') {
+        const unsub = wb.onUiModeChange(onWorkbenchChange);
+        if (typeof unsub === 'function') wbUnsubscribes.push(unsub);
     }
 
     container.appendChild(root);
@@ -126,21 +184,40 @@ export function mountSdLens({
 
     return {
         show(showOpts = {}) {
+            currentUiMode = resolveUiMode();
             if (VALID_SUBVIEWS.has(showOpts?.subview)) {
                 activeView = showOpts.subview;
+            } else if (currentUiMode === 'simple' && (activeView === 'characters' || activeView === 'run')) {
+                activeView = 'presets';
+            } else if (currentUiMode === 'advanced' && activeView === 'presets') {
+                activeView = 'studio';
             }
             renderShell(showOpts || {});
         },
         hide() {},
         update(nextOpts = {}) {
+            currentUiMode = resolveUiMode();
             if (VALID_SUBVIEWS.has(nextOpts?.subview)) {
                 activeView = nextOpts.subview;
+            } else if (currentUiMode === 'simple' && (activeView === 'characters' || activeView === 'run')) {
+                activeView = 'presets';
+            } else if (currentUiMode === 'advanced' && activeView === 'presets') {
+                activeView = 'studio';
             }
             renderShell(nextOpts || {});
         },
         onEscape: () => false,
         unsavedCount: () => (views.characters.isDirty?.() ? 1 : 0),
         destroy() {
+            destroyed = true;
+            for (const unsub of wbUnsubscribes.splice(0)) {
+                try {
+                    unsub?.();
+                } catch {
+                    // 忽略清理异常
+                }
+            }
+            views.presets.destroy?.();
             views.studio.destroy?.();
             views.characters.destroy?.();
             views.run.destroy?.();

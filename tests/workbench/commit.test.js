@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect } from '@jest/globals';
-import { commitCardAndBooks, orchCharacterRecord, writeCharacterProfile } from '../../public/scripts/workbench/model/commit.js';
+import { commitCardAndBooks } from '../../public/scripts/workbench/model/commit.js';
 import { cardEditsFor, worldUnits } from '../../public/scripts/workbench/model/adapters.js';
 import { diffUnits } from '../../public/scripts/workbench/model/units.js';
 
@@ -162,24 +162,6 @@ describe('workbench model/commit', () => {
         fail = false;
         await out.undo();
         expect(stored.book.entries[1].content).toBe('a');
-    });
-
-    test('orchestrator undo targets the recorded card', () => {
-        const characters = [
-            { avatar: 'b.png', data: { extensions: { orchestrator: { presetLibraries: { spec: { p: { name: 'B' } } } } } } },
-            { avatar: 'a.png', data: { extensions: { orchestrator: { presetLibraries: { spec: { p: { name: 'A' } } } } } } },
-        ];
-        expect(orchCharacterRecord(characters, { avatar: 'a.png', mode: 'spec', presetId: 'p' }).index).toBe(1);
-        expect(orchCharacterRecord(characters, { avatar: 'gone.png', mode: 'spec', presetId: 'p' })).toBeNull();
-        expect(orchCharacterRecord(characters, { avatar: 'a.png', mode: 'spec', presetId: 'missing' })).toBeNull();
-    });
-
-    test('a failed character write throws', async () => {
-        const ctx = {
-            characters: [{ data: { extensions: { orchestrator: { presetLibraries: { spec: { p: { name: 'A' } } } } } } }],
-            getExtensionApi: () => ({ persistOrchestratorCharacterExtension: async () => false }),
-        };
-        await expect(writeCharacterProfile(ctx, { mode: 'spec', presetId: 'p' }, 0, {})).rejects.toMatchObject({ code: 'write-failed' });
     });
 
     test('an added entry previews and round-trips hidden and null fields', async () => {

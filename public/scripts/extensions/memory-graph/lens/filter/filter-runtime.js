@@ -37,12 +37,21 @@ const mirrorNamePrefix = () => i18n('Memory Lens · Reused · ');
 export function readFilterSettings(ctx) {
     const all = ctx?.extensionSettings || {};
     const raw = all[SETTINGS_KEY]?.tagFilter;
-    const presets = Array.isArray(raw?.presets) ? raw.presets.filter(p => p && p.id) : [];
-    if (!presets.length) presets.push({ id: 'default', name: i18n('Default profile'), black: '', white: '' });
-    const active = presets.some(p => p.id === raw?.active) ? raw.active : presets[0].id;
-    // mirrorPrompt: also run the user's prompt-only rules (e.g. a preset's
-    // thinking remover) where memory-graph reads. On unless turned off.
-    return { enabled: Boolean(raw?.enabled), active, presets, mirrorPrompt: raw?.mirrorPrompt !== false };
+    // 新用户未配置过标签过滤时，默认开启基础思维链过滤并镜像主提示去噪规则；若老用户已有显式配置则完全尊重其开关状态
+    if (!raw || typeof raw !== 'object') {
+        return {
+            enabled: true,
+            active: 'default',
+            presets: [{ id: 'default', name: i18n('Default profile'), black: 'think, thinking', white: '' }],
+            mirrorPrompt: true,
+        };
+    }
+    const presets = Array.isArray(raw.presets) ? raw.presets.filter(p => p && p.id) : [];
+    if (!presets.length) presets.push({ id: 'default', name: i18n('Default profile'), black: 'think, thinking', white: '' });
+    const active = presets.some(p => p.id === raw.active) ? raw.active : presets[0].id;
+    const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : true;
+    // mirrorPrompt: 同时把用户的主提示专用去噪正则镜像到插件请求通道，除非显式关闭
+    return { enabled, active, presets, mirrorPrompt: raw.mirrorPrompt !== false };
 }
 
 export function activePlan(settings) {

@@ -336,6 +336,12 @@ const WORKBENCH_API = Object.freeze({
     getAskProviders: WORKBENCH_REGISTRY.getAskProviders,
     getSuggestRuleProviders: WORKBENCH_REGISTRY.getSuggestRuleProviders,
     subscribe: WORKBENCH_REGISTRY.subscribe,
+    notify: (...args) => WORKBENCH_REGISTRY.notify?.(...args),
+    getUiMode: (...args) => WORKBENCH_REGISTRY.getUiMode?.(...args) ?? 'simple',
+    setUiMode: (...args) => WORKBENCH_REGISTRY.setUiMode?.(...args),
+    onUiModeChange: (...args) => WORKBENCH_REGISTRY.onUiModeChange?.(...args) ?? (() => {}),
+    getEntryMode: (...args) => WORKBENCH_REGISTRY.getEntryMode?.(...args) ?? 'topbar',
+    setEntryMode: (...args) => WORKBENCH_REGISTRY.setEntryMode?.(...args),
 });
 
 const ACTIVITY_GUARD_API = Object.freeze({
@@ -2059,6 +2065,114 @@ function buildOpenAIContextNamespace() {
     return namespace;
 }
 
+/**
+ * 统一解析后台辅助任务（auxiliary）与主笔任务（main）的模型连接与提示词预设。
+ *
+ * - role === 'auxiliary'：按「单任务覆写 → 插件默认 → 回退项 → 全局后台打杂模型 → 当前主对话」解析连接；
+ *   预设按「单任务覆写 → 插件默认 → 回退项 → 全局后台预设覆写 → 官方内置预设（默认 plugin-only）」解析，彻底避免留空误吃主 RP 预设。
+ * - role === 'main'：按「单任务覆写 → 插件默认 → 当前主对话（或指定的 defaultBuiltin）」解析，不吃全局后台打杂模型。
+ *
+ * @param {object} [options]
+ * @param {'auxiliary'|'main'} [options.role='auxiliary']
+ * @param {string} [options.ownConnection='']
+ * @param {string} [options.ownPreset='']
+ * @param {string} [options.pluginConnection='']
+ * @param {string} [options.pluginPreset='']
+ * @param {string} [options.fallbackConnection='']
+ * @param {string} [options.fallbackPreset='']
+ * @param {string} [options.defaultBuiltin]
+ * @returns {{ apiPresetName: string, llmPresetName: string, connectionSource: string, presetSource: string }}
+ */
+export function resolveTaskAi({
+    role = 'auxiliary',
+    ownConnection = '',
+    ownPreset = '',
+    pluginConnection = '',
+    pluginPreset = '',
+    fallbackConnection = '',
+    fallbackPreset = '',
+    defaultBuiltin,
+} = {}) {
+    const ownConn = cleanText(ownConnection);
+    const pluginConn = cleanText(pluginConnection);
+    const fbConn = cleanText(fallbackConnection);
+    const ownPre = cleanText(ownPreset);
+    const pluginPre = cleanText(pluginPreset);
+    const fbPre = cleanText(fallbackPreset);
+    const resolveExplicitPreset = (raw, fallbackId = BUILTIN_PRESET_IDS.pluginOnly) => (
+        isCurrentPresetSentinel(raw)
+            ? ''
+            : resolvePluginPresetRef(raw, { defaultBuiltin: fallbackId })
+    );
+
+    if (role === 'main') {
+        const mainDefaultBuiltin = cleanText(defaultBuiltin);
+        const mainFallbackId = mainDefaultBuiltin || BUILTIN_PRESET_IDS.agentDirector;
+        let apiPresetName = '';
+        let connectionSource = 'main';
+        if (ownConn) {
+            apiPresetName = ownConn;
+            connectionSource = 'own';
+        } else if (pluginConn) {
+            apiPresetName = pluginConn;
+            connectionSource = 'plugin';
+        }
+
+        let llmPresetName = mainDefaultBuiltin
+            ? resolvePluginPresetRef('', { defaultBuiltin: mainDefaultBuiltin })
+            : '';
+        let presetSource = mainDefaultBuiltin ? 'builtin' : 'main';
+        if (ownPre) {
+            llmPresetName = resolveExplicitPreset(ownPre, mainFallbackId);
+            presetSource = 'own';
+        } else if (pluginPre) {
+            llmPresetName = resolveExplicitPreset(pluginPre, mainFallbackId);
+            presetSource = 'plugin';
+        }
+
+        return { apiPresetName, llmPresetName, connectionSource, presetSource };
+    }
+
+    const cm = extension_settings?.connectionManager;
+    const globalConn = cleanText(cm?.auxiliaryProfile);
+    const globalPre = cleanText(cm?.auxiliaryPreset);
+    const auxDefaultBuiltin = cleanText(defaultBuiltin) || BUILTIN_PRESET_IDS.pluginOnly;
+
+    let apiPresetName = '';
+    let connectionSource = 'main';
+    if (ownConn) {
+        apiPresetName = ownConn;
+        connectionSource = 'own';
+    } else if (pluginConn) {
+        apiPresetName = pluginConn;
+        connectionSource = 'plugin';
+    } else if (fbConn) {
+        apiPresetName = fbConn;
+        connectionSource = 'fallback';
+    } else if (globalConn) {
+        apiPresetName = globalConn;
+        connectionSource = 'global';
+    }
+
+    let llmPresetName = resolvePluginPresetRef('', { defaultBuiltin: auxDefaultBuiltin });
+    let presetSource = 'builtin';
+    if (ownPre) {
+        llmPresetName = resolveExplicitPreset(ownPre, auxDefaultBuiltin);
+        presetSource = 'own';
+    } else if (pluginPre) {
+        llmPresetName = resolveExplicitPreset(pluginPre, auxDefaultBuiltin);
+        presetSource = 'plugin';
+    } else if (fbPre) {
+        llmPresetName = resolveExplicitPreset(fbPre, auxDefaultBuiltin);
+        presetSource = 'fallback';
+    } else if (globalPre) {
+        llmPresetName = resolveExplicitPreset(globalPre, auxDefaultBuiltin);
+        presetSource = 'global';
+    }
+
+    return { apiPresetName, llmPresetName, connectionSource, presetSource };
+}
+
 export function getContext() {
     return {
         accountStorage,
@@ -2143,6 +2257,7 @@ export function getContext() {
         generateTask,
         generateTaskStream,
         GenerateTaskError,
+        resolveTaskAi,
         // Read `stream_openai` from the named chat-completion preset
         // (fallback: the currently selected preset). Plugins use this to
         // decide whether to consume chunk deltas — i.e. pick between

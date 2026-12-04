@@ -14,10 +14,12 @@ import {
     emptyState as sharedEmptyState,
     selectInput,
     formField,
+    confirmDialog,
+    promptDialog,
 } from '../../../../lens-shared/ui.js';
 import { icon } from '../icons.js';
 
-export { selectInput, formField };
+export { selectInput, formField, confirmDialog, promptDialog };
 
 function translateTokenClasses(className, map) {
     const extra = [];

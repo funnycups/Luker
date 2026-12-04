@@ -33,6 +33,7 @@ import {
     addStoreCommitListener,
     removeStoreCommitListener,
     findAffectedAssistantSeqFromMessageIndex,
+    getSettings,
 } from './main.js';
 import { getMemoryGraphReadApi, toInjectionStateView } from './read-api.js';
 import { getMemoryGraphWriteApi } from './write-api.js';
@@ -44,6 +45,17 @@ import {
     persistCharacterAdvancedOverride,
     removeCharacterAdvancedOverride,
 } from './character-overrides.js';
+
+// 未开启记忆图时拦截外部会话写入，防止被编排器等扩展在关闭状态下越权落盘
+function assertMemoryGraphWriteEnabled(context, method) {
+    const mgSettings = context?.extensionSettings?.memory_graph ?? getSettings?.();
+    if (!mgSettings?.enabled) {
+        const err = new Error(`memory-graph ${method}: memory-graph is disabled. Enable Memory Graph in settings before writing.`);
+        err.code = 'MEMORY_DISABLED';
+        err.hint = 'Memory-graph is disabled. Enable Memory Graph before writing.';
+        throw err;
+    }
+}
 
 export async function openSession(context) {
     if (!context || typeof context !== 'object') return null;
@@ -66,6 +78,10 @@ export async function openSession(context) {
             beforeStore = structuredClone(currentStore);
         },
     });
+    const guardedWrite = (method, fn) => async (input) => {
+        assertMemoryGraphWriteEnabled(context, method);
+        return await fn(input);
+    };
     // Curated surface for the agent / third-party consumer. The 16 methods
     // below are the recall + write hot path. Lower-level read accessors
     // (listNodes, getNode, listEdges, getNeighbors, projectEdges, injection
@@ -83,16 +99,14 @@ export async function openSession(context) {
         vectorSearch: (opts) => read.vectorSearch(opts),
         findByName: (opts) => read.findByName(opts),
         compactionCandidates: (opts) => read.compactionCandidates(opts),
-        // Write — each method awaits its `onCommit` flush, so callers that
-        // `await session.X(...)` are guaranteed the change is persisted by
-        // the time the promise resolves.
-        createNode: (op) => write.createNode(op),
-        editNode: (op) => write.editNode(op),
-        deleteNode: (op) => write.deleteNode(op),
-        upsertLinks: (op) => write.upsertLinks(op),
-        deleteLinks: (op) => write.deleteLinks(op),
-        compactNodes: (op) => write.compactNodes(op),
-        applyExtractionBatch: (input) => write.applyExtractionBatch(input),
+        // Write — 每次写入前均校验记忆图总开关已启用，并等待 onCommit 持久化落地
+        createNode: guardedWrite('createNode', (op) => write.createNode(op)),
+        editNode: guardedWrite('editNode', (op) => write.editNode(op)),
+        deleteNode: guardedWrite('deleteNode', (op) => write.deleteNode(op)),
+        upsertLinks: guardedWrite('upsertLinks', (op) => write.upsertLinks(op)),
+        deleteLinks: guardedWrite('deleteLinks', (op) => write.deleteLinks(op)),
+        compactNodes: guardedWrite('compactNodes', (op) => write.compactNodes(op)),
+        applyExtractionBatch: guardedWrite('applyExtractionBatch', (input) => write.applyExtractionBatch(input)),
     });
 }
 

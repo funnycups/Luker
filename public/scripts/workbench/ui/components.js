@@ -10,8 +10,12 @@ import {
     checkRow as sharedCheckRow,
     segmented as sharedSegmented,
     selectInput,
+    confirmDialog,
+    promptDialog,
 } from '../../lens-shared/ui.js';
 import { icon } from '../icons.js';
+
+export { confirmDialog, promptDialog };
 
 const TONE_KEYS = {
     memory: 'Memory graph',
@@ -44,6 +48,7 @@ export function button(label, onClick, {
     small = false,
     disabled = false,
     title = '',
+    ariaLabel = '',
 } = {}) {
     return sharedButton(label, onClick, {
         iconName,
@@ -54,6 +59,7 @@ export function button(label, onClick, {
         small,
         disabled,
         title,
+        ariaLabel,
         renderIcon: icon,
     });
 }
@@ -119,4 +125,162 @@ export function sectionTitle(text, extra = null) {
 
 export function loading(text = i18n('Reading data…')) {
     return h('div', { class: 'wb-loading' }, h('span', { class: 'wb-spinner', 'aria-hidden': 'true' }), h('span', { text }));
+}
+
+/**
+ * 奶人版统一 4 页签顶部导航条（高级版下自动返回 null）。
+ * @param {object} app
+ * @param {'simple'|'ask'|'hist'|'api'} activeId
+ */
+export function simpleNavBar(app, activeId) {
+    const isSimple = typeof app?.uiMode === 'function' ? app.uiMode() === 'simple' : false;
+    if (!isSimple) return null;
+    const options = [
+        { value: 'simple', label: i18n('Out-of-the-box'), iconName: 'home' },
+        { value: 'ask', label: i18n('Q&A Assistant'), iconName: 'ask' },
+        { value: 'hist', label: i18n('Backups & History'), iconName: 'history' },
+        { value: 'api', label: i18n('API & Feature Presets'), shortLabel: i18n('API & Presets'), iconName: 'plug' },
+    ];
+    const seg = segmented(options, activeId, (v) => {
+        if (v && v !== activeId) app.go?.(v);
+    }, { ariaLabel: i18n('Simple mode navigation'), className: 'wb-sh-nav-seg' });
+    return h('div', { class: 'wb-sh-nav', dataset: { simpleNav: 'true' } }, attachShortLabels(seg, options));
+}
+
+/**
+ * 给分段按钮补一个窄屏用的缩写标签（CSS 在 is-compact 下切换显示），避免长标签被截成省略号。
+ * @param {HTMLElement} seg segmented() 的返回值
+ * @param {{ label: string, shortLabel?: string, hidden?: boolean }[]} options 与 segmented() 相同的选项
+ */
+function attachShortLabels(seg, options) {
+    const visible = options.filter(o => !o.hidden);
+    const btns = seg?.querySelectorAll?.('.lw-seg-btn') || [];
+    visible.forEach((o, i) => {
+        const btn = btns[i];
+        if (!btn || !o.shortLabel || o.shortLabel === o.label) return;
+        btn.classList.add('has-short-label');
+        if (!btn.getAttribute('title')) btn.setAttribute('title', o.label);
+        btn.querySelector('.lw-seg-label')?.after(h('span', { class: 'lw-seg-label-short', text: o.shortLabel, 'aria-hidden': 'true' }));
+    });
+    return seg;
+}
+
+function detectHelpDialogTheme(doc = globalThis.document) {
+    const host = doc?.querySelector?.('.wbench[data-theme]');
+    const raw = host?.getAttribute?.('data-theme');
+    if (raw === 'light' || raw === 'dark') return raw;
+    return globalThis.matchMedia?.('(prefers-color-scheme: light)')?.matches ? 'light' : 'dark';
+}
+
+/**
+ * 精致紧凑的 `?` 帮助按钮：点击后弹出原生 `<dialog>` 展示新手说明，消除标题下和控件下的冗余小字堆砌。
+ * @param {string | (() => string)} title
+ * @param {Array<string | { label?: string, text: string }> | (() => Array<string | { label?: string, text: string }>)} items
+ */
+export function helpButton(title, items) {
+    const resolveTitle = () => (typeof title === 'function' ? title() : String(title || ''));
+    const resolveItems = () => {
+        const raw = typeof items === 'function' ? items() : items;
+        return Array.isArray(raw) ? raw.filter(Boolean) : [];
+    };
+
+    const initialLabel = resolveTitle();
+    return h('button', {
+        type: 'button',
+        class: 'wb-help-btn',
+        'aria-label': initialLabel,
+        title: initialLabel,
+        onClick: (event) => {
+            event.stopPropagation();
+            const triggerEl = event.currentTarget;
+            const doc = triggerEl?.ownerDocument || globalThis.document;
+            if (!doc?.body) return;
+
+            for (const existing of doc.querySelectorAll('dialog.wb-help-dialog')) {
+                try {
+                    if (typeof existing.close === 'function' && existing.open) existing.close();
+                } catch { /* ignore */ }
+                existing.remove();
+            }
+
+            const dlgTitle = resolveTitle();
+            const listItems = resolveItems();
+            const dlg = h('dialog', {
+                class: 'wb-help-dialog lw-surface',
+                dataset: { theme: detectHelpDialogTheme(doc) },
+                'aria-label': dlgTitle,
+            });
+
+            let closed = false;
+            const close = ({ restoreFocus = true } = {}) => {
+                if (closed) return;
+                closed = true;
+                try {
+                    if (typeof dlg.close === 'function' && dlg.open) dlg.close();
+                } catch { /* ignore */ }
+                dlg.remove();
+                if (restoreFocus && triggerEl?.isConnected && typeof triggerEl.focus === 'function') {
+                    try {
+                        triggerEl.focus({ preventScroll: true });
+                    } catch {
+                        triggerEl.focus();
+                    }
+                }
+            };
+
+            const closeBtn = iconButton('x', i18n('Close'), () => close(), {
+                className: 'wb-help-close',
+                size: 15,
+            });
+
+            const head = h('header', { class: 'wb-help-head' },
+                h('div', { class: 'wb-help-title-wrap' },
+                    h('span', { class: 'wb-help-mark', 'aria-hidden': 'true' }, icon('info', { size: 15 })),
+                    h('h3', { class: 'wb-help-title', text: dlgTitle })),
+                closeBtn);
+
+            const body = h('ul', { class: 'wb-help-list' }, listItems.map((entry) => {
+                if (typeof entry === 'string') {
+                    return h('li', { class: 'wb-help-item' }, h('span', { class: 'wb-help-text', text: entry }));
+                }
+                return h('li', { class: 'wb-help-item' },
+                    entry.label ? h('b', { class: 'wb-help-label', text: entry.label }) : null,
+                    h('span', { class: 'wb-help-text', text: String(entry.text || '') }));
+            }));
+
+            dlg.append(head, body);
+            dlg.addEventListener('click', (e) => {
+                if (e.target === dlg) close();
+            });
+            dlg.addEventListener('cancel', (e) => {
+                e.preventDefault();
+                close();
+            });
+            dlg.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    close();
+                }
+            });
+
+            doc.body.appendChild(dlg);
+            if (typeof dlg.showModal === 'function') {
+                try {
+                    dlg.showModal();
+                } catch {
+                    dlg.setAttribute('open', '');
+                }
+            } else {
+                dlg.setAttribute('open', '');
+            }
+            if (typeof closeBtn?.focus === 'function') {
+                try {
+                    closeBtn.focus({ preventScroll: true });
+                } catch {
+                    closeBtn.focus();
+                }
+            }
+        },
+    }, '?');
 }

@@ -52,64 +52,6 @@ import {
     uploadChatAttachments,
 } from '../../lib/chat-attachments-store.js';
 
-const DEFAULT_CHIPS = {
-    memory: () => [
-        i18n('Why was something that should be remembered not recalled'),
-        i18n('Create a new memory type'),
-        i18n('What to do about high always-on injection'),
-        i18n('Make the field descriptions clearer'),
-    ],
-    orch: () => [
-        i18n('What was slow in the last run'),
-        i18n('Can this agent\'s prompt be shorter'),
-        i18n('Make the reviewer stricter'),
-        i18n('Give the slowest agent a faster connection'),
-    ],
-    preset: () => [
-        i18n('Find contradicting requirements'),
-        i18n('Trim the style entries'),
-        i18n('Replies are too long — what should change'),
-        i18n('This reply is out of character — check the preset'),
-    ],
-    card: () => [
-        i18n('This reply is not like her — find out why'),
-        i18n('Tighten the description and remove repetition'),
-        i18n('Add some example dialogue'),
-        i18n('Check the world books for conflicts'),
-    ],
-    world: () => [
-        i18n('Find contradicting or duplicate entries'),
-        i18n('Why did this entry not trigger'),
-        i18n('Add a few keywords'),
-        i18n('Split or trim entries that are too long'),
-    ],
-};
-
-const DEFAULT_SCOPE_NOTE = {
-    memory: {
-        global: () => i18n('Edit the memory structure and settings shared by all characters'),
-        character: () => i18n('Edit only this character\'s own memory structure and settings (created on save if there is none)'),
-    },
-    memory_graph: {
-        chat: () => i18n('Edit the memory nodes and relationships stored in this chat'),
-    },
-    orch: {
-        global: () => i18n('Edit the orchestration profile shared by all characters'),
-        character: () => i18n('Edit only this character\'s own orchestration profile'),
-    },
-    preset: {
-        global: () => i18n('Presets are not per character — this edits the selected preset'),
-        preset: () => i18n('Presets are not per character — this edits the selected preset'),
-    },
-    card: {
-        character: () => i18n('Edit this character\'s card and bound world books'),
-    },
-    world: {
-        global: () => i18n('Edit globally active world books (affects all chats)'),
-        character: () => i18n('Edit this character\'s main book, extra books and the books bound to this chat'),
-    },
-};
-
 const SCOPE_ORDER = ['character', 'preset', 'chat', 'global'];
 
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
@@ -320,12 +262,16 @@ export function createIteratePage(app) {
 
     const getCtx = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
     const hasNativeContext = () => typeof globalThis.Luker?.getContext === 'function' || Boolean(globalThis.lukerContext);
+    const isSimpleMode = () => app.uiMode?.() === 'simple';
+    const effectiveReviewChanges = () => (isSimpleMode() ? true : app.settings().reviewChanges !== false);
     const getTargets = () => app.iterateTargets?.() || [];
+    const getAllTargets = () => app.iterateTargets?.({ enabledOnly: false }) || getTargets();
     const targetById = (id) => (id ? getTargets().find(t => t.id === id) || null : null);
+    const targetTone = (id) => getAllTargets().find(t => t.id === id)?.tone || id || 'other';
     const selectDefaultTarget = () => targetById(ws) || getTargets()[0] || null;
     const targetLabel = (t) => (typeof t?.label === 'function' ? t.label() : String(t?.label || t?.id || ''));
     const targetName = (id = ws) => {
-        const t = targetById(id);
+        const t = getAllTargets().find(x => x.id === id) || targetById(id);
         return t ? targetLabel(t) : String(id || '');
     };
     const charName = () => app.snapshot()?.card?.name || app.snapshot()?.chat?.character?.name || '';
@@ -426,8 +372,7 @@ export function createIteratePage(app) {
             const v = t.scopeNotes[s];
             return typeof v === 'function' ? String(v() || '') : String(v || '');
         }
-        const fallback = DEFAULT_SCOPE_NOTE[t.id]?.[s];
-        return typeof fallback === 'function' ? fallback() : '';
+        return '';
     }
 
     const disabled = () => {
@@ -533,7 +478,7 @@ export function createIteratePage(app) {
                             'aria-current': String(s.id === session?.id),
                             onClick: () => openSession(s.id),
                         },
-                        dot(targetById(s.ws)?.tone || (s.ws === 'memory_graph' ? 'memory' : s.ws) || 'other'),
+                        dot(targetTone(s.ws)),
                         h('span', { class: 'wb-sess-main' },
                             h('span', { class: 'wb-sess-t', text: s.title }),
                             h('span', { class: 'wb-sess-m' },
@@ -712,6 +657,7 @@ export function createIteratePage(app) {
                 live,
                 scope,
                 settings: app.settings(),
+                uiMode: app.uiMode?.(),
                 onReload: () => reloadCurrentWork(),
             });
             if (node instanceof Node) {
@@ -876,6 +822,11 @@ export function createIteratePage(app) {
                     ws = v;
                     userPickedScope = false;
                     session = null;
+                    const nextTarget = targetById(v);
+                    if (nextTarget && typeof nextTarget.applyLaunch === 'function') {
+                        try { nextTarget.applyLaunch({}); } catch { /* ignore */ }
+                    }
+                    work.delete(keyOf(v, 'global'));
                     fixScope();
                     activeScopeKey = currentScopeKey();
                     paintAll();
@@ -892,6 +843,10 @@ export function createIteratePage(app) {
                     scope = v;
                     userPickedScope = true;
                     session = null;
+                    if (t && typeof t.applyLaunch === 'function') {
+                        try { t.applyLaunch({}); } catch { /* ignore */ }
+                    }
+                    work.delete(keyOf(ws, 'global'));
                     activeScopeKey = currentScopeKey();
                     paintAll();
                     void refreshSessions();
@@ -1309,7 +1264,7 @@ export function createIteratePage(app) {
             turn.reasoning ? h('details', { class: 'wb-sent' },
                 h('summary', null, icon('info', { size: 12 }), h('span', { text: i18n('Reasoning') })),
                 h('pre', { class: 'wb-prompt-text', text: turn.reasoning })) : null,
-            toolTraceBlock(turn.toolCalls),
+            isSimpleMode() ? null : toolTraceBlock(turn.toolCalls),
             turn.error ? h('div', { class: 'wb-msg-error', text: turn.error }) : turn.text ? renderMarkdown(turn.text) : null);
 
         const last = index === session.turns.length - 1;
@@ -1342,7 +1297,7 @@ export function createIteratePage(app) {
                 changes,
                 state: turn.state || 'pending',
                 target: turn.target || '',
-                note: app.settings().reviewChanges !== false ? '' : i18n('Applied automatically. You can undo it in Change history'),
+                note: effectiveReviewChanges() ? '' : i18n('Applied automatically. You can undo it in Change history'),
                 onApply: (keys) => apply(owner, index, keys),
                 onDiscard: () => discard(owner, index),
                 onUndo: turn.historyId && app.history.canUndo(turn.historyId) ? () => undoTurn(owner, index) : null,
@@ -1357,7 +1312,7 @@ export function createIteratePage(app) {
         clear(chips);
         const t = selectDefaultTarget();
         const chipList = t
-            ? (typeof t.chips === 'function' ? t.chips() : (Array.isArray(t.chips) ? t.chips : (DEFAULT_CHIPS[t.id]?.() || [])))
+            ? (typeof t.chips === 'function' ? t.chips() : (Array.isArray(t.chips) ? t.chips : []))
             : [];
         put(chips, chipList.map(c => h('button', { type: 'button', class: 'wb-chip', onClick: () => { input.value = c; grow(); input.focus({ preventScroll: true }); } }, c)));
         clear(opts);
@@ -1365,7 +1320,7 @@ export function createIteratePage(app) {
         const busy = currentBusy();
         put(opts,
             checkRow({ checked: withReply, label: i18n('Include the latest reply'), onChange: (v) => { withReply = v; } }),
-            checkRow({
+            isSimpleMode() ? null : checkRow({
                 checked: s.reviewChanges === false,
                 label: i18n('Apply automatically'),
                 onChange: (v) => {
@@ -1700,7 +1655,7 @@ export function createIteratePage(app) {
                 turns: [...latest.turns, turn],
                 ...(nextMessages ? { messages: nextMessages } : {}),
             });
-            if (turn.changes?.length && app.settings().reviewChanges === false && updatedSession) {
+            if (turn.changes?.length && !effectiveReviewChanges() && updatedSession) {
                 await apply(ownerId, updatedSession.turns.length - 1, turn.changes.map(c => c.key));
             }
             return { persisted: turnPersisted };
@@ -2349,6 +2304,19 @@ export function createIteratePage(app) {
                 } else if (o.autoSend && seed) {
                     session = null;
                 }
+                const launchTarget = targetById(ws) || selectDefaultTarget();
+                if (launchTarget && typeof launchTarget.applyLaunch === 'function') {
+                    if (pendingLaunch) {
+                        try { launchTarget.applyLaunch(pendingLaunch); } catch (err) {
+                            console.warn('[workbench/iterate] applyLaunch failed:', err);
+                        }
+                        pendingLaunch = null;
+                        work.delete(keyOf(launchTarget.id, 'global'));
+                    } else if (o.ws && !o.sessionId) {
+                        try { launchTarget.applyLaunch({}); } catch { /* ignore */ }
+                        work.delete(keyOf(launchTarget.id, 'global'));
+                    }
+                }
                 activeScopeKey = currentScopeKey();
                 do {
                     pendingSnapshotDuringShow = false;
@@ -2453,6 +2421,12 @@ export function createIteratePage(app) {
                 paintAll({ scroll: activeScopeKey !== prevKey ? 'bottom' : 'preserve' });
                 void refreshSessions();
             });
+        },
+        onUiModeChange() {
+            if (!isVisible()) return;
+            paintHead();
+            paintBody();
+            paintOpts();
         },
         pendingCount: () => recentSessions.reduce((n, s) => n + (pendingOf(s) ? 1 : 0), 0),
         pendingInfo() {

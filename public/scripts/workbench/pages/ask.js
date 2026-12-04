@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Ask: read-only Q&A over Luker's data. Left: what it can see (live counts).
-// Right: the conversation. Each answer shows what was read and roughly how
-// much went to the model; the fix button hands the finding to AI iteration.
+// Ask: Luker 原生工作台诊断与辅助配置助手「问问」。
+// 支持「可提议修改 / 仅只读」切换：开启可提议修改时，模型通过 wb_propose_changes
+// 生成结构化待确认修改卡片，用户勾选点击确认后才真正写入并自动留存快照备份与一键撤回。
 // In-flight runs are isolated by runId / sessionId so switching sessions
 // mid-flight never bleeds progress or stop controls across sessions.
 
@@ -10,10 +10,20 @@ import { i18n, i18nFormat } from '../i18n.js';
 import { h, put, clear, formatTokens, relativeTime, copyText } from '../../lens-shared/util.js';
 import { confirmDialog } from '../../lens-shared/ui.js';
 import { icon } from '../icons.js';
-import { button, iconButton, checkRow, msgActions } from '../ui/components.js';
+import {
+    button,
+    iconButton,
+    checkRow,
+    helpButton,
+    msgActions,
+    pillTag,
+    segmented,
+    simpleNavBar,
+} from '../ui/components.js';
 import { createChatScrollController } from '../ui/chat-scroll.js';
 import { renderMarkdown } from '../ui/markdown.js';
 import { runAsk, readsSummary, buildAskHistory } from '../model/ask.js';
+import { describeAskAction, executeAskActions } from '../model/ask-actions.js';
 import { finishOverview } from '../model/requests.js';
 import { titleFrom, toSessionSummary } from '../model/sessions.js';
 import { withActivityLease } from '../../activity-guard.js';
@@ -39,6 +49,14 @@ const CHIP_KEYS = [
     'Why did world book or variables not work',
     'Which extension uses the most tokens',
     'Write a bug report for me with the debug info',
+];
+
+const SIMPLE_EDIT_CHIP_KEYS = [
+    'Help me set up long story memory and filter status bars',
+    'Turn on free web search for me',
+    'Why was this reply written this way',
+    'Why did world book or variables not work',
+    'Why did that error happen',
 ];
 
 const WS_NAME_KEYS = {
@@ -71,11 +89,17 @@ function scopeKey(scope) {
 
 export function createAskPage(app) {
     const store = app.sessions;
+    const navSlot = h('div', { class: 'wb-ask-nav-slot', hidden: true });
     const side = h('aside', { class: 'wb-src' });
     const chatHead = h('div', { class: 'wb-chat-head' });
     const body = h('div', { class: 'wb-chat-body' });
     const bodyScroll = createChatScrollController(body);
-    const input = h('textarea', { class: 'wb-input', rows: 1, placeholder: i18n('Ask anything, for example: why did she suddenly forget yesterday?'), 'aria-label': i18n('Q&A') });
+    const input = h('textarea', {
+        class: 'wb-input',
+        rows: 1,
+        placeholder: i18n('Ask anything, for example: why did she suddenly forget yesterday?'),
+        'aria-label': i18n('Q&A'),
+    });
     const sendBtn = button(i18n('Send'), () => send(), { iconName: 'send', className: 'is-primary wb-send' });
     const chipsRow = h('div', { class: 'wb-chips' });
     const opts = h('div', { class: 'wb-composer-opts' });
@@ -94,17 +118,52 @@ export function createAskPage(app) {
         opts,
     );
     const chat = h('section', { class: 'wb-chat' }, chatHead, body, composer);
-    const el = h('div', { class: 'wb-page is-split' }, side, chat);
+    const splitWrap = h('div', { class: 'wb-ask-split is-split' }, side, chat);
+    const el = h('div', { class: 'wb-page wb-ask-page' }, navSlot, splitWrap);
+
+    const isSimpleMode = () => (typeof app.uiMode === 'function' ? app.uiMode() === 'simple' : false);
+    const isAllowEdits = () => app.settings?.()?.ask?.allowEdits !== false;
+
+    function syncInputPlaceholder() {
+        input.placeholder = isAllowEdits()
+            ? i18n('Ask anything or tell me what to configure, e.g. filter status bars or enable memory…')
+            : i18n('Ask anything, for example: why did she suddenly forget yesterday?');
+    }
+
+    function paintTopNav() {
+        clear(navSlot);
+        const nav = simpleNavBar(app, 'ask');
+        navSlot.hidden = !nav;
+        if (nav) put(navSlot, nav);
+    }
+
+    function activeChipLabels() {
+        if (isAllowEdits() && isSimpleMode()) {
+            return SIMPLE_EDIT_CHIP_KEYS.map(i18n);
+        }
+        return chips();
+    }
 
     function paintChips() {
         clear(chipsRow);
-        put(chipsRow, chips().map(c => h('button', { type: 'button', class: 'wb-chip', onClick: () => { input.value = c; grow(); input.focus({ preventScroll: true }); } }, c)));
+        put(chipsRow, activeChipLabels().map(c => h('button', {
+            type: 'button',
+            class: 'wb-chip',
+            onClick: () => {
+                input.value = c;
+                grow();
+                input.focus({ preventScroll: true });
+            },
+        }, c)));
     }
+    syncInputPlaceholder();
     paintChips();
 
     let session = null;
     let recentSessions = [];
     const sessionScopes = new Map();
+    const proposalSelections = new Map();
+    let applyingTurnKey = '';
     let selectionVersion = 0;
     let pendingNewSelection = -1;
     let refreshVersion = 0;
@@ -165,7 +224,8 @@ export function createAskPage(app) {
 
     function currentBusy() {
         return Boolean(
-            (session?.id && (activeRunForSession(session.id) || pendingSessions.has(session.id)))
+            applyingTurnKey
+            || (session?.id && (activeRunForSession(session.id) || pendingSessions.has(session.id)))
             || (!session && pendingNewSelection === selectionVersion),
         );
     }
@@ -223,8 +283,12 @@ export function createAskPage(app) {
 
         put(side,
             h('div', { class: 'wb-src-head' },
-                h('div', { class: 'wb-src-title', text: i18n('What Ask can see') }),
-                h('p', { class: 'wb-note', text: i18n('Everything is read locally, and only what the answer needs goes to the AI.') }),
+                h('div', { class: 'wb-title-with-help' },
+                    h('div', { class: 'wb-src-title', text: i18n('What Ask can see') }),
+                    helpButton(i18n('What Ask can see'), () => [
+                        i18n('Everything is read locally, and only what the answer needs goes to the AI.'),
+                        i18n('API keys and endpoint addresses are stripped automatically when redaction is enabled.'),
+                    ])),
                 sideOpen ? iconButton('x', i18n('Off'), () => { sideOpen = false; paintSide(); }, { className: 'wb-src-close' }) : null),
             h('div', { class: 'wb-src-list' },
                 h('div', { class: 'wb-src-group', text: i18n('Run records') }),
@@ -252,7 +316,9 @@ export function createAskPage(app) {
                 h('div', { class: 'wb-src-group', text: i18n('Installed extensions') }),
                 providerItems,
                 item(i18n('Suggestions'), i18nFormat('${0} suggestion items', app.suggestions().length), 'plugins')),
-            h('div', { class: 'wb-src-foot' }, button(i18n('Adjust in Settings'), () => app.go('settings'), { className: 'is-ghost is-sm' })));
+            !isSimpleMode()
+                ? h('div', { class: 'wb-src-foot' }, button(i18n('Adjust in Settings'), () => app.go('settings'), { className: 'is-ghost is-sm' }))
+                : null);
     }
 
     async function refreshRecent() {
@@ -277,10 +343,34 @@ export function createAskPage(app) {
     function paintHead() {
         clear(chatHead);
         const recent = recentSessions.slice(0, 8);
+        const allowEdits = isAllowEdits();
+        const modeSeg = segmented(
+            [
+                { value: 'edit', label: i18n('Can propose fixes') },
+                { value: 'readonly', label: i18n('Read-only') },
+            ],
+            allowEdits ? 'edit' : 'readonly',
+            (val) => {
+                const nextAllow = val === 'edit';
+                const next = JSON.parse(JSON.stringify(app.settings?.() || {}));
+                next.ask = next.ask || {};
+                next.ask.allowEdits = nextAllow;
+                app.saveSettings?.(next);
+                syncInputPlaceholder();
+                paintChips();
+                paintHead();
+            },
+            { ariaLabel: i18n('Q&A mode'), className: 'is-sm wb-ask-mode-seg' },
+        );
+
         put(chatHead,
             iconButton('list', i18n('What it can see'), () => { sideOpen = true; paintSide(); }, { className: 'wb-src-toggle' }),
             h('span', { class: 'wb-chat-title', text: i18n('Q&A') }),
-            h('span', { class: 'wb-note wb-chat-tag', text: i18n('Read-only — nothing gets changed') }),
+            modeSeg,
+            helpButton(i18n('Q&A mode'), () => [
+                { label: i18n('Can propose fixes:'), text: i18n('The AI never modifies settings silently in the background. It generates a checklist card for you to review — nothing is written until you click Apply, and your old setup is backed up automatically.') },
+                { label: i18n('Read-only:'), text: i18n('Strictly inspects logs, requests, and settings to explain issues without proposing any one-click setting changes.') },
+            ]),
             h('span', { class: 'wb-spacer' }),
             recent.length ? historyMenu(recent) : null,
             session?.id && store ? iconButton('trash', i18n('Delete conversation'), () => { void deleteCurrentSession(); }, {
@@ -316,6 +406,11 @@ export function createAskPage(app) {
             activeRunForSession(id)?.abort?.abort();
             await store.remove(id, sOpts);
             sessionScopes.delete(id);
+            for (const selKey of [...proposalSelections.keys()]) {
+                if (selKey.startsWith(`${id}:`)) {
+                    proposalSelections.delete(selKey);
+                }
+            }
             recentSessions = recentSessions.filter(s => s.id !== id);
             if (session?.id === id) {
                 selectionVersion++;
@@ -375,7 +470,9 @@ export function createAskPage(app) {
                 put(body, h('div', { class: 'wb-empty' },
                     icon('ask', { size: 28 }),
                     h('b', { text: i18n('Ask whatever you want to know') }),
-                    h('div', { text: i18n('For example: "why did this reply take so long", "why did she forget yesterday\'s promise", "which extension uses the most tokens". Ask looks through requests, logs, character cards and the memory graph by itself.') })));
+                    h('div', { text: isAllowEdits()
+                        ? i18n('Ask why a reply behaved strangely, or tell Ask what you want to set up — it inspects your setup and prepares safe one-click fixes.')
+                        : i18n('For example: "why did this reply take so long", "why did she forget yesterday\'s promise", "which extension uses the most tokens". Ask looks through requests, logs, character cards and the memory graph by itself.') })));
             }
             if (session?.forkedFrom) put(body, h('div', { class: 'wb-fork-note', text: i18nFormat('Branched from "${0}"', session.forkedFrom) }));
             turns.forEach((t, i) => put(body, t.role === 'user' ? userBlock(t, i, busy) : answerBlock(t, i, busy)));
@@ -405,11 +502,221 @@ export function createAskPage(app) {
             ]));
     }
 
+    function targetDisplayName(id) {
+        if (!id) return '';
+        const list = app.iterateTargets?.() || [];
+        const hit = list.find(t => t?.id === id);
+        if (hit?.label) return typeof hit.label === 'function' ? hit.label() : String(hit.label);
+        return wsName(id) || String(id);
+    }
+
     function answerText(t) {
-        return t.error || [t.answer, t.fixPrompt ? `\n${i18nFormat('Suggested fix in "${0}": ${1}', wsName(t.suggest), t.fixPrompt)}` : ''].join('').trim();
+        return t.error || [t.answer, t.fixPrompt ? `\n${i18nFormat('Suggested fix in "${0}": ${1}', targetDisplayName(t.suggest), t.fixPrompt)}` : ''].join('').trim();
     }
 
     const getCtx = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+
+    /** 持久化更新指定会话中第 turnIndex 条记录（绑定触发瞬间的会话 ID、作用域与时间戳，防止异步等待期间切会话或重新回答串改）。 */
+    async function persistTurnPatch(targetSessionId, targetScope, fallbackSession, turnIndex, expectedAt, transformTurn) {
+        const matchesTurn = (item) => Boolean(item) && (expectedAt == null || item.at === expectedAt);
+        if (store && targetSessionId) {
+            const existing = await store.get(targetSessionId, targetScope);
+            const baseTurns = existing?.turns || fallbackSession?.turns;
+            if (!Array.isArray(baseTurns) || !matchesTurn(baseTurns[turnIndex])) return null;
+            const nextTurns = baseTurns.map((item, idx) => (idx === turnIndex ? transformTurn(item) : item));
+            const updated = await store.update(targetSessionId, { turns: nextTurns }, targetScope);
+            if (updated) {
+                if (session?.id === targetSessionId) {
+                    session = updated;
+                }
+                const summary = toSessionSummary(updated);
+                const rIdx = recentSessions.findIndex(r => r.id === targetSessionId);
+                if (rIdx >= 0) recentSessions[rIdx] = summary;
+                return updated;
+            }
+            return null;
+        }
+        if (!targetSessionId && session === fallbackSession && Array.isArray(session?.turns) && matchesTurn(session.turns[turnIndex])) {
+            const nextTurns = session.turns.map((item, idx) => (idx === turnIndex ? transformTurn(item) : item));
+            session = { ...session, turns: nextTurns };
+            return session;
+        }
+        return null;
+    }
+
+    function renderProposalBlock(t, turnIndex, busy) {
+        if (!Array.isArray(t.proposedActions) || t.proposedActions.length === 0) return null;
+        const turnKey = `${session?.id || 'local'}:${turnIndex}:${t.at || turnIndex}`;
+        const isApplying = applyingTurnKey === turnKey;
+        const histRecord = t.appliedHistoryId
+            ? (app.history?.list?.() || []).find(e => e.id === t.appliedHistoryId)
+            : null;
+        const undoneInHistory = Boolean(histRecord?.undone);
+
+        if (t.appliedAt && !undoneInHistory) {
+            const appliedCount = Array.isArray(t.appliedLines) && t.appliedLines.length > 0
+                ? t.appliedLines.length
+                : t.proposedActions.length;
+            const canUndo = Boolean(t.appliedHistoryId && app.history?.canUndo?.(t.appliedHistoryId));
+
+            const actionBtn = canUndo
+                ? button(
+                    i18n('Undo fixes'),
+                    async () => {
+                        if (applyingTurnKey) return;
+                        const capturedSession = session;
+                        const capturedSessionId = capturedSession?.id || '';
+                        const capturedScope = scopeOf(capturedSession);
+                        const capturedTurnAt = t.at ?? null;
+                        applyingTurnKey = turnKey;
+                        paintBody({ scroll: 'preserve' });
+                        try {
+                            const runExclusive = typeof app.runExclusiveWrite === 'function'
+                                ? app.runExclusiveWrite
+                                : async (fn) => ({ busy: false, value: await fn() });
+                            const run = await runExclusive(() => app.history.undo(t.appliedHistoryId));
+                            if (run.busy) {
+                                app.toast?.(i18n('Another change is in progress — please wait a moment'), { warn: true });
+                                return;
+                            }
+                            const undoRes = run.value;
+                            if (undoRes === null) return;
+                            await persistTurnPatch(capturedSessionId, capturedScope, capturedSession, turnIndex, capturedTurnAt, (prev) => {
+                                const copy = { ...prev };
+                                delete copy.appliedAt;
+                                delete copy.appliedHistoryId;
+                                delete copy.appliedLines;
+                                return copy;
+                            });
+                            app.toast?.(undoRes?.skipped > 0
+                                ? i18nFormat('Undone · ${0} item(s) changed again later were kept', undoRes.skipped)
+                                : i18n('Undone'));
+                            app.reload?.();
+                        } catch (err) {
+                            app.toast?.(i18nFormat('Could not undo: ${0}', err?.message || err), { error: true });
+                        } finally {
+                            applyingTurnKey = '';
+                            if (el.isConnected) paintBody({ scroll: 'preserve' });
+                        }
+                    },
+                    { iconName: 'undo', small: true, ghost: true, disabled: busy || isApplying, className: 'wb-ask-undo-btn' },
+                )
+                : button(
+                    i18n('Restore in Backups'),
+                    () => app.go?.('hist'),
+                    { iconName: 'history', small: true, ghost: true, className: 'wb-ask-restore-btn' },
+                );
+
+            return h('div', { class: 'wb-ask-prop-applied', dataset: { askProposal: 'applied' } },
+                h('div', { class: 'wb-ask-prop-applied-info' },
+                    h('span', { class: 'wb-ask-prop-ok-icon', 'aria-hidden': 'true' }, icon('check', { size: 14 })),
+                    h('span', { text: i18nFormat('Applied ${0} fix(es) · Undo anytime', appliedCount) })),
+                actionBtn);
+        }
+
+        let selectedIds = proposalSelections.get(turnKey);
+        if (!selectedIds) {
+            selectedIds = new Set(t.proposedActions.map((act, idx) => act.id || `act_${idx + 1}`));
+            proposalSelections.set(turnKey, selectedIds);
+        }
+
+        const liveCtx = getCtx();
+        const applyBtn = button(
+            i18n('Apply selected fixes'),
+            async () => {
+                if (applyingTurnKey || busy) return;
+                const selected = t.proposedActions.filter((act, idx) => selectedIds.has(act.id || `act_${idx + 1}`));
+                if (!selected.length) return;
+                const capturedSession = session;
+                const capturedSessionId = capturedSession?.id || '';
+                const capturedScope = scopeOf(capturedSession);
+                const capturedTurnAt = t.at ?? null;
+                applyingTurnKey = turnKey;
+                paintBody({ scroll: 'preserve' });
+                try {
+                    const runExclusive = typeof app.runExclusiveWrite === 'function'
+                        ? app.runExclusiveWrite
+                        : async (fn) => ({ busy: false, value: await fn() });
+                    const run = await runExclusive(async () => {
+                        app.backups?.ensureAutoBackup?.({ reason: i18n('Before applying Q&A fixes') });
+                        return executeAskActions(selected, getCtx(), { registry: app.registry || null });
+                    });
+                    if (run.busy) {
+                        app.toast?.(i18n('Another change is in progress — please wait a moment'), { warn: true });
+                        return;
+                    }
+                    const res = run.value;
+                    const hasChanges = Array.isArray(res.undoData?.records) && res.undoData.records.length > 0;
+                    const histId = app.history?.record
+                        ? app.history.record({
+                            ws: res.primaryWs,
+                            title: res.appliedLines[0] || i18n('Applied Q&A fixes'),
+                            lines: res.appliedLines,
+                            from: i18n('Q&A'),
+                            ...(hasChanges ? { undoKind: res.undoKind, undoData: res.undoData } : {}),
+                        })
+                        : '';
+                    await persistTurnPatch(capturedSessionId, capturedScope, capturedSession, turnIndex, capturedTurnAt, prev => ({
+                        ...prev,
+                        appliedAt: Date.now(),
+                        appliedLines: res.appliedLines,
+                        appliedHistoryId: histId,
+                    }));
+                    app.toast?.(hasChanges
+                        ? i18n('Fixes applied — undo anytime')
+                        : i18n('No settings needed to change (already up to date)'));
+                    app.reload?.();
+                } catch (err) {
+                    app.toast?.(String(err?.message || err), { error: true });
+                } finally {
+                    applyingTurnKey = '';
+                    if (el.isConnected) paintBody({ scroll: 'preserve' });
+                }
+            },
+            {
+                iconName: 'check',
+                primary: true,
+                small: true,
+                disabled: selectedIds.size === 0 || busy || isApplying,
+                className: 'wb-ask-apply-btn',
+            },
+        );
+
+        const syncApplyDisabled = () => {
+            applyBtn.disabled = selectedIds.size === 0 || busy || isApplying;
+        };
+
+        const rows = t.proposedActions.map((act, idx) => {
+            const key = act.id || `act_${idx + 1}`;
+            const desc = describeAskAction(act, liveCtx);
+            const checkbox = h('input', {
+                type: 'checkbox',
+                class: 'wb-ask-prop-check',
+                checked: selectedIds.has(key),
+                disabled: busy || isApplying,
+                onChange: (e) => {
+                    if (e.target.checked) selectedIds.add(key);
+                    else selectedIds.delete(key);
+                    syncApplyDisabled();
+                },
+            });
+            return h('label', { class: 'wb-ask-prop-row', dataset: { actionKind: act.kind } },
+                checkbox,
+                h('div', { class: 'wb-ask-prop-main' },
+                    h('div', { class: 'wb-ask-prop-line' },
+                        h('span', { class: 'wb-ask-prop-act-title', text: desc.title }),
+                        desc.detail ? pillTag(desc.detail, 'ok') : null),
+                    act.reason ? h('div', { class: 'wb-ask-prop-reason', text: act.reason }) : null));
+        });
+
+        return h('div', { class: 'wb-ask-prop-card', dataset: { askProposal: 'pending' } },
+            h('div', { class: 'wb-ask-prop-head' },
+                icon('spark', { size: 14 }),
+                h('span', { class: 'wb-ask-prop-title', text: i18n('Proposed fixes (nothing changes until you confirm)') }),
+                undoneInHistory ? pillTag(i18n('Undone'), '') : null),
+            h('div', { class: 'wb-ask-prop-list' }, rows),
+            h('div', { class: 'wb-ask-prop-foot' }, applyBtn));
+    }
 
     /** New session holding turns [0, upto). */
     async function forkAt(upto) {
@@ -555,15 +862,18 @@ export function createAskPage(app) {
         const snap = app.snapshot?.();
         const hasOpenChat = Boolean(snap?.chat?.chatId || snap?.chat?.label);
         const registeredTargets = app.iterateTargets?.() || [];
+        const suggestLabel = targetDisplayName(t.suggest);
         const canJumpSuggest = Boolean(
             t.suggest
-            && wsName(t.suggest)
+            && suggestLabel
             && (t.suggest !== 'memory_graph' || hasOpenChat)
             && (!registeredTargets.length || registeredTargets.some(target => target?.id === t.suggest)),
         );
+        const proposalNode = renderProposalBlock(t, i, busy);
         return h('div', { class: 'wb-msg-ai' },
             reads ? h('div', { class: 'wb-reads' }, icon('eye', { size: 12 }), h('span', { text: i18nFormat('Read ${0}', reads) })) : null,
             t.error ? h('div', { class: 'wb-msg-error', text: t.error }) : renderMarkdown(t.answer),
+            proposalNode,
             reqIds.length ? h('div', { class: 'wb-req-links' },
                 reqIds.map(id => h('button', {
                     type: 'button',
@@ -572,8 +882,8 @@ export function createAskPage(app) {
                     onClick: () => void openReq(id),
                 }, icon('eye', { size: 11 }), h('span', { text: id.length > 18 ? `${id.slice(0, 16)}…` : id })))) : null,
             canJumpSuggest ? h('div', { class: 'wb-ans-acts' },
-                button(i18nFormat('Go edit ${0}', wsName(t.suggest)), () => app.go('ai', { ws: t.suggest, draft: t.fixPrompt || '', from: t.answer }), { iconName: 'spark' })) : null,
-            t.sent ? h('details', { class: 'wb-sent' },
+                button(i18nFormat('Go edit ${0}', suggestLabel), () => app.go('ai', { ws: t.suggest, draft: t.fixPrompt || '', from: t.answer }), { iconName: 'spark' })) : null,
+            t.sent && !isSimpleMode() ? h('details', { class: 'wb-sent' },
                 h('summary', null, icon('up', { size: 12 }), h('span', { text: i18nFormat('Sent to the AI (about ${0} tokens)', formatTokens(Math.round(t.sent / 1.6))) })),
                 h('ul', null,
                     h('li', { text: askSources.inspector !== false ? i18n('The question and an overview (chat, preset, prompt usage, status of the last 8 requests)') : i18n('The question and an overview (chat, preset, prompt usage)') }),
@@ -586,11 +896,14 @@ export function createAskPage(app) {
         clear(opts);
         const s = app.settings();
         const busy = currentBusy();
-        put(opts, checkRow({
-            checked: s.ask?.previewBeforeSend,
-            label: i18n('Show me before sending to the AI'),
-            onChange: (v) => { const n = JSON.parse(JSON.stringify(app.settings())); n.ask = n.ask || {}; n.ask.previewBeforeSend = v; app.saveSettings(n); },
-        }));
+        opts.hidden = isSimpleMode();
+        if (!isSimpleMode()) {
+            put(opts, checkRow({
+                checked: s.ask?.previewBeforeSend,
+                label: i18n('Show me before sending to the AI'),
+                onChange: (v) => { const n = JSON.parse(JSON.stringify(app.settings())); n.ask = n.ask || {}; n.ask.previewBeforeSend = v; app.saveSettings(n); },
+            }));
+        }
         sendBtn.disabled = busy;
         input.disabled = busy;
         attachmentTray.setDisabled(busy);
@@ -621,6 +934,7 @@ export function createAskPage(app) {
             const s = app.settings();
             const askCfg = s.ask || {};
             const askSources = askCfg.sources || {};
+            const allowEdits = askCfg.allowEdits !== false;
             const filter = { sources: askSources, redactText: askCfg.redact !== false };
             let overview;
             try {
@@ -634,8 +948,21 @@ export function createAskPage(app) {
             const questionPreview = pendingCount > 0
                 ? `${question || i18n('[Image]')} (${i18n('[Image]')} ×${pendingCount})`
                 : question;
-            if (askCfg.previewBeforeSend && !globalThis.confirm(i18nFormat('To be sent to the AI:\n\nQuestion: ${0}\n\nOverview:\n${1}\n\nThe AI will then read data as needed. Continue?', questionPreview, JSON.stringify(overview, null, 1)))) {
-                return { persisted: false };
+            if (askCfg.previewBeforeSend && !isSimpleMode()) {
+                const approved = await confirmDialog(app.layer || el, {
+                    title: i18n('Preview before sending'),
+                    lines: [
+                        i18nFormat('Question: ${0}', questionPreview),
+                        i18n('The AI will then read data as needed.'),
+                    ],
+                    codeBlock: JSON.stringify(overview, null, 2),
+                    okLabel: i18n('Continue'),
+                    cancelLabel: i18n('Cancel'),
+                    wide: true,
+                });
+                if (!approved) {
+                    return { persisted: false };
+                }
             }
 
             let attachments = [];
@@ -714,7 +1041,10 @@ export function createAskPage(app) {
                 paintBody({ scroll: 'bottom' });
             }
 
-            const history = buildAskHistory(priorTurns);
+            const undoneHistoryIds = new Set(
+                (app.history?.list?.() || []).filter(e => e?.undone).map(e => e.id),
+            );
+            const history = buildAskHistory(priorTurns, { undoneHistoryIds });
             let turn;
             try {
                 const result = await withActivityLease({
@@ -730,6 +1060,8 @@ export function createAskPage(app) {
                     context: ctx,
                     sources: askSources,
                     extraTools: app.source.askToolsForProviders?.() || [],
+                    enabledTargetIds: (app.iterateTargets?.() || []).map(t => t.id),
+                    allowEdits,
                     signal: controller.signal,
                     readers: app.source.askReaders({ redactText: askCfg.redact !== false, suggestions: () => app.suggestions(), sources: askSources }),
                     request: (messages, tools) => app.source.aiRequest('ask', { messages, tools, signal: controller.signal }),
@@ -781,6 +1113,9 @@ export function createAskPage(app) {
     }
 
     const isVisible = () => Boolean(el.isConnected && app.isOpen?.() !== false);
+    const unsubHistory = app.history?.subscribe?.(() => {
+        if (isVisible()) paintBody({ scroll: 'preserve' });
+    }) || (() => {});
 
     async function syncScopeChange({ fetchRecent = true } = {}) {
         const nextScope = currentScope();
@@ -804,6 +1139,8 @@ export function createAskPage(app) {
         flush: true,
         async show(o = {}) {
             activeScopeKey = scopeKey(currentScope());
+            paintTopNav();
+            syncInputPlaceholder();
             paintChips();
             paintSide();
             paintHead();
@@ -822,6 +1159,24 @@ export function createAskPage(app) {
             paintSide();
             void syncScopeChange({ fetchRecent: true });
         },
+        onRegistryUpdate() {
+            if (!isVisible()) return;
+            paintTopNav();
+            syncInputPlaceholder();
+            paintChips();
+            paintSide();
+            paintHead();
+            paintBody();
+        },
+        onUiModeChange() {
+            if (!isVisible()) return;
+            paintTopNav();
+            syncInputPlaceholder();
+            paintChips();
+            paintSide();
+            paintHead();
+            paintBody();
+        },
         onEscape() {
             if (sideOpen) { sideOpen = false; paintSide(); return true; }
             const run = session?.id ? activeRunForSession(session.id) : null;
@@ -829,11 +1184,13 @@ export function createAskPage(app) {
             return false;
         },
         destroy() {
+            unsubHistory();
             bodyScroll.destroy();
             attachmentTray.destroy();
             for (const run of activeRuns.values()) run.abort?.abort();
             activeRuns.clear();
             pendingSessions.clear();
+            proposalSelections.clear();
         },
     };
 }

@@ -81,6 +81,7 @@ jest.unstable_mockModule('../../../public/scripts/extensions/connection-manager/
 }));
 
 jest.unstable_mockModule('../../../public/scripts/extensions/memory-graph/lens/filter/filter-runtime.js', () => ({
+    FILTER_CHANGED_EVENT: 'memory-lens:tagfilter',
     startTagFilter: startTagFilterMock,
     readFilterSettings: () => ({ enabled: false, active: 'default', presets: [{ id: 'default', name: 'Default', black: '', white: '' }] }),
     writeFilterSettings: () => {},

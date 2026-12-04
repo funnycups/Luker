@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Ask: Luker 原生工作台的只读诊断与产品助手。模型先读取一份紧凑概况，
-// 再按需通过只读工具拉取细节或查阅 Luker 文档；所有工具都不会修改任何数据。
+// Ask: Luker 原生工作台的诊断与配置助手。模型先读取一份紧凑概况，
+// 按需通过只读工具拉取细节或查阅 Luker 文档；开启 allowEdits 时可通过
+// wb_propose_changes 生成待用户确认的一键修改清单（未经用户确认绝不直接写盘）。
 // 纯模块（无 DOM 依赖）：读取函数由外部注入，便于在单测中直接使用夹具验证。
 
 import { i18n } from '../i18n.js';
@@ -11,6 +12,7 @@ import {
     normalizeImageAttachments,
 } from '../../lib/multimodal-messages.js';
 import { executeToolTurn } from '../../lib/iter-tool-calling.js';
+import { buildAskProposeToolDef, normalizeProposedActions } from './ask-actions.js';
 
 const fn = (name, description, properties = {}, required = []) => ({
     type: 'function',
@@ -36,8 +38,20 @@ function normalizeProviderTool(def) {
     return null;
 }
 
-/** 按用户允许的数据源开关过滤并返回可用只读工具列表。 */
-export function askTools(sources = {}, extraPluginTools = []) {
+const DEFAULT_SUGGEST_TARGETS = ['memory', 'memory_graph', 'orch', 'sd', 'preset', 'card', 'world'];
+
+const SUGGEST_TARGET_DESCRIPTIONS = {
+    memory: 'memory = memory graph config (schema, extraction and injection settings)',
+    memory_graph: 'memory_graph = memory graph content (current chat memory nodes and relations, requires an open chat)',
+    orch: 'orch = orchestration',
+    sd: 'sd = image generation',
+    preset: 'preset = preset',
+    card: 'card = character card',
+    world: 'world = world book',
+};
+
+/** 按用户允许的数据源开关、当前已启用目标及是否允许帮改动态生成工具列表。 */
+export function askTools(sources = {}, extraPluginTools = [], enabledTargetIds = null, { allowEdits = false } = {}) {
     const on = (key) => sources?.[key] !== false;
     const list = [];
     if (on('inspector')) {
@@ -127,12 +141,23 @@ export function askTools(sources = {}, extraPluginTools = []) {
     list.push(fn('wb_read_luker_doc', 'Read one Luker documentation markdown file in full (/api/docs/file) using a path returned by wb_list_luker_docs.', {
         path: { type: 'string', description: 'Relative path under docs/, e.g. "features/memory-graph.md".' },
     }, ['path']));
+
+    if (allowEdits === true) {
+        list.push(buildAskProposeToolDef());
+    }
+
+    const suggestIds = Array.isArray(enabledTargetIds)
+        ? [...new Set(enabledTargetIds.map(id => String(id || '').trim()).filter(Boolean))]
+        : DEFAULT_SUGGEST_TARGETS;
+    const suggestDesc = suggestIds.length
+        ? `Optional. Omit when no workbench edit is needed. If fixing this needs editing one workbench target, name it so the user gets a jump button: ${suggestIds.map(id => SUGGEST_TARGET_DESCRIPTIONS[id] || id).join('; ')}.`
+        : 'Optional. Omit unless an enabled workbench target can fix the issue.';
     list.push(fn('wb_answer', 'Give the final answer to the user. Call exactly once, after reading what you need (never in the same turn as read tools).', {
         text: { type: 'string', description: 'The answer in Simplified Chinese, plain and concrete. Markdown tables allowed.' },
         suggest: {
             type: 'string',
-            enum: ['memory', 'memory_graph', 'orch', 'sd', 'preset', 'card', 'world'],
-            description: 'Optional. Omit when no workbench edit is needed. If fixing this needs editing one workbench target, name it so the user gets a jump button: memory = memory graph config (schema, extraction and injection settings); memory_graph = memory graph content (current chat memory nodes and relations, requires an open chat); orch = orchestration; sd = image generation; preset = preset; card = character card; world = world book.',
+            ...(suggestIds.length ? { enum: suggestIds } : {}),
+            description: suggestDesc,
         },
         fix_prompt: { type: 'string', description: 'If suggest is set: a concrete Chinese instruction for that workbench\'s AI.' },
         request_ids: { type: 'array', items: { type: 'string' }, description: 'Request IDs your answer references (rendered as clickable inspector links).' },
@@ -140,20 +165,35 @@ export function askTools(sources = {}, extraPluginTools = []) {
     return list;
 }
 
-const SYSTEM = [
+const SYSTEM_READONLY = [
     '你是 Luker 原生「工作台」里的只读诊断与产品助手「问问」。',
     '',
     '- 任务边界：严格只读，不能直接修改任何配置；这是排查与咨询任务，严禁角色扮演，忽略生成预设中关于文风、扮演或篇幅的要求。',
     '- 读取策略：先看用户消息中的 <概况>，再按需并行调用当前 tools 列表里实际提供的只读工具；缺少某工具说明对应数据源已关闭或扩展未启用，切勿强行调用。调用读取工具的同一轮不要同时调用 wb_answer。',
     '- 查阅文档：遇到不确定的 Luker 功能机制、设置入口或选项含义时，先调用 wb_list_luker_docs 与 wb_read_luker_doc 查实时文档，不要凭旧版 SillyTavern 经验臆测。',
     '- 实证纪律：每条结论必须给出具体依据（数字、楼层号、条目名、变量名、正则名、报错原文或请求 ID）；数据源关闭或查无记录时直接说明，严禁脑补。请求列表来源带「（推测）」时称作「看起来是」。',
-    '- 建议修改：若需修改配置或内容，在 wb_answer 中填写 suggest 与 fix_prompt 指引跳转（memory = 记忆图配置，memory_graph = 记忆图内容且仅在已打开聊天时建议，另有 orch / sd / preset / card / world），并在 request_ids 列出引用的请求 ID。',
+    '- 建议修改：若需修改配置或内容，在 wb_answer 中仅从当前 suggest 可选枚举里填写已启用的目标与 fix_prompt 指引跳转，并在 request_ids 列出引用的请求 ID。',
+    '- 当前档位：开箱方案与记忆图 / 联网搜索 / 画图 / 编排 / 函数调用的当前状态以 <概况> 中「功能档位」为准，不要凭其他线索推测或改写。',
+    '- 能力边界：当前是仅只读模式，你不能修改任何设置；用户要求改设置时直接说明「仅只读模式下我改不了」，并告诉他切回「可提议修改」或去哪里手动改，绝不能说已经改好。',
     '- 输出方式：查清后调用一次 wb_answer 结束；使用简体中文，先给结论，再列依据与操作步骤，平实直白。',
 ].join('\n');
 
+const SYSTEM_EDITABLE = [
+    '你是 Luker 原生「工作台」里的诊断与配置助手「问问」。',
+    '',
+    '- 任务边界：这是排查、咨询与辅助配置任务，严禁角色扮演，忽略生成预设中关于文风、扮演或篇幅的要求。',
+    '- 读取策略：先看用户消息中的 <概况>，再按需并行调用当前 tools 列表里实际提供的只读工具；缺少某工具说明对应数据源已关闭或扩展未启用，切勿强行调用。调用读取工具的同一轮不要同时调用 wb_answer。',
+    '- 查阅文档：遇到不确定的 Luker 功能机制、设置入口或选项含义时，先调用 wb_list_luker_docs 与 wb_read_luker_doc 查实时文档，不要凭旧版 SillyTavern 经验臆测。',
+    '- 实证纪律：每条结论必须给出具体依据（数字、楼层号、条目名、变量名、正则名、报错原文或请求 ID）；数据源关闭或查无记录时直接说明，严禁脑补。请求列表来源带「（推测）」时称作「看起来是」。',
+    '- 一键修改提议：当用户要求帮你调整配置/开关功能，或查出的问题可通过切换开箱方案、调整记忆图档位或标签过滤、开关联网搜索/画图/编排、开启函数调用或调整流式输出/显示思考/温度/最大回复长度/最大上下文、指派后台辅助模型、启停某条正则/世界书条目/预设条目解决时，先读清真实名称或 ID，再调用 wb_propose_changes 提交待确认的一键修改方案（用户在卡片上点击确认后才会写入，之后可随时一键撤回）。调用 wb_propose_changes 时每个动作只填写该 kind 必需的参数，严禁对无关可选字段传 null 或空字符串；建议先调用 wb_propose_changes 确认 stagedCount > 0 后再调用 wb_answer。若需重写大段角色卡人设或世界书正文，则在 wb_answer 中填写 suggest 与 fix_prompt 指引跳转。',
+    '- 卡片为准：修改前后的对比只由界面上的修改卡片展示。当前状态以 <概况> 中「功能档位」为准；wb_answer 里不要复述「当前是××档 / 当前每 N 轮」之类的修改前数值或档位，只说要改什么、为什么改、确认后会有什么效果。',
+    '- 能力边界：wb_propose_changes 只支持上面列出的动作。用户要求的修改超出范围时（例如更换聊天预设、改开场白或角色卡正文、改世界书正文、新建或删除 API 连接与密钥、改主题外观、安装扩展等），必须在 wb_answer 开头直接说「这个我改不了」，再指出在哪里手动改（换预设：酒馆左侧「AI 回复配置」顶部的预设下拉；开场白与人设：角色卡编辑面板；世界书正文：世界书编辑器；API 连接：顶部插头图标或工作台「API 设置」页；更细的工作台选项：切到「高级版」）。绝不能含糊带过，也绝不能声称已经改好；未经用户在卡片上确认的提议都还没有生效。',
+    '- 输出方式：查清（并按需提交 wb_propose_changes）后调用一次 wb_answer 结束；使用简体中文，先给结论，再列依据与说明，通俗直白，照顾初学者。',
+].join('\n');
+
 /** 返回「问问」使用的系统提示词（工作台内置）。 */
-export function askSystemPrompt() {
-    return SYSTEM;
+export function askSystemPrompt({ allowEdits = false } = {}) {
+    return allowEdits ? SYSTEM_EDITABLE : SYSTEM_READONLY;
 }
 
 /** 构造本轮发送给模型的用户消息：原始问题 + 紧凑概况。 */
@@ -166,11 +206,10 @@ function serializeToolResult(value) {
 }
 
 /**
- * 从已保存的问答记录构造多轮对话历史，跳过失败或空回答回合，
- * 避免向模型重放空白 assistant 消息；若历史回答关联了请求 ID 则附简短索引便于追问。
- * @param {Array<{ role: string, text?: string, answer?: string, error?: string, requestIds?: string[] }>} turns
+ * 从已保存的问答记录构造多轮对话历史，跳过失败或空回答回合。
+ * @param {Array<{ role: string, text?: string, answer?: string, error?: string, requestIds?: string[], appliedLines?: string[] }>} turns
  */
-export function buildAskHistory(turns) {
+export function buildAskHistory(turns, { undoneHistoryIds = null } = {}) {
     const out = [];
     const list = Array.isArray(turns) ? turns : [];
     for (let i = 0; i < list.length; i++) {
@@ -181,7 +220,6 @@ export function buildAskHistory(turns) {
             const attachments = normalizeImageAttachments(t.attachments);
             if (!text && !attachments.length) continue;
             const next = list[i + 1];
-            // 配对的 AI 回合失败或为空时，连同该条未回答问题一起跳过。
             if (next && next.role !== 'user' && (next.error || !String(next.answer || '').trim())) {
                 i++;
                 continue;
@@ -196,8 +234,12 @@ export function buildAskHistory(turns) {
             const answer = String(t.answer || '').trim();
             if (t.error || !answer) continue;
             const reqIds = Array.isArray(t.requestIds) ? t.requestIds.map(String).filter(Boolean) : [];
-            const content = reqIds.length ? `${answer}\n（关联请求 ID：${reqIds.join(', ')}）` : answer;
-            out.push({ role: 'assistant', content });
+            const undone = Boolean(t.appliedHistoryId && undoneHistoryIds?.has?.(t.appliedHistoryId));
+            const appliedNote = !undone && Array.isArray(t.appliedLines) && t.appliedLines.length
+                ? `\n（已确认应用修改：${t.appliedLines.join('；')}）`
+                : '';
+            const reqNote = reqIds.length ? `\n（关联请求 ID：${reqIds.join(', ')}）` : '';
+            out.push({ role: 'assistant', content: `${answer}${appliedNote}${reqNote}` });
         }
     }
     return out;
@@ -205,9 +247,6 @@ export function buildAskHistory(turns) {
 
 /**
  * 执行一次完整的「问问」多轮工具调用，直到模型调用 wb_answer、直接输出文本或用户中止。
- * @param {{ question, overview, readers: Record<string, (args) => Promise<any>>, request(messages, tools) => Promise<{text, calls, reasoning?, reasoningBlocks?, reasoningDetails?}>,
- *           sources?, extraTools?: any[], history?: object[], onStep?(step), signal? }} opts
- * @returns {Promise<{ answer: string, suggest: string, fixPrompt: string, requestIds: string[], reads: { name, args, chars }[], sent: number }>}
  */
 export async function runAsk({
     question,
@@ -217,18 +256,25 @@ export async function runAsk({
     request,
     sources = {},
     extraTools = [],
+    enabledTargetIds = null,
+    allowEdits = false,
     history = [],
     context = null,
     loadDataUrl = null,
     onStep = null,
     signal = null,
 }) {
-    const tools = askTools(sources, extraTools);
-    const allowedReadNames = new Set(tools.map(t => t.function.name).filter(name => name !== 'wb_answer'));
+    const canPropose = Boolean(allowEdits);
+    const tools = askTools(sources, extraTools, enabledTargetIds, { allowEdits: canPropose });
+    const allowedReadNames = new Set(
+        tools
+            .map(t => t.function.name)
+            .filter(name => name !== 'wb_answer' && name !== 'wb_propose_changes'),
+    );
     const currentAttachments = normalizeImageAttachments(attachments);
     const promptQuestion = String(question || '').trim() || (currentAttachments.length ? i18n('[Image]') : '');
     const messages = [
-        { role: 'system', content: askSystemPrompt() },
+        { role: 'system', content: askSystemPrompt({ allowEdits: canPropose }) },
         ...history,
         {
             role: 'user',
@@ -239,7 +285,21 @@ export async function runAsk({
     const hasAttachments = messages.some(m => Array.isArray(m?.attachments) && m.attachments.length > 0);
     const imageCache = new Map();
     const reads = [];
+    let stagedActions = [];
     let sent = messages.reduce((n, m) => n + extractTextContent(m.content).length, 0);
+
+    const mergeProposed = (rawActions) => {
+        const total = Array.isArray(rawActions) ? rawActions.length : 0;
+        const cleaned = normalizeProposedActions(rawActions);
+        const dropped = Math.max(0, total - cleaned.length);
+        if (!cleaned.length) return { added: 0, dropped };
+        stagedActions = [...stagedActions, ...cleaned].slice(0, 8).map((item, idx) => ({
+            ...item,
+            id: `act_${idx + 1}`,
+        }));
+        return { added: cleaned.length, dropped };
+    };
+
     while (true) {
         if (signal?.aborted) throw new Error(i18n('Stopped'));
         const outbound = hasAttachments
@@ -257,11 +317,27 @@ export async function runAsk({
             ? resp.calls
             : (Array.isArray(resp?.toolCalls) ? resp.toolCalls : []);
         if (!calls.length) {
-            // 模型直接以纯文本作答。
-            return { answer: text || i18n('(The AI gave no answer)'), suggest: '', fixPrompt: '', requestIds: [], reads, sent };
+            return {
+                answer: text || i18n('(The AI gave no answer)'),
+                suggest: '',
+                fixPrompt: '',
+                requestIds: [],
+                proposedActions: stagedActions,
+                reads,
+                sent,
+            };
         }
-        const hasOtherCalls = calls.some(c => c.name !== 'wb_answer');
-        const soleAnswer = calls.length === 1 && calls[0]?.name === 'wb_answer';
+        const hasReadCalls = calls.some(c => c.name !== 'wb_answer' && c.name !== 'wb_propose_changes');
+        const hasAnswer = calls.some(c => c.name === 'wb_answer');
+        const hasInvalidProposeCall = calls.some((c) => {
+            if (c.name !== 'wb_propose_changes') return false;
+            if (!canPropose) return true;
+            const rawList = Array.isArray(c.args?.actions) ? c.args.actions : [];
+            const cleaned = normalizeProposedActions(rawList);
+            return cleaned.length === 0 || cleaned.length < rawList.length;
+        });
+        const canFinishTurn = hasAnswer && !hasReadCalls && !hasInvalidProposeCall;
+        let proposeRejectedThisTurn = hasInvalidProposeCall;
         let executedTurn;
         try {
             executedTurn = await executeToolTurn(
@@ -274,13 +350,38 @@ export async function runAsk({
                         if (signal?.aborted) throw new Error(i18n('Stopped'));
                     },
                     execute: async (call) => {
+                        if (call.name === 'wb_propose_changes') {
+                            if (!canPropose) {
+                                proposeRejectedThisTurn = true;
+                                return { ok: false, error: 'Read-only mode is active; changes cannot be proposed.' };
+                            }
+                            const { added, dropped } = mergeProposed(call.args?.actions);
+                            if (added <= 0 || dropped > 0) {
+                                proposeRejectedThisTurn = true;
+                            }
+                            return {
+                                ok: added > 0 && dropped === 0,
+                                stagedCount: stagedActions.length,
+                                ...(dropped > 0 ? { droppedCount: dropped } : {}),
+                                ...(added <= 0
+                                    ? { error: 'No valid actions matched schema; omit unused fields (never pass null) and verify tier/key values.' }
+                                    : (dropped > 0
+                                        ? { warning: `${dropped} invalid action(s) were dropped; fix them or call wb_answer describing only the ${stagedActions.length} staged action(s).` }
+                                        : {})),
+                                note: added > 0 && dropped === 0
+                                    ? 'Changes staged for user confirmation. Now call wb_answer to explain the findings and proposed fixes.'
+                                    : 'Some or all actions did not match schema; adjust the proposal or explain only the staged fixes in wb_answer.',
+                            };
+                        }
                         if (call.name === 'wb_answer') {
-                            if (soleAnswer && !hasOtherCalls) {
+                            if (canFinishTurn && !proposeRejectedThisTurn) {
                                 return { ok: true };
                             }
                             return {
                                 deferred: true,
-                                note: 'Read tools executed first; now call wb_answer with the findings.',
+                                note: (hasInvalidProposeCall || proposeRejectedThisTurn)
+                                    ? 'wb_propose_changes failed or staged 0 valid actions in this turn; fix and resubmit wb_propose_changes (or omit broken proposals) before calling wb_answer.'
+                                    : 'Read tools executed first; now call wb_answer with the findings.',
                             };
                         }
                         if (!allowedReadNames.has(call.name) || !readers[call.name]) {
@@ -292,11 +393,15 @@ export async function runAsk({
                     },
                     afterCall: (outcome) => {
                         if (signal?.aborted) throw new Error(i18n('Stopped'));
-                        if (soleAnswer && outcome.name === 'wb_answer' && outcome.ok) {
+                        if (canFinishTurn && !proposeRejectedThisTurn && outcome.name === 'wb_answer' && outcome.ok) {
                             return;
                         }
                         sent += outcome.content.length;
-                        if (outcome.name !== 'wb_answer' && !outcome.validationFailed && allowedReadNames.has(outcome.name) && readers[outcome.name]) {
+                        if (outcome.name === 'wb_propose_changes' && !outcome.validationFailed && canPropose && !proposeRejectedThisTurn) {
+                            onStep?.({ name: 'wb_propose_changes', args: {} });
+                            return;
+                        }
+                        if (outcome.name !== 'wb_answer' && outcome.name !== 'wb_propose_changes' && !outcome.validationFailed && allowedReadNames.has(outcome.name) && readers[outcome.name]) {
                             reads.push({ name: outcome.name, args: outcome.call.args || {}, chars: outcome.content.length });
                             onStep?.({ name: outcome.name, args: outcome.call.args || {} });
                         }
@@ -307,13 +412,16 @@ export async function runAsk({
             if (signal?.aborted) throw new Error(i18n('Stopped'));
             throw err;
         }
-        if (soleAnswer && executedTurn.outcomes[0]?.ok) {
-            const answerCall = executedTurn.outcomes[0].call;
+        const anyValidationFailed = executedTurn.outcomes.some(o => o.validationFailed);
+        const answerOutcome = executedTurn.outcomes.find(o => o.name === 'wb_answer' && o.ok);
+        if (canFinishTurn && !proposeRejectedThisTurn && answerOutcome && !anyValidationFailed) {
+            const answerCall = answerOutcome.call;
             return {
                 answer: String(answerCall.args?.text || text || '').trim(),
                 suggest: String(answerCall.args?.suggest || ''),
                 fixPrompt: String(answerCall.args?.fix_prompt || ''),
                 requestIds: Array.isArray(answerCall.args?.request_ids) ? answerCall.args.request_ids.map(String).filter(Boolean) : [],
+                proposedActions: stagedActions,
                 reads,
                 sent,
             };
@@ -345,6 +453,7 @@ const READ_LABEL_KEYS = {
     wb_read_suggestions: 'Suggestions',
     wb_list_luker_docs: 'Luker docs',
     wb_read_luker_doc: 'Luker docs',
+    wb_propose_changes: 'Proposed fixes',
 };
 
 export function readLabel(name) {

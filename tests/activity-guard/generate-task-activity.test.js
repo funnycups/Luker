@@ -500,8 +500,18 @@ describe('iter-tool-calling and workbench source-luker activity forwarding', () 
         const unsub = subscribeActivityGuard(listener);
         const capturedDuringSender = [];
 
-        const fakeOpenAI = async () => {
+        const fakeOpenAI = async (_type, _payload, _signal, opts) => {
             capturedDuringSender.push(getActiveActivities());
+            // 内置虚拟干净模板默认开启 stream_openai: true，兼容流式与非流式两种分派路径
+            if (opts?.allowStreamingForQuiet) {
+                return async function* () {
+                    yield {
+                        text: '',
+                        toolCalls: [{ id: 'tc1', type: 'function', function: { name: 'wb_ok', arguments: '{}' } }],
+                        state: { reasoning: '', finishReason: 'tool_calls' },
+                    };
+                };
+            }
             return {
                 choices: [{
                     message: {

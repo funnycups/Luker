@@ -6,19 +6,28 @@
 import { i18n, i18nFormat, listSeparator } from '../i18n.js';
 import { h, put, clear, formatTokens } from '../../lens-shared/util.js';
 import { icon } from '../icons.js';
-import { button, link, dot, pillTag, sectionTitle, loading } from '../ui/components.js';
+import { button, link, dot, pillTag, checkRow, sectionTitle, loading } from '../ui/components.js';
 import { budgetNote } from '../model/budget.js';
 
 export function createHomePage(app) {
     const el = h('div', { class: 'wb-page' });
     const openWhy = new Set();
+    let moreOpen = false;
     let lastPaintSignature = null;
 
     function computePaintSignature(snap) {
         const snapPart = snap ? (() => { const { at: _at, ...rest } = snap; return rest; })() : null;
         const suggPart = (app.suggestions() || []).map(s => ({ id: s.id, sig: s.sig, tone: s.tone, text: s.text, why: s.why, source: s.source }));
         const wsPart = (app.workspaces?.() || []).map(w => ({ id: w.id, title: w.title }));
-        return JSON.stringify({ snap: snapPart, sugg: suggPart, ws: wsPart, err: app.loadError() || '' });
+        const featPart = (app.quickFeatures?.() || []).map(f => ({ id: f.id, enabled: f.enabled }));
+        return JSON.stringify({
+            snap: snapPart,
+            sugg: suggPart,
+            ws: wsPart,
+            feat: featPart,
+            uiMode: app.uiMode?.() || 'simple',
+            err: app.loadError() || '',
+        });
     }
 
     function paint({ force = true } = {}) {
@@ -37,7 +46,7 @@ export function createHomePage(app) {
             put(el, app.loadError() ? h('p', { class: 'wb-note', text: i18nFormat('Failed to read: ${0}', app.loadError()) }) : loading());
             return;
         }
-        put(el, budgetCard(snap), todoSection(), cardsSection(snap));
+        put(el, budgetCard(snap), todoSection(), cardsSection(snap), moreFeaturesSection());
     }
 
     function budgetCard(snap) {
@@ -66,15 +75,21 @@ export function createHomePage(app) {
         return h('section', null, head, h('div', { class: 'wb-tips' }, list.map(tip)));
     }
 
-    function tip(s) {
-        const domainLabels = {
-            memory: i18n('Memory graph'),
-            orch: i18n('Orchestration'),
-            sd: i18n('Image Generation'),
+    function resolveDomainLabel(tone, fallbackName) {
+        const coreLabels = {
             preset: i18n('Preset'),
             card: i18n('Character card'),
             world: i18n('World book'),
         };
+        if (coreLabels[tone]) return coreLabels[tone];
+        const ws = (app.workspaces?.() || []).find(w => w.id === tone || w.tone === tone);
+        if (ws?.title) return ws.title;
+        const target = (app.iterateTargets?.() || []).find(t => t.id === tone || t.tone === tone);
+        if (target?.label) return typeof target.label === 'function' ? target.label() : target.label;
+        return fallbackName || tone;
+    }
+
+    function tip(s) {
         const why = h('details', { class: 'wb-why', open: openWhy.has(s.id) || null, onToggle: (e) => { if (e.target.open) openWhy.add(s.id); else openWhy.delete(s.id); } },
             h('summary', null, icon('info', { size: 12 }), h('span', { text: i18n('Why this suggestion') })),
             h('div', { class: 'wb-why-body' }, h('div', { text: s.why }), h('span', { class: 'wb-why-src', text: i18nFormat('Rule check · ${0}. No AI was called', s.source) })));
@@ -84,7 +99,7 @@ export function createHomePage(app) {
             dot(s.tone || 'other'),
             h('div', { class: 'wb-tip-main' },
                 h('div', { text: s.text }),
-                h('div', { class: 'wb-tip-meta', text: `${domainLabels[s.tone] || s.name || s.tone} · ${s.id === 'card.pending' ? i18n('Waiting for you') : i18n('Suggestions')}` }),
+                h('div', { class: 'wb-tip-meta', text: `${resolveDomainLabel(s.tone, s.name)} · ${s.id === 'card.pending' ? i18n('Waiting for you') : i18n('Suggestions')}` }),
                 why),
             h('div', { class: 'wb-tip-acts' }, acts));
     }
@@ -112,33 +127,6 @@ export function createHomePage(app) {
         if (typeof a.run === 'function') {
             try {
                 await a.run(app);
-            } catch (err) {
-                app.toast(i18nFormat('Not changed: ${0}', err?.message || err), { error: true });
-            }
-            return;
-        }
-        if (a.kind === 'setHorizon' && typeof app.source?.setMemoryHorizon === 'function') {
-            try {
-                const result = await app.source.setMemoryHorizon(a.value);
-                const historyId = app.history.record({
-                    ws: 'memory',
-                    title: i18nFormat('Max lookback floors for always-on injection ${0} → ${1}', result.before || i18n('No limit'), a.value),
-                    lines: [result.scope === 'character' ? i18n('Changed the settings for this character only') : i18n('Changed the global settings')],
-                    from: i18n('Suggestions'),
-                    undo: result.undo,
-                });
-                app.toast(i18nFormat('Set to ${0}', a.value), {
-                    action: i18n('Undo'),
-                    onAction: async () => {
-                        try {
-                            await app.history.undo(historyId);
-                            app.reload();
-                        } catch (err) {
-                            app.toast(i18nFormat('Could not undo: ${0}', err?.message || err), { error: true });
-                        }
-                    },
-                });
-                app.reload();
             } catch (err) {
                 app.toast(i18nFormat('Not changed: ${0}', err?.message || err), { error: true });
             }
@@ -192,8 +180,41 @@ export function createHomePage(app) {
                 [wb.length ? askBtn('world') : null]),
         );
 
-        const heading = items.length === 5 ? i18n('Five workbenches') : i18n('Workbenches');
-        return h('section', null, sectionTitle(heading), h('div', { class: 'wb-cards' }, items));
+        return h('section', null, sectionTitle(i18n('Workbenches')), h('div', { class: 'wb-cards' }, items));
+    }
+
+    function moreFeaturesSection() {
+        const features = app.quickFeatures?.() || [];
+        if (!features.length) return null;
+        return h('section', { class: 'wb-home-more-sec' },
+            h('details', {
+                class: 'wb-home-more',
+                open: moreOpen || null,
+                onToggle: (e) => { moreOpen = e.target.open; },
+            },
+            h('summary', { class: 'wb-home-more-sum' },
+                icon('plus', { size: 14 }),
+                h('span', { text: i18n('Enable more features') }),
+                h('span', { class: 'wb-note', text: i18n('Turn optional modules on or off right here') })),
+            h('div', { class: 'wb-home-more-list' }, features.map(f => h('div', { class: 'wb-home-more-row' },
+                dot(f.tone),
+                h('div', { class: 'wb-home-more-main' },
+                    h('div', { class: 'wb-home-more-title' },
+                        h('span', { text: f.label }),
+                        f.advanced ? pillTag(i18n('Expert'), 'warn') : null),
+                    h('div', { class: 'wb-note', text: f.note })),
+                h('div', { class: 'wb-home-more-ctl' },
+                    f.enabled && f.wsId
+                        ? button(i18n('Open'), () => app.open({ ws: f.wsId }), { className: 'is-ghost is-sm' })
+                        : null,
+                    checkRow({
+                        checked: f.enabled,
+                        ariaLabel: f.label,
+                        onChange: (v) => {
+                            app.toggleQuickFeature?.(f.id, v);
+                            paint({ force: true });
+                        },
+                    })))))));
     }
 
     return {
@@ -204,6 +225,10 @@ export function createHomePage(app) {
             paint({ force: false });
         },
         onRegistryUpdate: () => {
+            if (!el.isConnected || app.isOpen?.() === false) return;
+            paint({ force: true });
+        },
+        onUiModeChange: () => {
             if (!el.isConnected || app.isOpen?.() === false) return;
             paint({ force: true });
         },
