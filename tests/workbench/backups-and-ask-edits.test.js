@@ -32,6 +32,11 @@ import {
 import { createWorkbenchRegistry } from '../../public/scripts/workbench/registry.js';
 import { createLukerSource } from '../../public/scripts/workbench/source-luker.js';
 import { mountWorkbench } from '../../public/scripts/workbench/app.js';
+import { loadUpstreamSettingDefaults } from './_upstream-settings.js';
+
+// 四个模块的设置结构取自 Luker 上游真实默认值（方案失效自检要求字段真实存在）
+const UPSTREAM = await loadUpstreamSettingDefaults();
+const upstreamClone = (key) => JSON.parse(JSON.stringify(UPSTREAM[key]));
 
 function createMemoryStorage() {
     const map = new Map();
@@ -69,10 +74,10 @@ function makeMockCtx(overrides = {}) {
         characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'alice-1', data: { name: 'Alice' } }],
         getCurrentChatId: () => 'alice-1',
         extensionSettings: {
-            memory_graph: { enabled: false },
-            orchestrator: { enabled: false },
-            search_tools: { enabled: false, preRequestEnabled: false, provider: 'ddg' },
-            sd: { illustration: { enabled: false, autoGenerate: false } },
+            memory_graph: upstreamClone('memory_graph'),
+            orchestrator: upstreamClone('orchestrator'),
+            search_tools: upstreamClone('search_tools'),
+            sd: upstreamClone('sd'),
             workbench: { uiMode: 'simple', entryMode: 'topbar', ask: { allowEdits: true } },
             connectionManager: {
                 selectedProfile: 'p-main',
@@ -1010,6 +1015,8 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
         expect(typeof releaseWorldLoad).toBe('function');
         releaseWorldLoad();
         await flushAsync();
+        // 撤回改为按持久化数据重新读取世界书，恢复正常读取（门控只用于模拟应用中途切会话）
+        ctx.loadWorldInfo = origLoadWorld;
 
         // sess_1 received appliedAt; sess_2 was NEVER mutated!
         expect(sessionsMap.get('sess_1').turns[1].appliedAt).toEqual(expect.any(Number));
