@@ -525,7 +525,6 @@ export function createSimpleHomePage(app) {
             const openBtn = meta.wsId && meta.openLabel
                 ? button(meta.openLabel(), () => openFocusedFeature(meta.wsId), {
                     small: true,
-                    ghost: true,
                     className: 'wb-sh-open-btn',
                 })
                 : null;

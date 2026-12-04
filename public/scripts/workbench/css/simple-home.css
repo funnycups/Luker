@@ -215,29 +215,37 @@
 .wbench .wb-sh-feat-name {
     white-space: nowrap;
 }
-.wbench .wb-sh-open-btn {
+.wbench .lw-btn.wb-sh-open-btn {
     flex: none;
-    height: 24px;
-    padding: 0 8px 0 10px;
+    height: 26px;
+    padding: 0 9px 0 11px;
     font-size: 11.5px;
     font-weight: 600;
     color: var(--tone, var(--wb-accent));
-    border: 1px solid color-mix(in srgb, var(--tone, var(--wb-accent)) 40%, var(--wb-border));
-    background: color-mix(in srgb, var(--tone, var(--wb-accent)) 10%, var(--wb-surface));
+    border: 1px solid color-mix(in srgb, var(--tone, var(--wb-accent)) 52%, var(--wb-border));
+    background: color-mix(in srgb, var(--tone, var(--wb-accent)) 14%, var(--wb-surface));
     border-radius: 999px;
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--tone, var(--wb-accent)) 14%, transparent);
     cursor: pointer;
+    transition: background var(--wb-dur), border-color var(--wb-dur), box-shadow var(--wb-dur), transform var(--wb-dur);
 }
-.wbench .wb-sh-open-btn::after {
+.wbench .lw-btn.wb-sh-open-btn::after {
     content: "\203A";
-    margin-left: 4px;
+    margin-left: 3px;
     font-size: 14px;
+    font-weight: 700;
     line-height: 1;
 }
-.wbench .wb-sh-open-btn:hover {
-    background: color-mix(in srgb, var(--tone, var(--wb-accent)) 20%, var(--wb-surface));
+.wbench .lw-btn.wb-sh-open-btn:hover {
+    color: var(--tone, var(--wb-accent));
+    background: color-mix(in srgb, var(--tone, var(--wb-accent)) 24%, var(--wb-surface));
     border-color: var(--tone, var(--wb-accent));
+    box-shadow: 0 2px 6px color-mix(in srgb, var(--tone, var(--wb-accent)) 22%, transparent);
 }
-.wbench .wb-sh-open-btn:focus-visible {
+.wbench .lw-btn.wb-sh-open-btn:active {
+    transform: translateY(0.5px);
+}
+.wbench .lw-btn.wb-sh-open-btn:focus-visible {
     outline: 2px solid var(--tone, var(--wb-accent));
     outline-offset: 1px;
 }
