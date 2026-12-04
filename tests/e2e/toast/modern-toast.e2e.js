@@ -53,14 +53,6 @@ async function closeUserSettingsDrawerIfOpen(page) {
     }
 }
 
-async function openOptionsMenu(page) {
-    const options = page.locator('#options');
-    if (!(await options.isVisible())) {
-        await page.locator('#options_button').click();
-    }
-    await expect(options).toBeVisible();
-}
-
 test.describe('modern toast system', () => {
     let server;
 
@@ -601,18 +593,16 @@ test.describe('modern toast system', () => {
         await classicToast.click();
         await expect(classicToast).toHaveCount(0, { timeout: 5_000 });
 
-        // 3. Built-in Lens theme + Mist palette via real #themes selector and #theme-palette-strip.
+        // 3. Built-in Lens theme + Mist palette via real #themes selector and #theme-palette-row.
         await openUserSettingsDrawer(page);
         await page.locator('#themes').selectOption('Lens');
         await expect(page.locator('#themes')).toHaveValue('Lens');
-        await closeUserSettingsDrawerIfOpen(page);
 
-        await openOptionsMenu(page);
-        const strip = page.locator('#theme-palette-strip');
-        await expect(strip).toBeVisible();
-        await strip.locator('[data-mode="mist"]').click();
+        const paletteRow = page.locator('#theme-palette-row');
+        await expect(paletteRow).toBeVisible();
+        await paletteRow.locator('[data-mode="mist"]').click();
         await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themePalette)).toBe('mist');
-        await page.locator('#options_button').click();
+        await closeUserSettingsDrawerIfOpen(page);
 
         await sendSlashCommand(page, '/echo timeout=60000 title="Lens" Lens Mist notice');
         const lensToast = page.locator('#toast-container .toast.toast-info', { hasText: 'Lens Mist notice' });

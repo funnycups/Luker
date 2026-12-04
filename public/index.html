@@ -21,6 +21,13 @@
         if (window.LukerIOS) {
             document.documentElement.classList.add('luker-ios-app');
         }
+        try {
+            if (localStorage.getItem('luker_ui_minimal_last') === '1') {
+                document.documentElement.setAttribute('data-ui-minimal', 'true');
+            }
+        } catch {
+            // Ignore storage access errors in restricted/private contexts.
+        }
     </script>
     <link rel="preload" as="style" href="style.css">
     <link rel="manifest" crossorigin="use-credentials" href="manifest.json">
@@ -59,6 +66,7 @@
     <link rel="stylesheet" type="text/css" href="css/storage-inspector.css">
     <link rel="stylesheet" type="text/css" href="css/sync-conflicts.css">
     <link rel="stylesheet" type="text/css" href="css/media-deletion-dialog.css">
+    <link id="minimal-mode-style" rel="stylesheet" type="text/css" href="css/minimal-mode.css">
     <link rel="mask-icon" href="favicon.svg" color="#000000">
     <link rel="alternate icon" class="js-site-favicon" type="image/png" href="favicon.png">
     <link rel="icon" class="js-site-favicon" type="image/svg+xml" href="favicon.svg">
@@ -5254,6 +5262,27 @@
                                     <i class="fa-solid fa-file-circle-plus"></i>
                                 </div>
                             </div>
+                            <div id="theme-palette-row" class="theme-palette-row" hidden>
+                                <div class="theme-palette-row-header">
+                                    <span class="theme-palette-row-label" data-i18n="Theme palette">Theme palette</span>
+                                    <span id="theme-palette-current-name" class="theme-palette-row-current"></span>
+                                </div>
+                                <div id="theme-palette-strip" role="radiogroup" aria-label="Theme palette" data-i18n="[aria-label]Theme palette"></div>
+                            </div>
+                            <div id="theme-appearance-drawer" class="inline-drawer wide100p flexFlowColumn" hidden>
+                                <div class="inline-drawer-toggle inline-drawer-header userSettingsInnerExpandable">
+                                    <b><span data-i18n="Reading & Appearance">Reading &amp; Appearance</span></b>
+                                    <span id="theme-appearance-badge" class="theme-appearance-badge" hidden></span>
+                                    <div class="fa-solid fa-circle-chevron-down inline-drawer-icon down"></div>
+                                </div>
+                                <div class="inline-drawer-content">
+                                    <div id="theme-appearance-panel" class="flex-container flexFlowColumn">
+                                        <section id="theme-font-section" data-appearance-slot="font" class="theme-appearance-section" hidden></section>
+                                        <section id="theme-typography-section" data-appearance-slot="typography" class="theme-appearance-section" hidden></section>
+                                        <section id="theme-performance-section" data-appearance-slot="performance" class="theme-appearance-section" hidden></section>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
                         <div name="themeElements" class="flex-container flexFlowColumn flexNoGap">
                             <!-- <h4><span data-i18n="UI Colors">Theme Settings</span></h4> -->
@@ -5665,8 +5694,8 @@
                                 <div id="customCSS_draft_notice" class="flex-container flexFlowColumn gap5 displayNone" role="status" aria-live="polite">
                                     <small id="customCSS_draft_notice_text" class="text_muted"></small>
                                     <div class="flex-container gap5 custom-css-draft-actions">
-                                        <button type="button" id="customCSS_draft_primary_btn" class="menu_button margin0"></button>
-                                        <button type="button" id="customCSS_draft_secondary_btn" class="menu_button margin0"></button>
+                                        <button type="button" id="customCSS_draft_primary_btn" class="menu_button menu_button_icon margin0"></button>
+                                        <button type="button" id="customCSS_draft_secondary_btn" class="menu_button menu_button_icon margin0"></button>
                                     </div>
                                 </div>
                                 <div id="CustomCSS-textAreaBlock" class="flex-container flexnowrap alignitemscenter">

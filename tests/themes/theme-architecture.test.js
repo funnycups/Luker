@@ -16,6 +16,7 @@ import {
     getBuiltinThemeStylesheetText,
     isBuiltinThemeName,
     isHistoricallySeededBuiltinTheme,
+    isUnmodifiedLegacyBuiltinTheme,
     listBuiltinThemeNames,
     stripInternalThemeFields,
 } from '../../src/themes/builtin-themes.js';
@@ -268,6 +269,45 @@ describe.each(ENDPOINT_HARNESSES)('Theme API built-in hosting, patch, and legacy
         expect(settings.power_user.font_scale).toBe(1.05);
         expect(Object.prototype.hasOwnProperty.call(settings.power_user, 'custom_css')).toBe(false);
         expect(Object.prototype.hasOwnProperty.call(settings.power_user, 'palettes')).toBe(false);
+    });
+
+    test('migration allows legacy Lens copies missing typography metadata without spawning a Custom fork, while preserving modified typography', async () => {
+        const builtinLens = getBuiltinTheme('Lens');
+        expect(builtinLens.typography).toBeDefined();
+
+        // 1. Legacy Lens doc predating declarative `typography` field must be treated as unmodified
+        const legacyLensWithoutTypography = { ...builtinLens, custom_css: LENS_CSS };
+        delete legacyLensWithoutTypography.builtin;
+        delete legacyLensWithoutTypography.builtin_stylesheet;
+        delete legacyLensWithoutTypography.typography;
+
+        expect(isUnmodifiedLegacyBuiltinTheme('Lens', legacyLensWithoutTypography)).toBe(true);
+        await getNamedDocRepo().save(harness.handle, 'themes', 'Lens', legacyLensWithoutTypography);
+        await getSettingsRepo().save(harness.handle, { power_user: { theme: 'Lens' } });
+        await ensureLegacyThemesMigrated(harness.handle);
+
+        expect(await getNamedDocRepo().get(harness.handle, 'themes', 'Lens')).toBeNull();
+        expect(await getNamedDocRepo().get(harness.handle, 'themes', 'Lens (Custom)')).toBeNull();
+        expect((await getSettingsRepo().get(harness.handle)).power_user.theme).toBe('Lens');
+
+        // 2. User copy with customized `typography` must NOT be treated as unmodified and must stay in place
+        const customizedTypography = {
+            ...builtinLens.typography,
+            line_height: { ...builtinLens.typography.line_height, default: 1.8 },
+        };
+        const modifiedLens = { ...legacyLensWithoutTypography, typography: customizedTypography };
+        expect(isUnmodifiedLegacyBuiltinTheme('Lens', modifiedLens)).toBe(false);
+
+        invalidateLegacyThemeMigration(harness.handle);
+        await getNamedDocRepo().save(harness.handle, 'themes', 'Lens', modifiedLens);
+        await getSettingsRepo().save(harness.handle, { power_user: { theme: 'Lens' } });
+        await ensureLegacyThemesMigrated(harness.handle);
+
+        const preserved = await getNamedDocRepo().get(harness.handle, 'themes', 'Lens');
+        expect(preserved).not.toBeNull();
+        expect(preserved.typography).toEqual(customizedTypography);
+        expect(await getNamedDocRepo().get(harness.handle, 'themes', 'Lens (Custom)')).toBeNull();
+        expect((await getSettingsRepo().get(harness.handle)).power_user.theme).toBe('Lens');
     });
 
     test('migration preserves user custom CSS written directly on built-in Dark Lite as an independent theme', async () => {
@@ -681,11 +721,13 @@ describe.each(ENDPOINT_HARNESSES)('Theme API built-in hosting, patch, and legacy
             source: 'builtin',
             _summary: true,
             custom_css: 'body { color: pink; }',
+            typography: { font_weight: { default: 400 } },
             custom_meta: { author: 'community' },
         });
         expect(stripped).toEqual({
             name: 'CommunityTheme',
             custom_css: 'body { color: pink; }',
+            typography: { font_weight: { default: 400 } },
             custom_meta: { author: 'community' },
         });
     });
@@ -1046,5 +1088,76 @@ describe('Client theme-manager proxy, lazy loading, stylesheet order, and indepe
         derivedFromExternal.palettes.items[0].label = 'Changed';
         expect(externalTheme.custom_css).toBe('body { margin: 4px; }');
         expect(externalTheme.palettes.items[0].label).toBe('Warm');
+    });
+
+    test('buildIndependentThemeSnapshot deep-clones and preserves typography declarations', async () => {
+        const fetchStylesheet = jest.fn(async () => '/* lens */');
+        const manager = createThemeManager({
+            fetchStylesheet,
+            invalidateReads: jest.fn(),
+        });
+
+        const builtinLens = {
+            name: 'Lens',
+            builtin: true,
+            builtin_stylesheet: 'css/themes/lens.css',
+            custom_css: '',
+            typography: {
+                font_weight: { css_var: '--lt-weight', default: 400, options: [300, 400, 500] },
+                line_height: { css_var: '--lt-line', default: 2.1, min: 1.3, max: 2.6, step: 0.05 },
+            },
+        };
+
+        const derived = await manager.buildIndependentThemeSnapshot({
+            name: 'Lens (Custom)',
+            baseFields: { chat_width: 55 },
+            sourceTheme: builtinLens,
+        });
+        expect(derived.typography).toEqual(builtinLens.typography);
+        derived.typography.line_height.default = 1.75;
+        expect(builtinLens.typography.line_height.default).toBe(2.1);
+
+        const shorthandDerived = await manager.buildIndependentThemeSnapshot({
+            name: 'Short (Copy)',
+            baseFields: {},
+            sourceTheme: { name: 'Short', custom_css: '', typography: true },
+        });
+        expect(shorthandDerived.typography).toBe(true);
+    });
+
+    test('keeps #builtin-theme-style -> #custom-style -> #minimal-mode-style tail anchor order in <head>', async () => {
+        const fakeDoc = createFakeDocument();
+        const minimalLink = fakeDoc.createElement('link');
+        minimalLink.setAttribute('id', 'minimal-mode-style');
+        minimalLink.setAttribute('rel', 'stylesheet');
+        minimalLink.setAttribute('href', 'css/minimal-mode.css');
+        fakeDoc.head.appendChild(minimalLink);
+
+        const manager = createThemeManager({
+            invalidateReads: jest.fn(),
+            getDocument: () => fakeDoc,
+        });
+
+        // Case 1: mountBuiltinStylesheet before applyCustomStyleTag
+        const mount1 = manager.mountBuiltinStylesheet('css/themes/lens.css');
+        const builtinEl1 = fakeDoc.getElementById('builtin-theme-style');
+        builtinEl1.dispatchEvent('load');
+        await mount1;
+        manager.applyCustomStyleTag('body { color: white; }');
+
+        const customEl = fakeDoc.getElementById('custom-style');
+        const idxOf = (el) => fakeDoc.head.children.indexOf(el);
+        expect(idxOf(builtinEl1)).toBeLessThan(idxOf(customEl));
+        expect(idxOf(customEl)).toBeLessThan(idxOf(minimalLink));
+
+        // Case 2: even if #custom-style was appended after #minimal-mode-style, applying repositions it before #minimal-mode-style
+        fakeDoc.head.appendChild(customEl);
+        expect(idxOf(customEl)).toBeGreaterThan(idxOf(minimalLink));
+        manager.applyCustomStyleTag('body { color: cyan; }');
+        await manager.mountBuiltinStylesheet('css/themes/lens.css');
+
+        const builtinEl2 = fakeDoc.getElementById('builtin-theme-style');
+        expect(idxOf(builtinEl2)).toBeLessThan(idxOf(customEl));
+        expect(idxOf(customEl)).toBeLessThan(idxOf(minimalLink));
     });
 });

@@ -232,6 +232,12 @@ export function isUnmodifiedLegacyBuiltinTheme(name, userDoc) {
     delete userComparable.palettes;
     delete builtinComparable.palettes;
 
+    // Allow legacy user copies of built-in themes predating declarative
+    // `typography` metadata to match cleanly without spawning a "(Custom)" fork.
+    if (userComparable.typography === undefined && builtinComparable.typography !== undefined) {
+        delete builtinComparable.typography;
+    }
+
     if (!deepEqualJson(userComparable, builtinComparable)) {
         return false;
     }

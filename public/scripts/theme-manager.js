@@ -3,6 +3,27 @@ import { normalizeThemePalettes } from './theme-palettes.js';
 
 export const BUILTIN_THEME_STYLE_ID = 'builtin-theme-style';
 export const CUSTOM_STYLE_ID = 'custom-style';
+export const MINIMAL_MODE_STYLE_ID = 'minimal-mode-style';
+
+function isNodeAfter(head, node, ref) {
+    if (!head || !node || !ref || node === ref) {
+        return false;
+    }
+    if (typeof node.compareDocumentPosition === 'function') {
+        return Boolean(node.compareDocumentPosition(ref) & 2);
+    }
+    const children = head.children;
+    if (children && typeof children.length === 'number') {
+        let nodeIdx = -1;
+        let refIdx = -1;
+        for (let i = 0; i < children.length; i += 1) {
+            if (children[i] === node) nodeIdx = i;
+            if (children[i] === ref) refIdx = i;
+        }
+        return nodeIdx !== -1 && refIdx !== -1 && nodeIdx > refIdx;
+    }
+    return false;
+}
 
 function isPlainObject(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -56,6 +77,10 @@ export function sanitizeImportedTheme(parsed, resolvedName = undefined) {
         } else {
             delete cleaned.palettes;
         }
+    }
+
+    if (cleaned.typography !== undefined && cleaned.typography !== true && !isPlainObject(cleaned.typography)) {
+        delete cleaned.typography;
     }
 
     return cleaned;
@@ -122,6 +147,7 @@ async function defaultFetchStylesheetText(stylesheetPath) {
  * - tracks built-in (read-only) vs user/external themes including same-name coexistence (`source: 'user' | 'builtin'`)
  * - lazy-loads theme bodies via `/api/themes/get` on demand with optional `source` disambiguation
  * - mounts built-in stylesheets via `<link id="builtin-theme-style">` before `<style id="custom-style">`
+ *   and keeps both before `<link id="minimal-mode-style">`
  * - proxies `power_user.custom_css` and `power_user.palettes` to session state (no automatic 300ms disk overwrites;
  *   user themes persist explicitly via Update Theme + local baseHash-checked draft; extensions writing
  *   `power_user.custom_css` on built-in themes apply to `<style id="custom-style">` for the session only)
@@ -195,9 +221,10 @@ export function createThemeManager({
     }
 
     /**
-     * Computes the preference key for a theme.
+     * Computes the preference/override key for a theme.
      * Normal and user themes keep `name`; only a built-in theme colliding with a
-     * same-name user theme uses `builtin:${name}` to prevent key collisions.
+     * same-name user theme uses `builtin:${name}` so existing `theme_overrides["Lens"]`
+     * stays 100% backwards-compatible.
      * @param {string} name
      * @param {'user' | 'builtin'} [source]
      * @returns {string}
@@ -531,11 +558,18 @@ export function createThemeManager({
             return;
         }
         let style = doc.getElementById(CUSTOM_STYLE_ID);
+        const minimalStyle = doc.getElementById(MINIMAL_MODE_STYLE_ID);
         if (!style) {
             style = doc.createElement('style');
             style.setAttribute('type', 'text/css');
             style.setAttribute('id', CUSTOM_STYLE_ID);
-            doc.head.appendChild(style);
+            if (minimalStyle) {
+                doc.head.insertBefore(style, minimalStyle);
+            } else {
+                doc.head.appendChild(style);
+            }
+        } else if (minimalStyle && isNodeAfter(doc.head, style, minimalStyle)) {
+            doc.head.insertBefore(style, minimalStyle);
         }
         const nextText = String(cssText ?? '');
         if (style.textContent !== nextText) {
@@ -557,9 +591,13 @@ export function createThemeManager({
         }
 
         const customStyle = doc.getElementById(CUSTOM_STYLE_ID);
+        const minimalStyle = doc.getElementById(MINIMAL_MODE_STYLE_ID);
+        const anchor = customStyle || minimalStyle;
         if (existing && existing.getAttribute('href') === stylesheetPath) {
             if (customStyle && existing.nextSibling !== customStyle) {
                 doc.head.insertBefore(existing, customStyle);
+            } else if (!customStyle && minimalStyle && isNodeAfter(doc.head, existing, minimalStyle)) {
+                doc.head.insertBefore(existing, minimalStyle);
             }
             return Promise.resolve();
         }
@@ -589,8 +627,8 @@ export function createThemeManager({
             }, { once: true });
         });
 
-        if (customStyle) {
-            doc.head.insertBefore(link, customStyle);
+        if (anchor) {
+            doc.head.insertBefore(link, anchor);
         } else {
             doc.head.appendChild(link);
         }
@@ -645,6 +683,15 @@ export function createThemeManager({
             snapshot.palettes = cloneJson(normalizedPalettes);
         } else {
             delete snapshot.palettes;
+        }
+
+        const rawTypography = baseFields?.typography !== undefined
+            ? baseFields.typography
+            : sourceTheme?.typography;
+        if (rawTypography === true || isPlainObject(rawTypography)) {
+            snapshot.typography = cloneJson(rawTypography);
+        } else {
+            delete snapshot.typography;
         }
 
         return snapshot;

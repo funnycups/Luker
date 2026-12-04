@@ -105,6 +105,20 @@ import { setAndroidDebugRecordingEnabled, isAndroidDebugTrailAvailable, getAndro
 import { t, translate } from './i18n.js';
 import { getActiveThemePaletteColor, initThemePalettes, normalizeThemePalettes, syncThemePalettes } from './theme-palettes.js';
 import {
+    THEME_APPEARANCE_BADGE_ID,
+    hasActiveTypographyOverride,
+    initThemeTypography,
+    refreshTypographySizeReadout,
+    syncThemeAppearanceDrawerVisibility,
+    syncThemeTypography,
+} from './theme-typography.js';
+import {
+    hasActiveAppearanceOverride,
+    initThemeAppearance,
+    isMinimalModeActive,
+    syncThemeAppearance,
+} from './theme-appearance.js';
+import {
     createThemeManager,
     reconcileThemeCssDraft,
     sanitizeImportedTheme,
@@ -251,6 +265,7 @@ export const power_user = {
     movingUIPreset: '',
     noShadows: false,
     theme: 'Lens',
+    theme_overrides: {},
 
     gestures: true,
     arrow_key_swipes: true,
@@ -697,8 +712,8 @@ const themeManager = createThemeManager({
         }
         renderCustomCssDraftNotice();
     },
-    onPalettesApplied: (themeKey, palettes) => {
-        syncThemePalettes(themeKey, palettes);
+    onPalettesApplied: (themeKey, palettes, themeName) => {
+        syncThemePalettes(themeKey, palettes, { legacyThemeName: themeName || themeKey });
         refreshComposerDraftLayout();
         syncThemeChromeColors();
     },
@@ -820,6 +835,76 @@ function discardActiveThemeCssDraft() {
     pendingCssDraftState = null;
     themeManager.discardCustomCssDraft();
     renderCustomCssDraftNotice();
+}
+
+function isPlainThemeOverrideObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeThemeOverridesMap(raw) {
+    if (!isPlainThemeOverrideObject(raw)) {
+        return {};
+    }
+    /** @type {Record<string, Record<string, any>>} */
+    const normalized = {};
+    for (const [key, entry] of Object.entries(raw)) {
+        if (typeof key === 'string' && key && isPlainThemeOverrideObject(entry) && Object.keys(entry).length > 0) {
+            normalized[key] = entry;
+        }
+    }
+    return normalized;
+}
+
+function getThemeOverride(themeKey) {
+    if (typeof themeKey !== 'string' || !themeKey) {
+        return null;
+    }
+    const map = power_user.theme_overrides;
+    if (!isPlainThemeOverrideObject(map)) {
+        return null;
+    }
+    const entry = map[themeKey];
+    return isPlainThemeOverrideObject(entry) ? entry : null;
+}
+
+function patchThemeOverride(themeKey, patch) {
+    if (typeof themeKey !== 'string' || !themeKey || !isPlainThemeOverrideObject(patch)) {
+        return;
+    }
+    if (!isPlainThemeOverrideObject(power_user.theme_overrides)) {
+        power_user.theme_overrides = {};
+    }
+    const existing = isPlainThemeOverrideObject(power_user.theme_overrides[themeKey])
+        ? { ...power_user.theme_overrides[themeKey] }
+        : {};
+    for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined || value === null || (isPlainThemeOverrideObject(value) && Object.keys(value).length === 0)) {
+            delete existing[key];
+        } else {
+            existing[key] = value;
+        }
+    }
+    if (Object.keys(existing).length > 0) {
+        power_user.theme_overrides[themeKey] = existing;
+    } else {
+        delete power_user.theme_overrides[themeKey];
+    }
+    saveSettingsDebounced();
+}
+
+function syncThemeAppearanceBadge() {
+    const badge = document.getElementById(THEME_APPEARANCE_BADGE_ID);
+    if (!badge) {
+        return;
+    }
+    const activeKey = getActiveThemeKey();
+    const hasAny = Boolean(
+        activeKey && (
+            hasActiveTypographyOverride(activeKey)
+            || hasActiveAppearanceOverride(activeKey)
+        ),
+    );
+    badge.hidden = !hasAny;
 }
 
 let movingUIPresets = [];
@@ -1705,8 +1790,9 @@ function switchReducedMotion() {
     if (osReduced) {
         power_user.reduced_motion = true;
     }
-    jQuery.fx.off = power_user.reduced_motion;
-    const overrideDuration = power_user.reduced_motion ? 0 : ANIMATION_DURATION_DEFAULT;
+    const effectiveReduced = Boolean(power_user.reduced_motion || isMinimalModeActive() || osReduced);
+    jQuery.fx.off = effectiveReduced;
+    const overrideDuration = effectiveReduced ? 0 : ANIMATION_DURATION_DEFAULT;
     setAnimationDuration(overrideDuration);
     $('#reduced_motion').prop('checked', power_user.reduced_motion);
     $('#reduced_motion').prop('disabled', osReduced);
@@ -1715,7 +1801,7 @@ function switchReducedMotion() {
             ? t`Controlled by your operating system's reduced motion setting`
             : t`Disable animations and transitions`,
     );
-    $('body').toggleClass('reduced-motion', power_user.reduced_motion);
+    $('body').toggleClass('reduced-motion', effectiveReduced);
 }
 
 function switchCompactInputArea() {
@@ -2410,11 +2496,13 @@ function applyFontScale(type) {
     if (type === 'forced') {
         document.documentElement.style.setProperty('--fontScale', String(power_user.font_scale));
         refreshComposerDraftLayout();
+        refreshTypographySizeReadout();
     } else {
         //this is to prevent the slider from updating page in real time
         $('#font_scale').off('mouseup touchend').on('mouseup touchend', () => {
             document.documentElement.style.setProperty('--fontScale', String(power_user.font_scale));
             refreshComposerDraftLayout();
+            refreshTypographySizeReadout();
         });
     }
 
@@ -2713,7 +2801,11 @@ async function applyTheme(name, { source = undefined } = {}) {
     reconcileActiveThemeCssDraft();
     applyCustomCSS();
     const themeKey = themeManager.getThemeKey(theme.name, theme.source);
-    syncThemePalettes(themeKey, normalizeThemePalettes(theme.palettes));
+    syncThemePalettes(themeKey, normalizeThemePalettes(theme.palettes), { legacyThemeName: theme.name });
+    syncThemeTypography(themeKey, theme.typography);
+    syncThemeAppearance(themeKey);
+    syncThemeAppearanceDrawerVisibility();
+    syncThemeAppearanceBadge();
     syncThemeChromeColors();
 
     console.log('theme applied: ' + name);
@@ -2824,11 +2916,16 @@ export function applyPowerUserSettings() {
     applyBlurStrength();
     applyShadowWidth();
     const activeTheme = themeManager.getActiveTheme();
+    const activeThemeName = activeTheme?.name || power_user.theme || '';
     const activeThemeKey = getActiveThemeKey();
     void themeManager.mountBuiltinStylesheet(activeTheme?.builtin ? activeTheme.builtin_stylesheet : '');
     reconcileActiveThemeCssDraft();
     applyCustomCSS();
-    syncThemePalettes(activeThemeKey, power_user.palettes);
+    syncThemePalettes(activeThemeKey, power_user.palettes, { legacyThemeName: activeThemeName });
+    syncThemeTypography(activeThemeKey, activeTheme?.typography);
+    syncThemeAppearance(activeThemeKey);
+    syncThemeAppearanceDrawerVisibility();
+    syncThemeAppearanceBadge();
     syncThemeChromeColors();
     switchMovingUI();
     applyNoShadows();
@@ -2947,6 +3044,7 @@ export async function loadPowerUserSettings(settings, data) {
         delete powerUserSnapshot.palettes;
         Object.assign(power_user, powerUserSnapshot);
     }
+    power_user.theme_overrides = normalizeThemeOverridesMap(power_user.theme_overrides);
     power_user.message_complete_notification_detail_mode = normalizeMessageNotificationDetailMode(power_user.message_complete_notification_detail_mode);
     power_user.luker_onboarding_completed = normalizeOnboardingCompleted(power_user.luker_onboarding_completed);
     power_user.impersonate = normalizeImpersonateSettings(power_user.impersonate);
@@ -3956,6 +4054,16 @@ async function deleteTheme() {
         pendingCssDraftState = null;
     }
     themeManager.removeDeletedTheme(themeName, 'user');
+    if (isPlainThemeOverrideObject(power_user.theme_overrides)) {
+        delete power_user.theme_overrides[deletedThemeKey];
+        if (hadCollision) {
+            const builtinOverrideKey = `builtin:${themeName}`;
+            if (isPlainThemeOverrideObject(power_user.theme_overrides[builtinOverrideKey])) {
+                power_user.theme_overrides[themeName] = power_user.theme_overrides[builtinOverrideKey];
+                delete power_user.theme_overrides[builtinOverrideKey];
+            }
+        }
+    }
     const remainingEntries = themeManager.listThemeEntries();
     const nextEntry = (hadCollision && themeManager.hasBuiltinTheme(themeName))
         ? { name: themeName, source: 'builtin' }
@@ -3982,6 +4090,10 @@ async function deleteTheme() {
         await themeManager.mountBuiltinStylesheet('');
         applyCustomCSS();
         syncThemePalettes('', null);
+        syncThemeTypography('', null);
+        syncThemeAppearance('');
+        syncThemeAppearanceDrawerVisibility();
+        syncThemeAppearanceBadge();
         syncThemeChromeColors();
     }
     saveSettingsDebounced();
@@ -4035,7 +4147,15 @@ async function deriveTheme({
         sourceTheme,
     });
 
+    const sourceOverrideKey = themeManager.getThemeKey(resolvedSourceName, sourceTheme?.source ?? source);
     await persistThemeDocToServer(targetName, standaloneTheme);
+    const sourceOverride = getThemeOverride(sourceOverrideKey);
+    if (sourceOverride) {
+        if (!isPlainThemeOverrideObject(power_user.theme_overrides)) {
+            power_user.theme_overrides = {};
+        }
+        power_user.theme_overrides[targetName] = JSON.parse(JSON.stringify(sourceOverride));
+    }
     power_user.theme = targetName;
     syncThemeSourceSetting(targetName, 'user');
     renderThemeSelectOptions(targetName, 'user');
@@ -4166,6 +4286,9 @@ async function saveTheme(name = undefined, theme = undefined, { saveSettings = t
         if (theme.palettes === undefined) {
             delete theme.palettes;
         }
+        if (theme.typography === undefined) {
+            delete theme.typography;
+        }
     }
 
     const saved = await persistThemeDocToServer(name, theme);
@@ -4190,6 +4313,10 @@ async function saveTheme(name = undefined, theme = undefined, { saveSettings = t
  * @param {string} name Name of the theme
  */
 export function getThemeObject(name) {
+    const activeTypography = themeManager.getActiveTheme()?.typography;
+    const typography = (activeTypography === true || isPlainThemeOverrideObject(activeTypography))
+        ? JSON.parse(JSON.stringify(activeTypography))
+        : undefined;
     return {
         name,
         blur_strength: power_user.blur_strength,
@@ -4225,6 +4352,7 @@ export function getThemeObject(name) {
         hotswap_enabled: power_user.hotswap_enabled,
         custom_css: power_user.custom_css,
         palettes: normalizeThemePalettes(power_user.palettes) ?? undefined,
+        typography,
         bogus_folders: power_user.bogus_folders,
         zoomed_avatar_magnification: power_user.zoomed_avatar_magnification,
         reduced_motion: power_user.reduced_motion,
@@ -4821,10 +4949,29 @@ export function forceCharacterEditorTokenize() {
 jQuery(() => {
     initThemePalettes({
         translate,
+        readSavedMode: (themeKey) => getThemeOverride(themeKey)?.palette ?? null,
+        writeSavedMode: (themeKey, mode) => patchThemeOverride(themeKey, { palette: mode ?? null }),
         onPaletteChange: () => {
             refreshComposerDraftLayout();
             syncThemeChromeColors();
         },
+    });
+    initThemeTypography({
+        translate,
+        getOverride: getThemeOverride,
+        patchOverride: patchThemeOverride,
+        onBadgeChange: syncThemeAppearanceBadge,
+    });
+    initThemeAppearance({
+        translate,
+        getOverride: getThemeOverride,
+        patchOverride: patchThemeOverride,
+        onMinimalModeChange: () => {
+            switchReducedMotion();
+            syncThemeChromeColors();
+        },
+        onBadgeChange: syncThemeAppearanceBadge,
+        syncDrawerVisibility: syncThemeAppearanceDrawerVisibility,
     });
 
     const adjustAutocompleteDebounced = debounce(() => {
