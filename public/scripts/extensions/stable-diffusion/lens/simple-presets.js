@@ -229,23 +229,17 @@ export const SD_SIMPLE_PRESETS = Object.freeze([
             if (!sd || typeof sd !== 'object') return true;
             return !sd.illustration?.enabled
                 && !sd.interactive_mode
-                && !sd.function_tool
-                && !sd.wand_visible
-                && !sd.command_visible;
+                && !sd.function_tool;
         },
         apply(sd) {
             sd.illustration.enabled = false;
             sd.illustration.autoGenerate = false;
             sd.interactive_mode = false;
             sd.function_tool = false;
-            sd.wand_visible = false;
-            sd.command_visible = false;
             syncSdCheckbox('sd_illustration_enabled', false);
             syncSdCheckbox('sd_illustration_auto_generate', false);
             syncSdCheckbox('sd_interactive_mode', false);
             syncSdCheckbox('sd_function_tool', false);
-            syncSdCheckbox('sd_wand_visible', false);
-            syncSdCheckbox('sd_command_visible', false);
         },
     },
     {
@@ -257,19 +251,21 @@ export const SD_SIMPLE_PRESETS = Object.freeze([
         matches(sd) {
             if (!sd || typeof sd !== 'object') return false;
             return !sd.illustration?.enabled
-                && Boolean(sd.wand_visible || sd.function_tool || sd.command_visible || sd.interactive_mode);
+                && Boolean(sd.function_tool || sd.interactive_mode);
         },
-        apply(sd) {
+        apply(sd, ctx) {
             sd.illustration.enabled = false;
             sd.illustration.autoGenerate = false;
             sd.interactive_mode = false;
-            sd.wand_visible = true;
             sd.function_tool = true;
             syncSdCheckbox('sd_illustration_enabled', false);
             syncSdCheckbox('sd_illustration_auto_generate', false);
             syncSdCheckbox('sd_interactive_mode', false);
-            syncSdCheckbox('sd_wand_visible', true);
             syncSdCheckbox('sd_function_tool', true);
+            if (ctx?.chatCompletionSettings && typeof ctx.chatCompletionSettings === 'object') {
+                ctx.chatCompletionSettings.function_calling = true;
+            }
+            syncSdCheckbox('openai_function_calling', true);
         },
     },
     {
@@ -285,9 +281,11 @@ export const SD_SIMPLE_PRESETS = Object.freeze([
             sd.illustration.enabled = true;
             sd.illustration.autoGenerate = true;
             sd.interactive_mode = false;
+            sd.function_tool = false;
             syncSdCheckbox('sd_illustration_enabled', true);
             syncSdCheckbox('sd_illustration_auto_generate', true);
             syncSdCheckbox('sd_interactive_mode', false);
+            syncSdCheckbox('sd_function_tool', false);
         },
     },
 ]);
@@ -319,7 +317,7 @@ export function applySdSimplePreset(presetId, ctx = globalThis.Luker?.getContext
     const sd = ensureSdSettings(ctx);
     if (!sd) return null;
 
-    preset.apply(sd);
+    preset.apply(sd, ctx);
     ctx?.saveSettingsDebounced?.();
     try {
         if (ctx?.eventSource && ctx?.eventTypes?.SETTINGS_UPDATED) {

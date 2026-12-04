@@ -186,6 +186,7 @@ import {
     sanitizeAgentToolFlags,
 } from './persistence.js';
 import {
+    ensureFactoryPreset,
     getActivePreset,
     migrateGlobalLegacyToLibraries,
     setMigrationPersistHook,
@@ -277,6 +278,7 @@ registerExtensionApi(MODULE_NAME, {
     // hook to bundle all "active" skills into an orch-preset export
     // (see `public/scripts/skills/embed-export-hook.js`).
     collectResolvedSkillsForOrchPreset,
+    ensureFactoryPreset,
     // Used by Orchestra Lens (the workspace UI).
     openIterationStudio: () => getContext()?.workbench?.open?.({ page: 'ai', ws: 'orch' }),
     openSkillManager: () => openOrchestratorSkillManager(),

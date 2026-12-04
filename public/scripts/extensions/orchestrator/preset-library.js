@@ -106,6 +106,35 @@ function seedFactoryEntries(c, mode, context = null) {
     c.activeIds[mode] = activeId;
 }
 
+/**
+ * 若指定模式的全局预设库中缺少某个出厂预设 ID（如老账号迁移仅保留 default，或被用户删掉 default-full），
+ * 仅补种该缺失槽位，绝不覆写用户已有的其他预设或当前活跃选择。
+ * @returns {boolean} 目标槽位最终是否存在
+ */
+export function ensureFactoryPreset(settings, mode, presetId = DEFAULT_PRESET_ID) {
+    if (!settings || typeof settings !== 'object') return false;
+    const normalizedMode = String(mode || '').trim().toLowerCase();
+    if (!ALL_MODES.includes(normalizedMode)) return false;
+    const id = String(presetId || DEFAULT_PRESET_ID).trim() || DEFAULT_PRESET_ID;
+    if (!settings.presetLibraries || typeof settings.presetLibraries !== 'object') {
+        settings.presetLibraries = makeModeMap(() => ({}));
+    }
+    if (!settings.presetLibraries[normalizedMode] || typeof settings.presetLibraries[normalizedMode] !== 'object') {
+        settings.presetLibraries[normalizedMode] = {};
+    }
+    if (settings.presetLibraries[normalizedMode][id]) return true;
+    const factory = createFactoryPresetForMode(normalizedMode);
+    const rawEntries = Array.isArray(factory)
+        ? factory
+        : [{ id: DEFAULT_PRESET_ID, ...factory }];
+    const match = rawEntries.find(e => (e?.id || DEFAULT_PRESET_ID) === id);
+    if (!match) return false;
+    const payload = { ...match };
+    delete payload.id;
+    settings.presetLibraries[normalizedMode][id] = sanitizePresetEntry(normalizedMode, payload);
+    return true;
+}
+
 export function sanitizePresetEntry(mode, entry) {
     const raw = entry && typeof entry === 'object' ? entry : {};
     const name = String(raw.name || DEFAULT_PRESET_NAME).trim() || DEFAULT_PRESET_NAME;

@@ -17,9 +17,7 @@ function isSdFeatureActive(sdSettings) {
     return Boolean(
         sdSettings.illustration?.enabled
         || sdSettings.function_tool
-        || sdSettings.interactive_mode
-        || sdSettings.wand_visible
-        || sdSettings.command_visible,
+        || sdSettings.interactive_mode,
     );
 }
 
@@ -182,8 +180,6 @@ export function initSdLens({
                 'sd_illustration_enabled',
                 'sd_function_tool',
                 'sd_interactive_mode',
-                'sd_wand_visible',
-                'sd_command_visible',
             ]);
             const openButtonIds = new Set([
                 'sd_open_workbench_studio',

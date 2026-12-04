@@ -63,6 +63,16 @@ async function persistHostSettingsLight(ctx) {
     ctx?.saveSettingsDebounced?.();
 }
 
+function releaseManagedMemoryIfNeeded(ext) {
+    const mg = ext?.memory_graph;
+    if (!mg || typeof mg !== 'object') return;
+    if (mg.autoExtractionEnabled === false && mg.autoCompressionEnabled === false && mg.recallEnabled === false) {
+        mg.autoExtractionEnabled = true;
+        mg.autoCompressionEnabled = true;
+        mg.recallEnabled = true;
+    }
+}
+
 /**
  * 编排器奶人版 3 套开箱即用预制方案。
  * 均基于真实 `extension_settings.orchestrator` 与 `memory_graph` 字段，点选即生效。
@@ -90,6 +100,7 @@ export const ORCHESTRATOR_SIMPLE_PRESETS = Object.freeze([
             if (!String(activeIds.loop || '').trim() || orch.presetLibraries?.loop?.default) {
                 activeIds.loop = 'default';
             }
+            releaseManagedMemoryIfNeeded(ext);
             syncCheckboxEl(ORCH_DRAWER_CHECKBOX_ID, true);
         },
     },
@@ -113,11 +124,13 @@ export const ORCHESTRATOR_SIMPLE_PRESETS = Object.freeze([
         apply(ctx) {
             const ext = ensureObj(ctx, 'extensionSettings');
             const orch = ensureObj(ext, 'orchestrator');
+            ctx?.getExtensionApi?.('orchestrator')?.ensureFactoryPreset?.(orch, 'director', 'default');
             orch.enabled = true;
             orch.executionMode = 'director';
             orch.singleAgentModeEnabled = false;
             const activeIds = ensureObj(orch, 'activePresetIds');
             activeIds.director = 'default';
+            releaseManagedMemoryIfNeeded(ext);
             syncCheckboxEl(ORCH_DRAWER_CHECKBOX_ID, true);
         },
     },
@@ -142,6 +155,7 @@ export const ORCHESTRATOR_SIMPLE_PRESETS = Object.freeze([
             const ext = ensureObj(ctx, 'extensionSettings');
             // 1. 启用编排导演模式并选中完整版（default-full：记忆图 + 搜索）
             const orch = ensureObj(ext, 'orchestrator');
+            ctx?.getExtensionApi?.('orchestrator')?.ensureFactoryPreset?.(orch, 'director', 'default-full');
             orch.enabled = true;
             orch.executionMode = 'director';
             orch.singleAgentModeEnabled = false;
