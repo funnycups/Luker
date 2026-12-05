@@ -1,10 +1,21 @@
 import http from 'node:http';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import WebSocket from 'ws';
 import { createDeliveryServer } from '../src/ws-delivery.js';
 import {
     createGenerationJob,
     appendGenerationEvent,
+    accumulateChunkTextIntoJob,
+    finalizeJobProtocolStream,
+    completeGenerationJobFromText,
+    persistGenerationJobIfUnacked,
+    acknowledgeGenerationJobsForRequest,
+    failGenerationJob,
 } from '../src/endpoints/backends/luker-generation.js';
+import { initStorage } from '../src/storage/index.js';
+import { flushChatBackups } from '../src/chats/backups.js';
+import { currentScopeForResources } from './harness/storage-scope.js';
 
 async function startTestServer({ verifyTicket }) {
     const httpServer = http.createServer((req, res) => res.end('ok'));
@@ -325,5 +336,247 @@ describe('ws-delivery server', () => {
             process.removeListener('uncaughtException', record);
             await server.close();
         }
+    });
+
+    test('responds to client-initiated ping with pong', async () => {
+        const server = await startTestServer({
+            verifyTicket: () => ({ user_handle: 'alice' }),
+        });
+        try {
+            const ws = server.connect('good');
+            await waitOpen(ws);
+            const nextMsg = makeMsgQueue(ws);
+            ws.send(JSON.stringify({ type: 'ping', ts: 123456 }));
+            const reply = await nextMsg();
+            expect(reply).toEqual({ type: 'pong', ts: 123456 });
+            ws.close();
+        } finally { await server.close(); }
+    });
+
+    test('foreground retry reusing the same job_id delivers all new frames without hanging', async () => {
+        const server = await startTestServer({
+            verifyTicket: () => ({ user_handle: 'alice' }),
+        });
+        try {
+            const request = { user: { profile: { handle: 'alice' }, directories: {} }, body: {} };
+            const job1 = createGenerationJob(request, { job_id: 'retry-same-id', persist_target: null });
+            const ws = server.connect('good');
+            await waitOpen(ws);
+            const nextMsg = makeMsgQueue(ws);
+
+            // Attempt 1 completes with an upstream 502 error response and end frame.
+            ws.send(JSON.stringify({ type: 'resume', request_id: 'retry-same-id', from_seq: 1 }));
+            await new Promise(r => setTimeout(r, 20));
+            appendGenerationEvent(job1, { kind: 'head', data: { status: 502, headers: {} } });
+            appendGenerationEvent(job1, { kind: 'chunk', data: Buffer.from('bad gateway').toString('base64') });
+            appendGenerationEvent(job1, { kind: 'end', data: null });
+            expect((await nextMsg()).type).toBe('head');
+            expect((await nextMsg()).type).toBe('chunk');
+            expect((await nextMsg()).type).toBe('end');
+
+            // Attempt 2 recycles the same job_id and emits head/chunk/end BEFORE
+            // the client sends its second resume (mirroring runner setImmediate).
+            const job2 = createGenerationJob(request, { job_id: 'retry-same-id', persist_target: null });
+            appendGenerationEvent(job2, { kind: 'head', data: { status: 200, headers: {} } });
+            appendGenerationEvent(job2, { kind: 'chunk', data: Buffer.from('recovered').toString('base64') });
+            appendGenerationEvent(job2, { kind: 'end', data: null });
+
+            // Client now subscribes for Attempt 2 on the same live WS.
+            ws.send(JSON.stringify({ type: 'resume', request_id: 'retry-same-id', from_seq: 1 }));
+            const m1 = await nextMsg();
+            const m2 = await nextMsg();
+            const m3 = await nextMsg();
+            expect(m1).toMatchObject({ type: 'head', status: 200 });
+            expect(m2).toMatchObject({ type: 'chunk', data: Buffer.from('recovered').toString('base64') });
+            expect(m3.type).toBe('end');
+            ws.close();
+        } finally { await server.close(); }
+    });
+
+    test('tool-call reply retains replay events past unacked grace period so reconnecting client resumes cleanly', async () => {
+        const server = await startTestServer({
+            verifyTicket: () => ({ user_handle: 'alice' }),
+        });
+        try {
+            const request = {
+                user: { profile: { handle: 'alice' }, directories: {} },
+                body: { model: 'gpt-4o', chat_completion_source: 'openai', stream: true },
+            };
+            const job = createGenerationJob(request, {
+                job_id: 'tool-reply-unacked-1',
+                endpoint: 'chat-completions',
+                persist_target: { kind: 'character', avatar_url: 'Hero.png', file_name: 'chat.jsonl' },
+            });
+            const ssePart1 = 'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"reply","arguments":"{\\"body\\":\\"Hello"}}]}}]}\n\n';
+            const ssePart2 = 'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":" world\\"}"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n';
+            appendGenerationEvent(job, { kind: 'head', data: { status: 200, headers: { 'content-type': 'text/event-stream' } } });
+            appendGenerationEvent(job, { kind: 'chunk', data: Buffer.from(ssePart1, 'utf8') });
+            accumulateChunkTextIntoJob(job, Buffer.from(ssePart1, 'utf8'));
+            appendGenerationEvent(job, { kind: 'chunk', data: Buffer.from(ssePart2, 'utf8') });
+            accumulateChunkTextIntoJob(job, Buffer.from(ssePart2, 'utf8'));
+            finalizeJobProtocolStream(job);
+            await completeGenerationJobFromText(request, job, job.text || '');
+            appendGenerationEvent(job, { kind: 'meta', data: { generation_id: job.id, persisted: false, status: job.status } });
+            appendGenerationEvent(job, { kind: 'end', data: null });
+
+            // Grace timer expires while client is backgrounded/disconnected.
+            const persisted = await persistGenerationJobIfUnacked(job);
+            expect(persisted).toBe(false);
+            expect(job.status).toBe('completed');
+            expect(job.events.length).toBeGreaterThan(0);
+
+            // Client reconnects and resumes from seq 3 (missed chunk 2 + meta + end).
+            const ws = server.connect('good');
+            await waitOpen(ws);
+            const nextMsg = makeMsgQueue(ws);
+            ws.send(JSON.stringify({ type: 'resume', request_id: 'tool-reply-unacked-1', from_seq: 3 }));
+            const mChunk = await nextMsg();
+            const mMeta = await nextMsg();
+            const mEnd = await nextMsg();
+            expect(mChunk.type).toBe('chunk');
+            expect(Buffer.from(mChunk.data, 'base64').toString('utf8')).toBe(ssePart2);
+            expect(mMeta.type).toBe('meta');
+            expect(mMeta.meta.status).toBe('completed');
+            expect(mEnd.type).toBe('end');
+            ws.close();
+        } finally { await server.close(); }
+    });
+
+    test('extension chat job without persistTarget stays completed and replayable after unacked grace period', async () => {
+        const server = await startTestServer({
+            verifyTicket: () => ({ user_handle: 'alice' }),
+        });
+        try {
+            const request = {
+                user: { profile: { handle: 'alice' }, directories: {} },
+                body: { model: 'deepseek-chat', chat_completion_source: 'custom', stream: true },
+            };
+            const job = createGenerationJob(request, {
+                job_id: 'ext-no-persist-target-1',
+                endpoint: 'chat-completions',
+                persist_target: null,
+            });
+            appendGenerationEvent(job, { kind: 'head', data: { status: 200, headers: {} } });
+            appendGenerationEvent(job, { kind: 'chunk', data: Buffer.from('data: {"choices":[{"index":0,"delta":{"content":"search result"}}]}\n\n', 'utf8') });
+            appendGenerationEvent(job, { kind: 'meta', data: { generation_id: job.id, persisted: false, status: 'awaiting_ack' } });
+            appendGenerationEvent(job, { kind: 'end', data: null });
+            await completeGenerationJobFromText(request, job, 'search result');
+
+            const persisted = await persistGenerationJobIfUnacked(job);
+            expect(persisted).toBe(false);
+            expect(job.status).toBe('completed');
+            expect(job.error).toBe('');
+
+            const ws = server.connect('good');
+            await waitOpen(ws);
+            const nextMsg = makeMsgQueue(ws);
+            ws.send(JSON.stringify({ type: 'resume', request_id: 'ext-no-persist-target-1', from_seq: 2 }));
+            expect((await nextMsg()).type).toBe('chunk');
+            expect((await nextMsg()).type).toBe('meta');
+            expect((await nextMsg()).type).toBe('end');
+            ws.close();
+        } finally { await server.close(); }
+    });
+
+    test('server-persisted job updates replayed meta.persisted=true and handles released replay buffer without hanging', async () => {
+        const tempRoot = (await currentScopeForResources().directory('ws-delivery-persisted-replay')).path;
+        const groupChatsDir = path.join(tempRoot, 'group_chats');
+        const backupsDir = path.join(tempRoot, 'backups');
+        await fs.mkdir(groupChatsDir, { recursive: true });
+        await fs.mkdir(backupsDir, { recursive: true });
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: () => ({ root: tempRoot, chats: tempRoot, groupChats: groupChatsDir, backups: backupsDir }),
+        });
+        const groupId = 'group-ws-replay';
+        await fs.writeFile(path.join(groupChatsDir, `${groupId}.jsonl`), `${JSON.stringify({ chat_metadata: {} })}\n`, 'utf8');
+
+        const server = await startTestServer({
+            verifyTicket: () => ({ user_handle: 'alice' }),
+        });
+        try {
+            const request = {
+                user: {
+                    profile: { handle: 'alice' },
+                    directories: { root: tempRoot, chats: tempRoot, groupChats: groupChatsDir, backups: backupsDir },
+                },
+                body: { model: 'gpt-4o', chat_completion_source: 'openai', stream: true },
+            };
+            const job = createGenerationJob(request, {
+                job_id: 'persisted-replay-1',
+                endpoint: 'chat-completions',
+                persist_target: { kind: 'group', id: groupId, char_name: 'Iris' },
+            });
+            appendGenerationEvent(job, { kind: 'head', data: { status: 200, headers: {} } });
+            appendGenerationEvent(job, { kind: 'chunk', data: Buffer.from('final reply', 'utf8') });
+            await completeGenerationJobFromText(request, job, 'final reply');
+            // Meta was emitted BEFORE fallback persistence ran, so its recorded persisted flag is false.
+            appendGenerationEvent(job, { kind: 'meta', data: { generation_id: job.id, persisted: false, status: 'awaiting_ack' } });
+            appendGenerationEvent(job, { kind: 'end', data: null });
+
+            const persisted = await persistGenerationJobIfUnacked(job);
+            expect(persisted).toBe(true);
+
+            // 1) Normal resume while buffer is still retained refreshes meta.persisted -> true.
+            const ws1 = server.connect('good');
+            await waitOpen(ws1);
+            const nextMsg1 = makeMsgQueue(ws1);
+            ws1.send(JSON.stringify({ type: 'resume', request_id: 'persisted-replay-1', from_seq: 2 }));
+            expect((await nextMsg1()).type).toBe('chunk');
+            const refreshedMeta = await nextMsg1();
+            expect(refreshedMeta.type).toBe('meta');
+            expect(refreshedMeta.meta).toMatchObject({ generation_id: 'persisted-replay-1', persisted: true, status: 'completed' });
+            expect((await nextMsg1()).type).toBe('end');
+            ws1.close();
+
+            // 2) If events were later evicted/released, resume must NOT hang: it emits meta + replay_persisted.
+            job.events.length = 0;
+            const ws2 = server.connect('good');
+            await waitOpen(ws2);
+            const nextMsg2 = makeMsgQueue(ws2);
+            ws2.send(JSON.stringify({ type: 'resume', request_id: 'persisted-replay-1', from_seq: 2 }));
+            const gapMeta = await nextMsg2();
+            const gapErr = await nextMsg2();
+            expect(gapMeta.type).toBe('meta');
+            expect(gapMeta.meta.persisted).toBe(true);
+            expect(gapErr).toMatchObject({ type: 'error', code: 'replay_persisted', request_id: 'persisted-replay-1' });
+            ws2.close();
+        } finally {
+            flushChatBackups(backupsDir);
+            await server.close();
+        }
+    });
+
+    test('resume on released non-persisted or failed terminal jobs terminates cleanly instead of hanging', async () => {
+        const server = await startTestServer({
+            verifyTicket: () => ({ user_handle: 'alice' }),
+        });
+        try {
+            const request = { user: { profile: { handle: 'alice' }, directories: {} }, body: {} };
+
+            // Case A: completed + acked (events released) -> replay_unavailable
+            const ackedJob = createGenerationJob(request, { job_id: 'released-acked-1', persist_target: null });
+            appendGenerationEvent(ackedJob, { kind: 'head', data: { status: 200, headers: {} } });
+            appendGenerationEvent(ackedJob, { kind: 'chunk', data: Buffer.from('ok', 'utf8') });
+            await completeGenerationJobFromText(request, ackedJob, 'ok');
+            acknowledgeGenerationJobsForRequest(request, ['released-acked-1']);
+
+            // Case B: failed job without an error event in job.events -> failed error frame
+            const failedJob = createGenerationJob(request, { job_id: 'failed-no-event-1', persist_target: null });
+            failGenerationJob(failedJob, 'upstream timeout');
+
+            const ws = server.connect('good');
+            await waitOpen(ws);
+            const nextMsg = makeMsgQueue(ws);
+
+            ws.send(JSON.stringify({ type: 'resume', request_id: 'released-acked-1', from_seq: 1 }));
+            const ackedReply = await nextMsg();
+            expect(ackedReply).toMatchObject({ type: 'error', code: 'replay_unavailable', request_id: 'released-acked-1' });
+
+            ws.send(JSON.stringify({ type: 'resume', request_id: 'failed-no-event-1', from_seq: 1 }));
+            const failedReply = await nextMsg();
+            expect(failedReply).toMatchObject({ type: 'error', code: 'failed', request_id: 'failed-no-event-1', message: 'upstream timeout' });
+            ws.close();
+        } finally { await server.close(); }
     });
 });
