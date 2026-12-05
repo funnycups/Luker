@@ -78,15 +78,22 @@ struct LukerLiveActivityWidget: Widget {
                 LukerPulseStatusIcon(phase: state.phase, fontSize: 10.5)
             } compactTrailing: {
                 if state.phase == .generating {
-                    Text(
-                        timerInterval: state.safeTimerStartDate...Date.distantFuture,
-                        countsDown: false
-                    )
-                    .monospacedDigit()
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Self.accentColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    Text("00:00")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .hidden()
+                        .overlay(alignment: .trailing) {
+                            Text(
+                                timerInterval: state.safeTimerStartDate...state.safeTimerStartDate.addingTimeInterval(3599),
+                                countsDown: false
+                            )
+                            .monospacedDigit()
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Self.accentColor)
+                            .multilineTextAlignment(.trailing)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        }
                 } else {
                     Text(state.formattedCompletedDuration)
                         .monospacedDigit()
@@ -202,7 +209,7 @@ private struct LukerLiveTimerText: View {
     var body: some View {
         if state.phase == .generating {
             Text(
-                timerInterval: state.safeTimerStartDate...Date.distantFuture,
+                timerInterval: state.safeTimerStartDate...state.safeTimerStartDate.addingTimeInterval(3599),
                 countsDown: false
             )
             .monospacedDigit()

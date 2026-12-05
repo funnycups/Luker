@@ -104,6 +104,10 @@ final class LukerBridge: NSObject {
             LukerKeepAliveManager.shared.updateGenerationStatus(payload)
             reply(nil, nil)
 
+        case "reassertAudioMix":
+            LukerKeepAliveManager.shared.handleWebAudioStateChanged()
+            reply(nil, nil)
+
         case "notifyMessageFinished":
             let title = body["title"] as? String ?? "Luker"
             let text = body["body"] as? String ?? ""
@@ -438,64 +442,19 @@ final class LukerBridge: NSObject {
 
         // WebContent-process keep-alive: on iOS, native AVAudioPlayer only keeps
         // the host UIProcess alive while RunningBoard / WebKit ProcessThrottler
-        // still suspends the separate `com.apple.WebKit.WebContent` XPC process
-        // ~10-25s after backgrounding unless WebContent itself is actively
-        // rendering ambient audio. Uses `navigator.audioSession.type = 'ambient'`
-        // without `navigator.mediaSession` so other music apps never pause, never
-        // duck, and keep full ownership of Lock Screen Now Playing / lyrics.
+        // can still suspend the separate `com.apple.WebKit.WebContent` XPC process
+        // ~10-25s after backgrounding unless WebContent itself runs an active
+        // WebAudio graph. Pure 8 kHz `AudioContext` (no HTML `<audio>`, no
+        // `navigator.audioSession = 'ambient'`, and no `navigator.mediaSession`)
+        // keeps WebContent awake without downgrading the host `.playback +
+        // .mixWithOthers` session and without registering Lock Screen Now Playing.
         const MAX_WEB_KEEPALIVE_MS = 12 * 60 * 1000;
         let webKeepAliveActive = false;
-        let webWavBlobUrl = null;
-        let webAudioEl = null;
         let webAudioCtx = null;
         let webSafetyTimer = null;
 
-        const setAmbientWebAudioSession = () => {
-            if (typeof navigator !== 'undefined' && navigator.audioSession) {
-                try {
-                    if (navigator.audioSession.type !== 'ambient') {
-                        navigator.audioSession.type = 'ambient';
-                    }
-                } catch (_) {}
-            }
-        };
-
-        const getSilentWavBlobUrl = () => {
-            if (webWavBlobUrl) return webWavBlobUrl;
-            try {
-                const sampleRate = 8000;
-                const seconds = 30;
-                const numSamples = sampleRate * seconds;
-                const dataSize = numSamples * 2;
-                const buf = new ArrayBuffer(44 + dataSize);
-                const v = new DataView(buf);
-                const writeStr = (off, s) => {
-                    for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
-                };
-                writeStr(0, 'RIFF');
-                v.setUint32(4, 36 + dataSize, true);
-                writeStr(8, 'WAVE');
-                writeStr(12, 'fmt ');
-                v.setUint32(16, 16, true);
-                v.setUint16(20, 1, true);
-                v.setUint16(22, 1, true);
-                v.setUint32(24, sampleRate, true);
-                v.setUint32(28, sampleRate * 2, true);
-                v.setUint16(32, 2, true);
-                v.setUint16(34, 16, true);
-                writeStr(36, 'data');
-                v.setUint32(40, dataSize, true);
-                // +/-1 LSB alternating samples * 0.01 gain => -130 dBFS (inaudible
-                // below hardware quantization floor, yet non-zero so WebCore's
-                // silent-stream detector maintains the media playback assertion).
-                for (let i = 0; i < numSamples; i++) {
-                    v.setInt16(44 + i * 2, (i & 1) ? -1 : 1, true);
-                }
-                if (typeof Blob === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-                    webWavBlobUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
-                }
-            } catch (_) {}
-            return webWavBlobUrl;
+        const notifyHostReassertMix = () => {
+            try { post({ method: 'reassertAudioMix' }); } catch (_) {}
         };
 
         const armWebKeepAliveSafetyTimer = () => {
@@ -510,62 +469,43 @@ final class LukerBridge: NSObject {
 
         const pulseWebKeepAlive = () => {
             if (!webKeepAliveActive) return;
-            setAmbientWebAudioSession();
             try {
                 const Ctx = window.AudioContext || window.webkitAudioContext;
-                if (typeof Ctx === 'function') {
-                    if (!webAudioCtx) {
-                        try {
-                            webAudioCtx = new Ctx({ sampleRate: 8000, latencyHint: 'playback' });
-                        } catch (_) {
-                            webAudioCtx = new Ctx();
-                        }
-                        const gain = webAudioCtx.createGain();
-                        gain.gain.value = 0.0001;
-                        gain.connect(webAudioCtx.destination);
-                        if (typeof webAudioCtx.createConstantSource === 'function') {
-                            const src = webAudioCtx.createConstantSource();
-                            src.offset.value = 0.0001;
-                            src.connect(gain);
-                            src.start();
-                        } else {
-                            const osc = webAudioCtx.createOscillator();
-                            osc.frequency.value = 1;
-                            osc.connect(gain);
-                            osc.start();
-                        }
+                if (typeof Ctx !== 'function') return;
+                let created = false;
+                if (!webAudioCtx) {
+                    try {
+                        webAudioCtx = new Ctx({ sampleRate: 8000, latencyHint: 'playback' });
+                    } catch (_) {
+                        webAudioCtx = new Ctx();
                     }
-                    if (webAudioCtx && webAudioCtx.state === 'suspended') {
-                        webAudioCtx.resume().catch(() => {});
+                    if (typeof webAudioCtx.addEventListener === 'function') {
+                        webAudioCtx.addEventListener('statechange', () => {
+                            notifyHostReassertMix();
+                        });
                     }
+                    const gain = webAudioCtx.createGain();
+                    gain.gain.value = 0.0001;
+                    gain.connect(webAudioCtx.destination);
+                    if (typeof webAudioCtx.createConstantSource === 'function') {
+                        const src = webAudioCtx.createConstantSource();
+                        src.offset.value = 0.0001;
+                        src.connect(gain);
+                        src.start();
+                    } else {
+                        const osc = webAudioCtx.createOscillator();
+                        osc.frequency.value = 1;
+                        osc.connect(gain);
+                        osc.start();
+                    }
+                    created = true;
                 }
-            } catch (_) {}
-            try {
-                if (typeof Audio === 'function') {
-                    if (!webAudioEl) {
-                        const url = getSilentWavBlobUrl();
-                        if (url) {
-                            const el = new Audio(url);
-                            el.loop = true;
-                            el.playsInline = true;
-                            el.preload = 'auto';
-                            el.volume = 0.01;
-                            el.addEventListener('pause', () => {
-                                if (webKeepAliveActive && webAudioEl && webAudioEl.paused) {
-                                    setTimeout(() => {
-                                        if (webKeepAliveActive && webAudioEl && webAudioEl.paused) {
-                                            setAmbientWebAudioSession();
-                                            webAudioEl.play().catch(() => {});
-                                        }
-                                    }, 250);
-                                }
-                            });
-                            webAudioEl = el;
-                        }
-                    }
-                    if (webAudioEl && webAudioEl.paused) {
-                        webAudioEl.play().catch(() => {});
-                    }
+                if (webAudioCtx && webAudioCtx.state !== 'running' && webAudioCtx.state !== 'closed') {
+                    webAudioCtx.resume()
+                        .then(() => notifyHostReassertMix())
+                        .catch(() => {});
+                } else if (created) {
+                    notifyHostReassertMix();
                 }
             } catch (_) {}
         };
@@ -588,11 +528,12 @@ final class LukerBridge: NSObject {
                         clearTimeout(webSafetyTimer);
                         webSafetyTimer = null;
                     }
-                    if (webAudioEl && !webAudioEl.paused) {
-                        try { webAudioEl.pause(); } catch (_) {}
-                    }
                     if (webAudioCtx && webAudioCtx.state === 'running' && typeof webAudioCtx.suspend === 'function') {
-                        try { webAudioCtx.suspend().catch(() => {}); } catch (_) {}
+                        try {
+                            webAudioCtx.suspend()
+                                .then(() => notifyHostReassertMix())
+                                .catch(() => {});
+                        } catch (_) {}
                     }
                 }
             },

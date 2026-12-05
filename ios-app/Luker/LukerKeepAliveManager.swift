@@ -11,10 +11,10 @@ import WebKit
 /// 1. Dual-process non-intrusive silent audio keep-alive:
 ///    - Host UIProcess (`LukerSilentAudioKeepAlive`: `AVAudioSession` `.playback`
 ///      with `[.mixWithOthers]`, 30s 8 kHz buffer + 12m safety circuit breaker);
-///    - WebKit `WebContent` child process (`window.__lukerIOSWebKeepAlive`:
-///      `navigator.audioSession = 'ambient'` 30s 8 kHz loop without `mediaSession`)
+///    - WebKit `WebContent` child process (`window.__lukerIOSWebKeepAlive`: pure
+///      8 kHz WebAudio `AudioContext` without HTML `<audio>` or `mediaSession`)
 ///      so iOS `RunningBoard` never freezes JavaScript timers/promises between
-///      multi-round search/tool hops in background.
+///      multi-round search/tool hops while never hijacking Lock Screen lyrics.
 /// 2. Short-term `UIApplication.beginBackgroundTask` bridge across foreground
 ///    to background transitions.
 /// 3. Custom `LukerLiveActivityController` Dynamic Island & Lock Screen
@@ -29,7 +29,7 @@ final class LukerKeepAliveManager {
     /// Dynamic Island stopwatch across a 22-second grace window unless the
     /// user explicitly taps Stop or switches chats.
     static let multiStageGraceInterval: TimeInterval = 22
-    private static let backgroundWebPulseInterval: TimeInterval = 4.0
+    private static let backgroundWebPulseInterval: TimeInterval = 18.0
 
     private weak var attachedWebView: WKWebView?
     private var explicitGenerationActive = false
@@ -126,14 +126,27 @@ final class LukerKeepAliveManager {
     }
 
     /// Renews the short-term UIKit background task bridge and ensures the
-    /// `WebContent` media assertion stays awake when entering background.
+    /// `WebContent` WebAudio context + host `.mixWithOthers` session stay intact.
     func handleAppDidEnterBackground() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             guard self.generationActive || self.isInMultiStageGrace else { return }
             self.beginLegacyBackgroundTask()
+            LukerSilentAudioKeepAlive.shared.reassertMixWithOthersIfNeeded()
             self.syncWebContentKeepAlive(active: true, pulseOnly: false)
             self.startBackgroundWebPulseTimerIfNeeded()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self, self.generationActive || self.isInMultiStageGrace else { return }
+                LukerSilentAudioKeepAlive.shared.reassertMixWithOthersIfNeeded()
+            }
+        }
+    }
+
+    /// Invoked when `WebContent` starts/resumes its WebAudio graph so the host
+    /// immediately restores `.playback + [.mixWithOthers]` if WebKit touched `AVAudioSession`.
+    func handleWebAudioStateChanged() {
+        DispatchQueue.main.async {
+            LukerSilentAudioKeepAlive.shared.reassertMixWithOthersIfNeeded()
         }
     }
 
@@ -211,6 +224,7 @@ final class LukerKeepAliveManager {
                 self.stopBackgroundWebPulseTimer()
                 return
             }
+            LukerSilentAudioKeepAlive.shared.reassertMixWithOthersIfNeeded()
             self.syncWebContentKeepAlive(active: true, pulseOnly: true)
         }
         RunLoop.main.add(timer, forMode: .common)

@@ -76,6 +76,38 @@ final class LukerSilentAudioKeepAlive {
         LukerDebugTrail.shared.append(category: "native", text: "silentAudio keep-alive stopped")
     }
 
+    /// Re-asserts `.playback` + `[.mixWithOthers]` if WebKit's shared
+    /// `AudioSessionIOS` altered global `AVAudioSession` category/options when
+    /// spinning up or suspending a `WebContent` `AudioContext`.
+    func reassertMixWithOthersIfNeeded() {
+        assert(Thread.isMainThread)
+        guard isRunning else { return }
+        let session = AVAudioSession.sharedInstance()
+        let needsCategoryRestore = session.category != .playback || !session.categoryOptions.contains(.mixWithOthers)
+        if needsCategoryRestore {
+            do {
+                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                try session.setActive(true, options: [])
+                LukerDebugTrail.shared.append(
+                    category: "native",
+                    text: "silentAudio reasserted .playback + .mixWithOthers after WebKit session change"
+                )
+            } catch {
+                LukerDebugTrail.shared.append(
+                    category: "native",
+                    text: "silentAudio reassert failed: \(error.localizedDescription)"
+                )
+            }
+        }
+        if let player {
+            if !player.isPlaying {
+                _ = player.play()
+            }
+        } else {
+            activateAndPlay()
+        }
+    }
+
     private func armSafetyTimeout() {
         cancelSafetyTimeout()
         let item = DispatchWorkItem { [weak self] in
@@ -158,6 +190,24 @@ final class LukerSilentAudioKeepAlive {
             name: AVAudioSession.mediaServicesWereResetNotification,
             object: nil
         )
+        center.addObserver(
+            self,
+            selector: #selector(handleAudioRouteOrHintChange(_:)),
+            name: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+        center.addObserver(
+            self,
+            selector: #selector(handleAudioRouteOrHintChange(_:)),
+            name: AVAudioSession.silenceSecondaryAudioHintNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+    }
+
+    @objc private func handleAudioRouteOrHintChange(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            self?.reassertMixWithOthersIfNeeded()
+        }
     }
 
     @objc private func handleAudioInterruption(_ notification: Notification) {
