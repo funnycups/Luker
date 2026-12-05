@@ -509,4 +509,106 @@ describe('lukerDelivery request inactivity timeout', () => {
         await sleep(25);
         expect(fixture.sockets).toHaveLength(2);
     });
+
+    test('visibilitychange:visible probes live socket and detaches half-open zombie stuck in CLOSING', async () => {
+        const docListeners = new Map();
+        const winListeners = new Map();
+        const makeTarget = (store, extra = {}) => ({
+            ...extra,
+            addEventListener(type, fn) {
+                if (!store.has(type)) store.set(type, new Set());
+                store.get(type).add(fn);
+            },
+            removeEventListener(type, fn) {
+                store.get(type)?.delete(fn);
+            },
+            dispatch(type) {
+                for (const fn of [...(store.get(type) || [])]) fn();
+            },
+        });
+        const savedDocument = saveGlobalDescriptor('document');
+        const savedWindow = saveGlobalDescriptor('window');
+        const fakeDoc = makeTarget(docListeners, { visibilityState: 'visible' });
+        const fakeWin = makeTarget(winListeners);
+        Object.defineProperty(globalThis, 'document', { value: fakeDoc, configurable: true, writable: true });
+        Object.defineProperty(globalThis, 'window', { value: fakeWin, configurable: true, writable: true });
+        fixture.registerDisposer(() => {
+            restoreGlobalDescriptor(savedDocument);
+            restoreGlobalDescriptor(savedWindow);
+        });
+
+        const { delivery, ws: ws1 } = await fixture.connect({
+            reconnectBackoffMs: 5,
+            probeTimeoutMs: 25,
+        });
+        const dispose = installLifecycleHooks(delivery);
+        fixture.registerDisposer(dispose);
+
+        const { headPromise } = delivery.subscribe('req-zombie-vis', {});
+        fixture.expectRejectedOnClose(headPromise);
+
+        // Healthy socket: reply with pong before probeTimeoutMs -> must stay on ws1.
+        fakeDoc.dispatch('visibilitychange');
+        expect(ws1.sent.some(s => s.includes('"type":"ping"'))).toBe(true);
+        ws1._receive({ type: 'pong', ts: Date.now() });
+        await sleep(40);
+        expect(fixture.sockets).toHaveLength(1);
+
+        // Simulate half-open zombie TCP: close() transitions to CLOSING (2) and
+        // never fires onclose, and no pong arrives.
+        ws1.close = () => { ws1.readyState = 2; };
+        fakeDoc.dispatch('visibilitychange');
+        await sleep(60);
+
+        expect(fixture.sockets).toHaveLength(2);
+        const ws2 = fixture.sockets[1];
+        expect(ws2.sent.some(s => s.includes('"resume"') && s.includes('"req-zombie-vis"') && s.includes('"from_seq":1'))).toBe(true);
+    });
+
+    test('in-flight request triggers fast active probe before staleThresholdMs and deduplicates replayed seq frames', async () => {
+        const { delivery, ws: ws1 } = await fixture.connect({
+            reconnectBackoffMs: 5,
+            staleCheckIntervalMs: 15,
+            probeIdleMs: 20,
+            probeTimeoutMs: 25,
+            staleThresholdMs: 5000,
+        });
+        const { stream, headPromise } = delivery.subscribe('req-fast-probe', {});
+        ws1._receive({ type: 'head', request_id: 'req-fast-probe', seq: 1, status: 200, headers: {} });
+        ws1._receive({ type: 'chunk', request_id: 'req-fast-probe', seq: 2, data: 'QQ==' }); // 'A'
+        // Duplicate seq 2 must be ignored.
+        ws1._receive({ type: 'chunk', request_id: 'req-fast-probe', seq: 2, data: 'QQ==' });
+        await expect(headPromise).resolves.toEqual({ status: 200, headers: {} });
+
+        // Silence on ws1 while request is pending triggers probe -> timeout -> reconnect.
+        ws1.close = () => { ws1.readyState = 2; };
+        await sleep(85);
+        expect(fixture.sockets).toHaveLength(2);
+        const ws2 = fixture.sockets[1];
+        expect(ws2.sent.some(s => s.includes('"resume"') && s.includes('"req-fast-probe"') && s.includes('"from_seq":3'))).toBe(true);
+
+        ws2._receive({ type: 'chunk', request_id: 'req-fast-probe', seq: 3, data: 'Qg==' }); // 'B'
+        ws2._receive({ type: 'end', request_id: 'req-fast-probe', seq: 4 });
+        const reader = stream.getReader();
+        let combined = '';
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            combined += new TextDecoder().decode(value);
+        }
+        expect(combined).toBe('AB');
+    });
+
+    test('replay_persisted error rejects with AbortError and triggers onReplayPersisted', async () => {
+        const { delivery, ws } = await fixture.connect();
+        const onReplayPersisted = jest.fn();
+        const { stream, headPromise } = delivery.subscribe('req-persisted-gap', {}, { onReplayPersisted });
+        ws._receive({ type: 'head', request_id: 'req-persisted-gap', seq: 1, status: 200, headers: {} });
+        await expect(headPromise).resolves.toEqual({ status: 200, headers: {} });
+        ws._receive({ type: 'error', request_id: 'req-persisted-gap', seq: 4, code: 'replay_persisted', message: 'already persisted' });
+
+        const reader = stream.getReader();
+        await expect(reader.read()).rejects.toMatchObject({ name: 'AbortError' });
+        expect(onReplayPersisted).toHaveBeenCalledWith('req-persisted-gap', expect.objectContaining({ code: 'replay_persisted' }));
+    });
 });

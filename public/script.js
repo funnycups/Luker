@@ -1897,6 +1897,26 @@ async function firstLoadInit() {
         stopGeneration();
     }
 
+    function handleReplayPersisted(requestId) {
+        const mainGenerationId = getLastLukerGenerationIdForApi();
+        if (!mainGenerationId || String(requestId) !== String(mainGenerationId)) {
+            return;
+        }
+        const chatIdSnapshot = getCurrentChatId();
+        // Defer one turn so the AbortError catch/finally in Generate() cleans
+        // up streaming state and send buttons before reloadCurrentChat repaints.
+        setTimeout(() => {
+            const currentGenerationId = getLastLukerGenerationIdForApi();
+            if (!currentGenerationId || String(requestId) !== String(currentGenerationId)) {
+                return;
+            }
+            if (getCurrentChatId() !== chatIdSnapshot) {
+                return;
+            }
+            void reloadCurrentChat();
+        }, 0);
+    }
+
     // Boot the WebSocket delivery channel and install the fetch proxy that
     // tunnels long-running /generate requests through it. The proxy replaces
     // window.fetch so all subsequent generate calls stream chunks over WS.
@@ -1911,6 +1931,7 @@ async function firstLoadInit() {
         installFetchProxy(delivery, {
             getExtraHeaders: () => getRequestHeaders({ omitContentType: true }),
             onServerAbort: handleServerAbort,
+            onReplayPersisted: handleReplayPersisted,
         });
         // Also patch every same-origin iframe's own fetch, current and future.
         // Script runtimes that sandbox user scripts inside their own
@@ -1924,6 +1945,7 @@ async function firstLoadInit() {
         installFetchProxyForAllIframes(delivery, {
             getExtraHeaders: () => getRequestHeaders({ omitContentType: true }),
             onServerAbort: handleServerAbort,
+            onReplayPersisted: handleReplayPersisted,
         });
         window.__lukerDelivery = delivery;
         await delivery.connect(async () => {

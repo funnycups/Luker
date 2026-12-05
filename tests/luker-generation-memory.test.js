@@ -93,6 +93,33 @@ describe('Task B1: generationJobs memory bounds and buffer release', () => {
         expect(job.events).toEqual([]);
     });
 
+    test('persistGenerationJobIfUnacked retains bounded WS replay events for non-image chat/tool jobs while releasing parser buffers and honoring byte budget', async () => {
+        setGenerationJobByteBudgetForTest(64 * 1024);
+        const req = baseReq();
+        const jobId = `chat-tool-retain-${randomUUID()}`;
+        const job = createGenerationJob(req, { job_id: jobId, endpoint: 'chat-completions' });
+        appendGenerationEvent(job, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 67) });
+        job._sseBuffer = 'leftover-parser-buf';
+        await completeGenerationJobFromText(req, job, '');
+
+        const persisted = await persistGenerationJobIfUnacked(job);
+        expect(persisted).toBe(false);
+        expect(job.status).toBe('completed');
+        expect(job._sseBuffer).toBe('');
+        // Replay events stay available for late WS resume until evicted or acked.
+        expect(job.events).toHaveLength(1);
+
+        // Once global byte budget is exceeded by newer jobs, this completed job is evicted cleanly.
+        const activeId = `active-push-${randomUUID()}`;
+        const activeJob = createGenerationJob(req, { job_id: activeId, endpoint: 'chat-completions' });
+        appendGenerationEvent(activeJob, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 68) });
+        expect(getGenerationJobForRequest(req, jobId)).toBeNull();
+        expect(getGenerationJobForRequest(req, activeId)?.id).toBe(activeId);
+
+        await completeGenerationJobFromText(req, activeJob, 'done');
+        acknowledgeGenerationJobsForRequest(req, [activeId]);
+    });
+
     test('byte budget evicts oldest terminal jobs including completed transient-session jobs while protecting active jobs', async () => {
         const tempRoot = (await currentScopeForResources().directory('luker-gen-budget')).path;
         const directories = { userImages: path.join(tempRoot, 'images') };

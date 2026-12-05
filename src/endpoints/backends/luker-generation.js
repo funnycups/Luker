@@ -68,6 +68,17 @@ function adjustJobPayloadBytes(job, delta) {
     totalGenerationJobBytes = Math.max(0, totalGenerationJobBytes + (next - prev));
 }
 
+function releaseJobParserBuffers(job) {
+    if (!job || typeof job !== 'object') {
+        return;
+    }
+    job._sseBuffer = '';
+    job._parsedRawNonStreamPayload = null;
+    job._protocolParser = null;
+    job._sseFramer = null;
+    job._utf8Decoder = null;
+}
+
 function releaseJobPayloadBuffers(job) {
     if (!job || typeof job !== 'object') {
         return;
@@ -80,12 +91,9 @@ function releaseJobPayloadBuffers(job) {
     if (Array.isArray(job.events)) {
         job.events.length = 0;
     }
-    job._sseBuffer = '';
-    job._parsedRawNonStreamPayload = null;
+    job._eventsReleased = true;
     job.parsedTurn = null;
-    job._protocolParser = null;
-    job._sseFramer = null;
-    job._utf8Decoder = null;
+    releaseJobParserBuffers(job);
 }
 
 function deleteGenerationJob(id, job) {
@@ -683,6 +691,7 @@ export function createGenerationJob(request, options) {
         modelName: '',
         endpoint: String(options.endpoint || ''),
         _payloadBytes: 0,
+        _eventsReleased: false,
         _parsedRawNonStreamPayload: null,
         _streamingToolReply: null,
         _toolCallPreview: '',
@@ -701,8 +710,13 @@ export function createGenerationJob(request, options) {
     // never aborted, so it keeps generating in parallel with the retry.
     if (existing) {
         try { existing.abortController?.abort('superseded by retry'); } catch { /* ignore */ }
+        // Detach stale subscribers from the previous attempt so early frames
+        // from the retry are never forwarded to an already-settled client before
+        // it registers its fresh WS resume subscription.
+        jobSubscribers.delete(jobId);
         releaseJobPayloadBuffers(job);
         job.events = [];
+        job._eventsReleased = false;
         job.lastSeq = 0;
         job.text = '';
         job.parseError = null;
@@ -1158,12 +1172,25 @@ export async function persistGenerationJobIfUnacked(job) {
 
     clearGenerationJobPersistenceTimer(job);
 
+    const isImageJob = String(job.endpoint || '').startsWith('sd/');
+    const hasPersistTarget = Boolean(job.persistTarget && typeof job.persistTarget === 'object');
     const persistableText = job.text || String(job.parsedTurn?.refusal || '');
-    if (!persistableText) {
+    if (!persistableText || !hasPersistTarget) {
         job.status = 'completed';
+        job.error = '';
         job.updatedAt = Date.now();
         job.finishedAt = Date.now();
-        releaseJobPayloadBuffers(job);
+        // Image endpoints (`sd/*`) hold multi-MB payloads that must be released
+        // immediately. Chat/text jobs without directly persistable prose (such
+        // as tool-call replies formatted client-side or extension requests
+        // without a chat persistTarget) cannot be persisted by the server, so
+        // retain their bounded WS replay events (still governed by the global
+        // byte budget and TTL) until client resume/ack completes.
+        if (isImageJob) {
+            releaseJobPayloadBuffers(job);
+        } else {
+            releaseJobParserBuffers(job);
+        }
         notifyJobStatus(job);
         return false;
     }
@@ -1180,7 +1207,12 @@ export async function persistGenerationJobIfUnacked(job) {
         job.error = persisted ? '' : 'Generation could not be persisted on server.';
         job.updatedAt = Date.now();
         job.finishedAt = Date.now();
-        releaseJobPayloadBuffers(job);
+        // Keep bounded WS replay events after fallback persistence (still
+        // governed by the global byte budget and TTL) so a client resuming
+        // shortly after the ACK grace window finishes receiving the stream
+        // cleanly instead of hanging; ws-delivery refreshes `meta.persisted`
+        // to avoid duplicate client writes.
+        releaseJobParserBuffers(job);
         notifyJobStatus(job);
         return Boolean(job.persisted);
     } catch (error) {
@@ -1189,6 +1221,7 @@ export async function persistGenerationJobIfUnacked(job) {
         job.error = String(error?.message || 'Generation could not be persisted on server.');
         job.updatedAt = Date.now();
         job.finishedAt = Date.now();
+        releaseJobParserBuffers(job);
         notifyJobStatus(job);
         return false;
     } finally {

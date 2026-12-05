@@ -8,6 +8,7 @@ import {
 } from './endpoints/backends/luker-generation.js';
 
 const TICKET_PROTOCOL_PREFIX = 'luker-ws-ticket.';
+const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 
 // App-level heartbeat cadence. We don't rely on TCP keepalive (Linux default
 // 2h) or WebSocket protocol ping (browser doesn't expose the pong to JS,
@@ -39,7 +40,7 @@ function sendJson(ws, obj) {
     }
 }
 
-function eventToFrame(requestId, entry) {
+function eventToFrame(requestId, entry, job = null) {
     const data = entry?.data;
     if (!data || typeof data !== 'object') {
         // Should not happen after commit 24a299d0e restored envelope shape.
@@ -64,11 +65,20 @@ function eventToFrame(requestId, entry) {
         return { type: 'chunk', request_id: requestId, seq: entry.seq, data: payload };
     }
     if (data.kind === 'meta') {
+        const metaPayload = (data.data && typeof data.data === 'object') ? { ...data.data } : {};
+        if (job && (!metaPayload.generation_id || metaPayload.generation_id === job.id)) {
+            if (job.persisted) {
+                metaPayload.persisted = true;
+            }
+            if (metaPayload.status === 'awaiting_ack' && TERMINAL_JOB_STATUSES.has(String(job.status || ''))) {
+                metaPayload.status = job.status;
+            }
+        }
         return {
             type: 'meta',
             request_id: requestId,
             seq: entry.seq,
-            meta: (data.data && typeof data.data === 'object') ? data.data : {},
+            meta: metaPayload,
         };
     }
     if (data.kind === 'end') {
@@ -167,10 +177,17 @@ export function createDeliveryServer({ httpServer, verifyTicket, path = '/api/ws
             try { msg = JSON.parse(String(raw)); } catch { return; }
             if (!msg || typeof msg !== 'object') return;
 
-            // App-level heartbeat: client echoes back our ping. Bump lastPongAt
-            // so the reaper below leaves this connection alone.
+            // App-level heartbeat: client echoes back our ping, or sends a
+            // client-initiated liveness probe (e.g. on visibilitychange:visible)
+            // which we answer immediately with pong.
             if (msg.type === 'pong') {
                 ws.lastPongAt = Date.now();
+                return;
+            }
+
+            if (msg.type === 'ping') {
+                ws.lastPongAt = Date.now();
+                sendJson(ws, { type: 'pong', ts: msg.ts });
                 return;
             }
 
@@ -193,12 +210,22 @@ export function createDeliveryServer({ httpServer, verifyTicket, path = '/api/ws
                     sendJson(ws, { type: 'error', request_id: requestId, code: 'not_found', message: 'task not found' });
                     return;
                 }
-                if (ws.subscriptions.has(requestId)) return;  // already subscribed
+                const key = activeSubsKey(ws.userHandle, requestId);
+                // Retire any existing subscription on this same socket first.
+                // Reused job_ids (e.g. client retry loop) or explicit re-resume
+                // must never be silently ignored by a stale entry left behind
+                // on `ws.subscriptions`.
+                const existingOnSocket = ws.subscriptions.get(requestId);
+                if (existingOnSocket) {
+                    try { existingOnSocket(); } catch { /* ignore */ }
+                    ws.subscriptions.delete(requestId);
+                    const current = activeSubscriptions.get(key);
+                    if (current && current.ws === ws) activeSubscriptions.delete(key);
+                }
                 // Cross-socket dedup: if another socket owned by the SAME
                 // user already holds a live subscription for this request,
                 // retire it before registering ours. See activeSubscriptions
                 // comment above for the class of bug this prevents.
-                const key = activeSubsKey(ws.userHandle, requestId);
                 const prior = activeSubscriptions.get(key);
                 if (prior && prior.ws !== ws) {
                     console.info(`[ws-delivery] evicting older subscription user=${ws.userHandle} request_id=${requestId}`);
@@ -208,13 +235,144 @@ export function createDeliveryServer({ httpServer, verifyTicket, path = '/api/ws
                 }
                 const fromSeq = msg.type === 'resume' ? Number(msg.from_seq || 0) : 0;
                 console.info(`[ws-delivery] ${msg.type} user=${ws.userHandle} request_id=${requestId} from_seq=${fromSeq}`);
-                const unsub = subscribeToJob(requestId, (payload) => {
+
+                // Detect replay gaps before subscribing: if the job's replay
+                // buffer was released (or evicted past `fromSeq`), never park
+                // the client's ReadableStream forever with zero frames.
+                if (fromSeq > 0) {
+                    const events = Array.isArray(job.events) ? job.events : [];
+                    const lastSeq = Number(job.lastSeq || 0);
+                    const status = String(job.status || '');
+                    const firstBufferedSeq = events.length > 0 ? Number(events[0].seq || 0) : null;
+                    const hasReplayGap = lastSeq > 0
+                        && fromSeq <= lastSeq
+                        && (events.length === 0 || (firstBufferedSeq !== null && fromSeq < firstBufferedSeq));
+                    if (hasReplayGap) {
+                        if (job.persisted) {
+                            sendJson(ws, {
+                                type: 'meta',
+                                request_id: requestId,
+                                meta: {
+                                    generation_id: job.id,
+                                    persisted: true,
+                                    status: status || 'completed',
+                                },
+                            });
+                            sendJson(ws, {
+                                type: 'error',
+                                request_id: requestId,
+                                seq: lastSeq,
+                                code: 'replay_persisted',
+                                message: 'Generation completed and persisted on server; reload chat to sync.',
+                            });
+                            return;
+                        }
+                        if (status === 'cancelled') {
+                            sendJson(ws, {
+                                type: 'error',
+                                request_id: requestId,
+                                seq: lastSeq,
+                                code: 'aborted',
+                                message: job.error || 'Cancelled',
+                            });
+                            return;
+                        }
+                        if (status === 'failed') {
+                            sendJson(ws, {
+                                type: 'error',
+                                request_id: requestId,
+                                seq: lastSeq,
+                                code: 'failed',
+                                message: job.error || 'Generation failed',
+                            });
+                            return;
+                        }
+                        sendJson(ws, {
+                            type: 'error',
+                            request_id: requestId,
+                            seq: lastSeq,
+                            code: 'replay_unavailable',
+                            message: 'Generation replay buffer is no longer available.',
+                        });
+                        return;
+                    }
+                }
+
+                let deliveredTerminal = false;
+                let rawUnsub = null;
+                const cleanupSub = () => {
+                    if (rawUnsub) {
+                        const fn = rawUnsub;
+                        rawUnsub = null;
+                        try { fn(); } catch { /* subscriber already gone */ }
+                    }
+                    if (ws.subscriptions.get(requestId) === cleanupSub) {
+                        ws.subscriptions.delete(requestId);
+                    }
+                    const current = activeSubscriptions.get(key);
+                    if (current && current.ws === ws && current.unsub === cleanupSub) {
+                        activeSubscriptions.delete(key);
+                    }
+                };
+                rawUnsub = subscribeToJob(requestId, (payload) => {
                     if (payload.type !== 'event') return;
-                    const frame = eventToFrame(requestId, payload.entry);
-                    if (frame) sendJson(ws, frame);
+                    const frame = eventToFrame(requestId, payload.entry, job);
+                    if (!frame) return;
+                    sendJson(ws, frame);
+                    if (frame.type === 'end' || frame.type === 'error') {
+                        deliveredTerminal = true;
+                        cleanupSub();
+                    }
                 }, { fromSeq });
-                ws.subscriptions.set(requestId, unsub);
-                activeSubscriptions.set(key, { ws, unsub });
+
+                if (deliveredTerminal) {
+                    cleanupSub();
+                    return;
+                }
+
+                // If the job is already terminal and replay did not emit a
+                // terminal frame (e.g. cancelled/failed without appending an
+                // error event, or `fromSeq > lastSeq`), terminate the client
+                // cleanly rather than leaving a zombie subscription parked.
+                const postStatus = String(job.status || '');
+                if (TERMINAL_JOB_STATUSES.has(postStatus)) {
+                    cleanupSub();
+                    const postLastSeq = Number(job.lastSeq || 0);
+                    if (postStatus === 'cancelled') {
+                        sendJson(ws, {
+                            type: 'error',
+                            request_id: requestId,
+                            seq: postLastSeq,
+                            code: 'aborted',
+                            message: job.error || 'Cancelled',
+                        });
+                    } else if (postStatus === 'failed') {
+                        sendJson(ws, {
+                            type: 'error',
+                            request_id: requestId,
+                            seq: postLastSeq,
+                            code: 'failed',
+                            message: job.error || 'Generation failed',
+                        });
+                    } else {
+                        if (job.persisted) {
+                            sendJson(ws, {
+                                type: 'meta',
+                                request_id: requestId,
+                                meta: {
+                                    generation_id: job.id,
+                                    persisted: true,
+                                    status: 'completed',
+                                },
+                            });
+                        }
+                        sendJson(ws, { type: 'end', request_id: requestId, seq: postLastSeq });
+                    }
+                    return;
+                }
+
+                ws.subscriptions.set(requestId, cleanupSub);
+                activeSubscriptions.set(key, { ws, unsub: cleanupSub });
             } else if (msg.type === 'unsubscribe') {
                 const requestId = String(msg.request_id || '');
                 const unsub = ws.subscriptions.get(requestId);
