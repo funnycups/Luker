@@ -435,8 +435,221 @@ final class LukerBridge: NSObject {
 
         let deferredPageDonePayload = null;
         let deferredSetGenerationInactive = false;
+
+        // WebContent-process keep-alive: on iOS, native AVAudioPlayer only keeps
+        // the host UIProcess alive while RunningBoard / WebKit ProcessThrottler
+        // still suspends the separate `com.apple.WebKit.WebContent` XPC process
+        // ~10-25s after backgrounding unless WebContent itself is actively
+        // rendering ambient audio. Uses `navigator.audioSession.type = 'ambient'`
+        // without `navigator.mediaSession` so other music apps never pause, never
+        // duck, and keep full ownership of Lock Screen Now Playing / lyrics.
+        const MAX_WEB_KEEPALIVE_MS = 12 * 60 * 1000;
+        let webKeepAliveActive = false;
+        let webWavBlobUrl = null;
+        let webAudioEl = null;
+        let webAudioCtx = null;
+        let webSafetyTimer = null;
+
+        const setAmbientWebAudioSession = () => {
+            if (typeof navigator !== 'undefined' && navigator.audioSession) {
+                try {
+                    if (navigator.audioSession.type !== 'ambient') {
+                        navigator.audioSession.type = 'ambient';
+                    }
+                } catch (_) {}
+            }
+        };
+
+        const getSilentWavBlobUrl = () => {
+            if (webWavBlobUrl) return webWavBlobUrl;
+            try {
+                const sampleRate = 8000;
+                const seconds = 30;
+                const numSamples = sampleRate * seconds;
+                const dataSize = numSamples * 2;
+                const buf = new ArrayBuffer(44 + dataSize);
+                const v = new DataView(buf);
+                const writeStr = (off, s) => {
+                    for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
+                };
+                writeStr(0, 'RIFF');
+                v.setUint32(4, 36 + dataSize, true);
+                writeStr(8, 'WAVE');
+                writeStr(12, 'fmt ');
+                v.setUint32(16, 16, true);
+                v.setUint16(20, 1, true);
+                v.setUint16(22, 1, true);
+                v.setUint32(24, sampleRate, true);
+                v.setUint32(28, sampleRate * 2, true);
+                v.setUint16(32, 2, true);
+                v.setUint16(34, 16, true);
+                writeStr(36, 'data');
+                v.setUint32(40, dataSize, true);
+                // +/-1 LSB alternating samples * 0.01 gain => -130 dBFS (inaudible
+                // below hardware quantization floor, yet non-zero so WebCore's
+                // silent-stream detector maintains the media playback assertion).
+                for (let i = 0; i < numSamples; i++) {
+                    v.setInt16(44 + i * 2, (i & 1) ? -1 : 1, true);
+                }
+                if (typeof Blob === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                    webWavBlobUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+                }
+            } catch (_) {}
+            return webWavBlobUrl;
+        };
+
+        const armWebKeepAliveSafetyTimer = () => {
+            if (webSafetyTimer) clearTimeout(webSafetyTimer);
+            webSafetyTimer = setTimeout(() => {
+                webSafetyTimer = null;
+                if (window.__lukerIOSWebKeepAlive) {
+                    window.__lukerIOSWebKeepAlive.setActive(false);
+                }
+            }, MAX_WEB_KEEPALIVE_MS);
+        };
+
+        const pulseWebKeepAlive = () => {
+            if (!webKeepAliveActive) return;
+            setAmbientWebAudioSession();
+            try {
+                const Ctx = window.AudioContext || window.webkitAudioContext;
+                if (typeof Ctx === 'function') {
+                    if (!webAudioCtx) {
+                        try {
+                            webAudioCtx = new Ctx({ sampleRate: 8000, latencyHint: 'playback' });
+                        } catch (_) {
+                            webAudioCtx = new Ctx();
+                        }
+                        const gain = webAudioCtx.createGain();
+                        gain.gain.value = 0.0001;
+                        gain.connect(webAudioCtx.destination);
+                        if (typeof webAudioCtx.createConstantSource === 'function') {
+                            const src = webAudioCtx.createConstantSource();
+                            src.offset.value = 0.0001;
+                            src.connect(gain);
+                            src.start();
+                        } else {
+                            const osc = webAudioCtx.createOscillator();
+                            osc.frequency.value = 1;
+                            osc.connect(gain);
+                            osc.start();
+                        }
+                    }
+                    if (webAudioCtx && webAudioCtx.state === 'suspended') {
+                        webAudioCtx.resume().catch(() => {});
+                    }
+                }
+            } catch (_) {}
+            try {
+                if (typeof Audio === 'function') {
+                    if (!webAudioEl) {
+                        const url = getSilentWavBlobUrl();
+                        if (url) {
+                            const el = new Audio(url);
+                            el.loop = true;
+                            el.playsInline = true;
+                            el.preload = 'auto';
+                            el.volume = 0.01;
+                            el.addEventListener('pause', () => {
+                                if (webKeepAliveActive && webAudioEl && webAudioEl.paused) {
+                                    setTimeout(() => {
+                                        if (webKeepAliveActive && webAudioEl && webAudioEl.paused) {
+                                            setAmbientWebAudioSession();
+                                            webAudioEl.play().catch(() => {});
+                                        }
+                                    }, 250);
+                                }
+                            });
+                            webAudioEl = el;
+                        }
+                    }
+                    if (webAudioEl && webAudioEl.paused) {
+                        webAudioEl.play().catch(() => {});
+                    }
+                }
+            } catch (_) {}
+        };
+
+        window.__lukerIOSWebKeepAlive = {
+            isActive() {
+                return webKeepAliveActive;
+            },
+            setActive(active) {
+                const next = !!active;
+                if (next) {
+                    if (!webKeepAliveActive) {
+                        webKeepAliveActive = true;
+                        armWebKeepAliveSafetyTimer();
+                    }
+                    pulseWebKeepAlive();
+                } else {
+                    webKeepAliveActive = false;
+                    if (webSafetyTimer) {
+                        clearTimeout(webSafetyTimer);
+                        webSafetyTimer = null;
+                    }
+                    if (webAudioEl && !webAudioEl.paused) {
+                        try { webAudioEl.pause(); } catch (_) {}
+                    }
+                    if (webAudioCtx && webAudioCtx.state === 'running' && typeof webAudioCtx.suspend === 'function') {
+                        try { webAudioCtx.suspend().catch(() => {}); } catch (_) {}
+                    }
+                }
+            },
+            pulse: pulseWebKeepAlive,
+        };
+
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+            const unlockIfActive = () => {
+                if (webKeepAliveActive) pulseWebKeepAlive();
+            };
+            document.addEventListener('pointerdown', unlockIfActive, { capture: true, passive: true });
+            document.addEventListener('keydown', unlockIfActive, { capture: true, passive: true });
+        }
+
+        // Prevent `await new Promise(requestAnimationFrame)` callers (e.g. world-info
+        // UI refresh during search-tools lorebook commits) from hanging indefinitely
+        // while the page is hidden during an active background generation.
+        if (typeof window.requestAnimationFrame === 'function' && typeof window.cancelAnimationFrame === 'function') {
+            const nativeRAF = window.requestAnimationFrame;
+            const nativeCAF = window.cancelAnimationFrame;
+            const bgRafTimers = new Map();
+            let bgRafNextId = 900000000;
+            window.requestAnimationFrame = function(callback) {
+                if (typeof callback === 'function'
+                    && webKeepAliveActive
+                    && (window.__lukerIOSNativeInBackground === true || (typeof document !== 'undefined' && document.hidden === true))) {
+                    const id = ++bgRafNextId;
+                    const timer = setTimeout(() => {
+                        bgRafTimers.delete(id);
+                        const ts = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+                            ? performance.now()
+                            : Date.now();
+                        callback(ts);
+                    }, 100);
+                    bgRafTimers.set(id, timer);
+                    return id;
+                }
+                return nativeRAF.call(this, callback);
+            };
+            window.cancelAnimationFrame = function(id) {
+                if (bgRafTimers.has(id)) {
+                    clearTimeout(bgRafTimers.get(id));
+                    bgRafTimers.delete(id);
+                    return;
+                }
+                return nativeCAF.call(this, id);
+            };
+        }
+
         const rawPostGenerationStatus = (payload) => {
             if (!payload || typeof payload !== 'object') return;
+            const st = String(payload.status == null ? '' : payload.status).trim().toLowerCase();
+            if (st === 'generating') {
+                window.__lukerIOSWebKeepAlive.setActive(true);
+            } else if (st === 'stopped' || st === 'idle' || (st === 'done' && payload.graceElapsed === true)) {
+                window.__lukerIOSWebKeepAlive.setActive(false);
+            }
             post({
                 method: 'updateGenerationStatus',
                 status: String(payload.status == null ? '' : payload.status),
@@ -476,6 +689,7 @@ final class LukerBridge: NSObject {
             setGenerationActive(active) {
                 if (active) {
                     deferredSetGenerationInactive = false;
+                    window.__lukerIOSWebKeepAlive.setActive(true);
                     post({ method: 'setGenerationActive', active: true });
                     return;
                 }
@@ -586,7 +800,7 @@ final class LukerBridge: NSObject {
                 'html.luker-ios-app, html.luker-ios-app body { width: 100% !important; max-width: 100% !important; height: 100dvh !important; margin: 0 !important; padding: 0 !important; overflow: hidden; }',
                 'html.luker-ios-app #top-bar { top: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; max-width: 100% !important; box-sizing: border-box; }',
                 'html.luker-ios-app #sheld { box-sizing: border-box; width: 100% !important; max-width: 100% !important; padding-left: 0 !important; padding-right: 0 !important; }',
-                'html.luker-ios-background *, html.luker-ios-background *::before, html.luker-ios-background *::after { animation-play-state: paused !important; transition: none !important; }',
+                'html.luker-ios-background *, html.luker-ios-background *::before, html.luker-ios-background *::after { animation-play-state: paused !important; }',
                 'html.luker-ios-background #bg1, html.luker-ios-background #bg_custom, html.luker-ios-background #sheld, html.luker-ios-background #top-bar, html.luker-ios-background #form_sheld, html.luker-ios-background .mes { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }',
             ].join('\\n');
             document.head.appendChild(style);
@@ -679,6 +893,7 @@ final class LukerBridge: NSObject {
 
         window.__lukerIOSAppSetBackground = function(inBg) {
             nativeInBackground = !!inBg;
+            window.__lukerIOSNativeInBackground = nativeInBackground;
             applyBackgroundClass();
         };
 

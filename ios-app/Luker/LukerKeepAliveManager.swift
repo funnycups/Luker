@@ -2,15 +2,19 @@
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 
 import UIKit
+import WebKit
 
 /// Generation-scoped background keep-alive and Live Activity coordinator.
 ///
 /// While a generation round is active (including multi-stage gaps across
 /// database recall -> web search -> tool/non-streaming reply), Luker holds:
-/// 1. Non-intrusive silent audio keep-alive (`AVAudioSession` `.playback` with
-///    `[.mixWithOthers]`, 30s 8 kHz buffer + 12m safety circuit breaker) so
-///    multi-round generations survive lock screen suspension without pausing,
-///    ducking, or replacing music apps' Now Playing cards.
+/// 1. Dual-process non-intrusive silent audio keep-alive:
+///    - Host UIProcess (`LukerSilentAudioKeepAlive`: `AVAudioSession` `.playback`
+///      with `[.mixWithOthers]`, 30s 8 kHz buffer + 12m safety circuit breaker);
+///    - WebKit `WebContent` child process (`window.__lukerIOSWebKeepAlive`:
+///      `navigator.audioSession = 'ambient'` 30s 8 kHz loop without `mediaSession`)
+///      so iOS `RunningBoard` never freezes JavaScript timers/promises between
+///      multi-round search/tool hops in background.
 /// 2. Short-term `UIApplication.beginBackgroundTask` bridge across foreground
 ///    to background transitions.
 /// 3. Custom `LukerLiveActivityController` Dynamic Island & Lock Screen
@@ -25,11 +29,14 @@ final class LukerKeepAliveManager {
     /// Dynamic Island stopwatch across a 22-second grace window unless the
     /// user explicitly taps Stop or switches chats.
     static let multiStageGraceInterval: TimeInterval = 22
+    private static let backgroundWebPulseInterval: TimeInterval = 4.0
 
+    private weak var attachedWebView: WKWebView?
     private var explicitGenerationActive = false
     private var statusDrivenActive = false
     private var isInMultiStageGrace = false
     private var completionWorkItem: DispatchWorkItem?
+    private var backgroundPulseTimer: Timer?
     private var legacyBackgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     private init() {
@@ -40,6 +47,11 @@ final class LukerKeepAliveManager {
 
     private var generationActive: Bool {
         explicitGenerationActive || statusDrivenActive
+    }
+
+    func attachWebView(_ webView: WKWebView) {
+        assert(Thread.isMainThread)
+        attachedWebView = webView
     }
 
     func setGenerationActive(_ active: Bool) {
@@ -72,10 +84,7 @@ final class LukerKeepAliveManager {
                 if self.generationActive {
                     LukerLiveActivityController.shared.recordSubstageCandidateCompletion(payload)
                 } else if payload.graceElapsed {
-                    self.cancelScheduledCompletion()
-                    self.isInMultiStageGrace = false
-                    self.endLegacyBackgroundTask()
-                    LukerSilentAudioKeepAlive.shared.stop()
+                    self.releaseAllLeasesAndTimers()
                     LukerLiveActivityController.shared.handleStatusUpdate(payload)
                     LukerDebugTrail.shared.append(
                         category: "native",
@@ -87,22 +96,12 @@ final class LukerKeepAliveManager {
                 }
 
             case "stopped":
-                self.cancelScheduledCompletion()
-                self.explicitGenerationActive = false
-                self.statusDrivenActive = false
-                self.isInMultiStageGrace = false
-                self.endLegacyBackgroundTask()
-                LukerSilentAudioKeepAlive.shared.stop()
+                self.releaseAllLeasesAndTimers()
                 LukerLiveActivityController.shared.handleStatusUpdate(payload)
                 LukerDebugTrail.shared.append(category: "native", text: "generation lease stopped by user")
 
             case "idle":
-                self.cancelScheduledCompletion()
-                self.explicitGenerationActive = false
-                self.statusDrivenActive = false
-                self.isInMultiStageGrace = false
-                self.endLegacyBackgroundTask()
-                LukerSilentAudioKeepAlive.shared.stop()
+                self.releaseAllLeasesAndTimers()
                 LukerLiveActivityController.shared.handleStatusUpdate(payload)
                 LukerDebugTrail.shared.append(category: "native", text: "generation lease reset to idle")
 
@@ -126,13 +125,22 @@ final class LukerKeepAliveManager {
         }
     }
 
-    /// Renews the short-term UIKit background task bridge when entering background
-    /// while a generation or multi-stage transition is in progress.
+    /// Renews the short-term UIKit background task bridge and ensures the
+    /// `WebContent` media assertion stays awake when entering background.
     func handleAppDidEnterBackground() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             guard self.generationActive || self.isInMultiStageGrace else { return }
             self.beginLegacyBackgroundTask()
+            self.syncWebContentKeepAlive(active: true, pulseOnly: false)
+            self.startBackgroundWebPulseTimerIfNeeded()
+        }
+    }
+
+    /// Stops the background-only WebContent pulse timer once back in foreground.
+    func handleAppDidBecomeActive() {
+        DispatchQueue.main.async { [weak self] in
+            self?.stopBackgroundWebPulseTimer()
         }
     }
 
@@ -141,12 +149,7 @@ final class LukerKeepAliveManager {
     func forceResetForProcessTermination() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.cancelScheduledCompletion()
-            self.explicitGenerationActive = false
-            self.statusDrivenActive = false
-            self.isInMultiStageGrace = false
-            self.endLegacyBackgroundTask()
-            LukerSilentAudioKeepAlive.shared.stop()
+            self.releaseAllLeasesAndTimers(notifyWebContent: false)
             LukerLiveActivityController.shared.forceDismissImmediately()
             LukerDebugTrail.shared.append(
                 category: "native",
@@ -163,15 +166,65 @@ final class LukerKeepAliveManager {
         isInMultiStageGrace = false
         LukerSilentAudioKeepAlive.shared.start(resetSafetyTimer: isFreshRound)
         beginLegacyBackgroundTask()
+        syncWebContentKeepAlive(active: true, pulseOnly: false)
+        if UIApplication.shared.applicationState != .active {
+            startBackgroundWebPulseTimerIfNeeded()
+        }
+    }
+
+    private func releaseAllLeasesAndTimers(notifyWebContent: Bool = true) {
+        assert(Thread.isMainThread)
+        cancelScheduledCompletion()
+        stopBackgroundWebPulseTimer()
+        explicitGenerationActive = false
+        statusDrivenActive = false
+        isInMultiStageGrace = false
+        if notifyWebContent {
+            syncWebContentKeepAlive(active: false, pulseOnly: false)
+        }
+        endLegacyBackgroundTask()
+        LukerSilentAudioKeepAlive.shared.stop()
+    }
+
+    private func syncWebContentKeepAlive(active: Bool, pulseOnly: Bool) {
+        guard let webView = attachedWebView else { return }
+        if active {
+            webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+            let script = pulseOnly
+                ? "window.__lukerIOSWebKeepAlive && window.__lukerIOSWebKeepAlive.pulse();"
+                : "window.__lukerIOSWebKeepAlive && window.__lukerIOSWebKeepAlive.setActive(true);"
+            webView.evaluateJavaScript(script, completionHandler: nil)
+        } else {
+            webView.evaluateJavaScript(
+                "window.__lukerIOSWebKeepAlive && window.__lukerIOSWebKeepAlive.setActive(false);",
+                completionHandler: nil
+            )
+        }
+    }
+
+    private func startBackgroundWebPulseTimerIfNeeded() {
+        guard backgroundPulseTimer == nil else { return }
+        let timer = Timer(timeInterval: Self.backgroundWebPulseInterval, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            guard UIApplication.shared.applicationState != .active,
+                  self.generationActive || self.isInMultiStageGrace else {
+                self.stopBackgroundWebPulseTimer()
+                return
+            }
+            self.syncWebContentKeepAlive(active: true, pulseOnly: true)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        backgroundPulseTimer = timer
+    }
+
+    private func stopBackgroundWebPulseTimer() {
+        backgroundPulseTimer?.invalidate()
+        backgroundPulseTimer = nil
     }
 
     private func handleSafetyTimeout() {
         assert(Thread.isMainThread)
-        cancelScheduledCompletion()
-        explicitGenerationActive = false
-        statusDrivenActive = false
-        isInMultiStageGrace = false
-        endLegacyBackgroundTask()
+        releaseAllLeasesAndTimers()
         LukerLiveActivityController.shared.forceDismissImmediately()
         LukerDebugTrail.shared.append(category: "native", text: "generation lease released by 12m safety fuse")
     }
@@ -201,6 +254,8 @@ final class LukerKeepAliveManager {
         cancelScheduledCompletion()
         guard hasActiveLease() else {
             isInMultiStageGrace = false
+            syncWebContentKeepAlive(active: false, pulseOnly: false)
+            stopBackgroundWebPulseTimer()
             LukerLiveActivityController.shared.commitDeferredCompletion()
             return
         }
@@ -220,9 +275,7 @@ final class LukerKeepAliveManager {
     private func completeNow() {
         completionWorkItem = nil
         guard !generationActive else { return }
-        isInMultiStageGrace = false
-        endLegacyBackgroundTask()
-        LukerSilentAudioKeepAlive.shared.stop()
+        releaseAllLeasesAndTimers()
         LukerLiveActivityController.shared.commitDeferredCompletion()
         LukerDebugTrail.shared.append(category: "native", text: "generation lease released after multi-stage grace")
     }

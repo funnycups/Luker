@@ -583,9 +583,17 @@ final class ViewController: UIViewController {
         guard webView == nil else { return }
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
+        configuration.mediaTypesRequiringUserActionForPlayback = []
+        if #available(iOS 17.0, *) {
+            // Keep WebContent JavaScript scheduling active when backgrounded so
+            // multi-round agent loops (database recall -> search-tools -> reply)
+            // never stall between sub-requests.
+            configuration.preferences.inactiveSchedulingPolicy = .none
+        }
         bridge.presenter = self
         bridge.install(into: configuration.userContentController)
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        LukerKeepAliveManager.shared.attachWebView(webView)
         if #available(iOS 16.4, *) {
             webView.isInspectable = true
         }

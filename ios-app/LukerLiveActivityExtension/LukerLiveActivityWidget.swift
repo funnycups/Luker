@@ -75,13 +75,7 @@ struct LukerLiveActivityWidget: Widget {
                     .padding(.top, 2)
                 }
             } compactLeading: {
-                HStack(spacing: 4) {
-                    LukerPulseStatusIcon(phase: state.phase, fontSize: 11)
-                    Text(state.compactLeadingTitle)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
+                LukerPulseStatusIcon(phase: state.phase, fontSize: 10.5)
             } compactTrailing: {
                 if state.phase == .generating {
                     Text(
@@ -89,24 +83,26 @@ struct LukerLiveActivityWidget: Widget {
                         countsDown: false
                     )
                     .monospacedDigit()
-                    .font(.caption2.weight(.semibold))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(Self.accentColor)
-                    .multilineTextAlignment(.trailing)
-                    .frame(maxWidth: 50, alignment: .trailing)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 } else {
-                    HStack(spacing: 3) {
-                        Image(systemName: state.phase == .done ? "checkmark.circle.fill" : "stop.circle.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Self.phaseColor(state.phase))
-                        Text(state.formattedCompletedDuration)
-                            .monospacedDigit()
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Self.phaseColor(state.phase))
-                    }
+                    Text(state.formattedCompletedDuration)
+                        .monospacedDigit()
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Self.phaseColor(state.phase))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
             } minimal: {
-                LukerPulseStatusIcon(phase: state.phase, fontSize: 12)
+                LukerPulseStatusIcon(phase: state.phase, fontSize: 10.5)
             }
+            .contentMargins(.horizontal, 4, for: .compactLeading)
+            .contentMargins(.vertical, 2, for: .compactLeading)
+            .contentMargins(.horizontal, 4, for: .compactTrailing)
+            .contentMargins(.vertical, 2, for: .compactTrailing)
+            .contentMargins(.all, 2, for: .minimal)
             .keylineTint(Self.phaseColor(state.phase))
         }
     }

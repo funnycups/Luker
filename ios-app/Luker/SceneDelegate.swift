@@ -47,6 +47,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         LukerNotificationManager.shared.refreshAuthorizationStatus()
+        LukerKeepAliveManager.shared.handleAppDidBecomeActive()
         LukerLiveActivityController.shared.retryActiveGenerationIfNeeded()
         (window?.rootViewController as? ViewController)?.handleSceneDidBecomeActive()
     }
