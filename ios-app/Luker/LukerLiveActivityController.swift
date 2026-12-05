@@ -130,7 +130,9 @@ final class LukerLiveActivityController {
         cancelScheduledDismiss()
         pendingCompletionDate = nil
         if currentPhaseRaw != "generating" {
-            sessionStartDate = sessionStartDate ?? Date()
+            // Always start a fresh stopwatch when launching from idle or from a
+            // previous round's 3.5s `done`/`stopped` banner window.
+            sessionStartDate = Date()
             if currentCharacterName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 currentCharacterName = "Luker"
             }

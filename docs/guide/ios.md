@@ -46,8 +46,8 @@ On foldable **iPhone Duo** devices and iPad multitasking (Split View / Stage Man
 
 Turn on **Background keep-alive on mobile** under **User Settings → UI Theme** to keep generations running while Luker is in the background:
 
-- During an active generation, Luker requests an iOS background processing task and runs a silent `.mixWithOthers` audio session until shortly after the reply finishes. Other music, podcast, or video apps keep playing without pausing, ducking, or losing Lock Screen Now Playing controls.
-- On devices that support Live Activities, Dynamic Island and the Lock Screen show a live elapsed timer, the active character name, current character count, and a streaming tail preview of the reply, then dismiss automatically shortly after completion. If Live Activities are disabled or the widget extension is omitted during personal signing, Luker falls back automatically to background audio and task keep-alive.
+- During an active generation, Luker runs a silent `.mixWithOthers` audio session paired with a short-term background transition bridge until the reply (including multi-stage tool/search rounds) finishes. Other music, podcast, or video apps keep playing without pausing, ducking, or losing Lock Screen Now Playing controls.
+- On devices that support Live Activities, Dynamic Island and the Lock Screen show a live elapsed timer, the active character name, current character count, and a streaming tail preview of the reply, then dismiss automatically shortly after completion. If Live Activities are disabled or the widget extension is omitted during personal signing, Luker falls back automatically to silent `.mixWithOthers` audio keep-alive.
 
 Turn on **Generation Complete Notification** to receive a local notification when a reply finishes in the background. The system asks for notification permission when you turn on the setting. Notifications are sent only while Luker is running.
 

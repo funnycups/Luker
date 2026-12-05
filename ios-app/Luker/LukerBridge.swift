@@ -434,6 +434,7 @@ final class LukerBridge: NSObject {
         };
 
         let deferredPageDonePayload = null;
+        let deferredSetGenerationInactive = false;
         const rawPostGenerationStatus = (payload) => {
             if (!payload || typeof payload !== 'object') return;
             post({
@@ -452,10 +453,16 @@ final class LukerBridge: NSObject {
         };
 
         window.__lukerIOSActivityTracker.subscribe(() => {
-            if (deferredPageDonePayload && !window.__lukerIOSActivityTracker.hasInFlightWork()) {
-                const pending = deferredPageDonePayload;
-                deferredPageDonePayload = null;
-                rawPostGenerationStatus(pending);
+            if (!window.__lukerIOSActivityTracker.hasInFlightWork()) {
+                if (deferredSetGenerationInactive) {
+                    deferredSetGenerationInactive = false;
+                    post({ method: 'setGenerationActive', active: false });
+                }
+                if (deferredPageDonePayload) {
+                    const pending = deferredPageDonePayload;
+                    deferredPageDonePayload = null;
+                    rawPostGenerationStatus(pending);
+                }
             }
         });
 
@@ -467,10 +474,17 @@ final class LukerBridge: NSObject {
         window.LukerIOS = {
             isLiteBuild: isLite,
             setGenerationActive(active) {
-                if (!active && window.__lukerIOSActivityTracker.hasInFlightWork()) {
+                if (active) {
+                    deferredSetGenerationInactive = false;
+                    post({ method: 'setGenerationActive', active: true });
                     return;
                 }
-                post({ method: 'setGenerationActive', active: !!active });
+                if (window.__lukerIOSActivityTracker.hasInFlightWork()) {
+                    deferredSetGenerationInactive = true;
+                    return;
+                }
+                deferredSetGenerationInactive = false;
+                post({ method: 'setGenerationActive', active: false });
             },
             updateGenerationStatus(payload) {
                 window.__lukerIOSPageDrivesStatus = true;
@@ -478,6 +492,7 @@ final class LukerBridge: NSObject {
                 const st = String(payload.status == null ? '' : payload.status).trim().toLowerCase();
                 if (st === 'generating' || st === 'stopped' || st === 'idle') {
                     deferredPageDonePayload = null;
+                    deferredSetGenerationInactive = false;
                     rawPostGenerationStatus(payload);
                     return;
                 }
@@ -751,7 +766,17 @@ final class LukerBridge: NSObject {
             }
         };
 
+        let inFlightPollTimer = null;
+
+        const clearInFlightPoll = () => {
+            if (inFlightPollTimer) {
+                clearTimeout(inFlightPollTimer);
+                inFlightPollTimer = null;
+            }
+        };
+
         const clearGraceTimer = () => {
+            clearInFlightPoll();
             if (graceTimer) {
                 clearTimeout(graceTimer);
                 graceTimer = null;
@@ -919,6 +944,21 @@ final class LukerBridge: NSObject {
             pushNow('generating', false);
         };
 
+        const armInFlightSignalPoll = () => {
+            if (inFlightPollTimer) return;
+            inFlightPollTimer = setTimeout(() => {
+                inFlightPollTimer = null;
+                if (stopped || (!active && !inGrace)) return;
+                if (hasAnyInFlightSignal()) {
+                    pushThrottledGenerating();
+                    armInFlightSignalPoll();
+                } else {
+                    captureLatestAssistantReply();
+                    scheduleMultiStageGrace(MULTI_STAGE_GRACE_MS);
+                }
+            }, 1500);
+        };
+
         const scheduleMultiStageGrace = (waitMs) => {
             if (stopped) {
                 clearGraceTimer();
@@ -928,11 +968,13 @@ final class LukerBridge: NSObject {
                 return;
             }
             if (hasAnyInFlightSignal()) {
-                // Sub-request event ended, but another fetch / ws-delivery stream
-                // or #mes_stop is still active; stay in generating state.
+                // Sub-request event ended, but another fetch / ws-delivery stream,
+                // activity pill, or #mes_stop is still active; stay in generating
+                // state and poll until all DOM/network signals clear.
                 active = true;
                 clearGraceTimer();
                 pushThrottledGenerating();
+                armInFlightSignalPoll();
                 return;
             }
             active = false;
