@@ -33,6 +33,7 @@ import {
     normalizeExtensionLoadingOrder,
 } from './lib/extension-loading.js';
 import { startupDiagnostics } from './lib/startup-diagnostics.js';
+import { getTavernHelperHighlightExtension, restoreTavernHelperCodeHighlight } from './lib/tavern-helper-code-highlight.js';
 
 export {
     UNSET_VALUE,
@@ -685,6 +686,9 @@ async function activateExtensions() {
             startupDiagnostics.extensionSkipped(name, normalizedOrder, 'minimum_client_version');
             console.warn(t`Extension "${name}" did not load. Requires ST client version ${minClientVersion}, but current version is ${clientVersion}.`);
             extensionLoadErrors.add(t`Extension "${displayName}" did not load. Requires ST client version ${minClientVersion}, but current version is ${clientVersion}.`);
+        }
+        if (!activeExtensions.has(name)) {
+            restoreTavernHelperCodeHighlight(name);
         }
     }
 
@@ -1843,6 +1847,7 @@ export async function bootstrapExtensions(options = null) {
         return await extensionBootstrapPromise;
     }
 
+    const tavernHelper = getTavernHelperHighlightExtension();
     extensionBootstrapPromise = (async () => {
         const { enableAutoUpdate, versionChanged } = bootstrapOptions;
 
@@ -1860,6 +1865,9 @@ export async function bootstrapExtensions(options = null) {
             console.warn('Ignoring extensions without a loadable manifest.json:', namesWithoutManifest);
             extensionNames = extensionNames.filter(name => Object.hasOwn(manifests, name));
             namesWithoutManifest.forEach(name => delete extensionTypes[name]);
+        }
+        if (tavernHelper && !extensionNames.includes(tavernHelper)) {
+            restoreTavernHelperCodeHighlight(tavernHelper);
         }
 
         startupDiagnostics.recordExtensionDiscovery({
@@ -1888,6 +1896,11 @@ export async function bootstrapExtensions(options = null) {
     try {
         await extensionBootstrapPromise;
         pendingExtensionBootstrap = null;
+    } catch (error) {
+        if (tavernHelper && !activeExtensions.has(tavernHelper)) {
+            restoreTavernHelperCodeHighlight(tavernHelper);
+        }
+        throw error;
     } finally {
         extensionBootstrapPromise = null;
     }
