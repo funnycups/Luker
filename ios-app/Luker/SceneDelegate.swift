@@ -41,9 +41,19 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         completionHandler(handleShortcutItem(shortcutItem))
     }
 
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        (window?.rootViewController as? ViewController)?.handleSceneWillEnterForeground()
+    }
+
     func sceneDidBecomeActive(_ scene: UIScene) {
         LukerNotificationManager.shared.refreshAuthorizationStatus()
         LukerLiveActivityController.shared.retryActiveGenerationIfNeeded()
+        (window?.rootViewController as? ViewController)?.handleSceneDidBecomeActive()
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        LukerKeepAliveManager.shared.handleAppDidEnterBackground()
+        (window?.rootViewController as? ViewController)?.handleSceneDidEnterBackground()
     }
 
     private func installQuickActions() {

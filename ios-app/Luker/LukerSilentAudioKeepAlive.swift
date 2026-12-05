@@ -7,36 +7,58 @@ import Foundation
 /// Non-intrusive silent audio keep-alive for active AI generations.
 ///
 /// Uses `AVAudioSession` category `.playback` with `[.mixWithOthers]` and loops
-/// an in-memory 1-second 8 kHz mono zero-amplitude PCM buffer. Because the
-/// session strictly mixes with others and never touches `MPNowPlayingInfoCenter`
-/// or `MPRemoteCommandCenter`, music apps (Apple Music, Spotify, NetEase Cloud
-/// Music, QQ Music, etc.) are never paused, never volume-ducked, and keep full
-/// ownership of the Lock Screen Now Playing / lyrics card.
+/// an in-memory 30-second 8 kHz mono zero-amplitude PCM buffer.
+///
+/// Thermal & battery safeguards:
+/// 1. **30-second low-rate buffer (8 kHz mono)**: cuts loop-boundary wakeups by
+///    ~97% compared with a 1-second clip while occupying ~469 KB in memory.
+/// 2. **12-minute safety circuit breaker**: automatically terminates the audio
+///    lease if a stalled frontend or orphaned request ever forgets to release
+///    keep-alive while the phone is in a pocket.
+/// 3. **Zero media-center intrusion**: never touches `MPNowPlayingInfoCenter` or
+///    `MPRemoteCommandCenter`, so music apps are never paused, never ducked, and
+///    keep full ownership of the Lock Screen Now Playing / lyrics card.
 final class LukerSilentAudioKeepAlive {
     static let shared = LukerSilentAudioKeepAlive()
 
     private static let sampleRate: UInt32 = 8_000
-    private static let silentWavData: Data = buildSilentWavData(sampleRate: sampleRate, durationSeconds: 1)
+    private static let bufferDurationSeconds: UInt32 = 30
+    static let maxKeepAliveDuration: TimeInterval = 12 * 60
+
+    private static let silentWavData: Data = buildSilentWavData(
+        sampleRate: sampleRate,
+        durationSeconds: bufferDurationSeconds
+    )
+
+    var onSafetyTimeout: (() -> Void)?
 
     private var player: AVAudioPlayer?
     private(set) var isRunning = false
     private var observersInstalled = false
+    private var safetyTimeoutWorkItem: DispatchWorkItem?
 
     private init() {}
 
     /// Starts silent `.mixWithOthers` playback on the main queue if not already active.
-    func start() {
+    /// - Parameter resetSafetyTimer: Pass `true` only when starting a brand-new
+    ///   generation round so streaming token heartbeats cannot extend a stalled
+    ///   session past the 12-minute safety ceiling.
+    func start(resetSafetyTimer: Bool = false) {
         assert(Thread.isMainThread)
         installObserversIfNeeded()
+        if resetSafetyTimer || safetyTimeoutWorkItem == nil {
+            armSafetyTimeout()
+        }
         if isRunning, let player, player.isPlaying {
             return
         }
         activateAndPlay()
     }
 
-    /// Stops silent playback and deactivates the audio session cleanly.
+    /// Stops silent playback, cancels the safety fuse, and deactivates the audio session cleanly.
     func stop() {
         assert(Thread.isMainThread)
+        cancelSafetyTimeout()
         guard isRunning || player != nil else { return }
         isRunning = false
         player?.stop()
@@ -52,6 +74,29 @@ final class LukerSilentAudioKeepAlive {
             )
         }
         LukerDebugTrail.shared.append(category: "native", text: "silentAudio keep-alive stopped")
+    }
+
+    private func armSafetyTimeout() {
+        cancelSafetyTimeout()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.safetyTimeoutWorkItem = nil
+            guard self.isRunning || self.player != nil else { return }
+            NSLog("[LukerSilentAudio] 12-minute max keep-alive safety circuit breaker tripped; stopping audio lease.")
+            LukerDebugTrail.shared.append(
+                category: "native",
+                text: "silentAudio 12m safety circuit breaker tripped"
+            )
+            self.stop()
+            self.onSafetyTimeout?()
+        }
+        safetyTimeoutWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.maxKeepAliveDuration, execute: item)
+    }
+
+    private func cancelSafetyTimeout() {
+        safetyTimeoutWorkItem?.cancel()
+        safetyTimeoutWorkItem = nil
     }
 
     private func activateAndPlay() {
@@ -77,13 +122,21 @@ final class LukerSilentAudioKeepAlive {
 
             if audioPlayer.play() {
                 isRunning = true
-                LukerDebugTrail.shared.append(category: "native", text: "silentAudio keep-alive started (mixWithOthers)")
+                if safetyTimeoutWorkItem == nil {
+                    armSafetyTimeout()
+                }
+                LukerDebugTrail.shared.append(
+                    category: "native",
+                    text: "silentAudio keep-alive started (30s 8kHz mixWithOthers)"
+                )
             } else {
                 isRunning = false
+                cancelSafetyTimeout()
                 LukerDebugTrail.shared.append(category: "native", text: "silentAudio player.play() returned false")
             }
         } catch {
             isRunning = false
+            cancelSafetyTimeout()
             NSLog("[LukerSilentAudio] Failed to start silent keep-alive: %@", String(describing: error))
             LukerDebugTrail.shared.append(category: "native", text: "silentAudio start failed: \(error)")
         }

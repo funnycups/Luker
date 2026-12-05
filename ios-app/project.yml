@@ -62,14 +62,10 @@ targetTemplates:
         NSLocalNetworkUsageDescription: Luker connects to a Luker endpoint on your local network.
         NSCameraUsageDescription: Luker uses the camera for character card backgrounds and vision inputs.
         NSMicrophoneUsageDescription: Luker uses the microphone for speech-to-text inputs.
-        # Dual-layer generation keep-alive: non-intrusive .mixWithOthers silent
-        # audio plus iOS 26+ BGContinuedProcessingTask. Dynamic bundle-id macro
-        # ensures personal sideload re-signing continues to match at runtime.
+        # Non-intrusive .mixWithOthers silent audio keep-alive (30s 8 kHz buffer
+        # with 12-minute safety circuit breaker) paired with ActivityKit Live Activity.
         UIBackgroundModes:
           - audio
-          - processing
-        BGTaskSchedulerPermittedIdentifiers:
-          - "$(PRODUCT_BUNDLE_IDENTIFIER).continuedProcessingTask.*"
         # Makes the character-card, lorebook, preset and log extensions
         # selectable in the system document picker.
         UTImportedTypeDeclarations:

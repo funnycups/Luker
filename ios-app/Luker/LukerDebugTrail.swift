@@ -4,12 +4,8 @@
 import Foundation
 
 /// Process-wide debug trail with two sinks: an in-memory ring buffer for the
-/// live process, and an append-only file that survives process death.
-///
-/// Mirrors android-app/app/src/main/java/com/luker/app/LukerDebugTrail.kt.
-/// The file sink matters more on iOS than on Android: a crash never runs
-/// cleanup, so the next launch's ring starts empty while the file still holds
-/// the tail of the run that died.
+/// live process, and an append-only file flushed on a background utility queue
+/// so WebView console bursts never block main-thread UI rendering.
 final class LukerDebugTrail {
     static let shared = LukerDebugTrail()
 
@@ -22,6 +18,7 @@ final class LukerDebugTrail {
     private static let fileCapBytes: UInt64 = 1024 * 1024
 
     private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "com.luker.app.debug-trail-io", qos: .utility)
     private var buffer = [String?](repeating: nil, count: LukerDebugTrail.capacity)
     private var writeIndex = 0
 
@@ -33,22 +30,25 @@ final class LukerDebugTrail {
 
     /// Points the file sink at `directory`. Idempotent; called once at launch.
     func attach(directory: URL) {
-        lock.lock()
-        defer { lock.unlock() }
-        closeHandleLocked()
-        self.directory = directory
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let file = directory.appendingPathComponent(Self.fileName)
-        fileBytes = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.uint64Value ?? 0
+        ioQueue.sync {
+            closeHandleOnIOQueue()
+            self.directory = directory
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent(Self.fileName)
+            fileBytes = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.uint64Value ?? 0
+        }
     }
 
     func append(category: String, text: String) {
         let line = Self.buildLine(category: category, text: text)
         lock.lock()
-        defer { lock.unlock() }
         buffer[writeIndex % Self.capacity] = line
         writeIndex += 1
-        persistLocked(line)
+        lock.unlock()
+
+        ioQueue.async { [weak self] in
+            self?.persistOnIOQueue(line)
+        }
     }
 
     func dumpAll() -> String {
@@ -67,26 +67,32 @@ final class LukerDebugTrail {
     }
 
     func readPersisted() -> String {
-        guard let directory else { return "" }
-        let file = directory.appendingPathComponent(Self.fileName)
-        return (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        ioQueue.sync {
+            guard let directory else { return "" }
+            let file = directory.appendingPathComponent(Self.fileName)
+            return (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        }
     }
 
     func rotatedFileURL() -> URL? {
-        guard let directory else { return nil }
-        let file = directory.appendingPathComponent(Self.rotatedFileName)
-        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+        ioQueue.sync {
+            guard let directory else { return nil }
+            let file = directory.appendingPathComponent(Self.rotatedFileName)
+            return FileManager.default.fileExists(atPath: file.path) ? file : nil
+        }
     }
 
-    // MARK: - Persistence
+    // MARK: - Persistence (ioQueue only)
 
-    private func persistLocked(_ line: String) {
+    private func persistOnIOQueue(_ line: String) {
         guard let directory else { return }
         guard let data = (line + "\n").data(using: .utf8) else { return }
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            if handle == nil {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            }
             if fileBytes + UInt64(data.count) > Self.fileCapBytes {
-                rotateLocked(directory: directory)
+                rotateOnIOQueue(directory: directory)
             }
             if handle == nil {
                 let file = directory.appendingPathComponent(Self.fileName)
@@ -102,12 +108,12 @@ final class LukerDebugTrail {
             fileBytes += UInt64(data.count)
         } catch {
             NSLog("[LukerDebugTrail] Failed to persist a line: %@", String(describing: error))
-            closeHandleLocked()
+            closeHandleOnIOQueue()
         }
     }
 
-    private func rotateLocked(directory: URL) {
-        closeHandleLocked()
+    private func rotateOnIOQueue(directory: URL) {
+        closeHandleOnIOQueue()
         let file = directory.appendingPathComponent(Self.fileName)
         let rotated = directory.appendingPathComponent(Self.rotatedFileName)
         do {
@@ -124,7 +130,7 @@ final class LukerDebugTrail {
         fileBytes = 0
     }
 
-    private func closeHandleLocked() {
+    private func closeHandleOnIOQueue() {
         try? handle?.close()
         handle = nil
     }

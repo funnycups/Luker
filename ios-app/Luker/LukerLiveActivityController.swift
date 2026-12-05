@@ -10,6 +10,7 @@ struct LukerGenerationStatusPayload {
     let charCount: Int?
     let previewText: String?
     let startedAt: TimeInterval?
+    let graceElapsed: Bool
 
     static func fromBridgeDictionary(_ body: [String: Any]) -> LukerGenerationStatusPayload {
         let status = (body["status"] as? String ?? "")
@@ -42,12 +43,14 @@ struct LukerGenerationStatusPayload {
             }
             return nil
         }()
+        let graceElapsed = (body["graceElapsed"] as? Bool) ?? false
         return LukerGenerationStatusPayload(
             status: status,
             characterName: characterName,
             charCount: charCount,
             previewText: previewText,
-            startedAt: startedAt
+            startedAt: startedAt,
+            graceElapsed: graceElapsed
         )
     }
 }
@@ -59,13 +62,18 @@ struct LukerGenerationStatusPayload {
 ///    `window.LukerIOS.setGenerationActive(true)` API without calling
 ///    `updateGenerationStatus`, the Live Activity immediately launches with
 ///    default metadata (`"Luker"` / `"正在生成回复"`) and a native stopwatch.
-/// 2. **Streaming throttle**: rapid `updateGenerationStatus` updates are
+/// 2. **Multi-stage stopwatch continuity**: across chained rounds (database
+///    recall -> web search -> tool/non-streaming reply), `sessionStartDate`
+///    stays anchored to the start of the outer round and never resets between
+///    sub-requests.
+/// 3. **Streaming throttle**: rapid `updateGenerationStatus` updates are
 ///    coalesced on a trailing 0.75s window while initial starts, character
 ///    changes, and terminal (`done` / `stopped` / `idle`) transitions flush
 ///    immediately.
-/// 3. **Personal sideload resilience**: if a user strips App Extensions when
+/// 4. **Personal sideload resilience**: if a user strips App Extensions when
 ///    signing with AltStore/SideStore/Sideloadly, `Activity.request` errors are
-///    caught and logged once, silently falling back to audio + BGTask keep-alive.
+///    caught and logged once, silently falling back to audio + background-task
+///    keep-alive.
 final class LukerLiveActivityController {
     static let shared = LukerLiveActivityController()
 
@@ -76,6 +84,7 @@ final class LukerLiveActivityController {
 
     private var currentActivityBox: Any?
     private var sessionStartDate: Date?
+    private var pendingCompletionDate: Date?
     private var currentCharacterName: String = "Luker"
     private var currentCharCount: Int = 0
     private var currentPreviewText: String = ""
@@ -87,21 +96,6 @@ final class LukerLiveActivityController {
     private var loggedRequestFailure = false
 
     private init() {}
-
-    var activeCharacterTitle: String {
-        let trimmed = currentCharacterName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? NSLocalizedString("keepalive_task_title", comment: "") : trimmed
-    }
-
-    var activeSubtitle: String {
-        if currentCharCount > 0 {
-            return String(
-                format: NSLocalizedString("keepalive_task_subtitle_with_count", comment: ""),
-                currentCharCount
-            )
-        }
-        return NSLocalizedString("keepalive_task_subtitle", comment: "")
-    }
 
     /// Retries starting a Live Activity when the scene enters foregroundActive
     /// if an earlier `Activity.request` failed transiently due to visibility.
@@ -128,33 +122,68 @@ final class LukerLiveActivityController {
         )
     }
 
-    /// Invoked immediately on the main thread when `setGenerationActive(_:)` is called.
-    func handleLegacyGenerationActive(_ active: Bool) {
+    /// Invoked immediately on the main thread when `setGenerationActive(true)` is called.
+    func handleLegacyGenerationStarted() {
         assert(Thread.isMainThread)
         guard #available(iOS 16.2, *) else { return }
 
-        if active {
-            cancelScheduledDismiss()
-            if currentPhaseRaw != "generating" {
-                sessionStartDate = Date()
-                if currentCharacterName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    currentCharacterName = "Luker"
-                }
-                currentCharCount = 0
-                currentPreviewText = ""
-                currentPhaseRaw = "generating"
-                pushCurrentStateToActivity(immediate: true)
-            } else if currentActivityBox == nil {
-                pushCurrentStateToActivity(immediate: true)
+        cancelScheduledDismiss()
+        pendingCompletionDate = nil
+        if currentPhaseRaw != "generating" {
+            sessionStartDate = sessionStartDate ?? Date()
+            if currentCharacterName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                currentCharacterName = "Luker"
             }
-        } else {
-            // Only synthesize a `.done` transition if the page never sent an
-            // explicit `done` / `stopped` / `idle` update (e.g. an un-updated
-            // remote server driving only `setGenerationActive`).
-            if currentPhaseRaw == "generating" {
-                transitionToTerminal(phase: .done)
-            }
+            currentCharCount = 0
+            currentPreviewText = ""
+            currentPhaseRaw = "generating"
+            pushCurrentStateToActivity(immediate: true)
+        } else if currentActivityBox == nil {
+            pushCurrentStateToActivity(immediate: true)
         }
+    }
+
+    /// Records candidate completion metadata when a sub-stage finishes while
+    /// keeping the Dynamic Island stopwatch running uninterrupted during the
+    /// multi-stage grace window.
+    func recordSubstageCandidateCompletion(_ payload: LukerGenerationStatusPayload? = nil) {
+        assert(Thread.isMainThread)
+        pendingCompletionDate = Date()
+        if let payload {
+            applyTerminalPayloadFields(payload, preserveExistingStartDate: true)
+        }
+        guard #available(iOS 16.2, *) else { return }
+        if currentPhaseRaw == "generating" {
+            pushCurrentStateToActivity(immediate: false)
+        }
+    }
+
+    /// Commits the final `.done` transition once the multi-stage grace window
+    /// expires with no follow-up generation activity.
+    func commitDeferredCompletion() {
+        assert(Thread.isMainThread)
+        guard currentPhaseRaw == "generating" else {
+            resetSessionMetadata()
+            return
+        }
+        guard #available(iOS 16.2, *) else {
+            currentPhaseRaw = "idle"
+            resetSessionMetadata()
+            return
+        }
+        transitionToTerminal(phase: .done, completedAt: pendingCompletionDate)
+    }
+
+    /// Immediately ends any active Live Activity (e.g. WebContent crash or safety circuit breaker).
+    func forceDismissImmediately() {
+        assert(Thread.isMainThread)
+        cancelThrottle()
+        cancelScheduledDismiss()
+        currentPhaseRaw = "idle"
+        if #available(iOS 16.2, *) {
+            endCurrentActivityImmediately()
+        }
+        resetSessionMetadata()
     }
 
     /// Invoked on the main thread when `window.LukerIOS.updateGenerationStatus(payload)` arrives.
@@ -164,6 +193,7 @@ final class LukerLiveActivityController {
         switch payload.status {
         case "generating":
             cancelScheduledDismiss()
+            pendingCompletionDate = nil
             let wasGenerating = (currentPhaseRaw == "generating")
             let previousName = currentCharacterName
 
@@ -174,19 +204,31 @@ final class LukerLiveActivityController {
             }
 
             if let count = payload.charCount {
-                currentCharCount = max(0, count)
+                if !wasGenerating || count > 0 || currentCharCount == 0 {
+                    currentCharCount = max(0, count)
+                }
             } else if !wasGenerating {
                 currentCharCount = 0
             }
 
             if let preview = payload.previewText {
-                currentPreviewText = Self.sanitizePreviewTail(preview)
+                let cleaned = Self.sanitizePreviewTail(preview)
+                if !wasGenerating || !cleaned.isEmpty || currentPreviewText.isEmpty {
+                    currentPreviewText = cleaned
+                }
             } else if !wasGenerating {
                 currentPreviewText = ""
             }
 
             if let startedAt = payload.startedAt {
-                sessionStartDate = Self.normalizeStartDate(startedAt)
+                let normalized = Self.normalizeStartDate(startedAt)
+                if wasGenerating, let existingStart = sessionStartDate {
+                    // Never reset the stopwatch forward when a multi-stage
+                    // follow-up request starts with a newer timestamp.
+                    sessionStartDate = min(existingStart, normalized)
+                } else {
+                    sessionStartDate = normalized
+                }
             } else if sessionStartDate == nil || !wasGenerating {
                 sessionStartDate = Date()
             }
@@ -199,41 +241,41 @@ final class LukerLiveActivityController {
             pushCurrentStateToActivity(immediate: needsImmediate)
 
         case "done":
-            applyTerminalPayloadFields(payload)
+            applyTerminalPayloadFields(payload, preserveExistingStartDate: true)
             guard #available(iOS 16.2, *) else {
                 resetSessionMetadata()
                 return
             }
-            transitionToTerminal(phase: .done)
+            transitionToTerminal(phase: .done, completedAt: pendingCompletionDate)
 
         case "stopped":
-            applyTerminalPayloadFields(payload)
+            pendingCompletionDate = nil
+            applyTerminalPayloadFields(payload, preserveExistingStartDate: true)
             guard #available(iOS 16.2, *) else {
                 resetSessionMetadata()
                 return
             }
-            transitionToTerminal(phase: .stopped)
+            transitionToTerminal(phase: .stopped, completedAt: nil)
 
         case "idle":
-            cancelThrottle()
-            cancelScheduledDismiss()
-            currentPhaseRaw = "idle"
+            forceDismissImmediately()
             currentCharacterName = "Luker"
-            if #available(iOS 16.2, *) {
-                endCurrentActivityImmediately()
-            }
-            resetSessionMetadata()
 
         default:
+            // Transient or non-streaming `error` / unknown intermediate states
+            // are intentionally ignored so Dynamic Island never flashes failure.
             break
         }
     }
 
-    private func applyTerminalPayloadFields(_ payload: LukerGenerationStatusPayload) {
+    private func applyTerminalPayloadFields(
+        _ payload: LukerGenerationStatusPayload,
+        preserveExistingStartDate: Bool
+    ) {
         if let rawName = payload.characterName, !rawName.isEmpty {
             currentCharacterName = Self.sanitizeCharacterName(rawName)
         }
-        if let count = payload.charCount {
+        if let count = payload.charCount, count > 0 || currentCharCount == 0 {
             currentCharCount = max(0, count)
         }
         if let preview = payload.previewText {
@@ -243,12 +285,18 @@ final class LukerLiveActivityController {
             }
         }
         if let startedAt = payload.startedAt {
-            sessionStartDate = Self.normalizeStartDate(startedAt)
+            let normalized = Self.normalizeStartDate(startedAt)
+            if preserveExistingStartDate, let existing = sessionStartDate {
+                sessionStartDate = min(existing, normalized)
+            } else {
+                sessionStartDate = normalized
+            }
         }
     }
 
     private func resetSessionMetadata() {
         sessionStartDate = nil
+        pendingCompletionDate = nil
         currentCharCount = 0
         currentPreviewText = ""
     }
@@ -256,11 +304,15 @@ final class LukerLiveActivityController {
     // MARK: - ActivityKit (iOS 16.2+)
 
     @available(iOS 16.2, *)
-    private func buildContentState(phase: LukerGenerationActivityAttributes.Phase) -> LukerGenerationActivityAttributes.ContentState {
+    private func buildContentState(
+        phase: LukerGenerationActivityAttributes.Phase,
+        completedAt: Date? = nil
+    ) -> LukerGenerationActivityAttributes.ContentState {
         let start = sessionStartDate ?? Date()
+        let endReference = completedAt ?? Date()
         let completedSeconds: Int? = (phase == .generating)
             ? nil
-            : max(0, Int(Date().timeIntervalSince(start)))
+            : max(0, Int(endReference.timeIntervalSince(start)))
         return LukerGenerationActivityAttributes.ContentState(
             phase: phase,
             characterName: currentCharacterName,
@@ -343,19 +395,22 @@ final class LukerLiveActivityController {
             if !loggedRequestFailure {
                 loggedRequestFailure = true
                 NSLog(
-                    "[LukerLiveActivity] Activity.request failed (falling back to audio + BGTask keep-alive): %@",
+                    "[LukerLiveActivity] Activity.request failed (falling back to silent audio keep-alive): %@",
                     String(describing: error)
                 )
                 LukerDebugTrail.shared.append(
                     category: "native",
-                    text: "liveActivity unavailable, falling back to audio+bgTask: \(error)"
+                    text: "liveActivity unavailable, falling back to silent audio keep-alive: \(error)"
                 )
             }
         }
     }
 
     @available(iOS 16.2, *)
-    private func transitionToTerminal(phase: LukerGenerationActivityAttributes.Phase) {
+    private func transitionToTerminal(
+        phase: LukerGenerationActivityAttributes.Phase,
+        completedAt: Date?
+    ) {
         cancelThrottle()
         cancelScheduledDismiss()
         currentPhaseRaw = phase.rawValue
@@ -365,7 +420,7 @@ final class LukerLiveActivityController {
             return
         }
 
-        let finalState = buildContentState(phase: phase)
+        let finalState = buildContentState(phase: phase, completedAt: completedAt)
         let finalContent = ActivityContent(state: finalState, staleDate: nil)
         lastActivityPushDate = Date()
 

@@ -13,8 +13,9 @@ protocol LukerBridgePresenter: AnyObject {
     func applySystemBarsColor(top: UIColor, bottom: UIColor)
 }
 
-/// Installs `window.LukerIOS`, safe-area/fold-resize coordination, and the
-/// console capture hook into the WebView.
+/// Installs `window.LukerIOS`, safe-area/fold-resize coordination, background
+/// thermal throttling, multi-stage generation keep-alive sync, and the console
+/// capture hook into the WebView.
 final class LukerBridge: NSObject {
     static let bridgeHandlerName = "lukerBridge"
     static let consoleHandlerName = "lukerConsole"
@@ -23,15 +24,18 @@ final class LukerBridge: NSObject {
 
     func install(into userContentController: WKUserContentController) {
         userContentController.addScriptMessageHandler(
-            self,
+            WeakBridgeScriptMessageHandler(target: self),
             contentWorld: .page,
             name: Self.bridgeHandlerName
         )
-        userContentController.add(self, name: Self.consoleHandlerName)
+        userContentController.add(
+            WeakConsoleScriptMessageHandler(target: self),
+            name: Self.consoleHandlerName
+        )
         userContentController.addUserScript(WKUserScript(
             source: Self.bridgeScript,
             injectionTime: .atDocumentStart,
-            forMainFrameOnly: false
+            forMainFrameOnly: true
         ))
         userContentController.addUserScript(WKUserScript(
             source: Self.viewportSyncScript,
@@ -60,9 +64,31 @@ final class LukerBridge: NSObject {
         )
     }
 
+    /// Toggles WebView CSS animation / backdrop-filter throttling on scene
+    /// background transitions so active background keep-alive never burns GPU/CPU.
+    func setWebBackgroundState(_ isBackground: Bool, in webView: WKWebView) {
+        let literal = isBackground ? "true" : "false"
+        webView.evaluateJavaScript(
+            "window.__lukerIOSAppSetBackground && window.__lukerIOSAppSetBackground(\(literal));",
+            completionHandler: nil
+        )
+    }
+
+    /// Restores foreground rendering and reconciles any suspended/multi-stage
+    /// generation state when the scene becomes active again.
+    func handleAppDidBecomeActive(in webView: WKWebView) {
+        webView.evaluateJavaScript(
+            """
+            if (window.__lukerIOSAppSetBackground) window.__lukerIOSAppSetBackground(false);
+            if (window.__lukerIOSReconcileGeneration) window.__lukerIOSReconcileGeneration();
+            """,
+            completionHandler: nil
+        )
+    }
+
     // MARK: - Bridge
 
-    private func handleBridge(_ body: [String: Any], reply: @escaping (Any?, String?) -> Void) {
+    fileprivate func handleBridge(_ body: [String: Any], reply: @escaping (Any?, String?) -> Void) {
         guard let method = body["method"] as? String else {
             reply(nil, "missing method")
             return
@@ -263,11 +289,152 @@ final class LukerBridge: NSObject {
     private static let bridgeScript = """
     (function() {
         if (window.LukerIOS) return;
-        const handler = window.webkit.messageHandlers.\(bridgeHandlerName);
+        const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(bridgeHandlerName);
         if (!handler) return;
         const post = (payload) => handler.postMessage(payload);
         const isLite = \(LukerBuildFlavor.isLite ? "true" : "false");
-        const postGenerationStatus = (payload) => {
+
+        // Lightweight in-flight tracker for multi-stage AI pipelines (database
+        // recall -> web search -> tool/non-streaming reply over fetch or
+        // /api/ws-delivery). Installed at document-start before modules cache
+        // window.fetch or window.WebSocket.
+        const STALE_ENTRY_MS = 12 * 60 * 1000;
+        const GEN_PATH_RE = /^\\/api\\/(?:backends\\/|chat-completions\\/|textgen\\/|openai\\/|anthropic\\/|google\\/|plugins\\/|searxng|search|vectors\\/|worldinfo\\/|sd\\/|tts\\/|translate\\/|extra\\/|luker-dispatch)/i;
+        const META_SKIP_RE = /\\/(?:ping|health|status|models|list|settings|get|voices|samplers|upscalers)(?:$|[/?#])/i;
+        const activeFetches = new Map();
+        const activeWsRequests = new Map();
+        const trackerListeners = new Set();
+        let nextFetchSeq = 1;
+
+        const notifyTracker = () => {
+            trackerListeners.forEach((fn) => {
+                try { fn(); } catch (_) {}
+            });
+        };
+
+        const pruneStaleTrackerEntries = () => {
+            const cutoff = Date.now() - STALE_ENTRY_MS;
+            for (const [k, ts] of activeFetches) {
+                if (ts < cutoff) activeFetches.delete(k);
+            }
+            for (const [k, info] of activeWsRequests) {
+                if (info.ts < cutoff) activeWsRequests.delete(k);
+            }
+        };
+
+        const shouldTrackFetch = (input, init) => {
+            try {
+                const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+                if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return false;
+                const rawUrl = typeof input === 'string'
+                    ? input
+                    : (input && typeof input.url === 'string' ? input.url : String(input || ''));
+                if (!rawUrl) return false;
+                const parsed = new URL(rawUrl, location.origin);
+                if (parsed.origin !== location.origin) return false;
+                if (!GEN_PATH_RE.test(parsed.pathname)) return false;
+                if (META_SKIP_RE.test(parsed.pathname)) return false;
+                return true;
+            } catch (_) {
+                return false;
+            }
+        };
+
+        if (typeof window.fetch === 'function') {
+            const nativeFetch = window.fetch;
+            window.fetch = function(input, init) {
+                if (!shouldTrackFetch(input, init)) {
+                    return nativeFetch.apply(this, arguments);
+                }
+                const id = nextFetchSeq++;
+                activeFetches.set(id, Date.now());
+                notifyTracker();
+                let p;
+                try {
+                    p = nativeFetch.apply(this, arguments);
+                } catch (err) {
+                    activeFetches.delete(id);
+                    notifyTracker();
+                    throw err;
+                }
+                if (p && typeof p.finally === 'function') {
+                    return p.finally(() => {
+                        if (activeFetches.delete(id)) {
+                            notifyTracker();
+                        }
+                    });
+                }
+                activeFetches.delete(id);
+                return p;
+            };
+        }
+
+        if (typeof window.WebSocket === 'function' && typeof Proxy === 'function') {
+            const NativeWS = window.WebSocket;
+            window.WebSocket = new Proxy(NativeWS, {
+                construct(Target, args, newTarget) {
+                    const ws = Reflect.construct(Target, args, newTarget);
+                    try {
+                        const rawUrl = String(args && args[0] != null ? args[0] : '');
+                        if (rawUrl.indexOf('/api/ws-delivery') !== -1) {
+                            const ownedIds = new Set();
+                            ws.addEventListener('message', (ev) => {
+                                const data = ev && ev.data;
+                                if (typeof data !== 'string' || data.indexOf('"request_id"') === -1) return;
+                                try {
+                                    const frame = JSON.parse(data);
+                                    const reqId = frame && typeof frame.request_id === 'string' ? frame.request_id : '';
+                                    if (!reqId) return;
+                                    const t = frame.type;
+                                    if (t === 'head' || t === 'chunk' || t === 'meta') {
+                                        const isNew = !activeWsRequests.has(reqId);
+                                        ownedIds.add(reqId);
+                                        activeWsRequests.set(reqId, { ts: Date.now(), ws });
+                                        if (isNew) notifyTracker();
+                                    } else if (t === 'end' || t === 'error' || t === 'abort') {
+                                        ownedIds.delete(reqId);
+                                        if (activeWsRequests.delete(reqId)) {
+                                            notifyTracker();
+                                        }
+                                    }
+                                } catch (_) {}
+                            });
+                            const clearSocketIds = () => {
+                                if (!ownedIds.size) return;
+                                let removed = false;
+                                ownedIds.forEach((reqId) => {
+                                    const cur = activeWsRequests.get(reqId);
+                                    if (cur && cur.ws === ws) {
+                                        activeWsRequests.delete(reqId);
+                                        removed = true;
+                                    }
+                                });
+                                ownedIds.clear();
+                                if (removed) notifyTracker();
+                            };
+                            ws.addEventListener('close', clearSocketIds);
+                            ws.addEventListener('error', clearSocketIds);
+                        }
+                    } catch (_) {}
+                    return ws;
+                },
+            });
+        }
+
+        window.__lukerIOSActivityTracker = {
+            hasInFlightWork() {
+                pruneStaleTrackerEntries();
+                return activeFetches.size > 0 || activeWsRequests.size > 0;
+            },
+            subscribe(fn) {
+                if (typeof fn !== 'function') return () => {};
+                trackerListeners.add(fn);
+                return () => trackerListeners.delete(fn);
+            },
+        };
+
+        let deferredPageDonePayload = null;
+        const rawPostGenerationStatus = (payload) => {
             if (!payload || typeof payload !== 'object') return;
             post({
                 method: 'updateGenerationStatus',
@@ -280,20 +447,57 @@ final class LukerBridge: NSObject {
                 startedAt: typeof payload.startedAt === 'number' && Number.isFinite(payload.startedAt)
                     ? payload.startedAt
                     : null,
+                graceElapsed: payload.graceElapsed === true,
             });
         };
+
+        window.__lukerIOSActivityTracker.subscribe(() => {
+            if (deferredPageDonePayload && !window.__lukerIOSActivityTracker.hasInFlightWork()) {
+                const pending = deferredPageDonePayload;
+                deferredPageDonePayload = null;
+                rawPostGenerationStatus(pending);
+            }
+        });
+
         window.__lukerIOSAutoPostGenerationStatus = function(payload) {
             if (window.__lukerIOSPageDrivesStatus) return;
-            postGenerationStatus(payload);
+            rawPostGenerationStatus(payload);
         };
+
         window.LukerIOS = {
             isLiteBuild: isLite,
             setGenerationActive(active) {
+                if (!active && window.__lukerIOSActivityTracker.hasInFlightWork()) {
+                    return;
+                }
                 post({ method: 'setGenerationActive', active: !!active });
             },
             updateGenerationStatus(payload) {
                 window.__lukerIOSPageDrivesStatus = true;
-                postGenerationStatus(payload);
+                if (!payload || typeof payload !== 'object') return;
+                const st = String(payload.status == null ? '' : payload.status).trim().toLowerCase();
+                if (st === 'generating' || st === 'stopped' || st === 'idle') {
+                    deferredPageDonePayload = null;
+                    rawPostGenerationStatus(payload);
+                    return;
+                }
+                if (st === 'error' || st === 'failed') {
+                    // Filter transient sub-stage errors while multi-stage requests continue.
+                    if (window.__lukerIOSActivityTracker.hasInFlightWork()) {
+                        rawPostGenerationStatus({ ...payload, status: 'generating' });
+                    } else {
+                        rawPostGenerationStatus(payload);
+                    }
+                    return;
+                }
+                if (st === 'done' && window.__lukerIOSActivityTracker.hasInFlightWork()) {
+                    // Keep stopwatch & audio lease alive while follow-up tool/ws requests finish.
+                    deferredPageDonePayload = { ...payload, status: 'done' };
+                    rawPostGenerationStatus({ ...payload, status: 'generating' });
+                    return;
+                }
+                deferredPageDonePayload = null;
+                rawPostGenerationStatus(payload);
             },
             setSystemBarsColor(topColor, bottomColor) {
                 const top = String(topColor == null ? '' : topColor);
@@ -348,9 +552,9 @@ final class LukerBridge: NSObject {
     })();
     """
 
-    /// Keeps `html.luker-ios-app` and top/bottom safe-area backdrop colors in
-    /// sync across iPhone Duo fold/unfold breakpoint transitions and when
-    /// connected to older remote Luker servers.
+    /// Keeps `html.luker-ios-app`, top/bottom backdrop colors, and background
+    /// animation/compositor power throttling in sync across iPhone Duo
+    /// fold/unfold transitions and scene backgrounding.
     private static let viewportSyncScript = """
     (function() {
         if (window.__lukerIOSViewportSyncInstalled) return;
@@ -367,9 +571,14 @@ final class LukerBridge: NSObject {
                 'html.luker-ios-app, html.luker-ios-app body { width: 100% !important; max-width: 100% !important; height: 100dvh !important; margin: 0 !important; padding: 0 !important; overflow: hidden; }',
                 'html.luker-ios-app #top-bar { top: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; max-width: 100% !important; box-sizing: border-box; }',
                 'html.luker-ios-app #sheld { box-sizing: border-box; width: 100% !important; max-width: 100% !important; padding-left: 0 !important; padding-right: 0 !important; }',
+                'html.luker-ios-background *, html.luker-ios-background *::before, html.luker-ios-background *::after { animation-play-state: paused !important; transition: none !important; }',
+                'html.luker-ios-background #bg1, html.luker-ios-background #bg_custom, html.luker-ios-background #sheld, html.luker-ios-background #top-bar, html.luker-ios-background #form_sheld, html.luker-ios-background .mes { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }',
             ].join('\\n');
             document.head.appendChild(style);
         }
+
+        let nativeInBackground = false;
+        const isCurrentlyBackgrounded = () => nativeInBackground || document.hidden === true;
 
         const parseRgba = (cssColor) => {
             const match = String(cssColor || '').match(/^rgba?\\(\\s*([0-9.]+)\\s*,\\s*([0-9.]+)\\s*,\\s*([0-9.]+)(?:\\s*,\\s*([0-9.]+))?\\s*\\)$/i);
@@ -411,6 +620,7 @@ final class LukerBridge: NSObject {
         let rafPending = false;
         const syncBars = () => {
             rafPending = false;
+            if (isCurrentlyBackgrounded()) return;
             if (!window.LukerIOS || typeof window.LukerIOS.setSystemBarsColor !== 'function') return;
             if (!document.body) return;
             const base = [document.documentElement, document.body, '#bg1'];
@@ -436,16 +646,36 @@ final class LukerBridge: NSObject {
         };
 
         const scheduleSync = () => {
-            if (rafPending) return;
+            if (rafPending || isCurrentlyBackgrounded()) return;
             rafPending = true;
             requestAnimationFrame(syncBars);
         };
+
+        const applyBackgroundClass = () => {
+            const docEl = document.documentElement;
+            if (!docEl) return;
+            if (isCurrentlyBackgrounded()) {
+                docEl.classList.add('luker-ios-background');
+            } else {
+                docEl.classList.remove('luker-ios-background');
+                scheduleSync();
+            }
+        };
+
+        window.__lukerIOSAppSetBackground = function(inBg) {
+            nativeInBackground = !!inBg;
+            applyBackgroundClass();
+        };
+
+        document.addEventListener('visibilitychange', applyBackgroundClass, { passive: true });
+        applyBackgroundClass();
 
         window.__lukerIOSViewportChanged = function() {
             if (document.documentElement) {
                 document.documentElement.classList.add('luker-ios-app');
             }
             lastPair = '';
+            if (isCurrentlyBackgrounded()) return;
             try {
                 window.dispatchEvent(new Event('resize'));
             } catch (_) {}
@@ -458,29 +688,40 @@ final class LukerBridge: NSObject {
     })();
     """
 
-    /// Automatically bridges SillyTavern/Luker generation lifecycle events to
-    /// the native Live Activity & silent audio keep-alive coordinator even when
-    /// connected to older remote servers (e.g. upstream `release`) or when the
-    /// legacy web keep-alive checkbox was left at its historical `false` default.
+    /// Automatically bridges SillyTavern/Luker multi-stage generation lifecycles
+    /// (database recall -> web search -> tool/non-streaming reply) to the native
+    /// Live Activity & silent audio keep-alive coordinator with a 22-second
+    /// inter-stage grace window.
     private static let generationAutoSyncScript = """
     (function() {
         if (window.__lukerIOSAutoGenSyncInstalled) return;
         window.__lukerIOSAutoGenSyncInstalled = true;
 
         const THROTTLE_MS = 750;
+        const MULTI_STAGE_GRACE_MS = 22000;
         const AUTO_SEED_KEY = 'luker_ios_keepalive_auto_seeded_v1';
         const USER_DISABLED_KEY = 'luker_ios_keepalive_user_disabled_v1';
+
         let active = false;
+        let inGrace = false;
+        let graceStartedAt = 0;
+        let graceTimer = null;
         let stopped = false;
-        let startedAt = 0;
+        let roundStartedAt = 0;
         let charName = '';
         let rawText = '';
         let lastPushAt = 0;
         let throttleTimer = null;
         let userOptedOut = false;
+
         try {
             userOptedOut = localStorage.getItem(USER_DISABLED_KEY) === '1';
         } catch (_) {}
+
+        const tracker = window.__lukerIOSActivityTracker || {
+            hasInFlightWork: () => false,
+            subscribe: () => () => {},
+        };
 
         const syncCheckboxDom = (checked) => {
             const box = document.getElementById('luker_mobile_keep_alive');
@@ -503,6 +744,22 @@ final class LukerBridge: NSObject {
             return true;
         };
 
+        const clearThrottle = () => {
+            if (throttleTimer) {
+                clearTimeout(throttleTimer);
+                throttleTimer = null;
+            }
+        };
+
+        const clearGraceTimer = () => {
+            if (graceTimer) {
+                clearTimeout(graceTimer);
+                graceTimer = null;
+            }
+            inGrace = false;
+            graceStartedAt = 0;
+        };
+
         document.addEventListener('change', (ev) => {
             const target = ev && ev.target;
             if (target && target.id === 'luker_mobile_keep_alive') {
@@ -511,12 +768,47 @@ final class LukerBridge: NSObject {
                     localStorage.setItem(AUTO_SEED_KEY, '1');
                     localStorage.setItem(USER_DISABLED_KEY, userOptedOut ? '1' : '0');
                 } catch (_) {}
-                if (userOptedOut && active) {
+                if (userOptedOut && (active || inGrace)) {
+                    clearGraceTimer();
                     active = false;
-                    pushNow('idle');
+                    roundStartedAt = 0;
+                    pushNow('idle', false);
                 }
             }
         }, true);
+
+        // Immediate stop detection when the user explicitly taps #mes_stop.
+        document.addEventListener('click', (ev) => {
+            const target = ev && ev.target;
+            if (!target || typeof target.closest !== 'function') return;
+            if (target.closest('#mes_stop')) {
+                stopped = true;
+                clearGraceTimer();
+                if (active) {
+                    active = false;
+                    pushNow('stopped', false);
+                    roundStartedAt = 0;
+                }
+            }
+        }, true);
+
+        const isStopButtonVisible = () => {
+            const btn = document.getElementById('mes_stop');
+            if (!btn) return false;
+            const cs = getComputedStyle(btn);
+            return cs.display !== 'none' && cs.visibility !== 'hidden' && btn.offsetParent !== null;
+        };
+
+        const hasActiveActivityPill = () => {
+            const pill = document.getElementById('luker_activity_pill') || document.querySelector('[data-luker-activity-active="true"]');
+            if (!pill) return false;
+            const cs = getComputedStyle(pill);
+            return cs.display !== 'none' && cs.visibility !== 'hidden';
+        };
+
+        const hasAnyInFlightSignal = () => {
+            return isStopButtonVisible() || tracker.hasInFlightWork() || hasActiveActivityPill();
+        };
 
         const cleanMetrics = (input) => {
             let s = String(input || '');
@@ -557,14 +849,31 @@ final class LukerBridge: NSObject {
             return 'Luker';
         };
 
-        const clearThrottle = () => {
-            if (throttleTimer) {
-                clearTimeout(throttleTimer);
-                throttleTimer = null;
+        const captureLatestAssistantReply = () => {
+            try {
+                const st = window.SillyTavern;
+                const ctx = st && typeof st.getContext === 'function' ? st.getContext() : null;
+                if (ctx && Array.isArray(ctx.chat) && ctx.chat.length > 0) {
+                    const last = ctx.chat[ctx.chat.length - 1];
+                    if (last && !last.is_user && !last.is_system) {
+                        if (last.name) charName = resolveCharacterName(last.name);
+                        if (typeof last.mes === 'string' && last.mes.trim()) {
+                            rawText = last.mes;
+                            return;
+                        }
+                    }
+                }
+            } catch (_) {}
+            const nodes = document.querySelectorAll('#chat .mes:not([is_user="true"]):not([is_system="true"]) .mes_text');
+            if (nodes.length > 0) {
+                const lastNode = nodes[nodes.length - 1];
+                if (lastNode && lastNode.textContent && lastNode.textContent.trim()) {
+                    rawText = lastNode.textContent;
+                }
             }
         };
 
-        const pushNow = (status) => {
+        const pushNow = (status, graceElapsed) => {
             clearThrottle();
             if (window.__lukerIOSPageDrivesStatus) return;
             if (!isKeepAliveEnabledInContext() && status !== 'idle') return;
@@ -576,7 +885,8 @@ final class LukerBridge: NSObject {
                 characterName: charName || resolveCharacterName(),
                 charCount: metrics.charCount,
                 previewText: metrics.previewText,
-                startedAt: status === 'idle' ? 0 : (startedAt || Date.now()),
+                startedAt: status === 'idle' ? 0 : (roundStartedAt || Date.now()),
+                graceElapsed: !!graceElapsed,
             });
         };
 
@@ -584,16 +894,90 @@ final class LukerBridge: NSObject {
             if (window.__lukerIOSPageDrivesStatus || !isKeepAliveEnabledInContext()) return;
             const elapsed = Date.now() - lastPushAt;
             if (elapsed >= THROTTLE_MS) {
-                pushNow('generating');
+                pushNow('generating', false);
                 return;
             }
             if (!throttleTimer) {
                 throttleTimer = setTimeout(() => {
                     throttleTimer = null;
-                    if (active) pushNow('generating');
+                    if (active || inGrace) pushNow('generating', false);
                 }, Math.max(50, THROTTLE_MS - elapsed));
             }
         };
+
+        const enterOrContinueGenerating = (preserveText) => {
+            clearGraceTimer();
+            stopped = false;
+            if (!roundStartedAt) {
+                roundStartedAt = Date.now();
+            }
+            if (!preserveText && !active) {
+                rawText = '';
+            }
+            active = true;
+            charName = charName || resolveCharacterName();
+            pushNow('generating', false);
+        };
+
+        const scheduleMultiStageGrace = (waitMs) => {
+            if (stopped) {
+                clearGraceTimer();
+                active = false;
+                pushNow('stopped', false);
+                roundStartedAt = 0;
+                return;
+            }
+            if (hasAnyInFlightSignal()) {
+                // Sub-request event ended, but another fetch / ws-delivery stream
+                // or #mes_stop is still active; stay in generating state.
+                active = true;
+                clearGraceTimer();
+                pushThrottledGenerating();
+                return;
+            }
+            active = false;
+            inGrace = true;
+            if (!graceStartedAt) {
+                graceStartedAt = Date.now();
+            }
+            if (graceTimer) {
+                clearTimeout(graceTimer);
+            }
+            // Keep native stopwatch & silent audio alive during the 22s bridge.
+            pushThrottledGenerating();
+            const delay = typeof waitMs === 'number' ? Math.max(50, waitMs) : MULTI_STAGE_GRACE_MS;
+            graceTimer = setTimeout(() => {
+                graceTimer = null;
+                if (stopped) {
+                    inGrace = false;
+                    graceStartedAt = 0;
+                    roundStartedAt = 0;
+                    pushNow('stopped', false);
+                    return;
+                }
+                if (active || hasAnyInFlightSignal()) {
+                    enterOrContinueGenerating(true);
+                    return;
+                }
+                inGrace = false;
+                graceStartedAt = 0;
+                captureLatestAssistantReply();
+                pushNow('done', true);
+                roundStartedAt = 0;
+            }, delay);
+        };
+
+        tracker.subscribe(() => {
+            if (window.__lukerIOSPageDrivesStatus || !isKeepAliveEnabledInContext()) return;
+            if (tracker.hasInFlightWork()) {
+                if (active || inGrace) {
+                    enterOrContinueGenerating(true);
+                }
+            } else if (active && !isStopButtonVisible()) {
+                captureLatestAssistantReply();
+                scheduleMultiStageGrace(MULTI_STAGE_GRACE_MS);
+            }
+        });
 
         let hookedContext = false;
         let attempts = 0;
@@ -635,30 +1019,24 @@ final class LukerBridge: NSObject {
             } catch (_) {}
 
             const beginGen = (type) => {
-                if (type === 'quiet') return;
-                stopped = false;
-                active = true;
-                startedAt = Date.now();
+                if (type === 'quiet' && !active && !inGrace) return;
+                const continuingMultiStage = active || inGrace;
                 charName = resolveCharacterName();
-                rawText = '';
-                pushNow('generating');
+                enterOrContinueGenerating(continuingMultiStage);
             };
 
             if (et.GENERATION_STARTED) ev.on(et.GENERATION_STARTED, beginGen);
             if (et.GENERATION_AFTER_COMMANDS) {
                 ev.on(et.GENERATION_AFTER_COMMANDS, (type) => {
-                    if (!active && type !== 'quiet') beginGen(type);
+                    if (type !== 'quiet' || active || inGrace) beginGen(type);
                 });
             }
             if (et.STREAM_TOKEN_RECEIVED) {
                 ev.on(et.STREAM_TOKEN_RECEIVED, (text) => {
                     rawText = String(text || '');
                     if (!active) {
-                        stopped = false;
-                        active = true;
-                        startedAt = startedAt || Date.now();
                         charName = resolveCharacterName();
-                        pushNow('generating');
+                        enterOrContinueGenerating(true);
                     } else {
                         pushThrottledGenerating();
                     }
@@ -676,8 +1054,18 @@ final class LukerBridge: NSObject {
                             if (msg.mes) rawText = String(msg.mes);
                         }
                     } catch (_) {}
-                    active = false;
-                    pushNow('done');
+                    if (active || inGrace || hasAnyInFlightSignal()) {
+                        scheduleMultiStageGrace(MULTI_STAGE_GRACE_MS);
+                    }
+                });
+            }
+            if (et.CHARACTER_MESSAGE_RENDERED) {
+                ev.on(et.CHARACTER_MESSAGE_RENDERED, () => {
+                    if (stopped) return;
+                    if (active || inGrace) {
+                        captureLatestAssistantReply();
+                        pushThrottledGenerating();
+                    }
                 });
             }
             if (et.IMPERSONATE_READY) {
@@ -685,44 +1073,47 @@ final class LukerBridge: NSObject {
                     stopped = false;
                     rawText = String(text || rawText || '');
                     charName = resolveCharacterName();
-                    active = false;
-                    pushNow('done');
+                    scheduleMultiStageGrace(MULTI_STAGE_GRACE_MS);
                 });
             }
             if (et.GENERATION_STOPPED) {
                 ev.on(et.GENERATION_STOPPED, () => {
                     stopped = true;
+                    clearGraceTimer();
                     active = false;
                     charName = charName || resolveCharacterName();
-                    pushNow('stopped');
+                    pushNow('stopped', false);
+                    roundStartedAt = 0;
                 });
             }
             if (et.GENERATION_ENDED) {
                 ev.on(et.GENERATION_ENDED, () => {
-                    if (!active) return;
-                    active = false;
-                    pushNow(stopped ? 'stopped' : 'done');
+                    if (stopped) {
+                        clearGraceTimer();
+                        active = false;
+                        pushNow('stopped', false);
+                        roundStartedAt = 0;
+                        return;
+                    }
+                    if (!active && !inGrace) return;
+                    captureLatestAssistantReply();
+                    scheduleMultiStageGrace(MULTI_STAGE_GRACE_MS);
                 });
             }
             if (et.CHAT_CHANGED) {
                 ev.on(et.CHAT_CHANGED, () => {
+                    clearGraceTimer();
                     active = false;
                     stopped = false;
                     rawText = '';
-                    startedAt = 0;
-                    pushNow('idle');
+                    roundStartedAt = 0;
+                    pushNow('idle', false);
                 });
             }
         };
         tryHookContext();
 
-        // DOM fallback on #mes_stop visibility for custom extensions or older builds
-        const isStopButtonVisible = () => {
-            const btn = document.getElementById('mes_stop');
-            if (!btn) return false;
-            const cs = getComputedStyle(btn);
-            return cs.display !== 'none' && cs.visibility !== 'hidden' && btn.offsetParent !== null;
-        };
+        // DOM fallback on #mes_stop visibility for custom extensions or older builds.
         const attachStopObserver = () => {
             const btn = document.getElementById('mes_stop');
             if (!btn || typeof MutationObserver !== 'function') return;
@@ -732,21 +1123,15 @@ final class LukerBridge: NSObject {
                 if (vis && !active) {
                     setTimeout(() => {
                         if (!active && isStopButtonVisible() && !window.__lukerIOSPageDrivesStatus) {
-                            stopped = false;
-                            active = true;
-                            startedAt = Date.now();
                             charName = resolveCharacterName();
-                            rawText = '';
-                            pushNow('generating');
+                            enterOrContinueGenerating(inGrace);
                         }
-                    }, 180);
+                    }, 150);
                 } else if (!vis && active) {
                     setTimeout(() => {
                         if (active && !isStopButtonVisible() && !window.__lukerIOSPageDrivesStatus) {
-                            const lastMes = Array.from(document.querySelectorAll('#chat .mes:not([is_user="true"]) .mes_text')).pop();
-                            if (lastMes && lastMes.textContent) rawText = lastMes.textContent;
-                            active = false;
-                            pushNow(stopped ? 'stopped' : 'done');
+                            captureLatestAssistantReply();
+                            scheduleMultiStageGrace(MULTI_STAGE_GRACE_MS);
                         }
                     }, 260);
                 }
@@ -758,6 +1143,39 @@ final class LukerBridge: NSObject {
         } else {
             attachStopObserver();
         }
+
+        // Foreground reconciliation invoked from SceneDelegate.sceneDidBecomeActive.
+        window.__lukerIOSReconcileGeneration = function() {
+            if (!isKeepAliveEnabledInContext()) return;
+            if (hasAnyInFlightSignal()) {
+                captureLatestAssistantReply();
+                if (window.__lukerIOSPageDrivesStatus && window.LukerIOS) {
+                    const metrics = cleanMetrics(rawText);
+                    window.LukerIOS.updateGenerationStatus({
+                        status: 'generating',
+                        characterName: charName || resolveCharacterName(),
+                        charCount: metrics.charCount,
+                        previewText: metrics.previewText,
+                        startedAt: roundStartedAt || Date.now(),
+                    });
+                } else {
+                    enterOrContinueGenerating(true);
+                }
+                return;
+            }
+            if (inGrace) {
+                const elapsed = Date.now() - (graceStartedAt || Date.now());
+                captureLatestAssistantReply();
+                if (elapsed >= MULTI_STAGE_GRACE_MS) {
+                    clearGraceTimer();
+                    active = false;
+                    pushNow('done', true);
+                    roundStartedAt = 0;
+                } else {
+                    scheduleMultiStageGrace(MULTI_STAGE_GRACE_MS - elapsed);
+                }
+            }
+        };
     })();
     """
 
@@ -765,21 +1183,50 @@ final class LukerBridge: NSObject {
     (function() {
         if (window.__lukerConsoleInstalled) return;
         window.__lukerConsoleInstalled = true;
-        const handler = window.webkit.messageHandlers.\(consoleHandlerName);
+        const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(consoleHandlerName);
         if (!handler) return;
-        const describe = (value) => {
-            if (typeof value === 'string') return value;
+        const isSubframe = window !== window.top;
+
+        // Bounded serializer so logging huge chat arrays or world-info objects
+        // never triggers multi-megabyte JSON.stringify spikes on the main thread.
+        const describeBounded = (value, depth) => {
+            if (value === null || value === undefined) return String(value);
+            const t = typeof value;
+            if (t === 'string') return value.length > 2000 ? value.slice(0, 2000) + '…' : value;
+            if (t === 'number' || t === 'boolean' || t === 'bigint' || t === 'symbol') return String(value);
+            if (t === 'function') return `[Function ${value.name || 'anonymous'}]`;
             if (value instanceof Error) return value.stack || value.message || String(value);
+            if (depth >= 2) {
+                return Array.isArray(value) ? `[Array(${value.length})]` : '[Object]';
+            }
             try {
-                return JSON.stringify(value);
+                if (Array.isArray(value)) {
+                    const limit = Math.min(value.length, 12);
+                    const items = [];
+                    for (let i = 0; i < limit; i++) {
+                        items.push(describeBounded(value[i], depth + 1));
+                    }
+                    if (value.length > limit) items.push(`…+${value.length - limit} more`);
+                    return '[' + items.join(', ') + ']';
+                }
+                const keys = Object.keys(value);
+                const limit = Math.min(keys.length, 16);
+                const pairs = [];
+                for (let i = 0; i < limit; i++) {
+                    const k = keys[i];
+                    pairs.push(k + ':' + describeBounded(value[k], depth + 1));
+                }
+                if (keys.length > limit) pairs.push(`…+${keys.length - limit} keys`);
+                return '{' + pairs.join(', ') + '}';
             } catch (_) {
-                return String(value);
+                return '[Object]';
             }
         };
+
         const post = (level, values) => {
             try {
-                let text = values.map(describe).join(' ');
-                if (text.length > 8000) text = text.slice(0, 8000) + '…[truncated]';
+                let text = values.map((v) => describeBounded(v, 0)).join(' ');
+                if (text.length > 4000) text = text.slice(0, 4000) + '…[truncated]';
                 handler.postMessage({ level, text, source: location.href });
             } catch (_) {
                 // A broken console must never break the page.
@@ -787,8 +1234,11 @@ final class LukerBridge: NSObject {
         };
         ['log', 'info', 'warn', 'error', 'debug'].forEach((level) => {
             const original = console[level];
+            const upper = level.toUpperCase();
             console[level] = function(...args) {
-                post(level.toUpperCase(), args);
+                if (!isSubframe || level === 'warn' || level === 'error') {
+                    post(upper, args);
+                }
                 return original.apply(this, args);
             };
         });
@@ -798,34 +1248,49 @@ final class LukerBridge: NSObject {
         }, true);
         window.addEventListener('unhandledrejection', (event) => {
             const reason = event && event.reason;
-            post('UNHANDLED_REJECTION', [reason instanceof Error ? (reason.stack || reason.message) : String(reason)]);
+            post('UNHANDLED_REJECTION', [reason instanceof Error ? (reason.stack || reason.message) : describeBounded(reason, 0)]);
         });
     })();
     """
 }
 
-// MARK: - WKScriptMessageHandlerWithReply
+// MARK: - Weak Script Message Proxies (prevents WKUserContentController retain cycles)
 
-extension LukerBridge: WKScriptMessageHandlerWithReply {
+private final class WeakBridgeScriptMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
+    weak var target: LukerBridge?
+
+    init(target: LukerBridge) {
+        self.target = target
+    }
+
     func userContentController(
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage,
         replyHandler: @escaping (Any?, String?) -> Void
     ) {
-        guard message.name == Self.bridgeHandlerName,
-              let body = message.body as? [String: Any] else {
+        guard message.frameInfo.isMainFrame else {
+            replyHandler(nil, "subframe bridge access denied")
+            return
+        }
+        guard message.name == LukerBridge.bridgeHandlerName,
+              let body = message.body as? [String: Any],
+              let target else {
             replyHandler(nil, "invalid message")
             return
         }
-        handleBridge(body, reply: replyHandler)
+        target.handleBridge(body, reply: replyHandler)
     }
 }
 
-// MARK: - Console handler
+private final class WeakConsoleScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: LukerBridge?
 
-extension LukerBridge: WKScriptMessageHandler {
+    init(target: LukerBridge) {
+        self.target = target
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == Self.consoleHandlerName else { return }
+        guard target != nil, message.name == LukerBridge.consoleHandlerName else { return }
         let body = message.body as? [String: Any] ?? [:]
         let level = body["level"] as? String ?? "LOG"
         let text = body["text"] as? String ?? ""

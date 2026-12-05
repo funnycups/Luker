@@ -66,6 +66,10 @@ final class ViewController: UIViewController {
     private var pendingCrashRetryCount = 0
     private var isExportingDiagnostics = false
     private var runtimePrepareTask: UIBackgroundTaskIdentifier = .invalid
+    private var isViewTransitioning = false
+    private var viewportSyncWorkItem: DispatchWorkItem?
+    private var lastSyncedViewportSignature = ""
+    private var needsReloadAfterBackgroundTermination = false
     #if DEBUG
     private var didHandleLaunchEndpointArgument = false
     #endif
@@ -190,21 +194,65 @@ final class ViewController: UIViewController {
         super.viewWillTransition(to: size, with: coordinator)
         // Fold/unfold on iPhone Duo, Split View divider drags, and device
         // rotations must dynamically reflow the existing WKWebView in-place
-        // without reloading the page or losing in-flight generation streams.
+        // without reloading the page or triggering duplicate resize storms.
+        isViewTransitioning = true
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self else { return }
             self.reanchorPresentedPopover(for: size)
             self.view.layoutIfNeeded()
         }, completion: { [weak self] _ in
-            guard let self, let webView = self.webView, !webView.isHidden else { return }
-            self.bridge.notifyViewportGeometryChanged(in: webView)
+            guard let self else { return }
+            self.isViewTransitioning = false
+            self.scheduleViewportGeometrySync(force: true)
         })
     }
 
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
+        guard !isViewTransitioning else { return }
+        scheduleViewportGeometrySync(force: false)
+    }
+
+    private func scheduleViewportGeometrySync(force: Bool) {
+        viewportSyncWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, let webView = self.webView, !webView.isHidden else { return }
+            let bounds = self.view.bounds.integral
+            let insets = self.view.safeAreaInsets
+            let sig = "\(Int(bounds.width))x\(Int(bounds.height))|\(Int(insets.top)),\(Int(insets.left)),\(Int(insets.bottom)),\(Int(insets.right))"
+            if !force, sig == self.lastSyncedViewportSignature {
+                return
+            }
+            self.lastSyncedViewportSignature = sig
+            self.bridge.notifyViewportGeometryChanged(in: webView)
+        }
+        viewportSyncWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: item)
+    }
+
+    func handleSceneWillEnterForeground() {
+        if needsReloadAfterBackgroundTermination {
+            needsReloadAfterBackgroundTermination = false
+            loadCurrentEndpoint()
+        } else if let webView, !webView.isHidden {
+            bridge.setWebBackgroundState(false, in: webView)
+        }
+    }
+
+    func handleSceneDidBecomeActive() {
+        if needsReloadAfterBackgroundTermination {
+            needsReloadAfterBackgroundTermination = false
+            loadCurrentEndpoint()
+            return
+        }
         if let webView, !webView.isHidden {
-            bridge.notifyViewportGeometryChanged(in: webView)
+            bridge.handleAppDidBecomeActive(in: webView)
+        }
+    }
+
+    func handleSceneDidEnterBackground() {
+        if let webView, !webView.isHidden {
+            bridge.setWebBackgroundState(true, in: webView)
         }
     }
 
@@ -1163,8 +1211,22 @@ extension ViewController: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        LukerKeepAliveManager.shared.forceResetForProcessTermination()
         let url = webView.url?.absoluteString
         let crash = LukerDiagnosticsCenter.shared.recordWebViewCrash(url: url, didCrash: false)
+
+        // When iOS reclaims WebContent memory in the background (or while a
+        // modal sheet is already open), recover cleanly instead of stranding
+        // the user on a blank WebView waiting for an invisible alert button.
+        if UIApplication.shared.applicationState != .active {
+            needsReloadAfterBackgroundTermination = true
+            return
+        }
+        guard presentedViewController == nil else {
+            loadCurrentEndpoint()
+            return
+        }
+
         let message = """
         \(NSLocalizedString("webview_crash_dialog_intro", comment: ""))
 
@@ -1179,13 +1241,15 @@ extension ViewController: WKNavigationDelegate {
             title: NSLocalizedString("diagnostics_export_bundle", comment: ""),
             style: .default
         ) { [weak self] _ in
-            self?.exportDiagnosticsBundle()
+            guard let self else { return }
+            self.loadCurrentEndpoint()
+            self.exportDiagnosticsBundle()
         })
         alert.addAction(UIAlertAction(
             title: NSLocalizedString("crash_dialog_close", comment: ""),
             style: .cancel
-        ) { _ in
-            webView.load(URLRequest(url: self.runtime.serverURL))
+        ) { [weak self] _ in
+            self?.loadCurrentEndpoint()
         })
         alert.preferredAction = alert.actions.first
         present(alert, animated: true)

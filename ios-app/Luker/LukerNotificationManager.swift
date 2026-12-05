@@ -68,10 +68,22 @@ final class LukerNotificationManager: NSObject, UNUserNotificationCenterDelegate
     /// while its document is visible; the native app-state check is a second
     /// guard so a foreground app never shows a duplicate banner.
     func notifyReplyReady(title: String, body: String) {
-        guard UIApplication.shared.applicationState != .active else {
-            LukerDebugTrail.shared.append(category: "native", text: "notification skipped: app active")
-            return
+        let checkAndSend = { [weak self] in
+            guard let self else { return }
+            guard UIApplication.shared.applicationState != .active else {
+                LukerDebugTrail.shared.append(category: "native", text: "notification skipped: app active")
+                return
+            }
+            self.enqueueReplyNotification(title: title, body: body)
         }
+        if Thread.isMainThread {
+            checkAndSend()
+        } else {
+            DispatchQueue.main.async(execute: checkAndSend)
+        }
+    }
+
+    private func enqueueReplyNotification(title: String, body: String) {
         center.getNotificationSettings { [weak self] settings in
             guard let self else { return }
             self.storeAuthorizationStatus(settings.authorizationStatus)
