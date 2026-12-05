@@ -2887,10 +2887,25 @@ async function resetWorldInfoTextareaHeights(textareas, { preserveScroll = true 
     const scrollSnapshots = getWorldInfoScrollSnapshots(elements);
     batchResizeTextareas(elements, { supportsFieldSizing: false, extraPx: 3 });
     restoreWorldInfoScrollSnapshots(scrollSnapshots);
-    await new Promise((resolve) => requestAnimationFrame(() => {
-        restoreWorldInfoScrollSnapshots(scrollSnapshots);
-        resolve();
-    }));
+    if (typeof document !== 'undefined' && document.hidden) {
+        return;
+    }
+    await new Promise((resolve) => {
+        let finished = false;
+        const finish = () => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(fallbackTimer);
+            restoreWorldInfoScrollSnapshots(scrollSnapshots);
+            resolve();
+        };
+        // Backgrounded mobile WebViews pause requestAnimationFrame indefinitely;
+        // bound the post-layout scroll restore so background lorebook updates
+        // never stall awaiting a paint frame.
+        const fallbackTimer = setTimeout(finish, 50);
+        if (typeof fallbackTimer?.unref === 'function') fallbackTimer.unref();
+        requestAnimationFrame(finish);
+    });
 }
 
 function getWorldInfoPointerXY(event) {

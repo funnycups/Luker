@@ -404,6 +404,15 @@ describe('lukerDelivery client', () => {
 
 describe('lukerDelivery request inactivity timeout', () => {
     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const waitFor = async (predicate, timeoutMs = 1000, intervalMs = 5) => {
+        const deadline = Date.now() + timeoutMs;
+        while (!predicate()) {
+            if (Date.now() >= deadline) {
+                throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+            }
+            await sleep(intervalMs);
+        }
+    };
 
     test('pre-head timeout rejects headPromise with TimeoutError, unsubscribes, fires onTimeout', async () => {
         const { delivery, ws } = await fixture.connect();
@@ -558,7 +567,8 @@ describe('lukerDelivery request inactivity timeout', () => {
         // never fires onclose, and no pong arrives.
         ws1.close = () => { ws1.readyState = 2; };
         fakeDoc.dispatch('visibilitychange');
-        await sleep(60);
+        await waitFor(() => fixture.sockets.length >= 2
+            && fixture.sockets[1].sent.some(s => s.includes('"resume"') && s.includes('"req-zombie-vis"') && s.includes('"from_seq":1')));
 
         expect(fixture.sockets).toHaveLength(2);
         const ws2 = fixture.sockets[1];
@@ -582,7 +592,8 @@ describe('lukerDelivery request inactivity timeout', () => {
 
         // Silence on ws1 while request is pending triggers probe -> timeout -> reconnect.
         ws1.close = () => { ws1.readyState = 2; };
-        await sleep(85);
+        await waitFor(() => fixture.sockets.length >= 2
+            && fixture.sockets[1].sent.some(s => s.includes('"resume"') && s.includes('"req-fast-probe"') && s.includes('"from_seq":3')));
         expect(fixture.sockets).toHaveLength(2);
         const ws2 = fixture.sockets[1];
         expect(ws2.sent.some(s => s.includes('"resume"') && s.includes('"req-fast-probe"') && s.includes('"from_seq":3'))).toBe(true);
@@ -610,5 +621,102 @@ describe('lukerDelivery request inactivity timeout', () => {
         const reader = stream.getReader();
         await expect(reader.read()).rejects.toMatchObject({ name: 'AbortError' });
         expect(onReplayPersisted).toHaveBeenCalledWith('req-persisted-gap', expect.objectContaining({ code: 'replay_persisted' }));
+    });
+
+    test('stalled CONNECTING handshake times out, aborts stale socket, and reconnects with a fresh ticket', async () => {
+        let ticketSeq = 0;
+        const BaseWS = globalThis.WebSocket;
+        let created = 0;
+        class HangingSecondWebSocket extends BaseWS {
+            constructor(url, protocols) {
+                super(url, protocols);
+                created += 1;
+                if (created === 2) {
+                    // Simulate a handshake stuck in CONNECTING (0) across
+                    // background suspend / network flap: never opens on its own.
+                    clearTimeout(this._openTimer);
+                    this._openTimer = null;
+                }
+            }
+        }
+        HangingSecondWebSocket.OPEN = BaseWS.OPEN;
+        HangingSecondWebSocket.CLOSED = BaseWS.CLOSED;
+        Object.defineProperty(globalThis, 'WebSocket', { value: HangingSecondWebSocket, configurable: true, writable: true });
+
+        const { delivery, ws: ws1 } = await fixture.connect(
+            { reconnectBackoffMs: 5, connectTimeoutMs: 35, connectStaleForForceMs: 20 },
+            async () => `tik-${++ticketSeq}`,
+        );
+        const { stream, headPromise } = delivery.subscribe('req-stuck-connect', {});
+        ws1._receive({ type: 'head', request_id: 'req-stuck-connect', seq: 1, status: 200, headers: {} });
+        await expect(headPromise).resolves.toEqual({ status: 200, headers: {} });
+
+        ws1.close();
+        // Wait for socket #2 to time out and socket #3 to open with a fresh ticket.
+        await waitFor(() => fixture.sockets.length >= 3
+            && fixture.sockets[2].sent.some(s => s.includes('"resume"') && s.includes('"req-stuck-connect"') && s.includes('"from_seq":2')));
+
+        expect(fixture.sockets).toHaveLength(3);
+        expect(ticketSeq).toBe(3);
+        const ws3 = fixture.sockets[2];
+        expect(ws3.protocols).toEqual(['luker-ws-ticket.tik-3']);
+        expect(ws3.sent.some(s => s.includes('"resume"') && s.includes('"req-stuck-connect"') && s.includes('"from_seq":2'))).toBe(true);
+
+        ws3._receive({ type: 'chunk', request_id: 'req-stuck-connect', seq: 2, data: 'b2s=' }); // 'ok'
+        ws3._receive({ type: 'end', request_id: 'req-stuck-connect', seq: 3 });
+        const reader = stream.getReader();
+        const { value } = await reader.read();
+        expect(new TextDecoder().decode(value)).toBe('ok');
+    });
+
+    test('forceReconnect aborts stalled CONNECTING handshake after connectStaleForForceMs while coalescing immediate triggers', async () => {
+        let ticketSeq = 0;
+        const BaseWS = globalThis.WebSocket;
+        let created = 0;
+        class HangingSecondWebSocket extends BaseWS {
+            constructor(url, protocols) {
+                super(url, protocols);
+                created += 1;
+                if (created === 2) {
+                    clearTimeout(this._openTimer);
+                    this._openTimer = null;
+                }
+            }
+        }
+        HangingSecondWebSocket.OPEN = BaseWS.OPEN;
+        HangingSecondWebSocket.CLOSED = BaseWS.CLOSED;
+        Object.defineProperty(globalThis, 'WebSocket', { value: HangingSecondWebSocket, configurable: true, writable: true });
+
+        const { delivery, ws: ws1 } = await fixture.connect(
+            { reconnectBackoffMs: 5, connectTimeoutMs: 5000, connectStaleForForceMs: 80 },
+            async () => `tik-${++ticketSeq}`,
+        );
+        const { headPromise } = delivery.subscribe('req-force-abort-connect', {});
+        fixture.expectRejectedOnClose(headPromise);
+
+        ws1.close();
+        // Let reconnect #2 enter CONNECTING (0).
+        await waitFor(() => fixture.sockets.length >= 2);
+        expect(fixture.sockets).toHaveLength(2);
+        expect(fixture.sockets[1].readyState).toBe(0);
+
+        // Immediate concurrent trigger inside connectStaleForForceMs must coalesce.
+        delivery.forceReconnect('online');
+        await sleep(10);
+        expect(fixture.sockets).toHaveLength(2);
+
+        // Once stalled past connectStaleForForceMs, returning to foreground
+        // aborts the hung handshake and immediately connects socket #3.
+        await sleep(85);
+        delivery.forceReconnect('visibilitychange:visible');
+        await waitFor(() => fixture.sockets.length >= 3
+            && fixture.sockets[2].readyState === 1
+            && fixture.sockets[2].sent.some(s => s.includes('"resume"') && s.includes('"req-force-abort-connect"') && s.includes('"from_seq":1')));
+
+        expect(fixture.sockets).toHaveLength(3);
+        expect(ticketSeq).toBe(3);
+        const ws3 = fixture.sockets[2];
+        expect(ws3.readyState).toBe(1);
+        expect(ws3.sent.some(s => s.includes('"resume"') && s.includes('"req-force-abort-connect"') && s.includes('"from_seq":1'))).toBe(true);
     });
 });

@@ -140,10 +140,18 @@ function readTransientSessionHeader(headers) {
 const CLIENT_STALE_THRESHOLD_MS = 90_000;
 // Faster active liveness probe while requests are in flight or when returning
 // from background: server pings every 30s, so 35s of silence during an active
-// generation triggers a lightweight client ping; no pong within 5s detaches
+// generation triggers a lightweight client ping; no pong within 3s detaches
 // the half-open socket immediately instead of waiting out the full 90s window.
 const CLIENT_PROBE_IDLE_MS = 35_000;
-const CLIENT_PROBE_TIMEOUT_MS = 5_000;
+const CLIENT_PROBE_TIMEOUT_MS = 3_000;
+// Bound WebSocket connect + ticket minting so a handshake stuck in CONNECTING
+// across background suspend / network handoff cannot pin `connectInFlight` for
+// 100+ seconds past the server's 30s ws-ticket TTL.
+const CLIENT_CONNECT_TIMEOUT_MS = 10_000;
+// Allow forceReconnect (visibilitychange:visible / online) to tear down an
+// in-flight handshake that has already been stalled longer than this window,
+// while still coalescing simultaneous reconnect triggers within the window.
+const CLIENT_CONNECT_STALE_FOR_FORCE_MS = 3_000;
 // How often the client polls its own last-recv timestamp to detect the
 // zombie condition. Cheap timer; 10s cadence catches zombies within one
 // window without wasting cycles.
@@ -169,6 +177,8 @@ export function createLukerDelivery({
     probeIdleMs = CLIENT_PROBE_IDLE_MS,
     probeTimeoutMs = CLIENT_PROBE_TIMEOUT_MS,
     staleCheckIntervalMs = CLIENT_STALE_CHECK_INTERVAL_MS,
+    connectTimeoutMs = CLIENT_CONNECT_TIMEOUT_MS,
+    connectStaleForForceMs = CLIENT_CONNECT_STALE_FOR_FORCE_MS,
 } = {}) {
     let ws = null;
     let ticketProvider = null;
@@ -193,6 +203,39 @@ export function createLukerDelivery({
     // any moment; extra calls collapse to no-ops.
     let reconnectTimer = null;
     let connectInFlight = null;
+    let connectGeneration = 0;
+    let connectingSocket = null;
+    let connectStartedAt = 0;
+    let connectTimer = null;
+    let abortCurrentConnect = null;
+
+    function clearConnectTimer() {
+        if (connectTimer) {
+            clearTimeout(connectTimer);
+            connectTimer = null;
+        }
+    }
+
+    function abortInFlightConnect(reason) {
+        clearConnectTimer();
+        connectGeneration += 1;
+        const staleConnecting = connectingSocket;
+        connectingSocket = null;
+        if (staleConnecting) {
+            staleConnecting.onopen = null;
+            staleConnecting.onmessage = null;
+            staleConnecting.onerror = null;
+            staleConnecting.onclose = null;
+            try { staleConnecting.close(4001, reason); } catch { /* already closed */ }
+        }
+        const abortFn = abortCurrentConnect;
+        abortCurrentConnect = null;
+        connectInFlight = null;
+        connectStartedAt = 0;
+        if (typeof abortFn === 'function') {
+            abortFn(new Error(`ws connect aborted: ${reason}`));
+        }
+    }
 
     function clearProbeTimer() {
         if (probeTimer) {
@@ -330,15 +373,65 @@ export function createLukerDelivery({
         // socket's onmessage handler stays wired up and delivers frames
         // into the same `pending` Map → chunk duplication.
         if (connectInFlight) return connectInFlight;
-        connectInFlight = (async () => {
-            const ticket = await ticketProvider();
+        const myGen = ++connectGeneration;
+        connectStartedAt = Date.now();
+        let rejectAttempt = null;
+        const attemptAbortPromise = new Promise((_, reject) => {
+            rejectAttempt = reject;
+        });
+        // Prevent unhandledRejection when connectOnce resolves normally or is
+        // superseded by forceReconnect while the outer caller already settled.
+        attemptAbortPromise.catch(() => {});
+        abortCurrentConnect = (err) => {
+            const rej = rejectAttempt;
+            rejectAttempt = null;
+            if (rej) rej(err);
+        };
+        if (Number.isFinite(connectTimeoutMs) && connectTimeoutMs > 0) {
+            clearConnectTimer();
+            connectTimer = setTimeout(() => {
+                connectTimer = null;
+                if (closed || connectGeneration !== myGen) return;
+                console.warn(`[ws-delivery] connect timed out after ${connectTimeoutMs}ms — aborting stalled handshake`);
+                abortInFlightConnect('connect-timeout');
+            }, connectTimeoutMs);
+            if (typeof connectTimer?.unref === 'function') connectTimer.unref();
+        }
+        const runConnect = (async () => {
+            const ticket = await Promise.race([ticketProvider(), attemptAbortPromise]);
+            if (closed || connectGeneration !== myGen) {
+                throw new Error('ws connect superseded');
+            }
             return new Promise((resolve, reject) => {
                 const proto = `${TICKET_PROTOCOL_PREFIX}${ticket}`;
                 const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
                 const socket = new WebSocket(`${wsProto}//${location.host}/api/ws-delivery`, [proto]);
+                connectingSocket = socket;
                 let settled = false;
-                socket.onopen = () => {
+                const failHandshake = (err) => {
+                    if (settled) return;
                     settled = true;
+                    if (connectGeneration === myGen) clearConnectTimer();
+                    if (connectingSocket === socket) connectingSocket = null;
+                    reject(err);
+                };
+                abortCurrentConnect = (err) => {
+                    failHandshake(err);
+                };
+                socket.onopen = () => {
+                    if (closed || connectGeneration !== myGen) {
+                        socket.onopen = null;
+                        socket.onmessage = null;
+                        socket.onerror = null;
+                        socket.onclose = null;
+                        try { socket.close(4001, 'superseded'); } catch { /* ignore */ }
+                        failHandshake(new Error('ws connect superseded'));
+                        return;
+                    }
+                    settled = true;
+                    clearConnectTimer();
+                    if (connectingSocket === socket) connectingSocket = null;
+                    abortCurrentConnect = null;
                     ws = socket;
                     noteServerFrame();
                     setupHandlers(socket);
@@ -352,14 +445,18 @@ export function createLukerDelivery({
                     // longer clobbers this so mid-life protocol errors are logged
                     // instead of silently vanishing.
                     if (!settled) {
-                        settled = true;
                         console.warn('[ws-delivery] connect failed');
-                        reject(new Error('ws connection failed'));
+                        failHandshake(new Error('ws connection failed'));
                     } else {
                         console.warn('[ws-delivery] socket error', evt?.message || '');
                     }
                 };
                 socket.onclose = (evt) => {
+                    if (!settled) {
+                        console.warn(`[ws-delivery] closed before open code=${evt?.code} reason="${evt?.reason || ''}"`);
+                        failHandshake(new Error(`ws closed before open (${evt?.code || 0})`));
+                        return;
+                    }
                     if (ws === socket) {
                         ws = null;
                         clearProbeTimer();
@@ -370,9 +467,16 @@ export function createLukerDelivery({
                 };
             });
         })().finally(() => {
-            connectInFlight = null;
+            if (connectGeneration === myGen) {
+                clearConnectTimer();
+                connectingSocket = null;
+                abortCurrentConnect = null;
+                connectInFlight = null;
+                connectStartedAt = 0;
+            }
         });
-        return connectInFlight;
+        connectInFlight = runConnect;
+        return runConnect;
     }
 
     function setupHandlers(socket) {
@@ -578,6 +682,13 @@ export function createLukerDelivery({
         if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === wsClosing)) {
             console.info(`[ws-delivery] force reconnect: ${reason}`);
             detachSocketAndReconnect(reason, 4001);
+        } else if (!ws && connectInFlight) {
+            const connectAge = connectStartedAt > 0 ? Date.now() - connectStartedAt : 0;
+            if (connectAge >= connectStaleForForceMs) {
+                console.warn(`[ws-delivery] aborting stalled connect (${connectAge}ms): ${reason}`);
+                abortInFlightConnect(reason);
+                scheduleReconnect();
+            }
         } else if (!ws) {
             // No live socket and none in-flight — kick off a reconnect
             // immediately instead of waiting for the next backoff tick.
@@ -751,6 +862,7 @@ export function createLukerDelivery({
         close() {
             closed = true;
             clearProbeTimer();
+            abortInFlightConnect('closed');
             stopStaleCheck();
             if (reconnectTimer) {
                 clearTimeout(reconnectTimer);
