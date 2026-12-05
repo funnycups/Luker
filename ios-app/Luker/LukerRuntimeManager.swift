@@ -107,6 +107,13 @@ final class LukerRuntimeManager {
     // MARK: - Start
 
     func startIfNeeded(progress: ((Int, Int) -> Void)? = nil) -> StartResult {
+        if LukerBuildFlavor.isLite {
+            return StartResult(
+                ok: false,
+                error: NSLocalizedString("endpoint_lite_setup_message", comment: "")
+            )
+        }
+
         lock.lock()
         defer { lock.unlock() }
 
@@ -698,7 +705,7 @@ final class LukerRuntimeManager {
         let manager = FileManager.default
         let logFile = bootstrapLogFile()
         var lines: [String] = []
-        lines.append("started=\(started), nodeRunning=\(luker_node_is_running())")
+        lines.append("flavor=\(LukerBuildFlavor.name), started=\(started), nodeRunning=\(luker_node_is_running())")
         lines.append("runtimeDir=\(runtimeRoot.path)")
         lines.append("dataRoot=\(dataRoot.path)")
         lines.append("serverURL=\(serverURL.absoluteString)")

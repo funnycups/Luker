@@ -8,6 +8,7 @@ export const MIN_H = 380;
 export const MIN_COMPACT_W = 280;
 export const MIN_COMPACT_H = 260;
 export const COMPACT_MAX_WIDTH = 640; // viewport width; at or below this the window uses compact floating layout
+export const COMPACT_QUERY = `(max-width: ${COMPACT_MAX_WIDTH}px)`;
 
 /** Default box: centred, up to 960×640, leaving room around it. */
 export function defaultBox(vw, vh) {
@@ -72,8 +73,10 @@ export function pillPos(vw, vh, compact) {
 
 /** Keeps a dragged pill on screen (offsets from the right / bottom edges). */
 export function clampPill(pos, vw, vh, size = { width: 200, height: 42 }) {
-    const right = Math.round(Math.min(Math.max(Number(pos?.right) || 0, 4), Math.max(4, vw - Math.min(size.width, vw) - 4)));
-    const bottom = Math.round(Math.min(Math.max(Number(pos?.bottom) || 0, 4), Math.max(4, vh - size.height - 4)));
+    const pillW = Number(size?.width) > 0 ? Number(size.width) : 200;
+    const pillH = Number(size?.height) > 0 ? Number(size.height) : 42;
+    const right = Math.round(Math.min(Math.max(Number(pos?.right) || 0, 4), Math.max(4, vw - Math.min(pillW, vw) - 4)));
+    const bottom = Math.round(Math.min(Math.max(Number(pos?.bottom) || 0, 4), Math.max(4, vh - Math.min(pillH, vh) - 4)));
     return { right, bottom };
 }
 

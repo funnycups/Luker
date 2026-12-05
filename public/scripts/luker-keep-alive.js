@@ -61,6 +61,22 @@ function hasIOSKeepAliveBridge() {
         && typeof window.LukerIOS.setGenerationActive === 'function';
 }
 
+function hasIOSGenerationStatusBridgeInternal() {
+    return typeof window !== 'undefined'
+        && typeof window.LukerIOS === 'object'
+        && window.LukerIOS !== null
+        && typeof window.LukerIOS.updateGenerationStatus === 'function';
+}
+
+function setWebAudioSessionType(type) {
+    if (typeof navigator === 'undefined' || !navigator.audioSession) return;
+    try {
+        navigator.audioSession.type = type;
+    } catch (_) {
+        /* noop */
+    }
+}
+
 // iOS Home Screen web apps report PiP as enabled, but WebKit never actually
 // opens the window there (https://bugs.webkit.org/show_bug.cgi?id=303885).
 // navigator.standalone is only defined by iOS WebKit.
@@ -119,7 +135,10 @@ function ensurePipVideo() {
     video.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:160px;height:90px;pointer-events:none;opacity:0;';
     document.body.appendChild(video);
     pipVideo = video;
-    if (viewStream) video.play().catch(() => { /* noop */ });
+    if (viewStream) {
+        if (activeMode !== 'audio') setWebAudioSessionType('ambient');
+        video.play().catch(() => { /* noop */ });
+    }
     return video;
 }
 
@@ -242,6 +261,7 @@ async function enterPipOn(video) {
     if (!video.srcObject && video.readyState === HTMLMediaElement.HAVE_NOTHING) {
         video.load();
     }
+    setWebAudioSessionType('ambient');
     video.muted = false;
     const playPromise = video.play();
     if (typeof video.webkitSetPresentationMode === 'function'
@@ -312,6 +332,7 @@ function detachAudioListeners() {
 
 async function enterAudio() {
     if (audioEl) return;
+    setWebAudioSessionType('playback');
     const Ctx = window.AudioContext || window.webkitAudioContext;
     audioCtx = new Ctx();
     audioGain = audioCtx.createGain();
@@ -378,6 +399,7 @@ async function exitAudio() {
 
 function resumeIfNeeded() {
     if (activeMode === 'audio') {
+        setWebAudioSessionType('playback');
         if (audioCtx?.state === 'suspended') {
             audioCtx.resume().catch(() => { /* noop */ });
         }
@@ -386,6 +408,7 @@ function resumeIfNeeded() {
         }
     }
     if (activeMode === 'pip' && pipVideo?.paused) {
+        setWebAudioSessionType('ambient');
         pipVideo.play().catch(() => { /* noop */ });
     }
 }
@@ -459,6 +482,29 @@ export function releasePipKeepAlive() {
  */
 export function hasNativeKeepAliveBridge() {
     return hasAndroidKeepAliveBridge() || hasHarmonyKeepAliveBridge() || hasIOSKeepAliveBridge();
+}
+
+/**
+ * Whether the iOS shell exposes the rich generation status bridge (Live Activity).
+ */
+export function hasIOSGenerationStatusBridge() {
+    return hasIOSGenerationStatusBridgeInternal();
+}
+
+/**
+ * Push generation status metadata to the iOS native shell when available.
+ * @param {{ status: 'idle'|'generating'|'done'|'stopped', characterName?: string, charCount?: number, previewText?: string, startedAt?: number }} payload
+ * @returns {boolean}
+ */
+export function updateIOSGenerationStatus(payload) {
+    if (!hasIOSGenerationStatusBridgeInternal()) return false;
+    try {
+        window.LukerIOS.updateGenerationStatus(payload);
+        return true;
+    } catch (error) {
+        console.warn('[Luker] Failed to update iOS generation status', error);
+        return false;
+    }
 }
 
 /**

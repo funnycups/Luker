@@ -12,7 +12,7 @@ import { h, put, clear } from '../../lens-shared/util.js';
 import { iconButton } from '../../lens-shared/ui.js';
 import { icon } from '../icons.js';
 import { fitToViewport } from '../viewport.js';
-import { defaultBox, clampBox, compactDefaultBox, clampCompactBox, maxBox, pillPos, clampPill, isCompactWidth, parseSavedBox } from '../model/geometry.js';
+import { defaultBox, clampBox, compactDefaultBox, clampCompactBox, maxBox, pillPos, clampPill, isCompactWidth, parseSavedBox, COMPACT_QUERY } from '../model/geometry.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 
 /**
@@ -31,11 +31,39 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         ? prefs.maximised
         : configuredDefault() === 'large';
     let pillAt = prefs.pill && typeof prefs.pill === 'object' ? prefs.pill : null;
+    let mobilePillAt = prefs.mobilePill && typeof prefs.mobilePill === 'object' ? prefs.mobilePill : null;
     let collapsed = Boolean(startCollapsed);
     let compact = false;
+    let hadInitialApply = false;
     let lastLayoutKey = '';
     let vw = globalThis.innerWidth || 1280;
     let vh = globalThis.innerHeight || 800;
+    let pillRaf = 0;
+    let cancelBarDrag = null;
+    let cancelPillDrag = null;
+    let cancelBottomResize = null;
+    let cancelCornerResize = null;
+    const compactMql = globalThis.matchMedia?.(COMPACT_QUERY);
+
+    function syncViewportSize() {
+        const vv = globalThis.visualViewport;
+        const nextW = Math.round(vv?.width ?? globalThis.innerWidth ?? vw);
+        const nextH = Math.round(vv?.height ?? globalThis.innerHeight ?? vh);
+        if (nextW > 0) vw = nextW;
+        if (nextH > 0) vh = nextH;
+    }
+
+    function resolveCompact() {
+        const layoutW = Number(globalThis.innerWidth);
+        return isCompactWidth(Number.isFinite(layoutW) && layoutW > 0 ? Math.round(layoutW) : vw);
+    }
+
+    function cancelActiveGestures() {
+        cancelBarDrag?.();
+        cancelPillDrag?.();
+        cancelBottomResize?.();
+        cancelCornerResize?.();
+    }
 
     const ctx = h('span', { class: 'wb-title-ctx' });
     const themeBtn = iconButton('sun', i18n('Toggle light/dark'), () => { onThemeToggle(); paintTheme(); }, { renderIcon: icon });
@@ -87,7 +115,13 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
     }
 
     function apply() {
-        compact = isCompactWidth(vw);
+        const nextCompact = resolveCompact();
+        const crossedBreakpoint = hadInitialApply && nextCompact !== compact;
+        if (crossedBreakpoint) {
+            cancelActiveGestures();
+        }
+        compact = nextCompact;
+        hadInitialApply = true;
         win.classList.toggle('is-max', maximised);
         clear(maxBtn);
         put(maxBtn, icon(maximised ? 'restore' : 'max'));
@@ -98,11 +132,22 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         Object.assign(win.style, { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` });
         syncLayoutClasses(b);
         placePill();
+        if (crossedBreakpoint && !pill.hidden && globalThis.requestAnimationFrame) {
+            if (pillRaf) globalThis.cancelAnimationFrame?.(pillRaf);
+            pillRaf = globalThis.requestAnimationFrame(() => {
+                pillRaf = 0;
+                placePill();
+            });
+        }
+    }
+
+    function currentSavedPill(isCompactMode = compact) {
+        return isCompactMode ? mobilePillAt : pillAt;
     }
 
     function placePill() {
         const size = pill.hidden ? undefined : { width: pill.offsetWidth || 200, height: pill.offsetHeight || 42 };
-        const p = clampPill(pillAt || pillPos(vw, vh, compact), vw, vh, size);
+        const p = clampPill(currentSavedPill(compact) || pillPos(vw, vh, compact), vw, vh, size);
         Object.assign(pill.style, { right: `${p.right}px`, bottom: `${p.bottom}px` });
     }
 
@@ -110,25 +155,45 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
     let dragged = false;
     pill.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return;
-        const start = { x: event.clientX, y: event.clientY, ...clampPill(pillAt || pillPos(vw, vh, compact), vw, vh) };
+        cancelPillDrag?.();
+        const pointerId = event.pointerId;
+        const isMobile = compact;
+        const pillSize = () => ({ width: pill.offsetWidth || 200, height: pill.offsetHeight || 42 });
+        const start = { x: event.clientX, y: event.clientY, ...clampPill(currentSavedPill(isMobile) || pillPos(vw, vh, isMobile), vw, vh, pillSize()) };
         dragged = false;
-        pill.setPointerCapture?.(event.pointerId);
+        pill.setPointerCapture?.(pointerId);
+        const cleanup = () => {
+            pill.classList.remove('is-dragging');
+            pill.removeEventListener('pointermove', move);
+            pill.removeEventListener('pointerup', end);
+            pill.removeEventListener('pointercancel', end);
+            if (cancelPillDrag === abort) cancelPillDrag = null;
+        };
+        const abort = () => {
+            cleanup();
+            if (pill.hasPointerCapture?.(pointerId)) pill.releasePointerCapture?.(pointerId);
+            if (dragged) {
+                savePrefs(isMobile ? { mobilePill: mobilePillAt } : { pill: pillAt });
+            }
+        };
         const move = (e) => {
             const dx = e.clientX - start.x;
             const dy = e.clientY - start.y;
             if (!dragged && Math.hypot(dx, dy) < 6) return;
             dragged = true;
             pill.classList.add('is-dragging');
-            pillAt = clampPill({ right: start.right - dx, bottom: start.bottom - dy }, vw, vh, { width: pill.offsetWidth, height: pill.offsetHeight });
-            Object.assign(pill.style, { right: `${pillAt.right}px`, bottom: `${pillAt.bottom}px` });
+            const nextPill = clampPill({ right: start.right - dx, bottom: start.bottom - dy }, vw, vh, pillSize());
+            if (isMobile) mobilePillAt = nextPill;
+            else pillAt = nextPill;
+            Object.assign(pill.style, { right: `${nextPill.right}px`, bottom: `${nextPill.bottom}px` });
         };
         const end = () => {
-            pill.classList.remove('is-dragging');
-            pill.removeEventListener('pointermove', move);
-            pill.removeEventListener('pointerup', end);
-            pill.removeEventListener('pointercancel', end);
-            if (dragged) savePrefs({ pill: pillAt });
+            cleanup();
+            if (dragged) {
+                savePrefs(isMobile ? { mobilePill: mobilePillAt } : { pill: pillAt });
+            }
         };
+        cancelPillDrag = abort;
         pill.addEventListener('pointermove', move);
         pill.addEventListener('pointerup', end);
         pill.addEventListener('pointercancel', end);
@@ -150,7 +215,6 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
     let lastBarTapAt = 0;
     let lastBarTapPos = { x: 0, y: 0 };
     let lastTouchDblTapAt = 0;
-    let cancelBarDrag = null;
     bar.addEventListener('pointerdown', (event) => {
         if ((event.pointerType === 'mouse' && event.button !== 0) || event.target.closest('button')) return;
         cancelBarDrag?.();
@@ -240,11 +304,24 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
     // ----- Bottom-edge vertical resize (mobile thumb-friendly height drag) -----
     bottomGrip.addEventListener('pointerdown', (event) => {
         if ((event.pointerType === 'mouse' && event.button !== 0) || maximised) return;
+        cancelBottomResize?.();
         event.preventDefault();
+        const pointerId = event.pointerId;
         const isMobile = compact;
         const cur = renderedBox();
         const start = { y: event.clientY, top: cur.top, height: cur.height };
-        bottomGrip.setPointerCapture?.(event.pointerId);
+        bottomGrip.setPointerCapture?.(pointerId);
+        const cleanup = () => {
+            bottomGrip.removeEventListener('pointermove', move);
+            bottomGrip.removeEventListener('pointerup', end);
+            bottomGrip.removeEventListener('pointercancel', end);
+            if (cancelBottomResize === abort) cancelBottomResize = null;
+        };
+        const abort = () => {
+            cleanup();
+            if (bottomGrip.hasPointerCapture?.(pointerId)) bottomGrip.releasePointerCapture?.(pointerId);
+            persist();
+        };
         const move = (e) => {
             const rawH = start.height + (e.clientY - start.y);
             if (isMobile) {
@@ -260,11 +337,10 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
             }
         };
         const end = () => {
-            bottomGrip.removeEventListener('pointermove', move);
-            bottomGrip.removeEventListener('pointerup', end);
-            bottomGrip.removeEventListener('pointercancel', end);
+            cleanup();
             persist();
         };
+        cancelBottomResize = abort;
         bottomGrip.addEventListener('pointermove', move);
         bottomGrip.addEventListener('pointerup', end);
         bottomGrip.addEventListener('pointercancel', end);
@@ -273,11 +349,24 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
     // ----- Resize (bottom-right grip) -----
     grip.addEventListener('pointerdown', (event) => {
         if ((event.pointerType === 'mouse' && event.button !== 0) || maximised) return;
+        cancelCornerResize?.();
         event.preventDefault();
+        const pointerId = event.pointerId;
         const isMobile = compact;
         const cur = renderedBox();
         const start = { x: event.clientX, y: event.clientY, left: cur.left, top: cur.top, width: cur.width, height: cur.height };
-        grip.setPointerCapture?.(event.pointerId);
+        grip.setPointerCapture?.(pointerId);
+        const cleanup = () => {
+            grip.removeEventListener('pointermove', move);
+            grip.removeEventListener('pointerup', end);
+            grip.removeEventListener('pointercancel', end);
+            if (cancelCornerResize === abort) cancelCornerResize = null;
+        };
+        const abort = () => {
+            cleanup();
+            if (grip.hasPointerCapture?.(pointerId)) grip.releasePointerCapture?.(pointerId);
+            persist();
+        };
         const move = (e) => {
             if (isMobile) {
                 const maxW = Math.max(0, vw - start.left);
@@ -302,18 +391,19 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
             }
         };
         const end = () => {
-            grip.removeEventListener('pointermove', move);
-            grip.removeEventListener('pointerup', end);
-            grip.removeEventListener('pointercancel', end);
+            cleanup();
             persist();
         };
+        cancelCornerResize = abort;
         grip.addEventListener('pointermove', move);
         grip.addEventListener('pointerup', end);
         grip.addEventListener('pointercancel', end);
     });
 
     // The layer covers the visible viewport (iOS-safe); the window is
-    // positioned inside it in px.
+    // positioned inside it in px. Also react synchronously to resize /
+    // compact breakpoint changes (e.g. folding/unfolding iPhone Duo across
+    // 640px) so floating windows and pills never linger at off-screen coords.
     const fit = fitToViewport(layer, {
         layout: (w, hgt) => {
             vw = w;
@@ -322,15 +412,27 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
             return null;
         },
     });
+    const onViewportChange = () => {
+        syncViewportSize();
+        apply();
+        fit.refresh();
+    };
+    globalThis.addEventListener?.('resize', onViewportChange);
+    if (compactMql?.addEventListener) {
+        compactMql.addEventListener('change', onViewportChange);
+    } else {
+        compactMql?.addListener?.(onViewportChange);
+    }
 
     function collapse() {
-        cancelBarDrag?.();
+        cancelActiveGestures();
         const wasCollapsed = collapsed;
         collapsed = true;
         apply();
         if (!wasCollapsed) onCollapse?.();
     }
     function expand() {
+        syncViewportSize();
         collapsed = false;
         apply();
         fit.refresh();
@@ -338,6 +440,7 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         onExpand?.();
     }
 
+    syncViewportSize();
     paintTheme();
     apply();
 
@@ -365,6 +468,7 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
             box = null;
             mobileBox = null;
             pillAt = null;
+            mobilePillAt = null;
             const def = configuredDefault();
             maximised = def === 'large';
             try {
@@ -372,12 +476,14 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
                 delete p.box;
                 delete p.mobileBox;
                 delete p.pill;
+                delete p.mobilePill;
                 delete p.maximised;
                 globalThis.localStorage?.setItem('workbench.prefs.v1', JSON.stringify(p));
             } catch { /* ignore */ }
             apply();
         },
         refresh() {
+            syncViewportSize();
             apply();
             fit.refresh();
         },
@@ -389,7 +495,17 @@ export function createWindow({ title, onThemeToggle, theme, defaultSize = null, 
         paintTheme,
         focus: () => win.focus({ preventScroll: true }),
         destroy() {
-            cancelBarDrag?.();
+            cancelActiveGestures();
+            if (pillRaf) {
+                globalThis.cancelAnimationFrame?.(pillRaf);
+                pillRaf = 0;
+            }
+            globalThis.removeEventListener?.('resize', onViewportChange);
+            if (compactMql?.removeEventListener) {
+                compactMql.removeEventListener('change', onViewportChange);
+            } else {
+                compactMql?.removeListener?.(onViewportChange);
+            }
             fit.destroy();
             layer.remove();
         },

@@ -1,8 +1,16 @@
 /**
  * @jest-environment jsdom
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { detectAppBridge, initAppEndpointControls } from '../public/scripts/app-endpoint-controls.js';
+import {
+    detectAppBridge,
+    getNativeEndpointBridge,
+    initAppEndpointControls,
+    readNativeEndpointInfo,
+    syncEndpointSettingsUi,
+} from '../public/scripts/app-endpoint-controls.js';
 
 function setupDom(doc = document) {
     doc.body.innerHTML = `
@@ -14,6 +22,16 @@ function setupDom(doc = document) {
             <div id="app_endpoint_button" class="margin0 menu_button_icon menu_button" style="display: none;">
                 <i class="fa-fw fa-solid fa-plug"></i>
                 <span data-i18n="Endpoint">Endpoint</span>
+            </div>
+        </div>
+        <div id="UI-Theme-Block">
+            <div name="themeToggles">
+                <div id="luker_endpoint_settings_row" class="flex-container alignItemsCenter" style="display: none;">
+                    <button id="luker_endpoint_settings_button" type="button" class="menu_button menu_button_icon margin0">
+                        <i class="fa-fw fa-solid fa-server"></i>
+                        <small data-i18n="Server Address">Server Address</small>
+                    </button>
+                </div>
             </div>
         </div>
     `;
@@ -34,6 +52,14 @@ function reloadButton(doc) {
 
 function endpointButton(doc) {
     return doc.getElementById('app_endpoint_button');
+}
+
+function themeEndpointRow(doc) {
+    return doc.getElementById('luker_endpoint_settings_row');
+}
+
+function themeEndpointButton(doc) {
+    return doc.getElementById('luker_endpoint_settings_button');
 }
 
 describe('detectAppBridge', () => {
@@ -163,5 +189,84 @@ describe('initAppEndpointControls', () => {
         const win = makeWin('LukerAndroid', bridge);
 
         expect(() => initAppEndpointControls({ win, doc })).not.toThrow();
+    });
+});
+
+describe('UI Theme Server Address row & readNativeEndpointInfo', () => {
+    for (const [name, kind] of [
+        ['LukerIOS', 'ios'],
+        ['LukerHarmony', 'harmony'],
+        ['LukerAndroid', 'android'],
+    ]) {
+        it(`shows the UI Theme Server Address row on ${kind} and invokes openEndpointSettings once per click`, () => {
+            const doc = createDoc();
+            const bridge = { openEndpointSettings: jest.fn() };
+            const win = makeWin(name, bridge);
+
+            expect(getNativeEndpointBridge(win)).toBe(bridge);
+            expect(syncEndpointSettingsUi({ win, doc })).toBe(true);
+            initAppEndpointControls({ win, doc });
+
+            expect(themeEndpointRow(doc).style.display).toBe('');
+            themeEndpointButton(doc).click();
+            expect(bridge.openEndpointSettings).toHaveBeenCalledTimes(1);
+        });
+    }
+
+    it('keeps the UI Theme Server Address row hidden on desktop, plain browser, or bridges without openEndpointSettings', () => {
+        const doc = createDoc();
+
+        expect(syncEndpointSettingsUi({ win: {}, doc })).toBe(false);
+        expect(themeEndpointRow(doc).style.display).toBe('none');
+
+        expect(syncEndpointSettingsUi({ win: makeWin('LukerDesktop', { openEndpointSettings: jest.fn() }), doc })).toBe(false);
+        expect(themeEndpointRow(doc).style.display).toBe('none');
+
+        expect(syncEndpointSettingsUi({ win: makeWin('LukerIOS', { setGenerationActive: jest.fn() }), doc })).toBe(false);
+        expect(themeEndpointRow(doc).style.display).toBe('none');
+    });
+
+    it('normalizes full and lite endpoint metadata from LukerIOS.getEndpoint()', async () => {
+        const liteWin = makeWin('LukerIOS', {
+            getEndpoint: jest.fn(async () => ({
+                baseUrl: 'https://luker.example.com',
+                usesLocalRuntime: false,
+                isLiteBuild: true,
+            })),
+        });
+        await expect(readNativeEndpointInfo(liteWin)).resolves.toEqual({
+            baseUrl: 'https://luker.example.com',
+            usesLocalRuntime: false,
+            isLiteBuild: true,
+        });
+
+        const fullWin = makeWin('LukerIOS', {
+            getEndpoint: jest.fn(() => ({
+                baseUrl: 'http://localhost:8000',
+                usesLocalRuntime: true,
+            })),
+        });
+        await expect(readNativeEndpointInfo(fullWin)).resolves.toEqual({
+            baseUrl: 'http://localhost:8000',
+            usesLocalRuntime: true,
+            isLiteBuild: false,
+        });
+
+        await expect(readNativeEndpointInfo({})).resolves.toBeNull();
+        await expect(readNativeEndpointInfo(makeWin('LukerDesktop', { getEndpoint: jest.fn() }))).resolves.toBeNull();
+    });
+
+    it('places the compact Server Address button inside UI Theme in public/index.html with no caption text', () => {
+        const html = fs.readFileSync(path.resolve(process.cwd(), '../public/index.html'), 'utf8');
+        const parser = new DOMParser();
+        const realDoc = parser.parseFromString(html, 'text/html');
+        const row = realDoc.querySelector('#UI-Theme-Block [name="themeToggles"] #luker_endpoint_settings_row');
+        const btn = row?.querySelector('#luker_endpoint_settings_button');
+
+        expect(row).not.toBeNull();
+        expect(row.style.display).toBe('none');
+        expect(btn).not.toBeNull();
+        expect(btn.querySelector('[data-i18n="Server Address"]')?.textContent.trim()).toBe('Server Address');
+        expect(row.children).toHaveLength(1);
     });
 });

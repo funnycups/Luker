@@ -1,6 +1,6 @@
 # iOS
 
-Luker runs on iPhone and iPad through an app that you sign with your own Apple ID. The app bundles the backend and opens the same interface as the desktop version, without a separate server.
+Luker runs on iPhone (including foldable iPhone Duo cover and inner displays) and iPad through an app that you sign with your own Apple ID. Two unsigned editions are available: a **Full** edition that bundles the Node.js backend on the device, and a **Lite** edition that connects as a thin client to a remote Luker server.
 
 ## Why the app is not on the App Store
 
@@ -8,14 +8,17 @@ Luker is licensed AGPL-3.0. The App Store terms conflict with the license's requ
 
 ## Requirements
 
-- iPhone or iPad with iOS 16 or later.
+- iPhone (including iPhone Duo) or iPad with iOS 16 or later.
 - A computer for the initial AltStore or SideStore setup.
 - An Apple ID. A free account works. A paid Apple Developer account extends the signing period from 7 days to 1 year.
-- The unsigned IPA from GitHub Releases.
+- An unsigned IPA from GitHub Releases (Full or Lite).
 
 ## Download
 
-Download the latest iOS package from the [GitHub Releases page](https://github.com/funnycups/Luker/releases/latest). The file name ends with `-ios-unsigned.ipa`.
+Download the latest iOS package from the [GitHub Releases page](https://github.com/funnycups/Luker/releases/latest):
+
+- **Full (`-ios-unsigned.ipa`)** — bundles the Node.js runtime and runs the complete Luker backend on the device without a separate server. Can also switch to a remote Luker server at any time.
+- **Lite (`-ios-lite-unsigned.ipa`)** — a compact remote client without the embedded Node.js runtime. Requires a Luker server running on another machine (LAN or remote tunnel).
 
 ## Install
 
@@ -30,17 +33,23 @@ Download the latest iOS package from the [GitHub Releases page](https://github.c
 A free Apple ID signature expires after 7 days, and the device can keep at most 3 self-signed apps. Re-sign the app before it expires. A paid Apple Developer account keeps the signature for 1 year.
 :::
 
-## First launch
+## First launch and server switching
 
-Luker starts its local server and opens the interface. The first launch takes a little longer while the app prepares its local environment. Configure API connections and import character cards as you would on desktop.
+- **Full edition** — Luker starts its embedded local server and opens the interface. The first launch takes a little longer while the app prepares its local environment. After installation, you do not need a computer or a remote server.
+- **Lite edition** — On first launch, Luker prompts for your remote Luker server URL (`http://` or `https://`) and opens it directly.
 
-The app runs on the device. After installation, you do not need a computer or a remote server.
+To switch servers later from inside the app, open **User Settings** and tap **Server Address** under **UI Theme** (or **Endpoint** in the top row). In the Full edition, clearing the custom URL returns to the built-in local service.
 
-## Background generation and notifications
+On foldable **iPhone Duo** devices and iPad multitasking (Split View / Stage Manager), the WebView, safe areas, and floating panels (Workbench and Run Dock) resize dynamically across cover-to-inner display transitions without reloading the page.
 
-Turn on **Background keep-alive** in User Settings to keep a generation running while Luker is in the background. iOS may suspend the app when it needs resources, so a generation is not guaranteed to finish.
+## Background generation, Dynamic Island and notifications
 
-Turn on **Show a notification when message generation finishes while Luker is in the background** to receive a local notification when a reply finishes. The system asks for notification permission when you turn on the setting. Notifications are sent only while Luker is running.
+Turn on **Background keep-alive on mobile** under **User Settings → UI Theme** to keep generations running while Luker is in the background:
+
+- During an active generation, Luker runs a silent `.mixWithOthers` audio session paired with a short-term background transition bridge until the reply (including multi-stage tool/search rounds) finishes. Other music, podcast, or video apps keep playing without pausing, ducking, or losing Lock Screen Now Playing controls.
+- On devices that support Live Activities, Dynamic Island and the Lock Screen show a live elapsed timer, the active character name, current character count, and a streaming tail preview of the reply, then dismiss automatically shortly after completion. If Live Activities are disabled or the widget extension is omitted during personal signing, Luker falls back automatically to silent `.mixWithOthers` audio keep-alive.
+
+Turn on **Generation Complete Notification** to receive a local notification when a reply finishes in the background. The system asks for notification permission when you turn on the setting. Notifications are sent only while Luker is running.
 
 If startup fails or the app exits unexpectedly, Luker offers to export a diagnostics bundle. The bundle contains native logs, crash reports, the embedded service log, and the WebView console trail.
 

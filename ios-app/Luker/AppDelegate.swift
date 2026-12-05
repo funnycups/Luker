@@ -12,6 +12,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         LukerDiagnosticsCenter.shared.start()
         LukerNotificationManager.shared.configure()
         LukerMetricKitSubscriber.shared.start()
+        LukerLiveActivityController.shared.cleanupOrphanedActivities()
         #if DEBUG
         LukerDebugSmoke.runEarlyCrashTestIfRequested()
         #endif

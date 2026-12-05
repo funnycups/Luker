@@ -79,7 +79,10 @@ enum LukerDebugSmoke {
         (function() {
             return {
                 bridge: !!window.LukerIOS,
+                isLiteBuild: !!(window.LukerIOS && window.LukerIOS.isLiteBuild),
                 setGenerationActive: !!(window.LukerIOS && window.LukerIOS.setGenerationActive),
+                updateGenerationStatus: !!(window.LukerIOS && window.LukerIOS.updateGenerationStatus),
+                openEndpointSettings: !!(window.LukerIOS && window.LukerIOS.openEndpointSettings),
                 notifyMessageFinished: !!(window.LukerIOS && window.LukerIOS.notifyMessageFinished),
                 requestNotificationPermission: !!(window.LukerIOS && window.LukerIOS.requestNotificationPermission),
                 consoleHook: !!window.__lukerConsoleInstalled,

@@ -14,19 +14,35 @@ enum LukerEndpointError: LocalizedError {
 struct LukerEndpointSelection {
     let customBaseURL: URL?
 
+    var hasConfiguredRemoteEndpoint: Bool {
+        customBaseURL != nil
+    }
+
     var usesLocalRuntime: Bool {
-        customBaseURL == nil
+        if LukerBuildFlavor.isLite {
+            return false
+        }
+        return customBaseURL == nil
     }
 
     var baseURL: URL {
         customBaseURL ?? LukerRuntimeManager.shared.localServerURL
     }
+
+    /// String representation reported to `window.LukerIOS.getEndpoint()`.
+    /// Returns an empty string on an unconfigured Lite build rather than a
+    /// non-existent loopback URL.
+    var reportedBaseURLString: String {
+        if LukerBuildFlavor.isLite, customBaseURL == nil {
+            return ""
+        }
+        return baseURL.absoluteString
+    }
 }
 
-/// Persisted endpoint switch. No visible entry ships in this build; the model,
-/// validation, bridge methods and `luker://endpoint` deep link are in place so
-/// an in-app switch can be added without changing the storage or the runtime
-/// boot flow again.
+/// Persisted endpoint switch shared by the in-app endpoint dialog, the
+/// `window.LukerIOS` WebView bridge, Home Screen quick actions, and the
+/// `luker://endpoint` deep link.
 final class LukerEndpointConfig {
     static let shared = LukerEndpointConfig()
 
@@ -50,10 +66,13 @@ final class LukerEndpointConfig {
             reportedInvalidStoredValue = true
             reportLock.unlock()
             if shouldReport {
-                NSLog("[LukerEndpoint] Stored endpoint is invalid; using the local runtime: %@", raw)
+                let fallbackNote = LukerBuildFlavor.isLite
+                    ? "awaiting remote endpoint setup"
+                    : "using the local runtime"
+                NSLog("[LukerEndpoint] Stored endpoint is invalid; %@: %@", fallbackNote, raw)
                 LukerDebugTrail.shared.append(
                     category: "native",
-                    text: "stored endpoint is invalid; using the local runtime: \(raw)"
+                    text: "stored endpoint is invalid; \(fallbackNote): \(raw)"
                 )
             }
             return LukerEndpointSelection(customBaseURL: nil)
@@ -96,6 +115,9 @@ final class LukerEndpointConfig {
     func save(_ raw: String?) throws -> URL? {
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmed.isEmpty {
+            if LukerBuildFlavor.isLite {
+                throw LukerEndpointError.invalidURL
+            }
             reset()
             return nil
         }
@@ -111,31 +133,61 @@ final class LukerEndpointConfig {
     }
 }
 
-/// Routes the reserved `luker://` deep links. `luker://endpoint` opens the
-/// endpoint editor; the editor itself is not linked from any visible surface.
+/// Routes the `luker://` / `luker-lite://` deep links and Home Screen quick
+/// actions. `luker://endpoint` opens the endpoint editor; other paths simply
+/// foreground the active scene without reloading the WebView.
 final class LukerDeepLinkRouter {
     static let shared = LukerDeepLinkRouter()
     static let openEndpointSettings = Notification.Name("LukerOpenEndpointSettings")
+    static let endpointShortcutTypeSuffix = ".shortcut.endpoint"
 
-    private(set) var pendingEndpointSettings = false
+    private let lock = NSLock()
+    private var pendingEndpointSettingsFlag = false
 
     private init() {}
 
+    var pendingEndpointSettings: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return pendingEndpointSettingsFlag
+    }
+
     @discardableResult
     func handle(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "luker" else { return false }
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "luker" || scheme == "luker-lite" else {
+            return false
+        }
         switch url.host?.lowercased() {
         case "endpoint":
-            pendingEndpointSettings = true
-            NotificationCenter.default.post(name: Self.openEndpointSettings, object: nil)
+            requestEndpointSettings()
+            return true
+        case "chat", "open", "":
             return true
         default:
             return false
         }
     }
 
+    func requestEndpointSettings() {
+        lock.lock()
+        pendingEndpointSettingsFlag = true
+        lock.unlock()
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: Self.openEndpointSettings, object: nil)
+        } else {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: Self.openEndpointSettings, object: nil)
+            }
+        }
+    }
+
     func consumePendingEndpointSettings() -> Bool {
-        defer { pendingEndpointSettings = false }
-        return pendingEndpointSettings
+        lock.lock()
+        defer {
+            pendingEndpointSettingsFlag = false
+            lock.unlock()
+        }
+        return pendingEndpointSettingsFlag
     }
 }

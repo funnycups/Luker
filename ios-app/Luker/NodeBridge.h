@@ -14,7 +14,7 @@ extern "C" {
 /// The first call initializes the Node platform and V8 for the process; later
 /// calls reuse them, so start and stop can repeat. The returned value is 0 on
 /// success and -1 when the runtime could not be started.
-int luker_node_start(const char *const *argv, int argc);
+int luker_node_start(const char * _Nullable const * _Nullable argv, int argc);
 
 /// Stops the embedded Node.js runtime and waits for its thread to exit.
 /// Returns 0 when the runtime is stopped or was not running.
