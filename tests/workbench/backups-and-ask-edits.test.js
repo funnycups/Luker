@@ -12,27 +12,27 @@ import {
     captureConfigPayload,
     createConfigBackupStore,
     parseBackupJson,
-} from '../../public/scripts/workbench/model/config-backups.js';
+} from '../../public/scripts/extensions/workbench/model/config-backups.js';
 import {
     describeAskAction,
     executeAskActions,
     normalizeProposedActions,
-} from '../../public/scripts/workbench/model/ask-actions.js';
-import { askTools, runAsk } from '../../public/scripts/workbench/model/ask.js';
+} from '../../public/scripts/extensions/workbench/model/ask-actions.js';
+import { askTools, runAsk } from '../../public/scripts/extensions/workbench/model/ask.js';
 import {
     SIMPLE_PRESET_BUNDLES,
-    applyMemoryQuickTier,
-    applyOrchQuickTier,
-    applySdQuickTier,
-    applySearchSimplePreset,
     applySimplePresetBundle,
-    describeModuleSimplePresets,
+    bundleMatches,
     matchSimplePresetBundle,
-} from '../../public/scripts/workbench/simple-presets.js';
-import { createWorkbenchRegistry } from '../../public/scripts/workbench/registry.js';
-import { createLukerSource } from '../../public/scripts/workbench/source-luker.js';
-import { mountWorkbench } from '../../public/scripts/workbench/app.js';
+} from '../../public/scripts/extensions/workbench/simple-presets.js';
+import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
+import { createLukerSource } from '../../public/scripts/extensions/workbench/source-luker.js';
+import { mountWorkbench } from '../../public/scripts/extensions/workbench/app.js';
 import { loadUpstreamSettingDefaults } from './_upstream-settings.js';
+import { applyModule, detectQuickTierOf, getModule } from '../../public/scripts/extensions/workbench/model/modules.js';
+import { defaultRegistry } from '../../public/scripts/extensions/workbench/registry.js';
+import { registerStandardPlugins, servePluginApis, unregisterStandardPlugins } from './_plugin-defs.js';
+import { createConnectionManagerApi, serveConnectionManager } from './_cm-api.js';
 
 // 四个模块的设置结构取自 Luker 上游真实默认值（方案失效自检要求字段真实存在）
 const UPSTREAM = await loadUpstreamSettingDefaults();
@@ -104,7 +104,7 @@ function makeMockCtx(overrides = {}) {
             getScriptsByType: () => regexScripts,
             saveScriptsByType: jest.fn(async (next) => { regexScripts = JSON.parse(JSON.stringify(next)); }),
         },
-        loadWorldInfo: jest.fn(async (book) => JSON.parse(JSON.stringify(worldBooks[book]))),
+        loadWorldInfo: jest.fn(async (book) => (worldBooks[book] === undefined ? null : JSON.parse(JSON.stringify(worldBooks[book])))),
         saveWorldInfo: jest.fn(async (book, data) => { worldBooks[book] = JSON.parse(JSON.stringify(data)); }),
         presets: {
             getLive: () => ({ ref: { name: 'StoryPreset' }, body: JSON.parse(JSON.stringify(livePresetBody)) }),
@@ -116,6 +116,8 @@ function makeMockCtx(overrides = {}) {
         },
         ...overrides,
     };
+    serveConnectionManager(servePluginApis(ctx));
+    globalThis.Luker = { getContext: () => ctx };
     return {
         ctx,
         getRegexScripts: () => regexScripts,
@@ -130,6 +132,14 @@ async function flushAsync() {
     }
     await new Promise(resolve => setTimeout(resolve, 10));
 }
+
+let standardPlugins = null;
+beforeEach(async () => {
+    standardPlugins = await registerStandardPlugins(defaultRegistry);
+});
+afterEach(() => {
+    unregisterStandardPlugins(standardPlugins);
+});
 
 describe('config-backups snapshot store & security filtering', () => {
     beforeEach(() => {
@@ -174,7 +184,7 @@ describe('config-backups snapshot store & security filtering', () => {
         expect(store.count()).toBe(1);
 
         // Mutate setup -> ensureAutoBackup creates a new auto entry
-        applySimplePresetBundle('long-story-memory', ctx);
+        await applySimplePresetBundle('long-story-memory', ctx);
         expect(store.list()[0].isCurrent).toBe(false);
         const auto1 = store.ensureAutoBackup({ reason: 'Before switching again' });
         expect(auto1.id).not.toBe(manual1.id);
@@ -182,7 +192,7 @@ describe('config-backups snapshot store & security filtering', () => {
         expect(store.count()).toBe(2);
 
         // 3. Mutate to an unbacked-up state, then restore manual1 -> creates "Before restore" safety snapshot
-        applySimplePresetBundle('web-research', ctx);
+        await applySimplePresetBundle('web-research', ctx);
         expect(ctx.extensionSettings.search_tools.enabled).toBe(true);
         expect(store.list().some(item => item.isCurrent)).toBe(false);
 
@@ -253,8 +263,8 @@ describe('ask-actions & runAsk({ allowEdits }) proposal + undo engine', () => {
                         name: 'wb_propose_changes',
                         args: {
                             actions: [
-                                { kind: 'set_memory_tier', tier: 'balanced', reason: '开启均衡记忆' },
-                                { kind: 'set_memory_tag_filter', filter_mode: 'think-and-ui', extra_tags: '<ooc>, tip_box', reason: '过滤状态栏与 OOC' },
+                                { kind: 'set_feature_tier', feature: 'memory-graph', tier: 'balanced', reason: '开启均衡记忆' },
+                                { kind: 'set_feature_option', feature: 'memory-graph', option: 'filter', option_value: 'think-and-ui', reason: '过滤状态栏与 OOC' }, { kind: 'run_feature_action', feature: 'memory-graph', action: 'ignore-tags', value: '<ooc>, tip_box' },
                                 { kind: 'set_chat_option', key: 'function_calling', bool_value: true, reason: '开启函数调用' },
                                 { kind: 'toggle_regex', scope: 'global', script_id: 'rx-1', bool_value: true, reason: '启用状态栏正则' },
                                 { kind: 'toggle_world_entry', book: 'LoreA', uid: 10, bool_value: true, add_keys: ['gatehouse'], reason: '启用城门词条并补关键词' },
@@ -265,7 +275,7 @@ describe('ask-actions & runAsk({ allowEdits }) proposal + undo engine', () => {
                     {
                         id: 'c_ans',
                         name: 'wb_answer',
-                        args: { text: '已为你准备好 6 项一键修改方案。' },
+                        args: { text: '已为你准备好 7 项一键修改方案。' },
                     },
                 ],
             },
@@ -281,8 +291,9 @@ describe('ask-actions & runAsk({ allowEdits }) proposal + undo engine', () => {
             request: async () => llmTurns.shift(),
         });
 
-        expect(askRes.answer).toContain('6 项');
-        expect(askRes.proposedActions).toHaveLength(6);
+        // filter mode and extra tags are two separate actions declared by Memory Graph
+        expect(askRes.answer).toContain('7 项');
+        expect(askRes.proposedActions).toHaveLength(7);
         for (const act of askRes.proposedActions) {
             const d = describeAskAction(act, ctx);
             expect(d.title.length).toBeGreaterThan(0);
@@ -290,7 +301,7 @@ describe('ask-actions & runAsk({ allowEdits }) proposal + undo engine', () => {
 
         // Execute proposed actions
         const execRes = await executeAskActions(askRes.proposedActions, ctx);
-        expect(execRes.appliedLines).toHaveLength(6);
+        expect(execRes.appliedLines).toHaveLength(7);
         expect(ctx.extensionSettings.memory_graph.enabled).toBe(true);
         expect(ctx.extensionSettings.memory_graph.updateEvery).toBe(2);
         expect(ctx.extensionSettings.memory_lens.tagFilter.presets[0].black).toContain('statusbar');
@@ -314,42 +325,41 @@ describe('ask-actions & runAsk({ allowEdits }) proposal + undo engine', () => {
 });
 
 describe('simple-presets 6 orthogonal bundles & 4 quick feature tiers', () => {
-    test('each of the 6 SIMPLE_PRESET_BUNDLES matches exclusively after apply', () => {
+    test('each of the 6 SIMPLE_PRESET_BUNDLES matches exclusively after apply', async () => {
         expect(SIMPLE_PRESET_BUNDLES).toHaveLength(6);
         const { ctx } = makeMockCtx();
 
         for (const bundle of SIMPLE_PRESET_BUNDLES) {
-            const applied = applySimplePresetBundle(bundle.id, ctx);
+            const applied = await applySimplePresetBundle(bundle.id, ctx);
             expect(applied?.id).toBe(bundle.id);
             expect(matchSimplePresetBundle(ctx)).toBe(bundle.id);
 
-            const matchedIds = SIMPLE_PRESET_BUNDLES.filter(b => b.matches(ctx)).map(b => b.id);
+            const matchedIds = SIMPLE_PRESET_BUNDLES.filter(b => bundleMatches(b, ctx)).map(b => b.id);
             expect(matchedIds).toEqual([bundle.id]);
         }
     });
 
-    test('4 module quick-tier switchers update settings in place and handle orchestration-managed memory', () => {
+    test('4 module quick-tier switchers update settings in place and handle orchestration-managed memory', async () => {
         const { ctx } = makeMockCtx();
 
-        expect(applyMemoryQuickTier('fine', ctx)).toBe(true);
-        expect(describeModuleSimplePresets(ctx).memory.tierId).toBe('fine');
+        expect(await applyModule('memory-graph', { tier: 'fine', ctx: ctx })).toBe(true);
+        expect(detectQuickTierOf(getModule('memory-graph'))).toBe('fine');
 
-        expect(applySearchSimplePreset('free-auto', ctx)).toBe(true);
-        expect(describeModuleSimplePresets(ctx).search_tools.tierId).toBe('free-auto');
+        expect(await applyModule('search-tools', { tier: 'free-auto', ctx: ctx })).toBe(true);
+        expect(detectQuickTierOf(getModule('search-tools'))).toBe('free-auto');
         expect(ctx.chatCompletionSettings.function_calling).toBe(true);
 
-        expect(applySdQuickTier('manual-studio', ctx)).toBe(true);
-        expect(describeModuleSimplePresets(ctx).sd.tierId).toBe('manual-studio');
+        expect(await applyModule('stable-diffusion', { tier: 'manual-studio', ctx: ctx })).toBe(true);
+        expect(detectQuickTierOf(getModule('stable-diffusion'))).toBe('manual-studio');
 
         // Switching orchestrator to director-memory puts memory_graph into managed mode
-        expect(applyOrchQuickTier('director-memory', ctx)).toBe(true);
-        const descManaged = describeModuleSimplePresets(ctx);
-        expect(descManaged.orch.tierId).toBe('director-memory');
-        expect(descManaged.memory.tierId).toBe('managed');
+        expect(await applyModule('orchestrator', { tier: 'director-memory', ctx: ctx })).toBe(true);
+        expect(detectQuickTierOf(getModule('orchestrator'))).toBe('director-memory');
+        expect(detectQuickTierOf(getModule('memory-graph'))).toBe('managed');
 
         // Clicking an explicit memory quick tier switches memory back to standalone cadence
-        expect(applyMemoryQuickTier('light', ctx)).toBe(true);
-        expect(describeModuleSimplePresets(ctx).memory.tierId).toBe('light');
+        expect(await applyModule('memory-graph', { tier: 'light', ctx: ctx })).toBe(true);
+        expect(detectQuickTierOf(getModule('memory-graph'))).toBe('light');
     });
 });
 
@@ -395,6 +405,8 @@ describe('Simple Edition 4-tab shell, Ask proposal card UI, and Setup Backups pa
         };
 
         const registry = createWorkbenchRegistry();
+        // the plugins register with the Workbench's own registry, as in the app
+        await registerStandardPlugins(registry);
         registry.setUiMode('simple', ctx);
 
         let askCallStep = 0;
@@ -425,8 +437,8 @@ describe('Simple Edition 4-tab shell, Ask proposal card UI, and Setup Backups pa
                                 name: 'wb_propose_changes',
                                 args: {
                                     actions: [
-                                        { kind: 'set_memory_tier', tier: 'balanced', reason: '开启均衡记忆' },
-                                        { kind: 'set_search_tier', tier: 'free-auto', reason: '顺便开免费搜网' },
+                                        { kind: 'set_feature_tier', feature: 'memory-graph', tier: 'balanced', reason: '开启均衡记忆' },
+                                        { kind: 'set_feature_tier', feature: 'search-tools', tier: 'free-auto', reason: '顺便开免费搜网' },
                                     ],
                                 },
                             },
@@ -523,7 +535,7 @@ describe('Simple Edition 4-tab shell, Ask proposal card UI, and Setup Backups pa
         expect(bkItems[0].textContent).toContain('My clean baseline');
 
         // Change config, then click Restore on the manual backup
-        applySimplePresetBundle('web-research', ctx, registry);
+        await applySimplePresetBundle('web-research', ctx, registry);
         await flushAsync();
         expect(ctx.extensionSettings.search_tools.enabled).toBe(true);
 
@@ -561,7 +573,9 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
     test('Regression 1: strips sd.*_auth/*_url, searxng.baseUrl, chatOverrides & local bindings on export, and preserves local secrets + object references in place on restore', async () => {
         const storage = createMemoryStorage();
         const { ctx } = makeMockCtx();
+        // the plugins' real settings carry their defaults; only the private values below matter here
         ctx.extensionSettings.sd = {
+            ...upstreamClone('sd'),
             source: 'auto',
             auto_url: 'http://192.168.1.50:7860',
             auto_auth: 'alice:hunter2',
@@ -573,6 +587,7 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
         const cachedSdRef = ctx.extensionSettings.sd;
 
         ctx.extensionSettings.search_tools = {
+            ...upstreamClone('search_tools'),
             enabled: false,
             preRequestEnabled: false,
             provider: 'searxng',
@@ -584,6 +599,7 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
             },
         };
         ctx.extensionSettings.orchestrator = {
+            ...upstreamClone('orchestrator'),
             enabled: false,
             executionMode: 'loop',
             llmNodeApiPresetName: 'OrchLocalConn',
@@ -592,6 +608,7 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
             },
         };
         ctx.extensionSettings.memory_graph = {
+            ...upstreamClone('memory_graph'),
             enabled: false,
             embeddingProfileId: 'emb-prof-99',
             recallApiPresetName: 'RecallLocalConn',
@@ -635,11 +652,12 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
         }
 
         // Mutate features, enable tagFilter, and switch chat preset name
-        applySimplePresetBundle('illustrated-story', ctx);
+        const wandBefore = ctx.extensionSettings.sd.wand_visible;
+        await applySimplePresetBundle('illustrated-story', ctx);
         ctx.extensionSettings.memory_lens = { tagFilter: { enabled: true, presets: [] } };
         ctx.chatCompletionSettings.preset_settings_openai = 'SwitchedMainPreset';
         expect(ctx.extensionSettings.sd.function_tool).toBe(true);
-        expect(ctx.extensionSettings.sd.wand_visible).toBeUndefined();
+        expect(ctx.extensionSettings.sd.wand_visible).toBe(wandBefore);
 
         // Restore -> preserves cachedSdRef identity, local auth/URLs, searxng.baseUrl, and chatOverrides!
         await store.restore(snap.id);
@@ -647,7 +665,7 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
         expect(cachedSdRef.auto_auth).toBe('alice:hunter2');
         expect(cachedSdRef.vlad_auth).toBe('bob:vladpass');
         expect(cachedSdRef.comfy_url).toBe('http://10.0.0.8:8188');
-        expect(cachedSdRef.function_tool).toBeUndefined();
+        expect(cachedSdRef.function_tool).toBe(upstreamClone('sd').function_tool);
         expect(ctx.extensionSettings.search_tools.providers.searxng.baseUrl).toBe('https://searx.myhome.lan');
         expect(ctx.extensionSettings.orchestrator.chatOverrides['private-chat-1']).toEqual({
             enabled: true,
@@ -657,12 +675,16 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
         // Changing preset_settings_openai does not drift snapshot fingerprint
         expect(store.list().find(e => e.id === snap.id)?.isCurrent).toBe(true);
 
-        // Schema whitelist validation rejects unknown extension keys, bad enums, and deep nesting
-        expect(() => parseBackupJson(JSON.stringify({
+        // Schema validation: sections no installed extension declares are dropped (never kept or
+        // applied: a backup from an install with more plugins still restores); bad enums and deep
+        // nesting are rejected
+        const unknownOnly = parseBackupJson(JSON.stringify({
             format: BACKUP_FILE_FORMAT,
             schemaVersion: BACKUP_SCHEMA_VERSION,
-            payload: { extensions: { evil_plugin: {} } },
-        }))).toThrow();
+            payload: { extensions: { evil_plugin: { run: 'x' } } },
+        }));
+        expect(unknownOnly.payload.extensions).not.toHaveProperty('evil_plugin');
+        expect(JSON.stringify(unknownOnly)).not.toContain('evil_plugin');
         expect(() => parseBackupJson(JSON.stringify({
             format: BACKUP_FILE_FORMAT,
             schemaVersion: BACKUP_SCHEMA_VERSION,
@@ -757,9 +779,17 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
         document.body.appendChild(streamBox);
 
         // 4a. Mid-batch write failure in step 4 rolls back steps 1-3 atomically
-        ctx.saveWorldInfo.mockRejectedValueOnce(new Error('Simulated disk failure'));
+        // (only LoreA fails: switching Memory Graph on also writes its own shared lorebook)
+        const realSaveWorldInfo = ctx.saveWorldInfo.getMockImplementation();
+        ctx.saveWorldInfo.mockImplementation(async (book, data) => {
+            if (book === 'LoreA') {
+                ctx.saveWorldInfo.mockImplementation(realSaveWorldInfo);
+                throw new Error('Simulated disk failure');
+            }
+            return realSaveWorldInfo(book, data);
+        });
         await expect(executeAskActions([
-            { kind: 'set_memory_tier', tier: 'fine' },
+            { kind: 'set_feature_tier', feature: 'memory-graph', tier: 'fine' },
             { kind: 'set_chat_option', key: 'stream_openai', bool_value: true },
             { kind: 'toggle_regex', scope: 'global', script_id: 'rx-1', bool_value: true },
             { kind: 'toggle_world_entry', book: 'LoreA', uid: 10, bool_value: true },
@@ -851,7 +881,7 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
                         args: {
                             actions: [
                                 // Invalid tier for set_memory_tier ('free-auto' belongs to search) -> normalizes to []
-                                { kind: 'set_memory_tier', tier: 'free-auto', reason: 'Wrong tier' },
+                                { kind: 'set_feature_tier', feature: 'memory-graph', tier: 'free-auto', reason: 'Wrong tier' },
                             ],
                         },
                     },
@@ -870,7 +900,7 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
                         name: 'wb_propose_changes',
                         args: {
                             actions: [
-                                { kind: 'set_memory_tier', tier: 'balanced', reason: '修正为均衡记忆' },
+                                { kind: 'set_feature_tier', feature: 'memory-graph', tier: 'balanced', reason: '修正为均衡记忆' },
                             ],
                         },
                     },
@@ -891,7 +921,7 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
         });
         expect(turns).toHaveLength(0);
         expect(askOut.proposedActions).toHaveLength(1);
-        expect(askOut.proposedActions[0]).toMatchObject({ kind: 'set_memory_tier', tier: 'balanced' });
+        expect(askOut.proposedActions[0]).toMatchObject({ kind: 'set_feature_tier', feature: 'memory-graph', tier: 'balanced' });
         expect(askOut.answer).toContain('已修正参数');
     });
 
@@ -956,6 +986,8 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
         }));
 
         const registry = createWorkbenchRegistry();
+        // the plugins register with the Workbench's own registry, as in the app
+        await registerStandardPlugins(registry);
         registry.setUiMode('simple', ctx);
         const baseSource = createLukerSource(registry);
         const source = {
@@ -1117,8 +1149,9 @@ describe('High-risk security, rollback, concurrency & modal lifecycle regression
             ensurePresetHydrated: async (n) => (dstPresets[n] ? JSON.parse(JSON.stringify(dstPresets[n])) : null),
             savePreset,
         });
-        const setAuxiliaryConfig = jest.fn(async () => ({ ok: true }));
-        dstCtx.getExtensionApi = (name) => (name === 'connection-manager' ? { setAuxiliaryConfig } : null);
+        const cmApi = createConnectionManagerApi(dstCtx);
+        const setAuxiliaryConfig = jest.spyOn(cmApi, 'setAuxiliaryConfig');
+        dstCtx.getExtensionApi = (name) => (name === 'connection-manager' ? cmApi : null);
 
         const dstStore = createConfigBackupStore(storage2, { getContext: () => dstCtx });
         await dstStore.importJson(exported.json, { applyImmediately: true }, dstCtx);

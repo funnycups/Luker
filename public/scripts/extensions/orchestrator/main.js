@@ -225,6 +225,8 @@ import {
     exportLoopPayload,
     exportDirectorPayload,
 } from './simulation-payload-adapter.js';
+import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
+import { ORCH_CONFIG_CHANGED_EVENT, notifyOrchSettingsChanged } from './settings-events.js';
 
 const MODULE_NAME = 'orchestrator';
 const UI_BLOCK_ID = 'orchestrator_settings';
@@ -280,7 +282,7 @@ registerExtensionApi(MODULE_NAME, {
     collectResolvedSkillsForOrchPreset,
     ensureFactoryPreset,
     // Used by Orchestra Lens (the workspace UI).
-    openIterationStudio: () => getContext()?.workbench?.open?.({ page: 'ai', ws: 'orch' }),
+    openIterationStudio: () => getWorkbenchApi(getContext())?.open?.({ page: 'ai', ws: 'orch' }),
     openSkillManager: () => openOrchestratorSkillManager(),
     loadSkillInventory: ({ force = false } = {}) => loadChipsInventory(force),
     editLastResult: () => editLastOrchestrationResult(getContext()),
@@ -4021,16 +4023,11 @@ async function openOrchestratorSkillManager() {
     invalidateSkillInventory();
 }
 
-const ORCH_CONFIG_CHANGED_EVENT = 'luker.orchestrator.config-changed';
-const DRAWER_ENABLED_ID = 'orchestrator_drawer_enabled';
 // 本会话内已经提示过「角色卡自带编排」的头像集合，避免重复打扰同一张角色卡
 const promptedCardOrchestratorAvatars = new Set();
 
 function syncDrawerEnabledCheckbox() {
-    if (typeof jQuery !== 'function' || typeof document === 'undefined') return;
-    const checkbox = jQuery(`#${DRAWER_ENABLED_ID}`);
-    if (!checkbox.length) return;
-    checkbox.prop('checked', Boolean(extension_settings[MODULE_NAME]?.enabled));
+    notifyOrchSettingsChanged({ emitConfigChanged: false });
 }
 
 /**
@@ -4068,8 +4065,8 @@ function maybePromptCardOrchestratorToast(ctx) {
                 saveSettingsDebounced();
                 syncDrawerEnabledCheckbox();
                 try { liveCtx?.eventSource?.emit?.(ORCH_CONFIG_CHANGED_EVENT); } catch (_) { /* 忽略派发异常 */ }
-                liveCtx?.workbench?.notify?.();
-                void liveCtx?.workbench?.open?.({ ws: 'orch', chrome: 'focused' });
+                getWorkbenchApi(liveCtx)?.notify?.();
+                void getWorkbenchApi(liveCtx)?.open?.({ ws: 'orch', chrome: 'focused' });
                 try { toastr.clear($toast); } catch (_) { /* 忽略清理异常 */ }
             });
         }
@@ -4079,46 +4076,17 @@ function maybePromptCardOrchestratorToast(ctx) {
 }
 
 function ensureUi() {
-    if (typeof jQuery !== 'function' || typeof document === 'undefined') {
+    if (typeof document === 'undefined') {
         return;
     }
-    const host = jQuery('#extensions_settings2');
-    if (!host.length || jQuery(`#${UI_BLOCK_ID}`).length) {
+    // 设置界面由声明驱动：工作台可用时注册进工作台、抽屉只留一行入口；否则在抽屉渲染完整原生设置
+    if (document.getElementById(UI_BLOCK_ID)) {
+        syncDrawerEnabledCheckbox();
         return;
     }
-    const toggleInput = jQuery(`<input id="${DRAWER_ENABLED_ID}" type="checkbox" />`)
-        .prop('checked', Boolean(extension_settings[MODULE_NAME]?.enabled))
-        .on('change', function () {
-            ensureSettings();
-            extension_settings[MODULE_NAME].enabled = Boolean(this.checked);
-            saveSettingsDebounced();
-            const liveCtx = getContext();
-            try { liveCtx?.eventSource?.emit?.(ORCH_CONFIG_CHANGED_EVENT); } catch (_) { /* 忽略派发异常 */ }
-            liveCtx?.workbench?.notify?.();
-        });
-    const toggleRow = jQuery('<label class="checkbox_label">')
-        .append(toggleInput)
-        .append(jQuery('<span>').text(i18n('Enable orchestration')));
-    const openBtn = jQuery('<button type="button" class="menu_button">')
-        .text(i18n('Open Orchestration'))
-        .on('click', () => {
-            void getContext()?.workbench?.open?.({ ws: 'orch', chrome: 'focused' });
-        });
-    const block = jQuery(`<div id="${UI_BLOCK_ID}" class="extension_settings">`)
-        .append(
-            jQuery('<div class="inline-drawer">').append(
-                jQuery('<div class="inline-drawer-toggle inline-drawer-header">').append(
-                    jQuery('<b>').text(i18n('Orchestrator')),
-                    jQuery('<div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>'),
-                ),
-                jQuery('<div class="inline-drawer-content">').append(
-                    toggleRow,
-                    jQuery('<p class="opacity70p">').text(i18n('Advanced high-automation feature designed for deep plot orchestration and multi-agent control.')),
-                    openBtn,
-                ),
-            ),
-        );
-    host.append(block);
+    import('./settings-def.js')
+        .then(({ mountOrchestratorSettings }) => mountOrchestratorSettings(UI_BLOCK_ID))
+        .catch(err => console.error(`[${MODULE_NAME}] Failed to mount settings`, err));
 }
 
 jQuery(() => {

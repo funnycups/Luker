@@ -13,7 +13,7 @@ import {
     requestToolCallsWithRetry,
     requestToolTurn,
 } from '../../public/scripts/lib/iter-tool-calling.js';
-import { aiRequest, aiTest } from '../../public/scripts/workbench/source-luker.js';
+import { aiRequest, aiTest } from '../../public/scripts/extensions/workbench/source-luker.js';
 
 function deferred() {
     let resolve;

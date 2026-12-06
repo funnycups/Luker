@@ -147,6 +147,11 @@ const ZH_CN = {
     'Character Editor Assistant behavior summary': '角色卡编辑助手行为摘要',
     'Fallback AI': '回退 AI',
     'Fallback AI uses ${requestApiPresetName} + ${requestLlmPresetName} with up to ${toolCallRetryMax} tool-call retries — Workbench → Settings overrides connection and preset inside Workbench.': '回退 AI 使用 ${requestApiPresetName} + ${requestLlmPresetName}，工具调用最多重试 ${toolCallRetryMax} 次 —— 在工作台内以工作台 → 设置中的连接与预设为准。',
+    'AI edits for character cards and lorebooks': '用 AI 修改角色卡和世界书',
+    'Iteration AI': '迭代 AI',
+    'Built-in plugin-only': '内置 plugin-only',
+    'Character card & lorebook AI edits': '角色卡与世界书 AI 修改',
+    'Used when AI edits character cards and lorebooks': 'AI 修改角色卡和世界书时使用',
 };
 
 const ZH_TW = {
@@ -288,6 +293,11 @@ const ZH_TW = {
     'Character Editor Assistant behavior summary': '角色卡編輯助手行為摘要',
     'Fallback AI': '回退 AI',
     'Fallback AI uses ${requestApiPresetName} + ${requestLlmPresetName} with up to ${toolCallRetryMax} tool-call retries — Workbench → Settings overrides connection and preset inside Workbench.': '回退 AI 使用 ${requestApiPresetName} + ${requestLlmPresetName}，工具呼叫最多重試 ${toolCallRetryMax} 次 —— 在工作台內以工作台 → 設定中的連線與預設為準。',
+    'AI edits for character cards and lorebooks': '用 AI 修改角色卡和世界書',
+    'Iteration AI': '迭代 AI',
+    'Built-in plugin-only': '內建 plugin-only',
+    'Character card & lorebook AI edits': '角色卡與世界書 AI 修改',
+    'Used when AI edits character cards and lorebooks': 'AI 修改角色卡和世界書時使用',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

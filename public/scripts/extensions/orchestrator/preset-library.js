@@ -97,7 +97,8 @@ function seedFactoryEntries(c, mode, context = null) {
         // 已开启记忆图 → default-full（记忆图 + 搜索）；未开启记忆图 → default（无记忆图，无搜索）
         const extSettings = context?.extensionSettings;
         if (extSettings && typeof extSettings === 'object') {
-            const preferredId = extSettings.memory_graph?.enabled ? 'default-full' : DEFAULT_PRESET_ID;
+            const memoryOn = Boolean(context?.getExtensionApi?.('memory-graph')?.isEnabled?.());
+            const preferredId = memoryOn ? 'default-full' : DEFAULT_PRESET_ID;
             if (c.libraries[mode][preferredId]) {
                 activeId = preferredId;
             }

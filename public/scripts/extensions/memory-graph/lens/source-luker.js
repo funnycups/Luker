@@ -56,6 +56,7 @@ import { TEMPLATES, buildTemplate } from './schema/templates.js';
 import { readFilterSettings, writeFilterSettings, previewFloor, filterStatus } from './filter/filter-runtime.js';
 import { SUBMIT_FILTER, diagnoseSystemPrompt, diagnoseUserPrompt, readDiagnosis } from './filter/filter-ai.js';
 import { countTokens, readEntries, clearEntries, TOKENS_EVENT, META_KEY as TOKENS_META_KEY } from './token-stats.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 
 const CHAT_EVENTS = ['CHAT_CHANGED', 'CHAT_DELETED'];
 const MESSAGE_EVENTS = ['MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED'];
@@ -230,9 +231,9 @@ function createFilterAiAccess(resolveApi) {
         async diagnoseFilter(sample) {
             const { ctx } = resolveApi();
             const settings = getSettings();
-            const wbAi = ctx.extensionSettings?.workbench?.ai;
-            const ownConnection = String(wbAi?.memory?.connection || settings?.requestApiPresetName || wbAi?.default?.connection || '').trim();
-            const ownPreset = String(wbAi?.memory?.preset || settings?.requestLlmPresetName || wbAi?.default?.preset || '').trim();
+            const wbAi = getWorkbenchApi(ctx)?.getAiAssignment?.('memory') || null;
+            const ownConnection = String(wbAi?.connection || settings?.requestApiPresetName || wbAi?.defaultConnection || '').trim();
+            const ownPreset = String(wbAi?.preset || settings?.requestLlmPresetName || wbAi?.defaultPreset || '').trim();
             // 优先经由全局 resolveTaskAi 继承后台打杂模型与官方内置 plugin-only 预设，兼容无该 helper 的单测环境
             const resolved = typeof ctx.resolveTaskAi === 'function'
                 ? ctx.resolveTaskAi({ role: 'auxiliary', ownConnection, ownPreset })
@@ -437,8 +438,8 @@ function createSettingsAccess(resolveApi) {
         // 直达工作台「API 设置」页（可选后台模型或拆分提取/召回/嵌入/重排模型）；无工作台时兜底点击原版顶栏插头
         openConnectionManager() {
             const ctx = getContext();
-            if (typeof ctx?.workbench?.open === 'function') {
-                void ctx.workbench.open({ page: 'api' });
+            if (typeof getWorkbenchApi(ctx)?.open === 'function') {
+                void getWorkbenchApi(ctx).open({ page: 'api' });
                 return true;
             }
             if (typeof document === 'undefined') return false;

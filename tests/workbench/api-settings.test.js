@@ -6,8 +6,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, test, expect, beforeEach, jest } from '@jest/globals';
-import { createApiSettingsPage } from '../../public/scripts/workbench/pages/api-settings.js';
+import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
+import { createApiSettingsPage } from '../../public/scripts/extensions/workbench/pages/api-settings.js';
 import { BUILTIN_PRESET_REFS } from '../../public/scripts/lib/builtin-presets.js';
 import {
     createQuickApiProfile,
@@ -22,7 +22,22 @@ import {
     subscribe,
     updateSplitAuxiliaryModel,
     updateSplitAuxiliaryPreset,
-} from '../../public/scripts/workbench/source-luker.js';
+} from '../../public/scripts/extensions/workbench/source-luker.js';
+import { listAiSlots } from '../../public/scripts/extensions/workbench/model/modules.js';
+import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
+import { registerStandardPlugins } from './_plugin-defs.js';
+
+/**
+ * A Workbench registry holding the plugins' real settings declarations: the AI slots (memory extract /
+ * recall / embedding / rerank, orchestration sub-assistant, search agent) are declared by the plugins
+ * (hooks.aiSlots) and written through their stores.
+ */
+async function pluginRegistry() {
+    const registry = createWorkbenchRegistry();
+    await registerStandardPlugins(registry);
+    jest.spyOn(registry, 'notify');
+    return registry;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -30,6 +45,10 @@ const REPO_ROOT = path.resolve(__dirname, '../..');
 function flushMicrotasks() {
     return new Promise(resolve => setTimeout(resolve, 0));
 }
+
+afterEach(() => {
+    delete globalThis.Luker;
+});
 
 beforeEach(() => {
     document.body.innerHTML = '';
@@ -136,7 +155,7 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
             openPlugDrawer: jest.fn(() => true),
         };
 
-        const registry = { notify: jest.fn() };
+        const registry = await pluginRegistry();
         const ctx = {
             extensionSettings: {
                 memory_graph: {
@@ -149,6 +168,7 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
             eventSource: { emit: jest.fn() },
             getExtensionApi: jest.fn(name => (name === 'connection-manager' ? api : null)),
         };
+        globalThis.Luker = { getContext: () => ctx };
 
         const snap0 = getApiConnectionsState(ctx);
         expect(snap0.available).toBe(true);
@@ -199,7 +219,7 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
         expect(api.openPlugDrawer).toHaveBeenCalledTimes(1);
     });
 
-    test('read-only fallback getApiConnectionsState maps cc/embed/rerank and recognizes proxy-password for hasSecret', () => {
+    test('without the connection-manager API the state is unavailable and never reads its private settings or secrets', () => {
         const ctx = {
             extensionSettings: {
                 connectionManager: {
@@ -214,17 +234,16 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
                 },
             },
         };
+        // connection profiles belong to connection-manager: only its public API is read
         const snap = getApiConnectionsState(ctx);
         expect(snap.available).toBe(false);
-        expect(snap.profiles).toHaveLength(1);
-        expect(snap.embedProfiles).toHaveLength(1);
-        expect(snap.rerankProfiles).toHaveLength(1);
-        expect(snap.embedProfiles[0].hasSecret).toBe(true);
-        expect(snap.rerankProfiles[0].hasSecret).toBe(true);
+        expect(snap.profiles).toEqual([]);
+        expect(snap.embedProfiles).toEqual([]);
+        expect(snap.rerankProfiles).toEqual([]);
         expect(JSON.stringify(snap)).not.toContain('sk-r');
     });
 
-    test('readSplitAuxiliaryModels / setSplitAuxiliaryEnabled / updateSplitAuxiliaryModel / updateSplitAuxiliaryPreset read and write all 7 model fields and 5 preset fields', () => {
+    test('readSplitAuxiliaryModels / setSplitAuxiliaryEnabled / updateSplitAuxiliaryModel / updateSplitAuxiliaryPreset read and write all 7 model fields and 5 preset fields', async () => {
         const ctx = {
             extensionSettings: {
                 memory_graph: {},
@@ -236,30 +255,31 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
             eventTypes: { SETTINGS_UPDATED: 'settings_updated' },
             eventSource: { emit: jest.fn() },
         };
-        const registry = { notify: jest.fn() };
+        globalThis.Luker = { getContext: () => ctx };
+        const registry = await pluginRegistry();
 
-        expect(readSplitAuxiliaryModels(ctx)).toMatchObject({
+        expect(readSplitAuxiliaryModels(ctx, registry)).toMatchObject({
             splitEnabled: false,
             hasAnyOverride: false,
             overrideCount: 0,
             presetOverrideCount: 0,
         });
 
-        expect(updateSplitAuxiliaryModel('memoryExtract', 'Fast Flash', ctx, registry)).toBe(true);
-        expect(updateSplitAuxiliaryModel('memoryRecall', 'Recall Model', ctx, registry)).toBe(true);
-        expect(updateSplitAuxiliaryModel('memoryEmbedding', 'embed-uuid-1', ctx, registry)).toBe(true);
-        expect(updateSplitAuxiliaryModel('memoryRerank', 'rerank-uuid-1', ctx, registry)).toBe(true);
-        expect(updateSplitAuxiliaryModel('orchSubagent', 'Orch Helper', ctx, registry)).toBe(true);
-        expect(updateSplitAuxiliaryModel('searchAgent', 'Search Helper', ctx, registry)).toBe(true);
-        expect(updateSplitAuxiliaryModel('workbenchAi', 'WB Helper', ctx, registry)).toBe(true);
+        expect(await updateSplitAuxiliaryModel('memoryExtract', 'Fast Flash', ctx, registry)).toBe(true);
+        expect(await updateSplitAuxiliaryModel('memoryRecall', 'Recall Model', ctx, registry)).toBe(true);
+        expect(await updateSplitAuxiliaryModel('memoryEmbedding', 'embed-uuid-1', ctx, registry)).toBe(true);
+        expect(await updateSplitAuxiliaryModel('memoryRerank', 'rerank-uuid-1', ctx, registry)).toBe(true);
+        expect(await updateSplitAuxiliaryModel('orchSubagent', 'Orch Helper', ctx, registry)).toBe(true);
+        expect(await updateSplitAuxiliaryModel('searchAgent', 'Search Helper', ctx, registry)).toBe(true);
+        expect(await updateSplitAuxiliaryModel('workbenchAi', 'WB Helper', ctx, registry)).toBe(true);
 
-        expect(updateSplitAuxiliaryPreset('memoryExtract', 'Extract-Preset', ctx, registry)).toBe(true);
-        expect(updateSplitAuxiliaryPreset('memoryRecall', 'Recall-Preset', ctx, registry)).toBe(true);
-        expect(updateSplitAuxiliaryPreset('orchSubagent', 'Director-Custom', ctx, registry)).toBe(true);
-        expect(updateSplitAuxiliaryPreset('searchAgent', 'Search-Preset', ctx, registry)).toBe(true);
-        expect(updateSplitAuxiliaryPreset('workbenchAi', 'WB-Preset', ctx, registry)).toBe(true);
+        expect(await updateSplitAuxiliaryPreset('memoryExtract', 'Extract-Preset', ctx, registry)).toBe(true);
+        expect(await updateSplitAuxiliaryPreset('memoryRecall', 'Recall-Preset', ctx, registry)).toBe(true);
+        expect(await updateSplitAuxiliaryPreset('orchSubagent', 'Director-Custom', ctx, registry)).toBe(true);
+        expect(await updateSplitAuxiliaryPreset('searchAgent', 'Search-Preset', ctx, registry)).toBe(true);
+        expect(await updateSplitAuxiliaryPreset('workbenchAi', 'WB-Preset', ctx, registry)).toBe(true);
         // embed/rerank 槽位不支持预设写入
-        expect(updateSplitAuxiliaryPreset('memoryEmbedding', 'Nope', ctx, registry)).toBe(false);
+        expect(await updateSplitAuxiliaryPreset('memoryEmbedding', 'Nope', ctx, registry)).toBe(false);
 
         expect(ctx.extensionSettings.memory_graph.extractApiPresetName).toBe('Fast Flash');
         expect(ctx.extensionSettings.memory_graph.recallApiPresetName).toBe('Recall Model');
@@ -279,7 +299,7 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
         expect(ctx.eventSource.emit).toHaveBeenCalledWith('luker.orchestrator.config-changed');
 
         // When no explicit boolean is stored yet, any existing override auto-expands splitEnabled
-        const autoExpanded = readSplitAuxiliaryModels(ctx);
+        const autoExpanded = readSplitAuxiliaryModels(ctx, registry);
         expect(autoExpanded.splitEnabled).toBe(true);
         expect(autoExpanded.overrideCount).toBe(7);
         expect(autoExpanded.presetOverrideCount).toBe(5);
@@ -289,12 +309,15 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
             orchSubagent: 'Director-Custom',
             searchAgent: 'Search-Preset',
             workbenchAi: 'WB-Preset',
+            // Image Generation declares two preset-only slots of its own (left empty here)
+            sdIllustration: '',
+            sdProfileAgent: '',
         });
 
         // Explicit toggle persists in extension_settings.workbench.splitAuxiliaryModels
         expect(setSplitAuxiliaryEnabled(false, ctx, registry)).toBe(true);
         expect(ctx.extensionSettings.workbench.splitAuxiliaryModels).toBe(false);
-        expect(readSplitAuxiliaryModels(ctx).splitEnabled).toBe(false);
+        expect(readSplitAuxiliaryModels(ctx, registry).splitEnabled).toBe(false);
     });
 
     test('subscribe registers listeners for all four CONNECTION_PROFILE_* events', () => {
@@ -330,6 +353,14 @@ describe('workbench source-luker <-> connection-manager extension API seam', () 
 });
 
 describe('workbench API settings page', () => {
+    let declaredSlots = [];
+    beforeAll(async () => {
+        const prevLuker = globalThis.Luker;
+        globalThis.Luker = { getContext: () => ({ extensionSettings: { memory_graph: {}, orchestrator: {}, search_tools: {}, sd: { illustration: {} } } }) };
+        declaredSlots = listAiSlots(await pluginRegistry());
+        globalThis.Luker = prevLuker;
+    });
+
     function buildHarness({
         uiMode = 'simple',
         presets = ['Jailbreak-1', BUILTIN_PRESET_REFS.pluginOnly, 'Clean-2'],
@@ -396,6 +427,12 @@ describe('workbench API settings page', () => {
                     presetOverrideCount,
                     overrides: { ...overrides },
                     presetOverrides: { ...presetOverrides },
+                    // the slots the plugins declare, with this harness's values
+                    slots: declaredSlots.map(sl => ({
+                        ...sl,
+                        connection: sl.connection ? { ...sl.connection, value: overrides[sl.id] || '' } : null,
+                        preset: sl.preset ? { ...sl.preset, value: presetOverrides[sl.id] || '' } : null,
+                    })),
                 };
             }),
             setSplitAuxiliaryEnabled: jest.fn((next) => {
@@ -584,7 +621,8 @@ describe('workbench API settings page', () => {
         expect(app.setSplitAuxiliaryEnabled).toHaveBeenCalledWith(true);
         const splitPanel = page.el.querySelector('[data-split-panel="true"]');
         expect(splitPanel).not.toBeNull();
-        expect(splitPanel.querySelectorAll('[data-split-slot]')).toHaveLength(7);
+        // 7 model slots + Image Generation's 2 preset-only slots, all declared by the plugins
+        expect(splitPanel.querySelectorAll('[data-split-slot]')).toHaveLength(9);
 
         // Assign memoryExtract model & orchSubagent preset via split dropdowns
         const extractSelect = splitPanel.querySelector('[data-split-slot="memoryExtract"] select[data-split-field="model"]');
@@ -755,7 +793,7 @@ describe('connection-manager quick profile, probe-models & api-settings static c
     });
 
     test('api-settings.css uses only defined workbench/lens-shared color tokens (no --wb-ok)', () => {
-        const css = fs.readFileSync(path.join(REPO_ROOT, 'public/scripts/workbench/css/api-settings.css'), 'utf8');
+        const css = fs.readFileSync(path.join(REPO_ROOT, 'public/scripts/extensions/workbench/css/api-settings.css'), 'utf8');
         expect(css).not.toMatch(/--wb-ok(?:-soft)?\b/);
     });
 });

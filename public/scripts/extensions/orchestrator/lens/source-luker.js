@@ -28,6 +28,7 @@ import { getLoadedAnchorMap } from '../snapshot-cache.js';
 import { normalizeAnchorChatIndex } from '../anchors.js';
 import { invalidateSkillInventory } from '../skill-resolution.js';
 import { createProfileAccess, createPresetAccess, createSettingsAccess, persistHostSettings } from './source-write.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 
 const MODES = ['loop', 'director', 'agenda', 'spec', 'single'];
 const CHAT_EVENTS = ['CHAT_CHANGED', 'CHAT_DELETED', 'GROUP_CHAT_DELETED'];
@@ -280,7 +281,7 @@ export function createLukerSource(opts = {}) {
             settings.enabled = Boolean(value);
             await persistHostSettings(ctx);
             try { ctx?.eventSource?.emit?.(CONFIG_CHANGED_EVENT); } catch { /* 忽略事件派发异常 */ }
-            ctx?.workbench?.notify?.();
+            getWorkbenchApi(ctx)?.notify?.();
         },
 
         async setMode(mode, { smartDirectorPreset = false } = {}) {
@@ -297,7 +298,7 @@ export function createLukerSource(opts = {}) {
                     const currentId = String(settings.activePresetIds?.director || '');
                     const lib = settings.presetLibraries?.director || {};
                     if (!currentId || currentId === 'default' || currentId === 'default-full') {
-                        const preferredId = ctx?.extensionSettings?.memory_graph?.enabled ? 'default-full' : 'default';
+                        const preferredId = ctx?.getExtensionApi?.('memory-graph')?.isEnabled?.() ? 'default-full' : 'default';
                         if (lib[preferredId]) {
                             settings.activePresetIds.director = preferredId;
                         }
@@ -307,7 +308,7 @@ export function createLukerSource(opts = {}) {
             invalidateSkillInventory();
             await persistHostSettings(ctx);
             try { ctx?.eventSource?.emit?.(CONFIG_CHANGED_EVENT); } catch { /* 忽略事件派发异常 */ }
-            ctx?.workbench?.notify?.();
+            getWorkbenchApi(ctx)?.notify?.();
         },
     };
 }

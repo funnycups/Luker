@@ -19,8 +19,6 @@ import { confirmText, formField, openModal, selectInput } from '../panels/modal.
 import { openFilterDialog } from '../filter/filter-panel.js';
 import { FILTER_CHANGED_EVENT } from '../filter/filter-runtime.js';
 import { parseTagList } from '../filter/tag-filter.js';
-import { renderCustomPackSection } from '../../../../lens-shared/preset-pack-modal.js';
-import { PRESET_PACKS_CHANGED_EVENT, setActiveCustomPackId } from '../../../../lib/preset-pack.js';
 import {
     CADENCE_PRESETS,
     TECHNICAL_FIELDS,
@@ -62,6 +60,9 @@ import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../../../lib/builtin
 import { buildPluginGroupedPresetModel } from '../../../../lens-shared/preset-selectors.js';
 import { createGroupedPresetSelect, isGroupedPresetSelectActive } from '../../../../lens-shared/grouped-preset-select.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../../../lens-shared/preset-examples.js';
+import { getWorkbenchApi } from '../../../../lens-shared/workbench-api.js';
+
+const PRESET_PACKS_CHANGED_EVENT = () => getWorkbenchApi()?.presetPacks?.CHANGED_EVENT || 'workbench:unavailable';
 
 const REPAINT_KEYS = new Set(['recallMethod', 'ragUseRerank', 'ragUseQueryRewrite', 'recallInjectPosition']);
 const CUSTOM_MODAL_KEYS = [
@@ -121,12 +122,8 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
             return app.uiMode() === 'simple' ? 'simple' : 'advanced';
         }
         const ctx = globalThis.Luker?.getContext?.();
-        if (typeof ctx?.workbench?.getUiMode === 'function') {
-            return ctx.workbench.getUiMode() === 'advanced' ? 'advanced' : 'simple';
-        }
-        const stored = ctx?.extensionSettings?.workbench?.uiMode;
-        if (stored === 'simple' || stored === 'advanced') {
-            return stored;
+        if (typeof getWorkbenchApi(ctx)?.getUiMode === 'function') {
+            return getWorkbenchApi(ctx).getUiMode() === 'advanced' ? 'advanced' : 'simple';
         }
         return 'advanced';
     }
@@ -222,7 +219,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
     // 若未通过 app.uiMode 注入，则直接订阅工作台模式变更以实时重绘
     const unsubscribeWbMode = typeof app.uiMode === 'function'
         ? (() => {})
-        : (globalThis.Luker?.getContext?.()?.workbench?.subscribe?.(() => {
+        : (getWorkbenchApi()?.subscribe?.(() => {
             const nextMode = currentUiMode();
             if (nextMode !== lastPaintedMode && view) {
                 paint();
@@ -241,7 +238,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         }
     };
     globalThis.addEventListener?.(FILTER_CHANGED_EVENT, onTagFilterChanged);
-    globalThis.addEventListener?.(PRESET_PACKS_CHANGED_EVENT, onCustomPacksChanged);
+    globalThis.addEventListener?.(PRESET_PACKS_CHANGED_EVENT(), onCustomPacksChanged);
 
     function syncErrorBanner() {
         errorEl.textContent = lastError;
@@ -1253,7 +1250,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                     advanced: advanced || view?.advanced?.values,
                     scopeInfo: view?.advanced,
                 });
-                setActiveCustomPackId(globalThis.Luker?.getContext?.(), 'memory', '');
+                getWorkbenchApi()?.presetPacks?.clearActive?.('memory', globalThis.Luker?.getContext?.());
                 reload();
                 notifyDirtyIfChanged();
                 app.notify?.(i18nFormat('Switched to "${0}" and saved.', preset.title()));
@@ -1273,7 +1270,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
             paint();
             try {
                 await applyMemoryGenrePreset(choice.id, { source });
-                setActiveCustomPackId(globalThis.Luker?.getContext?.(), 'memory', '');
+                getWorkbenchApi()?.presetPacks?.clearActive?.('memory', globalThis.Luker?.getContext?.());
                 app.notify?.(i18nFormat('Switched to "${0}" and saved.', choice.name));
                 app.refresh?.();
             } catch (err) {
@@ -1574,7 +1571,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         const filterGroup = buildSimpleTagFilterSection();
 
         const customPacksGroup = h('section', { class: 'ml-aiset-group ml-settings-section', dataset: { settingsSection: 'simple-custom-packs' } },
-            renderCustomPackSection({
+            getWorkbenchApi()?.presetPacks?.renderCustomSection?.({
                 ctx: globalThis.Luker?.getContext?.() || null,
                 kind: 'memory',
                 hideEmptyHint: true,
@@ -1600,7 +1597,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
             h('span', { class: 'ml-simple-aux-text', text: auxText }),
             typeof source.settings?.openConnectionManager === 'function'
                 ? button(i18n('Configure background model'), () => {
-                    if (typeof globalThis.Luker?.getContext?.()?.workbench?.open !== 'function') {
+                    if (typeof getWorkbenchApi()?.open !== 'function') {
                         app.collapseHost?.();
                     }
                     source.settings.openConnectionManager();
@@ -1611,7 +1608,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
             if (typeof app.setUiMode === 'function') {
                 app.setUiMode('advanced');
             } else {
-                globalThis.Luker?.getContext?.()?.workbench?.setUiMode?.('advanced');
+                getWorkbenchApi()?.setUiMode?.('advanced');
             }
             paint();
         }, { className: 'ml-btn-ghost ml-btn-sm' });
@@ -1705,7 +1702,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
             unsubscribeSettings();
             unsubscribeWbMode();
             globalThis.removeEventListener?.(FILTER_CHANGED_EVENT, onTagFilterChanged);
-            globalThis.removeEventListener?.(PRESET_PACKS_CHANGED_EVENT, onCustomPacksChanged);
+            globalThis.removeEventListener?.(PRESET_PACKS_CHANGED_EVENT(), onCustomPacksChanged);
         },
     };
 }

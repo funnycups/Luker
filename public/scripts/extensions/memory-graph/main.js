@@ -160,6 +160,8 @@ import {
 import { __recordInjectedNodeIds } from './external-api.js';
 import { escapeHtml } from '../../lib/html-escape.js';
 import { createAbortError, isAbortError, isAbortSignalLike, linkAbortSignals, throwIfAborted } from '../../lib/abort-utils.js';
+import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
+import { notifyMemorySettingsChanged } from './settings-events.js';
 
 const CHAT_STATE_NAMESPACE = MODULE_NAME;
 const META_NAMESPACE = floorStateAdapterConstants.META_NAMESPACE;
@@ -9591,7 +9593,7 @@ export function getRebuildableLatestSeq(context, settings = getSettings()) {
 
 /** Routes to Workbench AI iteration for the chat memory graph. */
 export function openMemoryGraphStudio(context = getContext()) {
-    const wb = context?.workbench || getContext()?.workbench;
+    const wb = getWorkbenchApi(context);
     if (typeof wb?.open !== 'function') {
         notifyError(i18n('Workbench is unavailable.'));
         return Promise.resolve(null);
@@ -9611,14 +9613,6 @@ const MEMORY_SETTING_RULES = {
             invalidateLatestRecallSnapshot();
             syncGenerationVisibleHistoryRuntimeRegexScripts();
             void syncMemoryLorebookActivation(getContext(), settings);
-            // 同步扩展抽屉的启用复选框状态，并通知工作台刷新已启用功能列表
-            if (typeof document !== 'undefined') {
-                const drawerToggle = document.getElementById('memory_graph_drawer_enabled');
-                if (drawerToggle) {
-                    drawerToggle.checked = Boolean(settings.enabled);
-                }
-            }
-            getContext()?.workbench?.notify?.();
             if (settings.enabled) {
                 if (lastMemoryStatusDisabled) {
                     updateUiStatus('');
@@ -9658,6 +9652,9 @@ const MEMORY_SETTING_RULES = {
     requestLlmPresetName: plainPreset,
 };
 
+/** Keys `setMemorySetting` accepts (the drawer-level settings). */
+export const MEMORY_SETTING_KEYS = Object.freeze(Object.keys(MEMORY_SETTING_RULES));
+
 /** Writes one drawer-level setting with the side effects of its native control. */
 export function setMemorySetting(key, value) {
     const rule = MEMORY_SETTING_RULES[key];
@@ -9668,6 +9665,7 @@ export function setMemorySetting(key, value) {
     if (rule.projection) void syncPersistentProjectionForCurrentChat(getContext());
     rule.after?.(settings);
     saveSettingsDebounced();
+    notifyMemorySettingsChanged();
     return settings[key];
 }
 
@@ -9726,6 +9724,7 @@ export async function saveMemoryAdvancedSettings(context, values, scope, expecte
         }
     }
     syncGenerationVisibleHistoryRuntimeRegexScripts();
+    notifyMemorySettingsChanged();
 }
 
 export async function clearMemoryAdvancedOverride(context, expectedAvatar) {
@@ -9737,6 +9736,7 @@ export async function clearMemoryAdvancedOverride(context, expectedAvatar) {
     }
     syncGenerationVisibleHistoryRuntimeRegexScripts();
     invalidateLatestRecallSnapshot();
+    notifyMemorySettingsChanged();
 }
 
 
@@ -10264,7 +10264,7 @@ export async function runFillGraph(context, settings = getSettings()) {
 
 /** Routes to Workbench AI iteration for Memory Graph configuration. */
 export function openMemoryConfigStudio(context = getContext(), _settings = getSettings()) {
-    const wb = context?.workbench || getContext()?.workbench;
+    const wb = getWorkbenchApi(context);
     if (typeof wb?.open !== 'function') {
         notifyError(i18n('Workbench is unavailable.'));
         return Promise.resolve(null);
@@ -10446,40 +10446,13 @@ export async function applyRawGraphJson(context, raw, base) {
 }
 
 function ensureUi() {
-    if (typeof jQuery !== 'function' || typeof document === 'undefined') {
+    if (typeof document === 'undefined') {
         return;
     }
-    const host = jQuery('#extensions_settings2');
-    if (!host.length || jQuery(`#${UI_BLOCK_ID}`).length) {
-        return;
-    }
-    // 零死锁抽屉：保留 1 行启用总开关 + 直达专注视图按钮，关闭时可随时从抽屉重新开启并同步工作台
-    const enableCheckbox = jQuery('<input type="checkbox" id="memory_graph_drawer_enabled">')
-        .prop('checked', Boolean(getSettings().enabled))
-        .on('change', function () {
-            setMemorySetting('enabled', Boolean(this.checked));
-        });
-    const enableRow = jQuery('<label class="checkbox_label" for="memory_graph_drawer_enabled">')
-        .append(enableCheckbox, jQuery('<span>').text(i18n('Enable Memory Graph')));
-    const block = jQuery(`<div id="${UI_BLOCK_ID}" class="extension_settings">`)
-        .append(
-            jQuery('<div class="inline-drawer">').append(
-                jQuery('<div class="inline-drawer-toggle inline-drawer-header">').append(
-                    jQuery('<b>').text(i18n('Memory')),
-                    jQuery('<div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>'),
-                ),
-                jQuery('<div class="inline-drawer-content">').append(
-                    enableRow,
-                    jQuery('<p class="opacity70p">').text(i18n('Automatically extract and recall long-term story facts. Open Memory Graph to pick a genre template, view graphs, or adjust settings.')),
-                    jQuery('<button type="button" class="menu_button">')
-                        .text(i18n('Open Memory Graph'))
-                        .on('click', () => {
-                            void getContext()?.workbench?.open?.({ ws: 'memory', chrome: 'focused' });
-                        }),
-                ),
-            ),
-        );
-    host.append(block);
+    // 设置界面由声明驱动：工作台可用时注册进工作台并在抽屉保留一行入口，否则在抽屉渲染完整原生设置
+    import('./settings-def.js')
+        .then(({ mountMemorySettings }) => mountMemorySettings(UI_BLOCK_ID))
+        .catch(err => console.error(`[${MODULE_NAME}] Failed to mount settings`, err));
 }
 
 /**

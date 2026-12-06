@@ -1,64 +1,44 @@
-import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
+//
+// Search Tools settings: one declaration (lens-shared/settings-schema) that is
+// registered with the Workbench, or rendered natively in the Extensions drawer
+// when the Workbench is unavailable. Covers every setting: switches, search
+// engine and its options, API key, background model, shared lorebook
+// injection, run panel and agent prompt; runtime problems (function calling,
+// post-processing, built-in web search) show as fix buttons with a live
+// description. The stored-entries dialog is kept as before.
+
+import { BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
+import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
+import { createExternalFieldFocuser, summaryModelToLines } from '../../lens-shared/behavior-summary.js';
+import { openBuiltinPresetViewer } from '../../lens-shared/preset-examples.js';
 import { confirmDialog } from '../../lens-shared/ui.js';
-import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
-import { buildPluginGroupedPresetModel, getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
-import {
-    destroyGroupedPresetSelect,
-    enhanceGroupedPresetSelect,
-    isGroupedPresetSelectActive,
-    syncGroupedPresetSelect,
-} from '../../lens-shared/grouped-preset-select.js';
-import { normalizeToolCallRetryMax } from '/scripts/lib/iter-tool-calling.js';
-import { createExternalFieldFocuser, mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
+import { createEmitter } from '../../lens-shared/settings-schema/core.js';
+import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
+import { restoreObjectInPlace } from '../../lens-shared/model/settings-backup.js';
+import { clampInt, deepStripSecrets, isPlainObject } from '../../lens-shared/model/pack-utils.js';
+import { createPresetRefCollector, sanitizeFeaturePresetRef } from '../../lens-shared/model/preset-refs.js';
 import { buildSearchToolsLorebookSummary, buildSearchToolsMainSummary } from './behavior-summary-models.js';
-import {
-    SEARCH_SIMPLE_PRESETS,
-    applySearchSimplePreset,
-    matchSearchSimplePreset,
-} from './simple-presets.js';
+import { SEARCH_PROVIDERS } from './providers.js';
+import { applySearchTier, detectSearchTier } from './simple-presets.js';
 
 const GEMINI_CHAT_COMPLETION_SOURCES = new Set(['makersuite', 'vertexai']);
-
-const MAIN_SUMMARY_FIELDS = Object.freeze({
-    enabled: { selector: '#search_tools_enabled', highlight: '.checkbox_label' },
-    preRequestEnabled: { selector: '#search_tools_pre_request_enabled', highlight: '.checkbox_label' },
-    provider: '#search_tools_provider',
-    searxngBaseUrl: '#search_tools_field_baseUrl',
-    defaultMaxResults: '#search_tools_default_max_results',
-    defaultVisitMaxChars: '#search_tools_default_visit_max_chars',
-    agentApiPresetName: '#search_tools_agent_api_preset_name',
-    agentPresetName: '#search_tools_agent_preset_name',
-    includeWorldInfoWithPreset: { selector: '#search_tools_include_world_info_with_preset', highlight: '.checkbox_label' },
-    toolCallRetryMax: '#search_tools_tool_call_retry_max',
-    agentSystemPrompt: '#search_tools_agent_system_prompt',
-});
-
-const LOREBOOK_SUMMARY_FIELDS = Object.freeze({
-    enabled: { selector: '#search_tools_enabled', highlight: '.checkbox_label' },
-    preRequestEnabled: { selector: '#search_tools_pre_request_enabled', highlight: '.checkbox_label' },
-    lorebookPosition: '#search_tools_lorebook_position',
-    lorebookDepth: { selector: '#search_tools_lorebook_depth', highlight: '#search_tools_lorebook_depth_block' },
-    lorebookRole: { selector: '#search_tools_lorebook_role', highlight: '#search_tools_lorebook_role_block' },
-    lorebookEntryOrder: '#search_tools_lorebook_entry_order',
-});
+const VALID_PROVIDER_ID_RE = /^[a-z0-9_-]{1,40}$/i;
+const VALID_SAFE_SEARCH = new Set(['off', 'moderate', 'strict']);
+const VALID_PACK_PROVIDERS = new Set(['ddg', 'tavily', 'serper', 'brave', 'searxng', 'jina', 'custom']);
 
 export function createSearchToolsSettingsUi(deps) {
     const {
         DEFAULT_SETTINGS,
         MODULE_NAME,
-        STATUS_ID,
-        STYLE_ID,
         UI_BLOCK_ID,
         clampInteger,
         ensureSharedLorebook,
         escapeHtml,
-        extension_prompt_roles,
         getAvailableSearchProviders,
-        getConnectionProfileOptions,
         getContext,
-        getOpenAIPresetOptions,
         getProviderDefinition,
-        getProviderSettings,
         getSettings,
         hasConfiguredSecret,
         i18n,
@@ -81,43 +61,21 @@ export function createSearchToolsSettingsUi(deps) {
         world_info_position,
     } = deps;
 
-    // 兼容未注入 i18nFormat 的极简单测上下文
     const i18nFormat = typeof rawI18nFormat === 'function'
         ? rawI18nFormat
         : (template, ...values) => String(i18n(template) ?? '').replace(/\$\{(\d+)\}/g, (_, idx) => String(values[Number(idx)] ?? ''));
-
+    const T = (text) => () => i18n(text);
     const externalFieldFocuser = createExternalFieldFocuser();
+    const emitter = createEmitter();
+    let statusText = '';
+    let mounted = null;
 
-    // 解析当前全局界面模式：宿主接入工作台时默认奶人版；
-    // 无工作台上下文的旧单测环境回落为高级版以保持完整控件可见。
-    function resolveUiMode(context = getContext()) {
-        if (typeof context?.workbench?.getUiMode === 'function') {
-            return context.workbench.getUiMode() === 'advanced' ? 'advanced' : 'simple';
-        }
-        const storedMode = context?.extensionSettings?.workbench?.uiMode;
-        if (storedMode === 'simple' || storedMode === 'advanced') {
-            return storedMode;
-        }
-        if (context?.workbench) {
-            return 'simple';
-        }
-        return 'advanced';
-    }
-
-    // 通过 Luker 上下文只读聊天补全配置，严禁直接 import openai.js
     function readChatCompletionRuntime(context = getContext()) {
         const chatSettings = context?.chatCompletionSettings;
         const hasChatSettings = Boolean(chatSettings && typeof chatSettings === 'object');
         const rawMainApi = typeof context?.mainApi === 'string' ? context.mainApi.trim() : undefined;
         if (!hasChatSettings) {
-            return {
-                hasChatSettings: false,
-                mainApi: rawMainApi,
-                chatCompletionSource: '',
-                functionCallingEnabled: undefined,
-                promptPostProcessing: undefined,
-                nativeWebSearchEnabled: undefined,
-            };
+            return { hasChatSettings: false, mainApi: rawMainApi, chatCompletionSource: '', functionCallingEnabled: undefined, promptPostProcessing: undefined, nativeWebSearchEnabled: undefined };
         }
         return {
             hasChatSettings: true,
@@ -129,573 +87,63 @@ export function createSearchToolsSettingsUi(deps) {
         };
     }
 
-    // Toggle the depth/role input blocks based on the current position
-    // select — these settings only apply when position === atDepth
-    // (`applyManagedEntriesToLorebook` writes them unconditionally to
-    // the entry, but the ST world-info engine ignores non-atDepth entries'
-    // depth/role at inject time). Showing the fields for other positions
-    // implied they had an effect. Root-scoped so the helper works from
-    // both the init hydrate step and the position change handler.
-    function updateLorebookPositionVisibility(root) {
-        const positionVal = Number(root.find('#search_tools_lorebook_position').val());
-        const isAtDepth = positionVal === Number(world_info_position.atDepth);
-        root.find('#search_tools_lorebook_depth_block').toggle(isAtDepth);
-        root.find('#search_tools_lorebook_role_block').toggle(isAtDepth);
+    /** Runtime problems that stop the main model from using the search tools. */
+    function runtimeProblems() {
+        const settings = getSettings();
+        if (!settings.enabled) return {};
+        const runtime = readChatCompletionRuntime();
+        const mainApi = typeof runtime.mainApi === 'string' ? runtime.mainApi.trim().toLowerCase() : '';
+        const nonChat = Boolean(mainApi) && mainApi !== 'openai';
+        return {
+            nonChat,
+            functionCallingOff: !nonChat && runtime.functionCallingEnabled === false,
+            singlePostProcessing: !nonChat && String(runtime.promptPostProcessing || '').toLowerCase() === 'single',
+            nativeWebSearch: !nonChat && runtime.nativeWebSearchEnabled === true && !GEMINI_CHAT_COMPLETION_SOURCES.has(runtime.chatCompletionSource.toLowerCase()),
+        };
     }
 
-    function renderSearchProviderOptions(selectedProvider = '') {
-        const selected = normalizeProvider(selectedProvider);
-        return getAvailableSearchProviders()
-            .map(provider => `<option value="${escapeHtml(provider.id)}"${provider.id === selected ? ' selected' : ''}>${escapeHtml(i18n(provider.label))}</option>`)
-            .join('');
+    function triggerInput(id, value) {
+        if (typeof document === 'undefined') return;
+        const el = document.getElementById(id);
+        if (!el || el.type !== 'checkbox') return;
+        el.checked = value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
     }
 
-    function renderProviderField(field, value) {
-        const id = `search_tools_field_${field.key}`;
-        const label = escapeHtml(i18n(field.label));
-        if (field.type === 'select') {
-            const options = field.options
-                .map(([optionValue, optionLabel]) => `<option value="${escapeHtml(optionValue)}"${optionValue === value ? ' selected' : ''}>${escapeHtml(i18n(optionLabel))}</option>`)
-                .join('');
-            return `<label for="${id}">${label}</label>
-        <select id="${id}" class="text_pole" data-provider-field="${escapeHtml(field.key)}" data-field-type="select">
-            ${options}
-        </select>`;
-        }
-        if (field.type === 'text') {
-            return `<label for="${id}">${label}</label>
-        <input id="${id}" class="text_pole" type="text" data-provider-field="${escapeHtml(field.key)}" data-field-type="text" placeholder="${escapeHtml(field.placeholder || '')}" value="${escapeHtml(value || '')}" />`;
-        }
-        if (field.type === 'number') {
-            return `<label for="${id}">${label}</label>
-        <input id="${id}" class="text_pole" type="number" min="${field.min ?? 0}" max="${field.max ?? 0}" data-provider-field="${escapeHtml(field.key)}" data-field-type="number" value="${escapeHtml(String(value ?? ''))}" />`;
-        }
-        return `<label class="checkbox_label"><input id="${id}" type="checkbox" data-provider-field="${escapeHtml(field.key)}" data-field-type="checkbox"${value ? ' checked' : ''} />${label}</label>`;
-    }
-
-    function buildProviderSettingsPanelHtml(settings = getSettings(), uiMode = resolveUiMode()) {
-        const definition = getProviderDefinition(normalizeProvider(settings.provider));
-        const config = getProviderSettings(settings, definition.id);
-        const parts = [];
-        if (definition.secretKey) {
-            const hasApiKey = hasConfiguredSecret(definition.secretKey);
-            parts.push(`
-        <label>${escapeHtml(i18n('API key'))}</label>
-        <div class="flex-container alignitemscenter">
-            <span class="text_muted">${escapeHtml(i18n(hasApiKey ? 'Configured' : 'Not configured'))}</span>
-            <div class="menu_button menu_button_small manage-api-keys" data-key="${escapeHtml(definition.secretKey)}">${escapeHtml(i18n('Manage API key'))}</div>
-        </div>`);
-        }
-        // 奶人版下仅展开自托管 SearXNG 必需的实例地址，隐藏其余引擎细粒度调参
-        const visibleFields = uiMode === 'simple'
-            ? definition.fields.filter(field => definition.id === 'searxng' && field.key === 'baseUrl')
-            : definition.fields;
-        for (const field of visibleFields) {
-            parts.push(renderProviderField(field, config[field.key]));
-        }
-        return parts.join('\n');
-    }
-
-    function refreshProviderSettingsUi(root, settings = getSettings(), uiMode = resolveUiMode()) {
-        root.find('#search_tools_provider').html(renderSearchProviderOptions(settings.provider));
-        root.find('#search_tools_provider_settings').html(buildProviderSettingsPanelHtml(settings, uiMode));
-    }
-
-    // 渲染奶人版 3 档大白话预设卡片；仅选中高质量搜索（pro-key）时展露 1 个 API Key 配置按钮
-    function renderSimplePresetsPanel(root, settings = getSettings()) {
-        const cardsHost = root.find('#search_tools_simple_presets');
-        const keyHost = root.find('#search_tools_simple_key_row');
-        if (!cardsHost?.length) {
-            return;
-        }
-        const activeId = matchSearchSimplePreset(settings);
-        const cardsHtml = SEARCH_SIMPLE_PRESETS.map((preset) => {
-            const active = preset.id === activeId;
-            const badgeText = preset.badge ? preset.badge() : '';
-            const badgeClass = preset.badgeTone === 'ok'
-                ? 'luker-st-badge-ok'
-                : (preset.badgeTone === 'warn' ? 'luker-st-badge-warn' : 'luker-st-badge-neutral');
-            return `
-<button type="button" class="luker-st-preset-card${active ? ' is-active' : ''}" data-search-preset="${escapeHtml(preset.id)}" aria-pressed="${active ? 'true' : 'false'}">
-    <div class="luker-st-preset-head">
-        <span class="luker-st-preset-title">${escapeHtml(preset.title())}</span>
-        <span class="luker-st-preset-badges">
-            ${active ? `<span class="luker-st-badge luker-st-badge-active">${escapeHtml(i18n('Active'))}</span>` : ''}
-            ${badgeText ? `<span class="luker-st-badge ${badgeClass}">${escapeHtml(badgeText)}</span>` : ''}
-        </span>
-    </div>
-    <div class="luker-st-preset-desc">${escapeHtml(preset.desc())}</div>
-</button>`;
-        }).join('\n');
-        cardsHost.html(cardsHtml);
-
-        if (keyHost?.length) {
-            const activePreset = SEARCH_SIMPLE_PRESETS.find(item => item.id === activeId);
-            if (activePreset?.secretKey) {
-                const configured = hasConfiguredSecret(activePreset.secretKey);
-                keyHost.html(`
-<span class="text_muted">${escapeHtml(i18n(configured ? 'Configured' : 'Not configured'))}</span>
-<div class="menu_button menu_button_small manage-api-keys" data-key="${escapeHtml(activePreset.secretKey)}">${escapeHtml(i18n('Configure search API key'))}</div>`);
-                keyHost.toggle(true);
-            } else {
-                keyHost.html('');
-                keyHost.toggle(false);
-            }
-        }
-    }
-
-    // 渲染实时状态检测条与一键修复按钮（奶人版仅在冲突/未填 Key/后处理阻塞/自定义配置时亮起）
-    function renderDiagnosticsBar(root, settings = getSettings(), uiMode = resolveUiMode()) {
-        const container = root.find('#search_tools_diagnostics');
-        if (!container?.length) {
-            return;
-        }
-        const isSimple = uiMode === 'simple';
-        const activePresetId = isSimple ? matchSearchSimplePreset(settings) : '';
-
-        if (!settings.enabled) {
-            if (isSimple && activePresetId === '') {
-                container.html(`
-<div class="luker-st-diag luker-st-diag-info">
-    <div class="luker-st-diag-text">${escapeHtml(i18n('Currently using a custom Advanced Edition setup. Click any preset above to switch with one click.'))}</div>
-</div>`);
-                container.toggle(true);
-                return;
-            }
-            container.html('');
-            container.toggle(false);
-            return;
-        }
-
+    function summaryState() {
+        const settings = getSettings();
         const context = getContext();
         const runtime = readChatCompletionRuntime(context);
-        const items = [];
-        const normalizedMainApi = typeof runtime.mainApi === 'string' ? runtime.mainApi.trim().toLowerCase() : '';
-        const nonChatCompletionApi = Boolean(normalizedMainApi) && normalizedMainApi !== 'openai';
-        const functionCallingOff = !nonChatCompletionApi && runtime.functionCallingEnabled === false;
-        const singlePostProcessing = !nonChatCompletionApi && String(runtime.promptPostProcessing || '').toLowerCase() === 'single';
-        const nativeWebSearchConflict = !nonChatCompletionApi
-            && runtime.nativeWebSearchEnabled === true
-            && !GEMINI_CHAT_COMPLETION_SOURCES.has(runtime.chatCompletionSource.toLowerCase());
-
-        if (nonChatCompletionApi) {
-            items.push(`
-<div class="luker-st-diag luker-st-diag-danger">
-    <div class="luker-st-diag-text">${escapeHtml(i18n('Current API is not Chat Completion — switch to Chat Completion API so the main model can call web search tools.'))}</div>
-</div>`);
-        }
-        if (functionCallingOff) {
-            items.push(`
-<div class="luker-st-diag luker-st-diag-danger">
-    <div class="luker-st-diag-text">${escapeHtml(i18n('Function calling is disabled in Chat Completion settings — the main model cannot see or invoke web search tools until it is enabled.'))}</div>
-    <div class="luker-st-diag-actions">
-        <button type="button" id="search_tools_fix_function_calling" class="menu_button menu_button_small">${escapeHtml(i18n('Enable function calling'))}</button>
-    </div>
-</div>`);
-        }
-        if (singlePostProcessing) {
-            items.push(`
-<div class="luker-st-diag luker-st-diag-danger">
-    <div class="luker-st-diag-text">${escapeHtml(i18n('Prompt post-processing is set to "Single user message", which disables tool calling — switch it to None or Merge consecutive roles in API settings.'))}</div>
-    <div class="luker-st-diag-actions">
-        <button type="button" id="search_tools_locate_post_processing" class="menu_button menu_button_small">${escapeHtml(i18n('Open prompt post-processing setting'))}</button>
-    </div>
-</div>`);
-        }
-        if (nativeWebSearchConflict) {
-            items.push(`
-<div class="luker-st-diag luker-st-diag-warn">
-    <div class="luker-st-diag-text">${escapeHtml(i18n('Model built-in web search is also enabled — this may cause duplicate web searches and extra fees.'))}</div>
-    <div class="luker-st-diag-actions">
-        <button type="button" id="search_tools_fix_native_web_search" class="menu_button menu_button_small">${escapeHtml(i18n('Disable model built-in web search'))}</button>
-    </div>
-</div>`);
-        }
-        if (isSimple && activePresetId === 'pro-key' && !hasConfiguredSecret('api_key_tavily')) {
-            items.push(`
-<div class="luker-st-diag luker-st-diag-warn">
-    <div class="luker-st-diag-text">${escapeHtml(i18n('Search API key is not configured yet — click the button above to add it before searching.'))}</div>
-</div>`);
-        }
-        if (isSimple && activePresetId === '') {
-            items.push(`
-<div class="luker-st-diag luker-st-diag-info">
-    <div class="luker-st-diag-text">${escapeHtml(i18n('Currently using a custom Advanced Edition setup. Click any preset above to switch with one click.'))}</div>
-</div>`);
-        }
-
-        if (items.length > 0) {
-            container.html(items.join('\n'));
-            container.toggle(true);
-            return;
-        }
-
-        container.html('');
-        container.toggle(false);
+        const provider = normalizeProvider(settings.provider);
+        const definition = getProviderDefinition(provider);
+        const cmState = context?.getExtensionApi?.('connection-manager')?.getState?.() || {};
+        return {
+            ...settings,
+            provider,
+            providerLabel: i18n(definition.label),
+            hasApiKey: definition.secretKey ? hasConfiguredSecret(definition.secretKey) : true,
+            baseUrl: settings.providers?.[provider]?.baseUrl,
+            globalAuxiliaryProfile: cmState.auxiliaryProfile || '',
+            globalAuxiliaryPreset: cmState.auxiliaryPreset || '',
+            presets: context?.getPresetManager?.('openai')?.getAllPresets?.() || null,
+            mainApi: runtime.mainApi,
+            chatCompletionSource: runtime.chatCompletionSource,
+            functionCallingEnabled: runtime.functionCallingEnabled,
+            promptPostProcessing: runtime.promptPostProcessing,
+            nativeWebSearchEnabled: runtime.nativeWebSearchEnabled,
+            positions: world_info_position,
+            uiMode: 'advanced',
+            i18n,
+        };
     }
 
-    function renderSettingsBlock() {
-        return `
-<div id="${UI_BLOCK_ID}" class="inline-drawer">
-    <div class="inline-drawer-toggle inline-drawer-header">
-        <b>${escapeHtml(i18n('Search Tools'))}</b>
-        <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-    </div>
-    <div class="inline-drawer-content">
-        <div id="search_tools_simple_panel" class="luker-st-simple-panel" style="display: none;">
-            <div id="search_tools_simple_presets" class="luker-st-preset-grid"></div>
-            <div id="search_tools_simple_key_row" class="luker-st-simple-key-row" style="display: none;"></div>
-        </div>
-        <div class="search-tools-advanced-only">
-            <label class="checkbox_label">
-                <input id="search_tools_enabled" type="checkbox" />
-                <span id="search_tools_enabled_label">${escapeHtml(i18n('Expose tools to main model'))}</span>
-            </label>
-        </div>
-        <div id="search_tools_diagnostics" class="luker-st-diagnostics" style="display: none;"></div>
-        <div id="search_tools_simple_footer" class="luker-st-simple-footer" style="display: none;">
-            <span class="text_muted">${escapeHtml(i18n('Need self-hosted SearXNG, all 9 search engines, or pre-request lorebook research?'))}</span>
-            <button type="button" id="search_tools_switch_advanced" class="menu_button menu_button_small">${escapeHtml(i18n('Switch to Advanced Edition'))}</button>
-        </div>
-        <div class="search-tools-advanced-only">
-            <label id="search_tools_provider_label" for="search_tools_provider">${escapeHtml(i18n('Search provider'))}</label>
-            <select id="search_tools_provider" class="text_pole"></select>
-            <div id="search_tools_provider_settings"></div>
-            <label class="checkbox_label">
-                <input id="search_tools_pre_request_enabled" type="checkbox" />
-                ${escapeHtml(i18n('Run pre-request search agent'))}
-            </label>
-            <label for="search_tools_default_max_results">${escapeHtml(i18n('Default max search results'))}</label>
-            <input id="search_tools_default_max_results" class="text_pole" type="number" min="1" max="20" step="1" />
-            <label for="search_tools_default_visit_max_chars">${escapeHtml(i18n('Default page excerpt max chars (0 = no truncation)'))}</label>
-            <input id="search_tools_default_visit_max_chars" class="text_pole" type="number" min="0" max="50000" step="100" />
-            <label for="search_tools_agent_api_preset_name">${escapeHtml(i18n('Agent API preset (Connection profile)'))}</label>
-            <select id="search_tools_agent_api_preset_name" class="text_pole"></select>
-            <label for="search_tools_agent_preset_name">${escapeHtml(i18n('Agent preset (params + prompt)'))}</label>
-            <select id="search_tools_agent_preset_name" class="text_pole"></select>
-            <div class="flex-container" style="margin-top: 6px;">
-                <div class="menu_button menu_button_small" id="search_tools_view_builtin_preset">${escapeHtml(i18n('View built-in plugin-only'))}</div>
-                <div class="menu_button menu_button_small" id="search_tools_derive_preset">${escapeHtml(i18n('Derive from an existing preset'))}</div>
-            </div>
-            <label class="checkbox_label">
-                <input id="search_tools_include_world_info_with_preset" type="checkbox" />
-                ${escapeHtml(i18n('Include world info'))}
-            </label>
-            <label for="search_tools_tool_call_retry_max">${escapeHtml(i18n('Tool call retry count'))}</label>
-            <input id="search_tools_tool_call_retry_max" class="text_pole" type="number" min="0" step="1" />
-            <label for="search_tools_lorebook_position">${escapeHtml(i18n('Injection position'))}</label>
-            <select id="search_tools_lorebook_position" class="text_pole">
-                <option value="${world_info_position.before}">${escapeHtml(i18n('Before Character Definitions'))}</option>
-                <option value="${world_info_position.after}">${escapeHtml(i18n('After Character Definitions'))}</option>
-                <option value="${world_info_position.ANTop}">${escapeHtml(i18n('Before Author\'s Note'))}</option>
-                <option value="${world_info_position.ANBottom}">${escapeHtml(i18n('After Author\'s Note'))}</option>
-                <option value="${world_info_position.EMTop}">${escapeHtml(i18n('Before Example Messages'))}</option>
-                <option value="${world_info_position.EMBottom}">${escapeHtml(i18n('After Example Messages'))}</option>
-                <option value="${world_info_position.atDepth}">${escapeHtml(i18n('At Chat Depth'))}</option>
-            </select>
-            <div id="search_tools_lorebook_depth_block" style="display:none">
-                <label for="search_tools_lorebook_depth">${escapeHtml(i18n('Injection depth'))}</label>
-                <input id="search_tools_lorebook_depth" class="text_pole" type="number" min="0" max="9999" step="1" />
-            </div>
-            <div id="search_tools_lorebook_role_block" style="display:none">
-                <label for="search_tools_lorebook_role">${escapeHtml(i18n('Injection role'))}</label>
-                <select id="search_tools_lorebook_role" class="text_pole">
-                    <option value="${extension_prompt_roles.SYSTEM}">${escapeHtml(i18n('System'))}</option>
-                    <option value="${extension_prompt_roles.USER}">${escapeHtml(i18n('User'))}</option>
-                    <option value="${extension_prompt_roles.ASSISTANT}">${escapeHtml(i18n('Assistant'))}</option>
-                </select>
-            </div>
-            <label for="search_tools_lorebook_entry_order">${escapeHtml(i18n('Injection order'))}</label>
-            <input id="search_tools_lorebook_entry_order" class="text_pole" type="number" min="0" max="20000" step="1" />
-            <label for="search_tools_agent_system_prompt">${escapeHtml(i18n('Agent system prompt'))}</label>
-            <textarea id="search_tools_agent_system_prompt" class="text_pole" rows="12"></textarea>
-            <div class="flex-container">
-                <div id="search_tools_reset_agent_prompt" class="menu_button menu_button_small">${escapeHtml(i18n('Reset agent prompt'))}</div>
-            </div>
-            <div class="flex-container" style="margin-top: 8px;">
-                <div id="search_tools_manage_entries" class="menu_button menu_button_small">${escapeHtml(i18n('Manage stored search entries'))}</div>
-            </div>
-            <hr />
-            <label class="checkbox_label">
-                <input id="search_tools_dock_auto_open" type="checkbox" />
-                ${escapeHtml(i18n('Open automatically on run'))}
-            </label>
-            <label for="search_tools_dock_default_size">${escapeHtml(i18n('Run panel default size'))}</label>
-            <select id="search_tools_dock_default_size" class="text_pole">
-                <option value="small">${escapeHtml(i18n('Small window'))}</option>
-                <option value="large">${escapeHtml(i18n('Large window'))}</option>
-            </select>
-            <div class="flex-container" style="margin-top: 8px;">
-                <div id="search_tools_show_run_panel" class="menu_button menu_button_small">${escapeHtml(i18n('Show search run panel'))}</div>
-            </div>
-            <div id="${STATUS_ID}" class="wide100p text_muted" style="margin-top: 8px;"></div>
-        </div>
-    </div>
-</div>`;
-    }
+    const summaryText = (builder) => () => summaryModelToLines(builder(summaryState())).join('\n\n');
 
-    function ensureStyles() {
-        if (jQuery(`#${STYLE_ID}`).length) {
-            return;
-        }
-
-        jQuery('head').append(`
-<style id="${STYLE_ID}">
-#${UI_BLOCK_ID} .menu_button,
-#${UI_BLOCK_ID} .menu_button_small {
-    display: inline-flex;
-    width: auto;
-    min-width: max-content;
-    white-space: nowrap;
-    word-break: keep-all;
-    writing-mode: horizontal-tb;
-    text-orientation: mixed;
-    align-items: center;
-    justify-content: center;
-}
-#${UI_BLOCK_ID} .luker-st-diagnostics {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin: 6px 0 8px;
-}
-#${UI_BLOCK_ID} .luker-st-diag {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 8px 10px;
-    border-radius: 6px;
-    border: 1px solid var(--SmartThemeBorderColor);
-    font-size: 0.9em;
-    line-height: 1.45;
-}
-#${UI_BLOCK_ID} .luker-st-diag-danger {
-    border-color: var(--fullred, #d9534f);
-    background: color-mix(in srgb, var(--fullred, #d9534f) 12%, transparent);
-}
-#${UI_BLOCK_ID} .luker-st-diag-warn {
-    border-color: #d99b26;
-    background: color-mix(in srgb, #d99b26 12%, transparent);
-}
-#${UI_BLOCK_ID} .luker-st-diag-info {
-    border-color: var(--SmartThemeBorderColor);
-    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 45%, transparent);
-}
-#${UI_BLOCK_ID} .luker-st-diag-ok {
-    border-color: color-mix(in srgb, var(--SmartThemeQuoteColor, #4caf50) 45%, var(--SmartThemeBorderColor));
-    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #4caf50) 8%, transparent);
-}
-#${UI_BLOCK_ID} .luker-st-simple-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin-bottom: 6px;
-}
-#${UI_BLOCK_ID} .luker-st-preset-grid {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-#${UI_BLOCK_ID} .luker-st-preset-card {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 4px;
-    width: 100%;
-    padding: 9px 11px;
-    border-radius: 8px;
-    border: 1px solid var(--SmartThemeBorderColor);
-    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 50%, transparent);
-    color: inherit;
-    text-align: left;
-    cursor: pointer;
-    transition: border-color 140ms ease, background 140ms ease;
-}
-#${UI_BLOCK_ID} .luker-st-preset-card:hover {
-    border-color: var(--SmartThemeQuoteColor);
-}
-#${UI_BLOCK_ID} .luker-st-preset-card.is-active {
-    border-color: var(--SmartThemeQuoteColor);
-    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 14%, transparent);
-    box-shadow: inset 3px 0 0 var(--SmartThemeQuoteColor);
-}
-#${UI_BLOCK_ID} .luker-st-preset-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-#${UI_BLOCK_ID} .luker-st-preset-title {
-    font-weight: 600;
-    font-size: 0.96em;
-}
-#${UI_BLOCK_ID} .luker-st-preset-badges {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
-}
-#${UI_BLOCK_ID} .luker-st-badge {
-    display: inline-block;
-    padding: 1px 7px;
-    border-radius: 10px;
-    border: 1px solid var(--SmartThemeBorderColor);
-    font-size: 0.76em;
-    line-height: 1.45;
-    white-space: nowrap;
-}
-#${UI_BLOCK_ID} .luker-st-badge-active {
-    border-color: var(--SmartThemeQuoteColor);
-    color: var(--SmartThemeQuoteColor);
-    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 14%, transparent);
-    font-weight: 600;
-}
-#${UI_BLOCK_ID} .luker-st-badge-ok {
-    border-color: color-mix(in srgb, #3ca374 55%, var(--SmartThemeBorderColor));
-    color: #3ca374;
-}
-#${UI_BLOCK_ID} .luker-st-badge-warn {
-    border-color: color-mix(in srgb, #d99b26 60%, var(--SmartThemeBorderColor));
-    color: #d99b26;
-}
-#${UI_BLOCK_ID} .luker-st-badge-neutral {
-    opacity: 0.75;
-}
-#${UI_BLOCK_ID} .luker-st-preset-desc {
-    font-size: 0.85em;
-    opacity: 0.82;
-    line-height: 1.4;
-}
-#${UI_BLOCK_ID} .luker-st-simple-key-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-    padding: 6px 10px;
-    border-radius: 6px;
-    border: 1px dashed var(--SmartThemeBorderColor);
-}
-#${UI_BLOCK_ID} .luker-st-diag-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-#${UI_BLOCK_ID} .luker-st-simple-footer {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-top: 10px;
-    padding-top: 8px;
-    border-top: 1px dashed var(--SmartThemeBorderColor);
-    font-size: 0.88em;
-}
-.luker-stm-entries .luker-stm-intro {
-    margin-bottom: 8px;
-    opacity: 0.75;
-}
-.luker-stm-entries .luker-stm-toolbar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding-bottom: 8px;
-    border-bottom: 1px solid var(--SmartThemeBorderColor);
-    margin-bottom: 10px;
-}
-.luker-stm-entries .luker-stm-toolbar-spacer {
-    flex: 1 1 auto;
-}
-.luker-stm-entries .luker-stm-count {
-    opacity: 0.75;
-}
-.luker-stm-entries .luker-stm-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-.luker-stm-entries .luker-stm-card {
-    border: 1px solid var(--SmartThemeBorderColor);
-    border-radius: 6px;
-    padding: 8px 10px;
-    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 50%, transparent);
-}
-.luker-stm-entries .luker-stm-card-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-.luker-stm-entries .luker-stm-title {
-    flex: 1 1 auto;
-    font-weight: 600;
-    overflow-wrap: anywhere;
-}
-.luker-stm-entries .luker-stm-actions {
-    display: flex;
-    gap: 6px;
-}
-.luker-stm-entries .luker-stm-keys {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin-top: 6px;
-}
-.luker-stm-entries .luker-stm-tag {
-    display: inline-block;
-    padding: 1px 8px;
-    border-radius: 12px;
-    border: 1px solid var(--SmartThemeBorderColor);
-    color: var(--SmartThemeQuoteColor);
-    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 10%, transparent);
-    font-size: 0.85em;
-    line-height: 1.4;
-    white-space: nowrap;
-}
-.luker-stm-entries .luker-stm-content {
-    margin-top: 6px;
-    padding-top: 6px;
-    border-top: 1px dashed var(--SmartThemeBorderColor);
-    font-size: 0.9em;
-    opacity: 0.85;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    max-height: 8em;
-    overflow-y: auto;
-}
-.luker-stm-entries .luker-stm-flag {
-    display: inline-block;
-    padding: 0 6px;
-    margin-left: 6px;
-    border-radius: 4px;
-    border: 1px solid var(--SmartThemeQuoteColor);
-    color: var(--SmartThemeQuoteColor);
-    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 15%, transparent);
-    font-size: 0.72em;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    vertical-align: middle;
-}
-.luker-stm-entries .luker-stm-caution {
-    color: var(--fullred);
-}
-.luker-stm-entries .luker-stm-empty {
-    padding: 24px 0;
-    text-align: center;
-    opacity: 0.6;
-}
-</style>`);
-    }
+    // ---- status line --------------------------------------------------------
 
     function updateUiStatus(text) {
-        const element = jQuery(`#${STATUS_ID}`);
-        if (!element.length) {
-            return;
-        }
-        element.text(String(text || ''));
+        statusText = String(text || '');
+        emitter.emit();
     }
 
     async function refreshUiStatusForCurrentChat() {
@@ -918,616 +366,566 @@ export function createSearchToolsSettingsUi(deps) {
         await popup.show();
     }
 
-    let unsubscribeDockPrefs = null;
-    let uiModeUnsubscribes = [];
-    let lastUiMode = null;
-    let mountedSummaries = [];
+    // ---- store --------------------------------------------------------------
 
-    function teardownDockPrefsSubscription() {
-        if (unsubscribeDockPrefs) {
-            unsubscribeDockPrefs();
-            unsubscribeDockPrefs = null;
-        }
+    const LOREBOOK_KEYS = new Set(['lorebookPosition', 'lorebookDepth', 'lorebookRole', 'lorebookEntryOrder']);
+
+    function providerField(path) {
+        const m = /^providers\.([a-z0-9_-]+)\.([A-Za-z0-9_]+)$/i.exec(path);
+        if (!m) return null;
+        const definition = getProviderDefinition(m[1]);
+        if (!definition || definition.id !== m[1]) return null;
+        const field = definition.fields.find(f => f.key === m[2]);
+        return field ? { definition, field } : null;
     }
 
-    function teardownUiModeSubscriptions() {
-        for (const unsub of uiModeUnsubscribes.splice(0)) {
-            try {
-                unsub?.();
-            } catch {
-                // 忽略清理异常
-            }
-        }
-    }
-
-    function teardownExternalRuntimeListeners() {
-        for (const selector of ['#openai_function_calling', '#custom_prompt_post_processing', '#openai_enable_web_search']) {
-            const el = jQuery(selector);
-            if (el?.length) {
-                el.off?.('.searchToolsDiag');
-            }
-        }
-    }
-
-    function bindExternalRuntimeListeners() {
-        teardownExternalRuntimeListeners();
-        const onExternalChange = () => {
-            const liveRoot = jQuery(`#${UI_BLOCK_ID}`);
-            if (!liveRoot.length) {
-                teardownExternalRuntimeListeners();
-                return;
-            }
-            renderDiagnosticsBar(liveRoot, getSettings());
-            refreshSummaries();
-        };
-        const bindings = [
-            ['#openai_function_calling', 'input.searchToolsDiag change.searchToolsDiag'],
-            ['#custom_prompt_post_processing', 'change.searchToolsDiag'],
-            ['#openai_enable_web_search', 'input.searchToolsDiag change.searchToolsDiag'],
-        ];
-        for (const [selector, eventName] of bindings) {
-            const el = jQuery(selector);
-            if (el?.length && typeof el.on === 'function') {
-                el.off?.('.searchToolsDiag');
-                el.on(eventName, onExternalChange);
-            }
-        }
-    }
-
-    function teardownSummaries() {
-        for (const handle of mountedSummaries) {
-            handle?.destroy?.();
-        }
-        mountedSummaries = [];
-    }
-
-    function refreshSummaries() {
-        for (const handle of mountedSummaries) {
-            handle?.refresh?.();
-        }
-    }
-
-    // 同步当前界面模式：奶人版仅展示 3 档大白话预设卡片 + 按需告警；高级版展示完整双模式与 9 引擎参数
-    function applyUiMode(root, settings = getSettings()) {
-        if (!root?.length) {
-            return;
-        }
-        const mode = resolveUiMode();
-        const isSimple = mode === 'simple';
-        lastUiMode = mode;
-
-        root.find('.luker-bsum[data-bsum-id="search-tools-main"]').toggle(!isSimple);
-        root.find('#search_tools_simple_panel').toggle(isSimple);
-        root.find('#search_tools_simple_footer').toggle(isSimple);
-        root.find('.search-tools-advanced-only').toggle(!isSimple);
-        if (isSimple) {
-            renderSimplePresetsPanel(root, settings);
-        } else {
-            refreshProviderSettingsUi(root, settings, mode);
-            root.find('#search_tools_provider').val(String(settings.provider || 'ddg'));
-        }
-        renderDiagnosticsBar(root, settings, mode);
-        refreshSummaries();
-    }
-
-    // 在不重建面板、不抢占输入焦点的前提下，实时同步外部运行时状态与界面模式
-    function refreshRuntimeUi() {
-        const root = jQuery(`#${UI_BLOCK_ID}`);
-        if (!root.length) {
-            return;
-        }
+    function readPath(path) {
         const settings = getSettings();
-        const nextMode = resolveUiMode();
-        if (nextMode !== lastUiMode) {
-            applyUiMode(root, settings);
-            return;
-        }
-        const enabledEl = root.find('#search_tools_enabled');
-        if (enabledEl?.length && Boolean(enabledEl.prop('checked')) !== Boolean(settings.enabled)) {
-            enabledEl.prop('checked', Boolean(settings.enabled));
-        }
-        const preReqEl = root.find('#search_tools_pre_request_enabled');
-        if (preReqEl?.length && Boolean(preReqEl.prop('checked')) !== Boolean(settings.preRequestEnabled)) {
-            preReqEl.prop('checked', Boolean(settings.preRequestEnabled));
-        }
-        if (nextMode === 'simple') {
-            renderSimplePresetsPanel(root, settings);
-        } else {
-            const provEl = root.find('#search_tools_provider');
-            const normalizedProv = String(settings.provider || 'ddg');
-            if (provEl?.length && String(provEl.val() || '') !== normalizedProv) {
-                refreshProviderSettingsUi(root, settings, nextMode);
-                provEl.val(normalizedProv);
-            }
-        }
-        renderDiagnosticsBar(root, settings, nextMode);
-        refreshSummaries();
+        if (path === 'runDock.autoOpen') return Boolean(getContext()?.runPanel?.getRunDockPrefs?.()?.autoOpen ?? true);
+        if (path === 'runDock.defaultSize') return getContext()?.runPanel?.getRunDockPrefs?.()?.defaultSize === 'large' ? 'large' : 'small';
+        if (path === 'apiKey') return '';
+        const pf = providerField(path);
+        if (pf) return settings.providers?.[pf.definition.id]?.[pf.field.key];
+        return path.split('.').reduce((obj, key) => (obj && typeof obj === 'object' ? obj[key] : undefined), settings);
     }
 
-    function triggerInputEvent(el, eventType = 'input') {
-        if (!el?.length) return;
-        if (typeof el.trigger === 'function') {
-            el.trigger(eventType);
-            return;
-        }
-        const raw = el[0];
-        if (raw && typeof raw.dispatchEvent === 'function' && typeof Event === 'function') {
-            raw.dispatchEvent(new Event(eventType, { bubbles: true }));
-        }
-    }
-
-    function readSummaryState(rootEl) {
+    function writePath(path, raw) {
+        const settings = getSettings();
         const context = getContext();
-        const settings = getSettings();
-        const runtime = readChatCompletionRuntime(context);
-        const uiMode = resolveUiMode(context);
-        const cm = context?.extensionSettings?.connectionManager;
-        const readCheckbox = (selector, fallback) => {
-            const el = rootEl.querySelector(selector);
-            return el ? Boolean(el.checked) : Boolean(fallback);
-        };
-        const readValue = (selector, fallback) => {
-            const el = rootEl.querySelector(selector);
-            return el ? String(el.value ?? '') : String(fallback ?? '');
-        };
-        const providerId = normalizeProvider(readValue('#search_tools_provider', settings.provider));
-        const definition = getProviderDefinition(providerId);
-        const hasApiKey = definition?.secretKey ? hasConfiguredSecret(definition.secretKey) : true;
-        const baseUrlEl = rootEl.querySelector('#search_tools_field_baseUrl');
-        const baseUrl = baseUrlEl
-            ? String(baseUrlEl.value ?? '')
-            : String(getProviderSettings(settings, 'searxng')?.baseUrl ?? '');
+        if (path === 'runDock.autoOpen') {
+            context?.runPanel?.setRunDockPrefs?.({ autoOpen: Boolean(raw) });
+            return;
+        }
+        if (path === 'runDock.defaultSize') {
+            context?.runPanel?.setRunDockPrefs?.({ defaultSize: raw === 'large' ? 'large' : 'small' });
+            return;
+        }
+        const pf = providerField(path);
+        if (pf) {
+            settings.providers = isPlainObject(settings.providers) ? settings.providers : {};
+            settings.providers[pf.definition.id] = isPlainObject(settings.providers[pf.definition.id]) ? settings.providers[pf.definition.id] : {};
+            settings.providers[pf.definition.id][pf.field.key] = normalizeFieldValue(pf.field, raw);
+        } else if (path === 'enabled' || path === 'preRequestEnabled') {
+            settings[path] = Boolean(raw);
+            void syncSharedLorebookForCurrentChat(context);
+        } else if (path === 'provider') {
+            settings.provider = normalizeProvider(raw);
+        } else if (path === 'defaultMaxResults') {
+            settings.defaultMaxResults = clampInteger(raw, 1, 20, DEFAULT_SETTINGS.defaultMaxResults);
+        } else if (path === 'defaultVisitMaxChars') {
+            settings.defaultVisitMaxChars = clampInteger(raw, 0, 50000, DEFAULT_SETTINGS.defaultVisitMaxChars);
+        } else if (path === 'agentApiPresetName' || path === 'agentPresetName') {
+            settings[path] = normalizeWhitespace(raw);
+        } else if (path === 'toolCallRetryMax') {
+            settings.toolCallRetryMax = normalizeToolCallRetryMax(raw, DEFAULT_SETTINGS.toolCallRetryMax);
+        } else if (path === 'lorebookPosition') {
+            settings.lorebookPosition = normalizeLorebookPosition(raw);
+        } else if (path === 'lorebookRole') {
+            settings.lorebookRole = normalizeLorebookRole(raw);
+        } else if (path === 'lorebookDepth') {
+            settings.lorebookDepth = clampInteger(raw, 0, 9999, DEFAULT_SETTINGS.lorebookDepth);
+        } else if (path === 'lorebookEntryOrder') {
+            settings.lorebookEntryOrder = clampInteger(raw, 0, 20000, DEFAULT_SETTINGS.lorebookEntryOrder);
+        } else if (path === 'agentSystemPrompt') {
+            settings.agentSystemPrompt = String(raw ?? '');
+        } else if (path === 'includeWorldInfoWithPreset') {
+            settings.includeWorldInfoWithPreset = Boolean(raw);
+        } else if (path === 'safeSearch') {
+            settings.safeSearch = VALID_SAFE_SEARCH.has(raw) ? raw : 'moderate';
+        } else {
+            settings[path] = raw;
+        }
+        if (LOREBOOK_KEYS.has(path)) void syncSharedLorebookForLoadedChat(context);
+        saveSettingsDebounced();
+    }
 
+    const store = Object.freeze({
+        get: readPath,
+        set(path, value) {
+            writePath(path, value);
+            emitter.emit();
+        },
+        subscribe(listener) {
+            const off = emitter.subscribe(listener);
+            const c = getContext();
+            const events = [c?.eventTypes?.SETTINGS_UPDATED, c?.eventTypes?.MAIN_API_CHANGED, c?.eventTypes?.CHATCOMPLETION_SOURCE_CHANGED, c?.eventTypes?.SECRET_WRITTEN, c?.eventTypes?.SECRET_DELETED].filter(Boolean);
+            for (const evt of events) c.eventSource?.on?.(evt, listener);
+            const offDock = c?.runPanel?.subscribeRunDockPrefs?.(listener) || null;
+            return () => {
+                off();
+                for (const evt of events) c.eventSource?.removeListener?.(evt, listener);
+                if (typeof offDock === 'function') offDock();
+            };
+        },
+    });
+
+    // ---- fields -------------------------------------------------------------
+
+    function providerOptions() {
+        return getAvailableSearchProviders().map(p => ({ value: p.id, label: () => i18n(p.label) }));
+    }
+
+    function providerFields() {
+        const out = [];
+        for (const definition of SEARCH_PROVIDERS) {
+            for (const field of definition.fields) {
+                const key = `providers.${definition.id}.${field.key}`;
+                const base = {
+                    key,
+                    label: T(field.label),
+                    visibleWhen: (s) => normalizeProvider(s.provider) === definition.id,
+                };
+                if (field.type === 'select') {
+                    out.push({ ...base, type: 'select', options: field.options.map(([value, label]) => ({ value, label: T(label) })) });
+                } else if (field.type === 'checkbox') {
+                    out.push({ ...base, type: 'toggle' });
+                } else if (field.type === 'number') {
+                    out.push({ ...base, type: 'number', min: field.min, max: field.max });
+                } else {
+                    out.push({ ...base, type: 'text', placeholder: field.placeholder || '' });
+                }
+            }
+        }
+        return out;
+    }
+
+    function apiKeyField() {
         return {
-            enabled: readCheckbox('#search_tools_enabled', settings.enabled),
-            preRequestEnabled: readCheckbox('#search_tools_pre_request_enabled', settings.preRequestEnabled),
-            provider: providerId,
-            hasApiKey,
-            baseUrl,
-            defaultMaxResults: readValue('#search_tools_default_max_results', settings.defaultMaxResults),
-            defaultVisitMaxChars: readValue('#search_tools_default_visit_max_chars', settings.defaultVisitMaxChars),
-            agentApiPresetName: readValue('#search_tools_agent_api_preset_name', settings.agentApiPresetName),
-            agentPresetName: readValue('#search_tools_agent_preset_name', settings.agentPresetName),
-            globalAuxiliaryProfile: String(cm?.auxiliaryProfile || '').trim(),
-            globalAuxiliaryPreset: String(cm?.auxiliaryPreset || '').trim(),
-            presets: getOpenAIPresetNames(getContext()),
-            includeWorldInfoWithPreset: readCheckbox('#search_tools_include_world_info_with_preset', settings.includeWorldInfoWithPreset),
-            toolCallRetryMax: readValue('#search_tools_tool_call_retry_max', settings.toolCallRetryMax),
-            agentSystemPrompt: readValue('#search_tools_agent_system_prompt', settings.agentSystemPrompt),
-            lorebookPosition: normalizeLorebookPosition(readValue('#search_tools_lorebook_position', settings.lorebookPosition)),
-            lorebookDepth: readValue('#search_tools_lorebook_depth', settings.lorebookDepth),
-            lorebookRole: normalizeLorebookRole(readValue('#search_tools_lorebook_role', settings.lorebookRole)),
-            lorebookEntryOrder: readValue('#search_tools_lorebook_entry_order', settings.lorebookEntryOrder),
-            uiMode,
-            mainApi: runtime.mainApi,
-            chatCompletionSource: runtime.chatCompletionSource,
-            functionCallingEnabled: runtime.functionCallingEnabled,
-            promptPostProcessing: runtime.promptPostProcessing,
-            nativeWebSearchEnabled: runtime.nativeWebSearchEnabled,
-            positions: world_info_position,
-            roles: extension_prompt_roles,
-            i18n,
+            type: 'custom',
+            label: T('API key'),
+            visibleWhen: (s) => Boolean(getProviderDefinition(normalizeProvider(s.provider))?.secretKey),
+            describe: (s) => {
+                const def = getProviderDefinition(normalizeProvider(s.provider));
+                if (!def?.secretKey) return '';
+                return hasConfiguredSecret(def.secretKey) ? i18n('Key saved') : i18n('Key missing');
+            },
+            mount(host, { state }) {
+                const btn = document.createElement('div');
+                btn.className = 'menu_button menu_button_icon manage-api-keys';
+                btn.setAttribute('role', 'button');
+                btn.tabIndex = 0;
+                const icon = document.createElement('i');
+                icon.className = 'fa-solid fa-key';
+                const label = document.createElement('span');
+                label.textContent = i18n('Manage API key');
+                btn.append(icon, label);
+                host.append(btn);
+                const update = (s = state()) => {
+                    btn.dataset.key = getProviderDefinition(normalizeProvider(s.provider))?.secretKey || '';
+                };
+                update();
+                return { update, destroy: () => btn.remove() };
+            },
         };
     }
 
-    function mountSummaries(root) {
-        const rootEl = root?.[0];
-        if (typeof Element === 'undefined' || !(rootEl instanceof Element)) {
-            teardownSummaries();
-            return;
-        }
-        if (mountedSummaries.length === 2 && mountedSummaries.every((h) => h?.el && rootEl.contains(h.el))) {
-            refreshSummaries();
-            return;
-        }
-        teardownSummaries();
-        const drawerContent = rootEl.querySelector('.inline-drawer-content');
-        if (drawerContent) {
-            mountedSummaries.push(mountBehaviorSummary({
-                id: 'search-tools-main',
-                root: rootEl,
-                anchor: drawerContent,
-                position: 'prepend',
-                fields: MAIN_SUMMARY_FIELDS,
-                ariaLabel: i18n('Search Tools main behavior summary'),
-                readState: readSummaryState,
-                build: buildSearchToolsMainSummary,
-            }));
-        }
-        const lorebookLabel = rootEl.querySelector('label[for="search_tools_lorebook_position"]');
-        if (lorebookLabel) {
-            mountedSummaries.push(mountBehaviorSummary({
-                id: 'search-tools-lorebook',
-                root: rootEl,
-                anchor: lorebookLabel,
-                position: 'before',
-                fields: LOREBOOK_SUMMARY_FIELDS,
-                ariaLabel: i18n('Search Tools lorebook injection summary'),
-                readState: readSummaryState,
-                build: buildSearchToolsLorebookSummary,
-            }));
-        }
-    }
+    const problems = () => runtimeProblems();
 
-    function syncDockPrefControls(root, prefs) {
-        if (!root?.length) return;
-        const p = prefs || getContext()?.runPanel?.getRunDockPrefs?.() || { autoOpen: true, defaultSize: 'small' };
-        root.find('#search_tools_dock_auto_open').prop('checked', p.autoOpen !== false);
-        root.find('#search_tools_dock_default_size').val(p.defaultSize === 'large' ? 'large' : 'small');
-    }
-
-    function bindSettingsUi() {
-        const root = jQuery(`#${UI_BLOCK_ID}`);
-        if (!root.length) {
-            teardownDockPrefsSubscription();
-            teardownUiModeSubscriptions();
-            teardownExternalRuntimeListeners();
-            return;
-        }
-
-        const context = getContext();
-        const settings = getSettings();
-        syncDockPrefControls(root);
-        teardownDockPrefsSubscription();
-        unsubscribeDockPrefs = context?.runPanel?.subscribeRunDockPrefs?.((next) => {
-            const liveRoot = jQuery(`#${UI_BLOCK_ID}`);
-            if (!liveRoot.length) {
-                teardownDockPrefsSubscription();
-                return;
-            }
-            syncDockPrefControls(liveRoot, next);
-        }) || null;
-
-        teardownUiModeSubscriptions();
-        const onWorkbenchNotify = () => {
-            const liveRoot = jQuery(`#${UI_BLOCK_ID}`);
-            if (!liveRoot.length) {
-                teardownUiModeSubscriptions();
-                return;
-            }
-            refreshRuntimeUi();
+    function buildDef() {
+        return {
+            apiVersion: 1,
+            id: 'search-tools',
+            extension: 'search-tools',
+            title: T('Web Search'),
+            description: T('Let the AI look up online information when needed'),
+            icon: 'globe',
+            tone: 'other',
+            order: 20,
+            store,
+            master: { key: 'enabled', label: T('Expose tools to main model') },
+            status: (s) => {
+                if (!s.enabled && !s.preRequestEnabled) return i18n('Off');
+                const def = getProviderDefinition(normalizeProvider(s.provider));
+                return [i18n(def.label), s.preRequestEnabled ? i18n('Search before reply') : '', statusText].filter(Boolean).join(' · ');
+            },
+            groups: [
+                {
+                    id: 'basic',
+                    title: T('Common'),
+                    simple: true,
+                    help: summaryText(buildSearchToolsMainSummary),
+                    fields: [
+                        {
+                            type: 'button',
+                            label: T('Enable function calling'),
+                            visibleWhen: () => Boolean(problems().functionCallingOff),
+                            describe: () => i18n('Function calling is off — the main model cannot use web search yet'),
+                            help: T('Function calling is disabled in Chat Completion settings — the main model cannot see or invoke web search tools until it is enabled.'),
+                            run: () => {
+                                const chat = getContext()?.chatCompletionSettings;
+                                if (chat && typeof chat === 'object') chat.function_calling = true;
+                                triggerInput('openai_function_calling', true);
+                                saveSettingsDebounced();
+                                emitter.emit();
+                                globalThis.toastr?.success?.(i18n('Function calling enabled.'));
+                            },
+                        },
+                        {
+                            type: 'button',
+                            label: T('Open prompt post-processing setting'),
+                            visibleWhen: () => Boolean(problems().singlePostProcessing),
+                            describe: () => i18n('Single user message mode disables tool calling'),
+                            help: T('Prompt post-processing is set to "Single user message", which disables tool calling — switch it to None or Merge consecutive roles in API settings.'),
+                            run: () => {
+                                const target = document.getElementById('custom_prompt_post_processing');
+                                if (target) externalFieldFocuser.focus(target);
+                            },
+                        },
+                        {
+                            type: 'button',
+                            label: T('Disable model built-in web search'),
+                            visibleWhen: () => Boolean(problems().nativeWebSearch),
+                            describe: () => i18n('Built-in web search is also on — duplicate searches and extra fees'),
+                            help: T('Model built-in web search is also enabled — this may cause duplicate web searches and extra fees.'),
+                            run: () => {
+                                const chat = getContext()?.chatCompletionSettings;
+                                if (chat && typeof chat === 'object') chat.enable_web_search = false;
+                                triggerInput('openai_enable_web_search', false);
+                                saveSettingsDebounced();
+                                emitter.emit();
+                                globalThis.toastr?.success?.(i18n('Model built-in web search disabled.'));
+                            },
+                        },
+                        { key: 'preRequestEnabled', type: 'toggle', label: T('Search before each reply'), help: T('A background search agent looks things up before every reply and writes what is useful into a shared lorebook. Costs one extra model call per reply.') },
+                        { key: 'provider', type: 'select', label: T('Search engine'), options: providerOptions },
+                        apiKeyField(),
+                    ],
+                },
+                {
+                    id: 'engine',
+                    title: T('Search engine options'),
+                    collapsed: true,
+                    fields: [
+                        { key: 'defaultMaxResults', type: 'number', label: T('Default max results'), min: 1, max: 20 },
+                        { key: 'defaultVisitMaxChars', type: 'number', label: T('Max characters read per page'), min: 0, max: 50000 },
+                        ...providerFields(),
+                    ],
+                },
+                {
+                    id: 'agent',
+                    title: T('Background search agent'),
+                    collapsed: true,
+                    visibleWhen: (s) => Boolean(s.preRequestEnabled),
+                    fields: [
+                        { key: 'agentApiPresetName', type: 'connection-profile', label: T('Agent API preset (Connection profile)'), emptyLabel: () => i18n('Follow Background Helper API') },
+                        { key: 'agentPresetName', type: 'preset-ref', label: T('Agent preset'), builtin: 'plugin-only' },
+                        {
+                            type: 'button',
+                            label: T('View built-in preset'),
+                            run: () => openBuiltinPresetViewer(BUILTIN_PRESET_REFS.pluginOnly, {
+                                deriveMode: 'jailbreak-only',
+                                context: getContext(),
+                                onCopied: (savedName) => store.set('agentPresetName', savedName),
+                            }),
+                        },
+                        { key: 'includeWorldInfoWithPreset', type: 'toggle', label: T('Include world info in agent requests') },
+                        { key: 'toolCallRetryMax', type: 'number', label: T('Tool-call retries'), min: 0, max: 10 },
+                        { key: 'agentSystemPrompt', type: 'textarea', rows: 8, label: T('Agent system prompt') },
+                        {
+                            type: 'button',
+                            label: T('Reset agent prompt'),
+                            run: async () => {
+                                const ok = await Popup?.show?.confirm?.(i18n('Reset agent prompt'), i18n('Reset agent prompt to default? This will overwrite the current agent system prompt.'))
+                                    ?? globalThis.confirm?.(i18n('Reset agent prompt to default? This will overwrite the current agent system prompt.'));
+                                if (ok) store.set('agentSystemPrompt', DEFAULT_SETTINGS.agentSystemPrompt);
+                            },
+                        },
+                    ],
+                },
+                {
+                    id: 'lorebook',
+                    title: T('Shared lorebook injection'),
+                    collapsed: true,
+                    help: summaryText(buildSearchToolsLorebookSummary),
+                    fields: [
+                        {
+                            key: 'lorebookPosition',
+                            type: 'select',
+                            label: T('Injection position'),
+                            options: () => [
+                                [world_info_position.before, 'Before Character Definitions'], [world_info_position.after, 'After Character Definitions'],
+                                [world_info_position.ANTop, 'Before Author\'s Note'], [world_info_position.ANBottom, 'After Author\'s Note'],
+                                [world_info_position.EMTop, 'Before Example Messages'], [world_info_position.EMBottom, 'After Example Messages'],
+                                [world_info_position.atDepth, 'At Chat Depth'],
+                            ].map(([value, label]) => ({ value, label: T(label) })),
+                        },
+                        { key: 'lorebookDepth', type: 'number', label: T('Injection depth'), min: 0, max: 9999, visibleWhen: s => Number(s.lorebookPosition) === Number(world_info_position.atDepth) },
+                        {
+                            key: 'lorebookRole',
+                            type: 'select',
+                            label: T('Injection role'),
+                            options: () => {
+                                const r = getContext()?.constants?.promptRoles || { SYSTEM: 0, USER: 1, ASSISTANT: 2 };
+                                return [[r.SYSTEM, 'System'], [r.USER, 'User'], [r.ASSISTANT, 'Assistant']].map(([value, label]) => ({ value, label: T(label) }));
+                            },
+                            visibleWhen: s => Number(s.lorebookPosition) === Number(world_info_position.atDepth),
+                        },
+                        { key: 'lorebookEntryOrder', type: 'number', label: T('Entry order'), min: 0, max: 20000 },
+                        { type: 'button', label: T('Manage stored search entries'), run: () => openManageEntriesDialog() },
+                    ],
+                },
+                {
+                    id: 'runpanel',
+                    title: T('Run panel'),
+                    collapsed: true,
+                    fields: [
+                        { key: 'runDock.autoOpen', type: 'toggle', label: T('Open the run panel automatically') },
+                        { key: 'runDock.defaultSize', type: 'segment', label: T('Run panel default size'), options: [{ value: 'small', label: T('Small') }, { value: 'large', label: T('Large') }] },
+                        { type: 'button', label: T('Show run panel'), run: () => showRunPanel() },
+                    ],
+                },
+            ],
+            quickTiers: {
+                label: T('Web Search'),
+                help: T('Lets the AI look up real-world facts on demand. Free search works out of the box with Function Calling enabled.'),
+                tiers: [
+                    { id: 'off', label: T('Off (Simple)'), status: T('Not enabled'), apply: () => applySearchTier('off', store) },
+                    { id: 'free-auto', label: T('Free search'), status: T('Ready-to-use free search'), apply: () => applySearchTier('free-auto', store) },
+                    { id: 'pro-key', label: T('Pro search (Key)'), status: T('High-quality search (API key)'), apply: () => applySearchTier('pro-key', store) },
+                    { id: 'auto-current', label: T('Auto search'), status: T('Custom advanced search'), hidden: true, apply: () => applySearchTier('auto-current', store) },
+                ],
+                detect: () => detectSearchTier(getSettings()),
+                describe: () => {
+                    const tier = detectSearchTier(getSettings());
+                    if (tier === 'off') return i18n('Not enabled');
+                    if (tier === 'free-auto') return i18n('Ready-to-use free search');
+                    if (tier === 'pro-key') return i18n('High-quality search (API key)');
+                    return i18n('Custom advanced search');
+                },
+                needsFunctionCalling: () => Boolean(getSettings().enabled),
+                alerts: () => {
+                    const tier = detectSearchTier(getSettings());
+                    if (tier === 'pro-key' && !hasConfiguredSecret('api_key_tavily')) {
+                        return [{
+                            id: 'missing-key',
+                            text: () => i18n('Tavily search API key is not configured yet'),
+                            action: {
+                                label: () => i18n('Configure Search API Key'),
+                                run: () => {
+                                    const btn = document.createElement('div');
+                                    btn.className = 'manage-api-keys';
+                                    btn.dataset.key = 'api_key_tavily';
+                                    btn.style.display = 'none';
+                                    document.body.append(btn);
+                                    btn.click();
+                                    btn.remove();
+                                },
+                            },
+                        }];
+                    }
+                    return [];
+                },
+                capture: () => {
+                    const s = getSettings();
+                    return { enabled: Boolean(s.enabled), preRequestEnabled: Boolean(s.preRequestEnabled), provider: String(s.provider || 'ddg') };
+                },
+                restore: (_store, patch) => {
+                    const s = getSettings();
+                    for (const key of ['enabled', 'preRequestEnabled', 'provider']) {
+                        if (!Object.hasOwn(patch, key)) continue;
+                        if (patch[key] === undefined) delete s[key];
+                        else s[key] = patch[key];
+                    }
+                    void syncSharedLorebookForCurrentChat(getContext());
+                    saveSettingsDebounced();
+                    emitter.emit();
+                },
+                check: () => {
+                    const s = getSettings();
+                    const missing = [];
+                    if (typeof s.enabled !== 'boolean') missing.push('search_tools.enabled');
+                    if (typeof s.preRequestEnabled !== 'boolean') missing.push('search_tools.preRequestEnabled');
+                    if (typeof s.provider !== 'string') missing.push('search_tools.provider');
+                    return { ok: missing.length === 0, missing };
+                },
+            },
+            hooks: {
+                wasConfiguredAtStartup: (read) => read(MODULE_NAME) !== undefined && read(MODULE_NAME) !== null,
+                runPanelProducer: () => Boolean(getSettings().preRequestEnabled),
+                // the pre-request agent searches even when the tools are not exposed to the main model
+                isActive: () => Boolean(getSettings().enabled || getSettings().preRequestEnabled),
+                aiSlots: [{
+                    id: 'searchAgent',
+                    label: () => i18n('Web Search · Background organizer'),
+                    note: () => i18n('Organizes fetched web snippets or runs pre-request fact-checking'),
+                    connection: { key: 'agentApiPresetName', kind: 'chat' },
+                    preset: { key: 'agentPresetName' },
+                }],
+                backup: searchBackupHook(),
+                presetPack: searchPresetPackHook(),
+                askSnapshot: () => {
+                    const s = getSettings();
+                    return {
+                        enabled: Boolean(s.enabled),
+                        preRequestEnabled: Boolean(s.preRequestEnabled),
+                        provider: String(s.provider || ''),
+                        lorebookPosition: s.lorebookPosition ?? null,
+                        lorebookDepth: s.lorebookDepth ?? null,
+                    };
+                },
+            },
         };
-        if (typeof context?.workbench?.subscribe === 'function') {
-            const unsub = context.workbench.subscribe(onWorkbenchNotify);
-            if (typeof unsub === 'function') uiModeUnsubscribes.push(unsub);
-        }
-        if (typeof context?.workbench?.onUiModeChange === 'function') {
-            const unsub = context.workbench.onUiModeChange(onWorkbenchNotify);
-            if (typeof unsub === 'function') uiModeUnsubscribes.push(unsub);
-        }
+    }
 
-        root.find('#search_tools_agent_api_preset_name').html(getConnectionProfileOptions(settings.agentApiPresetName));
-        const presetSelect = root.find('#search_tools_agent_preset_name');
-        const presetSelectEl = presetSelect[0];
-        const presetSelectBusy = isGroupedPresetSelectActive(presetSelectEl);
-        if (!presetSelectBusy) {
-            presetSelect.html(getOpenAIPresetOptions(context, settings.agentPresetName));
-        }
-        refreshProviderSettingsUi(root, settings);
-        root.find('#search_tools_enabled').prop('checked', Boolean(settings.enabled));
-        root.find('#search_tools_pre_request_enabled').prop('checked', Boolean(settings.preRequestEnabled));
-        root.find('#search_tools_default_max_results').val(String(settings.defaultMaxResults));
-        root.find('#search_tools_default_visit_max_chars').val(String(settings.defaultVisitMaxChars));
-        root.find('#search_tools_agent_api_preset_name').val(String(settings.agentApiPresetName || ''));
-        if (!presetSelectBusy) {
-            presetSelect.val(String(settings.agentPresetName || ''));
-            if (typeof HTMLSelectElement !== 'undefined' && presetSelectEl instanceof HTMLSelectElement) {
-                enhanceGroupedPresetSelect(presetSelectEl, {
-                    resolveModel: (val) => buildPluginGroupedPresetModel(getContext(), null, {
-                        selectedName: val,
-                        mode: 'root',
-                        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
-                        missingLabel: i18n('(missing)'),
-                        translate: i18n,
-                    }),
-                    translate: i18n,
-                });
-            }
-        }
-        root.find('#search_tools_include_world_info_with_preset').prop('checked', Boolean(settings.includeWorldInfoWithPreset));
-        root.find('#search_tools_tool_call_retry_max').val(String(settings.toolCallRetryMax));
-        root.find('#search_tools_lorebook_position').val(String(settings.lorebookPosition));
-        root.find('#search_tools_lorebook_depth').val(String(settings.lorebookDepth));
-        root.find('#search_tools_lorebook_role').val(String(settings.lorebookRole));
-        root.find('#search_tools_lorebook_entry_order').val(String(settings.lorebookEntryOrder));
-        updateLorebookPositionVisibility(root);
-        root.find('#search_tools_agent_system_prompt').val(String(settings.agentSystemPrompt ?? ''));
+    // ---- workbench hooks ----------------------------------------------------
 
-        root.off('.searchTools');
-        root.on('input.searchTools', '#search_tools_enabled', function () {
-            settings.enabled = Boolean(jQuery(this).prop('checked'));
-            void syncSharedLorebookForCurrentChat(getContext());
-            saveSettingsDebounced();
-            getContext()?.workbench?.notify?.();
-            renderDiagnosticsBar(root, settings);
-            refreshSummaries();
-        });
-        root.on('input.searchTools', '#search_tools_pre_request_enabled', function () {
-            settings.preRequestEnabled = Boolean(jQuery(this).prop('checked'));
-            void syncSharedLorebookForCurrentChat(getContext());
-            saveSettingsDebounced();
-            getContext()?.workbench?.notify?.();
-            refreshSummaries();
-        });
-        root.on('change.searchTools', '#search_tools_provider', function () {
-            settings.provider = normalizeProvider(jQuery(this).val());
-            refreshProviderSettingsUi(root, settings);
-            saveSettingsDebounced();
-            renderDiagnosticsBar(root, settings);
-            refreshSummaries();
-        });
-        root.on('click.searchTools', '#search_tools_fix_function_calling', function () {
-            const liveCtx = getContext();
-            const chatSettings = liveCtx?.chatCompletionSettings;
-            if (chatSettings && typeof chatSettings === 'object') {
-                chatSettings.function_calling = true;
-            }
-            const fcEl = jQuery('#openai_function_calling');
-            if (fcEl?.length) {
-                fcEl.prop('checked', true);
-                triggerInputEvent(fcEl, 'input');
-            }
-            saveSettingsDebounced();
-            renderDiagnosticsBar(root, settings);
-            refreshSummaries();
-            if (typeof toastr !== 'undefined') {
-                toastr.success(i18n('Function calling enabled.'));
-            }
-        });
-        root.on('click.searchTools', '#search_tools_locate_post_processing', function () {
-            const target = typeof document !== 'undefined'
-                ? document.getElementById('custom_prompt_post_processing')
-                : null;
-            if (target) {
-                externalFieldFocuser.focus(target);
-            }
-        });
-        root.on('click.searchTools', '#search_tools_fix_native_web_search', function () {
-            const liveCtx = getContext();
-            const chatSettings = liveCtx?.chatCompletionSettings;
-            if (chatSettings && typeof chatSettings === 'object') {
-                chatSettings.enable_web_search = false;
-            }
-            const webSearchEl = jQuery('#openai_enable_web_search');
-            if (webSearchEl?.length) {
-                webSearchEl.prop('checked', false);
-                triggerInputEvent(webSearchEl, 'input');
-            }
-            saveSettingsDebounced();
-            renderDiagnosticsBar(root, settings);
-            refreshSummaries();
-            if (typeof toastr !== 'undefined') {
-                toastr.success(i18n('Model built-in web search disabled.'));
-            }
-        });
-        root.on('click.searchTools', '.luker-st-preset-card', function () {
-            const presetId = String(jQuery(this).data('searchPreset') || '').trim();
-            if (!presetId) return;
-            const liveCtx = getContext();
-            const applied = applySearchSimplePreset(presetId, liveCtx, {
-                settings,
-                saveSettingsDebounced,
-            });
-            if (!applied) return;
-            root.find('#search_tools_enabled').prop('checked', Boolean(settings.enabled));
-            root.find('#search_tools_pre_request_enabled').prop('checked', Boolean(settings.preRequestEnabled));
-            root.find('#search_tools_provider').val(String(settings.provider || 'ddg'));
-            void syncSharedLorebookForCurrentChat(liveCtx);
-            renderSimplePresetsPanel(root, settings);
-            renderDiagnosticsBar(root, settings);
-            refreshSummaries();
-            if (typeof toastr !== 'undefined') {
-                const msg = applied.autoEnabledFunctionCalling
-                    ? i18nFormat('Applied search preset: ${0} (Function calling enabled automatically)', applied.preset.title())
-                    : i18nFormat('Applied search preset: ${0}', applied.preset.title());
-                toastr.success(msg);
-            }
-        });
-        root.on('click.searchTools', '#search_tools_switch_advanced', function () {
-            getContext()?.workbench?.setUiMode?.('advanced');
-            applyUiMode(root, settings);
-        });
-        root.on('change.searchTools', '#search_tools_default_max_results', function () {
-            settings.defaultMaxResults = clampInteger(jQuery(this).val(), 1, 20, DEFAULT_SETTINGS.defaultMaxResults);
-            jQuery(this).val(String(settings.defaultMaxResults));
-            saveSettingsDebounced();
-            refreshSummaries();
-        });
-        root.on('change.searchTools', '#search_tools_default_visit_max_chars', function () {
-            settings.defaultVisitMaxChars = clampInteger(jQuery(this).val(), 0, 50000, DEFAULT_SETTINGS.defaultVisitMaxChars);
-            jQuery(this).val(String(settings.defaultVisitMaxChars));
-            saveSettingsDebounced();
-            refreshSummaries();
-        });
-        root.on('change.searchTools input.searchTools', '#search_tools_provider_settings [data-provider-field]', function () {
-            const element = jQuery(this);
-            const definition = getProviderDefinition(normalizeProvider(settings.provider));
-            const field = definition.fields.find(candidate => candidate.key === String(element.data('provider-field')));
-            if (!field) {
-                return;
-            }
-            const type = String(element.data('field-type'));
-            let value;
-            if (type === 'select') {
-                value = element.val();
-            } else if (type === 'number') {
-                value = element.val();
-            } else if (type === 'checkbox') {
-                value = Boolean(element.prop('checked'));
-            } else {
-                value = element.val();
-            }
-            const normalized = normalizeFieldValue(field, value);
-            settings.providers[definition.id][field.key] = normalized;
-            if (type === 'text') {
-                element.val(normalized);
-            }
-            if (type === 'number') {
-                element.val(String(normalized));
-            }
-            saveSettingsDebounced();
-            renderDiagnosticsBar(root, settings);
-            refreshSummaries();
-        });
-        root.on('click.searchTools', '#search_tools_view_builtin_preset', async () => {
-            try {
-                await openBuiltinPresetViewer(BUILTIN_PRESET_REFS.pluginOnly, {
-                    deriveMode: 'jailbreak-only',
-                    context: getContext(),
-                    onCopied: (savedName) => {
-                        settings.agentPresetName = savedName;
-                        saveSettingsDebounced();
-                        presetSelect.html(getOpenAIPresetOptions(getContext(), settings.agentPresetName));
-                        presetSelect.val(settings.agentPresetName);
-                        syncGroupedPresetSelect(presetSelect[0]);
-                        refreshSummaries();
-                    },
-                });
-            } catch (err) {
-                if (typeof toastr !== 'undefined') toastr.error(String(err?.message || err));
-            }
-        });
-        root.on('click.searchTools', '#search_tools_derive_preset', async () => {
-            try {
-                await openPresetDerivation('jailbreak-only', {
-                    referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
-                    workbench: getContext()?.workbench,
-                });
-            } catch (err) {
-                if (typeof toastr !== 'undefined') toastr.error(String(err?.message || err));
-            }
-        });
-        root.on('change.searchTools', '#search_tools_agent_api_preset_name', function () {
-            settings.agentApiPresetName = normalizeWhitespace(jQuery(this).val());
-            jQuery(this).val(settings.agentApiPresetName);
-            saveSettingsDebounced();
-            refreshSummaries();
-        });
-        root.on('change.searchTools', '#search_tools_agent_preset_name', function () {
-            settings.agentPresetName = normalizeWhitespace(jQuery(this).val());
-            jQuery(this).val(settings.agentPresetName);
-            saveSettingsDebounced();
-            refreshSummaries();
-        });
-        root.on('input.searchTools', '#search_tools_include_world_info_with_preset', function () {
-            settings.includeWorldInfoWithPreset = Boolean(jQuery(this).prop('checked'));
-            saveSettingsDebounced();
-        });
-        root.on('change.searchTools', '#search_tools_tool_call_retry_max', function () {
-            settings.toolCallRetryMax = normalizeToolCallRetryMax(jQuery(this).val(), DEFAULT_SETTINGS.toolCallRetryMax);
-            jQuery(this).val(String(settings.toolCallRetryMax));
-            saveSettingsDebounced();
-            refreshSummaries();
-        });
-        root.on('change.searchTools', '#search_tools_lorebook_position', function () {
-            settings.lorebookPosition = normalizeLorebookPosition(jQuery(this).val());
-            jQuery(this).val(String(settings.lorebookPosition));
-            updateLorebookPositionVisibility(root);
-            void syncSharedLorebookForLoadedChat(getContext());
-            saveSettingsDebounced();
-            refreshSummaries();
-        });
-        root.on('change.searchTools', '#search_tools_lorebook_depth', function () {
-            settings.lorebookDepth = clampInteger(jQuery(this).val(), 0, 9999, DEFAULT_SETTINGS.lorebookDepth);
-            jQuery(this).val(String(settings.lorebookDepth));
-            void syncSharedLorebookForLoadedChat(getContext());
-            saveSettingsDebounced();
-            refreshSummaries();
-        });
-        root.on('change.searchTools', '#search_tools_lorebook_role', function () {
-            settings.lorebookRole = normalizeLorebookRole(jQuery(this).val());
-            jQuery(this).val(String(settings.lorebookRole));
-            void syncSharedLorebookForLoadedChat(getContext());
-            saveSettingsDebounced();
-            refreshSummaries();
-        });
-        root.on('change.searchTools', '#search_tools_lorebook_entry_order', function () {
-            settings.lorebookEntryOrder = clampInteger(jQuery(this).val(), 0, 20000, DEFAULT_SETTINGS.lorebookEntryOrder);
-            jQuery(this).val(String(settings.lorebookEntryOrder));
-            void syncSharedLorebookForLoadedChat(getContext());
-            saveSettingsDebounced();
-            refreshSummaries();
-        });
-        root.on('change.searchTools input.searchTools', '#search_tools_agent_system_prompt', function () {
-            settings.agentSystemPrompt = String(jQuery(this).val() ?? '');
-            saveSettingsDebounced();
-        });
-        let resetPromptBusy = false;
-        root.on('click.searchTools', '#search_tools_reset_agent_prompt', async function () {
-            if (resetPromptBusy) return;
-            resetPromptBusy = true;
-            try {
-                const dialogHost = this?.closest?.('.wbench, .olens, .mlens, dialog') || document.body;
-                const approved = await confirmDialog(dialogHost, {
-                    title: i18n('Reset agent prompt'),
-                    message: i18n('Reset agent prompt to default? This will overwrite the current agent system prompt.'),
-                    okLabel: i18n('Reset agent prompt'),
-                    cancelLabel: i18n('Cancel'),
-                    danger: true,
-                });
-                if (!approved) {
-                    return;
+    function searchBackupHook() {
+        return {
+            sections: [MODULE_NAME],
+            export: () => ({ [MODULE_NAME]: JSON.parse(JSON.stringify(getSettings())) }),
+            normalize(sections, { strict = false } = {}) {
+                const block = sections[MODULE_NAME];
+                if (!isPlainObject(block)) return {};
+                const fail = () => {
+                    if (strict) throw new Error(i18n('Invalid backup data'));
+                };
+                for (const key of ['enabled', 'preRequestEnabled', 'includeWorldInfoWithPreset']) {
+                    if (block[key] !== undefined && typeof block[key] !== 'boolean') {
+                        fail();
+                        delete block[key];
+                    }
                 }
-                settings.agentSystemPrompt = DEFAULT_SETTINGS.agentSystemPrompt;
-                root.find('#search_tools_agent_system_prompt').val(settings.agentSystemPrompt);
+                if (block.provider !== undefined && (typeof block.provider !== 'string' || !VALID_PROVIDER_ID_RE.test(block.provider))) {
+                    fail();
+                    delete block.provider;
+                }
+                if (block.safeSearch !== undefined && !VALID_SAFE_SEARCH.has(block.safeSearch)) {
+                    fail();
+                    delete block.safeSearch;
+                }
+                return { [MODULE_NAME]: block };
+            },
+            import(_store, sections, { preserveLocalBindings = false } = {}) {
+                if (!isPlainObject(sections[MODULE_NAME])) return;
+                const ext = getContext().extensionSettings;
+                ext[MODULE_NAME] = restoreObjectInPlace(ext[MODULE_NAME], sections[MODULE_NAME], { preserveLocalBindings });
+                void syncSharedLorebookForCurrentChat(getContext());
                 saveSettingsDebounced();
-                refreshSummaries();
-                if (typeof toastr !== 'undefined') {
-                    toastr.success(i18n('Reset agent prompt'));
+                emitter.emit();
+            },
+            presetRefs(sections) {
+                const list = [];
+                createPresetRefCollector(list)(sections[MODULE_NAME]?.agentPresetName);
+                return list;
+            },
+            remapPresetRefs(sections, remap) {
+                const block = sections[MODULE_NAME];
+                if (isPlainObject(block) && typeof block.agentPresetName === 'string' && block.agentPresetName.trim()) {
+                    block.agentPresetName = remap(block.agentPresetName);
                 }
-            } finally {
-                resetPromptBusy = false;
-            }
-        });
-        root.on('click.searchTools', '#search_tools_manage_entries', function () {
-            void openManageEntriesDialog();
-        });
-        root.on('input.searchTools', '#search_tools_dock_auto_open', function () {
-            getContext()?.runPanel?.setRunDockPrefs?.({ autoOpen: Boolean(jQuery(this).prop('checked')) });
-        });
-        root.on('change.searchTools', '#search_tools_dock_default_size', function () {
-            const val = String(jQuery(this).val()) === 'large' ? 'large' : 'small';
-            getContext()?.runPanel?.setRunDockPrefs?.({ defaultSize: val });
-        });
-        root.on('click.searchTools', '#search_tools_show_run_panel', function () {
-            showRunPanel();
-        });
-
-        bindExternalRuntimeListeners();
-        mountSummaries(root);
-        applyUiMode(root, settings);
+            },
+            summary: (sections) => ({ enabled: Boolean(sections[MODULE_NAME]?.enabled || sections[MODULE_NAME]?.preRequestEnabled) }),
+        };
     }
+
+    function searchPresetPackHook() {
+        return {
+            kind: 'search',
+            label: () => i18n('Web Search'),
+            validate(raw, { path, errors, stripped }) {
+                if (!isPlainObject(raw)) {
+                    errors.push({ code: 'invalid_payload', path, message: '联网搜索配置（payload）必须是对象。' });
+                    return null;
+                }
+                deepStripSecrets(raw, path, stripped);
+                const out = {};
+                if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled;
+                if (typeof raw.preRequestEnabled === 'boolean') out.preRequestEnabled = raw.preRequestEnabled;
+                if (typeof raw.functionCalling === 'boolean') out.functionCalling = raw.functionCalling;
+                if (raw.provider !== undefined) {
+                    const provider = String(raw.provider || '').trim().toLowerCase();
+                    if (!VALID_PACK_PROVIDERS.has(provider)) {
+                        errors.push({ code: 'invalid_search_provider', path: `${path}.provider`, message: `不支持的搜索引擎：${raw.provider}` });
+                        return null;
+                    }
+                    out.provider = provider;
+                }
+                if (raw.maxResults !== undefined) out.maxResults = clampInt(raw.maxResults, 1, 20, 5);
+                if (raw.snippetLength !== undefined) out.snippetLength = clampInt(raw.snippetLength, 100, 4000, 600);
+                if (isPlainObject(raw.presetBindings)) {
+                    const agent = sanitizeFeaturePresetRef(raw.presetBindings.agent);
+                    if (agent) out.presetBindings = { agent };
+                }
+                if (Object.keys(out).length === 0) {
+                    errors.push({ code: 'empty_search_payload', path, message: '联网搜索预设包不包含有效配置项。' });
+                    return null;
+                }
+                return out;
+            },
+            extract() {
+                const st = getSettings();
+                const rawProvider = String(st.provider || 'ddg').trim().toLowerCase();
+                const out = {
+                    enabled: Boolean(st.enabled),
+                    preRequestEnabled: Boolean(st.preRequestEnabled),
+                    provider: VALID_PACK_PROVIDERS.has(rawProvider) ? rawProvider : 'ddg',
+                    functionCalling: Boolean(getContext()?.chatCompletionSettings?.function_calling),
+                    maxResults: clampInt(st.maxResults, 1, 20, 5),
+                    snippetLength: clampInt(st.snippetLength, 100, 4000, 600),
+                };
+                const agentRef = sanitizeFeaturePresetRef(st.agentPresetName);
+                if (agentRef) out.presetBindings = { agent: agentRef };
+                return out;
+            },
+            apply(_store, s, { remapPresetRef = (n) => n, isApplicablePresetRef = () => true } = {}) {
+                const st = getSettings();
+                if (typeof s.enabled === 'boolean') st.enabled = s.enabled;
+                if (typeof s.preRequestEnabled === 'boolean') st.preRequestEnabled = s.preRequestEnabled;
+                if (s.provider) st.provider = s.provider;
+                if (s.maxResults !== undefined) st.maxResults = s.maxResults;
+                if (s.snippetLength !== undefined) st.snippetLength = s.snippetLength;
+                if (s.presetBindings?.agent) {
+                    const mapped = remapPresetRef(s.presetBindings.agent);
+                    if (isApplicablePresetRef(mapped)) st.agentPresetName = mapped;
+                }
+                void syncSharedLorebookForCurrentChat(getContext());
+                saveSettingsDebounced();
+                emitter.emit();
+                return typeof s.functionCalling === 'boolean' ? { functionCalling: s.functionCalling } : null;
+            },
+            describe(s) {
+                if (s.enabled === false && s.preRequestEnabled !== true) return '关闭联网搜索';
+                const pMap = { ddg: '免密搜索 (DDG)', tavily: 'Tavily 精准搜索', serper: 'Serper', brave: 'Brave', searxng: 'SearXNG', jina: 'Jina', custom: '自定义' };
+                return `${pMap[s.provider] || s.provider || '已启用'}${s.functionCalling ? ' · 联动函数调用' : ''}`;
+            },
+            presetRefs: (payload) => [payload?.presetBindings?.agent].filter(Boolean),
+            readFeature: () => Boolean(getSettings().enabled || getSettings().preRequestEnabled),
+            writeFeature: (_store, enabled) => {
+                const st = getSettings();
+                st.enabled = Boolean(enabled);
+                if (!enabled) st.preRequestEnabled = false;
+                void syncSharedLorebookForCurrentChat(getContext());
+                saveSettingsDebounced();
+                emitter.emit();
+            },
+        };
+    }
+
+    // ---- lifecycle ----------------------------------------------------------
 
     function ensureUi() {
-        const host = jQuery('#extensions_settings2');
-        if (!host.length) {
+        if (typeof document === 'undefined') return;
+        if (mounted && document.getElementById(UI_BLOCK_ID)) {
+            mounted.refresh();
             return;
         }
-
-        ensureStyles();
-
-        if (!jQuery(`#${UI_BLOCK_ID}`).length) {
-            host.append(renderSettingsBlock());
-        }
-        bindSettingsUi();
+        mounted?.destroy?.();
+        mounted = mountExtensionSettings(buildDef(), { host: '#extensions_settings2', id: UI_BLOCK_ID });
         void refreshUiStatusForCurrentChat();
     }
 
-    function destroy() {
-        teardownSummaries();
-        teardownDockPrefsSubscription();
-        teardownUiModeSubscriptions();
-        teardownExternalRuntimeListeners();
-        externalFieldFocuser.clear();
-        const root = jQuery(`#${UI_BLOCK_ID}`);
-        if (root.length) {
-            destroyGroupedPresetSelect(root.find('#search_tools_agent_preset_name')[0]);
-            root.off('.searchTools');
-        }
+    function refreshRuntimeUi() {
+        emitter.emit();
     }
 
+    function destroy() {
+        mounted?.destroy?.();
+        mounted = null;
+    }
+
+
     return {
-        bindSettingsUi,
+        bindSettingsUi: () => mounted?.refresh?.(),
         destroy,
         ensureUi,
         refreshRuntimeUi,

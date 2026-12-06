@@ -119,7 +119,7 @@ test('a delayed automatic configuration approval saves its original character af
     await expect.poll(() => namespace(AVATAR).advancedOverride).toEqual({ extractContextTurns: 9, promptDefaultsInitialized: true });
     await expect.poll(() => page.evaluate(async avatar => {
         const ctx = window.Luker.getContext();
-        const { sessionBodyNamespace } = await import('/scripts/workbench/model/sessions.js');
+        const { sessionBodyNamespace } = await import('/scripts/extensions/workbench/model/sessions.js');
         const result = await ctx.getCharacterState(avatar, 'workbench_sessions');
         const states = [];
         for (const session of (result.state?.sessions || [])) {

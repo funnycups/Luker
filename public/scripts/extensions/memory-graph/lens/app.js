@@ -25,6 +25,7 @@ import { buildLabelMaps } from './schema/schema-model.js';
 import { setDisplayLabels } from './i18n.js';
 import { fromEditText } from './edit/edit-model.js';
 import { isEditing } from './edit/inline-edit.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 
 const COMPACT_QUERY = '(max-width: 860px)';
 const EDIT_UNDO_MS = 10000;
@@ -42,13 +43,9 @@ function resolveUiMode(hostApp = null) {
         return hostApp.getUiMode() === 'advanced' ? 'advanced' : 'simple';
     }
     const ctx = globalThis.Luker?.getContext?.();
-    const wb = ctx?.workbench;
+    const wb = getWorkbenchApi(ctx);
     if (typeof wb?.getUiMode === 'function') {
         return wb.getUiMode() === 'advanced' ? 'advanced' : 'simple';
-    }
-    const stored = ctx?.extensionSettings?.workbench?.uiMode;
-    if (stored === 'simple' || stored === 'advanced') {
-        return stored;
     }
     return 'advanced';
 }
@@ -108,7 +105,7 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
         uiMode: () => store.get().uiMode,
         setUiMode(mode) {
             const next = mode === 'advanced' ? 'advanced' : 'simple';
-            const wb = globalThis.Luker?.getContext?.()?.workbench;
+            const wb = getWorkbenchApi();
             if (typeof hostApp?.setUiMode === 'function') {
                 hostApp.setUiMode(next);
             } else if (typeof wb?.setUiMode === 'function') {
@@ -496,7 +493,7 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
         }
         store.set(patch);
     };
-    const unsubscribeWorkbench = globalThis.Luker?.getContext?.()?.workbench?.subscribe?.(syncUiModeFromHost) || (() => {});
+    const unsubscribeWorkbench = getWorkbenchApi()?.subscribe?.(syncUiModeFromHost) || (() => {});
 
     // ----- Reactions ------------------------------------------------------
     store.subscribe((state, changed) => {

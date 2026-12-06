@@ -9,14 +9,14 @@ import { describe, test, expect } from '@jest/globals';
 delete globalThis.Luker;
 delete globalThis.lukerContext;
 
-const { readLabel, getReadLabels, readsSummary } = await import('../../public/scripts/workbench/model/ask.js');
-const { baseRules } = await import('../../public/scripts/workbench/model/suggest.js');
-const { chips, wsName } = await import('../../public/scripts/workbench/pages/ask.js');
-const { nameMap, formatChangeName } = await import('../../public/scripts/workbench/pages/history.js');
-const { knownRoles, sourceDefs } = await import('../../public/scripts/workbench/pages/settings.js');
-const { toneLabel, getTones } = await import('../../public/scripts/workbench/ui/components.js');
-const { cardUnits } = await import('../../public/scripts/workbench/model/adapters.js');
-const { registerWorkbenchLocaleData } = await import('../../public/scripts/workbench/locale-data.js');
+const { readLabel, getReadLabels, readsSummary } = await import('../../public/scripts/extensions/workbench/model/ask.js');
+const { baseRules } = await import('../../public/scripts/extensions/workbench/model/suggest.js');
+const { chips, wsName } = await import('../../public/scripts/extensions/workbench/pages/ask.js');
+const { nameMap, formatChangeName } = await import('../../public/scripts/extensions/workbench/pages/history.js');
+const { knownRoles, sourceDefs } = await import('../../public/scripts/extensions/workbench/pages/settings.js');
+const { toneLabel, getTones } = await import('../../public/scripts/extensions/workbench/ui/components.js');
+const { cardUnits } = await import('../../public/scripts/extensions/workbench/model/adapters.js');
+const { registerWorkbenchLocaleData } = await import('../../public/scripts/extensions/workbench/locale-data.js');
 
 describe('lazy i18n evaluation after Luker locale registration', () => {
     test('modules imported before Luker initializes still evaluate translate() lazily once Luker is attached', () => {

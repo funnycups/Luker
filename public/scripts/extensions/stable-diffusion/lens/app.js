@@ -10,6 +10,7 @@ import { openCharacterBuilderDialog } from './views/character-builder-dialog.js'
 import { icon } from './icons.js';
 import { i18n } from './i18n.js';
 import { sdSimpleText } from './simple-presets.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 
 const STYLE_LINK_ID = 'luker-sd-lens-css';
 const VALID_SUBVIEWS = new Set(['presets', 'studio', 'characters', 'run']);
@@ -37,12 +38,8 @@ export function mountSdLens({
 
     function resolveUiMode() {
         const ctx = getContext?.();
-        if (typeof ctx?.workbench?.getUiMode === 'function') {
-            return ctx.workbench.getUiMode() === 'advanced' ? 'advanced' : 'simple';
-        }
-        const stored = ctx?.extensionSettings?.workbench?.uiMode;
-        if (stored === 'simple' || stored === 'advanced') {
-            return stored;
+        if (typeof getWorkbenchApi(ctx)?.getUiMode === 'function') {
+            return getWorkbenchApi(ctx).getUiMode() === 'advanced' ? 'advanced' : 'simple';
         }
         return 'simple';
     }
@@ -169,7 +166,7 @@ export function mountSdLens({
             views.presets.show?.();
         }
     };
-    const wb = getContext?.()?.workbench;
+    const wb = getWorkbenchApi(getContext?.());
     if (typeof wb?.subscribe === 'function') {
         const unsub = wb.subscribe(onWorkbenchChange);
         if (typeof unsub === 'function') wbUnsubscribes.push(unsub);

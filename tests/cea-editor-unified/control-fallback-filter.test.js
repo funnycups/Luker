@@ -6,8 +6,8 @@
 // stop). Legacy continue/finalize tool calls do not mutate draft state.
 
 import { describe, expect, test } from '@jest/globals';
-import { runIterateTurn } from '../../public/scripts/workbench/model/iterate.js';
-import { createCardTarget } from '../../public/scripts/workbench/targets/card.js';
+import { runIterateTurn } from '../../public/scripts/extensions/workbench/model/iterate.js';
+import { createCardTarget } from '../../public/scripts/extensions/workbench/targets/card.js';
 
 describe('CEA editor — no control tools / legacy continue-finalize fallthrough', () => {
     test('real edit succeeds while legacy control tool names do not mutate live state', async () => {

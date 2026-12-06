@@ -13,8 +13,11 @@ import { clearSwipeIllustrationRecords, renderFailedIllustrationMarkup } from '.
 import { buildIllustrationStripRegexScript } from './message.js';
 import { emitMessageChanged } from './message-events.js';
 import { createStudioSessionStore } from '../lens/studio-store.js';
-import { initSdLens } from '../lens/index.js';
+import { getSdWorkspace, initSdLens } from '../lens/index.js';
+import { openWorkspaceInPopup } from '../../../lens-shared/workspace-popup.js';
 import { attachImageActivityDock, getImageActivityStore } from '../activity.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
+import { saveSettingsChecked } from '../../../lens-shared/model/patch.js';
 
 let activeIllustrationErrorToast = null;
 let failedMarkupHookRegistered = false;
@@ -57,7 +60,7 @@ export async function initIllustration(bridge) {
     const context = getContext();
     const sdSettings = extension_settings.sd;
 
-    const currentProfileId = String(extension_settings.connectionManager?.selectedProfile || '');
+    const currentProfileId = String(context.getExtensionApi?.('connection-manager')?.getState?.()?.selectedProfileId || '');
     const currentProfile = (context.connectionProfiles?.list?.() || [])
         .find(profile => String(profile.id || '') === currentProfileId);
 
@@ -74,9 +77,9 @@ export async function initIllustration(bridge) {
         },
     });
     sdSettings.illustration = settings;
-    if (changed && typeof context?.workbench?.saveSettingsChecked === 'function') {
+    if (changed && true) {
         try {
-            await context.workbench.saveSettingsChecked(context);
+            await saveSettingsChecked(context);
         } catch (error) {
             sdSettings.illustration = previousSettings;
             console.error('[sd] failed to persist migrated illustration prompt settings:', error);
@@ -218,10 +221,21 @@ export async function initIllustration(bridge) {
     }
 
     const openWorkbenchStudio = () => {
-        void context.workbench?.open?.({ ws: 'sd', subview: 'studio' });
+        const workbench = getWorkbenchApi(context);
+        if (workbench) {
+            void workbench.open?.({ ws: 'sd', subview: 'studio' });
+            return;
+        }
+        const workspace = getSdWorkspace();
+        if (workspace) openWorkspaceInPopup(workspace, { opts: { subview: 'studio' }, title: t`Image Generation` });
     };
 
-    $('#sd_open_workbench_studio').off('click.sdWorkbench').on('click.sdWorkbench', openWorkbenchStudio);
+    const studioButton = $('#sd_open_workbench_studio');
+    studioButton.off('click.sdWorkbench').on('click.sdWorkbench', openWorkbenchStudio);
+    if (!getWorkbenchApi(context)) {
+        studioButton.find('span').text(translate('sd_illustration_open_studio'));
+        $('#sd_comfy_iterate_workflow').hide();
+    }
 
     await initMenus({
         settings,

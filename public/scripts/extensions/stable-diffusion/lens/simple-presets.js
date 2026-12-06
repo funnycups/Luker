@@ -13,6 +13,8 @@ import {
     CONNECTION_PROFILE_CAPABLE_SOURCES,
     DIRECT_SECRET_KEY_BY_SOURCE,
 } from '../connection-binding.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
+import { getSdSettingsStore } from '../settings-store.js';
 
 const LOCAL_URL_SOURCES = new Set(['auto', 'vlad', 'sdcpp', 'drawthings']);
 const DEFAULT_LOCAL_URLS = new Set(['http://localhost:7860', 'http://127.0.0.1:7860', 'http://127.0.0.1:1234']);
@@ -123,22 +125,13 @@ function resolveSourceLabel(sourceId, ctx = null) {
     return entry[bucket] || entry.en;
 }
 
-function ensureSdSettings(ctx) {
-    const ext = ctx?.extensionSettings;
-    if (!ext || typeof ext !== 'object') return null;
-    if (!ext.sd || typeof ext.sd !== 'object') {
-        ext.sd = {};
-    }
-    if (!ext.sd.illustration || typeof ext.sd.illustration !== 'object') {
-        ext.sd.illustration = { enabled: false, autoGenerate: false };
-    }
-    return ext.sd;
-}
+/** SD-wide switches written by the tiers (stored on `extension_settings.sd`). */
+export const SD_FLAG_KEYS = Object.freeze(['interactive_mode', 'function_tool', 'wand_visible', 'command_visible']);
 
 function syncSdCheckbox(id, checked) {
-    if (typeof document === 'undefined') return;
+    if (typeof document === 'undefined') return false;
     const el = document.getElementById(id);
-    if (!el || el.type !== 'checkbox') return;
+    if (!el || el.type !== 'checkbox') return false;
     const next = Boolean(checked);
     if (Boolean(el.checked) !== next) {
         el.checked = next;
@@ -147,6 +140,40 @@ function syncSdCheckbox(id, checked) {
             el.dispatchEvent(new Event('change', { bubbles: true }));
         }
     }
+    return true;
+}
+
+/**
+ * Writes one SD-wide switch. When the Image Generation drawer is rendered the
+ * checkbox handler does the write (and re-registers the function tool);
+ * otherwise the setting is written directly.
+ * @param {object} sd `extension_settings.sd`
+ * @param {string} key One of {@link SD_FLAG_KEYS}.
+ * @param {boolean} value
+ */
+export function writeSdFlag(sd, key, value) {
+    if (!SD_FLAG_KEYS.includes(key) || !sd || typeof sd !== 'object') return;
+    const next = Boolean(value);
+    syncSdCheckbox(`sd_${key}`, next);
+    sd[key] = next;
+}
+
+/** Store used when the settings declaration has not been created (tests, early calls). */
+function fallbackStore(ctx) {
+    const ext = ctx?.extensionSettings;
+    if (!ext || typeof ext !== 'object') return null;
+    const sd = ext.sd && typeof ext.sd === 'object' ? ext.sd : (ext.sd = {});
+    const illus = () => (sd.illustration && typeof sd.illustration === 'object' ? sd.illustration : (sd.illustration = { enabled: false, autoGenerate: false }));
+    return {
+        get(path) {
+            if (path.startsWith('sd.')) return sd[path.slice(3)];
+            return illus()[path];
+        },
+        set(path, value) {
+            if (path.startsWith('sd.')) writeSdFlag(sd, path.slice(3), value);
+            else illus()[path] = value;
+        },
+    };
 }
 
 function hasSecret(ctx, secretKey) {
@@ -215,8 +242,12 @@ export function inspectSdConnectionStatus(ctx = globalThis.Luker?.getContext?.()
     return { configured: false, sourceId, sourceLabel };
 }
 
+const OFF_VALUES = Object.freeze({ enabled: false, autoGenerate: false, 'sd.interactive_mode': false, 'sd.function_tool': false });
+
 /**
- * 奶人版画图 / 画室 3 套声明式预制方案（全部基于 extension_settings.sd 真实字段）。
+ * The three plain-language image tiers. `values` are written through the
+ * Image Generation settings store (`enabled` / `autoGenerate` are AI
+ * illustration switches, `sd.*` are SD-wide switches).
  */
 export const SD_SIMPLE_PRESETS = Object.freeze([
     {
@@ -225,21 +256,12 @@ export const SD_SIMPLE_PRESETS = Object.freeze([
         title: (ctx) => sdSimpleText('offTitle', ctx),
         desc: (ctx) => sdSimpleText('offDesc', ctx),
         badge: (ctx) => sdSimpleText('offBadge', ctx),
+        values: OFF_VALUES,
         matches(sd) {
             if (!sd || typeof sd !== 'object') return true;
             return !sd.illustration?.enabled
                 && !sd.interactive_mode
                 && !sd.function_tool;
-        },
-        apply(sd) {
-            sd.illustration.enabled = false;
-            sd.illustration.autoGenerate = false;
-            sd.interactive_mode = false;
-            sd.function_tool = false;
-            syncSdCheckbox('sd_illustration_enabled', false);
-            syncSdCheckbox('sd_illustration_auto_generate', false);
-            syncSdCheckbox('sd_interactive_mode', false);
-            syncSdCheckbox('sd_function_tool', false);
         },
     },
     {
@@ -248,24 +270,11 @@ export const SD_SIMPLE_PRESETS = Object.freeze([
         title: (ctx) => sdSimpleText('manualTitle', ctx),
         desc: (ctx) => sdSimpleText('manualDesc', ctx),
         badge: (ctx) => sdSimpleText('manualBadge', ctx),
+        values: Object.freeze({ ...OFF_VALUES, 'sd.function_tool': true }),
         matches(sd) {
             if (!sd || typeof sd !== 'object') return false;
             return !sd.illustration?.enabled
                 && Boolean(sd.function_tool || sd.interactive_mode);
-        },
-        apply(sd, ctx) {
-            sd.illustration.enabled = false;
-            sd.illustration.autoGenerate = false;
-            sd.interactive_mode = false;
-            sd.function_tool = true;
-            syncSdCheckbox('sd_illustration_enabled', false);
-            syncSdCheckbox('sd_illustration_auto_generate', false);
-            syncSdCheckbox('sd_interactive_mode', false);
-            syncSdCheckbox('sd_function_tool', true);
-            if (ctx?.chatCompletionSettings && typeof ctx.chatCompletionSettings === 'object') {
-                ctx.chatCompletionSettings.function_calling = true;
-            }
-            syncSdCheckbox('openai_function_calling', true);
         },
     },
     {
@@ -274,21 +283,41 @@ export const SD_SIMPLE_PRESETS = Object.freeze([
         title: (ctx) => sdSimpleText('autoTitle', ctx),
         desc: (ctx) => sdSimpleText('autoDesc', ctx),
         badge: (ctx) => sdSimpleText('autoBadge', ctx),
+        values: Object.freeze({ ...OFF_VALUES, enabled: true, autoGenerate: true }),
         matches(sd) {
             return Boolean(sd?.illustration?.enabled);
         },
-        apply(sd) {
-            sd.illustration.enabled = true;
-            sd.illustration.autoGenerate = true;
-            sd.interactive_mode = false;
-            sd.function_tool = false;
-            syncSdCheckbox('sd_illustration_enabled', true);
-            syncSdCheckbox('sd_illustration_auto_generate', true);
-            syncSdCheckbox('sd_interactive_mode', false);
-            syncSdCheckbox('sd_function_tool', false);
-        },
     },
 ]);
+
+/** Whether any image entry point (AI illustration, function tool, interactive mode) is on. */
+export function isSdActive(sd) {
+    if (!sd || typeof sd !== 'object') return false;
+    return Boolean(sd.illustration?.enabled || sd.interactive_mode || sd.function_tool);
+}
+
+/** 'off' | 'manual-studio' | 'auto-illustrate' for `extension_settings.sd`. */
+export function detectSdTier(sd) {
+    for (const preset of SD_SIMPLE_PRESETS) {
+        if (preset.matches(sd)) return preset.id;
+    }
+    return 'off';
+}
+
+/**
+ * Applies a tier through a settings store.
+ * @param {string} tierId
+ * @param {{ get: (path: string) => any, set: (path: string, value: any) => void }} store
+ * @returns {object | null} The applied tier.
+ */
+export function applySdTier(tierId, store) {
+    const preset = SD_SIMPLE_PRESETS.find(item => item.id === String(tierId || '').trim());
+    if (!preset || !store) return null;
+    for (const [path, value] of Object.entries(preset.values)) {
+        if (store.get(path) !== value) store.set(path, value);
+    }
+    return preset;
+}
 
 /**
  * 匹配当前 extension_settings.sd 对应的奶人版画图预制 ID。
@@ -296,28 +325,25 @@ export const SD_SIMPLE_PRESETS = Object.freeze([
  * @returns {string}
  */
 export function matchSdSimplePreset(ctx = globalThis.Luker?.getContext?.()) {
-    const sd = ctx?.extensionSettings?.sd;
-    for (const preset of SD_SIMPLE_PRESETS) {
-        if (preset.matches(sd)) {
-            return preset.id;
-        }
-    }
-    return 'off';
+    return detectSdTier(ctx?.extensionSettings?.sd);
 }
 
 /**
- * 套用指定的奶人版画图预制方案，立即落盘并通知工作台刷新门控。
+ * 画室视图里套用画图预制：经设置 store 写入，「手动随时画」顺带打开函数调用。
  * @param {string} presetId
  * @param {object} [ctx]
  * @returns {object | null}
  */
 export function applySdSimplePreset(presetId, ctx = globalThis.Luker?.getContext?.()) {
-    const preset = SD_SIMPLE_PRESETS.find(item => item.id === String(presetId || '').trim());
+    const store = getSdSettingsStore() || fallbackStore(ctx);
+    const preset = applySdTier(presetId, store);
     if (!preset) return null;
-    const sd = ensureSdSettings(ctx);
-    if (!sd) return null;
-
-    preset.apply(sd, ctx);
+    if (preset.id === 'manual-studio') {
+        if (ctx?.chatCompletionSettings && typeof ctx.chatCompletionSettings === 'object') {
+            ctx.chatCompletionSettings.function_calling = true;
+        }
+        syncSdCheckbox('openai_function_calling', true);
+    }
     ctx?.saveSettingsDebounced?.();
     try {
         if (ctx?.eventSource && ctx?.eventTypes?.SETTINGS_UPDATED) {
@@ -326,7 +352,7 @@ export function applySdSimplePreset(presetId, ctx = globalThis.Luker?.getContext
     } catch {
         // 忽略非完整事件源环境的触发异常
     }
-    ctx?.workbench?.notify?.();
+    getWorkbenchApi(ctx)?.notify?.();
     return preset;
 }
 

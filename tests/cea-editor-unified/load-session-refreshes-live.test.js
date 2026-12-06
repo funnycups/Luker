@@ -20,7 +20,7 @@ let createCardTarget;
 
 beforeAll(async () => {
     browserEnv = installBrowserModuleContext({ lib: { lodash } });
-    ({ createCardTarget } = await import('../../public/scripts/workbench/targets/card.js'));
+    ({ createCardTarget } = await import('../../public/scripts/extensions/workbench/targets/card.js'));
 });
 
 afterAll(() => {

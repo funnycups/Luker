@@ -1,176 +1,79 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// ============================================================================
-// 搜索工具 · 奶人版声明式预制方案注册表（SEARCH_SIMPLE_PRESETS）
-// ============================================================================
-//
-// 以后如需新增奶人版搜索预设，直接向 SEARCH_SIMPLE_PRESETS 追加对象即可，
-// settings-ui.js 会自动渲染卡片并绑定点击套用与状态匹配。
+// Search Tools plain-language tiers, declared to the Workbench Simple edition
+// through `quickTiers` (see settings-ui.js). Only Search Tools' own settings
+// are written here; whether Function Calling must be on is declared through
+// `quickTiers.needsFunctionCalling`, and the Workbench takes care of it.
 
-import { i18n } from './i18n.js';
 import { getSearchProviderDefinition } from './providers.js';
 
 function normalizeProviderId(raw) {
     return getSearchProviderDefinition(raw)?.id || 'ddg';
 }
 
-function readSearchSettings(source) {
-    if (!source || typeof source !== 'object') {
-        return null;
-    }
-    if (source.extensionSettings && typeof source.extensionSettings === 'object') {
-        return source.extensionSettings.search_tools || null;
-    }
-    return source;
-}
-
-function ensureSearchSettings(ctx, explicitSettings = null) {
-    if (explicitSettings && typeof explicitSettings === 'object') {
-        return explicitSettings;
-    }
-    if (ctx?.extensionSettings && typeof ctx.extensionSettings === 'object') {
-        if (!ctx.extensionSettings.search_tools || typeof ctx.extensionSettings.search_tools !== 'object') {
-            ctx.extensionSettings.search_tools = {};
-        }
-        return ctx.extensionSettings.search_tools;
-    }
-    return null;
-}
-
-function syncCheckboxById(id, checked) {
-    if (typeof document === 'undefined') return;
-    const el = document.getElementById(id);
-    if (!el || el.type !== 'checkbox') return;
-    const next = Boolean(checked);
-    if (Boolean(el.checked) !== next) {
-        el.checked = next;
-        if (typeof Event === 'function') {
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-    }
-}
-
-function enableFunctionCallingIfNeeded(ctx) {
-    const chatSettings = ctx?.chatCompletionSettings;
-    const wasOff = Boolean(chatSettings && typeof chatSettings === 'object' && chatSettings.function_calling !== true);
-    if (chatSettings && typeof chatSettings === 'object' && chatSettings.function_calling !== true) {
-        chatSettings.function_calling = true;
-    }
-    syncCheckboxById('openai_function_calling', true);
-    return wasOff;
-}
-
-/**
- * 奶人版搜索工具 3 档声明式预制方案。
- */
+/** Tiers offered in the Simple edition (plus the hidden "auto-current"). */
 export const SEARCH_SIMPLE_PRESETS = Object.freeze([
     {
         id: 'off',
-        provider: '',
-        secretKey: '',
-        autoEnableFunctionCalling: false,
-        title: () => i18n('Web Search Off'),
-        desc: () => i18n('Zero web requests and zero extra cost. Pure local chat.'),
-        badge: () => i18n('Zero cost'),
-        badgeTone: 'neutral',
-        matches(settings) {
-            return !settings?.enabled && !settings?.preRequestEnabled;
-        },
-        apply(settings) {
-            settings.enabled = false;
-            settings.preRequestEnabled = false;
+        matches: (s) => !s?.enabled && !s?.preRequestEnabled,
+        apply(s) {
+            s.enabled = false;
+            s.preRequestEnabled = false;
         },
     },
     {
         id: 'free-auto',
-        provider: 'ddg',
-        secretKey: '',
-        autoEnableFunctionCalling: true,
-        title: () => i18n('Plug-and-play Free Search'),
-        desc: () => i18n('No API key required. Automatically enables function calling so the AI can look up online info when needed.'),
-        badge: () => i18n('Recommended'),
-        badgeTone: 'ok',
-        matches(settings) {
-            return Boolean(settings?.enabled)
-                && !settings?.preRequestEnabled
-                && normalizeProviderId(settings?.provider) === 'ddg';
-        },
-        apply(settings) {
-            settings.enabled = true;
-            settings.preRequestEnabled = false;
-            settings.provider = 'ddg';
+        matches: (s) => Boolean(s?.enabled) && !s?.preRequestEnabled && normalizeProviderId(s?.provider) === 'ddg',
+        apply(s) {
+            s.enabled = true;
+            s.preRequestEnabled = false;
+            s.provider = 'ddg';
         },
     },
     {
         id: 'pro-key',
-        provider: 'tavily',
-        secretKey: 'api_key_tavily',
-        autoEnableFunctionCalling: true,
-        title: () => i18n('High-Quality Search'),
-        desc: () => i18n('Uses a dedicated search API for cleaner, more accurate results. Automatically enables function calling (requires an API key).'),
-        badge: () => i18n('API key needed'),
-        badgeTone: 'warn',
-        matches(settings) {
-            return Boolean(settings?.enabled)
-                && !settings?.preRequestEnabled
-                && normalizeProviderId(settings?.provider) === 'tavily';
+        matches: (s) => Boolean(s?.enabled) && !s?.preRequestEnabled && normalizeProviderId(s?.provider) === 'tavily',
+        apply(s) {
+            s.enabled = true;
+            s.preRequestEnabled = false;
+            s.provider = 'tavily';
         },
-        apply(settings) {
-            settings.enabled = true;
-            settings.preRequestEnabled = false;
-            settings.provider = 'tavily';
+    },
+    {
+        // 「全自动剧情增强」用：开启按需搜索并沿用当前引擎；引擎为空或 Tavily 缺 Key 时回落免费搜索
+        id: 'auto-current',
+        matches: (s) => Boolean(s?.enabled) && !s?.preRequestEnabled,
+        apply(s, { hasSecret = () => false } = {}) {
+            s.enabled = true;
+            s.preRequestEnabled = false;
+            const cur = String(s.provider || '').trim().toLowerCase();
+            if (!cur || (cur === 'tavily' && !hasSecret('api_key_tavily'))) s.provider = 'ddg';
         },
     },
 ]);
 
-/**
- * 匹配当前搜索设置对应的奶人版预制 ID；若处于高级版自定义组合则返回空字符串。
- * @param {object} settingsOrCtx `extension_settings.search_tools` 或宿主 `ctx`
- * @returns {string}
- */
-export function matchSearchSimplePreset(settingsOrCtx) {
-    const settings = readSearchSettings(settingsOrCtx);
-    if (!settings) {
-        return 'off';
-    }
-    for (const preset of SEARCH_SIMPLE_PRESETS) {
-        if (preset.matches(settings)) {
-            return preset.id;
-        }
+/** 'off' | 'free-auto' | 'pro-key' | 'auto-current' | '' (pre-request or other custom setups). */
+export function detectSearchTier(settings) {
+    for (const tier of SEARCH_SIMPLE_PRESETS) {
+        if (tier.matches(settings || {})) return tier.id;
     }
     return '';
 }
 
 /**
- * 套用指定的奶人版搜索预制方案，按需自动开启函数调用并落盘通知工作台。
- * @param {string} presetId
- * @param {object} [ctx]
- * @param {{ settings?: object, saveSettingsDebounced?: Function }} [options]
- * @returns {{ preset: object, autoEnabledFunctionCalling: boolean } | null}
+ * Applies a tier through the settings store (the store persists, re-syncs the
+ * shared lorebook and notifies listeners).
+ * @param {string} tierId
+ * @param {{ get: (path: string) => any, set: (path: string, value: any) => void }} store
  */
-export function applySearchSimplePreset(presetId, ctx = globalThis.Luker?.getContext?.(), options = {}) {
-    const preset = SEARCH_SIMPLE_PRESETS.find(item => item.id === String(presetId || '').trim());
-    if (!preset) {
-        return null;
+export function applySearchTier(tierId, store) {
+    const tier = SEARCH_SIMPLE_PRESETS.find(t => t.id === tierId);
+    if (!tier) return false;
+    const draft = { enabled: store.get('enabled'), preRequestEnabled: store.get('preRequestEnabled'), provider: store.get('provider') };
+    const ctx = globalThis.Luker?.getContext?.();
+    tier.apply(draft, { hasSecret: (key) => Boolean(ctx?.secrets?.state?.[key]?.length ?? ctx?.secrets?.state?.[key]) });
+    for (const key of ['provider', 'preRequestEnabled', 'enabled']) {
+        if (draft[key] !== store.get(key)) store.set(key, draft[key]);
     }
-    const settings = ensureSearchSettings(ctx, options.settings || null);
-    if (!settings) {
-        return null;
-    }
-
-    preset.apply(settings);
-
-    let autoEnabledFunctionCalling = false;
-    if (preset.autoEnableFunctionCalling) {
-        autoEnabledFunctionCalling = enableFunctionCallingIfNeeded(ctx);
-    }
-
-    const saveFn = typeof options.saveSettingsDebounced === 'function'
-        ? options.saveSettingsDebounced
-        : ctx?.saveSettingsDebounced;
-    saveFn?.();
-    ctx?.workbench?.notify?.();
-
-    return { preset, autoEnabledFunctionCalling };
+    return true;
 }

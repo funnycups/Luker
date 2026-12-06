@@ -18,7 +18,7 @@ import {
     buildBaseSystemPrompt,
     buildOrchestratorOptimizeModeBlock,
     buildJailbreakOnlyModeBlock,
-} from '../../public/scripts/workbench/targets/preset-prompts.js';
+} from '../../public/scripts/lens-shared/targets/preset-prompts.js';
 
 const DEFAULT_CPA_PROMPTS = Object.freeze({
     iterBaseSystemPrompt: buildBaseSystemPrompt(),

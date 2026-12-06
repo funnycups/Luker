@@ -26,6 +26,7 @@ import { agentFields, invertChanges } from './model/edit.js';
 import { createInspector } from './panels/inspector.js';
 import { createDialog } from './panels/dialog.js';
 import { iconButton, segmented, emptyState, button, switchControl, isTouch } from './ui/components.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 
 const COMPACT_QUERY = '(max-width: 860px)';
 const ADVANCED_VIEWS = ['flow', 'run', 'history', 'stats', 'setup', 'settings', 'notes'];
@@ -97,7 +98,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     const readUiMode = () => {
         const fromHost = hostApp?.getUiMode?.();
         if (fromHost === 'simple' || fromHost === 'advanced') return fromHost;
-        const fromWb = ctxRef()?.workbench?.getUiMode?.();
+        const fromWb = getWorkbenchApi(ctxRef())?.getUiMode?.();
         if (fromWb === 'simple' || fromWb === 'advanced') return fromWb;
         // 无工作台上下文的独立/单测环境保持高级版 7 页签视图，确保兼容性
         return 'advanced';
@@ -162,7 +163,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
             hostApp.go('ai', { ws: 'orch', ...(draft ? { draft } : {}) });
             return true;
         }
-        const wb = ctxRef()?.workbench;
+        const wb = getWorkbenchApi(ctxRef());
         if (typeof wb?.open === 'function') {
             void wb.open(nav);
             return true;
@@ -184,7 +185,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         drafts,
         draftsActive,
         canEdit: () => Boolean(snapshot?.target) && !editBlockedReason(),
-        canAi: () => Boolean(hostApp?.go || ctxRef()?.workbench?.open),
+        canAi: () => Boolean(hostApp?.go || getWorkbenchApi(ctxRef())?.open),
         editBlockedReason,
         fieldsOf: (id) => (draftsActive() ? agentFields(snapshot.target.mode, drafts.profile(), id) : []),
         modelOptions: () => modelOptions,
@@ -233,7 +234,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         },
         setUiMode(nextMode) {
             const normalized = nextMode === 'advanced' ? 'advanced' : 'simple';
-            const wbApi = ctxRef()?.workbench;
+            const wbApi = getWorkbenchApi(ctxRef());
             if (typeof wbApi?.setUiMode === 'function') {
                 wbApi.setUiMode(normalized);
                 return;
@@ -773,7 +774,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         }
         store.set(patch);
     };
-    const workbenchApi = ctxRef()?.workbench;
+    const workbenchApi = getWorkbenchApi(ctxRef());
     const unsubscribeUiMode = workbenchApi?.onUiModeChange?.(() => syncUiMode()) || (() => {});
     const unsubscribeWorkbench = workbenchApi?.subscribe?.(() => syncUiMode()) || (() => {});
 

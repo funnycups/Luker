@@ -182,7 +182,7 @@ test.describe('#70 — preset switch serialization & hydration guards', () => {
         const prompt = 'Inspect the currently selected beacon preset.';
         const readOwnership = () => page.evaluate(async ({ before, after, prompt }) => {
             const ctx = window.Luker.getContext();
-            const { sessionBodyNamespace } = await import('/scripts/workbench/model/sessions.js');
+            const { sessionBodyNamespace } = await import('/scripts/extensions/workbench/model/sessions.js');
             const read = async name => {
                 const target = { collection: 'openai', name };
                 const result = await ctx.presets.state.get('workbench_sessions', { target });

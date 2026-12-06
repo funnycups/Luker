@@ -144,6 +144,7 @@ import { loader } from './action-loader.js';
 import { MacrosParser } from './macros.js';
 import { getChatCompletionModel, oai_settings, openai_settings, openai_setting_names, sendOpenAIRequest, proxies, ZAI_ENDPOINT, stripOpenAIConnectionFieldsFromPreset, saveOpenAIPreset, hasUnsavedOpenAIPresetChanges, promptManager, applyPresetByName, syncSavedCharacterBoundPreset } from './openai.js';
 import { callGenericPopup, Popup, POPUP_RESULT, POPUP_TYPE } from './popup.js';
+import { getFrontendLogsSnapshot } from './frontend-log-manager.js';
 import { power_user, registerDebugFunction, performFuzzySearch } from './power-user.js';
 import { getPresetManager } from './preset-manager.js';
 import { persistPreset } from './preset-persistence.js';
@@ -270,7 +271,6 @@ import * as BEHAVIOR_SUMMARY_API from './lens-shared/behavior-summary.js';
 import { skillsApi } from './skills/api.js';
 import { imageGenerationApi } from './image-generation/registry.js';
 import * as RUN_PANEL_API_NS from './run-panel/index.js';
-import * as WORKBENCH_REGISTRY from './workbench/registry.js';
 import {
     acquireActivityLease,
     withActivityLease,
@@ -322,26 +322,6 @@ const RUN_PANEL_API = Object.freeze({
     setRunDockPrefs: RUN_PANEL_API_NS.setRunDockPrefs,
     resetRunDockPosition: RUN_PANEL_API_NS.resetRunDockPosition,
     subscribeRunDockPrefs: RUN_PANEL_API_NS.subscribeRunDockPrefs,
-});
-
-const WORKBENCH_API = Object.freeze({
-    registerWorkspace: WORKBENCH_REGISTRY.registerWorkspace,
-    registerIterateTarget: WORKBENCH_REGISTRY.registerIterateTarget,
-    registerAskProvider: WORKBENCH_REGISTRY.registerAskProvider,
-    registerSuggestRuleProvider: WORKBENCH_REGISTRY.registerSuggestRuleProvider,
-    open: WORKBENCH_REGISTRY.open,
-    saveSettingsChecked: WORKBENCH_REGISTRY.saveSettingsChecked,
-    getWorkspaces: WORKBENCH_REGISTRY.getWorkspaces,
-    getIterateTargets: WORKBENCH_REGISTRY.getIterateTargets,
-    getAskProviders: WORKBENCH_REGISTRY.getAskProviders,
-    getSuggestRuleProviders: WORKBENCH_REGISTRY.getSuggestRuleProviders,
-    subscribe: WORKBENCH_REGISTRY.subscribe,
-    notify: (...args) => WORKBENCH_REGISTRY.notify?.(...args),
-    getUiMode: (...args) => WORKBENCH_REGISTRY.getUiMode?.(...args) ?? 'simple',
-    setUiMode: (...args) => WORKBENCH_REGISTRY.setUiMode?.(...args),
-    onUiModeChange: (...args) => WORKBENCH_REGISTRY.onUiModeChange?.(...args) ?? (() => {}),
-    getEntryMode: (...args) => WORKBENCH_REGISTRY.getEntryMode?.(...args) ?? 'topbar',
-    setEntryMode: (...args) => WORKBENCH_REGISTRY.setEntryMode?.(...args),
 });
 
 const ACTIVITY_GUARD_API = Object.freeze({
@@ -2234,7 +2214,6 @@ export function getContext() {
         floorRecordToTaskMessage,
         iterationLibrary: ITERATION_LIBRARY_API,
         runPanel: RUN_PANEL_API,
-        workbench: WORKBENCH_API,
         edits: EDITS_API,
         renderLukerTabs: LUKER_TABS_API.renderLukerTabs,
         renderFieldHelpButton: FIELD_HELP_API.renderFieldHelpButton,
@@ -2662,6 +2641,15 @@ export function getContext() {
         openRequestInspector: async (requestId = '') => {
             const mod = await import('./request-inspector.js');
             return mod.openRequestInspector(requestId);
+        },
+        /** Snapshot of the captured browser console (same shape as the debug export). */
+        getFrontendLogsSnapshot: (options = {}) => getFrontendLogsSnapshot(options),
+        /** Prompt itemization parameters of the latest generation, or null when none was recorded. */
+        getLastItemizedPromptParams: async () => {
+            const { itemizedParams, itemizedPrompts } = await import('./itemized-prompts.js');
+            if (!Array.isArray(itemizedPrompts) || !itemizedPrompts.length) return null;
+            const idx = itemizedPrompts.length - 1;
+            return itemizedParams(itemizedPrompts, idx, itemizedPrompts[idx]?.mesId);
         },
         openai: buildOpenAIContextNamespace(),
         textCompletion: {

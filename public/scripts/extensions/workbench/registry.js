@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Order-independent registry behind the Workbench public API: workspaces,
+// iterate targets, Ask providers, Suggest rule providers, extension settings
+// declarations, and deferred/live open() routing. Safe to use before DOM ready
+// or APP_READY.
+
+import { createSettingsRegistry } from './model/settings-registry.js';
+
+const SETTINGS_KEY = 'workbench';
+const LEGACY_SETTINGS_KEY = 'luker_workbench';
+const ENTRY_MODES = new Set(['topbar', 'pill', 'menu']);
+
+const defaultGetContext = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+
+function readRawWorkbenchSettings(ctx = defaultGetContext()) {
+    const ext = ctx?.extensionSettings;
+    if (!ext || typeof ext !== 'object') return null;
+    const raw = ext[SETTINGS_KEY] ?? ext[LEGACY_SETTINGS_KEY];
+    return raw && typeof raw === 'object' ? raw : null;
+}
+
+function normalizeUiMode(mode) {
+    return mode === 'advanced' ? 'advanced' : 'simple';
+}
+
+function normalizeEntryMode(mode) {
+    return ENTRY_MODES.has(mode) ? mode : 'topbar';
+}
+
+function resolveUiMode(ctx = defaultGetContext(), fallback = 'simple') {
+    const raw = readRawWorkbenchSettings(ctx);
+    if (raw?.uiMode === 'simple' || raw?.uiMode === 'advanced') return raw.uiMode;
+    return normalizeUiMode(fallback);
+}
+
+function resolveEntryMode(ctx = defaultGetContext(), fallback = 'topbar') {
+    const raw = readRawWorkbenchSettings(ctx);
+    if (ENTRY_MODES.has(raw?.entryMode)) return raw.entryMode;
+    // 老配置中若显式关闭了悬浮胶囊，则温和兼容为仅菜单与快捷键模式
+    if (raw && raw.pill === false) return 'menu';
+    return normalizeEntryMode(fallback);
+}
+
+function cloneDescriptorObject(obj, overrides = {}) {
+    const descriptors = Object.getOwnPropertyDescriptors(obj);
+    for (const [key, value] of Object.entries(overrides)) {
+        descriptors[key] = { value, writable: true, enumerable: true, configurable: true };
+    }
+    return Object.defineProperties({}, descriptors);
+}
+
+function sortEntries(entries) {
+    return [...entries]
+        .sort((a, b) => {
+            const ao = Number.isFinite(Number(a.def.order)) ? Number(a.def.order) : 0;
+            const bo = Number.isFinite(Number(b.def.order)) ? Number(b.def.order) : 0;
+            if (ao !== bo) return ao - bo;
+            return a.seq - b.seq;
+        })
+        .map(entry => cloneDescriptorObject(entry.def));
+}
+
+/**
+ * 统一判断已注册条目（工作区、迭代目标、问问数据提供方、建议规则提供方）当前是否启用。
+ * 支持 `isEnabled(ctx)` / `isEnabled: boolean`，以及奶人模式下的 `advancedOnly: true` 门控。
+ */
+export function isEntryEnabled(entry, { ctx = null, uiMode = null } = {}) {
+    if (!entry) return false;
+    const resolvedCtx = ctx || defaultGetContext();
+    const hasPredicate = typeof entry.isEnabled === 'function';
+    if (hasPredicate) {
+        try {
+            if (!entry.isEnabled(resolvedCtx)) return false;
+        } catch (err) {
+            console.error('[workbench/registry] isEnabled check failed for', entry.id, err);
+            return false;
+        }
+    } else if (entry.isEnabled === false) {
+        return false;
+    }
+    const mode = uiMode === 'simple' || uiMode === 'advanced'
+        ? uiMode
+        : resolveUiMode(resolvedCtx);
+    if (mode === 'simple' && entry.advancedOnly === true) {
+        // 奶人模式下，仅在条目通过 isEnabled(ctx) 显式启用时展示 advancedOnly 条目
+        return hasPredicate;
+    }
+    return true;
+}
+
+export function isWorkspaceEnabled(ws, opts = {}) {
+    return isEntryEnabled(ws, opts);
+}
+
+export function createWorkbenchRegistry() {
+    const workspaces = new Map();
+    const iterateTargets = new Map();
+    const askProviders = new Map();
+    const suggestRuleProviders = new Map();
+    const listeners = new Set();
+    const uiModeListeners = new Set();
+    let seq = 0;
+    let openHandler = null;
+    let pendingOpen = null;
+    let fallbackUiMode = 'simple';
+    let fallbackEntryMode = 'topbar';
+    const settings = createSettingsRegistry({
+        onChange: () => notify(),
+        open: (opts) => open(opts),
+    });
+
+    function notify() {
+        for (const fn of [...listeners]) {
+            try {
+                fn();
+            } catch (err) {
+                console.error('[workbench/registry] subscriber failed', err);
+            }
+        }
+    }
+
+    function notifyUiMode(next, prev) {
+        for (const fn of [...uiModeListeners]) {
+            try {
+                fn(next, prev);
+            } catch (err) {
+                console.error('[workbench/registry] uiMode listener failed', err);
+            }
+        }
+    }
+
+    function getUiMode(ctx = null) {
+        return resolveUiMode(ctx || defaultGetContext(), fallbackUiMode);
+    }
+
+    function setUiMode(mode, ctx = null) {
+        const resolvedCtx = ctx || defaultGetContext();
+        const prev = getUiMode(resolvedCtx);
+        const next = normalizeUiMode(mode);
+        fallbackUiMode = next;
+        if (resolvedCtx?.extensionSettings && typeof resolvedCtx.extensionSettings === 'object') {
+            const existing = readRawWorkbenchSettings(resolvedCtx);
+            resolvedCtx.extensionSettings[SETTINGS_KEY] = {
+                ...(existing || {}),
+                uiMode: next,
+            };
+            resolvedCtx.saveSettingsDebounced?.();
+        }
+        if (next !== prev) {
+            notifyUiMode(next, prev);
+            notify();
+        }
+        return next;
+    }
+
+    function onUiModeChange(fn) {
+        if (typeof fn !== 'function') {
+            throw new Error('workbench.onUiModeChange: listener must be a function');
+        }
+        uiModeListeners.add(fn);
+        return () => uiModeListeners.delete(fn);
+    }
+
+    function getEntryMode(ctx = null) {
+        return resolveEntryMode(ctx || defaultGetContext(), fallbackEntryMode);
+    }
+
+    function setEntryMode(mode, ctx = null) {
+        const resolvedCtx = ctx || defaultGetContext();
+        const prev = getEntryMode(resolvedCtx);
+        const next = normalizeEntryMode(mode);
+        fallbackEntryMode = next;
+        if (resolvedCtx?.extensionSettings && typeof resolvedCtx.extensionSettings === 'object') {
+            const existing = readRawWorkbenchSettings(resolvedCtx);
+            const wantPill = next === 'pill';
+            // already stored (e.g. a backup restore re-applying its own mode): write nothing, so the
+            // settings stay exactly as restored and the backup still matches the live state
+            const upToDate = existing?.entryMode === next && (existing.pill === undefined ? !wantPill : existing.pill === wantPill);
+            if (!upToDate) {
+                resolvedCtx.extensionSettings[SETTINGS_KEY] = {
+                    ...(existing || {}),
+                    entryMode: next,
+                    pill: wantPill,
+                };
+                resolvedCtx.saveSettingsDebounced?.();
+            }
+        }
+        if (next !== prev) {
+            notify();
+        }
+        return next;
+    }
+
+    function registerInMap(map, def, kind) {
+        if (!def || typeof def !== 'object') {
+            throw new Error(`workbench.${kind}: definition object is required`);
+        }
+        const id = String(def.id ?? '').trim();
+        if (!id) {
+            throw new Error(`workbench.${kind}: non-empty "id" is required`);
+        }
+        const token = Symbol(id);
+        const existing = map.get(id);
+        map.set(id, {
+            token,
+            seq: existing ? existing.seq : ++seq,
+            def: cloneDescriptorObject(def, { id }),
+        });
+        notify();
+        return () => {
+            if (map.get(id)?.token !== token) return;
+            map.delete(id);
+            notify();
+        };
+    }
+
+    function registerWorkspace(workspaceDef) {
+        if (workspaceDef && workspaceDef.mount !== undefined && typeof workspaceDef.mount !== 'function') {
+            throw new Error('workbench.registerWorkspace: "mount" must be a function');
+        }
+        return registerInMap(workspaces, workspaceDef, 'registerWorkspace');
+    }
+
+    function registerIterateTarget(targetDef) {
+        return registerInMap(iterateTargets, targetDef, 'registerIterateTarget');
+    }
+
+    function registerAskProvider(providerDef) {
+        return registerInMap(askProviders, providerDef, 'registerAskProvider');
+    }
+
+    function registerSuggestRuleProvider(providerDef) {
+        return registerInMap(suggestRuleProviders, providerDef, 'registerSuggestRuleProvider');
+    }
+
+    function filterIfNeeded(list, { enabledOnly = false, ctx = null, uiMode = null } = {}) {
+        if (!enabledOnly) return list;
+        const resolvedCtx = ctx || defaultGetContext();
+        const resolvedMode = uiMode === 'simple' || uiMode === 'advanced' ? uiMode : getUiMode(resolvedCtx);
+        return list.filter(entry => isEntryEnabled(entry, { ctx: resolvedCtx, uiMode: resolvedMode }));
+    }
+
+    function getWorkspaces(opts = {}) {
+        return filterIfNeeded(sortEntries(workspaces.values()), opts);
+    }
+
+    function getIterateTargets(opts = {}) {
+        return filterIfNeeded(sortEntries(iterateTargets.values()), opts);
+    }
+
+    function getAskProviders(opts = {}) {
+        return filterIfNeeded(sortEntries(askProviders.values()), opts);
+    }
+
+    function getSuggestRuleProviders(opts = {}) {
+        return filterIfNeeded(sortEntries(suggestRuleProviders.values()), opts);
+    }
+
+    function subscribe(fn) {
+        if (typeof fn !== 'function') {
+            throw new Error('workbench.subscribe: listener must be a function');
+        }
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+    }
+
+    function open(opts = {}) {
+        const normalized = opts && typeof opts === 'object' ? { ...opts } : {};
+        if (typeof openHandler === 'function') {
+            pendingOpen = null;
+            return Promise.resolve(openHandler(normalized));
+        }
+        return new Promise((resolve, reject) => {
+            if (!pendingOpen) {
+                pendingOpen = { opts: normalized, waiters: [] };
+            } else {
+                pendingOpen.opts = normalized;
+            }
+            pendingOpen.waiters.push({ resolve, reject });
+        });
+    }
+
+    function setOpenHandler(fn) {
+        openHandler = typeof fn === 'function' ? fn : null;
+        if (openHandler && pendingOpen) {
+            const queued = pendingOpen;
+            pendingOpen = null;
+            Promise.resolve(openHandler(queued.opts)).then(
+                (result) => {
+                    for (const w of queued.waiters) w.resolve(result);
+                },
+                (err) => {
+                    for (const w of queued.waiters) w.reject(err);
+                },
+            );
+        }
+    }
+
+    function reset() {
+        workspaces.clear();
+        iterateTargets.clear();
+        askProviders.clear();
+        suggestRuleProviders.clear();
+        listeners.clear();
+        uiModeListeners.clear();
+        settings.reset();
+        openHandler = null;
+        pendingOpen = null;
+        fallbackUiMode = 'simple';
+        fallbackEntryMode = 'topbar';
+    }
+
+    return {
+        registerWorkspace,
+        registerIterateTarget,
+        registerAskProvider,
+        registerSuggestRuleProvider,
+        registerSettings: (def) => settings.register(def),
+        getSettingsDefs: (opts) => settings.list(opts),
+        getSettingsDef: (id) => settings.get(id),
+        open,
+        setOpenHandler,
+        getWorkspaces,
+        getIterateTargets,
+        getAskProviders,
+        getSuggestRuleProviders,
+        getUiMode,
+        setUiMode,
+        onUiModeChange,
+        getEntryMode,
+        setEntryMode,
+        subscribe,
+        notify,
+        reset,
+    };
+}
+
+export const defaultRegistry = createWorkbenchRegistry();
+
+export const registerWorkspace = (...args) => defaultRegistry.registerWorkspace(...args);
+export const registerIterateTarget = (...args) => defaultRegistry.registerIterateTarget(...args);
+export const registerAskProvider = (...args) => defaultRegistry.registerAskProvider(...args);
+export const registerSuggestRuleProvider = (...args) => defaultRegistry.registerSuggestRuleProvider(...args);
+export const registerSettings = (...args) => defaultRegistry.registerSettings(...args);
+export const getSettingsDefs = (...args) => defaultRegistry.getSettingsDefs(...args);
+export const getSettingsDef = (...args) => defaultRegistry.getSettingsDef(...args);
+export const open = (...args) => defaultRegistry.open(...args);
+export const setOpenHandler = (...args) => defaultRegistry.setOpenHandler(...args);
+export const getWorkspaces = (...args) => defaultRegistry.getWorkspaces(...args);
+export const getIterateTargets = (...args) => defaultRegistry.getIterateTargets(...args);
+export const getAskProviders = (...args) => defaultRegistry.getAskProviders(...args);
+export const getSuggestRuleProviders = (...args) => defaultRegistry.getSuggestRuleProviders(...args);
+export const getUiMode = (...args) => defaultRegistry.getUiMode(...args);
+export const setUiMode = (...args) => defaultRegistry.setUiMode(...args);
+export const onUiModeChange = (...args) => defaultRegistry.onUiModeChange(...args);
+export const getEntryMode = (...args) => defaultRegistry.getEntryMode(...args);
+export const setEntryMode = (...args) => defaultRegistry.setEntryMode(...args);
+export const subscribe = (...args) => defaultRegistry.subscribe(...args);
+export const notify = (...args) => defaultRegistry.notify(...args);
+export const resetRegistry = () => defaultRegistry.reset();

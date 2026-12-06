@@ -98,7 +98,7 @@ export class WriteError extends Error {
 const clone = (value) => (value == null ? value : JSON.parse(JSON.stringify(value)));
 
 export async function persistHostSettings(ctx) {
-    if (typeof ctx?.workbench?.saveSettingsChecked === 'function' || typeof ctx?.saveSettings === 'function') {
+    if (typeof ctx?.saveSettings === 'function') {
         await saveSettingsViaContext(ctx);
         return;
     }

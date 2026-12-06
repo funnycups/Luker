@@ -13,8 +13,9 @@ import {
     applyOrchestratorSimplePreset,
 } from '../simple-presets.js';
 import { renderMemoryConflictCard } from './conflict-guard.js';
-import { renderCustomPackSection } from '../../../../lens-shared/preset-pack-modal.js';
-import { PRESET_PACKS_CHANGED_EVENT, setActiveCustomPackId } from '../../../../lib/preset-pack.js';
+import { getWorkbenchApi } from '../../../../lens-shared/workbench-api.js';
+
+const PRESET_PACKS_CHANGED_EVENT = () => getWorkbenchApi()?.presetPacks?.CHANGED_EVENT || 'workbench:unavailable';
 
 export function createSimpleView(app) {
     const el = h('div', { class: 'ol-simple' });
@@ -24,8 +25,8 @@ export function createSimpleView(app) {
 
     function switchToAdvanced() {
         const ctx = getCtx();
-        if (typeof ctx?.workbench?.setUiMode === 'function') {
-            ctx.workbench.setUiMode('advanced');
+        if (typeof getWorkbenchApi(ctx)?.setUiMode === 'function') {
+            getWorkbenchApi(ctx).setUiMode('advanced');
             return;
         }
         app.setUiMode?.('advanced');
@@ -50,7 +51,7 @@ export function createSimpleView(app) {
         try {
             const applied = await applyOrchestratorSimplePreset(preset.id, getCtx());
             if (applied) {
-                setActiveCustomPackId(getCtx(), 'orchestrator', '');
+                getWorkbenchApi()?.presetPacks?.clearActive?.('orchestrator', getCtx());
                 app.notify(i18nFormat('Switched to: ${0}', applied.title()));
                 await app.reload();
             }
@@ -64,7 +65,7 @@ export function createSimpleView(app) {
     const onPacksChanged = () => {
         if (el.isConnected && !busy) render();
     };
-    globalThis.addEventListener?.(PRESET_PACKS_CHANGED_EVENT, onPacksChanged);
+    globalThis.addEventListener?.(PRESET_PACKS_CHANGED_EVENT(), onPacksChanged);
 
     function render() {
         clear(el);
@@ -132,7 +133,7 @@ export function createSimpleView(app) {
 
         // 4. 编排社区与自定义预设导入 / 导出区（无自定义包时仅保留紧凑单行导入导出头，不画虚线空框）
         const customPacksSection = h('section', { class: 'ol-simple-section' },
-            renderCustomPackSection({
+            getWorkbenchApi()?.presetPacks?.renderCustomSection?.({
                 ctx,
                 kind: 'orchestrator',
                 hideEmptyHint: true,
@@ -158,7 +159,7 @@ export function createSimpleView(app) {
         el,
         render,
         destroy() {
-            globalThis.removeEventListener?.(PRESET_PACKS_CHANGED_EVENT, onPacksChanged);
+            globalThis.removeEventListener?.(PRESET_PACKS_CHANGED_EVENT(), onPacksChanged);
         },
     };
 }

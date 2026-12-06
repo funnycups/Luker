@@ -350,7 +350,7 @@ describe('orchestrator/lens zero innerHTML & no legacy dock/ai imports', () => {
         const compactCss = fs.readFileSync(path.join(LENS_DIR, 'css/compact.css'), 'utf8');
         const panelsCss = fs.readFileSync(path.join(LENS_DIR, 'css/panels.css'), 'utf8');
         const shellCss = fs.readFileSync(path.join(LENS_DIR, 'css/shell.css'), 'utf8');
-        const wbShellCss = fs.readFileSync(path.join(ROOT, 'public/scripts/workbench/css/shell.css'), 'utf8');
+        const wbShellCss = fs.readFileSync(path.join(ROOT, 'public/scripts/extensions/workbench/css/shell.css'), 'utf8');
         const tokensCss = fs.readFileSync(path.join(ROOT, 'public/scripts/lens-shared/tokens.css'), 'utf8');
 
         expect(compactCss).not.toMatch(/\.ol-menu\s*\{[^}]*position:\s*fixed/);

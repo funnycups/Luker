@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import { describe, expect, test } from '@jest/globals';
-import { createPresetTarget } from '../../public/scripts/workbench/targets/preset.js';
+import { createPresetTarget } from '../../public/scripts/extensions/workbench/targets/preset.js';
 
 describe('preset iteration preview', () => {
     test('renders complete prompt text with its order and generation parameters', () => {

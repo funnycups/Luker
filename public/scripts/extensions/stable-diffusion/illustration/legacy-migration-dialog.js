@@ -5,6 +5,7 @@ import {
     clearPendingCharacterDesignPrompts,
     exportPendingCharacterDesignPromptsContent,
 } from './settings.js';
+import { saveSettingsChecked } from '../../../lens-shared/model/patch.js';
 
 const LEGACY_EXPORT_FILENAME = 'legacy-character-design-prompts.txt';
 
@@ -130,7 +131,7 @@ export async function openLegacyCharacterDesignMigrationDialog({
             : null;
         clearPendingCharacterDesignPrompts(settings);
         try {
-            await context.workbench.saveSettingsChecked(context);
+            await saveSettingsChecked(context);
         } catch (error) {
             if (previous) {
                 settings.pendingCharacterDesignPrompts = previous;

@@ -198,6 +198,21 @@ const ZH_CN = {
     'Model built-in web search disabled.': '已关闭模型自带网搜。',
     'Ready: main model can search the web via ${0} when needed.': '已就绪：主模型可在聊天中按需通过 ${0} 联网查资料。',
     'Cancel': '取消',
+    'Configure Search API Key': '配置搜索 API Key',
+    'Custom advanced search': '自定义高级搜索',
+    'High-quality search (API key)': '高质量搜索（需Key）',
+    'Key missing': '待填密钥',
+    'Organizes fetched web snippets or runs pre-request fact-checking': '整理搜索结果或请求前自动考据时使用',
+    'Ready-to-use free search': '免配置开箱搜',
+    'Tavily search API key is not configured yet': '还未填写高质量搜索 API Key，配置后即可使用',
+    'Web Search': '联网搜索',
+    'Web Search · Background organizer': '联网搜索 · 后台整理模型',
+    'Built-in web search is also on — duplicate searches and extra fees': '模型自带联网搜索也开着——会重复搜索并额外计费',
+    'Function calling is off — the main model cannot use web search yet': '函数调用已关闭——主模型暂时用不了联网搜索',
+    'Search before reply': '回复前先搜索',
+    'Single user message mode disables tool calling': '「单条用户消息」模式会禁用工具调用',
+    'Built-in default': '内置默认',
+    'Follow Background Helper API': '跟随后台辅助 API',
 };
 
 const ZH_TW = {
@@ -395,6 +410,21 @@ const ZH_TW = {
     'Model built-in web search disabled.': '已關閉模型內建網搜。',
     'Ready: main model can search the web via ${0} when needed.': '已就緒：主模型可在聊天中按需透過 ${0} 聯網查資料。',
     'Cancel': '取消',
+    'Configure Search API Key': '設定搜尋 API Key',
+    'Custom advanced search': '自訂高級搜尋',
+    'High-quality search (API key)': '高品質搜尋（需Key）',
+    'Key missing': '待填金鑰',
+    'Organizes fetched web snippets or runs pre-request fact-checking': '整理搜尋結果或請求前自動考據時使用',
+    'Ready-to-use free search': '免設定開箱搜',
+    'Tavily search API key is not configured yet': '還未填寫高品質搜尋 API Key，設定後即可使用',
+    'Web Search': '聯網搜尋',
+    'Web Search · Background organizer': '聯網搜尋 · 後台整理模型',
+    'Built-in web search is also on — duplicate searches and extra fees': '模型自帶聯網搜尋也開著——會重複搜尋並額外計費',
+    'Function calling is off — the main model cannot use web search yet': '函數呼叫已關閉——主模型暫時用不了聯網搜尋',
+    'Search before reply': '回覆前先搜尋',
+    'Single user message mode disables tool calling': '「單則使用者訊息」模式會停用工具呼叫',
+    'Built-in default': '內建預設',
+    'Follow Background Helper API': '跟隨後台輔助 API',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

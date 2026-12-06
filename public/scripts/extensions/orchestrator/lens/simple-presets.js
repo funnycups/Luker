@@ -19,14 +19,15 @@
 //   - apply     {(ctx) => void}         点击后直接写入 extensionSettings 并同步扩展抽屉复选框；
 //                                       落盘持久化与事件通知由 `applyOrchestratorSimplePreset` 统一完成。
 //
-// 纪律红线：本文件保持零跨插件导入与零 `defaults.js` 顶层强依赖，
-// 所有配置读写均通过 `Luker.getContext()` 完成，兼容纯单测环境。
+// 纪律红线：本文件保持零跨插件导入与零 `defaults.js` 顶层强依赖；
+// 编排自己的配置经 `Luker.getContext()` 读写，记忆图只经它的公开接口
+// `getExtensionApi('memory-graph')`（isEnabled / setManagedByOrchestration）联动。
+// 同一组档位也是工作台奶人版的 quickTiers（见 ../settings-def.js）。
 
 import { i18n } from './i18n.js';
-
-const ORCH_CONFIG_CHANGED_EVENT = 'luker.orchestrator.config-changed';
-const ORCH_DRAWER_CHECKBOX_ID = 'orchestrator_drawer_enabled';
-const MG_DRAWER_CHECKBOX_ID = 'memory_graph_drawer_enabled';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
+import { saveSettingsChecked } from '../../../lens-shared/model/patch.js';
+import { notifyOrchSettingsChanged } from '../settings-events.js';
 
 function resolveCtx(ctx = null) {
     return ctx || globalThis.Luker?.getContext?.() || null;
@@ -39,43 +40,33 @@ function ensureObj(parent, key) {
     return parent[key];
 }
 
-/** 同步原生扩展抽屉里的复选框状态（若存在且状态不同则更新，不强依赖 jQuery）。 */
-function syncCheckboxEl(id, checked) {
-    if (typeof document === 'undefined') return;
-    const box = document.getElementById(id);
-    if (!box || box.type !== 'checkbox') return;
-    if (Boolean(box.checked) !== Boolean(checked)) {
-        box.checked = Boolean(checked);
-    }
+function memoryApi(ctx) {
+    const api = ctx?.getExtensionApi?.('memory-graph');
+    return api && typeof api === 'object' ? api : null;
+}
+
+function memoryEnabled(ctx) {
+    return Boolean(memoryApi(ctx)?.isEnabled?.());
 }
 
 /** 轻量持久化宿主设置，兼容工作台校验保存、宿主 saveSettings 与防抖保存。 */
 async function persistHostSettingsLight(ctx) {
-    if (typeof ctx?.workbench?.saveSettingsChecked === 'function') {
-        await ctx.workbench.saveSettingsChecked(ctx);
-        return;
-    }
     if (typeof ctx?.saveSettings === 'function') {
-        let saved = false;
-        await ctx.saveSettings(0, { onSaved: () => { saved = true; } });
-        if (saved) return;
+        await saveSettingsChecked(ctx);
+        return;
     }
     ctx?.saveSettingsDebounced?.();
 }
 
-function releaseManagedMemoryIfNeeded(ext) {
-    const mg = ext?.memory_graph;
-    if (!mg || typeof mg !== 'object') return;
-    if (mg.autoExtractionEnabled === false && mg.autoCompressionEnabled === false && mg.recallEnabled === false) {
-        mg.autoExtractionEnabled = true;
-        mg.autoCompressionEnabled = true;
-        mg.recallEnabled = true;
-    }
+/** 编排不再接管记忆图时，把记忆图的三项自动任务还给它（仅在确实处于托管态时）。 */
+function releaseManagedMemoryIfNeeded(ctx) {
+    const api = memoryApi(ctx);
+    if (api?.isManagedByOrchestration?.()) api.setManagedByOrchestration?.(false);
 }
 
 /**
  * 编排器奶人版 3 套开箱即用预制方案。
- * 均基于真实 `extension_settings.orchestrator` 与 `memory_graph` 字段，点选即生效。
+ * 写入编排自己的配置；需要记忆图配合时经它的公开接口完成，点选即生效。
  */
 export const ORCHESTRATOR_SIMPLE_PRESETS = Object.freeze([
     {
@@ -100,8 +91,7 @@ export const ORCHESTRATOR_SIMPLE_PRESETS = Object.freeze([
             if (!String(activeIds.loop || '').trim() || orch.presetLibraries?.loop?.default) {
                 activeIds.loop = 'default';
             }
-            releaseManagedMemoryIfNeeded(ext);
-            syncCheckboxEl(ORCH_DRAWER_CHECKBOX_ID, true);
+            releaseManagedMemoryIfNeeded(ctx);
         },
     },
     {
@@ -119,7 +109,7 @@ export const ORCHESTRATOR_SIMPLE_PRESETS = Object.freeze([
             }
             const activeId = String(orch.activePresetIds?.director || '').trim();
             // 显式指向无记忆图轻量版 default，或尚未播种且未启用记忆图时视为标准导演剧场
-            return activeId === 'default' || (!activeId && !ext?.memory_graph?.enabled);
+            return activeId === 'default' || (!activeId && !memoryEnabled(ctx));
         },
         apply(ctx) {
             const ext = ensureObj(ctx, 'extensionSettings');
@@ -130,8 +120,7 @@ export const ORCHESTRATOR_SIMPLE_PRESETS = Object.freeze([
             orch.singleAgentModeEnabled = false;
             const activeIds = ensureObj(orch, 'activePresetIds');
             activeIds.director = 'default';
-            releaseManagedMemoryIfNeeded(ext);
-            syncCheckboxEl(ORCH_DRAWER_CHECKBOX_ID, true);
+            releaseManagedMemoryIfNeeded(ctx);
         },
     },
     {
@@ -142,14 +131,12 @@ export const ORCHESTRATOR_SIMPLE_PRESETS = Object.freeze([
         desc: () => i18n('Runs the full Director team together with Memory Graph, and automatically pauses Memory Graph built-in auto-extract, compression, and recall to avoid duplicate runs.'),
         tags: () => [i18n('Director + Memory Graph'), i18n('Auto-prevents duplicate runs')],
         matches(ctx) {
-            const ext = ctx?.extensionSettings;
-            const orch = ext?.orchestrator;
-            const mg = ext?.memory_graph;
+            const orch = ctx?.extensionSettings?.orchestrator;
             if (!orch?.enabled || String(orch.executionMode || '').toLowerCase() !== 'director') {
                 return false;
             }
             const activeId = String(orch.activePresetIds?.director || '').trim();
-            return Boolean(mg?.enabled) && (activeId === 'default-full' || !activeId);
+            return memoryEnabled(ctx) && (activeId === 'default-full' || !activeId);
         },
         apply(ctx) {
             const ext = ensureObj(ctx, 'extensionSettings');
@@ -161,15 +148,9 @@ export const ORCHESTRATOR_SIMPLE_PRESETS = Object.freeze([
             orch.singleAgentModeEnabled = false;
             const activeIds = ensureObj(orch, 'activePresetIds');
             activeIds.director = 'default-full';
-            syncCheckboxEl(ORCH_DRAWER_CHECKBOX_ID, true);
 
-            // 2. 自动启用记忆图底座，并暂停记忆图自带的自动提取/自动压缩/自动召回三项，防止与导演记忆子代理双跑冲突
-            const mg = ensureObj(ext, 'memory_graph');
-            mg.enabled = true;
-            mg.autoExtractionEnabled = false;
-            mg.autoCompressionEnabled = false;
-            mg.recallEnabled = false;
-            syncCheckboxEl(MG_DRAWER_CHECKBOX_ID, true);
+            // 2. 经记忆图公开接口启用记忆图底座并暂停它自带的自动提取/压缩/召回，防止与导演记忆子代理双跑冲突
+            memoryApi(ctx)?.setManagedByOrchestration?.(true);
         },
     },
 ]);
@@ -212,8 +193,43 @@ export async function applyOrchestratorSimplePreset(presetId, ctx = null) {
         if (liveCtx.eventTypes?.SETTINGS_UPDATED) {
             liveCtx.eventSource?.emit?.(liveCtx.eventTypes.SETTINGS_UPDATED);
         }
-        liveCtx.eventSource?.emit?.(ORCH_CONFIG_CHANGED_EVENT);
     } catch { /* 事件派发失败不影响已保存的配置 */ }
-    liveCtx.workbench?.notify?.();
+    notifyOrchSettingsChanged();
+    getWorkbenchApi(liveCtx)?.notify?.();
     return preset;
+}
+
+// ---------------------------------------------------------------------------
+// 工作台奶人版档位（quickTiers）：off + 上面 3 套方案
+// ---------------------------------------------------------------------------
+
+/** 'off' | 'light-guide' | 'director-standard' | 'director-memory' | ''（高级版自定义）。 */
+export function detectOrchestratorTier(ctx = null) {
+    const liveCtx = resolveCtx(ctx);
+    const orch = liveCtx?.extensionSettings?.orchestrator;
+    if (!orch?.enabled) return 'off';
+    const mode = String(orch.executionMode || 'loop').trim().toLowerCase();
+    const dirId = String(orch.activePresetIds?.director || '').trim();
+    if (mode === 'loop') return 'light-guide';
+    if (mode === 'director' && memoryEnabled(liveCtx) && (dirId === 'default-full' || !dirId)) return 'director-memory';
+    if (mode === 'director' && (dirId === 'default' || (!dirId && !memoryEnabled(liveCtx)))) return 'director-standard';
+    return '';
+}
+
+/** 同步套用一档（不落盘；保存由调用方负责）。 */
+export function applyOrchestratorTier(tierId, ctx = null) {
+    const liveCtx = resolveCtx(ctx);
+    if (!liveCtx) return false;
+    if (tierId === 'off') {
+        const orch = ensureObj(ensureObj(liveCtx, 'extensionSettings'), 'orchestrator');
+        orch.enabled = false;
+        releaseManagedMemoryIfNeeded(liveCtx);
+    } else {
+        const preset = ORCHESTRATOR_SIMPLE_PRESETS.find(item => item.id === tierId);
+        if (!preset) return false;
+        preset.apply(liveCtx);
+    }
+    liveCtx.saveSettingsDebounced?.();
+    notifyOrchSettingsChanged();
+    return true;
 }

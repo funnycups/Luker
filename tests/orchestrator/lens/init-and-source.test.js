@@ -5,6 +5,7 @@
 
 import './_mocks/luker-zh.js';
 import { describe, test, expect, beforeEach, jest } from '@jest/globals';
+import { attachWorkbench } from '../../_wb-ctx.js';
 
 let currentListExtensions = ['orchestrator'];
 let disabledExtensions = [];
@@ -34,7 +35,7 @@ function makeContext({ settings = {}, characters = [], chat = [] } = {}) {
     const attachDockMock = jest.fn();
     const openWorkbenchMock = jest.fn();
 
-    const ctx = {
+    const ctx = attachWorkbench({
         groupId: null,
         characterId: characters.length ? 0 : -1,
         characters,
@@ -94,7 +95,7 @@ function makeContext({ settings = {}, characters = [], chat = [] } = {}) {
                 subscribe: () => () => {},
             }),
         },
-    };
+    });
     return { ctx, workspaces, askProviders, suggestProviders, iterateTargets, attachDockMock, openWorkbenchMock };
 }
 

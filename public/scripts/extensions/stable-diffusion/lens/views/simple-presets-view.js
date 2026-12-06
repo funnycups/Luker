@@ -13,6 +13,7 @@ import {
     openSdExtensionSettings,
     sdSimpleText,
 } from '../simple-presets.js';
+import { getWorkbenchApi } from '../../../../lens-shared/workbench-api.js';
 
 export function createSimplePresetsView(app) {
     const el = h('div', {
@@ -101,7 +102,7 @@ export function createSimplePresetsView(app) {
                     if (typeof app.hostApp?.setUiMode === 'function') {
                         app.hostApp.setUiMode('advanced');
                     } else {
-                        liveCtx?.workbench?.setUiMode?.('advanced');
+                        getWorkbenchApi(liveCtx)?.setUiMode?.('advanced');
                     }
                 },
             }));

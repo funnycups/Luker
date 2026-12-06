@@ -6,22 +6,23 @@
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { BUILTIN_PRESET_REFS, clearBuiltinPresetCache } from '../../public/scripts/lib/builtin-presets.js';
 import { clearRegistry } from '../../public/scripts/iteration-library/storage/target-registry.js';
-import { mountWorkbench } from '../../public/scripts/workbench/app.js';
-import { createWorkbenchRegistry } from '../../public/scripts/workbench/registry.js';
+import { mountWorkbench } from '../../public/scripts/extensions/workbench/app.js';
+import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
 import {
     runIterateTurn,
     createIterateBus,
     buildTurnChanges,
     commitTurnBatch,
-} from '../../public/scripts/workbench/model/iterate.js';
-import { diffUnits } from '../../public/scripts/workbench/model/units.js';
-import { presetUnits, applyPresetOps, presetRebuild } from '../../public/scripts/workbench/model/adapters.js';
-import { fieldPlan } from '../../public/scripts/workbench/model/patch.js';
-import { createPresetTarget } from '../../public/scripts/workbench/targets/preset.js';
-import { isCpaSkillTool } from '../../public/scripts/workbench/targets/preset-tools.js';
-import { initWorkbench, resetWorkbenchForTest } from '../../public/scripts/workbench/index.js';
-import { getIterateTargets } from '../../public/scripts/workbench/registry.js';
-import { buildBaseSystemPrompt, buildOrchestratorOptimizeModeBlock, buildJailbreakOnlyModeBlock } from '../../public/scripts/workbench/targets/preset-prompts.js';
+} from '../../public/scripts/extensions/workbench/model/iterate.js';
+import { diffUnits } from '../../public/scripts/lens-shared/model/units.js';
+import { presetUnits, applyPresetOps, presetRebuild } from '../../public/scripts/extensions/workbench/model/adapters.js';
+import { fieldPlan } from '../../public/scripts/lens-shared/model/patch.js';
+import { createPresetTarget } from '../../public/scripts/extensions/workbench/targets/preset.js';
+import { isCpaSkillTool } from '../../public/scripts/extensions/workbench/targets/preset-tools.js';
+import { activate, resetWorkbenchForTest } from '../../public/scripts/extensions/workbench/index.js';
+import { getIterateTargets } from '../../public/scripts/extensions/workbench/registry.js';
+import { buildBaseSystemPrompt, buildOrchestratorOptimizeModeBlock, buildJailbreakOnlyModeBlock } from '../../public/scripts/lens-shared/targets/preset-prompts.js';
+import { registerSettingsStub } from '../_wb-settings.js';
 
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 
@@ -108,6 +109,7 @@ function createMockPresetCtx({
         getCurrentLocale: () => 'en',
         ...(buildPresetAwarePromptMessages ? { buildPresetAwarePromptMessages } : {}),
     };
+    registerSettingsStub('completion-preset-assistant', () => ctx.extensionSettings.completion_preset_assistant);
     return { ctx, stored, getCurrentName: () => currentName };
 }
 
@@ -591,14 +593,14 @@ describe('platform preset target (controls, modes, reference, proposal-bus, cust
         expect(info.custom).toBe(true);
     });
 
-    test('initWorkbench registers built-in preset target and resetWorkbenchForTest cleans it up', () => {
+    test('activate registers built-in preset target and resetWorkbenchForTest cleans it up', () => {
         const { ctx } = createMockPresetCtx({ selectedName: 'P1', presets: { P1: { prompts: [], prompt_order: [] } } });
         ctx.eventSource = { on: () => {}, off: () => {} };
         ctx.eventTypes = { APP_READY: 'APP_READY' };
         ctx.listExtensionNames = () => [];
         globalThis.Luker = { getContext: () => ctx };
 
-        initWorkbench();
+        activate();
         expect(getIterateTargets().some((t) => t.id === 'preset')).toBe(true);
 
         resetWorkbenchForTest();

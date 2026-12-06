@@ -3,6 +3,7 @@
  */
 import { escapeHtml } from '../../lib/html-escape.js';
 import { i18n } from './i18n.js';
+import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 
 const CONTAINER_ID = 'card-app-container';
 const SCOPED_STYLE_ID = 'card-app-scoped-style';
@@ -177,7 +178,7 @@ function ensureCardAppWorkbenchOption() {
             if (optionsMenu && optionsMenu.style.display !== 'none' && optionsBtn) {
                 optionsBtn.click();
             }
-            globalThis.Luker?.getContext?.()?.workbench?.open?.();
+            getWorkbenchApi()?.open?.();
         };
 
         item.addEventListener('click', openWorkbench);

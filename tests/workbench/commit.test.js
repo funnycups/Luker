@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect } from '@jest/globals';
-import { commitCardAndBooks } from '../../public/scripts/workbench/model/commit.js';
-import { cardEditsFor, worldUnits } from '../../public/scripts/workbench/model/adapters.js';
-import { diffUnits } from '../../public/scripts/workbench/model/units.js';
+import { commitCardAndBooks } from '../../public/scripts/extensions/workbench/model/commit.js';
+import { cardEditsFor, worldUnits } from '../../public/scripts/extensions/workbench/model/adapters.js';
+import { diffUnits } from '../../public/scripts/lens-shared/model/units.js';
 
 const base = {
     character: { description: 'old', personality: 'old' },

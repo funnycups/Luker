@@ -8,8 +8,9 @@ import {
     getBuiltinPresetMeta,
 } from '../lib/builtin-presets.js';
 import { escapeHtml } from '../lib/html-escape.js';
-import { loadPrefs } from '../workbench/prefs.js';
+import { loadPrefs } from './prefs.js';
 import { h } from './util.js';
+import { getWorkbenchApi } from './workbench-api.js';
 
 const TOKENS_CSS_ID = 'luker-lens-shared-tokens-css';
 const VIEWER_CSS_ID = 'luker-lens-shared-builtin-preset-viewer-css';
@@ -333,7 +334,8 @@ export async function openBuiltinPresetViewer(refOrId, opts = {}) {
     }
 
     const context = opts?.context ?? defaultContext();
-    const workbench = opts?.workbench ?? context?.workbench;
+    // an explicitly passed Workbench API wins; otherwise the one the context publishes
+    const workbench = opts?.workbench ?? getWorkbenchApi(context);
     const fetchImpl = opts?.fetchImpl ?? globalThis.fetch;
     const translate = opts?.translate ?? context?.translate ?? null;
     const deriveMode = String(opts?.deriveMode || '').trim() || meta.defaultDeriveMode;

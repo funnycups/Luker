@@ -13,9 +13,12 @@ import {
     defaultSettings,
 } from './defaults.js';
 import { i18n, i18nFormat } from './i18n.js';
-import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
+import { summaryModelToLines } from '../../lens-shared/behavior-summary.js';
+import { createEmitter } from '../../lens-shared/settings-schema/core.js';
+import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
 import { getOpenAIPresetNames as getSharedOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
 import { buildCpaSummaryModel } from './behavior-summary-model.js';
+import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 
 const __ctx = Luker.getContext();
 const saveSettingsDebounced = __ctx.saveSettingsDebounced;
@@ -24,18 +27,8 @@ const getContext = Luker.getContext;
 const Popup = __ctx.Popup;
 
 const UI_BLOCK_ID = 'completion_preset_assistant_settings';
-const OPEN_BUTTON_ID = 'completion_preset_assistant_open';
-const CREATE_BUTTON_ID = 'completion_preset_assistant_create';
-const SKILLS_BUTTON_ID = 'completion_preset_assistant_bundle_skills';
 const OPENAI_BUTTON_ID = 'completion_preset_assistant_openai_button';
 
-const CPA_SUMMARY_FIELDS = Object.freeze({
-    iterBaseSystemPrompt: '#cpa_iter_base_system_prompt',
-    iterModePromptOrchestratorOptimize: '#cpa_iter_mode_orchestrator_prompt',
-    iterModePromptJailbreakOnly: '#cpa_iter_mode_jailbreak_prompt',
-});
-
-let summaryHandle = null;
 
 function clone(value, fallback = {}) {
     return cloneJsonValue(value, fallback);
@@ -137,7 +130,7 @@ async function handleCreateNewPreset() {
             throw new Error(i18n('Create preset failed.'));
         }
         toastr.success(i18nFormat('Preset created: ${0}', result.ref.name || requestedName));
-        await openCpaIteration();
+        if (getWorkbenchApi(context)) await openCpaIteration();
     } catch (error) {
         toastr.error(i18nFormat('AI request failed: ${0}', error?.message || error));
         console.error(`[${MODULE_NAME}] Failed to create preset`, error);
@@ -172,7 +165,7 @@ async function openCpaIteration() {
         return null;
     }
 
-    const wb = context?.workbench;
+    const wb = getWorkbenchApi(context);
     if (typeof wb?.open !== 'function') {
         toastr.error(i18n('Workbench is unavailable.'));
         return null;
@@ -182,6 +175,7 @@ async function openCpaIteration() {
 }
 
 function ensureOpenAiToolbarButton() {
+    if (!getWorkbenchApi(getContext())) return;
     const toolbar = jQuery('#openai_api-presets .preset_manager_select_actions').first();
     if (!toolbar.length || toolbar.find(`#${OPENAI_BUTTON_ID}`).length) return;
 
@@ -191,144 +185,94 @@ function ensureOpenAiToolbarButton() {
 </div>`);
 }
 
-function readSummaryState(rootEl) {
+// ---- settings declaration ----------------------------------------------
+
+const emitter = createEmitter();
+let mounted = null;
+
+const store = Object.freeze({
+    get: (path) => ensureSettings()[path],
+    set(path, value) {
+        if (!PROMPT_FIELDS.some(f => f.key === path)) return;
+        ensureSettings()[path] = String(value ?? '');
+        saveSettingsDebounced();
+        emitter.emit();
+    },
+    subscribe: (listener) => emitter.subscribe(listener),
+});
+
+function summaryText() {
     const settings = ensureSettings();
-    const readPrompt = (selector, fallback) => {
-        const el = rootEl.querySelector(selector);
-        return el ? String(el.value ?? '') : String(fallback ?? '');
-    };
-    return {
-        iterBaseSystemPrompt: readPrompt('#cpa_iter_base_system_prompt', settings.iterBaseSystemPrompt),
-        iterModePromptOrchestratorOptimize: readPrompt('#cpa_iter_mode_orchestrator_prompt', settings.iterModePromptOrchestratorOptimize),
-        iterModePromptJailbreakOnly: readPrompt('#cpa_iter_mode_jailbreak_prompt', settings.iterModePromptJailbreakOnly),
+    return summaryModelToLines(buildCpaSummaryModel({
+        iterBaseSystemPrompt: settings.iterBaseSystemPrompt,
+        iterModePromptOrchestratorOptimize: settings.iterModePromptOrchestratorOptimize,
+        iterModePromptJailbreakOnly: settings.iterModePromptJailbreakOnly,
         defaultPrompts: {
             iterBaseSystemPrompt: defaultSettings.iterBaseSystemPrompt,
             iterModePromptOrchestratorOptimize: defaultSettings.iterModePromptOrchestratorOptimize,
             iterModePromptJailbreakOnly: defaultSettings.iterModePromptJailbreakOnly,
         },
         i18n,
+    })).join('\n\n');
+}
+
+function buildDef() {
+    const T = (text) => () => i18n(text);
+    const hasWorkbench = Boolean(getWorkbenchApi(getContext()));
+    const customized = () => PROMPT_FIELDS.filter(({ key }) => String(ensureSettings()[key] ?? '') !== String(defaultSettings[key] ?? '')).length;
+    const links = [
+        { id: 'create', label: T('Create New Preset'), icon: 'plus', run: () => handleCreateNewPreset() },
+        { id: 'skills', label: T('Bundle skills with this preset'), icon: 'cubes', run: () => openBundleSkillsForCurrentPreset() },
+    ];
+    if (hasWorkbench) links.unshift({ id: 'open', label: T('Open Assistant'), icon: 'wand-magic-sparkles', run: () => openCpaIteration() });
+    return {
+        apiVersion: 1,
+        id: 'completion-preset-assistant',
+        extension: 'completion-preset-assistant',
+        title: T('Completion Preset Assistant'),
+        description: T('AI edits for completion presets'),
+        icon: 'sliders',
+        tone: 'preset',
+        order: 70,
+        advanced: true,
+        store,
+        status: () => {
+            const n = customized();
+            return n ? i18nFormat('${0} custom prompts', n) : i18n('Default prompts');
+        },
+        groups: [
+            {
+                id: 'prompts',
+                title: T('Advanced prompts'),
+                collapsed: true,
+                help: summaryText,
+                fields: PROMPT_FIELDS.flatMap(({ key, label }) => [
+                    { key, type: 'textarea', rows: 6, label: T(label) },
+                    { type: 'button', label: T('Reset to default'), run: () => store.set(key, defaultSettings[key] ?? '') },
+                ]),
+            },
+        ],
+        links,
     };
 }
 
-function mountSummary(root) {
-    const rootEl = root?.[0];
-    if (typeof Element === 'undefined' || !(rootEl instanceof Element)) {
-        summaryHandle?.destroy?.();
-        summaryHandle = null;
-        return;
-    }
-    if (summaryHandle?.el && rootEl.contains(summaryHandle.el)) {
-        summaryHandle.refresh();
-        return;
-    }
-    summaryHandle?.destroy?.();
-    summaryHandle = null;
-    const anchor = rootEl.querySelector('.inline-drawer-content > .cpa_row');
-    if (!anchor) return;
-    summaryHandle = mountBehaviorSummary({
-        id: 'cpa-settings-summary',
-        root: rootEl,
-        anchor,
-        position: 'after',
-        fields: CPA_SUMMARY_FIELDS,
-        ariaLabel: i18n('Completion Preset Assistant behavior summary'),
-        readState: readSummaryState,
-        build: buildCpaSummaryModel,
-    });
-}
-
 function refreshUiState() {
-    const settings = ensureSettings();
-    for (const { key, id } of PROMPT_FIELDS) {
-        const field = jQuery(`#${id}`);
-        if (field.length && field[0] !== document.activeElement) {
-            field.val(settings[key] ?? '');
-        }
-    }
     ensureOpenAiToolbarButton();
-    summaryHandle?.refresh?.();
+    emitter.emit();
 }
 
-function bindUi() {
-    const root = jQuery(`#${UI_BLOCK_ID}`);
-    if (!root.length) return;
-
-    root.off('.cpa');
-    jQuery(document).off('.cpaOpen');
-
-    root.on('click.cpa', `#${OPEN_BUTTON_ID}`, async function () {
-        await openCpaIteration();
-    });
-    root.on('click.cpa', `#${CREATE_BUTTON_ID}`, async function () {
-        await handleCreateNewPreset();
-    });
-    root.on('click.cpa', `#${SKILLS_BUTTON_ID}`, async function () {
-        await openBundleSkillsForCurrentPreset();
-    });
-    root.on('input.cpa', '[data-cpa-prompt]', function () {
-        ensureSettings()[this.dataset.cpaPrompt] = this.value;
-        saveSettingsDebounced();
-    });
-    root.on('click.cpa', '[data-cpa-reset-prompt]', function () {
-        const key = this.dataset.cpaResetPrompt;
-        const nextValue = defaultSettings[key] ?? '';
-        ensureSettings()[key] = nextValue;
-        const fieldDef = PROMPT_FIELDS.find(f => f.key === key);
-        if (fieldDef) {
-            root.find(`#${fieldDef.id}`).val(nextValue);
-        }
-        refreshUiState();
-        saveSettingsDebounced();
-    });
-
-    jQuery(document).on('click.cpaOpen', `#${OPENAI_BUTTON_ID}`, async function () {
-        await openCpaIteration();
-    });
-
-    mountSummary(root);
-}
-
-function ensureUi(context = getContext()) {
-    const host = jQuery('#extensions_settings2');
-    if (!host.length) return;
-
+function ensureUi() {
+    if (!jQuery('#extensions_settings2').length) return;
     ensureOpenAiToolbarButton();
-    if (jQuery(`#${UI_BLOCK_ID}`).length) {
-        bindUi();
-        refreshUiState(context);
+    jQuery(document).off('.cpaOpen').on('click.cpaOpen', `#${OPENAI_BUTTON_ID}`, async function () {
+        await openCpaIteration();
+    });
+    if (mounted && (mounted.mode === 'workbench' || document.getElementById(UI_BLOCK_ID))) {
+        mounted.refresh();
         return;
     }
-
-    host.append(`
-<div id="${UI_BLOCK_ID}" class="extension_container">
-    <div class="inline-drawer">
-        <div class="inline-drawer-toggle inline-drawer-header">
-            <b>${escapeHtml(i18n('Completion Preset Assistant'))}</b>
-            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-        </div>
-        <div class="inline-drawer-content">
-            <div class="cpa_row">
-                <div id="${OPEN_BUTTON_ID}" class="menu_button">${escapeHtml(i18n('Open in Workbench'))}</div>
-                <div id="${CREATE_BUTTON_ID}" class="menu_button">${escapeHtml(i18n('Create New Preset'))}</div>
-                <div id="${SKILLS_BUTTON_ID}" class="menu_button" title="${escapeHtml(i18n('Bundle skills with this preset'))}">
-                    <i class="fa-fw fa-solid fa-cubes"></i> ${escapeHtml(i18n('Bundle skills with this preset'))}
-                </div>
-            </div>
-            <details class="marginTop10">
-                <summary>${escapeHtml(i18n('Advanced prompts'))}</summary>
-                ${PROMPT_FIELDS.map(({ key, id, label }) => `
-                <div class="flex-container alignItemsBaseline">
-                    <label for="${id}">${escapeHtml(i18n(label))}</label>
-                    <button type="button" id="cpa_reset_${id.slice(4)}" class="menu_button" data-cpa-reset-prompt="${key}">${escapeHtml(i18n('Reset to default'))}</button>
-                </div>
-                <textarea id="${id}" class="text_pole" rows="6" data-cpa-prompt="${key}"></textarea>`).join('')}
-            </details>
-        </div>
-    </div>
-</div>`);
-
-    bindUi();
-    refreshUiState(context);
+    mounted?.destroy?.();
+    mounted = mountExtensionSettings(buildDef(), { host: '#extensions_settings2', id: UI_BLOCK_ID });
 }
 
 function getPresetEventCollection(event = null) {

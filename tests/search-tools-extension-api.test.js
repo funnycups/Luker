@@ -1,3 +1,6 @@
+/**
+ * @jest-environment jsdom
+ */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, jest, beforeEach } from '@jest/globals';
@@ -155,25 +158,15 @@ describe('search-tools provider capabilities, extension API, and orchestrator im
 
         // Regression: bfcache pagehide (persisted: true) must NOT tear down settings UI listeners,
         // while non-persisted pagehide (persisted: false) tears down cleanly.
+        document.body.innerHTML = '<div id="extensions_settings2"></div>';
         const pagehideListeners = [];
         const unsubDockPrefs = jest.fn();
-        const offSpy = jest.fn();
-        const fakeSettingsRoot = {
-            length: 1,
-            find: () => ({ length: 0, html: () => {}, text: () => {}, prop: () => {}, val: () => '0', toggle: () => {} }),
-            off: offSpy,
-            on: () => {},
-        };
-        const fakeHost = { length: 1, append: () => {} };
         mockContext.runPanel.getRunDockPrefs = () => ({ autoOpen: true, defaultSize: 'small' });
         mockContext.runPanel.subscribeRunDockPrefs = jest.fn(() => unsubDockPrefs);
-        const prevWindow = globalThis.window;
         const prevJQuery = globalThis.jQuery;
-        globalThis.window = {
-            addEventListener: (type, fn, opts) => {
-                if (type === 'pagehide') pagehideListeners.push({ fn, once: Boolean(opts?.once) });
-            },
-        };
+        const addSpy = jest.spyOn(window, 'addEventListener').mockImplementation((type, fn, opts) => {
+            if (type === 'pagehide') pagehideListeners.push({ fn, once: Boolean(opts?.once) });
+        });
         const dispatchPagehide = (event) => {
             for (const entry of [...pagehideListeners]) {
                 if (entry.once) {
@@ -183,29 +176,25 @@ describe('search-tools provider capabilities, extension API, and orchestrator im
                 entry.fn(event);
             }
         };
-        globalThis.jQuery = (sel) => {
-            if (sel === '#extensions_settings2') return fakeHost;
-            if (sel === '#search_tools_settings') return fakeSettingsRoot;
-            return { length: 0, empty: () => {}, append: () => {}, find: () => ({ length: 0, on: () => {} }), on: () => {} };
-        };
+        globalThis.jQuery = () => ({ length: 0, empty: () => {}, append: () => {}, find: () => ({ length: 0, on: () => {} }), on: () => {} });
         globalThis.$ = globalThis.jQuery;
         try {
             readyCallback();
             expect(pagehideListeners).toHaveLength(1);
             expect(pagehideListeners[0].once).toBe(false);
+            // the settings are mounted natively (no Workbench) and subscribed to the Run Dock prefs
+            expect(document.querySelector('#search_tools_settings')).toBeTruthy();
             expect(mockContext.runPanel.subscribeRunDockPrefs).toHaveBeenCalledTimes(1);
-            offSpy.mockClear();
 
             dispatchPagehide({ persisted: true });
             expect(unsubDockPrefs).not.toHaveBeenCalled();
-            expect(offSpy).not.toHaveBeenCalled();
+            expect(document.querySelector('#search_tools_settings')).toBeTruthy();
 
             dispatchPagehide({ persisted: false });
             expect(unsubDockPrefs).toHaveBeenCalledTimes(1);
-            expect(offSpy).toHaveBeenCalledWith('.searchTools');
+            expect(document.querySelector('#search_tools_settings')).toBeNull();
         } finally {
-            if (prevWindow === undefined) delete globalThis.window;
-            else globalThis.window = prevWindow;
+            addSpy.mockRestore();
             globalThis.jQuery = prevJQuery;
             globalThis.$ = prevJQuery;
         }

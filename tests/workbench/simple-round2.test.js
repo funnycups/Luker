@@ -13,24 +13,18 @@ import {
     executeAskActions,
     simpleStateSummary,
     undoAskActionData,
-} from '../../public/scripts/workbench/model/ask-actions.js';
-import { askSystemPrompt } from '../../public/scripts/workbench/model/ask.js';
-import { createHistory } from '../../public/scripts/workbench/model/history.js';
-import { buildSnapshotSummaryTags, captureConfigPayload } from '../../public/scripts/workbench/model/config-backups.js';
+} from '../../public/scripts/extensions/workbench/model/ask-actions.js';
+import { askSystemPrompt } from '../../public/scripts/extensions/workbench/model/ask.js';
+import { createHistory } from '../../public/scripts/extensions/workbench/model/history.js';
+import { captureConfigPayload, createConfigBackupStore } from '../../public/scripts/extensions/workbench/model/config-backups.js';
 import {
-    applyMemoryQuickTier,
-    applySearchSimplePreset,
     applySimplePresetBundle,
+    checkSimpleSetupHealth,
     describeCustomCombo,
     matchSimplePresetBundle,
     nearestSimplePresetBundle,
-} from '../../public/scripts/workbench/simple-presets.js';
+} from '../../public/scripts/extensions/workbench/simple-presets.js';
 import {
-    MODULE_REQUIRED_SHAPES,
-    checkSimpleSetupHealth,
-} from '../../public/scripts/workbench/model/setting-paths.js';
-import {
-    FRESH_ACCOUNT_PROBE_KEYS,
     SIMPLE_STATE_KEY,
     bindCurrentCard,
     isCardBound,
@@ -38,16 +32,20 @@ import {
     seedDefaultBundleIfFresh,
     syncCardProfileOnSwitch,
     unbindCurrentCard,
-} from '../../public/scripts/workbench/model/simple-state.js';
+} from '../../public/scripts/extensions/workbench/model/simple-state.js';
 import {
     classifyConnectionError,
     redactSecrets,
     testSimpleConnections,
-} from '../../public/scripts/workbench/model/connection-test.js';
-import { createWorkbenchRegistry } from '../../public/scripts/workbench/registry.js';
-import { createLukerSource } from '../../public/scripts/workbench/source-luker.js';
-import { mountWorkbench } from '../../public/scripts/workbench/app.js';
+} from '../../public/scripts/extensions/workbench/model/connection-test.js';
+import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
+import { createLukerSource } from '../../public/scripts/extensions/workbench/source-luker.js';
+import { mountWorkbench } from '../../public/scripts/extensions/workbench/app.js';
 import { loadUpstreamSettingDefaults } from './_upstream-settings.js';
+import { applyModule } from '../../public/scripts/extensions/workbench/model/modules.js';
+import { defaultRegistry } from '../../public/scripts/extensions/workbench/registry.js';
+import { registerStandardPlugins, servePluginApis, unregisterStandardPlugins } from './_plugin-defs.js';
+import { serveConnectionManager } from './_cm-api.js';
 
 const UPSTREAM = await loadUpstreamSettingDefaults();
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -102,7 +100,7 @@ function makeCtx(extra = {}) {
             getScriptsByType: () => regexScripts,
             saveScriptsByType: jest.fn(async (next) => { regexScripts = clone(next); }),
         },
-        loadWorldInfo: jest.fn(async (book) => clone(worldBooks[book])),
+        loadWorldInfo: jest.fn(async (book) => (worldBooks[book] === undefined ? null : clone(worldBooks[book]))),
         saveWorldInfo: jest.fn(async (book, data) => { worldBooks[book] = clone(data); }),
         presets: {
             getLive: () => ({ ref: { name: 'StoryPreset' }, body: clone(presetBody) }),
@@ -112,6 +110,8 @@ function makeCtx(extra = {}) {
         },
         ...extra,
     };
+    serveConnectionManager(servePluginApis(ctx));
+    globalThis.Luker = { getContext: () => ctx };
     return {
         ctx,
         regex: () => regexScripts,
@@ -130,6 +130,14 @@ afterEach(() => {
     document.body.innerHTML = '';
 });
 
+let standardPlugins = null;
+beforeEach(async () => {
+    standardPlugins = await registerStandardPlugins(defaultRegistry);
+});
+afterEach(() => {
+    unregisterStandardPlugins(standardPlugins);
+});
+
 describe('1. Ask changes stay undoable after a page reload (serializable undo data)', () => {
     test('records before-values as JSON, undoes every whitelisted kind from a fresh history instance, and keeps later edits', async () => {
         const { ctx, regex, world, preset } = makeCtx();
@@ -139,7 +147,7 @@ describe('1. Ask changes stay undoable after a page reload (serializable undo da
 
         const res = await executeAskActions([
             { kind: 'apply_bundle', bundle_id: 'long-story-memory' },
-            { kind: 'set_search_tier', tier: 'free-auto' },
+            { kind: 'set_feature_tier', feature: 'search-tools', tier: 'free-auto' },
             { kind: 'set_chat_option', key: 'temperature', num_value: 1.3 },
             { kind: 'set_chat_option', key: 'openai_max_tokens', num_value: 2048 },
             { kind: 'set_auxiliary_model', profile_name: 'Main-Claude' },
@@ -150,7 +158,8 @@ describe('1. Ask changes stay undoable after a page reload (serializable undo da
         expect(res.undoKind).toBe(ASK_UNDO_KIND);
         // 记录本身可序列化（不含函数），并且只记录真正改动的路径
         expect(JSON.parse(JSON.stringify(res.undoData))).toEqual(res.undoData);
-        expect(res.undoData.records.map(r => r.type)).toEqual(['settings', 'settings', 'settings', 'settings', 'aux', 'regex', 'world', 'preset']);
+        // bundle + tier write plugin settings; chat options get their own records
+        expect(res.undoData.records.map(r => r.type)).toEqual(['settings', 'settings', 'chat', 'chat', 'aux', 'regex', 'world', 'preset']);
 
         const id = history.record({ ws: 'memory', title: 't', lines: res.appliedLines, undoKind: res.undoKind, undoData: res.undoData });
         expect(ctx.extensionSettings.memory_graph.enabled).toBe(true);
@@ -194,6 +203,8 @@ describe('1. Ask changes stay undoable after a page reload (serializable undo da
         globalThis.Luker = { getContext: () => ctx };
         const storage = createMemoryStorage();
         const registry = createWorkbenchRegistry();
+        // the plugins register with the Workbench's own registry, as in the app
+        await registerStandardPlugins(registry);
         registry.setUiMode('simple', ctx);
         const source = {
             ...createLukerSource(registry),
@@ -205,7 +216,7 @@ describe('1. Ask changes stay undoable after a page reload (serializable undo da
         let wb = mountWorkbench({ source, registry, container: document.body });
         await flushAsync();
         // 通过「问问」同一条执行链写入（模拟上一页面会话）
-        const res = await executeAskActions([{ kind: 'set_memory_tier', tier: 'fine' }], ctx);
+        const res = await executeAskActions([{ kind: 'set_feature_tier', feature: 'memory-graph', tier: 'fine' }], ctx);
         createHistory(storage).record({ ws: 'memory', title: 'Fine memory', undoKind: res.undoKind, undoData: res.undoData });
         wb.close();
         await flushAsync();
@@ -229,14 +240,14 @@ describe('1. Ask changes stay undoable after a page reload (serializable undo da
 });
 
 describe('2 & 3. AI text and the proposal card read the same state; out-of-scope requests are refused plainly', () => {
-    test('overview tier summary uses the same matcher and labels as the card "before" value', () => {
+    test('overview tier summary uses the same matcher and labels as the card "before" value', async () => {
         const { ctx } = makeCtx();
-        applySimplePresetBundle('long-story-memory', ctx);
+        await applySimplePresetBundle('long-story-memory', ctx);
         const summary = simpleStateSummary(ctx);
-        const card = describeAskAction({ kind: 'set_memory_tier', tier: 'fine' }, ctx);
-        expect(card.detail.startsWith(`${summary.记忆图} →`)).toBe(true);
-        const searchCard = describeAskAction({ kind: 'set_search_tier', tier: 'free-auto' }, ctx);
-        expect(searchCard.detail.startsWith(`${summary.联网搜索} →`)).toBe(true);
+        const card = describeAskAction({ kind: 'set_feature_tier', feature: 'memory-graph', tier: 'fine' }, ctx);
+        expect(card.detail.startsWith(`${summary['Memory Graph']} →`)).toBe(true);
+        const searchCard = describeAskAction({ kind: 'set_feature_tier', feature: 'search-tools', tier: 'free-auto' }, ctx);
+        expect(searchCard.detail.startsWith(`${summary['Web Search']} →`)).toBe(true);
     });
 
     test('system prompts forbid restating current values and require saying "这个我改不了" for unsupported requests', () => {
@@ -253,31 +264,36 @@ describe('2 & 3. AI text and the proposal card read the same state; out-of-scope
 });
 
 describe('4. Custom combination shows the closest preset and how many items changed', () => {
-    test('manual tier switch keeps the nearest preset with a change count, shared with backup tags', () => {
+    test('manual tier switch keeps the nearest preset with a change count, shared with backup tags', async () => {
         const { ctx } = makeCtx();
-        applySimplePresetBundle('long-story-memory', ctx);
+        await applySimplePresetBundle('long-story-memory', ctx);
         expect(nearestSimplePresetBundle(ctx)).toEqual({ id: 'long-story-memory', exact: true, changed: 0 });
-        applySearchSimplePreset('free-auto', ctx);
+        await applyModule('search-tools', { tier: 'free-auto', ctx: ctx });
         expect(matchSimplePresetBundle(ctx)).toBe('');
         expect(nearestSimplePresetBundle(ctx)).toEqual({ id: 'long-story-memory', exact: false, changed: 1 });
-        applyMemoryQuickTier('off', ctx);
+        await applyModule('memory-graph', { tier: 'off', ctx: ctx });
         // 记忆关 + 免配搜 + 函数调用开 = 恰好是「联网查资料」
         expect(nearestSimplePresetBundle(ctx)).toEqual({ id: 'web-research', exact: true, changed: 0 });
-        applyMemoryQuickTier('balanced', ctx);
+        await applyModule('memory-graph', { tier: 'balanced', ctx: ctx });
         const near = nearestSimplePresetBundle(ctx);
         expect(near.exact).toBe(false);
         expect(near.changed).toBe(1);
         const combo = describeCustomCombo(ctx);
         expect(combo).toMatch(/1/);
-        expect(buildSnapshotSummaryTags(captureConfigPayload(ctx))).toContain(combo);
+        // a backup records the setup's label when it is taken and shows it as its first tag
+        const backups = createConfigBackupStore(createMemoryStorage(), { getContext: () => ctx });
+        backups.createManual({});
+        expect(backups.list()[0].tags[0]).toBe(combo);
     });
 
     test('Simple Home outlines the nearest card with its change count; status bar only keeps connection + Test', async () => {
         const { ctx } = makeCtx();
         globalThis.Luker = { getContext: () => ctx };
-        applySimplePresetBundle('long-story-memory', ctx);
-        applySearchSimplePreset('free-auto', ctx);
+        await applySimplePresetBundle('long-story-memory', ctx);
+        await applyModule('search-tools', { tier: 'free-auto', ctx: ctx });
         const registry = createWorkbenchRegistry();
+        // the plugins register with the Workbench's own registry, as in the app
+        await registerStandardPlugins(registry);
         registry.setUiMode('simple', ctx);
         const source = {
             ...createLukerSource(registry),
@@ -302,10 +318,10 @@ describe('4. Custom combination shows the closest preset and how many items chan
 });
 
 describe('7. Per-card setup memory (extension_settings + saveSettingsDebounced, never localStorage)', () => {
-    test('bound cards switch their setup, unbound cards use the shared setup, chatOverrides untouched', () => {
+    test('bound cards switch their setup, unbound cards use the shared setup, chatOverrides untouched', async () => {
         const { ctx } = makeCtx();
         const setItem = jest.spyOn(Storage.prototype, 'setItem');
-        applySimplePresetBundle('pure-chat', ctx);
+        await applySimplePresetBundle('pure-chat', ctx);
 
         // 在 Alice 上点「为这张卡记住」，随后把 Alice 改成「长剧情防遗忘」（改动跟着 Alice 走）
         ctx.characterId = 0;
@@ -314,41 +330,41 @@ describe('7. Per-card setup memory (extension_settings + saveSettingsDebounced, 
         expect(isCardBound(ctx)).toBe(true);
         expect(ctx.extensionSettings[SIMPLE_STATE_KEY].cardProfiles['alice.png'].capture).toBeTruthy();
         expect(ctx.saveSettingsDebounced).toHaveBeenCalled();
-        applySimplePresetBundle('long-story-memory', ctx);
+        await applySimplePresetBundle('long-story-memory', ctx);
 
         // 切到未绑定的 Bob：回到通用设置（绑定前的纯净聊天）
         ctx.characterId = 1;
-        expect(syncCardProfileOnSwitch(ctx)).toMatchObject({ switched: true, to: 'global' });
+        expect(await syncCardProfileOnSwitch(ctx)).toMatchObject({ switched: true, to: 'global' });
         expect(matchSimplePresetBundle(ctx)).toBe('pure-chat');
         // 在 Bob 上改成联网查资料，属于通用设置
-        applySimplePresetBundle('web-research', ctx);
+        await applySimplePresetBundle('web-research', ctx);
 
         // 切回 Alice：恢复她记住的方案
         ctx.characterId = 0;
-        expect(syncCardProfileOnSwitch(ctx)).toMatchObject({ switched: true, to: 'card', name: 'Alice' });
+        expect(await syncCardProfileOnSwitch(ctx)).toMatchObject({ switched: true, to: 'card', name: 'Alice' });
         expect(matchSimplePresetBundle(ctx)).toBe('long-story-memory');
         // 在 Alice 上切档位，离开时会记回 Alice
-        applyMemoryQuickTier('fine', ctx);
+        await applyModule('memory-graph', { tier: 'fine', ctx: ctx });
 
         // 切到另一张未绑定的卡：用的是刚才 Bob 上改过的通用设置
         ctx.characterId = 2;
-        syncCardProfileOnSwitch(ctx);
+        await syncCardProfileOnSwitch(ctx);
         expect(matchSimplePresetBundle(ctx)).toBe('web-research');
         // 同一张卡内换聊天不重复切换
-        expect(syncCardProfileOnSwitch(ctx)).toEqual({ switched: false });
+        expect(await syncCardProfileOnSwitch(ctx)).toEqual({ switched: false });
 
         ctx.characterId = 0;
-        syncCardProfileOnSwitch(ctx);
+        await syncCardProfileOnSwitch(ctx);
         expect(ctx.extensionSettings.memory_graph.updateEvery).toBe(1);
 
         // 群聊不算角色卡
         ctx.groupId = 'g1';
-        expect(syncCardProfileOnSwitch(ctx)).toMatchObject({ switched: true, to: 'global' });
+        expect(await syncCardProfileOnSwitch(ctx)).toMatchObject({ switched: true, to: 'global' });
         delete ctx.groupId;
-        syncCardProfileOnSwitch(ctx);
+        await syncCardProfileOnSwitch(ctx);
 
         // 取消绑定：这张卡回到通用设置
-        expect(unbindCurrentCard(ctx)).toBe(true);
+        expect(await unbindCurrentCard(ctx)).toBe(true);
         expect(isCardBound(ctx)).toBe(false);
         expect(matchSimplePresetBundle(ctx)).toBe('web-research');
 
@@ -405,8 +421,9 @@ describe('9. Connection test sends one minimal request per connection and explai
 describe('10. Preset self-check against the real upstream setting structure', () => {
     test('all presets and modules pass on real upstream defaults', () => {
         const { ctx } = makeCtx();
+        globalThis.Luker = { getContext: () => ctx };
         const health = checkSimpleSetupHealth(ctx);
-        for (const id of Object.keys(MODULE_REQUIRED_SHAPES)) expect(health.modules[id]).toEqual({ ok: true, missing: [] });
+        for (const id of Object.keys(health.modules)) expect(health.modules[id]).toEqual({ ok: true, missing: [] });
         for (const res of Object.values(health.bundles)) expect(res.ok).toBe(true);
     });
 
@@ -417,19 +434,20 @@ describe('10. Preset self-check against the real upstream setting structure', ()
         delete ctx.extensionSettings.memory_graph.updateEvery;
         // 以及把 provider 改成对象（类型不符）
         ctx.extensionSettings.search_tools.provider = { id: 'ddg' };
+        globalThis.Luker = { getContext: () => ctx };
         const health = checkSimpleSetupHealth(ctx);
-        expect(health.modules.memory).toEqual({ ok: false, missing: ['memory_graph.updateEvery'] });
-        expect(health.modules.search_tools.missing).toEqual(['search_tools.provider']);
+        expect(health.modules['memory-graph']).toEqual({ ok: false, missing: ['memory_graph.updateEvery'] });
+        expect(health.modules['search-tools'].missing).toEqual(['search_tools.provider']);
         expect(health.bundles['long-story-memory'].ok).toBe(false);
         expect(health.bundles['all-in-director'].ok).toBe(false);
         expect(health.bundles['pure-chat'].ok).toBe(true);
 
         const before = clone(ctx.extensionSettings);
         await expect(executeAskActions([{ kind: 'apply_bundle', bundle_id: 'long-story-memory' }], ctx)).rejects.toThrow(/memory_graph\.updateEvery/);
-        await expect(executeAskActions([{ kind: 'set_memory_tier', tier: 'fine' }], ctx)).rejects.toThrow();
+        await expect(executeAskActions([{ kind: 'set_feature_tier', feature: 'memory-graph', tier: 'fine' }], ctx)).rejects.toThrow();
         expect(ctx.extensionSettings).toEqual(before);
         // 关闭不依赖这些字段，仍允许
-        await expect(executeAskActions([{ kind: 'set_memory_tier', tier: 'off' }], ctx)).resolves.toBeTruthy();
+        await expect(executeAskActions([{ kind: 'set_feature_tier', feature: 'memory-graph', tier: 'off' }], ctx)).resolves.toBeTruthy();
     });
 });
 
@@ -437,9 +455,11 @@ describe('11. Back to recommended setup', () => {
     test('backs up first, applies Long Story Memory with clean defaults, and can be undone', async () => {
         const { ctx } = makeCtx();
         globalThis.Luker = { getContext: () => ctx };
-        applySimplePresetBundle('all-in-director', ctx);
+        await applySimplePresetBundle('all-in-director', ctx);
         const storage = createMemoryStorage();
         const registry = createWorkbenchRegistry();
+        // the plugins register with the Workbench's own registry, as in the app
+        await registerStandardPlugins(registry);
         registry.setUiMode('simple', ctx);
         const source = {
             ...createLukerSource(registry),
@@ -467,40 +487,43 @@ describe('11. Back to recommended setup', () => {
 });
 
 describe('12. New account default preset (existing settings are never touched)', () => {
-    test('only an account with none of the probe keys at load time gets Long Story Memory', () => {
+    test('only an account with none of the probe keys at load time gets Long Story Memory', async () => {
         // Luker 默认 settings.json 自带 sd 等键：不影响新账号判定
         const freshRaw = { sd: { interactive_mode: false }, regex: [], tts: {} };
         const probe = probeFreshAccount(freshRaw);
-        expect(probe).toEqual({ fresh: true, presentKeys: [] });
+        expect(probe).toMatchObject({ ready: true, presentKeys: [] });
 
         const { ctx } = makeCtx();
         delete ctx.extensionSettings.workbench;
-        expect(seedDefaultBundleIfFresh(ctx, probe)).toBe(true);
+        // a new account has no connection profiles and no global regex scripts yet (checked at APP_READY)
+        ctx.extensionSettings.connectionManager.profiles = [];
+        ctx.regex.getScriptsByType = () => [];
+        expect(await seedDefaultBundleIfFresh(ctx, probe)).toBe(true);
         expect(matchSimplePresetBundle(ctx)).toBe('long-story-memory');
         expect(ctx.extensionSettings[SIMPLE_STATE_KEY].seeded.bundleId).toBe('long-story-memory');
         // 只套用一次
-        applySimplePresetBundle('pure-chat', ctx);
-        expect(seedDefaultBundleIfFresh(ctx, probe)).toBe(false);
+        await applySimplePresetBundle('pure-chat', ctx);
+        expect(await seedDefaultBundleIfFresh(ctx, probe)).toBe(false);
         expect(matchSimplePresetBundle(ctx)).toBe('pure-chat');
     });
 
-    test.each(FRESH_ACCOUNT_PROBE_KEYS)('an account that already has "%s" saved is left exactly as it was', (key) => {
+    test.each(['memory_graph', 'orchestrator', 'search_tools', 'sd'])('an account that already has "%s" saved is left exactly as it was', async (key) => {
         const raw = { [key]: key === 'memory_graph' ? clone(UPSTREAM.memory_graph) : {} };
         const probe = probeFreshAccount(raw);
-        expect(probe.fresh).toBe(false);
+        expect(probe.ready).toBe(true);
         const { ctx } = makeCtx();
-        applySimplePresetBundle('pure-chat', ctx);
+        await applySimplePresetBundle('pure-chat', ctx);
         ctx.saveSettingsDebounced.mockClear();
         const before = clone(ctx.extensionSettings);
-        expect(seedDefaultBundleIfFresh(ctx, probe)).toBe(false);
+        expect(await seedDefaultBundleIfFresh(ctx, probe)).toBe(false);
         expect(ctx.extensionSettings).toEqual(before);
         expect(ctx.saveSettingsDebounced).not.toHaveBeenCalled();
     });
 
-    test('no probe (e.g. workbench mounted without startup sampling) never seeds', () => {
+    test('no probe (e.g. workbench mounted without startup sampling) never seeds', async () => {
         const { ctx } = makeCtx();
         const before = clone(ctx.extensionSettings);
-        expect(seedDefaultBundleIfFresh(ctx, null)).toBe(false);
+        expect(await seedDefaultBundleIfFresh(ctx, null)).toBe(false);
         expect(ctx.extensionSettings).toEqual(before);
     });
 });
@@ -512,6 +535,8 @@ describe('5. Simple mode hides advanced-only wording on the Ask page', () => {
         const { ctx } = makeCtx();
         globalThis.Luker = { getContext: () => ctx };
         const registry = createWorkbenchRegistry();
+        // the plugins register with the Workbench's own registry, as in the app
+        await registerStandardPlugins(registry);
         registry.setUiMode('simple', ctx);
         const sessions = new Map([['s1', { id: 's1', kind: 'ask', title: 'S', updatedAt: 1, turns: [
             { role: 'user', text: 'Q' },

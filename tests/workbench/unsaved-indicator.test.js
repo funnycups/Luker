@@ -4,8 +4,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
-import { createWorkbenchRegistry } from '../../public/scripts/workbench/registry.js';
-import { mountWorkbench } from '../../public/scripts/workbench/app.js';
+import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
+import { mountWorkbench } from '../../public/scripts/extensions/workbench/app.js';
 import { segmented } from '../../public/scripts/lens-shared/ui.js';
 
 function makeStubSource() {

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import { redact, redactValue, redactReaders, finishOverview } from '../../public/scripts/workbench/model/requests.js';
-import { askTools, runAsk } from '../../public/scripts/workbench/model/ask.js';
-import { askOverview, askReaders } from '../../public/scripts/workbench/source-luker.js';
-import { registerAskProvider, resetRegistry } from '../../public/scripts/workbench/registry.js';
+import { redact, redactValue, redactReaders, finishOverview } from '../../public/scripts/lib/request-attribution.js';
+import { askTools, runAsk } from '../../public/scripts/extensions/workbench/model/ask.js';
+import { askOverview, askReaders } from '../../public/scripts/extensions/workbench/source-luker.js';
+import { registerAskProvider, resetRegistry } from '../../public/scripts/extensions/workbench/registry.js';
 
 describe('workbench privacy and redaction', () => {
     beforeEach(() => {

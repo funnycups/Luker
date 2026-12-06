@@ -8,6 +8,8 @@ import { h } from '../../../../lens-shared/util.js';
 import { i18n, i18nFormat, listSeparator } from '../i18n.js';
 import { icon } from '../icons.js';
 import { button } from '../ui/components.js';
+import { getWorkbenchApi } from '../../../../lens-shared/workbench-api.js';
+import { saveSettingsChecked } from '../../../../lens-shared/model/patch.js';
 
 const MEMORY_SUBAGENT_IDS = new Set(['memory_scout', 'memory_curator']);
 
@@ -16,8 +18,8 @@ const MEMORY_SUBAGENT_IDS = new Set(['memory_scout', 'memory_curator']);
  * 而拉入对 `Luker.getContext().constants` 的顶层强依赖。
  */
 async function persistMemoryGraphSettings(liveCtx) {
-    if (typeof liveCtx?.workbench?.saveSettingsChecked === 'function') {
-        await liveCtx.workbench.saveSettingsChecked(liveCtx);
+    if (typeof liveCtx?.saveSettings === 'function') {
+        await saveSettingsChecked(liveCtx);
         return;
     }
     if (typeof liveCtx?.saveSettings === 'function') {
@@ -53,7 +55,7 @@ export function profileHasDirectorMemorySubagents(mode, profile) {
  */
 export function detectMemoryGraphDirectorConflict({ ctx = null, mode = '', profile = null } = {}) {
     const liveCtx = ctx || globalThis.Luker?.getContext?.() || null;
-    const mg = liveCtx?.extensionSettings?.memory_graph;
+    const mg = liveCtx?.getExtensionApi?.('memory-graph')?.getAutoTaskState?.();
     if (!mg || !mg.enabled) {
         return { hasConflict: false, activeItems: [] };
     }
@@ -61,9 +63,9 @@ export function detectMemoryGraphDirectorConflict({ ctx = null, mode = '', profi
         return { hasConflict: false, activeItems: [] };
     }
     const activeItems = [];
-    if (mg.autoExtractionEnabled) activeItems.push(i18n('Auto-extraction'));
-    if (mg.autoCompressionEnabled) activeItems.push(i18n('Auto-compression'));
-    if (mg.recallEnabled) activeItems.push(i18n('Auto-recall'));
+    if (mg.autoExtraction) activeItems.push(i18n('Auto-extraction'));
+    if (mg.autoCompression) activeItems.push(i18n('Auto-compression'));
+    if (mg.recall) activeItems.push(i18n('Auto-recall'));
     return {
         hasConflict: activeItems.length > 0,
         activeItems,
@@ -75,18 +77,16 @@ export function detectMemoryGraphDirectorConflict({ ctx = null, mode = '', profi
  */
 export async function handoffMemoryGraphToOrchestrator(ctx = null) {
     const liveCtx = ctx || globalThis.Luker?.getContext?.() || null;
-    const mg = liveCtx?.extensionSettings?.memory_graph;
-    if (!mg || typeof mg !== 'object') return false;
-    mg.autoExtractionEnabled = false;
-    mg.autoCompressionEnabled = false;
-    mg.recallEnabled = false;
+    const memoryApi = liveCtx?.getExtensionApi?.('memory-graph');
+    if (typeof memoryApi?.setManagedByOrchestration !== 'function') return false;
+    memoryApi.setManagedByOrchestration(true);
     await persistMemoryGraphSettings(liveCtx);
     try {
         if (liveCtx?.eventTypes?.SETTINGS_UPDATED) {
             liveCtx.eventSource?.emit?.(liveCtx.eventTypes.SETTINGS_UPDATED);
         }
     } catch { /* 事件派发失败不影响已保存的配置 */ }
-    liveCtx?.workbench?.notify?.();
+    getWorkbenchApi(liveCtx)?.notify?.();
     return true;
 }
 

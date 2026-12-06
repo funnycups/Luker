@@ -10,4 +10,4 @@ export {
     buildJailbreakOnlyModeBlock,
     buildBaseSystemPrompt,
     buildModelSystemPrompt,
-} from '../../../workbench/targets/preset-prompts.js';
+} from '../../../lens-shared/targets/preset-prompts.js';

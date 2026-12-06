@@ -10,6 +10,7 @@ import {
     copyBuiltinPresetToLibrary as copyBuiltinPresetToLibraryCore,
 } from '../lib/builtin-presets.js';
 import { escapeHtml } from '../lib/html-escape.js';
+import { getWorkbenchApi } from './workbench-api.js';
 export { openBuiltinPresetViewer } from './builtin-preset-viewer.js';
 
 const defaultContext = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
@@ -79,7 +80,7 @@ export async function copyBuiltinPresetToLibrary(refOrId, targetName, {
  */
 export async function openPresetDerivation(mode, {
     referencePreset = '',
-    workbench = defaultContext()?.workbench,
+    workbench = getWorkbenchApi(defaultContext()),
 } = {}) {
     if (typeof workbench?.open !== 'function') throw new Error(i18n('Workbench is unavailable.'));
     const presetMode = String(mode || '').trim();

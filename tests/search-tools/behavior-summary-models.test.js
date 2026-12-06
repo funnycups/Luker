@@ -557,15 +557,9 @@ describe('buildSearchToolsLorebookSummary (2x2 matrix + positions)', () => {
     });
 });
 
-describe('DOM mounting via mountBehaviorSummary & createSearchToolsSettingsUi', () => {
-    test('mounts 2 summary cards, updates live on events/provider switch/reset, and preserves typing focus', async () => {
-        const $ = installMinimalJQuery();
-        const host = document.createElement('div');
-        host.id = 'extensions_settings2';
-        document.body.appendChild(host);
-
-        const secrets = { api_key_brave_search: '' };
-        const settings = {
+describe('native settings UI of createSearchToolsSettingsUi (schema declaration, no Workbench)', () => {
+    function baseSettings(extra = {}) {
+        return {
             enabled: false,
             preRequestEnabled: false,
             provider: 'ddg',
@@ -586,196 +580,23 @@ describe('DOM mounting via mountBehaviorSummary & createSearchToolsSettingsUi', 
             lorebookDepth: 9999,
             lorebookRole: ROLES.SYSTEM,
             lorebookEntryOrder: 9800,
+            ...extra,
         };
+    }
 
-        const ui = createSearchToolsSettingsUi({
-            DEFAULT_SETTINGS: { ...settings, agentSystemPrompt: 'Default search instructions' },
-            MODULE_NAME: 'search_tools',
-            STATUS_ID: 'search_tools_status',
-            STYLE_ID: 'search_tools_style',
-            UI_BLOCK_ID: 'search_tools_settings',
-            clampInteger: (v, min, max, fb) => {
-                const n = Number.parseInt(String(v ?? ''), 10);
-                return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fb;
-            },
-            ensureSharedLorebook: async () => null,
-            escapeHtml: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
-            extension_prompt_roles: ROLES,
-            getAvailableSearchProviders: () => SEARCH_PROVIDERS,
-            getConnectionProfileOptions: () => '<option value="">(Current API config)</option>',
-            getContext: () => ({
-                runPanel: {
-                    getRunDockPrefs: () => ({ autoOpen: true, defaultSize: 'small' }),
-                    subscribeRunDockPrefs: () => () => {},
-                },
-            }),
-            getOpenAIPresetOptions: () => '<option value="">(Current preset)</option>',
-            getProviderDefinition: getSearchProviderDefinition,
-            getProviderSettings: (s, id) => normalizeProviderConfig(id || s.provider, s.providers?.[id || s.provider]),
-            getSettings: () => settings,
-            hasConfiguredSecret: (key) => Boolean(secrets[key]),
-            i18n: (s) => String(s ?? ''),
-            listManagedEntries: () => [],
-            manuallyDeleteManagedEntries: async () => {},
-            manuallyResetManagedEntries: async () => {},
-            getManagedEntriesSnapshot: () => [],
-            POPUP_TYPE: { DISPLAY: 1 },
-            Popup: class {},
-            normalizeFieldValue,
-            normalizeLorebookPosition: (v) => Number(v),
-            normalizeLorebookRole: (v) => Number(v),
-            normalizeProvider: (v) => getSearchProviderDefinition(v).id,
-            normalizeWhitespace: (s) => String(s ?? '').trim(),
-            saveSettingsDebounced: jest.fn(),
-            showRunPanel: jest.fn(),
-            syncSharedLorebookForCurrentChat: async () => {},
-            syncSharedLorebookForLoadedChat: async () => {},
-            world_info_position: POSITIONS,
-        });
-
-        ui.ensureUi();
-
-        const drawerContent = document.querySelector('#search_tools_settings .inline-drawer-content');
-        const mainCard = drawerContent.querySelector('.luker-bsum[data-bsum-id="search-tools-main"]');
-        const lorebookLabel = drawerContent.querySelector('label[for="search_tools_lorebook_position"]');
-        const lorebookCard = drawerContent.querySelector('.luker-bsum[data-bsum-id="search-tools-lorebook"]');
-
-        expect(mainCard).toBeTruthy();
-        expect(drawerContent.firstElementChild).toBe(mainCard);
-        expect(lorebookCard).toBeTruthy();
-        expect(lorebookCard.nextElementSibling).toBe(lorebookLabel);
-        expect(drawerContent.querySelector('#search_tools_view_builtin_preset')).toBeTruthy();
-        expect(drawerContent.querySelector('#search_tools_derive_preset')).toBeTruthy();
-        expect(drawerContent.querySelector('#search_tools_import_preset_example')).toBeNull();
-
-        // Initially both off -> dormant cards & dimmed controls
-        expect(mainCard.classList.contains('is-dormant')).toBe(true);
-        expect(lorebookCard.classList.contains('is-dormant')).toBe(true);
-        expect(document.querySelector('#search_tools_agent_preset_name').classList.contains('luker-bsum-field-dormant')).toBe(true);
-        expect(document.querySelector('#search_tools_lorebook_position').classList.contains('luker-bsum-field-dormant')).toBe(true);
-
-        // Enable pre-request agent -> clears dormancy, updates both cards
-        const preReqCheck = document.querySelector('#search_tools_pre_request_enabled');
-        preReqCheck.checked = true;
-        preReqCheck.dispatchEvent(new Event('input', { bubbles: true }));
-        expect(mainCard.classList.contains('is-active')).toBe(true);
-        expect(lorebookCard.classList.contains('is-active')).toBe(true);
-        expect(document.querySelector('#search_tools_agent_preset_name').classList.contains('luker-bsum-field-dormant')).toBe(false);
-        expect(document.querySelector('#search_tools_lorebook_position').classList.contains('luker-bsum-field-dormant')).toBe(false);
-
-        // Switch provider to brave without key -> danger warning on Card 1
-        const providerSelect = document.querySelector('#search_tools_provider');
-        providerSelect.value = 'brave';
-        providerSelect.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(mainCard.classList.contains('is-danger')).toBe(true);
-        expect(mainCard.querySelectorAll('.luker-bsum-warn.is-danger')).toHaveLength(1);
-
-        // Secret updated + ensureUi() -> warning clears
-        secrets.api_key_brave_search = 'sk-test';
-        ui.ensureUi();
-        expect(mainCard.classList.contains('is-active')).toBe(true);
-
-        // Switch provider to searxng with empty baseUrl -> danger warning, then fill baseUrl -> clears
-        providerSelect.value = 'searxng';
-        providerSelect.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(mainCard.classList.contains('is-danger')).toBe(true);
-        const baseUrlInput = document.querySelector('#search_tools_field_baseUrl');
-        expect(baseUrlInput).toBeTruthy();
-        baseUrlInput.value = 'https://searx.local';
-        baseUrlInput.dispatchEvent(new Event('input', { bubbles: true }));
-        expect(mainCard.classList.contains('is-active')).toBe(true);
-
-        // Clear agent system prompt while typing -> danger warning and focus preserved
-        const promptArea = document.querySelector('#search_tools_agent_system_prompt');
-        promptArea.focus();
-        promptArea.value = '';
-        promptArea.dispatchEvent(new Event('input', { bubbles: true }));
-        expect(document.activeElement).toBe(promptArea);
-        expect(mainCard.classList.contains('is-danger')).toBe(true);
-
-        // Reset agent prompt button opens confirmDialog; cancel keeps warning, confirm clears warning
-        document.querySelector('#search_tools_reset_agent_prompt').click();
-        const cancelResetBtn = document.body.querySelector('.lw-dialog .lw-btn.is-ghost');
-        expect(cancelResetBtn).toBeTruthy();
-        cancelResetBtn.click();
-        await Promise.resolve();
-        await Promise.resolve();
-        expect(mainCard.classList.contains('is-danger')).toBe(true);
-
-        document.querySelector('#search_tools_reset_agent_prompt').click();
-        const confirmResetBtn = document.body.querySelector('.lw-dialog .lw-btn.is-danger');
-        expect(confirmResetBtn).toBeTruthy();
-        confirmResetBtn.click();
-        await Promise.resolve();
-        await Promise.resolve();
-        expect(mainCard.classList.contains('is-active')).toBe(true);
-
-        // Switch lorebook position away from atDepth -> Card 2 drops depth/role
-        const posSelect = document.querySelector('#search_tools_lorebook_position');
-        const beforePosText = lorebookCard.textContent;
-        posSelect.value = String(POSITIONS.before);
-        posSelect.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(lorebookCard.textContent).not.toBe(beforePosText);
-        expect(lorebookCard.textContent).not.toContain('9999');
-        expect(lorebookCard.querySelector('button[data-bsum-fields="lorebookDepth"]')).toBeNull();
-
-        // Clicking a token focuses and pulses the target control
-        const maxResultsTok = mainCard.querySelector('button[data-bsum-fields="defaultMaxResults"]');
-        expect(maxResultsTok).toBeTruthy();
-        maxResultsTok.click();
-        expect(document.activeElement).toBe(document.querySelector('#search_tools_default_max_results'));
-        expect(document.querySelector('#search_tools_default_max_results').classList.contains('luker-bsum-field-pulse')).toBe(true);
-
-        // Standalone mountBehaviorSummary sanity check
-        const standalone = mountBehaviorSummary({
-            id: 'standalone-check',
-            root: drawerContent,
-            anchor: drawerContent,
-            position: 'append',
-            readState: () => makeState(),
-            build: (st) => buildSearchToolsMainSummary(st),
-        });
-        expect(standalone.el.dataset.bsumId).toBe('standalone-check');
-        standalone.destroy();
-
-        ui.destroy();
-        expect($('.luker-bsum').length).toBe(0);
-    });
-
-    test('live summary marks deleted user preset with warn tone while empty and luker:current-preset stay active', () => {
+    function mountUi({ settings, secrets = {}, context = {}, getOpenAIPresetOptions = () => '', confirm = jest.fn(async () => true) }) {
         installMinimalJQuery();
-        const host = document.createElement('div');
-        host.id = 'extensions_settings2';
-        document.body.appendChild(host);
-
-        const settings = {
-            enabled: false,
-            preRequestEnabled: true,
-            provider: 'ddg',
-            defaultMaxResults: 8,
-            defaultVisitMaxChars: 4000,
-            safeSearch: 'moderate',
-            providers: { ddg: { safeSearch: 'moderate' } },
-            agentApiPresetName: '',
-            agentPresetName: 'DeletedPreset',
-            includeWorldInfoWithPreset: true,
-            agentSystemPrompt: 'Default search instructions',
-            toolCallRetryMax: 2,
-            lorebookPosition: POSITIONS.atDepth,
-            lorebookDepth: 9999,
-            lorebookRole: ROLES.SYSTEM,
-            lorebookEntryOrder: 9800,
-        };
-        const context = {
-            getPresetManager: (kind) => (kind === 'openai' ? { getAllPresets: () => ['ExistingPreset'] } : null),
+        document.body.innerHTML = '<div id="extensions_settings2"></div>';
+        const liveContext = {
             runPanel: {
                 getRunDockPrefs: () => ({ autoOpen: true, defaultSize: 'small' }),
                 subscribeRunDockPrefs: () => () => {},
             },
+            ...context,
         };
-
+        globalThis.Luker = { getContext: () => liveContext };
         const ui = createSearchToolsSettingsUi({
-            DEFAULT_SETTINGS: { ...settings, agentPresetName: '' },
+            DEFAULT_SETTINGS: { ...settings, agentSystemPrompt: 'Default search instructions', agentPresetName: '' },
             MODULE_NAME: 'search_tools',
             STATUS_ID: 'search_tools_status',
             STYLE_ID: 'search_tools_style',
@@ -785,66 +606,122 @@ describe('DOM mounting via mountBehaviorSummary & createSearchToolsSettingsUi', 
                 return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fb;
             },
             ensureSharedLorebook: async () => null,
-            escapeHtml: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+            escapeHtml: (x) => String(x ?? ''),
             extension_prompt_roles: ROLES,
             getAvailableSearchProviders: () => SEARCH_PROVIDERS,
             getConnectionProfileOptions: () => '<option value="">(Current API config)</option>',
-            getContext: () => context,
-            getOpenAIPresetOptions: (ctx, selectedName) => renderPluginOpenAIPresetOptions(ctx, selectedName, {
-                mode: 'root',
-                defaultBuiltin: 'plugin-only',
-                missingLabel: '(missing)',
-                translate: (s) => String(s ?? ''),
-            }),
+            getContext: () => liveContext,
+            getOpenAIPresetOptions,
             getProviderDefinition: getSearchProviderDefinition,
-            getProviderSettings: (s, id) => normalizeProviderConfig(id || s.provider, s.providers?.[id || s.provider]),
+            getProviderSettings: (st, id) => normalizeProviderConfig(id || st.provider, st.providers?.[id || st.provider]),
             getSettings: () => settings,
-            hasConfiguredSecret: () => true,
-            i18n: (s) => String(s ?? ''),
+            hasConfiguredSecret: (key) => Boolean(secrets[key]),
+            i18n: (x) => String(x ?? ''),
             listManagedEntries: () => [],
             manuallyDeleteManagedEntries: async () => {},
             manuallyResetManagedEntries: async () => {},
             getManagedEntriesSnapshot: () => [],
             POPUP_TYPE: { DISPLAY: 1 },
-            Popup: class {},
+            Popup: { show: { confirm } },
             normalizeFieldValue,
             normalizeLorebookPosition: (v) => Number(v),
             normalizeLorebookRole: (v) => Number(v),
             normalizeProvider: (v) => getSearchProviderDefinition(v).id,
-            normalizeWhitespace: (s) => String(s ?? '').trim(),
+            normalizeWhitespace: (x) => String(x ?? '').trim(),
             saveSettingsDebounced: jest.fn(),
             showRunPanel: jest.fn(),
             syncSharedLorebookForCurrentChat: async () => {},
             syncSharedLorebookForLoadedChat: async () => {},
             world_info_position: POSITIONS,
         });
-
         ui.ensureUi();
+        const block = document.getElementById('search_tools_settings');
+        const row = (key) => block.querySelector(`[data-field-key="${key}"]`);
+        const button = (text) => [...block.querySelectorAll('.lns-button')].find(b => b.textContent.includes(text)) || null;
+        const change = (el, value) => {
+            if (el.type === 'checkbox') el.checked = value;
+            else el.value = value;
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        return { ui, block, row, button, change, confirm };
+    }
 
-        const mainCard = document.querySelector('.luker-bsum[data-bsum-id="search-tools-main"]');
-        const presetSelect = document.querySelector('#search_tools_agent_preset_name');
-        const getPresetTok = () => mainCard.querySelector('button[data-bsum-fields="agentPresetName"]');
+    test('renders every declared field, shows the agent group only while search-before-reply is on, and writes through the store', async () => {
+        const settings = baseSettings();
+        const { ui, block, row, button, change, confirm } = mountUi({ settings });
 
-        expect(getPresetTok().textContent).toBe('DeletedPreset (missing)');
-        expect(getPresetTok().classList.contains('is-warn')).toBe(true);
+        expect(block).toBeTruthy();
+        // the whole configuration is available natively, not just a summary
+        for (const key of ['preRequestEnabled', 'provider', 'defaultMaxResults', 'defaultVisitMaxChars', 'agentPresetName', 'agentSystemPrompt', 'lorebookPosition', 'lorebookDepth', 'lorebookEntryOrder']) {
+            expect(row(key)).toBeTruthy();
+        }
+        expect(button('View built-in preset')).toBeTruthy();
 
-        presetSelect.value = '';
-        presetSelect.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(getPresetTok().textContent).toBe('Default (Built-in plugin-only)');
-        expect(getPresetTok().classList.contains('is-warn')).toBe(false);
-        expect(getPresetTok().classList.contains('is-active')).toBe(true);
+        // pre-request agent off -> agent group is hidden
+        const agentGroup = block.querySelector('[data-group-id="agent"]');
+        expect(agentGroup.hidden).toBe(true);
+        change(row('preRequestEnabled').querySelector('input'), true);
+        expect(settings.preRequestEnabled).toBe(true);
+        expect(agentGroup.hidden).toBe(false);
 
-        presetSelect.value = 'luker:current-preset';
-        presetSelect.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(getPresetTok().textContent).toBe('Follow active main preset');
-        expect(getPresetTok().classList.contains('is-warn')).toBe(false);
-        expect(getPresetTok().classList.contains('is-active')).toBe(true);
+        // provider switch is stored
+        change(row('provider').querySelector('select'), 'brave');
+        expect(settings.provider).toBe('brave');
 
-        presetSelect.value = 'ExistingPreset';
-        presetSelect.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(getPresetTok().textContent).toBe('ExistingPreset');
-        expect(getPresetTok().classList.contains('is-warn')).toBe(false);
-        expect(getPresetTok().classList.contains('is-active')).toBe(true);
+        // numbers are clamped through the existing normalizer
+        change(row('defaultMaxResults').querySelector('input'), '12');
+        expect(settings.defaultMaxResults).toBe(12);
+
+        // the reset button asks first: cancel keeps the text, confirm restores the default
+        change(row('agentSystemPrompt').querySelector('textarea'), '');
+        expect(settings.agentSystemPrompt).toBe('');
+        confirm.mockResolvedValueOnce(false);
+        button('Reset agent prompt').click();
+        await new Promise(r => setTimeout(r, 0));
+        expect(settings.agentSystemPrompt).toBe('');
+        button('Reset agent prompt').click();
+        await new Promise(r => setTimeout(r, 0));
+        expect(settings.agentSystemPrompt).toBe('Default search instructions');
+
+        // depth and role only apply to "at depth" injection
+        const depthRow = row('lorebookDepth');
+        expect(depthRow.hidden).toBe(false);
+        change(row('lorebookPosition').querySelector('select'), String(POSITIONS.before));
+        expect(settings.lorebookPosition).toBe(POSITIONS.before);
+        expect(depthRow.hidden).toBe(true);
+        expect(row('lorebookRole').hidden).toBe(true);
+
+        ui.destroy();
+        expect(document.getElementById('search_tools_settings')).toBeNull();
+    });
+
+    test('preset field: a deleted user preset stays visible as missing, empty and luker:current-preset are valid choices', () => {
+        const settings = baseSettings({ preRequestEnabled: true, agentPresetName: 'DeletedPreset' });
+        const { ui, row } = mountUi({
+            settings,
+            secrets: { api_key_brave_search: 'x' },
+            context: { getPresetManager: (kind) => (kind === 'openai' ? { getAllPresets: () => ['ExistingPreset'] } : null) },
+        });
+        const select = row('agentPresetName').querySelector('select');
+        const label = () => select.options[select.selectedIndex]?.textContent;
+        const pick = (value) => {
+            select.value = value;
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+
+        expect(label()).toBe('DeletedPreset (missing)');
+
+        pick('');
+        expect(settings.agentPresetName).toBe('');
+        expect(label()).toBe('Default (Built-in plugin-only)');
+
+        pick('luker:current-preset');
+        expect(settings.agentPresetName).toBe('luker:current-preset');
+        expect(label()).toBe('Follow active main preset');
+
+        pick('ExistingPreset');
+        expect(settings.agentPresetName).toBe('ExistingPreset');
+        expect(label()).toBe('ExistingPreset');
 
         ui.destroy();
     });

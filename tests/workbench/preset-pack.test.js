@@ -15,13 +15,27 @@ import {
     saveCustomPresetPack,
     deleteCustomPresetPack,
     buildPresetPackFilename,
+    presetPackKindLabel,
     serializePresetPack,
-} from '../../public/scripts/lib/preset-pack.js';
+} from '../../public/scripts/extensions/workbench/presets/preset-pack.js';
 import {
     renderCustomPackSection,
     openExportPresetModal,
     openImportPresetModal,
-} from '../../public/scripts/lens-shared/preset-pack-modal.js';
+} from '../../public/scripts/extensions/workbench/presets/preset-pack-modal.js';
+import { defaultRegistry } from '../../public/scripts/extensions/workbench/registry.js';
+import { registerStandardPlugins, servePluginApis, unregisterStandardPlugins } from './_plugin-defs.js';
+import { createConnectionManagerApi, serveConnectionManager } from './_cm-api.js';
+
+// Which settings a pack carries is declared by each plugin (hooks.presetPack): register the real declarations.
+let standardPlugins = null;
+beforeEach(async () => {
+    standardPlugins = await registerStandardPlugins(defaultRegistry);
+});
+afterEach(() => {
+    unregisterStandardPlugins(standardPlugins);
+    standardPlugins = null;
+});
 
 function makeHostCtx() {
     const events = [];
@@ -96,6 +110,13 @@ function makeHostCtx() {
         },
         translate: (s) => s,
     };
+    // Memory Graph keeps its shared lorebook in sync when it is switched on
+    const worldBooks = {};
+    ctx.loadWorldInfo = async (name) => (worldBooks[name] ? JSON.parse(JSON.stringify(worldBooks[name])) : null);
+    ctx.saveWorldInfo = async (name, data) => { worldBooks[name] = JSON.parse(JSON.stringify(data)); };
+    serveConnectionManager(servePluginApis(ctx));
+    // plugins read the live context through Luker.getContext(), as in the app
+    globalThis.Luker = { getContext: () => ctx };
     return { ctx, events };
 }
 
@@ -147,7 +168,8 @@ describe('preset-pack strict v1 protocol & zero-secret enforcement', () => {
         expect(bundle.format).toBe(PRESET_PACK_FORMAT);
         expect(bundle.schemaVersion).toBe(1);
         expect(bundle.kind).toBe('bundle');
-        expect(buildPresetPackFilename(bundle)).toBe('luker-整包-悬疑长篇整包.json');
+        // the kind prefix follows the UI language
+        expect(buildPresetPackFilename(bundle)).toBe(`luker-${presetPackKindLabel('bundle').replace(/\s+/g, '-')}-悬疑长篇整包.json`);
 
         // 零密钥 / 零本地连接名红线
         expect(text).not.toContain('sk-should-never-export');
@@ -296,8 +318,9 @@ describe('preset-pack strict v1 protocol & zero-secret enforcement', () => {
             ensurePresetHydrated: async (name) => (targetPresets[name] ? JSON.parse(JSON.stringify(targetPresets[name])) : null),
             savePreset,
         });
-        const setAuxiliaryConfig = jest.fn(async () => ({ ok: true }));
-        targetCtx.getExtensionApi = (name) => (name === 'connection-manager' ? { setAuxiliaryConfig } : null);
+        const cmApi = createConnectionManagerApi(targetCtx);
+        const setAuxiliaryConfig = jest.spyOn(cmApi, 'setAuxiliaryConfig');
+        targetCtx.getExtensionApi = (name) => (name === 'connection-manager' ? cmApi : null);
 
         await applyPresetPackToContext(targetCtx, bundle);
 

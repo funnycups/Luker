@@ -11,8 +11,8 @@
 
 import { describe, expect, jest, test } from '@jest/globals';
 import { installBrowserModuleContext } from '../util/browser-module-context.js';
-import { runIterateTurn } from '../../public/scripts/workbench/model/iterate.js';
-import { createCardTarget } from '../../public/scripts/workbench/targets/card.js';
+import { runIterateTurn } from '../../public/scripts/extensions/workbench/model/iterate.js';
+import { createCardTarget } from '../../public/scripts/extensions/workbench/targets/card.js';
 
 function makeCardEnv() {
     const books = {

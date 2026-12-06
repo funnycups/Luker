@@ -23,7 +23,7 @@ const store = createRunStore();
 attachDock(store, {
     source: 'my-plugin',
     getRunContext: () => ({ chatId: ctx.chatId, chatLabel: ctx.name2 }),
-    onInspect: (runKey) => ctx.workbench?.open?.({ ws: 'my-ext', subview: 'run', runKey }),
+    onInspect: (runKey) => ctx.getExtensionApi?.('workbench')?.open?.({ ws: 'my-ext', subview: 'run', runKey }),
 });
 ```
 

@@ -7,7 +7,7 @@
 import { h } from './lens-shared/util.js';
 import { button, iconButton, sharedIcon } from './lens-shared/ui.js';
 import { fitToViewport } from './lens-shared/viewport.js';
-import { loadPrefs } from './workbench/prefs.js';
+import { loadPrefs } from './lens-shared/prefs.js';
 import { formatCompactVersion } from './util/version-display.js';
 
 const TOKENS_CSS_ID = 'luker-lens-shared-tokens-css';

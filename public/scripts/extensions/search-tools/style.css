@@ -1,0 +1,97 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ * Search Tools: stored search entries dialog. */
+
+.luker-stm-entries .luker-stm-intro {
+    margin-bottom: 8px;
+    opacity: 0.75;
+}
+.luker-stm-entries .luker-stm-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor);
+    margin-bottom: 10px;
+}
+.luker-stm-entries .luker-stm-toolbar-spacer {
+    flex: 1 1 auto;
+}
+.luker-stm-entries .luker-stm-count {
+    opacity: 0.75;
+}
+.luker-stm-entries .luker-stm-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.luker-stm-entries .luker-stm-card {
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    padding: 8px 10px;
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 50%, transparent);
+}
+.luker-stm-entries .luker-stm-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.luker-stm-entries .luker-stm-title {
+    flex: 1 1 auto;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+.luker-stm-entries .luker-stm-actions {
+    display: flex;
+    gap: 6px;
+}
+.luker-stm-entries .luker-stm-keys {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 6px;
+}
+.luker-stm-entries .luker-stm-tag {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 12px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    color: var(--SmartThemeQuoteColor);
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 10%, transparent);
+    font-size: 0.85em;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+.luker-stm-entries .luker-stm-content {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--SmartThemeBorderColor);
+    font-size: 0.9em;
+    opacity: 0.85;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 8em;
+    overflow-y: auto;
+}
+.luker-stm-entries .luker-stm-flag {
+    display: inline-block;
+    padding: 0 6px;
+    margin-left: 6px;
+    border-radius: 4px;
+    border: 1px solid var(--SmartThemeQuoteColor);
+    color: var(--SmartThemeQuoteColor);
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 15%, transparent);
+    font-size: 0.72em;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    vertical-align: middle;
+}
+.luker-stm-entries .luker-stm-caution {
+    color: var(--fullred);
+}
+.luker-stm-entries .luker-stm-empty {
+    padding: 24px 0;
+    text-align: center;
+    opacity: 0.6;
+}

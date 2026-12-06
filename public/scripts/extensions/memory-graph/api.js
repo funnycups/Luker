@@ -22,6 +22,7 @@
 // open a fresh session per chat.
 
 const registerExtensionApi = Luker.getContext().registerExtensionApi;
+import { isManagedByOrchestration, setManagedByOrchestration } from './simple-tiers.js';
 import {
     getCurrentlyInjectedNodeIds,
     addInjectionChangedListener,
@@ -131,6 +132,25 @@ async function withReadApi(context) {
 
 registerExtensionApi('memory-graph', {
     openSession,
+
+    // ── Simple-edition integration ──────────────────────────────────────
+    /** Whether Memory Graph is switched on. */
+    isEnabled: () => Boolean(getSettings()?.enabled),
+    /** Whether an orchestration director currently runs memory's automatic tasks. */
+    isManagedByOrchestration: () => isManagedByOrchestration(),
+    /** Hands memory's automatic tasks to an orchestration director, or takes them back. */
+    setManagedByOrchestration: (managed) => setManagedByOrchestration(Boolean(managed)),
+    /** Which automatic tasks currently run on their own: `{ enabled, autoExtraction, autoCompression, recall }`. */
+    getAutoTaskState: () => {
+        const s = getSettings() || {};
+        return {
+            enabled: Boolean(s.enabled),
+            autoExtraction: s.autoExtractionEnabled !== false,
+            autoCompression: s.autoCompressionEnabled !== false,
+            recall: s.recallEnabled !== false,
+        };
+    },
+
     // Per-character override accessors (character-overrides.js).
     getSchemaScopeInfo,
     getAdvancedScopeInfo,

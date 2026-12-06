@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { joinReasoningDetailsText, mergeReasoningDetails } from '../../../util/reasoning-details.js';
+import { joinReasoningDetailsText, mergeReasoningDetails } from '../../reasoning-details.js';
 import { ProtocolParseError, extractProviderErrorMessage } from '../errors.js';
 import {
     WIRE_PROTOCOLS,

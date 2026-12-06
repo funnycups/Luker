@@ -60,6 +60,7 @@ import {
     buildConnClaudeCacheSummary,
     buildConnGeminiCacheSummary,
 } from './behavior-summary-models.js';
+import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 
 const MODULE_NAME = 'connection-manager';
 const NONE = '<None>';
@@ -306,7 +307,7 @@ async function restoreActiveSecretSilently(secretKey, secretId) {
  */
 function notifyWorkbench() {
     try {
-        getContext()?.workbench?.notify?.();
+        getWorkbenchApi(getContext())?.notify?.();
     } catch {
         // 静默忽略未挂载工作台时的通知异常
     }

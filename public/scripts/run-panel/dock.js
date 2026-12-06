@@ -22,6 +22,7 @@ import {
 } from './dock-model.js';
 import { renderSections } from './dock-sections.js';
 import { createRecorder, serializeRunTrace } from './recorder.js';
+import { getWorkbenchApi } from '../lens-shared/workbench-api.js';
 
 const PREF_KEY = 'orchestraLens.dock.v1';
 const TOKENS_CSS_ID = 'luker-lens-shared-tokens-css';
@@ -1336,7 +1337,7 @@ function bindRunPanelMenuWatchers() {
             if (evt) eventSource.on(evt, () => syncRunPanelMenuItem());
         }
     }
-    ctx?.workbench?.subscribe?.(() => syncRunPanelMenuItem());
+    getWorkbenchApi(ctx)?.subscribe?.(() => syncRunPanelMenuItem());
 
     if (typeof document !== 'undefined') {
         // 每次点击魔杖按钮打开菜单前即时重算一次显示态，防止漏掉未派发事件的开关改动

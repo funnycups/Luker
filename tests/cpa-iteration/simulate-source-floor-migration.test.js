@@ -111,7 +111,7 @@ let buildSimulateSourceMessages;
 
 beforeAll(async () => {
     ({ buildSimulateSourceMessages } = await import(
-        '../../public/scripts/workbench/targets/preset-tools.js'
+        '../../public/scripts/extensions/workbench/targets/preset-tools.js'
     ));
 });
 

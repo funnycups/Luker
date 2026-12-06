@@ -13,8 +13,8 @@ import {
     createIterateBus,
     buildTurnChanges,
     commitTurnBatch,
-} from '../../../public/scripts/workbench/model/iterate.js';
-import { diffUnits } from '../../../public/scripts/workbench/model/units.js';
+} from '../../../public/scripts/extensions/workbench/model/iterate.js';
+import { diffUnits } from '../../../public/scripts/lens-shared/model/units.js';
 import { LOREBOOK_READ_TOOL_NAMES } from '../../../public/scripts/iteration-library/tools/lorebook-reads.js';
 import { DEFAULT_CONFIG_ITER_SYSTEM_PROMPT } from '../../../public/scripts/extensions/memory-graph/config-iteration/system-prompt.js';
 import { DEFAULT_GRAPH_ITER_SYSTEM_PROMPT } from '../../../public/scripts/extensions/memory-graph/graph-iteration/system-prompt.js';

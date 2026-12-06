@@ -4,12 +4,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import { initWorkbench, resetWorkbenchForTest } from '../../public/scripts/workbench/index.js';
-import { getIterateTargets } from '../../public/scripts/workbench/registry.js';
-import { createCardTarget } from '../../public/scripts/workbench/targets/card.js';
-import { createWorldTarget } from '../../public/scripts/workbench/targets/world.js';
-import { createPresetTarget } from '../../public/scripts/workbench/targets/preset.js';
-import { diffUnits } from '../../public/scripts/workbench/model/units.js';
+import { activate, resetWorkbenchForTest } from '../../public/scripts/extensions/workbench/index.js';
+import { getIterateTargets } from '../../public/scripts/extensions/workbench/registry.js';
+import { createCardTarget } from '../../public/scripts/extensions/workbench/targets/card.js';
+import { createWorldTarget } from '../../public/scripts/extensions/workbench/targets/world.js';
+import { createPresetTarget } from '../../public/scripts/extensions/workbench/targets/preset.js';
+import { diffUnits } from '../../public/scripts/lens-shared/model/units.js';
 
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 
@@ -129,11 +129,11 @@ afterEach(() => {
 });
 
 describe('workbench write targets (preset, card, world)', () => {
-    test('initWorkbench registers built-in preset, card, and world targets and reset cleans them up', () => {
+    test('activate registers built-in preset, card, and world targets and reset cleans them up', () => {
         const { ctx } = createMockCardWorldCtx();
         globalThis.Luker = { getContext: () => ctx };
 
-        initWorkbench();
+        activate();
         const ids = getIterateTargets().map((t) => t.id);
         expect(ids).toContain('preset');
         expect(ids).toContain('card');

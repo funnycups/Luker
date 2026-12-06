@@ -10,7 +10,7 @@ import {
     isLorebookReadTool,
     runLorebookReadTool,
 } from '../../../iteration-library/tools/lorebook-reads.js';
-import { SourceError } from '../../../workbench/model/errors.js';
+import { SourceError } from '../../../lens-shared/model/errors.js';
 import { readStoredPrompt } from '../prompt-units.js';
 import {
     conflictsLeftAlone,
@@ -19,7 +19,7 @@ import {
     requireApplied,
     reverseOps,
     saveSettingsChecked,
-} from '../../../workbench/model/patch.js';
+} from '../../../lens-shared/model/patch.js';
 import {
     TOOL_DEFS as CONFIG_TOOL_DEFS,
     CONTROL_TOOL_NAMES,
@@ -1124,6 +1124,8 @@ export function createMemoryGraphTarget(getCtx = defaultGetContext, deps = {}) {
         get label() { return i18n('Memory graph content'); },
         tone: 'memory',
         order: 15,
+        // the graph lives in the open chat: no jump to it without one
+        requiresChat: true,
         proposalKinds,
         chips: () => [
             i18n('Merge duplicate nodes'),

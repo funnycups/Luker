@@ -20,7 +20,7 @@ import {
     resolvePluginPresetRef,
 } from '../../public/scripts/lib/builtin-presets.js';
 import { registerLensSharedLocaleData } from '../../public/scripts/lens-shared/locale-data.js';
-import { registerWorkbenchLocaleData } from '../../public/scripts/workbench/locale-data.js';
+import { registerWorkbenchLocaleData } from '../../public/scripts/extensions/workbench/locale-data.js';
 import { registerLocaleData as registerMgLocaleData } from '../../public/scripts/extensions/memory-graph/i18n.js';
 import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import {
@@ -28,6 +28,7 @@ import {
     buildMgRecallSectionModel,
 } from '../../public/scripts/extensions/memory-graph/lens/settings/behavior-summary-models.js';
 import { createSettingsView } from '../../public/scripts/extensions/memory-graph/lens/settings/settings-view.js';
+import { attachWorkbench } from '../_wb-ctx.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const CORE_LOCALES = {
@@ -68,7 +69,7 @@ rebuildLocaleTables();
 const generateTaskCalls = [];
 let generateTaskImpl = async () => ({ toolCalls: [], text: '' });
 
-const runtimeCtx = {
+const runtimeCtx = attachWorkbench({
     constants: {
         promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
         promptTypes: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
@@ -171,7 +172,7 @@ const runtimeCtx = {
     workbench: {
         open: jest.fn(async () => ({ close: () => {} })),
     },
-};
+});
 
 installBrowserModuleContext(runtimeCtx);
 

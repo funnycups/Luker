@@ -12,11 +12,11 @@ import {
     buildTurnChanges,
     commitTurnBatch,
     trimMessages,
-} from '../../public/scripts/workbench/model/iterate.js';
-import { createIteratePage } from '../../public/scripts/workbench/pages/iterate.js';
-import { mountWorkbench } from '../../public/scripts/workbench/app.js';
-import { createWorkbenchRegistry } from '../../public/scripts/workbench/registry.js';
-import { aiRequest } from '../../public/scripts/workbench/source-luker.js';
+} from '../../public/scripts/extensions/workbench/model/iterate.js';
+import { createIteratePage } from '../../public/scripts/extensions/workbench/pages/iterate.js';
+import { mountWorkbench } from '../../public/scripts/extensions/workbench/app.js';
+import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
+import { aiRequest } from '../../public/scripts/extensions/workbench/source-luker.js';
 
 function flushMicrotasks() {
     return new Promise(resolve => setTimeout(resolve, 0));

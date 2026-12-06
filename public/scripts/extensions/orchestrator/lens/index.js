@@ -46,6 +46,7 @@ import { buildFlow } from './model/profile.js';
 import { buildRunView } from './model/run.js';
 import { createOrchAskProvider, createOrchSuggestRuleProvider } from './providers.js';
 import { createLukerSource } from './source-luker.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 
 const getContext = () => Luker.getContext();
 
@@ -55,13 +56,77 @@ export async function openRunDock(ctx = getContext()) {
     if (typeof ctx?.runPanel?.openRunDock === 'function') {
         await ctx.runPanel.openRunDock();
     } else {
-        await ctx?.workbench?.open?.({ ws: 'orch', subview: 'run' });
+        await getWorkbenchApi(ctx)?.open?.({ ws: 'orch', subview: 'run' });
     }
+}
+
+/**
+ * The Orchestration workspace (run inspector, presets, notes, settings).
+ * Registered with the Workbench when available; opened in a standalone
+ * overlay from the native settings drawer otherwise.
+ * @param {{ isEnabled?: () => boolean, advancedOnly?: boolean }} [visibilityGate]
+ */
+export function createOrchWorkspace(visibilityGate = { isEnabled: () => Boolean(getSettings()?.enabled), advancedOnly: true }) {
+    return {
+        id: 'orch',
+        get title() { return i18n('Orchestration'); },
+        icon: 'orch',
+        order: 20,
+        tone: 'orch',
+        flush: true,
+        ...visibilityGate,
+        mount(container, { app: hostApp, opts } = {}) {
+            let instance = null;
+            let pendingOpts = opts || null;
+            let destroyed = false;
+            const mounting = Promise.all([
+                import('./app.js'),
+                import('./source-luker.js'),
+            ]).then(([{ mountOrchestraLens }, { createLukerSource }]) => {
+                if (destroyed) return;
+                instance = mountOrchestraLens({
+                    source: createLukerSource({
+                        onError: (msg) => hostApp?.toast?.(msg, { error: true }),
+                    }),
+                    container,
+                    hostApp,
+                    opts: pendingOpts,
+                    embedded: true,
+                });
+            }).catch((err) => {
+                console.error('[orchestrator/lens] failed to mount workspace', err);
+                hostApp?.toast?.(String(err?.message || err), { error: true });
+            });
+            return {
+                show(showOpts) {
+                    if (instance) instance.show(showOpts);
+                    else if (showOpts) pendingOpts = showOpts;
+                    void mounting;
+                },
+                hide() {
+                    instance?.hide?.();
+                },
+                update(nextOpts) {
+                    if (instance) instance.update(nextOpts);
+                    else if (nextOpts) pendingOpts = nextOpts;
+                },
+                onEscape: () => instance?.onEscape?.() || false,
+                onSnapshot: () => instance?.onSnapshot?.(),
+                unsavedCount: () => Number(instance?.unsavedCount?.() || 0),
+                destroy() {
+                    destroyed = true;
+                    instance?.destroy?.();
+                    instance = null;
+                },
+            };
+        },
+    };
 }
 
 export function initOrchestraLens() {
     const ctx = getContext();
-    const { workbench, runPanel } = ctx || {};
+    const { runPanel } = ctx || {};
+    const workbench = getWorkbenchApi(ctx);
 
     for (const unreg of unregisters.splice(0)) unreg?.();
 
@@ -106,60 +171,7 @@ export function initOrchestraLens() {
         const iterateTarget = Object.assign(createOrchIterateTarget(getContext, deps), visibilityGate);
 
         unregisters.push(
-            workbench.registerWorkspace({
-                id: 'orch',
-                get title() { return i18n('Orchestration'); },
-                icon: 'orch',
-                order: 20,
-                tone: 'orch',
-                flush: true,
-                ...visibilityGate,
-                mount(container, { app: hostApp, opts } = {}) {
-                    let instance = null;
-                    let pendingOpts = opts || null;
-                    let destroyed = false;
-                    const mounting = Promise.all([
-                        import('./app.js'),
-                        import('./source-luker.js'),
-                    ]).then(([{ mountOrchestraLens }, { createLukerSource }]) => {
-                        if (destroyed) return;
-                        instance = mountOrchestraLens({
-                            source: createLukerSource({
-                                onError: (msg) => hostApp?.toast?.(msg, { error: true }),
-                            }),
-                            container,
-                            hostApp,
-                            opts: pendingOpts,
-                            embedded: true,
-                        });
-                    }).catch((err) => {
-                        console.error('[orchestrator/lens] failed to mount workspace', err);
-                        hostApp?.toast?.(String(err?.message || err), { error: true });
-                    });
-                    return {
-                        show(showOpts) {
-                            if (instance) instance.show(showOpts);
-                            else if (showOpts) pendingOpts = showOpts;
-                            void mounting;
-                        },
-                        hide() {
-                            instance?.hide?.();
-                        },
-                        update(nextOpts) {
-                            if (instance) instance.update(nextOpts);
-                            else if (nextOpts) pendingOpts = nextOpts;
-                        },
-                        onEscape: () => instance?.onEscape?.() || false,
-                        onSnapshot: () => instance?.onSnapshot?.(),
-                        unsavedCount: () => Number(instance?.unsavedCount?.() || 0),
-                        destroy() {
-                            destroyed = true;
-                            instance?.destroy?.();
-                            instance = null;
-                        },
-                    };
-                },
-            }),
+            workbench.registerWorkspace(createOrchWorkspace(visibilityGate)),
             workbench.registerAskProvider(askProvider),
             workbench.registerSuggestRuleProvider(suggestProvider),
             workbench.registerIterateTarget?.(iterateTarget),
@@ -192,14 +204,14 @@ export function initOrchestraLens() {
                 || null;
             const view = raw ? buildRunView(raw, Object.keys(cachedFlow?.agents || {})) : null;
             const draft = buildDiagnoseDraft({ runKey, runView: view });
-            void getContext()?.workbench?.open?.({ page: 'ai', ws: 'orch', draft });
+            void getWorkbenchApi(getContext())?.open?.({ page: 'ai', ws: 'orch', draft });
         };
 
         runPanel.attachDock(source.runStore(), {
             source: 'orchestrator',
             getRunContext: () => source.runContext('orchestrator'),
             getFlow: () => cachedFlow,
-            onInspect: (runKey) => void getContext()?.workbench?.open?.({ ws: 'orch', subview: 'run', runKey }),
+            onInspect: (runKey) => void getWorkbenchApi(getContext())?.open?.({ ws: 'orch', subview: 'run', runKey }),
             onDiagnose: (runKey) => openDiagnose(runKey),
         });
     }

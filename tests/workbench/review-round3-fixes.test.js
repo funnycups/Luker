@@ -11,41 +11,41 @@
 import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import { loadUpstreamSettingDefaults } from './_upstream-settings.js';
 import {
-    applyOrchQuickTier,
-    applySdQuickTier,
     applySimplePresetBundle,
-    isSdActive,
-    matchMemoryQuickTier,
+    checkSimpleSetupHealth,
     matchSimplePresetBundle,
-} from '../../public/scripts/workbench/simple-presets.js';
-import { checkSimpleSetupHealth } from '../../public/scripts/workbench/model/setting-paths.js';
+} from '../../public/scripts/extensions/workbench/simple-presets.js';
 import {
     ASK_UNDO_KIND,
     executeAskActions,
     normalizeProposedActions,
     undoAskActionData,
-} from '../../public/scripts/workbench/model/ask-actions.js';
-import { runAsk } from '../../public/scripts/workbench/model/ask.js';
-import { createHistory } from '../../public/scripts/workbench/model/history.js';
+} from '../../public/scripts/extensions/workbench/model/ask-actions.js';
+import { runAsk } from '../../public/scripts/extensions/workbench/model/ask.js';
+import { createHistory } from '../../public/scripts/extensions/workbench/model/history.js';
 import {
     applyConfigPayload,
     createConfigBackupStore,
     parseBackupJson,
-} from '../../public/scripts/workbench/model/config-backups.js';
+} from '../../public/scripts/extensions/workbench/model/config-backups.js';
 import {
     bindCurrentCard,
+    evaluateFreshAccount,
     probeFreshAccount,
     seedDefaultBundleIfFresh,
     syncCardProfileOnSwitch,
     unbindCurrentCard,
-} from '../../public/scripts/workbench/model/simple-state.js';
+} from '../../public/scripts/extensions/workbench/model/simple-state.js';
 import {
     pingProfile,
     redactSecrets,
-} from '../../public/scripts/workbench/model/connection-test.js';
-import { createWorkbenchRegistry } from '../../public/scripts/workbench/registry.js';
-import { mountWorkbench } from '../../public/scripts/workbench/app.js';
-import { createLukerSource } from '../../public/scripts/workbench/source-luker.js';
+} from '../../public/scripts/extensions/workbench/model/connection-test.js';
+import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
+import { mountWorkbench } from '../../public/scripts/extensions/workbench/app.js';
+import { createLukerSource } from '../../public/scripts/extensions/workbench/source-luker.js';
+import { applyModule, detectQuickTierOf, getModule } from '../../public/scripts/extensions/workbench/model/modules.js';
+import { defaultRegistry } from '../../public/scripts/extensions/workbench/registry.js';
+import { registerStandardPlugins, servePluginApis, unregisterStandardPlugins } from './_plugin-defs.js';
 
 let UPSTREAM = null;
 let ensureFactoryPreset = null;
@@ -104,8 +104,13 @@ function makeCtx(overrides = {}) {
         },
         ...(overrides.extensionSettings || {}),
     };
-    return {
+    const worldBooks = {};
+    const ctx = servePluginApis({
         extensionSettings: ext,
+        loadWorldInfo: async (name) => (worldBooks[name] ? clone(worldBooks[name]) : null),
+        saveWorldInfo: async (name, data) => { worldBooks[name] = clone(data); },
+        // the host's chat-completion profile list (what Ask validates profile names against)
+        connectionProfiles: { list: () => (ext.connectionManager?.profiles || []).filter(p => (p.mode || 'cc') === 'cc') },
         chatCompletionSettings: {
             function_calling: false,
             temp_openai: 0.9,
@@ -129,7 +134,10 @@ function makeCtx(overrides = {}) {
         }),
         getExtensionApi: (name) => (name === 'orchestrator' ? { ensureFactoryPreset } : null),
         ...overrides.extra,
-    };
+    });
+    // plugins read the live context through Luker.getContext(), as in the app
+    globalThis.Luker = { getContext: () => ctx };
+    return ctx;
 }
 
 beforeEach(() => {
@@ -138,6 +146,14 @@ beforeEach(() => {
 
 afterEach(() => {
     delete globalThis.Luker;
+});
+
+let standardPlugins = null;
+beforeEach(async () => {
+    standardPlugins = await registerStandardPlugins(defaultRegistry);
+});
+afterEach(() => {
+    unregisterStandardPlugins(standardPlugins);
 });
 
 describe('Review Round 3 — Ask actions & undo regressions', () => {
@@ -152,6 +168,8 @@ describe('Review Round 3 — Ask actions & undo regressions', () => {
 
     test('no-op undoData with empty records is not undoable in history and does not throw', async () => {
         const ctx = makeCtx();
+        // the current undo-data format, as the executor writes it
+        const { version } = (await executeAskActions([{ kind: 'set_chat_option', key: 'temperature', num_value: 1.1 }], ctx)).undoData;
         const storage = createMemoryStorage();
         const history = createHistory(storage, {
             undoHandlers: { [ASK_UNDO_KIND]: (d) => undoAskActionData(d, ctx) },
@@ -160,10 +178,10 @@ describe('Review Round 3 — Ask actions & undo regressions', () => {
             ws: 'preset',
             title: 'noop',
             undoKind: ASK_UNDO_KIND,
-            undoData: { version: 1, records: [] },
+            undoData: { version, records: [] },
         });
         expect(history.canUndo(id)).toBe(false);
-        await expect(undoAskActionData({ version: 1, records: [] }, ctx)).resolves.toEqual({ restored: 0, skipped: 0 });
+        await expect(undoAskActionData({ version, records: [] }, ctx)).resolves.toEqual({ restored: 0, skipped: 0 });
     });
 
     test('toggle_regex(character) persists target avatar and undoes original card after switching cards', async () => {
@@ -212,16 +230,22 @@ describe('Review Round 3 — Ask actions & undo regressions', () => {
 
     test('set_memory_tag_filter supports Chinese and bracket tags and respects filter_mode=off', async () => {
         const ctx = makeCtx();
-        const normalized = normalizeProposedActions([
-            { kind: 'set_memory_tag_filter', filter_mode: 'off', extra_tags: '<状态栏>, [time], </ooc>' },
+        // extra tags and the filter mode are two separate actions declared by Memory Graph
+        const addTags = normalizeProposedActions([
+            { kind: 'run_feature_action', feature: 'memory-graph', action: 'ignore-tags', value: '<状态栏>, [time], </ooc>' },
         ]);
-        expect(normalized).toHaveLength(1);
-        await executeAskActions(normalized, ctx);
-        expect(ctx.extensionSettings.memory_lens.tagFilter.enabled).toBe(false);
+        expect(addTags).toHaveLength(1);
+        await executeAskActions(addTags, ctx);
         const black = ctx.extensionSettings.memory_lens.tagFilter.presets[0].black;
         expect(black).toContain('状态栏');
         expect(black).toContain('[time]');
         expect(black).toContain('ooc');
+        // filter_mode=off turns the filter off and keeps the ignore list for later
+        const off = normalizeProposedActions([{ kind: 'set_feature_option', feature: 'memory-graph', option: 'filter', option_value: 'off' }]);
+        expect(off).toHaveLength(1);
+        await executeAskActions(off, ctx);
+        expect(ctx.extensionSettings.memory_lens.tagFilter.enabled).toBe(false);
+        expect(ctx.extensionSettings.memory_lens.tagFilter.presets[0].black).toBe(black);
     });
 
     test('runAsk defers same-turn wb_answer when wb_propose_changes drops invalid mixed actions', async () => {
@@ -243,8 +267,8 @@ describe('Review Round 3 — Ask actions & undo regressions', () => {
                                 name: 'wb_propose_changes',
                                 args: {
                                     actions: [
-                                        { kind: 'set_memory_tier', tier: 'balanced' },
-                                        { kind: 'set_search_tier', tier: 'balanced' }, // invalid tier for search
+                                        { kind: 'set_feature_tier', feature: 'memory-graph', tier: 'balanced' },
+                                        { kind: 'set_feature_tier', feature: 'search-tools', tier: 'balanced' }, // invalid tier for search
                                     ],
                                 },
                             },
@@ -352,25 +376,28 @@ describe('Review Round 3 — Backups, fresh account & per-card state regressions
         expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('SecretRelay');
     });
 
-    test('probeFreshAccount protects existing accounts and settingsReady=false', () => {
+    test('probeFreshAccount protects existing accounts and settingsReady=false', async () => {
+        // step 1 samples the settings at load; step 2 (APP_READY) asks each plugin and the host
+        const verdict = (startup, ctxExtra = {}) => evaluateFreshAccount(probeFreshAccount(startup), { ...ctxExtra }, defaultRegistry).fresh;
         expect(probeFreshAccount({}, { settingsReady: false }).fresh).toBe(false);
-        expect(probeFreshAccount({ connectionManager: { profiles: [{ id: 'p1' }] } }).fresh).toBe(false);
+        expect(verdict({})).toBe(true);
+        expect(verdict({}, { connectionProfiles: { list: () => [{ id: 'p1', name: 'Main' }] } })).toBe(false);
         expect(probeFreshAccount({ disabledExtensions: ['memory-graph'] }).fresh).toBe(false);
-        expect(probeFreshAccount({ sd: { illustration: { enabled: true } } }).fresh).toBe(false);
-        expect(probeFreshAccount({ sd: { illustration: { initialized: true } } }).fresh).toBe(false);
-        expect(probeFreshAccount({ regex: [{ id: 'r1' }] }).fresh).toBe(false);
+        expect(verdict({ sd: { illustration: { enabled: true } } })).toBe(false);
+        expect(verdict({ sd: { illustration: { initialized: true } } })).toBe(false);
+        expect(verdict({}, { regex: { SCRIPT_TYPES: { GLOBAL: 0 }, getScriptsByType: () => [{ id: 'r1' }] } })).toBe(false);
 
         // 禁用 memory-graph 的账号即便误传 fresh=true 也不套用 long-story-memory
         const ctx = makeCtx({ extensionSettings: { disabledExtensions: ['memory-graph'] } });
-        expect(seedDefaultBundleIfFresh(ctx, { fresh: true, presentKeys: [] })).toBe(false);
+        expect(await seedDefaultBundleIfFresh(ctx, { fresh: true, presentKeys: [] })).toBe(false);
     });
 
     test('per-card binding stays consistent after backup restore and does not overwrite existing global profile', async () => {
         const ctx = makeCtx();
-        applySimplePresetBundle('pure-chat', ctx);
+        await applySimplePresetBundle('pure-chat', ctx);
         // 首次绑定 Alice（建立 globalProfile = pure-chat）
         expect(bindCurrentCard(ctx)).toBe(true);
-        applySimplePresetBundle('long-story-memory', ctx);
+        await applySimplePresetBundle('long-story-memory', ctx);
 
         // 切到未绑定卡 Bob（恢复 globalProfile = pure-chat）
         ctx.characterId = 1;
@@ -378,7 +405,7 @@ describe('Review Round 3 — Backups, fresh account & per-card state regressions
         expect(matchSimplePresetBundle(ctx)).toBe('pure-chat');
 
         // 在 Bob 上调好方案再点记住：不应覆写已有 globalProfile (pure-chat)
-        applySimplePresetBundle('web-research', ctx);
+        await applySimplePresetBundle('web-research', ctx);
         bindCurrentCard(ctx);
         unbindCurrentCard(ctx);
         expect(matchSimplePresetBundle(ctx)).toBe('pure-chat');
@@ -388,9 +415,9 @@ describe('Review Round 3 — Backups, fresh account & per-card state regressions
         syncCardProfileOnSwitch(ctx);
         const storage = createMemoryStorage();
         const store = createConfigBackupStore(storage, { getContext: () => ctx });
-        applySimplePresetBundle('web-research', ctx);
+        await applySimplePresetBundle('web-research', ctx);
         const webSnap = store.createManual({ title: 'web' });
-        applySimplePresetBundle('long-story-memory', ctx);
+        await applySimplePresetBundle('long-story-memory', ctx);
         await store.restore(webSnap.id);
         expect(matchSimplePresetBundle(ctx)).toBe('web-research');
         unbindCurrentCard(ctx);
@@ -399,54 +426,54 @@ describe('Review Round 3 — Backups, fresh account & per-card state regressions
 });
 
 describe('Review Round 3 — Presets, modules, health check, connection test & simple shell', () => {
-    test('leaving director-memory releases managed Memory Graph and ensures default-full on legacy accounts', () => {
+    test('leaving director-memory releases managed Memory Graph and ensures default-full on legacy accounts', async () => {
         const ctx = makeCtx();
         // 模拟老账号仅有 default，没有 default-full
         ctx.extensionSettings.orchestrator.presetLibraries = {
             director: { default: { name: 'Legacy Default' } },
         };
-        applySimplePresetBundle('all-in-director', ctx);
+        await applySimplePresetBundle('all-in-director', ctx);
         expect(ctx.extensionSettings.orchestrator.presetLibraries.director['default-full']).toBeTruthy();
         expect(ctx.extensionSettings.orchestrator.presetLibraries.director.default.name).toBe('Legacy Default');
-        expect(matchMemoryQuickTier(ctx)).toBe('managed');
+        expect(detectQuickTierOf(getModule('memory-graph'))).toBe('managed');
 
         // 切离导演模式后，记忆图 3 项自动开关必须自动恢复，绝不留僵尸托管态
-        applyOrchQuickTier('off', ctx);
+        await applyModule('orchestrator', { tier: 'off', ctx: ctx });
         expect(ctx.extensionSettings.memory_graph.enabled).toBe(true);
         expect(ctx.extensionSettings.memory_graph.autoExtractionEnabled).toBe(true);
         expect(ctx.extensionSettings.memory_graph.autoCompressionEnabled).toBe(true);
         expect(ctx.extensionSettings.memory_graph.recallEnabled).toBe(true);
-        expect(matchMemoryQuickTier(ctx)).not.toBe('managed');
+        expect(detectQuickTierOf(getModule('memory-graph'))).not.toBe('managed');
     });
 
-    test('SD tiers never touch wand_visible/command_visible, enable fc on manual-studio, and disable function_tool on auto-illustrate', () => {
+    test('SD tiers never touch wand_visible/command_visible, enable fc on manual-studio, and disable function_tool on auto-illustrate', async () => {
         const ctx = makeCtx();
         ctx.extensionSettings.sd.wand_visible = true;
         ctx.extensionSettings.sd.command_visible = true;
-        expect(isSdActive(ctx.extensionSettings)).toBe(false);
+        expect(detectQuickTierOf(getModule('stable-diffusion'))).toBe('off');
 
-        applySdQuickTier('manual-studio', ctx);
+        await applyModule('stable-diffusion', { tier: 'manual-studio', ctx: ctx });
         expect(ctx.extensionSettings.sd.function_tool).toBe(true);
         expect(ctx.chatCompletionSettings.function_calling).toBe(true);
         expect(ctx.extensionSettings.sd.wand_visible).toBe(true);
 
-        applySdQuickTier('auto-illustrate', ctx);
+        await applyModule('stable-diffusion', { tier: 'auto-illustrate', ctx: ctx });
         expect(ctx.extensionSettings.sd.illustration.enabled).toBe(true);
         expect(ctx.extensionSettings.sd.function_tool).toBe(false);
 
-        applySdQuickTier('off', ctx);
+        await applyModule('stable-diffusion', { tier: 'off', ctx: ctx });
         expect(ctx.extensionSettings.sd.wand_visible).toBe(true);
         expect(ctx.extensionSettings.sd.command_visible).toBe(true);
     });
 
-    test('web-research and all-in-director matchers reject preRequestEnabled=true', () => {
+    test('web-research and all-in-director matchers reject preRequestEnabled=true', async () => {
         const ctx = makeCtx();
-        applySimplePresetBundle('web-research', ctx);
+        await applySimplePresetBundle('web-research', ctx);
         expect(matchSimplePresetBundle(ctx)).toBe('web-research');
         ctx.extensionSettings.search_tools.preRequestEnabled = true;
         expect(matchSimplePresetBundle(ctx)).toBe('');
 
-        applySimplePresetBundle('all-in-director', ctx);
+        await applySimplePresetBundle('all-in-director', ctx);
         expect(matchSimplePresetBundle(ctx)).toBe('all-in-director');
         ctx.extensionSettings.search_tools.preRequestEnabled = true;
         expect(matchSimplePresetBundle(ctx)).toBe('');
@@ -456,16 +483,15 @@ describe('Review Round 3 — Presets, modules, health check, connection test & s
         const ctx = makeCtx();
         ctx.extensionSettings.memory_graph.llmVisibleRecentMessages = null;
         delete ctx.chatCompletionSettings.function_calling;
-        delete ctx.extensionSettings.sd.illustration;
         const health = checkSimpleSetupHealth(ctx);
-        expect(health.modules.memory.ok).toBe(true);
-        expect(health.modules.search_tools.ok).toBe(true);
-        expect(health.modules.sd.ok).toBe(true);
+        expect(health.modules['memory-graph'].ok).toBe(true);
+        expect(health.modules['search-tools'].ok).toBe(true);
+        expect(health.modules['stable-diffusion'].ok).toBe(true);
 
         ctx.extensionSettings.disabledExtensions = ['stable-diffusion'];
         const healthDisabled = checkSimpleSetupHealth(ctx);
-        expect(healthDisabled.modules.sd.ok).toBe(false);
-        expect(healthDisabled.modules.sd.disabled).toBe(true);
+        expect(healthDisabled.modules['stable-diffusion'].ok).toBe(false);
+        expect(healthDisabled.modules['stable-diffusion'].disabled).toBe(true);
         expect(healthDisabled.bundles['illustrated-story'].disabled).toBe(true);
     });
 

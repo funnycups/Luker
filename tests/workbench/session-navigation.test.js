@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
-import { createAskPage } from '../../public/scripts/workbench/pages/ask.js';
+import { createAskPage } from '../../public/scripts/extensions/workbench/pages/ask.js';
 
 function createMemorySessionStore() {
     const map = new Map();

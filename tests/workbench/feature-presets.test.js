@@ -15,9 +15,9 @@ import {
     importPresetJsonFileToLibrary,
     isBuiltinPresetImported,
     PRESET_IMPORT_SOURCES,
-} from '../../public/scripts/workbench/pages/feature-presets.js';
-import { createApiSettingsPage } from '../../public/scripts/workbench/pages/api-settings.js';
-import { simpleNavBar } from '../../public/scripts/workbench/ui/components.js';
+} from '../../public/scripts/extensions/workbench/pages/feature-presets.js';
+import { createApiSettingsPage } from '../../public/scripts/extensions/workbench/pages/api-settings.js';
+import { simpleNavBar } from '../../public/scripts/extensions/workbench/ui/components.js';
 
 const META_IDS = listBuiltinPresetMetas().map(m => m.id);
 
