@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { registerSettingsStub } from '../_wb-settings.js';
 
 const openHostPopupSpy = jest.fn(async ({ onSubmit }) => onSubmit());
 
@@ -11,10 +12,10 @@ jest.unstable_mockModule('../../public/scripts/iteration-library/simulation-revi
     openHostPopup: openHostPopupSpy,
 }));
 
-const { runIterateTurn } = await import('../../public/scripts/workbench/model/iterate.js');
-const { diffUnits } = await import('../../public/scripts/workbench/model/units.js');
-const { createCardTarget } = await import('../../public/scripts/workbench/targets/card.js');
-const { createWorldTarget } = await import('../../public/scripts/workbench/targets/world.js');
+const { runIterateTurn } = await import('../../public/scripts/extensions/workbench/model/iterate.js');
+const { diffUnits } = await import('../../public/scripts/lens-shared/model/units.js');
+const { createCardTarget } = await import('../../public/scripts/extensions/workbench/targets/card.js');
+const { createWorldTarget } = await import('../../public/scripts/extensions/workbench/targets/world.js');
 
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 
@@ -78,6 +79,7 @@ function createMockRuntime({
         translate: (s) => String(s ?? ''),
         getCurrentLocale: () => 'en',
     };
+    registerSettingsStub('character-editor-assistant', () => ctx.extensionSettings?.character_editor_assistant);
     return { ctx, characters, bookStore };
 }
 

@@ -9,7 +9,7 @@ import { describe, expect, test } from '@jest/globals';
 import { STATE_ERROR_REASONS } from '../../public/scripts/lib/state-errors.js';
 
 const { runCeaEditorReadTool } = await import(
-    '../../public/scripts/workbench/targets/card-tools.js'
+    '../../public/scripts/extensions/workbench/targets/card-tools.js'
 );
 
 const presetsBody = {

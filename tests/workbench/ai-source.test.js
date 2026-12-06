@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, afterEach } from '@jest/globals';
-import { resolveAiField, resolveAiRow } from '../../public/scripts/workbench/model/ai-source.js';
-import { aiTarget } from '../../public/scripts/workbench/source-luker.js';
+import { resolveAiField, resolveAiRow } from '../../public/scripts/extensions/workbench/model/ai-source.js';
+import { aiTarget } from '../../public/scripts/extensions/workbench/source-luker.js';
 import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../../public/scripts/lib/builtin-presets.js';
 
 describe('workbench AI source resolution', () => {

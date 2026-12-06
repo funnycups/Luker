@@ -90,7 +90,7 @@ for (const entry of [
         reset: '#cea_reset_editor_system_prompt',
         plugin: 'character_editor_assistant',
         key: 'editorIterationSystemPrompt',
-        defaultSource: { path: '/scripts/workbench/targets/card-prompts.js', keys: ['DEFAULT_CARD_SYSTEM_PROMPT'] },
+        defaultSource: { path: '/scripts/lens-shared/targets/card-prompts.js', keys: ['DEFAULT_CARD_SYSTEM_PROMPT'] },
     },
     {
         name: 'CardApp Studio',
@@ -115,7 +115,7 @@ for (const entry of [
         reset: '#cpa_reset_iter_base_system_prompt',
         plugin: 'completion_preset_assistant',
         key: 'iterBaseSystemPrompt',
-        defaultSource: { path: '/scripts/workbench/targets/preset-prompts.js', keys: ['buildBaseSystemPrompt'], call: true },
+        defaultSource: { path: '/scripts/lens-shared/targets/preset-prompts.js', keys: ['buildBaseSystemPrompt'], call: true },
     },
     {
         name: 'preset orchestrator mode',
@@ -123,7 +123,7 @@ for (const entry of [
         reset: '#cpa_reset_iter_mode_orchestrator_prompt',
         plugin: 'completion_preset_assistant',
         key: 'iterModePromptOrchestratorOptimize',
-        defaultSource: { path: '/scripts/workbench/targets/preset-prompts.js', keys: ['buildOrchestratorOptimizeModeBlock'], call: true },
+        defaultSource: { path: '/scripts/lens-shared/targets/preset-prompts.js', keys: ['buildOrchestratorOptimizeModeBlock'], call: true },
     },
     {
         name: 'preset jailbreak mode',
@@ -131,7 +131,7 @@ for (const entry of [
         reset: '#cpa_reset_iter_mode_jailbreak_prompt',
         plugin: 'completion_preset_assistant',
         key: 'iterModePromptJailbreakOnly',
-        defaultSource: { path: '/scripts/workbench/targets/preset-prompts.js', keys: ['buildJailbreakOnlyModeBlock'], call: true },
+        defaultSource: { path: '/scripts/lens-shared/targets/preset-prompts.js', keys: ['buildJailbreakOnlyModeBlock'], call: true },
     },
     {
         name: 'image caption',
@@ -283,7 +283,7 @@ test('restoring legacy blank prompts initializes stored defaults and preserves c
     ]);
     await page.waitForFunction(() => document.getElementById('preloader') === null && !!window.Luker?.getContext
         && performance.getEntriesByName('[init] complete').length > 0, null, { timeout: 60_000 });
-    const expected = await page.evaluate(async () => (await import('/scripts/workbench/targets/card-prompts.js')).DEFAULT_CARD_SYSTEM_PROMPT);
+    const expected = await page.evaluate(async () => (await import('/scripts/lens-shared/targets/card-prompts.js')).DEFAULT_CARD_SYSTEM_PROMPT);
     await expect(await revealPrompt(page, '#cea_editor_system_prompt')).toHaveValue(expected);
     await expect(await revealPrompt(page, '#cea_cardapp_studio_system_prompt')).toHaveValue(custom);
     await expect.poll(() => {

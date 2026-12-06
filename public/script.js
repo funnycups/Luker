@@ -433,7 +433,6 @@ import { createGenerationMetaTracker } from './scripts/lib/response-meta-subscri
 import { createSettingsSaveCoordinator, createSettingsSnapshotStore, persistFirstRunCompletion } from './scripts/lib/settings-save-coordinator.js';
 import { activePresetApiId, loadSettingsEnvelope } from './scripts/settings-resource-read.js';
 import { PRESET_API_IDS, listPresetDocuments, loadPresetResources, readPresetDocument } from './scripts/named-resource-read.js';
-import { initWorkbench } from './scripts/workbench/index.js';
 import { peekPresetSlot } from './scripts/util/lazy-preset-slots.js';
 import { listHydratedIndexedPresetNames, listHydratedOrderedPresetNames } from './scripts/util/preset-hydration.js';
 
@@ -2096,7 +2095,6 @@ async function firstLoadInit() {
         { name: 'initItemizedPrompts', run: () => initItemizedPrompts() },
         { name: 'initAccessibility', run: () => initAccessibility() },
         { name: 'initSwipePicker', run: () => initSwipePicker() },
-        { name: 'initWorkbench', run: () => initWorkbench() },
         { name: 'addDebugFunctions', run: () => addDebugFunctions() },
         {
             name: 'registerSkillEmbedLifecycle',

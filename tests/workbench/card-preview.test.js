@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import { describe, expect, test } from '@jest/globals';
-import { createCardTarget } from '../../public/scripts/workbench/targets/card.js';
+import { createCardTarget } from '../../public/scripts/extensions/workbench/targets/card.js';
 
 describe('character iteration preview', () => {
     test('renders complete character fields and bound book entries', () => {

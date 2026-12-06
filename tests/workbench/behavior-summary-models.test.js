@@ -9,12 +9,12 @@ import { fileURLToPath } from 'node:url';
 import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../../public/scripts/lib/builtin-presets.js';
-import { registerWorkbenchLocaleData } from '../../public/scripts/workbench/locale-data.js';
-import { createSettingsPage } from '../../public/scripts/workbench/pages/settings.js';
+import { registerWorkbenchLocaleData } from '../../public/scripts/extensions/workbench/locale-data.js';
+import { createSettingsPage } from '../../public/scripts/extensions/workbench/pages/settings.js';
 import {
     buildWorkbenchAiSummary,
     buildWorkbenchQaSummary,
-} from '../../public/scripts/workbench/model/behavior-summary-models.js';
+} from '../../public/scripts/extensions/workbench/model/behavior-summary-models.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const CORE_LOCALES = {

@@ -39,6 +39,7 @@ import {
     openPresetDerivation,
 } from './lens-shared/preset-examples.js';
 import { t, translate } from './i18n.js';
+import { getWorkbenchApi } from './lens-shared/workbench-api.js';
 
 function isAbortLikeError(error, signal) {
     if (signal?.aborted) return true;
@@ -545,7 +546,7 @@ function bindImpersonateForm(form, { getContextFn, powerUser, saveSettingsDeboun
                 const liveContext = getContextFn();
                 await openPresetDerivation('jailbreak-only', {
                     referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
-                    workbench: liveContext?.workbench,
+                    workbench: getWorkbenchApi(liveContext),
                 });
             } catch (err) {
                 if (typeof globalThis.toastr !== 'undefined') {

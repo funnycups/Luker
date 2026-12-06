@@ -1,5 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
-import * as iteration from '../../public/scripts/workbench/model/iterate.js';
+import * as iteration from '../../public/scripts/extensions/workbench/model/iterate.js';
 
 function pendingDraft() {
     const bus = iteration.createIterateBus({ proposalKinds: ['profile-edit'] });

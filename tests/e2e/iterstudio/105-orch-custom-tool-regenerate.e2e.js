@@ -136,7 +136,7 @@ for (const { decision, wanted, decide, verifyBeforeRetry } of decisionCases) {
             await expect.poll(() => readOrchestrator().presetLibraries.spec[id].spec.customTools).toEqual(expectedTools);
             expect(readOrchestrator().presetLibraries.spec[id].presets.keeper.systemPrompt).toBe(prompt);
             const history = await page.evaluate(async () => {
-                const { createLukerSource } = await import('/scripts/workbench/source-luker.js');
+                const { createLukerSource } = await import('/scripts/extensions/workbench/source-luker.js');
                 return JSON.parse(createLukerSource().historyStorage().getItem('workbench.history.v1'));
             });
             expect(history.filter(entry => entry.title.startsWith(`Prepare the ${decision} receipt`))).toHaveLength(1);

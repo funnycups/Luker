@@ -144,6 +144,7 @@ import { loader } from './action-loader.js';
 import { MacrosParser } from './macros.js';
 import { getChatCompletionModel, oai_settings, openai_settings, openai_setting_names, sendOpenAIRequest, proxies, ZAI_ENDPOINT, stripOpenAIConnectionFieldsFromPreset, saveOpenAIPreset, hasUnsavedOpenAIPresetChanges, promptManager, applyPresetByName, syncSavedCharacterBoundPreset } from './openai.js';
 import { callGenericPopup, Popup, POPUP_RESULT, POPUP_TYPE } from './popup.js';
+import { getFrontendLogsSnapshot } from './frontend-log-manager.js';
 import { power_user, registerDebugFunction, performFuzzySearch } from './power-user.js';
 import { getPresetManager } from './preset-manager.js';
 import { persistPreset } from './preset-persistence.js';
@@ -270,7 +271,6 @@ import * as BEHAVIOR_SUMMARY_API from './lens-shared/behavior-summary.js';
 import { skillsApi } from './skills/api.js';
 import { imageGenerationApi } from './image-generation/registry.js';
 import * as RUN_PANEL_API_NS from './run-panel/index.js';
-import * as WORKBENCH_REGISTRY from './workbench/registry.js';
 import {
     acquireActivityLease,
     withActivityLease,
@@ -322,20 +322,6 @@ const RUN_PANEL_API = Object.freeze({
     setRunDockPrefs: RUN_PANEL_API_NS.setRunDockPrefs,
     resetRunDockPosition: RUN_PANEL_API_NS.resetRunDockPosition,
     subscribeRunDockPrefs: RUN_PANEL_API_NS.subscribeRunDockPrefs,
-});
-
-const WORKBENCH_API = Object.freeze({
-    registerWorkspace: WORKBENCH_REGISTRY.registerWorkspace,
-    registerIterateTarget: WORKBENCH_REGISTRY.registerIterateTarget,
-    registerAskProvider: WORKBENCH_REGISTRY.registerAskProvider,
-    registerSuggestRuleProvider: WORKBENCH_REGISTRY.registerSuggestRuleProvider,
-    open: WORKBENCH_REGISTRY.open,
-    saveSettingsChecked: WORKBENCH_REGISTRY.saveSettingsChecked,
-    getWorkspaces: WORKBENCH_REGISTRY.getWorkspaces,
-    getIterateTargets: WORKBENCH_REGISTRY.getIterateTargets,
-    getAskProviders: WORKBENCH_REGISTRY.getAskProviders,
-    getSuggestRuleProviders: WORKBENCH_REGISTRY.getSuggestRuleProviders,
-    subscribe: WORKBENCH_REGISTRY.subscribe,
 });
 
 const ACTIVITY_GUARD_API = Object.freeze({
@@ -2059,6 +2045,114 @@ function buildOpenAIContextNamespace() {
     return namespace;
 }
 
+/**
+ * 统一解析后台辅助任务（auxiliary）与主笔任务（main）的模型连接与提示词预设。
+ *
+ * - role === 'auxiliary'：按「单任务覆写 → 插件默认 → 回退项 → 全局后台打杂模型 → 当前主对话」解析连接；
+ *   预设按「单任务覆写 → 插件默认 → 回退项 → 全局后台预设覆写 → 官方内置预设（默认 plugin-only）」解析，彻底避免留空误吃主 RP 预设。
+ * - role === 'main'：按「单任务覆写 → 插件默认 → 当前主对话（或指定的 defaultBuiltin）」解析，不吃全局后台打杂模型。
+ *
+ * @param {object} [options]
+ * @param {'auxiliary'|'main'} [options.role='auxiliary']
+ * @param {string} [options.ownConnection='']
+ * @param {string} [options.ownPreset='']
+ * @param {string} [options.pluginConnection='']
+ * @param {string} [options.pluginPreset='']
+ * @param {string} [options.fallbackConnection='']
+ * @param {string} [options.fallbackPreset='']
+ * @param {string} [options.defaultBuiltin]
+ * @returns {{ apiPresetName: string, llmPresetName: string, connectionSource: string, presetSource: string }}
+ */
+export function resolveTaskAi({
+    role = 'auxiliary',
+    ownConnection = '',
+    ownPreset = '',
+    pluginConnection = '',
+    pluginPreset = '',
+    fallbackConnection = '',
+    fallbackPreset = '',
+    defaultBuiltin,
+} = {}) {
+    const ownConn = cleanText(ownConnection);
+    const pluginConn = cleanText(pluginConnection);
+    const fbConn = cleanText(fallbackConnection);
+    const ownPre = cleanText(ownPreset);
+    const pluginPre = cleanText(pluginPreset);
+    const fbPre = cleanText(fallbackPreset);
+    const resolveExplicitPreset = (raw, fallbackId = BUILTIN_PRESET_IDS.pluginOnly) => (
+        isCurrentPresetSentinel(raw)
+            ? ''
+            : resolvePluginPresetRef(raw, { defaultBuiltin: fallbackId })
+    );
+
+    if (role === 'main') {
+        const mainDefaultBuiltin = cleanText(defaultBuiltin);
+        const mainFallbackId = mainDefaultBuiltin || BUILTIN_PRESET_IDS.agentDirector;
+        let apiPresetName = '';
+        let connectionSource = 'main';
+        if (ownConn) {
+            apiPresetName = ownConn;
+            connectionSource = 'own';
+        } else if (pluginConn) {
+            apiPresetName = pluginConn;
+            connectionSource = 'plugin';
+        }
+
+        let llmPresetName = mainDefaultBuiltin
+            ? resolvePluginPresetRef('', { defaultBuiltin: mainDefaultBuiltin })
+            : '';
+        let presetSource = mainDefaultBuiltin ? 'builtin' : 'main';
+        if (ownPre) {
+            llmPresetName = resolveExplicitPreset(ownPre, mainFallbackId);
+            presetSource = 'own';
+        } else if (pluginPre) {
+            llmPresetName = resolveExplicitPreset(pluginPre, mainFallbackId);
+            presetSource = 'plugin';
+        }
+
+        return { apiPresetName, llmPresetName, connectionSource, presetSource };
+    }
+
+    const cm = extension_settings?.connectionManager;
+    const globalConn = cleanText(cm?.auxiliaryProfile);
+    const globalPre = cleanText(cm?.auxiliaryPreset);
+    const auxDefaultBuiltin = cleanText(defaultBuiltin) || BUILTIN_PRESET_IDS.pluginOnly;
+
+    let apiPresetName = '';
+    let connectionSource = 'main';
+    if (ownConn) {
+        apiPresetName = ownConn;
+        connectionSource = 'own';
+    } else if (pluginConn) {
+        apiPresetName = pluginConn;
+        connectionSource = 'plugin';
+    } else if (fbConn) {
+        apiPresetName = fbConn;
+        connectionSource = 'fallback';
+    } else if (globalConn) {
+        apiPresetName = globalConn;
+        connectionSource = 'global';
+    }
+
+    let llmPresetName = resolvePluginPresetRef('', { defaultBuiltin: auxDefaultBuiltin });
+    let presetSource = 'builtin';
+    if (ownPre) {
+        llmPresetName = resolveExplicitPreset(ownPre, auxDefaultBuiltin);
+        presetSource = 'own';
+    } else if (pluginPre) {
+        llmPresetName = resolveExplicitPreset(pluginPre, auxDefaultBuiltin);
+        presetSource = 'plugin';
+    } else if (fbPre) {
+        llmPresetName = resolveExplicitPreset(fbPre, auxDefaultBuiltin);
+        presetSource = 'fallback';
+    } else if (globalPre) {
+        llmPresetName = resolveExplicitPreset(globalPre, auxDefaultBuiltin);
+        presetSource = 'global';
+    }
+
+    return { apiPresetName, llmPresetName, connectionSource, presetSource };
+}
+
 export function getContext() {
     return {
         accountStorage,
@@ -2120,7 +2214,6 @@ export function getContext() {
         floorRecordToTaskMessage,
         iterationLibrary: ITERATION_LIBRARY_API,
         runPanel: RUN_PANEL_API,
-        workbench: WORKBENCH_API,
         edits: EDITS_API,
         renderLukerTabs: LUKER_TABS_API.renderLukerTabs,
         renderFieldHelpButton: FIELD_HELP_API.renderFieldHelpButton,
@@ -2143,6 +2236,7 @@ export function getContext() {
         generateTask,
         generateTaskStream,
         GenerateTaskError,
+        resolveTaskAi,
         // Read `stream_openai` from the named chat-completion preset
         // (fallback: the currently selected preset). Plugins use this to
         // decide whether to consume chunk deltas — i.e. pick between
@@ -2547,6 +2641,15 @@ export function getContext() {
         openRequestInspector: async (requestId = '') => {
             const mod = await import('./request-inspector.js');
             return mod.openRequestInspector(requestId);
+        },
+        /** Snapshot of the captured browser console (same shape as the debug export). */
+        getFrontendLogsSnapshot: (options = {}) => getFrontendLogsSnapshot(options),
+        /** Prompt itemization parameters of the latest generation, or null when none was recorded. */
+        getLastItemizedPromptParams: async () => {
+            const { itemizedParams, itemizedPrompts } = await import('./itemized-prompts.js');
+            if (!Array.isArray(itemizedPrompts) || !itemizedPrompts.length) return null;
+            const idx = itemizedPrompts.length - 1;
+            return itemizedParams(itemizedPrompts, idx, itemizedPrompts[idx]?.mesId);
         },
         openai: buildOpenAIContextNamespace(),
         textCompletion: {

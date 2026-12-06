@@ -13,9 +13,12 @@ import { renderFieldHelpButtonElement } from '../../../../lib/field-help-button.
 import { createBehaviorSummary, createExternalFieldFocuser } from '../../../../lens-shared/behavior-summary.js';
 import { CONFIG_FIELDS } from '../../config-iteration/fields.js';
 import { resolveStartSeqFromFloor } from '../../primitives.js';
-import { i18n, i18nFormat } from '../i18n.js';
+import { i18n, i18nFormat, listSeparator } from '../i18n.js';
 import { button, checkRow, sectionTitle, segmented, switchControl } from '../ui/components.js';
 import { confirmText, formField, openModal, selectInput } from '../panels/modal.js';
+import { openFilterDialog } from '../filter/filter-panel.js';
+import { FILTER_CHANGED_EVENT } from '../filter/filter-runtime.js';
+import { parseTagList } from '../filter/tag-filter.js';
 import {
     CADENCE_PRESETS,
     TECHNICAL_FIELDS,
@@ -35,11 +38,31 @@ import {
     normalizeManualCompressionDraft,
 } from './behavior-summary-models.js';
 import { typeDisplayName } from '../schema/schema-model.js';
+import {
+    MEMORY_STRENGTH_PRESETS,
+    matchMemoryStrengthPreset,
+    applyMemoryStrengthPreset,
+    listMemoryGenrePresets,
+    detectMemoryGenrePreset,
+    applyMemoryGenrePreset,
+    MEMORY_FILTER_PRESETS,
+    SIMPLE_FILTER_CHIPS,
+    getActiveFilterPreset,
+    matchMemoryFilterPreset,
+    applyMemoryFilterPreset,
+    isSimpleFilterChipActive,
+    toggleSimpleFilterChip,
+    extractExtraFilterTags,
+    setSimpleFilterExtraTags,
+} from '../simple-presets.js';
 import { createCadenceVisualizer } from './cadence-visualizer.js';
 import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../../../lib/builtin-presets.js';
 import { buildPluginGroupedPresetModel } from '../../../../lens-shared/preset-selectors.js';
 import { createGroupedPresetSelect, isGroupedPresetSelectActive } from '../../../../lens-shared/grouped-preset-select.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../../../lens-shared/preset-examples.js';
+import { getWorkbenchApi } from '../../../../lens-shared/workbench-api.js';
+
+const PRESET_PACKS_CHANGED_EVENT = () => getWorkbenchApi()?.presetPacks?.CHANGED_EVENT || 'workbench:unavailable';
 
 const REPAINT_KEYS = new Set(['recallMethod', 'ragUseRerank', 'ragUseQueryRewrite', 'recallInjectPosition']);
 const CUSTOM_MODAL_KEYS = [
@@ -88,10 +111,33 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
     let debugQuery = '';
     let lastError = '';
     let stickyBarEl = null;
+    let templateSaving = false;
+    let filterDiagnosing = false;
+    let filterAiBanner = null;
+    let filterExtraWarn = '';
+
+    // 统一读取当前界面模式（优先 app.uiMode，其次 workbench.getUiMode；无工作台的单测环境回退 advanced）
+    function currentUiMode() {
+        if (typeof app.uiMode === 'function') {
+            return app.uiMode() === 'simple' ? 'simple' : 'advanced';
+        }
+        const ctx = globalThis.Luker?.getContext?.();
+        if (typeof getWorkbenchApi(ctx)?.getUiMode === 'function') {
+            return getWorkbenchApi(ctx).getUiMode() === 'advanced' ? 'advanced' : 'simple';
+        }
+        return 'advanced';
+    }
+    let lastPaintedMode = currentUiMode();
 
     const cadenceVisualizer = createCadenceVisualizer({}, { autoPlay: true });
-    const statusEl = h('div', { class: 'ml-settings-status', role: 'status' });
+    const statusEl = h('div', { class: 'ml-settings-status', role: 'status', hidden: true });
     const errorEl = h('div', { class: 'ml-settings-error', role: 'alert', hidden: true });
+
+    function syncStatusText(raw) {
+        const text = String(raw || '').trim();
+        statusEl.textContent = text;
+        statusEl.hidden = !text;
+    }
 
     const masterSummary = createBehaviorSummary({
         id: 'mg-master-notice',
@@ -160,7 +206,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         }
     }
 
-    const unsubscribeStatus = source.ops?.onStatus?.((text) => { statusEl.textContent = text; }) || (() => {});
+    const unsubscribeStatus = source.ops?.onStatus?.((text) => { syncStatusText(text); }) || (() => {});
     const unsubscribeSettings = source.settings?.subscribe?.(() => {
         needsReload = true;
         if (!el.isConnected || editingHere() || busy) return;
@@ -170,6 +216,29 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
             refreshOptionsOnly();
         }
     }) || (() => {});
+    // 若未通过 app.uiMode 注入，则直接订阅工作台模式变更以实时重绘
+    const unsubscribeWbMode = typeof app.uiMode === 'function'
+        ? (() => {})
+        : (getWorkbenchApi()?.subscribe?.(() => {
+            const nextMode = currentUiMode();
+            if (nextMode !== lastPaintedMode && view) {
+                paint();
+            }
+        }) || (() => {}));
+    const onTagFilterChanged = () => {
+        if (!el.isConnected || editingHere() || busy) return;
+        if (currentUiMode() === 'simple' && view) {
+            paint();
+        }
+    };
+    const onCustomPacksChanged = () => {
+        if (!el.isConnected || editingHere() || busy) return;
+        if (currentUiMode() === 'simple' && view) {
+            reload();
+        }
+    };
+    globalThis.addEventListener?.(FILTER_CHANGED_EVENT, onTagFilterChanged);
+    globalThis.addEventListener?.(PRESET_PACKS_CHANGED_EVENT(), onCustomPacksChanged);
 
     function syncErrorBanner() {
         errorEl.textContent = lastError;
@@ -321,6 +390,9 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         cadenceVisualizer.setParams(advanced);
         paint();
         notifyDirtyIfChanged();
+        if (dirtyCount() > 0) {
+            app.notify?.(i18n('Cadence preset selected — click Save at the bottom bar to apply.'));
+        }
     }
 
     function openCustomCadenceModal({ focusField = '' } = {}) {
@@ -491,7 +563,10 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                 h('div', { class: 'ml-aiset-label', text: i18n('Cadence & floor-hiding presets') }),
                 h('div', { class: 'ml-preset-grid', role: 'group', 'aria-label': i18n('Cadence & floor-hiding presets') },
                     ...presetCards,
-                    customCard)),
+                    customCard),
+                dirtyKeys().some(key => CUSTOM_MODAL_FIELD_SET.has(key))
+                    ? h('div', { class: 'ml-cadence-save-hint', role: 'status', text: i18n('Cadence changes are not saved yet — click "Save Advanced to Global" or "Save Advanced to Character" below.') })
+                    : null),
             cadenceVisualizer.el);
     }
 
@@ -1081,7 +1156,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                 savedAdvanced = clone(latest.advanced.values);
                 if (editingHere()) {
                     needsReload = true;
-                    statusEl.textContent = source.ops.status();
+                    syncStatusText(source.ops.status());
                     syncErrorBanner();
                     syncStickyBar();
                     syncAllSummaries();
@@ -1158,11 +1233,412 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         return stickyBarEl;
     }
 
+    // 奶人版「预制设置」主屏：① 启停+补抽 ② 记忆强度预设（3选1即时落盘） ③ 剧情题材预设（6选1即时落盘） ④ 极简后台模型大白话提示 ⑤ 切到高级版入口
+    function renderSimpleView() {
+        const currentStrengthId = matchMemoryStrengthPreset(advanced || view?.advanced?.values);
+        const currentTplId = detectMemoryGenrePreset(source);
+        const templateChoices = listMemoryGenrePresets();
+
+        const applyStrength = async (preset) => {
+            if (templateSaving || busy) return;
+            clearError();
+            templateSaving = true;
+            paint();
+            try {
+                await applyMemoryStrengthPreset(preset.id, {
+                    source,
+                    advanced: advanced || view?.advanced?.values,
+                    scopeInfo: view?.advanced,
+                });
+                getWorkbenchApi()?.presetPacks?.clearActive?.('memory', globalThis.Luker?.getContext?.());
+                reload();
+                notifyDirtyIfChanged();
+                app.notify?.(i18nFormat('Switched to "${0}" and saved.', preset.title()));
+                app.refresh?.();
+            } catch (err) {
+                surfaceError(err);
+            } finally {
+                templateSaving = false;
+                paint();
+            }
+        };
+
+        const applyTemplate = async (choice) => {
+            if (templateSaving || busy) return;
+            clearError();
+            templateSaving = true;
+            paint();
+            try {
+                await applyMemoryGenrePreset(choice.id, { source });
+                getWorkbenchApi()?.presetPacks?.clearActive?.('memory', globalThis.Luker?.getContext?.());
+                app.notify?.(i18nFormat('Switched to "${0}" and saved.', choice.name));
+                app.refresh?.();
+            } catch (err) {
+                surfaceError(err);
+            } finally {
+                templateSaving = false;
+                paint();
+            }
+        };
+
+        const controlGroup = group(
+            h('div', { class: 'ml-simple-head-row' },
+                toggle('enabled', i18n('Enable Memory Graph')),
+                h('div', { class: 'ml-simple-head-actions' },
+                    busy
+                        ? button(i18n('Stop'), () => source.ops.stop(), { iconName: 'x', className: 'ml-btn-danger' })
+                        : button(i18n('Fill current chat'), () => run(source.ops.fill), {
+                            iconName: 'sparkle',
+                            className: 'ml-btn-ghost',
+                            disabled: busy || !view.values.enabled,
+                        }))),
+            statusEl,
+            errorEl,
+        );
+
+        const strengthGroup = h('section', { class: 'ml-aiset-group ml-settings-section', dataset: { settingsSection: 'simple-strength' } },
+            sectionTitle(
+                i18n('Memory strength preset'),
+                !currentStrengthId
+                    ? h('span', { class: 'ml-simple-custom-tag', text: i18n('Custom cadence active') })
+                    : null,
+            ),
+            h('div', { class: 'ml-simple-strength-grid', role: 'group', 'aria-label': i18n('Memory strength preset') },
+                MEMORY_STRENGTH_PRESETS.map(preset => {
+                    const active = currentStrengthId === preset.id;
+                    return h('button', {
+                        type: 'button',
+                        class: `ml-preset-card ml-simple-strength-card ${active ? 'is-active' : ''}`.trim(),
+                        dataset: { simpleStrength: preset.id },
+                        'aria-pressed': String(active),
+                        disabled: templateSaving || busy,
+                        onClick: () => { void applyStrength(preset); },
+                    },
+                    h('div', { class: 'ml-simple-card-head' },
+                        h('span', { class: 'ml-preset-card-title', text: preset.title() }),
+                        h('span', { class: 'ml-simple-card-badge', text: preset.badge() })),
+                    h('span', { class: 'ml-preset-card-line', text: preset.desc() }));
+                })));
+
+        const templateGroup = h('section', { class: 'ml-aiset-group ml-settings-section', dataset: { settingsSection: 'simple-templates' } },
+            sectionTitle(
+                i18n('Story genre preset'),
+                currentTplId === 'custom'
+                    ? h('span', { class: 'ml-simple-custom-tag', text: i18n('Custom structure active') })
+                    : null,
+            ),
+            h('div', { class: 'ml-simple-tpl-grid', role: 'group', 'aria-label': i18n('Story genre preset') },
+                templateChoices.map(choice => h('button', {
+                    type: 'button',
+                    class: `ml-preset-card ml-simple-tpl-card ${currentTplId === choice.id ? 'is-active' : ''}`.trim(),
+                    dataset: { simpleTemplate: choice.id },
+                    'aria-pressed': String(currentTplId === choice.id),
+                    disabled: templateSaving || busy,
+                    onClick: () => { void applyTemplate(choice); },
+                },
+                h('span', { class: 'ml-preset-card-title', text: choice.name }),
+                h('span', { class: 'ml-preset-card-line', text: choice.note })))));
+
+        const buildSimpleTagFilterSection = () => {
+            if (!source.filter || typeof source.filter.read !== 'function' || typeof source.filter.write !== 'function') {
+                return null;
+            }
+            let filterState = null;
+            try {
+                filterState = source.filter.read();
+            } catch {
+                return null;
+            }
+            const curPreset = getActiveFilterPreset(filterState);
+            const matchedFilterId = matchMemoryFilterPreset(filterState);
+            const activeBlack = curPreset?.black || '';
+            const activeWhite = curPreset?.white || '';
+            const hasWhite = parseTagList(activeWhite).length > 0;
+            const extraValue = extractExtraFilterTags(activeBlack);
+
+            const writeFilter = (nextState, toastMsg = '') => {
+                clearError();
+                try {
+                    source.filter.write(nextState);
+                    if (toastMsg) app.notify?.(toastMsg);
+                } catch (err) {
+                    surfaceError(err);
+                }
+                paint();
+            };
+
+            const onToggleEnabled = (nextEnabled) => {
+                const next = JSON.parse(JSON.stringify(filterState));
+                next.enabled = Boolean(nextEnabled);
+                filterAiBanner = null;
+                writeFilter(next, next.enabled ? i18n('Tag filter enabled.') : i18n('Tag filter paused.'));
+            };
+
+            const onPickPreset = (preset) => {
+                if (templateSaving || busy || filterDiagnosing) return;
+                filterExtraWarn = '';
+                filterAiBanner = null;
+                try {
+                    const next = applyMemoryFilterPreset(preset.id, filterState);
+                    writeFilter(next, i18nFormat('Switched tag filter to "${0}" and saved.', preset.title()));
+                } catch (err) {
+                    surfaceError(err);
+                }
+            };
+
+            const onToggleChip = (chip) => {
+                if (templateSaving || busy || filterDiagnosing) return;
+                filterExtraWarn = '';
+                filterAiBanner = null;
+                const next = toggleSimpleFilterChip(filterState, chip.id);
+                writeFilter(next);
+            };
+
+            const commitExtraTags = (rawValue) => {
+                if (templateSaving || busy || filterDiagnosing) return;
+                const { nextState, invalid } = setSimpleFilterExtraTags(filterState, rawValue);
+                filterExtraWarn = invalid.length
+                    ? i18nFormat('Could not understand these, ignored: ${0}', invalid.join(listSeparator()))
+                    : '';
+                filterAiBanner = null;
+                writeFilter(nextState);
+            };
+
+            const recent = (() => {
+                try { return source.filter.recentReplies?.(1) || []; } catch { return []; }
+            })();
+            const latestReply = recent[0] || null;
+            const hasAiDiagnose = Boolean(source.ai && typeof source.ai.diagnoseFilter === 'function');
+
+            const runAiDiagnose = async () => {
+                if (!hasAiDiagnose || !latestReply || filterDiagnosing || busy) return;
+                clearError();
+                filterDiagnosing = true;
+                filterAiBanner = null;
+                paint();
+                try {
+                    let sample = latestReply.text || '';
+                    if (typeof source.filter.preview === 'function') {
+                        try {
+                            sample = source.filter.preview(latestReply.floor, { black: '', white: '' })?.before || sample;
+                        } catch {
+                            // 预览回退使用原始文本
+                        }
+                    }
+                    const diag = await source.ai.diagnoseFilter(sample);
+                    const next = JSON.parse(JSON.stringify(filterState));
+                    const target = next.presets.find(p => p.id === next.active) || next.presets[0];
+                    if (target) {
+                        target.black = String(diag.black || '').trim();
+                        target.white = String(diag.white || '').trim();
+                    }
+                    next.enabled = true;
+                    source.filter.write(next);
+                    const parts = [];
+                    if (target?.black) parts.push(i18nFormat('Ignore: ${0}', target.black));
+                    if (target?.white) parts.push(i18nFormat('Keep only: ${0}', target.white));
+                    filterAiBanner = {
+                        summary: parts.length
+                            ? i18nFormat('AI auto-detected and applied: ${0}', parts.join(' · '))
+                            : i18n('AI checked the latest reply: no extra tags need to be removed.'),
+                        reason: String(diag.reason || '').trim(),
+                    };
+                    app.notify?.(i18n('Tag filter auto-configured and saved.'));
+                } catch (err) {
+                    surfaceError(err);
+                } finally {
+                    filterDiagnosing = false;
+                    paint();
+                }
+            };
+
+            const openAdvancedFilter = () => {
+                openFilterDialog({
+                    access: source.filter,
+                    aiAccess: source.ai || null,
+                    confirmModal: (opts) => openModal(app, opts),
+                    showToast: (msg, toastOpts) => {
+                        if (toastOpts?.tone === 'ok') app.notify?.(msg);
+                        else app.showToast?.(msg, toastOpts);
+                    },
+                });
+            };
+
+            const extraInput = h('input', {
+                type: 'text',
+                class: 'ml-schema-input ml-simple-filter-input',
+                value: extraValue,
+                placeholder: i18n('e.g. ooc, tips (comma or space separated)'),
+                'aria-label': i18n('Other tags to ignore (optional)'),
+                disabled: templateSaving || busy || filterDiagnosing,
+                onKeydown: (event) => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault();
+                        commitExtraTags(event.target.value);
+                    }
+                },
+                onBlur: (event) => {
+                    if (event.target.value.trim() !== extraValue.trim()) {
+                        commitExtraTags(event.target.value);
+                    }
+                },
+            });
+
+            const headerControls = h('div', { class: 'ml-simple-filter-head-right' },
+                filterState.enabled && !matchedFilterId
+                    ? h('span', { class: 'ml-simple-custom-tag', text: i18n('Custom filter active') })
+                    : null,
+                switchControl(i18n('Enabled'), Boolean(filterState.enabled), onToggleEnabled));
+
+            const presetGrid = h('div', { class: 'ml-simple-strength-grid ml-simple-filter-grid', role: 'group', 'aria-label': i18n('Tag filter') },
+                MEMORY_FILTER_PRESETS.map(preset => {
+                    const active = matchedFilterId === preset.id;
+                    return h('button', {
+                        type: 'button',
+                        class: `ml-preset-card ml-simple-filter-card ${active ? 'is-active' : ''}`.trim(),
+                        dataset: { simpleFilterPreset: preset.id },
+                        'aria-pressed': String(active),
+                        disabled: templateSaving || busy || filterDiagnosing,
+                        onClick: () => onPickPreset(preset),
+                    },
+                    h('div', { class: 'ml-simple-card-head' },
+                        h('span', { class: 'ml-preset-card-title', text: preset.title() }),
+                        h('span', { class: 'ml-simple-card-badge', text: preset.badge() })),
+                    h('span', { class: 'ml-preset-card-line', text: preset.desc() }));
+                }));
+
+            const activeDetails = filterState.enabled
+                ? h('div', { class: 'ml-simple-filter-box' },
+                    h('div', { class: 'ml-simple-filter-sublabel', text: i18n('Tap common tags to ignore') }),
+                    h('div', { class: 'ml-simple-filter-chips', role: 'group', 'aria-label': i18n('Tap common tags to ignore') },
+                        SIMPLE_FILTER_CHIPS.map(chip => {
+                            const active = isSimpleFilterChipActive(activeBlack, chip);
+                            return h('button', {
+                                type: 'button',
+                                class: `ml-simple-filter-chip ${active ? 'is-active' : ''}`.trim(),
+                                dataset: { simpleFilterChip: chip.id },
+                                'aria-pressed': String(active),
+                                disabled: templateSaving || busy || filterDiagnosing,
+                                onClick: () => onToggleChip(chip),
+                            },
+                            h('span', { class: 'ml-simple-filter-check', text: active ? '✓' : '+' }),
+                            h('span', { text: chip.label() }));
+                        })),
+                    h('div', { class: 'ml-simple-filter-extra' },
+                        h('label', { class: 'ml-simple-filter-sublabel', text: i18n('Other tags to ignore (optional)') }),
+                        extraInput,
+                        filterExtraWarn ? h('p', { class: 'ml-simple-filter-warn', text: filterExtraWarn }) : null),
+                    hasWhite
+                        ? h('p', {
+                            class: 'ml-simple-filter-white-note',
+                            text: i18nFormat('Only-keep-tag rule is active: ${0} (editable in Advanced filter & preview).', activeWhite),
+                        })
+                        : null,
+                    filterAiBanner
+                        ? h('div', { class: 'ml-simple-filter-banner', role: 'status' },
+                            h('div', { class: 'ml-simple-filter-banner-main', text: filterAiBanner.summary }),
+                            filterAiBanner.reason ? h('div', { class: 'ml-simple-filter-banner-sub', text: filterAiBanner.reason }) : null)
+                        : null,
+                    h('div', { class: 'ml-simple-filter-actions' },
+                        hasAiDiagnose
+                            ? button(
+                                filterDiagnosing ? i18n('AI detecting…') : i18n('Auto-detect with AI'),
+                                () => { void runAiDiagnose(); },
+                                {
+                                    iconName: 'sparkle',
+                                    className: 'ml-btn-sm',
+                                    disabled: filterDiagnosing || busy || !latestReply,
+                                    title: latestReply
+                                        ? i18n('Let AI inspect the latest reply and auto-configure tag filtering')
+                                        : i18n('This chat has no AI replies yet'),
+                                },
+                            )
+                            : null,
+                        button(i18n('Advanced filter & preview'), openAdvancedFilter, {
+                            className: 'ml-btn-ghost ml-btn-sm',
+                        })))
+                : h('div', { class: 'ml-simple-filter-actions' },
+                    button(i18n('Advanced filter & preview'), openAdvancedFilter, {
+                        className: 'ml-btn-ghost ml-btn-sm',
+                    }));
+
+            return h('section', { class: 'ml-aiset-group ml-settings-section', dataset: { settingsSection: 'simple-tag-filter' } },
+                sectionTitle(i18n('Tag filter'), headerControls),
+                presetGrid,
+                activeDetails);
+        };
+
+        const filterGroup = buildSimpleTagFilterSection();
+
+        const customPacksGroup = h('section', { class: 'ml-aiset-group ml-settings-section', dataset: { settingsSection: 'simple-custom-packs' } },
+            getWorkbenchApi()?.presetPacks?.renderCustomSection?.({
+                ctx: globalThis.Luker?.getContext?.() || null,
+                kind: 'memory',
+                hideEmptyHint: true,
+                toast: (msg, opts) => {
+                    if (opts?.error) app.showToast?.(msg, opts);
+                    else app.notify?.(msg);
+                },
+                onApplied: () => {
+                    reload();
+                    app.refresh?.();
+                },
+                onChanged: () => paint(),
+            }));
+
+        const auxInfo = typeof source.settings?.resolveAuxAiInfo === 'function'
+            ? source.settings.resolveAuxAiInfo()
+            : { connection: '', preset: '', isBuiltinPreset: true };
+        const connLabel = auxInfo.connection || i18n('Follow main chat model');
+        const auxText = auxInfo.isBuiltinPreset
+            ? i18nFormat('Background extraction model: ${0} (auto clean prompt)', connLabel)
+            : i18nFormat('Background extraction model: ${0} · ${1}', connLabel, auxInfo.preset);
+        const auxPill = h('div', { class: 'ml-simple-aux-pill', dataset: { settingsSection: 'simple-aux-ai' } },
+            h('span', { class: 'ml-simple-aux-text', text: auxText }),
+            typeof source.settings?.openConnectionManager === 'function'
+                ? button(i18n('Configure background model'), () => {
+                    if (typeof getWorkbenchApi()?.open !== 'function') {
+                        app.collapseHost?.();
+                    }
+                    source.settings.openConnectionManager();
+                }, { className: 'ml-btn-ghost ml-btn-sm' })
+                : null);
+
+        const switchAdvBtn = button(i18n('Switch to Advanced Edition'), () => {
+            if (typeof app.setUiMode === 'function') {
+                app.setUiMode('advanced');
+            } else {
+                getWorkbenchApi()?.setUiMode?.('advanced');
+            }
+            paint();
+        }, { className: 'ml-btn-ghost ml-btn-sm' });
+        switchAdvBtn.dataset.settingsAction = 'switch-advanced';
+        const footer = h('div', { class: 'ml-simple-footer' },
+            h('span', { class: 'ml-settings-note', text: i18n('Need custom memory structure, vector search, prompts, or 50 fine-tuning controls?') }),
+            switchAdvBtn);
+
+        put(el, h('div', { class: 'ml-settings-inner ml-settings-simple' },
+            controlGroup,
+            strengthGroup,
+            templateGroup,
+            filterGroup,
+            customPacksGroup,
+            auxPill,
+            footer));
+    }
+
     function paint() {
         const scroll = el.scrollTop;
-        statusEl.textContent = source.ops.status();
+        syncStatusText(source.ops.status());
         syncErrorBanner();
         clear(el);
+        const mode = currentUiMode();
+        lastPaintedMode = mode;
+        if (mode === 'simple') {
+            renderSimpleView();
+            el.scrollTop = scroll;
+            return;
+        }
         const masterHidden = Boolean(view.values.enabled);
         masterSummary.el.hidden = masterHidden;
         const enabledGroup = group(
@@ -1207,6 +1683,10 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         el,
         render() {
             if (!view || (needsReload && dirtyCount() === 0 && !editingHere() && !busy)) reload();
+            else if (currentUiMode() !== lastPaintedMode) paint();
+        },
+        onUiModeChange() {
+            if (view) paint();
         },
         invalidate() { needsReload = true; },
         dirtyCount,
@@ -1220,6 +1700,9 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
             cadenceVisualizer.destroy();
             unsubscribeStatus();
             unsubscribeSettings();
+            unsubscribeWbMode();
+            globalThis.removeEventListener?.(FILTER_CHANGED_EVENT, onTagFilterChanged);
+            globalThis.removeEventListener?.(PRESET_PACKS_CHANGED_EVENT(), onCustomPacksChanged);
         },
     };
 }

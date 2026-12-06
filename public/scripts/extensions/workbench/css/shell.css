@@ -1,0 +1,330 @@
+/* Shell: a full-viewport, click-through layer (sized in px by viewport.js)
+ * holding one floating window, the collapsed pill and toasts. */
+.wbench {
+    position: fixed; inset: 0;
+    z-index: 2147481000;
+    overflow: hidden;
+    overflow: clip;
+    pointer-events: none;
+    font-family: var(--wb-font); font-size: 13px; line-height: 1.5;
+    color: var(--wb-text);
+    -webkit-font-smoothing: antialiased;
+    isolation: isolate;
+}
+.wbench *, .wbench *::before, .wbench *::after { box-sizing: border-box; text-shadow: none; }
+/* Luker themes style bare elements (code = light text on dark, small = 70%
+ * opacity, select options = dark list). Reset them so light mode reads. */
+.wbench code, .wbench kbd, .wbench small, .wbench mark, .wbench b, .wbench strong, .wbench em, .wbench q, .wbench a { color: inherit; opacity: 1; }
+.wbench code { border: 0; line-height: inherit; white-space: pre-wrap; }
+.wbench select option { background: var(--wb-surface); color: var(--wb-text); }
+.wbench textarea { max-height: none; font-size: inherit; }
+.wbench select { margin-bottom: 0; }
+.wbench [hidden] { display: none !important; }
+.wbench button, .wbench input, .wbench select, .wbench textarea { font: inherit; color: inherit; margin: 0; }
+.wbench h1, .wbench h2, .wbench h3, .wbench p, .wbench ul, .wbench ol, .wbench figure, .wbench pre { margin: 0; padding: 0; }
+.wbench ul, .wbench ol { list-style: none; }
+.wbench :focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 2px; }
+.wbench ::selection { background: var(--wb-accent-soft); }
+.wbench * { scrollbar-width: thin; scrollbar-color: var(--wb-border-strong) transparent; }
+.wbench .wb-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.wbench .wb-spacer { flex: 1 1 auto; }
+
+/* ---- Window ---- */
+.wbench .wb-scrim {
+    position: absolute; inset: 0; pointer-events: auto;
+    background: rgba(4, 6, 10, 0.48);
+}
+.wbench .wb-win {
+    position: absolute; pointer-events: auto;
+    display: flex; flex-direction: column;
+    min-width: 560px; min-height: 380px;
+    border-radius: var(--wb-r-lg); background: var(--wb-surface); box-shadow: var(--wb-shadow);
+    overflow: hidden; outline: none;
+    transform: translateZ(0);
+}
+.wbench .wb-win.is-dragging { will-change: transform; }
+.wbench .wb-win.is-dragging .wb-body { pointer-events: none; }
+.wbench .wb-sheet-handle { display: none; }
+@keyframes wb-in { from { opacity: 0; transform: translateY(8px) scale(0.985); } }
+.wbench .wb-win.is-max { border-radius: 10px; }
+
+/* 深色态压实底板：保留石墨质感，强制纯不透明底色并阻断宿主主题透底/磨砂干扰 */
+.wbench[data-theme="dark"] {
+    --wb-surface: #121418;
+    --wb-surface-2: #181b21;
+    --wb-raised: #20242c;
+    --wb-border: #2a2e36;
+    --wb-border-strong: #3b404a;
+    --wb-shadow: 0 28px 80px -16px rgba(0, 0, 0, 0.88), 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+.wbench[data-theme="dark"] .wb-win,
+.wbench[data-theme="dark"] .wb-body,
+.wbench[data-theme="dark"] .wb-rail,
+.wbench[data-theme="dark"] .wb-main {
+    background-color: var(--wb-surface) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+}
+.wbench[data-theme="dark"] .wb-titlebar,
+.wbench[data-theme="dark"] .wb-sheet-handle {
+    background-color: var(--wb-surface-2) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+}
+.wbench .wb-resize { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; touch-action: none; z-index: 2; }
+.wbench .wb-resize::after { content: ''; position: absolute; right: 4px; bottom: 4px; width: 7px; height: 7px; border-right: 1.5px solid var(--wb-border-strong); border-bottom: 1.5px solid var(--wb-border-strong); border-radius: 0 0 2px 0; }
+.wbench .wb-resize-y { display: none; }
+.wbench .wb-win.is-max .wb-resize,
+.wbench .wb-win.is-max .wb-resize-y { display: none; }
+
+.wbench .wb-titlebar {
+    position: relative; flex: none;
+    display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 8px 0 14px;
+    border-bottom: 1px solid var(--wb-border); background: var(--wb-surface-2);
+    cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none;
+}
+.wbench .wb-titlebar.is-dragging { cursor: grabbing; }
+.wbench .wb-mark { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 8px; background: var(--wb-accent-soft); color: var(--wb-accent); }
+.wbench .wb-title { min-width: 0; font-weight: 650; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wbench .wb-titlebar .is-close { flex: none; }
+.wbench .wb-title-ctx { min-width: 0; color: var(--wb-muted); font-size: 12.5px; padding-left: 10px; border-left: 1px solid var(--wb-border-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wbench .wb-back-btn {
+    flex: none; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px 0 7px;
+    border: 1px solid var(--wb-border-strong); border-radius: var(--wb-r-sm);
+    background: var(--wb-surface); color: var(--wb-text); font-size: 12px; font-weight: 550;
+    cursor: pointer; white-space: nowrap; max-width: 150px;
+}
+.wbench .wb-back-btn:hover { background: var(--wb-hover); border-color: var(--wb-accent); color: var(--wb-accent); }
+.wbench .wb-back-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wbench .wb-focused-acts { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.wbench .wb-focused-btn { height: 28px; padding: 0 8px; font-size: 12px; }
+.wbench .wb-mode-seg {
+    flex: none; display: inline-flex; align-items: center; padding: 2px; gap: 2px;
+    border-radius: 999px; border: 1px solid var(--wb-border-strong); background: var(--wb-surface);
+}
+.wbench .wb-mode-btn {
+    height: 22px; padding: 0 8px; border: 0; border-radius: 999px;
+    background: transparent; color: var(--wb-muted); font-size: 11.5px; font-weight: 550;
+    cursor: pointer; white-space: nowrap;
+}
+.wbench .wb-mode-btn:hover { color: var(--wb-text); }
+.wbench .wb-mode-btn[aria-pressed="true"] { background: var(--wb-accent-soft); color: var(--wb-accent); font-weight: 650; }
+.wbench.is-focused .wb-rail,
+.wbench.is-simple-shell .wb-rail { display: none; }
+
+/* 专注态内嵌记忆图 / 编排子透镜时，隐藏与外层窗口标题栏完全重复的品牌图标、标题与角色上下文名 */
+.wbench.is-focused .mlens .ml-brand,
+.wbench.is-focused .olens .ol-brand,
+.wbench.is-focused .olens .ol-topbar-left {
+    display: none;
+}
+
+.wbench .wb-body { flex: 1; display: flex; min-height: 0; }
+.wbench .wb-rail { flex: none; width: 156px; padding: 10px 8px; border-right: 1px solid var(--wb-border); background: var(--wb-surface); display: flex; flex-direction: column; gap: 2px; overflow: auto; overscroll-behavior: contain; }
+.wbench .wb-rail-sep { flex: none; height: 1px; margin: 6px 6px 4px; background: var(--wb-border); }
+.wbench .wb-rail-sec { flex: none; padding: 2px 10px 4px; font-size: 11px; font-weight: 600; color: var(--wb-muted); letter-spacing: 0.02em; }
+.wbench .wb-tab {
+    flex: none;
+    display: flex; align-items: center; gap: 9px; width: 100%; height: 34px; padding: 0 10px;
+    border: 0; border-radius: var(--wb-r-sm); background: none; color: var(--wb-muted); cursor: pointer; text-align: left; white-space: nowrap;
+}
+.wbench .wb-tab:hover { background: var(--wb-hover); color: var(--wb-text); }
+.wbench .wb-tab[aria-selected="true"] { background: var(--wb-active); color: var(--wb-text); font-weight: 600; }
+.wbench .wb-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wbench .wb-tab-count { margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--wb-amber); color: #1b1300; font-size: 11px; font-weight: 650; display: grid; place-items: center; }
+.wbench .wb-tab.is-dirty { color: var(--wb-text); }
+.wbench .wb-tab-dirty {
+    margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+    background: var(--wb-amber); color: #1b1300; font-size: 11px; font-weight: 700;
+    display: grid; place-items: center;
+    box-shadow: 0 0 0 2px var(--wb-amber-soft);
+}
+.wbench .wb-rail-foot { margin-top: auto; display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px solid var(--wb-border); }
+.wbench .wb-rail-more { border-radius: var(--wb-r-sm); }
+.wbench .wb-rail-more-sum {
+    list-style: none; display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+    border-radius: var(--wb-r-sm); color: var(--wb-muted); font-size: 12px; font-weight: 550;
+    cursor: pointer; user-select: none;
+}
+.wbench .wb-rail-more-sum::-webkit-details-marker { display: none; }
+.wbench .wb-rail-more-sum:hover { background: var(--wb-hover); color: var(--wb-text); }
+.wbench .wb-rail-more-list { display: flex; flex-direction: column; gap: 2px; padding: 4px 4px 6px; }
+.wbench .wb-rail-more-item {
+    display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: var(--wb-r-sm);
+    font-size: 12px; color: var(--wb-text); cursor: pointer;
+}
+.wbench .wb-rail-more-item:hover { background: var(--wb-hover); }
+.wbench .wb-rail-more-item input { flex: none; accent-color: var(--wb-accent); cursor: pointer; }
+.wbench .wb-rail-more-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wbench .wb-rail-more-badge {
+    margin-left: auto; flex: none; padding: 0 5px; height: 16px; line-height: 16px;
+    border-radius: 999px; background: var(--wb-amber-soft); color: var(--wb-amber);
+    font-size: 10px; font-weight: 600;
+}
+
+.wbench .wb-main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; background: var(--wb-surface); padding: 18px 20px 24px; }
+.wbench .wb-main.is-flush { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.wbench .wb-page { display: flex; flex-direction: column; gap: 18px; min-width: 0; animation: wb-page 160ms var(--wb-ease); }
+.wbench .wb-page:not(.is-split) > * { min-width: 0; }
+.wbench .wb-page.is-split { flex: 1 1 0%; min-height: 0; flex-direction: row; gap: 0; height: 100%; }
+.wbench .wb-ws-host { flex: 1 1 0%; min-height: 0; height: 100%; gap: 0; }
+.wbench .wb-ws-host > * { flex: 1 1 0%; min-height: 0; }
+@keyframes wb-page { from { opacity: 0; transform: translateY(3px); } }
+
+/* ---- Collapsed floating ball / compact pill (GPU translate3d + elastic edge-snap + idle half-hide) ---- */
+.wbench .wb-pill {
+    position: absolute; left: 0; top: 0; pointer-events: auto;
+    display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 11px 0 7px;
+    border: 1px solid var(--wb-border-strong); border-radius: 999px;
+    background: var(--wb-surface); box-shadow: var(--wb-shadow);
+    cursor: pointer; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap;
+    will-change: transform;
+    translate: 0 0;
+    opacity: 1;
+    transition: translate 280ms var(--wb-ease), opacity 280ms var(--wb-ease), filter 160ms var(--wb-ease);
+}
+.wbench .wb-pill.is-snapping {
+    transition: transform 450ms cubic-bezier(0.22, 1, 0.36, 1), translate 280ms var(--wb-ease), opacity 280ms var(--wb-ease);
+}
+.wbench .wb-pill.is-idle[data-side="right"] { translate: 16px 0; opacity: 0.72; }
+.wbench .wb-pill.is-idle[data-side="left"] { translate: -16px 0; opacity: 0.72; }
+.wbench .wb-pill:hover,
+.wbench .wb-pill:focus-visible,
+.wbench .wb-pill.is-dragging { translate: 0 0; opacity: 1; }
+.wbench .wb-pill b { font-weight: 650; }
+.wbench .wb-pill .wb-pill-todo { color: var(--wb-amber); }
+.wbench .wb-pill.has-unsaved { box-shadow: 0 0 0 1.5px var(--wb-amber), var(--wb-shadow); }
+.wbench .wb-pill .wb-pill-unsaved { color: var(--wb-amber); font-weight: 600; }
+
+/* ---- Toast ---- */
+.wbench .wb-toast {
+    position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); pointer-events: auto;
+    display: flex; align-items: center; gap: 8px; max-width: min(520px, calc(100% - 32px));
+    padding: 9px 10px 9px 14px; border-radius: 999px; background: var(--wb-raised); box-shadow: var(--wb-shadow);
+    font-size: 12.5px; animation: wb-in 160ms var(--wb-ease);
+}
+.wbench .wb-toast.is-error { color: var(--wb-danger); }
+.wbench .wb-toast.is-warn {
+    color: var(--wb-amber);
+    border: 1px solid color-mix(in srgb, var(--wb-amber) 45%, transparent);
+    background: color-mix(in srgb, var(--wb-amber) 12%, var(--wb-raised));
+}
+.wbench .wb-toast.is-warn .wb-toast-btn { background: var(--wb-amber-soft); color: var(--wb-amber); }
+.wbench .wb-toast-btn { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border: 0; border-radius: 999px; background: var(--wb-accent-soft); color: var(--wb-accent); font-weight: 600; cursor: pointer; }
+
+/* ---- Phone: Bottom Sheet (<= 640px) ---- */
+/* Clear desktop transform promotion so Android Chromium WebView does not drop
+ * raster paint on non-composited header bands while inner scrollers move. */
+.wbench.is-compact .wb-win {
+    min-width: 0; min-height: 0;
+    border-radius: 16px 16px 0 0;
+    background: var(--wb-surface);
+    border-top: 1px solid var(--wb-border-strong);
+    box-shadow: 0 -14px 44px rgba(0, 0, 0, 0.48);
+    overflow: hidden;
+    overflow: clip;
+    transform: none;
+    animation: none;
+}
+.wbench.is-compact .wb-sheet-handle {
+    flex: none; display: flex; align-items: center; justify-content: center;
+    height: 18px;
+    background: var(--wb-surface-2);
+    cursor: ns-resize;
+    touch-action: none;
+}
+.wbench.is-compact .wb-sheet-bar {
+    width: 36px; height: 4px; border-radius: 999px;
+    background: var(--wb-border-strong);
+    opacity: 0.9;
+}
+.wbench.is-compact .wb-title-ctx { display: none; }
+.wbench.is-compact .wb-titlebar {
+    height: 44px; gap: 4px; padding: 0 8px 0 10px;
+    border-radius: 0;
+    border: 0;
+    border-bottom: 1px solid var(--wb-border);
+    overflow: hidden;
+    overflow: clip;
+}
+.wbench.is-compact .wb-titlebar .lw-ibtn { width: 32px; height: 32px; }
+.wbench.is-compact .wb-focused-acts { gap: 2px; }
+.wbench.is-compact .wb-titlebar .wb-focused-btn,
+.wbench.is-compact .lw-btn.wb-focused-btn,
+.wbench.is-compact .wb-focused-btn {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    justify-content: center;
+}
+.wbench.is-compact .wb-focused-btn svg {
+    flex: none;
+    width: 15px;
+    height: 15px;
+}
+.wbench.is-compact.is-focused .wb-ctl-max,
+.wbench.is-compact.is-focused .wb-mark { display: none; }
+.wbench.is-compact .wb-win.is-max { border-radius: 14px 14px 0 0; }
+.wbench.is-compact .wb-resize { display: none; }
+.wbench.is-compact .wb-win:not(.is-max) .wb-resize-y {
+    display: block; position: absolute; left: 0; right: 0; bottom: 0; height: 4px;
+    cursor: ns-resize; touch-action: none; z-index: 2; opacity: 0;
+}
+.wbench.is-compact .wb-body {
+    flex-direction: column;
+    background: var(--wb-surface);
+    border-radius: 0;
+    border: 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    overflow: hidden;
+    overflow: clip;
+}
+.wbench.is-compact .wb-rail { width: auto; flex-direction: row; gap: 4px; padding: 6px 8px; border-right: 0; border-bottom: 1px solid var(--wb-border); overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.wbench.is-compact .wb-rail::-webkit-scrollbar { display: none; }
+.wbench.is-compact .wb-tab { width: auto; flex: none; height: 38px; padding: 0 12px; gap: 6px; font-size: 13px; }
+.wbench.is-compact .wb-tab-count, .wbench.is-compact .wb-tab-dirty { margin-left: 2px; }
+.wbench.is-compact .wb-rail-foot { margin: 0; padding-top: 0; border-top: 0; flex-direction: row; }
+.wbench.is-compact .wb-rail-foot .wb-tab-label { display: none; }
+.wbench.is-compact .wb-rail-more,
+.wbench.is-compact .wb-rail-sec { display: none; }
+.wbench.is-compact .wb-rail-sep { width: 1px; height: 22px; margin: auto 2px; }
+.wbench.is-compact .wb-focused-btn span { display: none; }
+.wbench.is-compact .wb-back-btn { max-width: 96px; padding: 0 7px 0 5px; }
+.wbench.is-compact .wb-mode-btn { padding: 0 6px; font-size: 11px; }
+.wbench.is-compact .wb-main { padding: 14px 14px 20px; }
+.wbench.is-compact .wb-main.is-flush { padding: 0; }
+.wbench.is-compact .wb-page { animation: none; }
+.wbench.is-compact .wb-page.is-split { flex-direction: column; }
+.wbench.is-compact.is-short .wb-sheet-handle { height: 12px; }
+.wbench.is-compact.is-short .wb-titlebar { height: 40px; }
+.wbench.is-compact.is-short .wb-rail { padding: 4px 8px; }
+.wbench.is-compact.is-short .wb-tab { height: 32px; }
+
+@media (prefers-reduced-motion: reduce) {
+    .wbench *, .wbench *::before, .wbench *::after { animation: none !important; transition: none !important; }
+}
+.wbench .wb-pill { touch-action: none; user-select: none; -webkit-user-select: none; }
+.wbench .wb-pill:hover { filter: brightness(1.06); }
+.wbench .wb-pill.is-dragging { cursor: grabbing; filter: brightness(1.1); }
+
+/* Host toastr notifications must stay visible above the Workbench window. */
+body:has(.wbench .wb-win:not([hidden])) #toast-container { z-index: 2147483000; }
+
+/* 原生顶栏图标与角色卡/世界书「AI 帮改」直达按钮样式（与原生 .drawer 保持同权等分，兼容 390px 窄屏） */
+#top-settings-holder .wb-topbar-drawer {
+    flex: 0 1 auto;
+    width: 100%;
+    min-width: 0;
+}
+#top-settings-holder .wb-topbar-drawer > .drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+}
+.wb-native-ai-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    padding: 0 7px; font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.wb-native-ai-btn i { font-size: 12px; }

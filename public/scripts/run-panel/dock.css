@@ -334,6 +334,14 @@
 
 .rpdock .rp-dock-diag { display: flex; justify-content: center; padding: 4px 0 8px; }
 
+@media (max-width: 1000px) {
+    /* 移动端与窄屏首帧与 dock.js 的 DEFAULT_MOBILE_POS (bottom: 150) 对齐，避免与 wb-pill 重影 */
+    .rpdock.rp-dock-pill {
+        top: max(8px, calc(100vh - 150px - var(--rp-pill-h)));
+        top: max(8px, calc(100dvh - 150px - var(--rp-pill-h)));
+    }
+}
+
 @media (max-width: 640px) {
     .rpdock.rp-dock.is-compact[data-size="small"] .rp-dock-resize { display: none; }
     .rpdock.rp-dock.is-compact[data-size="small"] .rp-dock-head { padding: 6px 6px 6px 10px; }
@@ -347,7 +355,13 @@
     .rpdock.rp-dock .rp-dock-agent-head,
     .rpdock.rp-dock[data-size="small"] .rp-dock-agent-head { height: auto; min-height: 42px; }
     .rpdock.rp-dock-pill.is-compact,
-    .rpdock.rp-dock-pill { --rp-pill-h: 40px; height: 40px; }
+    .rpdock.rp-dock-pill {
+        --rp-pill-h: 40px;
+        height: 40px;
+        right: 12px;
+        top: max(8px, calc(100vh - 150px - var(--rp-pill-h)));
+        top: max(8px, calc(100dvh - 150px - var(--rp-pill-h)));
+    }
     .rpdock.rp-dock-pill .rp-dock-pill-main { padding: 0 12px 0 14px; }
     .rpdock.rp-dock-pill .rp-dock-pill-x { width: 36px; height: 36px; margin: 0 2px 0 -4px; }
 }

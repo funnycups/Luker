@@ -5,6 +5,7 @@
 import { formatTokens } from '../../../lens-shared/util.js';
 import { dateLocale, i18n, i18nFormat } from './i18n.js';
 import { readEntries } from './token-stats.js';
+import { saveSettingsChecked } from '../../../lens-shared/model/patch.js';
 
 const HORIZON_KEY = 'persistentInjectionMaxSeqDistance';
 export const HORIZON_SUGGESTED = 100;
@@ -338,7 +339,7 @@ export function createMemorySuggestRuleProvider(getCtx = () => globalThis.Luker?
                 const prev = settings[HORIZON_KEY];
                 settings[HORIZON_KEY] = nextVal;
                 try {
-                    await ctx.workbench?.saveSettingsChecked?.(ctx);
+                    await saveSettingsChecked(ctx);
                 } catch (err) {
                     settings[HORIZON_KEY] = prev;
                     throw err;

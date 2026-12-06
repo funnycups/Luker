@@ -49,8 +49,8 @@ function installMockLukerContext() {
 
 installMockLukerContext();
 
-const { createSettingsPage } = await import('../../public/scripts/workbench/pages/settings.js');
-const { createPresetTarget } = await import('../../public/scripts/workbench/targets/preset.js');
+const { createSettingsPage } = await import('../../public/scripts/extensions/workbench/pages/settings.js');
+const { createPresetTarget } = await import('../../public/scripts/extensions/workbench/targets/preset.js');
 const { createSettingsView: createOrchSettingsView } = await import('../../public/scripts/extensions/orchestrator/lens/views/settings-view.js');
 const { isEditing: isOrchEditing } = await import('../../public/scripts/extensions/orchestrator/lens/views/setup-view.js');
 const { createInspector: createOrchInspector } = await import('../../public/scripts/extensions/orchestrator/lens/panels/inspector.js');

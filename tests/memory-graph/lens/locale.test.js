@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, test, expect } from '@jest/globals';
 import { registerLocaleData } from '../../../public/scripts/extensions/memory-graph/i18n.js';
 import { registerLensSharedLocaleData } from '../../../public/scripts/lens-shared/locale-data.js';
-import { registerWorkbenchLocaleData } from '../../../public/scripts/workbench/locale-data.js';
+import { registerWorkbenchLocaleData } from '../../../public/scripts/extensions/workbench/locale-data.js';
 
 const ROOT = path.resolve(process.cwd(), '..');
 

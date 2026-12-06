@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, test, expect } from '@jest/globals';
 import { registerLensSharedLocaleData } from '../public/scripts/lens-shared/locale-data.js';
 import { registerRunPanelLocaleData } from '../public/scripts/run-panel/locale-data.js';
-import { registerWorkbenchLocaleData } from '../public/scripts/workbench/locale-data.js';
+import { registerWorkbenchLocaleData } from '../public/scripts/extensions/workbench/locale-data.js';
 import { registerLocaleData as registerMgLocaleData } from '../public/scripts/extensions/memory-graph/i18n.js';
 import { registerLocaleData as registerOrchLocaleData } from '../public/scripts/extensions/orchestrator/i18n.js';
 import { MODE_IDS, modeInfo } from '../public/scripts/extensions/orchestrator/lens/i18n.js';

@@ -25,6 +25,7 @@ import { buildLabelMaps } from './schema/schema-model.js';
 import { setDisplayLabels } from './i18n.js';
 import { fromEditText } from './edit/edit-model.js';
 import { isEditing } from './edit/inline-edit.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 
 const COMPACT_QUERY = '(max-width: 860px)';
 const EDIT_UNDO_MS = 10000;
@@ -36,17 +37,36 @@ function detectTheme() {
     return pref ? 'light' : 'dark';
 }
 
+// 解析当前工作台界面模式（'simple' | 'advanced'）；无 workbench 的独立环境/老单测回退为 'advanced' 以保持兼容
+function resolveUiMode(hostApp = null) {
+    if (typeof hostApp?.getUiMode === 'function') {
+        return hostApp.getUiMode() === 'advanced' ? 'advanced' : 'simple';
+    }
+    const ctx = globalThis.Luker?.getContext?.();
+    const wb = getWorkbenchApi(ctx);
+    if (typeof wb?.getUiMode === 'function') {
+        return wb.getUiMode() === 'advanced' ? 'advanced' : 'simple';
+    }
+    return 'advanced';
+}
+
 /**
  * @param {{ source: object, container: HTMLElement, hostApp?: object | null, opts?: object | null, cytoscapeSrc?: string }} options
  */
 export function mountMemoryLens({ source, container, hostApp = null, opts = null, cytoscapeSrc }) {
     const prefs = loadPrefs();
     const compactMql = globalThis.matchMedia?.(COMPACT_QUERY);
-    const initialView = VALID_VIEWS.has(opts?.subview)
+    const initialUiMode = resolveUiMode(hostApp);
+    // 奶人版首次打开默认先看直观的「预制设置」页，避免空聊天或未启用时面对黑画布发呆
+    const rawInitialView = VALID_VIEWS.has(opts?.subview)
         ? opts.subview
-        : (VALID_VIEWS.has(prefs.view) ? prefs.view : 'graph');
+        : (initialUiMode === 'simple'
+            ? 'settings'
+            : (VALID_VIEWS.has(prefs.view) ? prefs.view : 'graph'));
+    const initialView = initialUiMode === 'simple' && rawInitialView === 'schema' ? 'settings' : rawInitialView;
     const store = createStore({
         theme: prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : detectTheme(),
+        uiMode: initialUiMode,
         view: initialView,
         graphLayout: prefs.graphLayout === 'chrono' ? 'chrono' : 'force',
         timelineOrder: prefs.timelineOrder === 'desc' ? 'desc' : 'asc',
@@ -82,6 +102,51 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
         setState: (patch) => store.set(patch),
         model: () => model,
         isCompact: () => store.get().compact,
+        uiMode: () => store.get().uiMode,
+        setUiMode(mode) {
+            const next = mode === 'advanced' ? 'advanced' : 'simple';
+            const wb = getWorkbenchApi();
+            if (typeof hostApp?.setUiMode === 'function') {
+                hostApp.setUiMode(next);
+            } else if (typeof wb?.setUiMode === 'function') {
+                wb.setUiMode(next);
+            }
+            const patch = { uiMode: next };
+            if (next === 'simple' && (store.get().view === 'schema' || !model || !model.nodes?.size || !app.isMemoryEnabled())) {
+                patch.view = 'settings';
+                patch.drawer = '';
+            }
+            store.set(patch);
+        },
+        collapseHost() {
+            hostApp?.collapse?.();
+        },
+        isMemoryEnabled() {
+            try {
+                const read = source.settings?.read?.();
+                if (read && read.values && Object.prototype.hasOwnProperty.call(read.values, 'enabled')) {
+                    return Boolean(read.values.enabled);
+                }
+            } catch { /* ignore */ }
+            return true;
+        },
+        enableMemory() {
+            if (typeof source.settings?.set !== 'function') return;
+            source.settings.set('enabled', true);
+            views.settings?.invalidate?.();
+            showToast(i18n('Memory Graph enabled'));
+            renderAll();
+        },
+        async fillCurrentChat() {
+            if (typeof source.ops?.fill !== 'function') return;
+            try {
+                await source.ops.fill();
+                await load({ manual: true });
+            } catch (err) {
+                showToast(String(err?.message || err || i18n('Operation failed')), { error: true });
+            }
+        },
+        canFillChat: () => typeof source.ops?.fill === 'function',
         select(id) {
             const next = String(id || '');
             const patch = { selectedId: next };
@@ -247,24 +312,46 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
     function renderTopbar() {
         renderTopbarReady = true;
         const state = store.get();
+        const isSimple = state.uiMode === 'simple';
         titleChat.textContent = model?.chatLabel ? model.chatLabel : '';
         titleChat.hidden = !model?.chatLabel;
-        put(clear(viewSwitch), segmented([
-            { value: 'graph', label: i18n('Graph'), icon: 'graph' },
-            { value: 'timeline', label: i18n('Timeline'), icon: 'timeline' },
-            { value: 'table', label: i18n('Data table'), icon: 'table' },
-            { value: 'schema', label: i18n('Memory structure'), icon: 'blocks', dirty: Boolean(views.schema.isDirty?.()) },
-            { value: 'settings', label: i18n('Settings'), icon: 'gear', dirty: Number(views.settings.dirtyCount?.() || 0) > 0 },
-        ], state.view, (value) => store.set({ view: value }), { ariaLabel: i18n('Display'), iconOnlyMobile: true }));
+        // 奶人版显示直白中文文字标签（预制设置 / 时间线 / 记录列表 / 关系图），并隐藏 + 新建结构节点与状态红点等工程师控件；
+        // 高级版完整保留原有 5 页签、搜索、状态指示灯、新建节点与详情面板开关。
+        const viewTabs = isSimple
+            ? [
+                { value: 'settings', label: i18n('Preset setup'), icon: 'gear' },
+                { value: 'timeline', label: i18n('Timeline'), icon: 'timeline' },
+                { value: 'table', label: i18n('Record list'), icon: 'table' },
+                { value: 'graph', label: i18n('Relation map'), icon: 'graph' },
+            ]
+            : [
+                { value: 'graph', label: i18n('Graph'), icon: 'graph' },
+                { value: 'timeline', label: i18n('Timeline'), icon: 'timeline' },
+                { value: 'table', label: i18n('Data table'), icon: 'table' },
+                { value: 'schema', label: i18n('Memory structure'), icon: 'blocks', dirty: Boolean(views.schema.isDirty?.()) },
+                { value: 'settings', label: i18n('Settings'), icon: 'gear', dirty: Number(views.settings.dirtyCount?.() || 0) > 0 },
+            ];
+        put(clear(viewSwitch), segmented(
+            viewTabs,
+            state.view,
+            (value) => store.set(isFullView(value) ? { view: value, drawer: '' } : { view: value }),
+            {
+                ariaLabel: i18n('Display'),
+                iconOnlyMobile: !isSimple,
+                className: isSimple ? 'ml-seg-simple' : '',
+            },
+        ));
         put(clear(topbarRight),
-            h('button', { type: 'button', class: 'ml-searchbtn', onClick: () => palette.open(), 'aria-label': i18n('Search'), title: i18n('Search nodes, characters, events…') },
-                icon('search', { size: 15 }), h('span', { class: 'ml-searchbtn-text', text: i18n('Search nodes, characters, events…') }), kbd('Mod', 'K')),
-            syncDot,
+            !isSimple || !isFullView(state.view)
+                ? h('button', { type: 'button', class: 'ml-searchbtn', onClick: () => palette.open(), 'aria-label': i18n('Search'), title: i18n('Search nodes, characters, events…') },
+                    icon('search', { size: 15 }), h('span', { class: 'ml-searchbtn-text', text: i18n('Search nodes, characters, events…') }), kbd('Mod', 'K'))
+                : null,
+            !isSimple ? syncDot : null,
             iconButton('refresh', i18n('Refresh'), () => load({ manual: true }), { className: state.syncing ? 'is-spinning' : '' }),
             !hostApp ? iconButton(state.theme === 'dark' ? 'sun' : 'moon', i18n('Toggle theme'), () => app.toggleTheme()) : null,
-            source.edit ? iconButton('plus', i18n('New memory'), () => openCreateNode(app)) : null,
+            !isSimple && source.edit ? iconButton('plus', i18n('New memory'), () => openCreateNode(app)) : null,
             iconButton('sidebarRight', i18n('Details panel'), () => toggleInspector(), { className: 'ml-toggle-inspector', pressed: state.inspectorOpen }));
-        renderSync();
+        if (!isSimple) renderSync();
     }
 
     function renderSync() {
@@ -297,13 +384,16 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
 
     function applyLayoutClasses() {
         const state = store.get();
+        const fullView = isFullView(state.view);
         if (!hostApp) root.dataset.theme = state.theme;
         root.classList.toggle('is-compact', state.compact);
+        root.classList.toggle('is-simple', state.uiMode === 'simple');
         root.classList.toggle('is-touch', isTouch());
-        root.classList.toggle('sidebar-open', state.compact ? state.drawer === 'sidebar' : state.sidebarOpen);
-        root.classList.toggle('inspector-open', state.compact ? state.drawer === 'inspector' : state.inspectorOpen);
-        root.classList.toggle('drawer-open', state.compact && Boolean(state.drawer));
-        root.classList.toggle('is-full-view', isFullView(state.view));
+        root.classList.toggle('sidebar-open', !fullView && (state.compact ? state.drawer === 'sidebar' : state.sidebarOpen));
+        root.classList.toggle('inspector-open', !fullView && (state.compact ? state.drawer === 'inspector' : state.inspectorOpen));
+        root.classList.toggle('drawer-open', !fullView && state.compact && Boolean(state.drawer));
+        root.classList.toggle('is-full-view', fullView);
+        bottomNav.hidden = fullView;
         for (const wrap of stage.children) wrap.hidden = wrap.dataset.view !== state.view;
         renderState();
     }
@@ -331,8 +421,12 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
         stateLayer.hidden = false;
         clear(stateLayer);
         const code = state.error?.code;
-        put(stateLayer, emptyState('graph', i18n(ERROR_TEXT[code] || 'Failed to read'), code ? '' : String(state.error?.message || ''),
-            button(i18n('Refresh'), () => load({ manual: true }), { iconName: 'refresh' })));
+        const actions = h('div', { class: 'ml-empty-actions' },
+            button(i18n('Refresh'), () => load({ manual: true }), { iconName: 'refresh' }),
+            code === 'no-chat'
+                ? button(i18n('Open settings'), () => store.set({ view: 'settings' }), { iconName: 'gear', className: 'ml-btn-ghost' })
+                : null);
+        put(stateLayer, emptyState('graph', i18n(ERROR_TEXT[code] || 'Failed to read'), code ? '' : String(state.error?.message || ''), actions));
     }
 
     function renderAll() {
@@ -387,12 +481,31 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
         load();
     }, 400);
     const unsubscribeSource = source.subscribe?.(() => scheduleReload()) || (() => {});
+    // 订阅工作台注册表状态变化，实时响应顶部「奶人版 | 高级版」模式切换
+    const syncUiModeFromHost = () => {
+        if (destroyed) return;
+        const nextMode = resolveUiMode(hostApp);
+        if (nextMode === store.get().uiMode) return;
+        const patch = { uiMode: nextMode };
+        if (nextMode === 'simple' && (store.get().view === 'schema' || !model || !model.nodes?.size || !app.isMemoryEnabled())) {
+            patch.view = 'settings';
+            patch.drawer = '';
+        }
+        store.set(patch);
+    };
+    const unsubscribeWorkbench = getWorkbenchApi()?.subscribe?.(syncUiModeFromHost) || (() => {});
 
     // ----- Reactions ------------------------------------------------------
     store.subscribe((state, changed) => {
         if (changed.has('theme')) {
             if (!hostApp) root.dataset.theme = state.theme;
             views.graph.onThemeChange?.();
+        }
+        if (changed.has('uiMode')) {
+            applyLayoutClasses();
+            renderTopbar();
+            views.settings?.onUiModeChange?.(state.uiMode);
+            if (state.view === 'graph' && model) views.graph.render();
         }
         if (changed.has('compact') || changed.has('drawer') || changed.has('sidebarOpen') || changed.has('inspectorOpen') || changed.has('view')) {
             applyLayoutClasses();
@@ -486,7 +599,11 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
             event.preventDefault();
             palette.open();
         } else if (['1', '2', '3', '4', '5'].includes(event.key)) {
-            store.set({ view: ['graph', 'timeline', 'table', 'schema', 'settings'][Number(event.key) - 1] });
+            const list = store.get().uiMode === 'simple'
+                ? ['settings', 'timeline', 'table', 'graph']
+                : ['graph', 'timeline', 'table', 'schema', 'settings'];
+            const target = list[Number(event.key) - 1];
+            if (target) store.set(isFullView(target) ? { view: target, drawer: '' } : { view: target });
         } else if (event.key === '[') {
             toggleSidebar();
         } else if (event.key === ']') {
@@ -511,7 +628,7 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
     function applyOpts(nextOpts) {
         if (!nextOpts || typeof nextOpts !== 'object') return;
         if (VALID_VIEWS.has(nextOpts.subview)) {
-            store.set({ view: nextOpts.subview });
+            store.set(isFullView(nextOpts.subview) ? { view: nextOpts.subview, drawer: '' } : { view: nextOpts.subview });
         }
         if (nextOpts.focusId) {
             app.select(nextOpts.focusId);
@@ -528,6 +645,7 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
         resizeObserver?.disconnect();
         hostThemeObserver?.disconnect();
         unsubscribeSource();
+        unsubscribeWorkbench();
         compactMql?.removeEventListener?.('change', syncCompact);
         globalThis.removeEventListener('resize', onResize);
         while (modalClosers.length) modalClosers.pop()?.();

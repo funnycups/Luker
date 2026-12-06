@@ -4,14 +4,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
-import { fitToViewport } from '../../public/scripts/workbench/viewport.js';
+import { fitToViewport } from '../../public/scripts/extensions/workbench/viewport.js';
 import { scrollChildIntoView, findLocalScrollContainer } from '../../public/scripts/lens-shared/util.js';
-import { createWindow } from '../../public/scripts/workbench/ui/window.js';
-import { createAskPage } from '../../public/scripts/workbench/pages/ask.js';
-import { createHomePage } from '../../public/scripts/workbench/pages/home.js';
-import { createIteratePage } from '../../public/scripts/workbench/pages/iterate.js';
-import { mountWorkbench } from '../../public/scripts/workbench/app.js';
-import { createWorkbenchRegistry } from '../../public/scripts/workbench/registry.js';
+import { createWindow } from '../../public/scripts/extensions/workbench/ui/window.js';
+import { createAskPage } from '../../public/scripts/extensions/workbench/pages/ask.js';
+import { createHomePage } from '../../public/scripts/extensions/workbench/pages/home.js';
+import { createIteratePage } from '../../public/scripts/extensions/workbench/pages/iterate.js';
+import { mountWorkbench } from '../../public/scripts/extensions/workbench/app.js';
+import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
 import { confirmDialog } from '../../public/scripts/lens-shared/ui.js';
 import { createDock } from '../../public/scripts/run-panel/dock.js';
 import { createRecorder, createMemoryStorage } from '../../public/scripts/run-panel/recorder.js';

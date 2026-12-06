@@ -22,12 +22,14 @@ const STATUS = {
     budget_exhausted: 'Over budget',
 };
 
+// 优先展示「研究循环（轻量剧情指引）」与「导演模式（全自动导演）」，
+// 将 Agenda / Spec / Single 退居高级模式列表。
 const MODES = {
-    spec: { label: 'Pipeline', hint: 'Executes configured stages and agent nodes in fixed order.' },
-    single: { label: 'Single assistant', hint: 'Executes one standalone agent without multi-stage orchestration.' },
-    agenda: { label: 'Dispatch', hint: 'A dispatcher agent selects which worker agents run and in what order for each turn.' },
     loop: { label: 'Research loop', hint: 'A single agent iteratively calls read and world tools until producing a final output.' },
     director: { label: 'Director team', hint: 'A director agent plans and invokes sub-agents as tools during generation.' },
+    agenda: { label: 'Dispatch', hint: 'A dispatcher agent selects which worker agents run and in what order for each turn.' },
+    spec: { label: 'Pipeline', hint: 'Executes configured stages and agent nodes in fixed order.' },
+    single: { label: 'Single assistant', hint: 'Executes one standalone agent without multi-stage orchestration.' },
     search: { label: 'Online search', hint: 'Looks things up online before replying' },
 };
 

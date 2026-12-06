@@ -11,6 +11,7 @@
 //   - commitCharacterEditorOperations delegates cleanly and skips no-ops.
 
 import { describe, expect, jest, test } from '@jest/globals';
+import { attachWorkbench } from '../_wb-ctx.js';
 
 globalThis.jQuery = (cb) => {
     if (typeof cb === 'function') { /* swallow init handlers */ }
@@ -90,7 +91,7 @@ const rebindSpy = jest.fn(async () => {});
 const workbenchOpenSpy = jest.fn(async () => ({ opened: true }));
 const updateCharacterDataSpy = jest.fn(async () => {});
 
-const sharedLukerCtx = {
+const sharedLukerCtx = attachWorkbench({
     lib: {
         DOMPurify: { sanitize: (s) => s },
         lodash: {
@@ -122,7 +123,7 @@ const sharedLukerCtx = {
     writeExtensionField: async () => true,
     eventSource: { on: () => {} },
     eventTypes: { OAI_PRESET_CHANGED_AFTER: 'oai_preset_changed_after', SETTINGS_UPDATED: 'settings_updated' },
-};
+});
 
 globalThis.Luker = { getContext: () => sharedLukerCtx };
 

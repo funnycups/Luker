@@ -64,7 +64,7 @@ const acorn = require('acorn');
 
 const DEFAULT_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 export const LOCALES = ['zh-cn', 'zh-tw'];
-export const SHARED_DIRS = ['iteration-library', 'lens-shared', 'lib', 'run-panel', 'skills', 'workbench'];
+export const SHARED_DIRS = ['iteration-library', 'lens-shared', 'lib', 'run-panel', 'skills'];
 export const LUKER_PLUGINS = ['orchestrator', 'memory-graph', 'character-editor-assistant', 'completion-preset-assistant', 'search-tools', 'card-app'];
 const TRANSLATOR_NAMES = new Set(['t', 'i18n', 'translate', 'tr', 'tf', 'i18nFormat', 'tFormat', 'translator']);
 const SCOPED_FACTORIES = new Set(['createPluginI18n', 'createScopedI18n']);
@@ -74,7 +74,6 @@ const SIM_TABLE_OWNER = 'core:iteration-library/simulation-review';
 export const CORE_LOCALE_DATA_OWNERS = new Set([
     'core:lens-shared/locale-data',
     'core:run-panel/locale-data',
-    'core:workbench/locale-data',
 ]);
 const SIM_PREFIX = 'sim.';
 

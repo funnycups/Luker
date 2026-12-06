@@ -8,8 +8,8 @@
 //   - CEA-7: Transient empty sessions are skipped by the session store gate.
 
 import { describe, expect, jest, test } from '@jest/globals';
-import { runIterateTurn } from '../../public/scripts/workbench/model/iterate.js';
-import { createCardTarget } from '../../public/scripts/workbench/targets/card.js';
+import { runIterateTurn } from '../../public/scripts/extensions/workbench/model/iterate.js';
+import { createCardTarget } from '../../public/scripts/extensions/workbench/targets/card.js';
 
 describe('CEA-2: prior turn tool history replay', () => {
     test('runIterateTurn threads tool_calls + tool_results into subsequent rounds', async () => {

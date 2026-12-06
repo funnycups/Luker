@@ -13,7 +13,7 @@ beforeAll(async () => {
         formatCpaSkillsAugmentation,
         buildCpaSkillsBlock,
     } = await import(
-        '../../public/scripts/workbench/targets/preset-skill-prompt.js'
+        '../../public/scripts/extensions/workbench/targets/preset-skill-prompt.js'
     ));
 });
 

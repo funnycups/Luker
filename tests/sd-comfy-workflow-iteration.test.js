@@ -2,8 +2,9 @@
  * @jest-environment jsdom
  */
 import { beforeAll, describe, expect, jest, test } from '@jest/globals';
-import { createWorkbenchRegistry } from '../public/scripts/workbench/registry.js';
-import { runIterateTurn } from '../public/scripts/workbench/model/iterate.js';
+import { attachWorkbench } from './_wb-ctx.js';
+import { createWorkbenchRegistry } from '../public/scripts/extensions/workbench/registry.js';
+import { runIterateTurn } from '../public/scripts/extensions/workbench/model/iterate.js';
 import { initSdLens } from '../public/scripts/extensions/stable-diffusion/lens/index.js';
 
 beforeAll(() => {
@@ -55,7 +56,7 @@ describe('Workbench sd ComfyUI workflow iteration, draft test-run, commit, and u
             illustration: { enabled: true, currentPresetId: 'p1', presets: [{ id: 'p1', name: 'Tag', illustrationPrompt: 'a', studioPrompt: 'b', llm: {} }] },
         };
 
-        const ctx = {
+        const ctx = attachWorkbench({
             extensionSettings: { sd: sdSettings },
             workbench: reg,
             translate: s => String(s ?? ''),
@@ -64,7 +65,7 @@ describe('Workbench sd ComfyUI workflow iteration, draft test-run, commit, and u
             saveSettings: async (_d, opts) => opts?.onSaved?.(),
             getGlobalState: async () => ({ ok: true, state: {} }),
             updateGlobalState: async () => ({ ok: true, state: {} }),
-        };
+        });
         globalThis.Luker = { getContext: () => ctx };
 
         const originalFetch = globalThis.fetch;
@@ -309,7 +310,7 @@ describe('Workbench sd ComfyUI workflow iteration, draft test-run, commit, and u
             illustration: { enabled: true, currentPresetId: 'p1', presets: [{ id: 'p1', name: 'Tag', illustrationPrompt: 'a', studioPrompt: 'b', llm: {} }] },
         };
 
-        const ctx = {
+        const ctx = attachWorkbench({
             extensionSettings: { sd: sdSettings },
             workbench: reg,
             translate: s => String(s ?? ''),
@@ -318,7 +319,7 @@ describe('Workbench sd ComfyUI workflow iteration, draft test-run, commit, and u
             saveSettings: async (_d, opts) => opts?.onSaved?.(),
             getGlobalState: async () => ({ ok: true, state: {} }),
             updateGlobalState: async () => ({ ok: true, state: {} }),
-        };
+        });
         globalThis.Luker = { getContext: () => ctx };
 
         const originalFetch = globalThis.fetch;

@@ -4,6 +4,7 @@
 import './_mocks/luker-zh.js';
 import { describe, test, expect, beforeEach, jest } from '@jest/globals';
 import { createSchemaView } from '../../../public/scripts/extensions/memory-graph/lens/schema/schema-view.js';
+import { attachWorkbench } from '../../_wb-ctx.js';
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 
@@ -55,10 +56,10 @@ describe('schema-view fixes & Workbench AI navigation', () => {
         const prevGetContext = globalThis.Luker.getContext;
         const baseCtx = prevGetContext();
         globalThis.Luker = {
-            getContext: () => ({
+            getContext: () => (attachWorkbench({
                 ...baseCtx,
                 workbench: { open: openSpy },
-            }),
+            })),
         };
     });
 

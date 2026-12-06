@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect } from '@jest/globals';
-import { runRules, listRules, similarity, baseRules } from '../../public/scripts/workbench/model/suggest.js';
+import { runRules, listRules, similarity, baseRules } from '../../public/scripts/extensions/workbench/model/suggest.js';
 
 const ids = (list) => list.map(s => s.id);
 

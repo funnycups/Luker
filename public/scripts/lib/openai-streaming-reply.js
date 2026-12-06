@@ -6,7 +6,7 @@
  * `getStreamingReply` without pulling browser/DOM modules into pure consumers.
  */
 
-import { pushReasoningDetails } from '../util/reasoning-details.js';
+import { pushReasoningDetails } from './reasoning-details.js';
 
 export const chat_completion_sources = {
     OPENAI: 'openai',

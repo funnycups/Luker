@@ -31,7 +31,7 @@ describe('bundled skills', () => {
         expect(got).toBeTruthy();
     });
 
-    test('ensureFreshInstallPopulate does nothing when user global already populated', async () => {
+    test('ensureFreshInstallPopulate backfills missing bundled skills without overwriting user skills', async () => {
         await repo.install({
             scope: { kind: 'global' },
             payload: {
@@ -40,10 +40,29 @@ describe('bundled skills', () => {
                 ],
             },
         });
+        await fs.mkdir(join(defaultRoot, 'skills/global/bundled-b'), { recursive: true });
+        await fs.writeFile(
+            join(defaultRoot, 'skills/global/bundled-b/SKILL.md'),
+            '---\nname: bundled-b\ndescription: bundled b\n---\nbody\n',
+        );
+        // 预先放入用户修改过的同名 Skill，确保增量补装绝不覆盖用户改动
+        await repo.install({
+            scope: { kind: 'global' },
+            payload: {
+                files: [
+                    { path: 'SKILL.md', encoding: 'utf8', content: '---\nname: bundled-b\ndescription: user customized\n---\ncustom\n' },
+                ],
+            },
+        });
+
         const result = await ensureFreshInstallPopulate({ defaultRoot, userRoot });
-        expect(result.populated).toBe(false);
-        // bundled-a should NOT have been installed
-        expect(await repo.get('bundled-a', { kind: 'global' })).toBeNull();
+        expect(result.populated).toBe(true);
+        expect(result.installed).toBe(1);
+        expect(result.replaced).toBe(0);
+        expect(result.alreadyInstalled).toBe(1);
+        expect(await repo.get('bundled-a', { kind: 'global' })).toBeTruthy();
+        expect((await repo.get('bundled-b', { kind: 'global' })).description).toBe('user customized');
+        expect(await repo.get('existing', { kind: 'global' })).toBeTruthy();
     });
 
     test('importBundledSkills overwrites same-named', async () => {
@@ -117,11 +136,11 @@ describe('bundled skills', () => {
         expect(r1).toHaveProperty('alreadyInstalled');
         expect(r1.populated).toBe(true);
 
-        // No-op branch (user dir now populated)
+        // No-op branch (all bundled skills already on disk; skip strategy reports alreadyInstalled)
         const r2 = await ensureFreshInstallPopulate({ defaultRoot, userRoot });
         expect(r2.populated).toBe(false);
         expect(r2.installed).toBe(0);
         expect(r2.replaced).toBe(0);
-        expect(r2.alreadyInstalled).toBe(0);
+        expect(r2.alreadyInstalled).toBe(1);
     });
 });

@@ -190,3 +190,136 @@
 .mlens .ml-edge-list > .lw-btn { align-self: flex-start; margin-top: 6px; }
 .mlens .ml-edge-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--ml-border); font-size: 13px; }
 .mlens .ml-edge-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- 奶人版精简预制设置页 & 空态引导 ---- */
+.mlens .ml-empty-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+.mlens .ml-settings-status:empty { display: none; }
+.mlens .ml-simple-head-row { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.mlens .ml-simple-head-row > .lw-switch { width: auto; flex: 0 1 auto; margin: 0; padding: 0; }
+.mlens .ml-simple-head-actions { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 8px; flex: none; white-space: nowrap; }
+.mlens .ml-simple-strength-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+@media (max-width: 560px) {
+    .mlens .ml-simple-strength-grid { grid-template-columns: 1fr; }
+}
+.mlens .ml-simple-card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    width: 100%;
+}
+.mlens .ml-simple-card-badge {
+    flex: none;
+    font-size: 10.5px; font-weight: 600; line-height: 1.2;
+    padding: 2px 7px; border-radius: 999px;
+    border: 1px solid var(--ml-border); background: var(--ml-bg); color: var(--ml-text-muted);
+}
+.mlens .ml-preset-card.is-active .ml-simple-card-badge {
+    border-color: color-mix(in srgb, var(--lw-accent, #3fd0b4) 55%, transparent);
+    background: color-mix(in srgb, var(--lw-accent, #3fd0b4) 16%, transparent);
+    color: var(--ml-text);
+}
+.mlens .ml-simple-tpl-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+@media (max-width: 640px) {
+    .mlens .ml-simple-tpl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.mlens .ml-simple-custom-tag {
+    font-size: 11.5px; padding: 2px 8px; border-radius: 999px;
+    border: 1px solid var(--ml-border); background: var(--ml-surface-2); color: var(--ml-text-muted);
+}
+.mlens .ml-simple-aux-pill {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 12px; border-radius: var(--ml-radius-sm);
+    border: 1px solid var(--ml-border); background: var(--ml-surface-2);
+    font-size: 12px; color: var(--ml-text-muted);
+}
+.mlens .ml-simple-aux-text { line-height: 1.45; }
+.mlens .ml-simple-footer {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 4px 2px;
+}
+.mlens .ml-cadence-save-hint {
+    padding: 7px 10px; border-radius: var(--ml-radius-sm);
+    border: 1px solid color-mix(in srgb, var(--lw-amber, #f4b740) 45%, transparent);
+    background: var(--lw-amber-soft, rgba(244, 183, 64, 0.12));
+    color: var(--lw-amber, #f4b740); font-size: 12px; line-height: 1.45;
+}
+
+/* ---- 奶人版极简标签过滤 ---- */
+.mlens .ml-simple-filter-head-right {
+    display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 8px; white-space: nowrap; flex: none;
+}
+.mlens .ml-simple-filter-head-right > .lw-switch {
+    width: auto; flex: none; margin: 0; padding: 0; white-space: nowrap;
+}
+.mlens .ml-simple-filter-box {
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 10px 12px;
+    border-radius: var(--ml-radius-sm);
+    border: 1px solid var(--ml-border);
+    background: var(--ml-surface-2);
+}
+.mlens .ml-simple-filter-sublabel {
+    font-size: 12px; font-weight: 600; color: var(--ml-text-muted);
+}
+.mlens .ml-simple-filter-chips {
+    display: flex; flex-wrap: wrap; gap: 6px;
+}
+.mlens .ml-simple-filter-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--ml-border);
+    background: var(--ml-bg);
+    color: var(--ml-text-muted);
+    font-size: 12px; line-height: 1.25;
+    cursor: pointer;
+    transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+.mlens .ml-simple-filter-chip:hover {
+    border-color: var(--lw-accent, #3fd0b4);
+    color: var(--ml-text);
+}
+.mlens .ml-simple-filter-chip.is-active {
+    border-color: color-mix(in srgb, var(--lw-accent, #3fd0b4) 68%, transparent);
+    background: color-mix(in srgb, var(--lw-accent, #3fd0b4) 15%, var(--ml-bg));
+    color: var(--ml-text);
+    font-weight: 600;
+}
+.mlens .ml-simple-filter-check {
+    font-size: 11px; font-weight: 700; opacity: 0.85;
+}
+.mlens .ml-simple-filter-extra {
+    display: flex; flex-direction: column; gap: 5px;
+}
+.mlens .ml-simple-filter-input {
+    width: 100%; font-size: 12.5px;
+}
+.mlens .ml-simple-filter-warn {
+    margin: 0; font-size: 11.5px; color: var(--ml-danger); line-height: 1.45;
+}
+.mlens .ml-simple-filter-white-note {
+    margin: 0; padding: 6px 9px;
+    border-radius: var(--ml-radius-sm);
+    border: 1px dashed color-mix(in srgb, var(--lw-amber, #f4b740) 50%, transparent);
+    background: color-mix(in srgb, var(--lw-amber, #f4b740) 10%, transparent);
+    font-size: 11.5px; color: var(--ml-text-muted); line-height: 1.45;
+}
+.mlens .ml-simple-filter-banner {
+    display: flex; flex-direction: column; gap: 3px;
+    padding: 8px 10px;
+    border-radius: var(--ml-radius-sm);
+    border: 1px solid color-mix(in srgb, var(--lw-accent, #3fd0b4) 55%, transparent);
+    background: color-mix(in srgb, var(--lw-accent, #3fd0b4) 11%, var(--ml-bg));
+    font-size: 12px; color: var(--ml-text); line-height: 1.45;
+}
+.mlens .ml-simple-filter-banner-main { font-weight: 600; }
+.mlens .ml-simple-filter-banner-sub { font-size: 11.5px; color: var(--ml-text-muted); }
+.mlens .ml-simple-filter-actions {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}

@@ -462,6 +462,14 @@ function migrateAutoDiscoveredOrders() {
     settings.migratedFromAutoDiscover = true;
 }
 
+/** Read-only public API: the user's per-event extension hook order (copy). */
+getContext().registerExtensionApi?.('hook-order', Object.freeze({
+    getOrderByEvent() {
+        const order = extension_settings[MODULE_NAME]?.orderByEvent;
+        return order && typeof order === 'object' ? JSON.parse(JSON.stringify(order)) : {};
+    },
+}));
+
 jQuery(() => {
     const context = getContext();
     registerLocaleData();

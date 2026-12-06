@@ -1,0 +1,249 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ * Workbench settings renderer: compact rows on the shared Lens tokens
+ * (light and dark come from --lw-* in lens-shared/tokens.css).
+ */
+
+.lss-root {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+.lss-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.lss-title {
+    font-weight: 600;
+    font-size: 14px;
+    flex: 0 0 auto;
+}
+
+.lss-status {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lw-muted);
+    font-size: 12px;
+}
+
+.lss-master {
+    flex: 0 0 auto;
+}
+
+.lss-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.lss-group {
+    border: 1px solid var(--lw-border);
+    border-radius: var(--lw-r);
+    background: var(--lw-surface);
+    padding: 8px 10px;
+    min-width: 0;
+}
+
+.lss-group[hidden],
+.lss-field[hidden] {
+    display: none;
+}
+
+.lss-group-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    margin-bottom: 6px;
+}
+
+.lss-group.is-collapsible > .lss-group-head {
+    cursor: pointer;
+    list-style: none;
+    margin-bottom: 0;
+}
+
+.lss-group.is-collapsible > .lss-group-head::-webkit-details-marker {
+    display: none;
+}
+
+.lss-group.is-collapsible > .lss-group-head::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-right: 1.5px solid var(--lw-muted);
+    border-bottom: 1.5px solid var(--lw-muted);
+    transform: rotate(-45deg);
+    transition: transform var(--lw-dur) var(--lw-ease);
+    flex: 0 0 auto;
+}
+
+.lss-group.is-collapsible[open] > .lss-group-head {
+    margin-bottom: 6px;
+}
+
+.lss-group.is-collapsible[open] > .lss-group-head::before {
+    transform: rotate(45deg);
+}
+
+.lss-group-title {
+    font-weight: 600;
+    font-size: 12.5px;
+    flex: 0 0 auto;
+}
+
+.lss-group-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.lss-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.lss-field.lss-inline {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+}
+
+.lss-field.is-disabled {
+    opacity: 0.55;
+}
+
+.lss-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.lss-label {
+    font-size: 12.5px;
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.lss-label:empty {
+    display: none;
+}
+
+.lss-desc {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lw-faint);
+    font-size: 11.5px;
+    text-align: right;
+}
+
+.lss-desc:empty {
+    display: none;
+}
+
+.lss-ctl {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.lss-inline > .lss-ctl {
+    flex: 0 1 55%;
+    justify-content: flex-end;
+}
+
+.lss-type-toggle > .lss-ctl,
+.lss-type-button > .lss-ctl {
+    flex: 0 0 auto;
+}
+
+.lss-inline > .lss-ctl .lss-select {
+    width: 100%;
+}
+
+.lss-input {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    background: var(--lw-surface-2);
+    color: var(--lw-text);
+    border: 1px solid var(--lw-border);
+    border-radius: var(--lw-r-sm);
+    padding: 5px 8px;
+    font: inherit;
+    font-size: 12.5px;
+}
+
+.lss-input:focus {
+    border-color: var(--lw-accent);
+    outline: none;
+}
+
+.lss-number {
+    width: 6.5em;
+    flex: 0 0 auto;
+}
+
+.lss-range {
+    flex: 1 1 auto;
+    min-width: 0;
+    accent-color: var(--lw-accent);
+}
+
+.lss-textarea {
+    resize: vertical;
+    font-family: var(--lw-mono);
+    font-size: 12px;
+}
+
+.lss-head > :last-child:not(.lss-desc):not(.lss-label) {
+    margin-left: auto;
+}
+
+.lss-desc:not(:empty) + * {
+    margin-left: 0;
+}
+
+button.lss-help {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 1px solid var(--lw-border-strong);
+    background: transparent;
+    color: var(--lw-muted);
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.lss-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+@media (max-width: 560px) {
+    .lss-field.lss-inline:not(.lss-type-toggle):not(.lss-type-button) {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .lss-inline > .lss-ctl {
+        flex-basis: auto;
+    }
+}

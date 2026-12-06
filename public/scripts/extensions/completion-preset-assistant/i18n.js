@@ -27,6 +27,9 @@ const ZH_CN = {
     'All 3 iteration prompts': '全部 3 项迭代提示词',
     '${promptStatus} use built-in defaults — AI connection and preset are configured in Workbench → Settings.': '${promptStatus}均使用内置默认值 —— 连接与预设在工作台 → 设置中配置。',
     '${customCount} iteration prompts use custom overrides — AI connection and preset are configured in Workbench → Settings.': '${customCount} 项迭代提示词使用了自定义覆盖 —— 连接与预设在工作台 → 设置中配置。',
+    'AI edits for completion presets': '用 AI 修改补全预设',
+    '${0} custom prompts': '${0} 项自定义提示词',
+    'Default prompts': '默认提示词',
 };
 
 const ZH_TW = {
@@ -52,6 +55,9 @@ const ZH_TW = {
     'All 3 iteration prompts': '全部 3 項迭代提示詞',
     '${promptStatus} use built-in defaults — AI connection and preset are configured in Workbench → Settings.': '${promptStatus}均使用內建預設值 —— 連線與預設在工作台 → 設定中設定。',
     '${customCount} iteration prompts use custom overrides — AI connection and preset are configured in Workbench → Settings.': '${customCount} 項迭代提示詞使用了自訂覆寫 —— 連線與預設在工作台 → 設定中設定。',
+    'AI edits for completion presets': '用 AI 修改補全預設',
+    '${0} custom prompts': '${0} 項自訂提示詞',
+    'Default prompts': '預設提示詞',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

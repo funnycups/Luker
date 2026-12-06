@@ -10,7 +10,7 @@
 
 import { describe, test, expect } from '@jest/globals';
 import { getDefaultSettingsView } from '../../public/scripts/extensions/memory-graph/config-iteration/fields.js';
-import { diffUnits } from '../../public/scripts/workbench/model/units.js';
+import { diffUnits } from '../../public/scripts/lens-shared/model/units.js';
 import { createMemoryConfigTarget, memoryConfigUnits } from '../../public/scripts/extensions/memory-graph/lens/iterate-targets.js';
 
 const defaults = getDefaultSettingsView();

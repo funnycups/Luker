@@ -144,7 +144,7 @@ if (mode) {
 | `isSkillIterStudioTool(name)` | `(string) => boolean` | 判斷一個工具呼叫名是否屬於技能工具的判定式。 |
 | `runSkillIterStudioTool(call, mutationCtx)` | `async ({name, args}, {getWorkingProfile}) => result` | 單次技能工具呼叫的分發器。純庫存 / 創作 / 遷移 handler 忽略 `mutationCtx`；策略繫結類 handler（`skill_bind_to_agent` / `skill_unbind_from_agent` / `skill_set_mode_defaults` / `skill_replace_in_systemprompt`）要求 `getWorkingProfile()` 回傳可變的編排工作 profile。 |
 
-工作台的 `preset` 目標（`public/scripts/workbench/targets/preset-tools.js`）透過傳入 `{ getWorkingProfile: () => null }` 只暴露與 profile 無關的 handler；`orchestrator/lens/iterate-target.js` 則傳入 `getWorkingProfile: () => live`。
+工作台的 `preset` 目標（`public/scripts/extensions/workbench/targets/preset-tools.js`）透過傳入 `{ getWorkingProfile: () => null }` 只暴露與 profile 無關的 handler；`orchestrator/lens/iterate-target.js` 則傳入 `getWorkingProfile: () => live`。
 
 ## 範例 —— memory-graph
 
