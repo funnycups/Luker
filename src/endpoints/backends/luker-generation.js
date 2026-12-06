@@ -91,7 +91,6 @@ function releaseJobPayloadBuffers(job) {
     if (Array.isArray(job.events)) {
         job.events.length = 0;
     }
-    job._eventsReleased = true;
     job.parsedTurn = null;
     releaseJobParserBuffers(job);
 }
@@ -691,7 +690,6 @@ export function createGenerationJob(request, options) {
         modelName: '',
         endpoint: String(options.endpoint || ''),
         _payloadBytes: 0,
-        _eventsReleased: false,
         _parsedRawNonStreamPayload: null,
         _streamingToolReply: null,
         _toolCallPreview: '',
@@ -716,7 +714,6 @@ export function createGenerationJob(request, options) {
         jobSubscribers.delete(jobId);
         releaseJobPayloadBuffers(job);
         job.events = [];
-        job._eventsReleased = false;
         job.lastSeq = 0;
         job.text = '';
         job.parseError = null;

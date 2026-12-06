@@ -529,7 +529,23 @@ describe('ws-delivery server', () => {
             expect((await nextMsg1()).type).toBe('end');
             ws1.close();
 
-            // 2) If events were later evicted/released, resume must NOT hang: it emits meta + replay_persisted.
+            // 2) Resume starting right at the terminal `end` frame (client already
+            //    received the pre-persistence `meta` and only missed `end`) must
+            //    still emit a seq-less `meta.persisted: true` refresh before `end`.
+            const endSeq = Number(job.lastSeq);
+            const wsEndOnly = server.connect('good');
+            await waitOpen(wsEndOnly);
+            const nextMsgEndOnly = makeMsgQueue(wsEndOnly);
+            wsEndOnly.send(JSON.stringify({ type: 'resume', request_id: 'persisted-replay-1', from_seq: endSeq }));
+            const syntheticMeta = await nextMsgEndOnly();
+            const terminalEnd = await nextMsgEndOnly();
+            expect(syntheticMeta.type).toBe('meta');
+            expect(syntheticMeta.seq).toBeUndefined();
+            expect(syntheticMeta.meta).toMatchObject({ generation_id: 'persisted-replay-1', persisted: true, status: 'completed' });
+            expect(terminalEnd).toMatchObject({ type: 'end', request_id: 'persisted-replay-1', seq: endSeq });
+            wsEndOnly.close();
+
+            // 3) If events were later evicted/released, resume must NOT hang: it emits meta + replay_persisted.
             job.events.length = 0;
             const ws2 = server.connect('good');
             await waitOpen(ws2);

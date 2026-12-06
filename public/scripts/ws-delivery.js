@@ -140,10 +140,10 @@ function readTransientSessionHeader(headers) {
 const CLIENT_STALE_THRESHOLD_MS = 90_000;
 // Faster active liveness probe while requests are in flight or when returning
 // from background: server pings every 30s, so 35s of silence during an active
-// generation triggers a lightweight client ping; no pong within 3s detaches
+// generation triggers a lightweight client ping; no pong within 5s detaches
 // the half-open socket immediately instead of waiting out the full 90s window.
 const CLIENT_PROBE_IDLE_MS = 35_000;
-const CLIENT_PROBE_TIMEOUT_MS = 3_000;
+const CLIENT_PROBE_TIMEOUT_MS = 5_000;
 // Bound WebSocket connect + ticket minting so a handshake stuck in CONNECTING
 // across background suspend / network handoff cannot pin `connectInFlight` for
 // 100+ seconds past the server's 30s ws-ticket TTL.
@@ -839,7 +839,17 @@ export function createLukerDelivery({
     return {
         async connect(provider) {
             ticketProvider = provider;
-            await connectOnce();
+            try {
+                await connectOnce();
+            } catch (err) {
+                // Keep retrying in the background even when the initial
+                // handshake fails or hits connectTimeoutMs (which detaches
+                // socket.onclose before closing the stalled socket).
+                if (!closed) {
+                    scheduleReconnect();
+                }
+                throw err;
+            }
         },
         subscribe(requestId, initialHeaders, options = {}) {
             // Always request replay from seq 1 to avoid a race: server-side

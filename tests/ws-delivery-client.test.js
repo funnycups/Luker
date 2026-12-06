@@ -610,17 +610,38 @@ describe('lukerDelivery request inactivity timeout', () => {
         expect(combined).toBe('AB');
     });
 
-    test('replay_persisted error rejects with AbortError and triggers onReplayPersisted', async () => {
+    test('replay_persisted error rejects with AbortError, clears timer/abort listener, and triggers onReplayPersisted', async () => {
         const { delivery, ws } = await fixture.connect();
         const onReplayPersisted = jest.fn();
-        const { stream, headPromise } = delivery.subscribe('req-persisted-gap', {}, { onReplayPersisted });
+        const onTimeout = jest.fn();
+        const onAbort = jest.fn();
+        const onMeta = jest.fn();
+        const controller = new AbortController();
+        const { stream, headPromise } = delivery.subscribe('req-persisted-gap', {}, {
+            onReplayPersisted,
+            onTimeout,
+            onAbort,
+            onMeta,
+            timeoutMs: 25,
+            signal: controller.signal,
+        });
         ws._receive({ type: 'head', request_id: 'req-persisted-gap', seq: 1, status: 200, headers: {} });
         await expect(headPromise).resolves.toEqual({ status: 200, headers: {} });
+        ws._receive({ type: 'meta', request_id: 'req-persisted-gap', seq: 3, meta: { persisted: false, status: 'awaiting_ack' } });
+        // Seq-less meta refresh sent right before replay_persisted must bypass seq dedup.
+        ws._receive({ type: 'meta', request_id: 'req-persisted-gap', meta: { persisted: true, status: 'completed' } });
         ws._receive({ type: 'error', request_id: 'req-persisted-gap', seq: 4, code: 'replay_persisted', message: 'already persisted' });
 
         const reader = stream.getReader();
         await expect(reader.read()).rejects.toMatchObject({ name: 'AbortError' });
+        expect(onMeta).toHaveBeenLastCalledWith(expect.objectContaining({ persisted: true, status: 'completed' }));
         expect(onReplayPersisted).toHaveBeenCalledWith('req-persisted-gap', expect.objectContaining({ code: 'replay_persisted' }));
+
+        // Both the abort listener and inactivity timer must already be detached/disarmed.
+        controller.abort();
+        await sleep(45);
+        expect(onAbort).not.toHaveBeenCalled();
+        expect(onTimeout).not.toHaveBeenCalled();
     });
 
     test('stalled CONNECTING handshake times out, aborts stale socket, and reconnects with a fresh ticket', async () => {
@@ -718,5 +739,40 @@ describe('lukerDelivery request inactivity timeout', () => {
         const ws3 = fixture.sockets[2];
         expect(ws3.readyState).toBe(1);
         expect(ws3.sent.some(s => s.includes('"resume"') && s.includes('"req-force-abort-connect"') && s.includes('"from_seq":1'))).toBe(true);
+    });
+
+    test('initial connect timeout still schedules automatic reconnect and recovers pending subscriptions', async () => {
+        let ticketSeq = 0;
+        const BaseWS = globalThis.WebSocket;
+        let created = 0;
+        class HangingFirstWebSocket extends BaseWS {
+            constructor(url, protocols) {
+                super(url, protocols);
+                created += 1;
+                if (created === 1) {
+                    clearTimeout(this._openTimer);
+                    this._openTimer = null;
+                }
+            }
+        }
+        HangingFirstWebSocket.OPEN = BaseWS.OPEN;
+        HangingFirstWebSocket.CLOSED = BaseWS.CLOSED;
+        Object.defineProperty(globalThis, 'WebSocket', { value: HangingFirstWebSocket, configurable: true, writable: true });
+
+        const delivery = fixture.createDelivery({
+            reconnectBackoffMs: 10,
+            connectTimeoutMs: 30,
+        });
+        await expect(delivery.connect(async () => `tik-${++ticketSeq}`)).rejects.toThrow(/connect-timeout/);
+        expect(delivery.isConnected()).toBe(false);
+
+        const { headPromise } = delivery.subscribe('req-after-initial-timeout', {});
+        fixture.expectRejectedOnClose(headPromise);
+
+        await waitFor(() => fixture.sockets.length >= 2
+            && delivery.isConnected()
+            && fixture.sockets[1].sent.some(s => s.includes('"resume"') && s.includes('"req-after-initial-timeout"') && s.includes('"from_seq":1')));
+        expect(ticketSeq).toBe(2);
+        expect(fixture.sockets[1].protocols).toEqual(['luker-ws-ticket.tik-2']);
     });
 });

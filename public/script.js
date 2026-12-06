@@ -1948,25 +1948,29 @@ async function firstLoadInit() {
             onReplayPersisted: handleReplayPersisted,
         });
         window.__lukerDelivery = delivery;
-        await delivery.connect(async () => {
-            const resp = await fetch('/api/ws-ticket', {
-                method: 'POST',
-                headers: getRequestHeaders(),
+        try {
+            await delivery.connect(async () => {
+                const resp = await fetch('/api/ws-ticket', {
+                    method: 'POST',
+                    headers: getRequestHeaders(),
+                });
+                if (!resp.ok) throw new Error(`ws-ticket HTTP ${resp.status}`);
+                const data = await resp.json();
+                if (!data || typeof data.ticket !== 'string' || !data.ticket) {
+                    throw new Error('ws-ticket: malformed response');
+                }
+                return data.ticket;
             });
-            if (!resp.ok) throw new Error(`ws-ticket HTTP ${resp.status}`);
-            const data = await resp.json();
-            if (!data || typeof data.ticket !== 'string' || !data.ticket) {
-                throw new Error('ws-ticket: malformed response');
-            }
-            return data.ticket;
-        });
-        // Page-lifecycle hooks: force a reconnect on tab-becomes-visible and
-        // on network-back-online. Covers the mobile suspend / laptop sleep /
-        // network-handoff cases where the WS TCP dies silently and neither
-        // the browser's onclose nor the OS TCP keepalive notices for
-        // minutes to hours. Installed AFTER connect so we don't fight the
-        // initial connect race.
-        installLifecycleHooks(delivery);
+        } finally {
+            // Page-lifecycle hooks: force a reconnect on tab-becomes-visible and
+            // on network-back-online. Covers the mobile suspend / laptop sleep /
+            // network-handoff cases where the WS TCP dies silently and neither
+            // the browser's onclose nor the OS TCP keepalive notices for
+            // minutes to hours. Installed in `finally` after initial connect
+            // settles so we don't fight the initial connect race while still
+            // ensuring recovery if the initial connect times out or fails.
+            installLifecycleHooks(delivery);
+        }
     } catch (err) {
         console.error('[ws-delivery] Boot failed — /generate requests will hang or 400:', err?.message || err);
         try {

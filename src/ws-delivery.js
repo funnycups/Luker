@@ -299,6 +299,7 @@ export function createDeliveryServer({ httpServer, verifyTicket, path = '/api/ws
                 }
 
                 let deliveredTerminal = false;
+                let sentPersistedMeta = false;
                 let rawUnsub = null;
                 const cleanupSub = () => {
                     if (rawUnsub) {
@@ -318,6 +319,28 @@ export function createDeliveryServer({ httpServer, verifyTicket, path = '/api/ws
                     if (payload.type !== 'event') return;
                     const frame = eventToFrame(requestId, payload.entry, job);
                     if (!frame) return;
+                    if (frame.type === 'meta'
+                        && frame.meta?.persisted === true
+                        && (!frame.meta.generation_id || frame.meta.generation_id === job.id)) {
+                        sentPersistedMeta = true;
+                    }
+                    if (frame.type === 'end' && job.persisted && !sentPersistedMeta) {
+                        // A client that already received the final pre-persistence
+                        // `meta` frame and only missed `end` will resume past the
+                        // buffered `meta` entry. Refresh `meta.persisted` (without
+                        // `seq` so client-side seq dedup accepts it) before `end`
+                        // to prevent duplicate client writes.
+                        sendJson(ws, {
+                            type: 'meta',
+                            request_id: requestId,
+                            meta: {
+                                generation_id: job.id,
+                                persisted: true,
+                                status: 'completed',
+                            },
+                        });
+                        sentPersistedMeta = true;
+                    }
                     sendJson(ws, frame);
                     if (frame.type === 'end' || frame.type === 'error') {
                         deliveredTerminal = true;
@@ -355,7 +378,7 @@ export function createDeliveryServer({ httpServer, verifyTicket, path = '/api/ws
                             message: job.error || 'Generation failed',
                         });
                     } else {
-                        if (job.persisted) {
+                        if (job.persisted && !sentPersistedMeta) {
                             sendJson(ws, {
                                 type: 'meta',
                                 request_id: requestId,
