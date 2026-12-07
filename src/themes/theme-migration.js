@@ -63,8 +63,10 @@ const THEME_POWER_USER_KEYS = Object.freeze([
 
 /** @type {WeakMap<object, Set<string>>} */
 const migratedByEngine = new WeakMap();
-/** @type {WeakMap<object, Map<string, Promise<void>>>} */
+/** @type {WeakMap<object, Map<string, { promise: Promise<void>, gen: string }>>} */
 const inFlightByEngine = new WeakMap();
+/** @type {WeakMap<object, { global: number, byHandle: Map<string, number> }>} */
+const generationByEngine = new WeakMap();
 
 function isPlainObject(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -86,6 +88,20 @@ function getEngineInFlightMap(engine) {
         inFlightByEngine.set(engine, map);
     }
     return map;
+}
+
+function getEngineGenerationState(engine) {
+    let state = generationByEngine.get(engine);
+    if (!state) {
+        state = { global: 0, byHandle: new Map() };
+        generationByEngine.set(engine, state);
+    }
+    return state;
+}
+
+function getHandleGeneration(engine, handle) {
+    const state = getEngineGenerationState(engine);
+    return `${state.global}:${state.byHandle.get(handle) || 0}`;
 }
 
 export function stripCustomSuffix(name) {
@@ -116,7 +132,7 @@ function stripNameForContentCompare(doc) {
 
 async function findEquivalentCustomThemeName(namedDocRepo, handle, cleanBase, candidateDoc, existingNames) {
     const escapedBase = cleanBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pattern = new RegExp(`^${escapedBase} \\(Custom(?: \\d+)?\\)$`);
+    const pattern = new RegExp(`^${escapedBase} \\(Custom(?: \\d+)?\\)$`, 'i');
     const candidateComparable = stripNameForContentCompare(candidateDoc);
     const primaryCustomName = `${cleanBase} (Custom)`;
     const candidates = [...existingNames]
@@ -253,9 +269,6 @@ async function runMigrationForHandle(handle) {
             if (activeName && pu.theme_source !== 'builtin') {
                 const activeUserRead = await namedDocRepo.read(handle, 'themes', activeName);
                 if (activeUserRead.exists && !activeUserRead.valid) {
-                    if (settingsChanged) {
-                        await settingsRepo.save(handle, settingsDoc);
-                    }
                     return false;
                 }
                 activeUserDoc = activeUserRead.exists && isPlainObject(activeUserRead.value)
@@ -327,24 +340,33 @@ export async function ensureLegacyThemesMigrated(handle) {
     }
     const engine = getStorageEngine();
     const migrated = getEngineMigratedSet(engine);
-    if (migrated.has(handle)) {
-        return;
-    }
     const inFlight = getEngineInFlightMap(engine);
-    let task = inFlight.get(handle);
-    if (!task) {
-        task = runMigrationForHandle(handle)
-            .then((completed) => {
-                if (completed) {
-                    migrated.add(handle);
-                }
-            })
-            .finally(() => {
-                inFlight.delete(handle);
-            });
-        inFlight.set(handle, task);
+
+    while (!migrated.has(handle)) {
+        let entry = inFlight.get(handle);
+        if (!entry) {
+            const startGen = getHandleGeneration(engine, handle);
+            const promise = runMigrationForHandle(handle)
+                .then((completed) => {
+                    if (completed && getHandleGeneration(engine, handle) === startGen) {
+                        migrated.add(handle);
+                    }
+                })
+                .finally(() => {
+                    if (inFlight.get(handle) === entry) {
+                        inFlight.delete(handle);
+                    }
+                });
+            entry = { promise, gen: startGen };
+            inFlight.set(handle, entry);
+        }
+        await entry.promise;
+        // If no invalidation happened while the task ran, stop here even when
+        // migration returned false (e.g. corrupt JSON) to avoid spinning.
+        if (getHandleGeneration(engine, handle) === entry.gen) {
+            return;
+        }
     }
-    await task;
 }
 
 /**
@@ -357,14 +379,15 @@ export function invalidateLegacyThemeMigration(handle) {
         return;
     }
     const engine = getStorageEngine();
+    const genState = getEngineGenerationState(engine);
     const migrated = migratedByEngine.get(engine);
-    if (!migrated) {
-        return;
-    }
     if (handle) {
-        migrated.delete(handle);
+        genState.byHandle.set(handle, (genState.byHandle.get(handle) || 0) + 1);
+        migrated?.delete(handle);
     } else {
-        migrated.clear();
+        genState.global += 1;
+        genState.byHandle.clear();
+        migrated?.clear();
     }
 }
 

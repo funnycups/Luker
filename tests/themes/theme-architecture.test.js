@@ -613,6 +613,53 @@ describe.each(ENDPOINT_HARNESSES)('Theme API built-in hosting, patch, and legacy
             .send({ name: 'Lens' })
             .expect(403)
             .expect(({ body }) => expect(body.code).toBe('builtin_theme_readonly'));
+
+        // Stale power_user.theme_source = 'user' falls back cleanly to built-in Lens in /api/settings/bootstrap
+        await getSettingsRepo().save(harness.handle, {
+            power_user: { theme: 'Lens', theme_source: 'user' },
+        });
+        const bootFallback = await request(harness.server)
+            .post('/api/settings/bootstrap')
+            .send({})
+            .expect(200);
+        const fallbackLens = bootFallback.body.themes.filter(t => t.name === 'Lens');
+        expect(fallbackLens).toHaveLength(1);
+        expect(fallbackLens[0].source).toBe('builtin');
+        expect(fallbackLens[0].builtin).toBe(true);
+        expect(fallbackLens[0].builtin_stylesheet).toBe('css/themes/lens.css');
+        expect(fallbackLens[0]._summary).toBeUndefined();
+    });
+
+    test('user theme reads strip dirty internal metadata fields on /api/themes/get and /api/settings/get', async () => {
+        await getNamedDocRepo().save(harness.handle, 'themes', 'DirtyUserTheme', {
+            name: 'DirtyUserTheme',
+            custom_css: 'body { color: orange; }',
+            builtin: true,
+            builtin_stylesheet: 'css/themes/lens.css',
+            source: 'builtin',
+            _summary: true,
+        });
+        await getSettingsRepo().save(harness.handle, { power_user: { theme: 'DirtyUserTheme' } });
+
+        const getRes = await request(harness.server)
+            .get('/api/themes/get')
+            .query({ account: harness.handle, name: 'DirtyUserTheme' })
+            .expect(200);
+        expect(getRes.body.custom_css).toBe('body { color: orange; }');
+        expect(getRes.body.builtin).toBeUndefined();
+        expect(getRes.body.builtin_stylesheet).toBeUndefined();
+        expect(getRes.body.source).toBeUndefined();
+        expect(getRes.body._summary).toBeUndefined();
+
+        const settingsRes = await request(harness.server)
+            .post('/api/settings/get')
+            .send({})
+            .expect(200);
+        const dirtyEntry = settingsRes.body.themes.find(t => t.name === 'DirtyUserTheme');
+        expect(dirtyEntry).toEqual({
+            name: 'DirtyUserTheme',
+            custom_css: 'body { color: orange; }',
+        });
     });
 
     test('historically seeded allowlist protects newly added built-ins and stripInternalThemeFields removes all internal metadata', () => {
@@ -690,6 +737,75 @@ describe.each(ENDPOINT_HARNESSES)('Theme API built-in hosting, patch, and legacy
         await ensureLegacyThemesMigrated(harness.handle);
         expect((await getSettingsRepo().get(harness.handle)).power_user.theme).toBe('Dark Lite (Custom 2)');
         expect(await getNamedDocRepo().get(harness.handle, 'themes', 'Dark Lite (Custom 3)')).toBeNull();
+
+        // Case-insensitive match reuses an existing "(custom)" variant instead of duplicating it
+        const azureBuiltin = stripInternalThemeFields(getBuiltinTheme('Azure'));
+        await getNamedDocRepo().save(harness.handle, 'themes', 'Azure (custom)', {
+            ...azureBuiltin,
+            name: 'Azure (custom)',
+            custom_css: '#chat { border: 1px solid indigo; }',
+            chat_width: 62,
+        });
+        await getSettingsRepo().save(harness.handle, {
+            power_user: {
+                theme: 'Azure',
+                custom_css: '#chat { border: 1px solid indigo; }',
+                chat_width: 62,
+            },
+        });
+        invalidateLegacyThemeMigration(harness.handle);
+        await ensureLegacyThemesMigrated(harness.handle);
+        expect((await getSettingsRepo().get(harness.handle)).power_user.theme).toBe('Azure (custom)');
+        const azureNames = (await getNamedDocRepo().list(harness.handle, 'themes'))
+            .map(e => e.key.name)
+            .filter(n => n.toLowerCase().startsWith('azure'));
+        expect(azureNames).toEqual(['Azure (custom)']);
+    });
+
+    test('invalidation arriving while migration is in flight prevents stale memoization and re-runs migration', async () => {
+        await getSettingsRepo().save(harness.handle, { power_user: { theme: 'Lens' } });
+        const settingsRepo = getSettingsRepo();
+        const origRead = settingsRepo.read.bind(settingsRepo);
+        let releaseFirstRead;
+        let firstReadStarted;
+        const firstReadReady = new Promise((resolve) => { firstReadStarted = resolve; });
+        const firstReadGate = new Promise((resolve) => { releaseFirstRead = resolve; });
+        let intercepted = false;
+
+        const readSpy = jest.spyOn(settingsRepo, 'read').mockImplementation(async (...args) => {
+            const result = await origRead(...args);
+            if (!intercepted && args[0] === harness.handle) {
+                intercepted = true;
+                firstReadStarted();
+                await firstReadGate;
+            }
+            return result;
+        });
+
+        try {
+            const firstMigration = ensureLegacyThemesMigrated(harness.handle);
+            await firstReadReady;
+
+            // Simulate sync writing legacy settings and invalidating while firstMigration is still running
+            await settingsRepo.save(harness.handle, {
+                power_user: {
+                    theme: 'Dark Lite',
+                    custom_css: '#chat { border: 2px solid violet; }',
+                },
+            });
+            invalidateLegacyThemeMigration(harness.handle);
+
+            // A concurrent request arriving after invalidation must observe migrated state, not stale completion
+            const secondMigration = ensureLegacyThemesMigrated(harness.handle);
+            releaseFirstRead();
+            await Promise.all([firstMigration, secondMigration]);
+
+            const after = await settingsRepo.get(harness.handle);
+            expect(after.power_user.theme).toBe('Dark Lite (Custom)');
+            expect(Object.prototype.hasOwnProperty.call(after.power_user, 'custom_css')).toBe(false);
+        } finally {
+            readSpy.mockRestore();
+        }
     });
 
     test('sync afterReconcile hook invalidates memoized legacy migration cache when settings.json or themes/* changes', async () => {
@@ -835,8 +951,6 @@ describe('Client theme-manager proxy, lazy loading, stylesheet order, and indepe
             isDirty: true,
         });
         expect(JSON.parse(JSON.stringify(powerUser))).toEqual({ theme: 'Lens', chat_width: 55 });
-
-        await manager.flushPendingPatch();
         expect(manager.getCachedTheme('ExternalA', 'user').custom_css).toBe('body { color: blue; }');
     });
 

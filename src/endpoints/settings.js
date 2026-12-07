@@ -13,7 +13,7 @@ import { applyJsonPatch } from '../storage/repositories/json-patch.js';
 import { ConflictError, NotFoundError, PatchTestFailedError, PatchMissingParentError, StorageReadOnlyError, UnsupportedPatchOpError } from '../storage/errors.js';
 import { buildSettingsFieldStructure, decodeResourcePointer } from '../../public/scripts/util/resource-fields.js';
 import { resolveJsonResourceRepresentation, sendPrivateRepresentation, sendResourceReadError } from '../http-resource-cache.js';
-import { getBuiltinTheme, isBuiltinThemeName, listBuiltinThemeNames, listBuiltinThemes } from '../themes/builtin-themes.js';
+import { getBuiltinTheme, isBuiltinThemeName, listBuiltinThemeNames, listBuiltinThemes, stripInternalThemeFields } from '../themes/builtin-themes.js';
 import { ensureLegacyThemesMigrated, invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
 
 const ENABLE_EXTENSIONS = !!getConfigValue('extensions.enabled', true, 'boolean');
@@ -202,14 +202,15 @@ async function loadThemesForSettings(handle, { includeContents = true, selectedT
         const combined = [];
         for (const userTheme of userThemes) {
             if (userTheme?.name) {
+                const cleanUserTheme = stripInternalThemeFields(userTheme);
                 userNameSet.add(userTheme.name);
                 // Preserve exact user doc shape when non-colliding (legacy callers
                 // expect unmodified user docs), while tagging colliding entries so
                 // consumers can distinguish user vs built-in explicitly.
                 if (builtinSet.has(userTheme.name)) {
-                    combined.push({ ...userTheme, source: 'user', builtin: false });
+                    combined.push({ ...cleanUserTheme, source: 'user', builtin: false });
                 } else {
-                    combined.push(userTheme);
+                    combined.push(cleanUserTheme);
                 }
             }
         }
@@ -243,24 +244,34 @@ async function loadThemesForSettings(handle, { includeContents = true, selectedT
     let selectedDoc = null;
     let resolvedSelectedSource = null;
     if (typeof selectedThemeName === 'string' && selectedThemeName) {
-        const wantUser = normalizedSource === 'user'
-            || (!normalizedSource && userNameSet.has(selectedThemeName));
-        const wantBuiltin = normalizedSource === 'builtin'
-            || (!normalizedSource && !wantUser && isBuiltinThemeName(selectedThemeName));
+        // Honor explicit theme_source first, and fall back to the remaining
+        // source when a formerly colliding copy no longer exists.
+        const candidateSources = normalizedSource === 'builtin'
+            ? ['builtin', 'user']
+            : ['user', 'builtin'];
 
-        if (wantUser && userNameSet.has(selectedThemeName)) {
-            const readResult = await getNamedDocRepo().read(handle, 'themes', selectedThemeName);
-            const raw = readResult.exists && readResult.valid ? readResult.value : null;
-            if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-                const stamped = typeof raw.name === 'string' && raw.name ? raw : { ...raw, name: selectedThemeName };
-                selectedDoc = { ...stamped, source: 'user', builtin: false };
-                resolvedSelectedSource = 'user';
-            }
-        } else if (wantBuiltin && isBuiltinThemeName(selectedThemeName)) {
-            const builtin = getBuiltinTheme(selectedThemeName);
-            if (builtin) {
-                selectedDoc = { ...builtin, source: 'builtin', builtin: true };
-                resolvedSelectedSource = 'builtin';
+        for (const candidateSource of candidateSources) {
+            if (candidateSource === 'user' && userNameSet.has(selectedThemeName)) {
+                const readResult = await getNamedDocRepo().read(handle, 'themes', selectedThemeName);
+                if (readResult.exists && !readResult.valid) {
+                    // Do not silently hide a corrupt user theme behind a built-in one.
+                    break;
+                }
+                const raw = readResult.exists && readResult.valid ? readResult.value : null;
+                if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+                    const clean = stripInternalThemeFields(raw);
+                    const stamped = typeof clean.name === 'string' && clean.name ? clean : { ...clean, name: selectedThemeName };
+                    selectedDoc = { ...stamped, source: 'user', builtin: false };
+                    resolvedSelectedSource = 'user';
+                    break;
+                }
+            } else if (candidateSource === 'builtin' && isBuiltinThemeName(selectedThemeName)) {
+                const builtin = getBuiltinTheme(selectedThemeName);
+                if (builtin) {
+                    selectedDoc = { ...builtin, source: 'builtin', builtin: true };
+                    resolvedSelectedSource = 'builtin';
+                    break;
+                }
             }
         }
     }

@@ -92,10 +92,23 @@ router.get('/get', async (request, response) => {
                     status: 422,
                 });
             }
+            const rawDoc = result.value;
+            const hasDirtyInternalFields = Boolean(
+                rawDoc
+                && typeof rawDoc === 'object'
+                && !Array.isArray(rawDoc)
+                && (
+                    Object.prototype.hasOwnProperty.call(rawDoc, 'builtin')
+                    || Object.prototype.hasOwnProperty.call(rawDoc, 'builtin_stylesheet')
+                    || Object.prototype.hasOwnProperty.call(rawDoc, 'source')
+                    || Object.prototype.hasOwnProperty.call(rawDoc, '_summary')
+                ),
+            );
+            const responseValue = hasDirtyInternalFields ? stripInternalThemeFields(rawDoc) : rawDoc;
             return sendJsonResource(request, response, {
                 resource: `themes:${name}`,
-                value: result.value,
-                cacheEntry: result.cacheEntry,
+                value: responseValue,
+                cacheEntry: hasDirtyInternalFields ? null : result.cacheEntry,
             });
         }
 
