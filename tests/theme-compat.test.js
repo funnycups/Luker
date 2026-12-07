@@ -31,7 +31,7 @@ function createJsonResponse(body, { status = 200, etag = '' } = {}) {
     };
 }
 
-describe('Phase 1 theme backward compatibility: sparse import, drafts, coexistence & resource reads', () => {
+describe('Theme backward compatibility: sparse import, drafts, coexistence & resource reads', () => {
     const origFetch = globalThis.fetch;
 
     beforeEach(() => {
@@ -217,7 +217,6 @@ describe('Phase 1 theme backward compatibility: sparse import, drafts, coexisten
             draftCss: '/* unsaved user edit */',
             isDirty: true,
         });
-        await manager.flushPendingPatch();
         expect(manager.getCachedTheme('Lens', 'user').custom_css).toBe('/* user lens disk master */');
 
         // Discard restores base CSS; explicit registerSavedTheme commits and clears draft
@@ -263,6 +262,27 @@ describe('Phase 1 theme backward compatibility: sparse import, drafts, coexisten
         expect(snapshot.builtin).toBeUndefined();
         expect(snapshot.source).toBeUndefined();
 
+        // Explicit cleared palettes in baseFields are not resurrected from user sourceTheme
+        const userWithPalettes = {
+            name: 'PaletteUser',
+            source: 'user',
+            builtin: false,
+            custom_css: 'body{}',
+            palettes: {
+                default: 'a',
+                items: [
+                    { id: 'a', label: 'A', title: 'A' },
+                    { id: 'b', label: 'B', title: 'B' },
+                ],
+            },
+        };
+        const clearedSnapshot = await manager.buildIndependentThemeSnapshot({
+            name: 'PaletteUser (Copy)',
+            baseFields: { palettes: undefined },
+            sourceTheme: userWithPalettes,
+        });
+        expect(clearedSnapshot.palettes).toBeUndefined();
+
         // Deleting user Lens reveals built-in Lens without collision, collapsing themeKey back to 'Lens'
         manager.removeDeletedTheme('Lens', 'user');
         expect(manager.hasNameCollision('Lens')).toBe(false);
@@ -306,10 +326,13 @@ describe('Phase 1 theme backward compatibility: sparse import, drafts, coexisten
                 return createJsonResponse(activeSettings[key], { etag: `W/"${key}"` });
             }
             if (parsed.pathname === '/api/themes/list') {
+                const builtinList = Object.keys(builtinDocs).sort((a, b) => a.localeCompare(b));
+                const userList = Object.keys(userDocs).sort((a, b) => a.localeCompare(b));
+                const allNames = [...new Set([...builtinList, ...userList])].sort((a, b) => a.localeCompare(b));
                 return createJsonResponse({
-                    names: ['Azure', 'Lens', 'MyTheme'],
-                    builtin: ['Azure', 'Lens'],
-                    user: ['Lens', 'MyTheme'],
+                    names: allNames,
+                    builtin: builtinList,
+                    user: userList,
                 });
             }
             if (parsed.pathname === '/api/themes/get') {
@@ -367,5 +390,21 @@ describe('Phase 1 theme backward compatibility: sparse import, drafts, coexisten
         const fullEnv = await loadSettingsEnvelope({ bootstrap: false });
         expect(fullEnv.themes).toHaveLength(4);
         expect(fullEnv.active_theme).toMatchObject({ name: 'Lens', source: 'user', builtin: false, custom_css: '/* user lens */' });
+
+        // 4. loadSettingsEnvelope({ bootstrap: true }) falls back to built-in Lens when stale theme_source === 'user' no longer exists
+        delete userDocs.Lens;
+        activeSettings = { main_api: 'openai', power_user: { theme: 'Lens', theme_source: 'user' } };
+        resetResourceReads();
+        const fallbackEnv = await loadSettingsEnvelope({ bootstrap: true });
+        expect(fallbackEnv.active_theme).toMatchObject({
+            name: 'Lens',
+            source: 'builtin',
+            builtin: true,
+            builtin_stylesheet: 'css/themes/lens.css',
+        });
+        const fallbackLens = fallbackEnv.themes.filter((t) => t.name === 'Lens');
+        expect(fallbackLens).toHaveLength(1);
+        expect(fallbackLens[0]._summary).toBeUndefined();
+        expect(fallbackLens[0].source).toBe('builtin');
     });
 });

@@ -443,11 +443,6 @@ export function createThemeManager({
         invalidateReads();
     }
 
-    function flushPendingPatch() {
-        // Automatic 300ms disk patching is abolished; user themes save explicitly via Update Theme.
-        return Promise.resolve();
-    }
-
     function installPowerUserProxies(powerUserObj) {
         if (!powerUserObj || typeof powerUserObj !== 'object') {
             return;
@@ -640,7 +635,12 @@ export function createThemeManager({
         }
         snapshot.custom_css = resolvedCss;
 
-        const normalizedPalettes = normalizePalettes(baseFields?.palettes ?? sourceTheme?.palettes);
+        const hasBasePalettes = isPlainObject(baseFields)
+            && Object.prototype.hasOwnProperty.call(baseFields, 'palettes');
+        const rawPalettes = sourceTheme?.builtin
+            ? sourceTheme.palettes
+            : (hasBasePalettes ? baseFields.palettes : sourceTheme?.palettes);
+        const normalizedPalettes = normalizePalettes(rawPalettes);
         if (normalizedPalettes) {
             snapshot.palettes = cloneJson(normalizedPalettes);
         } else {
@@ -672,7 +672,6 @@ export function createThemeManager({
         hasUnsavedCustomCssDraft,
         registerSavedTheme,
         removeDeletedTheme,
-        flushPendingPatch,
         installPowerUserProxies,
         applyCustomStyleTag,
         mountBuiltinStylesheet,

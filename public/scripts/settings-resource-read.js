@@ -132,7 +132,27 @@ export async function loadSettingsEnvelope({ bootstrap = false, signal } = {}) {
                 selectedThemeName
                     ? readThemeDocument(selectedThemeName, { source: selectedThemeSource, signal })
                     : Promise.resolve(null),
-            ]).then(([directory, activeTheme]) => ({ directory, activeTheme }))
+            ]).then(async ([directory, initialTheme]) => {
+                let activeTheme = initialTheme;
+                if (!activeTheme && selectedThemeName && selectedThemeSource) {
+                    const builtinList = Array.isArray(directory?.builtin) ? directory.builtin : [];
+                    const builtinSet = new Set(builtinList);
+                    const userList = Array.isArray(directory?.user)
+                        ? directory.user
+                        : (Array.isArray(directory?.names) ? directory.names.filter(n => !builtinSet.has(n)) : []);
+                    const hasRequested = selectedThemeSource === 'user'
+                        ? userList.includes(selectedThemeName)
+                        : builtinSet.has(selectedThemeName);
+                    const fallbackSource = selectedThemeSource === 'user' ? 'builtin' : 'user';
+                    const hasFallback = fallbackSource === 'builtin'
+                        ? builtinSet.has(selectedThemeName)
+                        : userList.includes(selectedThemeName);
+                    if (!hasRequested && hasFallback) {
+                        activeTheme = await readThemeDocument(selectedThemeName, { source: fallbackSource, signal });
+                    }
+                }
+                return { directory, activeTheme };
+            })
             : listThemeDirectory({ signal }).then(async (directory) => ({
                 directory,
                 themes: await loadAllThemeDocuments(directory, { signal }),

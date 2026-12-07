@@ -408,11 +408,16 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     expect(derivedOnDisk.custom_css.length).toBeGreaterThan(10000);
 
     // Edit Custom CSS via real CodeMirror input -> stays as an unsaved local draft until explicitly saved
+    const requestedUrls = [];
+    const trackRequest = (req) => requestedUrls.push(req.url());
+    page.on('request', trackRequest);
     const markerRule = '\n/* e2e-marker */ #send_form { --e2e-theme-patch: 42px; }';
     const currentCss = await readCodeEditorText(customCssEditor);
     await replaceCodeEditorText(page, customCssEditor, currentCss + markerRule);
     await page.waitForTimeout(500);
+    page.off('request', trackRequest);
 
+    expect(requestedUrls.filter((url) => url.includes('/api/themes/patch'))).toEqual([]);
     await expect(page.locator('#customCSS_draft_notice')).toBeVisible();
     const unpatchedOnDisk = JSON.parse(fs.readFileSync(derivedPath, 'utf8'));
     expect(unpatchedOnDisk.custom_css).not.toContain('--e2e-theme-patch: 42px;');

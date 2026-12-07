@@ -545,7 +545,7 @@ const customCssEditorController = {
             theme: 'auto',
             ariaLabel: t`Custom CSS`,
             onChange: (next) => {
-                if (themeManager.isActiveThemeBuiltin()) {
+                if (!themeManager.getActiveTheme() || themeManager.isActiveThemeBuiltin()) {
                     return;
                 }
                 this.value = next;
@@ -606,7 +606,7 @@ const customCssEditorController = {
 };
 
 function openCustomCssMaximizeModal() {
-    if (themeManager.isActiveThemeBuiltin()) {
+    if (!themeManager.getActiveTheme() || themeManager.isActiveThemeBuiltin()) {
         return;
     }
     const wrapper = document.createElement('div');
@@ -638,7 +638,7 @@ function openCustomCssMaximizeModal() {
                 ariaLabel: t`Custom CSS`,
                 signal: controller.signal,
                 onChange: (next) => {
-                    if (themeManager.isActiveThemeBuiltin()) {
+                    if (!themeManager.getActiveTheme() || themeManager.isActiveThemeBuiltin()) {
                         return;
                     }
                     customCssEditorController.value = next;
@@ -671,8 +671,8 @@ const themeManager = createThemeManager({
         const next = String(cssText ?? '');
         if (!options?.builtinSessionOverlay) {
             customCssEditorController.setValue(next, { resetHistory: Boolean(options?.resetHistory) });
+            themeManager.applyCustomStyleTag(next);
         }
-        themeManager.applyCustomStyleTag(next);
         refreshComposerDraftLayout();
         syncIosSystemBarsColor();
     },
@@ -2362,22 +2362,27 @@ function applyThemeColor(type) {
 }
 
 function syncThemeActionControls() {
+    const activeTheme = themeManager.getActiveTheme();
     const builtin = themeManager.isActiveThemeBuiltin();
+    const editable = Boolean(activeTheme) && !builtin;
     $('#ui-preset-update-button')
-        .toggleClass('disabled', builtin)
-        .attr('aria-disabled', String(builtin));
+        .toggleClass('disabled', !editable)
+        .attr('aria-disabled', String(!editable));
     $('#ui-preset-delete-button')
-        .toggleClass('disabled', builtin)
-        .attr('aria-disabled', String(builtin));
+        .toggleClass('disabled', !editable)
+        .attr('aria-disabled', String(!editable));
     $('#customCSS_builtin_notice').toggleClass('displayNone', !builtin);
-    customCssEditorController.setReadOnly(builtin);
-    $('#customCSS_maximize').toggleClass('displayNone', builtin);
+    customCssEditorController.setReadOnly(!editable);
+    $('#customCSS_maximize').toggleClass('displayNone', !editable);
     renderCustomCssDraftNotice();
 }
 
 function applyCustomCSS() {
     const cssText = power_user.custom_css;
-    customCssEditorController.setValue(cssText, { resetHistory: true });
+    const editorCss = themeManager.isActiveThemeBuiltin()
+        ? themeManager.getActiveThemeBaseCss()
+        : cssText;
+    customCssEditorController.setValue(editorCss, { resetHistory: true });
     themeManager.applyCustomStyleTag(cssText);
     refreshComposerDraftLayout();
     syncThemeActionControls();
@@ -2986,17 +2991,33 @@ export async function loadPowerUserSettings(settings, data) {
     }
 
     themeManager.hydrateFromSettingsData(data);
-    const activeTheme = power_user.theme
-        ? await themeManager.ensureThemeLoaded(power_user.theme, { source: power_user.theme_source })
-        : null;
+    let activeTheme = null;
+    if (power_user.theme) {
+        const requestedSource = power_user.theme_source;
+        activeTheme = await themeManager.ensureThemeLoaded(power_user.theme, { source: requestedSource });
+        if (!activeTheme && requestedSource && !themeManager.hasTheme(power_user.theme, requestedSource)) {
+            const fallbackSource = requestedSource === 'user' ? 'builtin' : 'user';
+            if (themeManager.hasTheme(power_user.theme, fallbackSource)) {
+                activeTheme = await themeManager.ensureThemeLoaded(power_user.theme, { source: fallbackSource });
+            }
+        }
+    }
     themeManager.setActiveTheme(activeTheme);
     if (activeTheme) {
+        const prevThemeSource = power_user.theme_source;
         syncThemeSourceSetting(activeTheme.name, activeTheme.source);
+        if (power_user.theme_source !== prevThemeSource) {
+            saveSettingsDebounced();
+        }
         if (activeTheme.builtin && activeTheme.builtin_stylesheet) {
             await themeManager.mountBuiltinStylesheet(activeTheme.builtin_stylesheet);
         }
     } else if (power_user.theme) {
+        const hadThemeSource = Object.hasOwn(power_user, 'theme_source');
         delete power_user.theme_source;
+        if (hadThemeSource) {
+            saveSettingsDebounced();
+        }
         toastr.warning(
             t`Theme "${power_user.theme}" was not found. If you use cross-device sync, check that the "Themes" category is enabled.`,
             t`Theme not found`,
@@ -3885,25 +3906,27 @@ async function updateTheme() {
         toastr.info(t`Built-in themes are read-only. Create an editable copy to save changes.`);
         return;
     }
-    const activeName = themeManager.getActiveTheme()?.name || power_user.theme;
+    const activeName = themeManager.getActiveTheme()?.name;
     if (!activeName) {
         toastr.info(t`No theme selected.`);
         return;
     }
-    await saveTheme(activeName, undefined, { source: 'user' });
-    toastr.success(t`Theme saved.`);
+    const saved = await saveTheme(activeName, undefined, { source: 'user' });
+    if (saved) {
+        toastr.success(t`Theme saved.`);
+    }
 }
 
 async function deleteTheme() {
-    const themeName = themeManager.getActiveTheme()?.name || power_user.theme;
-
-    if (!themeName) {
-        toastr.info(t`No theme selected.`);
+    if (themeManager.isActiveThemeBuiltin()) {
+        toastr.info(t`Built-in themes cannot be deleted.`);
         return;
     }
 
-    if (themeManager.isActiveThemeBuiltin()) {
-        toastr.info(t`Built-in themes cannot be deleted.`);
+    const themeName = themeManager.getActiveTheme()?.name;
+
+    if (!themeName) {
+        toastr.info(t`No theme selected.`);
         return;
     }
 
