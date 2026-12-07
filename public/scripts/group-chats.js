@@ -121,6 +121,14 @@ import { accountStorage } from './util/AccountStorage.js';
 import { showUndoToast } from './undo-toast.js';
 import { compressRequest } from './request-compression.js';
 import { fetchMediaDeletionCandidates, deleteMediaFiles, promptMediaDeletion, notifyMediaDeleteResult } from './media-deletion-dialog.js';
+import { getChatOpHeaders } from './chat-timeline/op-reason.js';
+
+function getMergedGroupChatWriteHeaders(opHeaders = null) {
+    return {
+        ...getRequestHeaders(),
+        ...(opHeaders ?? getChatOpHeaders()),
+    };
+}
 
 export {
     selected_group,
@@ -787,6 +795,7 @@ async function saveGroupChatInternal(groupId, shouldSaveGroup, force = false, re
     // rationale. Consumed once per save; the recursive retry below re-runs
     // saveGroupChatInternal which consumes its own marker if a fresh 409
     // sets one.
+    const opHeaders = getChatOpHeaders();
     const forceRecovery = consumePendingForceOverwrite(target);
     const effectiveForce = force || Boolean(forceRecovery);
     const previousMessages = getChatMessageSnapshot(target);
@@ -809,7 +818,7 @@ async function saveGroupChatInternal(groupId, shouldSaveGroup, force = false, re
             seedChatMessageSnapshot(target, messagesSnapshot, { takeOwnership: true });
             response = await fetch('/api/chats/group/patch', {
                 method: 'POST',
-                headers: getRequestHeaders(),
+                headers: getMergedGroupChatWriteHeaders(opHeaders),
                 body: JSON.stringify({
                     id: chatId,
                     operations,
@@ -832,7 +841,7 @@ async function saveGroupChatInternal(groupId, shouldSaveGroup, force = false, re
                 requestSummary = { endpoint: 'chats/group/meta/patch', opSummary: opPreview };
                 response = await fetch('/api/chats/group/meta/patch', {
                     method: 'POST',
-                    headers: getRequestHeaders(),
+                    headers: getMergedGroupChatWriteHeaders(opHeaders),
                     body: JSON.stringify({
                         id: chatId,
                         operations: metadataOperations,
@@ -858,7 +867,7 @@ async function saveGroupChatInternal(groupId, shouldSaveGroup, force = false, re
         seedChatMessageSnapshot(target, messagesSnapshot, { takeOwnership: true });
         response = await fetch('/api/chats/group/save', {
             method: 'POST',
-            headers: getRequestHeaders(),
+            headers: getMergedGroupChatWriteHeaders(opHeaders),
             body: JSON.stringify({ id: chatId, chat: [chatHeader, ...messagesSnapshot], force: effectiveForce }),
         });
     }
@@ -2689,7 +2698,7 @@ export async function saveGroupBookmarkChat(groupId, name, metadata, mesId, chat
 
     const saveChatRequest = await compressRequest({
         method: 'POST',
-        headers: getRequestHeaders(),
+        headers: getMergedGroupChatWriteHeaders(),
         body: JSON.stringify({ id: name, chat: [chatHeader, ...trimmedChat] }),
     });
     const response = await fetch('/api/chats/group/save', saveChatRequest);

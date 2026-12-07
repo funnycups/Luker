@@ -15,7 +15,13 @@ import {
     ChatValidationError,
     classifyChatPatchError,
 } from './errors.js';
-import { isChatIntegrityCheckEnabled, scheduleChatBackup } from './backups.js';
+import { isChatBackupEnabled, isChatIntegrityCheckEnabled, scheduleChatBackup } from './backups.js';
+import { EVENT_NAMES, serverEvents } from '../server-events.js';
+import {
+    isTimelineBackupActive,
+    preloadUserPolicy,
+    scheduleTimelineSnapshot,
+} from './timeline/index.js';
 import {
     formatChatExport,
     parseCharacterJsonImport,
@@ -47,6 +53,235 @@ import {
 
 const LAST_GENERATION_ID_TTL_MS = 60_000;
 const lastChatGenerationIdByPath = new Map();
+const MAX_GROUP_FAMILY_CACHE = 2000;
+const groupFamilyCache = new Map();
+
+function setGroupFamilyCache(handle, chatName, familyKey) {
+    if (!handle || !chatName || !familyKey) {
+        return;
+    }
+    const key = `${handle}::${chatName}`;
+    if (groupFamilyCache.size >= MAX_GROUP_FAMILY_CACHE && !groupFamilyCache.has(key)) {
+        const oldestKey = groupFamilyCache.keys().next().value;
+        if (oldestKey !== undefined) {
+            groupFamilyCache.delete(oldestKey);
+        }
+    }
+    groupFamilyCache.set(key, familyKey);
+}
+
+/**
+ * 解析聊天所属家族标识（单聊取 charDir，群聊反查所属父群组 ID）。
+ * @param {{ handle: string }} owner
+ * @param {{ isGroup: boolean, charDir?: string, name?: string, groupId?: string, parentGroupId?: string, indexOverrides?: { group?: string } }} targetMeta
+ * @param {object | null} [header]
+ * @returns {Promise<string>}
+ */
+export async function resolveFamilyKey(owner, targetMeta, header = null) {
+    if (!targetMeta?.isGroup) {
+        return String(targetMeta?.charDir || '');
+    }
+    const handle = resolveHandle(owner);
+    const chatName = String(targetMeta?.name || targetMeta?.groupId || '').trim();
+    const explicitGroup = String(targetMeta?.parentGroupId || targetMeta?.indexOverrides?.group || '').trim();
+    if (explicitGroup) {
+        setGroupFamilyCache(handle, chatName, explicitGroup);
+        return explicitGroup;
+    }
+
+    const cacheKey = `${handle}::${chatName}`;
+    const cached = groupFamilyCache.get(cacheKey);
+    if (cached) {
+        return cached;
+    }
+
+    const mainChat = String(header?.chat_metadata?.main_chat || '').trim();
+    try {
+        const groupRepo = getGroupRepo();
+        const groupRefs = await groupRepo.list(handle);
+        for (const ref of groupRefs) {
+            const id = ref?.key?.id;
+            if (!id) continue;
+            const groupData = await groupRepo.get(handle, id);
+            if (!groupData) continue;
+            const chats = Array.isArray(groupData.chats) ? groupData.chats.map(c => String(c || '')) : [];
+            if ((chatName && (chats.includes(chatName) || String(groupData.chat_id || '') === chatName))
+                || (mainChat && (chats.includes(mainChat) || String(groupData.chat_id || '') === mainChat))) {
+                const resolvedGroupId = String(groupData.id || id);
+                setGroupFamilyCache(handle, chatName, resolvedGroupId);
+                return resolvedGroupId;
+            }
+        }
+    } catch (err) {
+        console.warn('resolveFamilyKey: GroupRepo lookup failed:', err);
+    }
+
+    return mainChat || chatName;
+}
+
+/**
+ * 读取指定聊天的全部命名空间 sidecar 状态。
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {object} targetOrMeta
+ * @returns {Promise<Record<string, object>>}
+ */
+export async function loadAllChatSidecars(owner, targetOrMeta) {
+    const resolved = targetOrMeta?.repoOptions ? targetOrMeta : resolveChatTarget(owner, targetOrMeta);
+    const repo = getChatRepo();
+    const namespaces = await repo.listStateNamespaces(
+        resolved.handle,
+        resolved.charDir,
+        resolved.name,
+        resolved.repoOptions,
+    );
+    if (!Array.isArray(namespaces) || namespaces.length === 0) {
+        return {};
+    }
+    const batch = await repo.getStateBatch(
+        resolved.handle,
+        resolved.charDir,
+        resolved.name,
+        namespaces,
+        resolved.repoOptions,
+    );
+    const sidecars = {};
+    for (const [ns, doc] of Object.entries(batch || {})) {
+        if (doc !== null && doc !== undefined) {
+            sidecars[ns] = doc;
+        }
+    }
+    return sidecars;
+}
+
+function recordMetadataPointer(segs, changedMetaKeys, changedMetaSubKeys, wholeKeyTainted) {
+    const topKey = segs[0];
+    if (!topKey) {
+        return;
+    }
+    changedMetaKeys.add(topKey);
+    if (segs.length === 1) {
+        wholeKeyTainted.add(topKey);
+        delete changedMetaSubKeys[topKey];
+        return;
+    }
+    if (segs.length >= 2 && segs[1] && !wholeKeyTainted.has(topKey)) {
+        if (!Array.isArray(changedMetaSubKeys[topKey])) {
+            changedMetaSubKeys[topKey] = [];
+        }
+        if (!changedMetaSubKeys[topKey].includes(segs[1])) {
+            changedMetaSubKeys[topKey].push(segs[1]);
+        }
+    }
+}
+
+export function extractPatchMutationHint(operations, chatMetadata = {}) {
+    const changedIndices = new Set();
+    const initialMetaKeys = _.isObjectLike(chatMetadata) && !Array.isArray(chatMetadata)
+        ? Object.keys(chatMetadata)
+        : [];
+    const changedMetaKeys = new Set(initialMetaKeys);
+    // patchMessages 顶层传入的 chatMetadata 会整键浅合并覆盖对应顶层键，必须标记整键污染，禁止仅传子键提示
+    const wholeKeyTainted = new Set(initialMetaKeys);
+    const changedMetaSubKeys = {};
+    let removedCount = 0;
+    let hasDocumentLevelBodyOp = false;
+
+    for (const op of (Array.isArray(operations) ? operations : [])) {
+        const opName = String(op?.op || '').trim().toLowerCase();
+        const pointers = [op?.path, op?.from];
+        for (let idxPtr = 0; idxPtr < pointers.length; idxPtr += 1) {
+            const pathStr = typeof pointers[idxPtr] === 'string' ? pointers[idxPtr] : '';
+            if (!pathStr && idxPtr > 0) {
+                continue;
+            }
+            if (pathStr === '' || pathStr === '/body') {
+                hasDocumentLevelBodyOp = true;
+                continue;
+            }
+            if (pathStr.startsWith('/header/chat_metadata/')) {
+                const segs = pathStr
+                    .slice('/header/chat_metadata/'.length)
+                    .split('/')
+                    .map(s => s.replace(/~1/g, '/').replace(/~0/g, '~'));
+                recordMetadataPointer(segs, changedMetaKeys, changedMetaSubKeys, wholeKeyTainted);
+                continue;
+            }
+            if (pathStr === '/header' || pathStr === '/header/chat_metadata') {
+                hasDocumentLevelBodyOp = true;
+                continue;
+            }
+            const bodyMatch = pathStr.match(/^\/(?:body\/)?(\d+)(?:\/|$)/);
+            if (bodyMatch) {
+                const idx = Number(bodyMatch[1]);
+                if (Number.isInteger(idx) && idx >= 0) {
+                    changedIndices.add(idx);
+                    if (idxPtr === 0 && opName === 'remove') {
+                        removedCount += 1;
+                    }
+                }
+                continue;
+            }
+            if (pathStr === '/-' || pathStr === '/body/-') {
+                hasDocumentLevelBodyOp = true;
+            }
+        }
+    }
+
+    if (hasDocumentLevelBodyOp) {
+        return {
+            kind: 'full',
+        };
+    }
+
+    const subKeysOpt = Object.keys(changedMetaSubKeys).length > 0 ? { changedMetaSubKeys } : {};
+    return {
+        kind: 'patch',
+        changedIndices: [...changedIndices].sort((a, b) => a - b),
+        removedCount,
+        changedMetaKeys: [...changedMetaKeys],
+        ...subKeysOpt,
+    };
+}
+
+export function extractMetadataPatchHint(operations) {
+    const changedMetaKeys = new Set();
+    const wholeKeyTainted = new Set();
+    const changedMetaSubKeys = {};
+    let hasRootMetaOp = false;
+
+    for (const op of (Array.isArray(operations) ? operations : [])) {
+        for (const rawPointer of [op?.path, op?.from]) {
+            if (typeof rawPointer !== 'string') {
+                continue;
+            }
+            if (rawPointer === '' || rawPointer === '/') {
+                hasRootMetaOp = true;
+                continue;
+            }
+            const segs = rawPointer.slice(1).split('/').map(s => s.replace(/~1/g, '/').replace(/~0/g, '~'));
+            recordMetadataPointer(segs, changedMetaKeys, changedMetaSubKeys, wholeKeyTainted);
+        }
+    }
+
+    if (hasRootMetaOp) {
+        // 省略 changedMetaKeys 使 storeHeaderCas 安全重检全部 metadata 键，同时保留 kind: 'meta' 跳过全部楼层扫描
+        return { kind: 'meta' };
+    }
+
+    return {
+        kind: 'meta',
+        changedMetaKeys: [...changedMetaKeys],
+        ...(Object.keys(changedMetaSubKeys).length > 0 ? { changedMetaSubKeys } : {}),
+    };
+}
+
+function emitChatMutatedEvent(payload) {
+    try {
+        serverEvents.emit(EVENT_NAMES.CHAT_MUTATED, payload);
+    } catch (err) {
+        console.warn('serverEvents CHAT_MUTATED listener error:', err);
+    }
+}
 
 function readLastChatGenerationId(cacheKey) {
     if (!cacheKey) {
@@ -183,9 +418,33 @@ async function withOptionalSyncGate(owner, syncGate, fn) {
 async function afterChatWrite(
     owner,
     targetMeta,
-    { header, body, integrity, contextLabel = 'write', skipBackup = false, indexOverrides } = {},
+    {
+        header,
+        body,
+        integrity,
+        contextLabel = 'write',
+        skipBackup = false,
+        skipTimelineHook = false,
+        indexOverrides,
+        mutationHint = null,
+        opReason = '',
+        opTurnId = '',
+        kind = 'write',
+        pinned = false,
+    } = {},
 ) {
-    if (!skipBackup && owner?.directories?.backups && targetMeta.backupName) {
+    const familyKey = targetMeta.backupName
+        ? await resolveFamilyKey(owner, targetMeta, header)
+        : '';
+    const timelineActive = familyKey
+        ? isTimelineBackupActive(targetMeta.handle, { isGroup: targetMeta.isGroup, familyKey })
+        : false;
+
+    if (!timelineActive && targetMeta.handle) {
+        void preloadUserPolicy(owner).catch(() => {});
+    }
+
+    if (!skipBackup && !timelineActive && owner?.directories?.backups && targetMeta.backupName) {
         scheduleChatBackup({
             handle: targetMeta.handle,
             backupName: targetMeta.backupName,
@@ -194,6 +453,37 @@ async function afterChatWrite(
             body,
             integrity,
             contextLabel,
+        });
+    }
+
+    if (!skipTimelineHook && familyKey && header && Array.isArray(body)) {
+        scheduleTimelineSnapshot(owner, {
+            kind,
+            isGroup: targetMeta.isGroup,
+            familyKey,
+            chatName: targetMeta.name,
+            charDir: targetMeta.charDir,
+            header,
+            body,
+            integrity,
+            contextLabel,
+            mutationHint,
+            opReason,
+            opTurnId,
+            pinned,
+            sidecarLoader: () => loadAllChatSidecars(owner, targetMeta),
+        });
+        emitChatMutatedEvent({
+            kind,
+            handle: targetMeta.handle,
+            isGroup: targetMeta.isGroup,
+            familyKey,
+            charDir: targetMeta.charDir,
+            chatName: targetMeta.name,
+            integrity,
+            floorCount: body.length,
+            opReason,
+            opTurnId,
         });
     }
 
@@ -232,6 +522,12 @@ async function appendChatNamesToGroup(handle, parentGroupId, chatNames) {
         return;
     }
     await groupRepo.save(handle, parentGroupId, { ...group, chats: merged });
+    for (const name of chatNames) {
+        const safe = String(name);
+        if (safe) {
+            setGroupFamilyCache(handle, safe, String(parentGroupId));
+        }
+    }
 }
 
 /**
@@ -558,7 +854,7 @@ export async function getChatStateBatch(owner, target, namespaces) {
 export async function saveChat(
     owner,
     target,
-    { chatData, force = false, checkIntegrity = true, allowHeaderless = false, syncGate = true } = {},
+    { chatData, force = false, checkIntegrity = true, allowHeaderless = false, syncGate = true, skipTimelineHook = false, opReason = '', opTurnId = '' } = {},
 ) {
     const resolved = resolveChatTarget(owner, target);
     assertSafeRepoName(resolved.name, { field: resolved.isGroup ? 'id' : 'file_name' });
@@ -632,6 +928,10 @@ export async function saveChat(
             body,
             integrity,
             contextLabel: resolved.isGroup ? 'group/save' : 'save',
+            skipTimelineHook,
+            mutationHint: { kind: 'full' },
+            opReason,
+            opTurnId,
         });
 
         return { integrity };
@@ -648,7 +948,7 @@ export async function saveChat(
 export async function appendMessages(
     owner,
     target,
-    { messages, chatMetadata = {}, integrity = '', force = false, incomingGenerationId = '', syncGate = true } = {},
+    { messages, chatMetadata = {}, integrity = '', force = false, incomingGenerationId = '', syncGate = true, opReason = '', opTurnId = '' } = {},
 ) {
     const resolved = resolveChatTarget(owner, target);
     if (!Array.isArray(messages) || messages.length === 0) {
@@ -686,6 +986,14 @@ export async function appendMessages(
                 body: cleanedMessages,
                 integrity: saved.integrity,
                 contextLabel: resolved.isGroup ? 'group/append' : 'append',
+                mutationHint: {
+                    kind: 'append',
+                    startIndex: 0,
+                    count: cleanedMessages.length,
+                    changedMetaKeys: Object.keys(safeMeta),
+                },
+                opReason,
+                opTurnId,
             });
             return {
                 appended: cleanedMessages.length,
@@ -751,6 +1059,14 @@ export async function appendMessages(
             body: mergedBody,
             integrity: saved.integrity,
             contextLabel: resolved.isGroup ? 'group/append' : 'append',
+            mutationHint: {
+                kind: 'append',
+                startIndex: existingBody.length,
+                count: dedupedMessages.length,
+                changedMetaKeys: [],
+            },
+            opReason,
+            opTurnId,
         });
 
         return {
@@ -782,6 +1098,8 @@ export async function patchMessages(
         allowMissing = true,
         allowDocumentPointers = false,
         syncGate = true,
+        opReason = '',
+        opTurnId = '',
     } = {},
 ) {
     const resolved = resolveChatTarget(owner, target);
@@ -900,6 +1218,9 @@ export async function patchMessages(
             body: nextMessages,
             integrity: saved.integrity,
             contextLabel: resolved.isGroup ? 'group/patch' : 'patch',
+            mutationHint: extractPatchMutationHint(sanitizedOperations, chatMetadata),
+            opReason,
+            opTurnId,
         });
 
         return {
@@ -920,7 +1241,7 @@ export async function patchMessages(
 export async function updateMetadata(
     owner,
     target,
-    { chatMetadata, integrity = null, force = false, syncGate = true } = {},
+    { chatMetadata, integrity = null, force = false, syncGate = true, opReason = '', opTurnId = '' } = {},
 ) {
     if (!_.isObjectLike(chatMetadata) || Array.isArray(chatMetadata)) {
         throw new ChatValidationError('invalid_chat_metadata', 400);
@@ -949,6 +1270,12 @@ export async function updateMetadata(
                 body: [],
                 integrity: saved.integrity,
                 contextLabel: resolved.isGroup ? 'group/meta' : 'meta',
+                mutationHint: {
+                    kind: 'meta',
+                    changedMetaKeys: Object.keys(chatMetadata),
+                },
+                opReason,
+                opTurnId,
             });
             return {
                 updated: true,
@@ -987,6 +1314,12 @@ export async function updateMetadata(
             body,
             integrity: result.integrity,
             contextLabel: resolved.isGroup ? 'group/meta' : 'meta',
+            mutationHint: {
+                kind: 'meta',
+                changedMetaKeys: Object.keys(chatMetadata),
+            },
+            opReason,
+            opTurnId,
         });
 
         return {
@@ -1008,7 +1341,7 @@ export async function updateMetadata(
 export async function patchMetadata(
     owner,
     target,
-    { operations, integrity = null, force = false, syncGate = true } = {},
+    { operations, integrity = null, force = false, syncGate = true, opReason = '', opTurnId = '' } = {},
 ) {
     const normalizedOperations = normalizeOperations(operations);
     if (normalizedOperations.length === 0) {
@@ -1060,6 +1393,9 @@ export async function patchMetadata(
                 body: [],
                 integrity: saved.integrity,
                 contextLabel: resolved.isGroup ? 'group/meta/patch' : 'meta/patch',
+                mutationHint: extractMetadataPatchHint(normalizedOperations),
+                opReason,
+                opTurnId,
             });
             return {
                 applied: normalizedOperations.length,
@@ -1092,6 +1428,9 @@ export async function patchMetadata(
             body,
             integrity: result.integrity,
             contextLabel: resolved.isGroup ? 'group/meta/patch' : 'meta/patch',
+            mutationHint: extractMetadataPatchHint(normalizedOperations),
+            opReason,
+            opTurnId,
         });
 
         return {
@@ -1192,6 +1531,8 @@ export async function mergeChats(
             indexOverrides: groupMode
                 ? { group: String(parentGroupId || finalName) }
                 : targetMeta.indexOverrides,
+            mutationHint: { kind: 'full' },
+            opReason: 'merge',
         });
 
         return { file_name: finalName };
@@ -1298,6 +1639,8 @@ export async function splitChat(
                 indexOverrides: groupMode
                     ? { group: String(parentGroupId || entry.finalName) }
                     : entry.targetMeta.indexOverrides,
+                mutationHint: { kind: 'full' },
+                opReason: 'split',
             });
         }
 
@@ -1320,7 +1663,7 @@ export async function splitChat(
  */
 export async function renameChat(
     owner,
-    { isGroup = false, charDir = '', originalName, renamedName, avatar = '', syncGate = true } = {},
+    { isGroup = false, charDir = '', originalName, renamedName, avatar = '', syncGate = true, opReason = 'rename', opTurnId = '' } = {},
 ) {
     const handle = resolveHandle(owner);
     const directories = owner?.directories || {};
@@ -1380,6 +1723,46 @@ export async function renameChat(
             isGroup: groupMode,
             groupId: oldGroupId,
         });
+
+        try {
+            const familyKey = await resolveFamilyKey(owner, {
+                isGroup: groupMode,
+                charDir: resolvedCharDir,
+                name: oldName,
+                groupId: oldGroupId,
+                indexOverrides: groupMode && previousRecentEntry?.group
+                    ? { group: String(previousRecentEntry.group) }
+                    : undefined,
+            });
+            if (familyKey) {
+                if (groupMode) {
+                    setGroupFamilyCache(handle, newName, familyKey);
+                }
+                scheduleTimelineSnapshot(owner, {
+                    kind: 'rename',
+                    isGroup: groupMode,
+                    familyKey,
+                    oldChatName: oldName,
+                    chatName: newName,
+                    charDir: resolvedCharDir,
+                    opReason: opReason || 'rename',
+                    opTurnId,
+                });
+                emitChatMutatedEvent({
+                    kind: 'rename',
+                    handle,
+                    isGroup: groupMode,
+                    familyKey,
+                    charDir: resolvedCharDir,
+                    oldChatName: oldName,
+                    chatName: newName,
+                    opReason: opReason || 'rename',
+                    opTurnId,
+                });
+            }
+        } catch (timelineErr) {
+            console.warn('renameChat timeline hook failed:', timelineErr);
+        }
 
         if (oldLogicalPath) {
             await deleteRecentChatIndexEntry(owner, oldLogicalPath);
@@ -1569,7 +1952,7 @@ export async function renameCharacterChats(
  * @param {{ syncGate?: boolean }} [options]
  * @returns {Promise<{ ok: true }>}
  */
-export async function deleteChat(owner, target, { syncGate = true } = {}) {
+export async function deleteChat(owner, target, { syncGate = true, opReason = 'delete', opTurnId = '' } = {}) {
     const resolved = resolveChatTarget(owner, target);
 
     return withOptionalSyncGate(owner, syncGate, async () => {
@@ -1579,7 +1962,54 @@ export async function deleteChat(owner, target, { syncGate = true } = {}) {
             throw new ChatValidationError('chat_not_found', 400);
         }
 
+        let deleteSnapshot = null;
+        try {
+            await preloadUserPolicy(owner).catch(() => {});
+            const familyKey = await resolveFamilyKey(owner, resolved);
+            if (familyKey && isTimelineBackupActive(resolved.handle, { isGroup: resolved.isGroup, familyKey })) {
+                const existingDoc = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
+                if (existingDoc) {
+                    const sidecars = await loadAllChatSidecars(owner, resolved);
+                    deleteSnapshot = {
+                        familyKey,
+                        header: existingDoc.header,
+                        body: existingDoc.body,
+                        integrity: existingDoc.integrity,
+                        sidecars,
+                    };
+                }
+            }
+        } catch (snapshotErr) {
+            console.warn('deleteChat pre-delete timeline snapshot failed:', snapshotErr);
+        }
+
         await repo.delete(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
+        if (deleteSnapshot) {
+            scheduleTimelineSnapshot(owner, {
+                kind: 'delete',
+                pinned: true,
+                opReason: opReason || 'delete',
+                opTurnId,
+                isGroup: resolved.isGroup,
+                familyKey: deleteSnapshot.familyKey,
+                chatName: resolved.name,
+                charDir: resolved.charDir,
+                header: deleteSnapshot.header,
+                body: deleteSnapshot.body,
+                integrity: deleteSnapshot.integrity,
+                sidecars: deleteSnapshot.sidecars,
+            });
+            emitChatMutatedEvent({
+                kind: 'delete',
+                handle: resolved.handle,
+                isGroup: resolved.isGroup,
+                familyKey: deleteSnapshot.familyKey,
+                charDir: resolved.charDir,
+                chatName: resolved.name,
+                opReason: opReason || 'delete',
+                opTurnId,
+            });
+        }
         if (resolved.logicalFilePath) {
             await deleteRecentChatIndexEntry(owner, resolved.logicalFilePath);
         }
@@ -1638,7 +2068,7 @@ export async function importCharacterChats(
                 avatarUrl,
                 name: finalBaseName,
             });
-            await repo.save(
+            const saved = await repo.save(
                 handle,
                 resolvedCharDir,
                 finalBaseName,
@@ -1648,7 +2078,16 @@ export async function importCharacterChats(
                 targetMeta.repoOptions,
             );
             fileNames.push(`${finalBaseName}.jsonl`);
-            await afterChatWrite(owner, targetMeta, { skipBackup: true });
+            await afterChatWrite(owner, targetMeta, {
+                header,
+                body,
+                integrity: saved.integrity,
+                contextLabel: 'import',
+                skipBackup: true,
+                kind: 'import',
+                opReason: 'import',
+                mutationHint: { kind: 'full' },
+            });
         }
 
         return { fileNames };
@@ -1673,17 +2112,30 @@ export async function importGroupChat(owner, { rawData, syncGate = true } = {}) 
             groupId: chatName,
             parentGroupId: chatName,
         });
-        await repo.save(handle, '', chatName, header, body, null, targetMeta.repoOptions);
-        await afterChatWrite(owner, targetMeta, { skipBackup: true });
+        const saved = await repo.save(handle, '', chatName, header, body, null, targetMeta.repoOptions);
+        await afterChatWrite(owner, targetMeta, {
+            header,
+            body,
+            integrity: saved.integrity,
+            contextLabel: 'group/import',
+            skipBackup: true,
+            kind: 'import',
+            opReason: 'import',
+            mutationHint: { kind: 'full' },
+        });
         return { chatName };
     });
 }
 
 async function scheduleChatStateBackup(owner, resolved, repo, contextLabel) {
-    if (!owner?.directories?.backups || !resolved.backupName) {
+    if (!owner?.directories?.backups || !resolved.backupName || !isChatBackupEnabled()) {
         return;
     }
     try {
+        const familyKey = await resolveFamilyKey(owner, resolved);
+        if (familyKey && isTimelineBackupActive(resolved.handle, { isGroup: resolved.isGroup, familyKey })) {
+            return;
+        }
         const chatDoc = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
         if (chatDoc) {
             scheduleChatBackup({
@@ -1698,6 +2150,39 @@ async function scheduleChatStateBackup(owner, resolved, repo, contextLabel) {
         }
     } catch (backupErr) {
         console.error(`Chat backup after ${contextLabel} failed`, backupErr);
+    }
+}
+
+async function emitTimelineStateMutation(owner, resolved, kind, safeNamespace, valueOrNull) {
+    try {
+        const familyKey = await resolveFamilyKey(owner, resolved);
+        if (!familyKey) {
+            return;
+        }
+        if (!isTimelineBackupActive(resolved.handle, { isGroup: resolved.isGroup, familyKey })) {
+            void preloadUserPolicy(owner).catch(() => {});
+        }
+        scheduleTimelineSnapshot(owner, {
+            kind,
+            isGroup: resolved.isGroup,
+            familyKey,
+            chatName: resolved.name,
+            charDir: resolved.charDir,
+            opReason: 'state_update',
+            sidecarPatch: { [safeNamespace]: valueOrNull },
+        });
+        emitChatMutatedEvent({
+            kind,
+            handle: resolved.handle,
+            isGroup: resolved.isGroup,
+            familyKey,
+            charDir: resolved.charDir,
+            chatName: resolved.name,
+            namespace: safeNamespace,
+            opReason: 'state_update',
+        });
+    } catch (timelineErr) {
+        console.warn('emitTimelineStateMutation failed:', timelineErr);
     }
 }
 
@@ -1746,6 +2231,7 @@ export async function patchChatState(
         }
 
         await scheduleChatStateBackup(owner, resolved, repo, 'state/patch');
+        await emitTimelineStateMutation(owner, resolved, 'state_change', safeNamespace, patchResult.state);
 
         return {
             applied: patchResult.meta.applied,
@@ -1765,7 +2251,7 @@ export async function patchChatState(
 export async function setChatState(
     owner,
     target,
-    { namespace, data, syncGate = true } = {},
+    { namespace, data, syncGate = true, skipTimelineHook = false } = {},
 ) {
     const resolved = resolveChatTarget(owner, target);
     const safeNamespace = normalizeChatStateNamespace(namespace);
@@ -1787,7 +2273,10 @@ export async function setChatState(
             data,
             resolved.repoOptions,
         );
-        await scheduleChatStateBackup(owner, resolved, repo, 'state/set');
+        if (!skipTimelineHook) {
+            await scheduleChatStateBackup(owner, resolved, repo, 'state/set');
+            await emitTimelineStateMutation(owner, resolved, 'state_change', safeNamespace, data);
+        }
         return { ok: true };
     });
 }
@@ -1797,10 +2286,10 @@ export async function setChatState(
  * @param {{ handle: string, directories?: object }} owner
  * @param {object} target
  * @param {string} namespace
- * @param {{ syncGate?: boolean }} [options]
+ * @param {{ syncGate?: boolean, skipTimelineHook?: boolean }} [options]
  * @returns {Promise<{ deleted: true }>}
  */
-export async function deleteChatState(owner, target, namespace, { syncGate = true } = {}) {
+export async function deleteChatState(owner, target, namespace, { syncGate = true, skipTimelineHook = false } = {}) {
     const resolved = resolveChatTarget(owner, target);
     const safeNamespace = normalizeChatStateNamespace(namespace);
     if (!safeNamespace) {
@@ -1815,6 +2304,9 @@ export async function deleteChatState(owner, target, namespace, { syncGate = tru
             safeNamespace,
             resolved.repoOptions,
         );
+        if (!skipTimelineHook) {
+            await emitTimelineStateMutation(owner, resolved, 'state_delete', safeNamespace, null);
+        }
         return { deleted: true };
     });
 }

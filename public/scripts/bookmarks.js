@@ -43,6 +43,7 @@ import { createTagMapFromList } from './tags.js';
 import { renderTemplateAsync } from './templates.js';
 import { compressRequest } from './request-compression.js';
 import { t } from './i18n.js';
+import { withChatOpReason } from './chat-timeline/op-reason.js';
 
 import {
     getUniqueName,
@@ -282,11 +283,13 @@ export async function createBranch(mesId, { swipeId = null } = {}) {
         return;
     }
 
-    if (selected_group) {
-        await saveGroupBookmarkChat(selected_group, name, newMetadata, mesId, branchChatSnapshot);
-    } else {
-        await saveChat({ chatName: name, withMetadata: newMetadata, mesId, chatData: branchChatSnapshot });
-    }
+    await withChatOpReason('branch', async () => {
+        if (selected_group) {
+            await saveGroupBookmarkChat(selected_group, name, newMetadata, mesId, branchChatSnapshot);
+        } else {
+            await saveChat({ chatName: name, withMetadata: newMetadata, mesId, chatData: branchChatSnapshot });
+        }
+    });
     if (sourceTarget && targetTarget) {
         const branchPayload = {
             mesId,
@@ -350,11 +353,13 @@ export async function createNewBookmark(mesId, { forceName = null } = {}) {
     const newMetadata = { main_chat: mainChat, integrity: uuidv4() };
     await saveItemizedPrompts(name);
 
-    if (selected_group) {
-        await saveGroupBookmarkChat(selected_group, name, newMetadata, mesId);
-    } else {
-        await saveChat({ chatName: name, withMetadata: newMetadata, mesId });
-    }
+    await withChatOpReason('checkpoint', async () => {
+        if (selected_group) {
+            await saveGroupBookmarkChat(selected_group, name, newMetadata, mesId);
+        } else {
+            await saveChat({ chatName: name, withMetadata: newMetadata, mesId });
+        }
+    });
 
     // A checkpoint chat is the same structural transition as a branch: a new
     // chat file truncated at mesId, copied from the current chat. Chat-state
@@ -381,7 +386,7 @@ export async function createNewBookmark(mesId, { forceName = null } = {}) {
     const mes = $(`.mes[mesid="${mesId}"]`);
     updateBookmarkDisplay(mes, name);
 
-    await saveChatConditional();
+    await withChatOpReason('state_backfill', () => saveChatConditional());
     toastr.success('Click the flag icon next to the message to open the checkpoint chat.', 'Create Checkpoint', { timeOut: 10000 });
     return name;
 }

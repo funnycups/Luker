@@ -95,6 +95,7 @@ import { HAS_WASM } from './runtime-capabilities.js';
 import { serverDirectory } from './server-directory.js';
 
 import { serverEvents, EVENT_NAMES } from './server-events.js';
+import { closeAllTimelineDbs, flushTimelineQueue } from './chats/timeline/index.js';
 import { loadPlugins } from './plugin-loader.js';
 import {
     initUserStorage,
@@ -697,6 +698,16 @@ async function preSetupTasks() {
             process.exitCode = 1;
         }
         await statsOnExit();
+        try {
+            await flushTimelineQueue();
+        } catch (error) {
+            console.error('Failed to flush chat timeline backups before shutdown:', error);
+        }
+        try {
+            closeAllTimelineDbs();
+        } catch (error) {
+            console.error('Failed to close chat timeline databases before shutdown:', error);
+        }
         if (typeof cleanupPlugins === 'function') {
             try {
                 await cleanupPlugins();

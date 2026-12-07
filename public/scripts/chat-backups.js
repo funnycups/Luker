@@ -3,10 +3,13 @@ import { callGenericPopup, Popup, POPUP_TYPE } from './popup.js';
 import { getFileExtension, humanFileSize, sortMoments, timestampToMoment } from './utils.js';
 import { displayPastChats, getRequestHeaders, importCharacterChat } from '../script.js';
 import { importGroupChat } from './group-chats.js';
+import { openChatTimelineDialog, refreshTimelineEntryBadges } from './chat-timeline/index.js';
 
 class BackupsBrowser {
     /** @type {HTMLElement} */
     #buttonElement;
+    /** @type {HTMLElement} */
+    #timelineButtonElement;
     /** @type {HTMLElement} */
     #buttonChevronIcon;
     /** @type {HTMLElement} */
@@ -431,8 +434,37 @@ class BackupsBrowser {
 
         sibling.parentNode.insertBefore(button, sibling);
 
+        if (!this.#timelineButtonElement) {
+            const tlButton = document.createElement('button');
+            tlButton.id = 'chat_timeline_manage_btn';
+            tlButton.type = 'button';
+            tlButton.classList.add('menu_button', 'menu_button_icon');
+            tlButton.title = t`Open Timeline Backup & Branch Tree`;
+
+            const tlIcon = document.createElement('i');
+            tlIcon.classList.add('fa-solid', 'fa-code-branch', 'fa-fw');
+
+            const tlText = document.createElement('span');
+            tlText.textContent = t`Timeline`;
+
+            const tlDot = document.createElement('span');
+            tlDot.className = 'ctl-entry-dot is-off';
+            tlDot.dataset.ctlBadgeDot = '1';
+
+            tlButton.append(tlIcon, tlText, tlDot);
+            tlButton.addEventListener('click', () => {
+                void openChatTimelineDialog();
+            });
+            sibling.parentNode.insertBefore(tlButton, sibling);
+            this.#timelineButtonElement = tlButton;
+        }
+
         this.#buttonElement = button;
         this.#buttonChevronIcon = chevronIcon;
+    }
+
+    refreshTimelineBadge() {
+        void refreshTimelineEntryBadges();
     }
 
     renderBackupsList() {
@@ -459,6 +491,7 @@ const backupsBrowser = new BackupsBrowser();
 export function addChatBackupsBrowser() {
     backupsBrowser.renderButton();
     backupsBrowser.renderBackupsList();
+    backupsBrowser.refreshTimelineBadge();
 
     // Refresh the backups list if it's already open
     if (backupsBrowser.isOpen) {

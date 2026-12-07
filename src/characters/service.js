@@ -12,6 +12,8 @@ import { read, writeWithMetadata } from '../character-card-parser.js';
 import { buildCharacterSourceView } from '../character-resource-view.js';
 import { assertWorldNotBound, validateBindingPrecondition } from '../character-world-ownership.js';
 import { deleteRecentChatIndexEntriesUnderDirectory, invalidateRecentChatIndex } from '../chats/recent-index.js';
+import { scheduleTimelineSnapshot } from '../chats/timeline/index.js';
+import { EVENT_NAMES, serverEvents } from '../server-events.js';
 import { DEFAULT_AVATAR_PATH } from '../constants.js';
 import { deleteCardAppFiles, extractCardAppFiles, packCardAppFiles } from '../endpoints/card-app.js';
 import { invalidateThumbnail } from '../endpoints/thumbnails.js';
@@ -935,6 +937,28 @@ export async function renameCharacter(owner, { avatarUrl, newName, syncGate = tr
 
                 if (!sameInternalName) {
                     await getChatRepo().renameCharDir(handle, oldInternalName, newInternalName);
+                    scheduleTimelineSnapshot(owner, {
+                        kind: 'char_rename',
+                        isGroup: false,
+                        familyKey: oldInternalName,
+                        oldFamilyKey: oldInternalName,
+                        newFamilyKey: newInternalName,
+                        charDir: newInternalName,
+                        opReason: 'char_rename',
+                    });
+                    try {
+                        serverEvents.emit(EVENT_NAMES.CHAT_MUTATED, {
+                            kind: 'char_rename',
+                            handle,
+                            isGroup: false,
+                            familyKey: newInternalName,
+                            oldFamilyKey: oldInternalName,
+                            charDir: newInternalName,
+                            opReason: 'char_rename',
+                        });
+                    } catch {
+                        // ignore listener errors
+                    }
 
                     if (typeof owner.directories?.chats === 'string' && owner.directories.chats) {
                         const oldChatsPath = path.join(owner.directories.chats, oldInternalName);
@@ -1482,7 +1506,27 @@ export async function deleteCharacter(owner, { avatarUrl, deleteChats = false, s
                     }
 
                     if (deleteChats === true) {
+                        scheduleTimelineSnapshot(owner, {
+                            kind: 'char_delete',
+                            isGroup: false,
+                            familyKey: dirName,
+                            charDir: dirName,
+                            removeBackupOnCharDelete: false,
+                            opReason: 'char_delete',
+                        });
                         await getChatRepo().deleteAllForCharacter(handle, dirName);
+                        try {
+                            serverEvents.emit(EVENT_NAMES.CHAT_MUTATED, {
+                                kind: 'char_delete',
+                                handle,
+                                isGroup: false,
+                                familyKey: dirName,
+                                charDir: dirName,
+                                opReason: 'char_delete',
+                            });
+                        } catch {
+                            // ignore listener errors
+                        }
                         if (typeof owner.directories?.chats === 'string' && owner.directories.chats) {
                             const removedChatsDir = path.join(owner.directories.chats, sanitize(dirName));
                             await fsPromises.rm(removedChatsDir, { recursive: true, force: true });

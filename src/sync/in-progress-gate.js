@@ -70,6 +70,7 @@ const PRESET_CATEGORY_IDS = ['openai-presets', 'novelai-presets', 'koboldai-pres
 export const GATED_ROUTES = Object.freeze([
     route(/^\/api\/chats\/rename-character$/i, ['chats', 'characters']),
     route(/^\/api\/chats\/(save|append|patch|merge|split|meta|meta\/patch|state\/patch|state\/delete|rename|delete|import|group\/save|group\/append|group\/patch|group\/merge|group\/split|group\/meta|group\/meta\/patch|group\/import|group\/delete)$/i, ['chats']),
+    route(/^\/api\/chat-timeline\/restore\/(new|in-place)$/i, ['chats']),
     route(/^\/api\/groups\/(create|edit|delete)$/i, ['chats']),
     route(/^\/api\/settings\/(save|patch|make-snapshot|restore-snapshot|load-snapshot)$/i, ['settings']),
     route(/^\/api\/state\/(set|patch|delete)$/i, ['global-states']),

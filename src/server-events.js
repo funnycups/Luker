@@ -18,4 +18,8 @@ export const EVENT_NAMES = Object.freeze({
      * Emitted when the server has started.
      */
     SERVER_STARTED: 'server-started',
+    /**
+     * Emitted after a chat or chat state mutation is persisted.
+     */
+    CHAT_MUTATED: 'chat-mutated',
 });

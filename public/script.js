@@ -436,6 +436,24 @@ import { PRESET_API_IDS, listPresetDocuments, loadPresetResources, readPresetDoc
 import { initWorkbench } from './scripts/workbench/index.js';
 import { peekPresetSlot } from './scripts/util/lazy-preset-slots.js';
 import { listHydratedIndexedPresetNames, listHydratedOrderedPresetNames } from './scripts/util/preset-hydration.js';
+import { initChatTimeline } from './scripts/chat-timeline/index.js';
+import { createOpTurnId, getChatOpHeaders, setPendingChatOpReason, withChatOpReason } from './scripts/chat-timeline/op-reason.js';
+
+let pendingSwipeGenerationSource = null;
+
+function getMergedChatWriteHeaders(opHeaders = null) {
+    return {
+        ...getRequestHeaders(),
+        ...(opHeaders ?? getChatOpHeaders()),
+    };
+}
+
+function resolveReplyOpReason(type, swipeSource = null) {
+    if (type === 'regenerate') return 'regen_reply';
+    if (type === 'swipe') return swipeSource === SWIPE_SOURCE.AUTO_SWIPE ? 'auto_swipe' : 'swipe_new';
+    if (type === 'continue') return 'continue';
+    return 'ai_reply';
+}
 
 installFrontendLogCapture();
 initAndroidDebugTrail();
@@ -2097,6 +2115,7 @@ async function firstLoadInit() {
         { name: 'initAccessibility', run: () => initAccessibility() },
         { name: 'initSwipePicker', run: () => initSwipePicker() },
         { name: 'initWorkbench', run: () => initWorkbench() },
+        { name: 'initChatTimeline', run: () => initChatTimeline() },
         { name: 'addDebugFunctions', run: () => addDebugFunctions() },
         {
             name: 'registerSkillEmbedLifecycle',
@@ -3900,14 +3919,14 @@ export async function deleteMessage(id, swipeDeletionIndex = undefined, askConfi
 
     const startIndex = firstMessageId <= minId ? firstMessageId : null;
     updateViewMessageIds(startIndex);
-    const patched = await patchChatMessages(messageIds.map(messageId => ({ op: 'remove', path: `/${messageId}` })));
+    const patched = await withChatOpReason('delete', () => patchChatMessages(messageIds.map(messageId => ({ op: 'remove', path: `/${messageId}` }))));
     if (!patched) {
         // Delete already mutated chat[] synchronously above; if the patch fetch
         // failed, the snapshot was invalidated and chat[] now disagrees with BE.
         // Awaiting saveChatConditional here forces an immediate full-save resync;
         // a 1-second debounce would leave a window where a subsequent send
         // appends into a stale BE state and produces the "ghost /1" symptom.
-        await saveChatConditional();
+        await withChatOpReason('delete', () => saveChatConditional());
     }
 
     if (this_edit_mes_id === id) {
@@ -6611,6 +6630,10 @@ class StreamingProcessor {
         this.citations = null;
         /** @type {number} */
         this.chatEpoch = getChatTransitionEpoch();
+        /** @type {string|null} */
+        this.opReason = null;
+        /** @type {string|null} */
+        this.opTurnId = null;
     }
 
     isStaleEpoch() {
@@ -7000,13 +7023,18 @@ class StreamingProcessor {
         }
         if (serverPersistedReply) {
             // Backend persisted the reply after ACK timeout; avoid writing it again on the client.
-        } else if (canUseIncrementalAppend) {
-            const appended = await appendChatMessages([chat[this.messageId]]);
-            if (!appended && !this.isStaleEpoch()) {
-                await saveChatConditional();
-            }
         } else {
-            await saveChatConditional();
+            const finishOpReason = isAborted ? 'stream_abort' : (this.opReason || resolveReplyOpReason(this.type));
+            await withChatOpReason(finishOpReason, this.opTurnId, async () => {
+                if (canUseIncrementalAppend) {
+                    const appended = await appendChatMessages([chat[this.messageId]]);
+                    if (!appended && !this.isStaleEpoch()) {
+                        await saveChatConditional();
+                    }
+                } else {
+                    await saveChatConditional();
+                }
+            });
         }
         if (this.isStaleEpoch()) {
             return;
@@ -7765,8 +7793,12 @@ export async function Generate(type, options = {}, dryRun = false) {
     return await generateInternal(type, options, dryRun);
 }
 
-async function generateInternal(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0 } = {}, dryRun = false) {
+async function generateInternal(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0, _opTurnId = null } = {}, dryRun = false) {
     console.log('Generate entered');
+    const swipeSourceForGen = type === 'swipe' ? pendingSwipeGenerationSource : null;
+    if (type === 'swipe') {
+        pendingSwipeGenerationSource = null;
+    }
     const genEpoch = getChatTransitionEpoch();
     // A quiet generation started while another generation is in flight
     // leaves the foreground generation's UI and send state alone: the
@@ -7858,6 +7890,8 @@ async function generateInternal(type, { automatic_trigger, force_name2, quiet_pr
         depth,
         dryRun,
         genEpoch,
+        opTurnId: _opTurnId,
+        swipeSource: swipeSourceForGen,
         generationEventParams,
         generationAbortController,
         sharesInFlightController,
@@ -7871,7 +7905,9 @@ async function generateInternal(type, { automatic_trigger, force_name2, quiet_pr
     );
 }
 
-async function generateInternalAfterCommands({ type, automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema, depth, dryRun, genEpoch, generationEventParams, generationAbortController, sharesInFlightController, unblockThisGeneration, exitAbortedGenerationIfNeeded }) {
+async function generateInternalAfterCommands({ type, automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema, depth, dryRun, genEpoch, opTurnId: incomingOpTurnId, swipeSource, generationEventParams, generationAbortController, sharesInFlightController, unblockThisGeneration, exitAbortedGenerationIfNeeded }) {
+    const opTurnId = incomingOpTurnId || (type === 'regenerate' ? createOpTurnId('regen') : null);
+    const opReplyReason = resolveReplyOpReason(type, swipeSource);
     const isStaleEpoch = () => !dryRun && getChatTransitionEpoch() !== genEpoch;
     if (isStaleEpoch()) {
         return Promise.resolve();
@@ -8083,10 +8119,12 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             const removedMessageIndex = chat.length - 1;
             chat.length = chat.length - 1;
             await removeLastMessage();
-            const patchedRemove = await patchChatMessages([{ op: 'remove', path: `/${removedMessageIndex}` }]);
-            if (!patchedRemove) {
-                await saveChatConditional();
-            }
+            await withChatOpReason('regen_remove', opTurnId, async () => {
+                const patchedRemove = await patchChatMessages([{ op: 'remove', path: `/${removedMessageIndex}` }]);
+                if (!patchedRemove) {
+                    await saveChatConditional();
+                }
+            });
             await settleMessageDeleted(chat.length);
             await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
                 kind: 'delete',
@@ -9463,6 +9501,8 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         if (isStreamingEnabled() && type !== 'quiet') {
             continue_mag = promptReasoning.removePrefix(continue_mag);
             const streamProcessor = new StreamingProcessor(type, force_name2, generation_started, continue_mag, promptReasoning);
+            streamProcessor.opReason = opReplyReason;
+            streamProcessor.opTurnId = opTurnId;
             streamingProcessor = streamProcessor;
             const clearStreamingProcessorIfOwned = () => {
                 if (streamingProcessor === streamProcessor) {
@@ -9552,14 +9592,14 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
                         clearStreamingProcessorIfOwned();
                         depth = depth + 1;
-                        await ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
+                        await withChatOpReason('tool_call', opTurnId, () => ToolManager.saveFunctionToolInvocations(invocationResult.invocations));
                         if (isStaleEpoch() || streamProcessor.isStaleEpoch()) {
                             return Object.defineProperties(new String(''), {
                                 'messageChunk': { value: '' },
                                 'fromStream': { value: true },
                             });
                         }
-                        return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth }, dryRun);
+                        return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth, _opTurnId: opTurnId }, dryRun);
                     }
                 }
 
@@ -9616,7 +9656,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                                 'fromStream': { value: true },
                             });
                         }
-                        return Generate('continue', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth: depth + 1 }, dryRun);
+                        return Generate('continue', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth: depth + 1, _opTurnId: opTurnId }, dryRun);
                     }
                     await streamProcessor.onFinishStreaming(streamProcessor.messageId, getMessage);
                     clearStreamingProcessorIfOwned();
@@ -9800,7 +9840,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                     }
                     return;
                 }
-                return Generate('continue', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth: depth + 1 }, dryRun);
+                return Generate('continue', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth: depth + 1, _opTurnId: opTurnId }, dryRun);
             }
         }
 
@@ -9826,11 +9866,11 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                 }
 
                 depth = depth + 1;
-                await ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
+                await withChatOpReason('tool_call', opTurnId, () => ToolManager.saveFunctionToolInvocations(invocationResult.invocations));
                 if (isStaleEpoch()) {
                     return;
                 }
-                return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth }, dryRun);
+                return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth, _opTurnId: opTurnId }, dryRun);
             }
         }
 
@@ -9870,13 +9910,18 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         }
         if (serverPersistedReply) {
             // Backend persisted the reply after ACK timeout; avoid writing it again on the client.
-        } else if (canUseIncrementalAppend) {
-            const appended = await appendChatMessages([chat[chat.length - 1]]);
-            if (!appended && !isStaleEpoch()) {
-                await saveChatConditional();
-            }
         } else {
-            await saveChatConditional();
+            const finishOpReason = isAborted ? 'stream_abort' : opReplyReason;
+            await withChatOpReason(finishOpReason, opTurnId, async () => {
+                if (canUseIncrementalAppend) {
+                    const appended = await appendChatMessages([chat[chat.length - 1]]);
+                    if (!appended && !isStaleEpoch()) {
+                        await saveChatConditional();
+                    }
+                } else {
+                    await saveChatConditional();
+                }
+            });
         }
         if (isStaleEpoch()) {
             return;
@@ -10396,10 +10441,12 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
 
     if (typeof insertAt === 'number' && insertAt >= 0 && insertAt <= chat.length) {
         chat.splice(insertAt, 0, message);
-        const patched = await patchChatMessages([{ op: 'add', path: `/${insertAt}`, value: message }]);
-        if (!patched) {
-            await saveChatConditional();
-        }
+        await withChatOpReason('user_send', async () => {
+            const patched = await patchChatMessages([{ op: 'add', path: `/${insertAt}`, value: message }]);
+            if (!patched) {
+                await saveChatConditional();
+            }
+        });
         extractMessageById(insertAt);
         await settleMessageDeleted(insertAt);
         await eventSource.emit(event_types.MESSAGE_SENT, insertAt);
@@ -10415,10 +10462,12 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
         // diff against a snapshot that already matches BE (no ops to send)
         // instead of producing a phantom duplicate via the BE content-dedup
         // path. See commit 6c99b32d0 (HAR analysis) for the race details.
-        const appended = await appendChatMessages([message]);
-        if (!appended) {
-            await saveChatConditional();
-        }
+        await withChatOpReason('user_send', async () => {
+            const appended = await appendChatMessages([message]);
+            if (!appended) {
+                await saveChatConditional();
+            }
+        });
         await eventSource.emit(event_types.MESSAGE_SENT, chat_id);
         await eventSource.emit(event_types.USER_MESSAGE_RENDERED, chat_id);
     }
@@ -11382,8 +11431,10 @@ async function acquireTakeoverPlaceholder(type) {
 async function rollbackTakeoverPlaceholder(messageId, type, origText, origReasoning) {
     if (type === 'normal' || type === 'regenerate') {
         chat.splice(messageId, 1);
-        const patched = await patchChatMessages([{ op: 'remove', path: `/${messageId}` }]);
-        if (!patched) await saveChatConditional();
+        await withChatOpReason('stream_abort', async () => {
+            const patched = await patchChatMessages([{ op: 'remove', path: `/${messageId}` }]);
+            if (!patched) await saveChatConditional();
+        });
         await settleMessageDeleted(messageId);
         await reloadCurrentChat();
         return;
@@ -11398,8 +11449,10 @@ async function rollbackTakeoverPlaceholder(messageId, type, origText, origReason
     if (chat[messageId]?.extra) {
         ops.push({ op: 'replace', path: `/${messageId}/extra/reasoning`, value: origReasoning });
     }
-    const patched = await patchChatMessages(ops);
-    if (!patched) await saveChatConditional();
+    await withChatOpReason('stream_abort', async () => {
+        const patched = await patchChatMessages(ops);
+        if (!patched) await saveChatConditional();
+    });
     redrawMessageBubble(messageId);
 }
 
@@ -14426,13 +14479,14 @@ async function appendChatMessagesInternal(messages, retryCount = 0, context = nu
             rememberChatMessageSnapshot(target, [...previousMessages, ...messages]);
         }
 
+        const opHeaders = getChatOpHeaders();
         if (target?.is_group) {
             const groupChatId = target.id;
             refreshSnapshotIntegrityFromActiveLive(target, metadata);
             const response = await fetch('/api/chats/group/append', {
                 method: 'POST',
                 cache: 'no-cache',
-                headers: getRequestHeaders(),
+                headers: getMergedChatWriteHeaders(opHeaders),
                 body: JSON.stringify({
                     id: groupChatId,
                     messages: messages,
@@ -14507,7 +14561,7 @@ async function appendChatMessagesInternal(messages, retryCount = 0, context = nu
         const response = await fetch('/api/chats/append', {
             method: 'POST',
             cache: 'no-cache',
-            headers: getRequestHeaders(),
+            headers: getMergedChatWriteHeaders(opHeaders),
             body: JSON.stringify({
                 ch_name: charName,
                 file_name: fileName,
@@ -14650,13 +14704,14 @@ async function patchChatMessagesInternal(operations, retryCount = 0, context = n
             }
         }
 
+        const opHeaders = getChatOpHeaders();
         if (target?.is_group) {
             const groupChatId = target.id;
             refreshSnapshotIntegrityFromActiveLive(target, metadata);
             const response = await fetch('/api/chats/group/patch', {
                 method: 'POST',
                 cache: 'no-cache',
-                headers: getRequestHeaders(),
+                headers: getMergedChatWriteHeaders(opHeaders),
                 body: JSON.stringify({
                     id: groupChatId,
                     operations: guardedOperations,
@@ -14699,7 +14754,7 @@ async function patchChatMessagesInternal(operations, retryCount = 0, context = n
         const response = await fetch('/api/chats/patch', {
             method: 'POST',
             cache: 'no-cache',
-            headers: getRequestHeaders(),
+            headers: getMergedChatWriteHeaders(opHeaders),
             body: JSON.stringify({
                 ch_name: charName,
                 file_name: fileName,
@@ -14905,6 +14960,7 @@ async function saveChatMetadataInternal(withMetadata = undefined, retryCount = 0
             return true;
         }
 
+        const opHeaders = getChatOpHeaders();
         // Prefer metadata patch route to avoid re-sending huge metadata payloads.
         if (target.is_group) {
             // Pull freshest integrity from live chat_metadata before sending so a
@@ -14913,7 +14969,7 @@ async function saveChatMetadataInternal(withMetadata = undefined, retryCount = 0
             const response = await fetch('/api/chats/group/meta/patch', {
                 method: 'POST',
                 cache: 'no-cache',
-                headers: getRequestHeaders(),
+                headers: getMergedChatWriteHeaders(opHeaders),
                 body: JSON.stringify({
                     id: target.id,
                     operations,
@@ -14976,7 +15032,7 @@ async function saveChatMetadataInternal(withMetadata = undefined, retryCount = 0
             const response = await fetch('/api/chats/meta/patch', {
                 method: 'POST',
                 cache: 'no-cache',
-                headers: getRequestHeaders(),
+                headers: getMergedChatWriteHeaders(opHeaders),
                 body: JSON.stringify({
                     ch_name: charName,
                     file_name: target.file_name,
@@ -15200,6 +15256,7 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
         // retry below (line 14348) re-runs saveChatInternal which will consume
         // its own marker if a fresh 409 sets one, or fall through to raw
         // force (typically false) if not.
+        const opHeaders = getChatOpHeaders();
         const forceRecovery = consumePendingForceOverwrite(writeTarget);
         const effectiveForce = force || Boolean(forceRecovery);
         const previousMessages = chatIntegrityStore.getRawMessageSnapshot(writeTarget);
@@ -15216,7 +15273,7 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
                 const patchResult = await fetch('/api/chats/patch', {
                     method: 'POST',
                     cache: 'no-cache',
-                    headers: getRequestHeaders(),
+                    headers: getMergedChatWriteHeaders(opHeaders),
                     body: JSON.stringify({
                         ch_name: charName,
                         file_name: fileName,
@@ -15286,7 +15343,7 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
         const saveChatRequest = await compressRequest({
             method: 'POST',
             cache: 'no-cache',
-            headers: getRequestHeaders(),
+            headers: getMergedChatWriteHeaders(opHeaders),
             body: JSON.stringify({
                 ch_name: charName,
                 file_name: fileName,
@@ -16939,6 +16996,7 @@ function messageEditAuto(div) {
     ));
     mesBlock.find('.mes_bias').empty();
     mesBlock.find('.mes_bias').append(messageFormatting(bias, '', false, false, -1, {}, false));
+    setPendingChatOpReason('edit_autosave');
     saveChatDebounced();
 }
 
@@ -17139,12 +17197,14 @@ async function messageEditDone(div) {
 
     await eventSource.emit(event_types.MESSAGE_EDITED, editedMessageId, getChatMessageMutationMeta(editedMessageId));
     await eventSource.emit(event_types.MESSAGE_UPDATED, editedMessageId);
-    const patched = await patchChatMessages([
-        { op: 'replace', path: `/${editedMessageId}`, value: chat[editedMessageId] },
-    ]);
-    if (!patched) {
-        await saveChatConditional();
-    }
+    await withChatOpReason('edit', async () => {
+        const patched = await patchChatMessages([
+            { op: 'replace', path: `/${editedMessageId}`, value: chat[editedMessageId] },
+        ]);
+        if (!patched) {
+            await saveChatConditional();
+        }
+    });
     showSwipeButtons();
 }
 
@@ -18219,15 +18279,18 @@ export async function deleteSwipe(swipeId = null, messageId = chat.length - 1) {
             await updateSwipeCounter(chat.length - 1);
         }
         refreshSwipeButtons();
+        setPendingChatOpReason('swipe_delete');
         saveChatDebounced();
     }
 
-    const patched = await patchChatMessages([
-        { op: 'replace', path: `/${messageId}`, value: chat[messageId] },
-    ]);
-    if (!patched) {
-        await saveChatConditional();
-    }
+    await withChatOpReason('swipe_delete', async () => {
+        const patched = await patchChatMessages([
+            { op: 'replace', path: `/${messageId}`, value: chat[messageId] },
+        ]);
+        if (!patched) {
+            await saveChatConditional();
+        }
+    });
 
     return newSwipeId;
 }
@@ -19295,6 +19358,11 @@ export async function swipe(event, direction, { source, repeated, message = chat
             //Out of bounds swipes should not be saved.
         } else if (source != SWIPE_SOURCE.BACK) {
             //Save the chat if swipe_id has changed.
+            if (source === SWIPE_SOURCE.DELETE) {
+                setPendingChatOpReason('swipe_delete');
+            } else if (!generation) {
+                setPendingChatOpReason('swipe_switch');
+            }
             saveChatDebounced();
         }
 
@@ -19525,6 +19593,7 @@ export async function swipe(event, direction, { source, repeated, message = chat
 
         if (run_generate && !is_send_press) {
             is_send_press = true;
+            pendingSwipeGenerationSource = source ?? null;
             generation = Generate('swipe');
         }
 
@@ -22256,7 +22325,7 @@ jQuery(async function () {
             chatElement.find(`.mes[mesid="${this_del_mes}"]`).remove();
             chat.length = this_del_mes;
             chat_metadata.tainted = true;
-            await saveChatConditional();
+            await withChatOpReason('truncate', () => saveChatConditional());
             chatElement.scrollTop(chatElement[0].scrollHeight);
             await settleMessageDeleted(chat.length);
             await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {

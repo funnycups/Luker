@@ -11,6 +11,8 @@ import yaml from 'yaml';
 import { ByafParser } from '../byaf.js';
 import { CharXParser, persistCharXAssets } from '../charx.js';
 import { refreshRecentChatIndexEntry } from '../chats/recent-index.js';
+import { scheduleTimelineSnapshot } from '../chats/timeline/index.js';
+import { EVENT_NAMES, serverEvents } from '../server-events.js';
 import { DEFAULT_AVATAR_PATH } from '../constants.js';
 import { importRisuSprites } from '../endpoints/sprites.js';
 import { getChatRepo } from '../storage/index.js';
@@ -197,7 +199,34 @@ export async function importFromByaf(owner, inputPath, { preservedFileName, user
             const parsedLines = jsonlText.split('\n').filter(line => line.trim().length > 0).map(line => JSON.parse(line));
             const header = parsedLines[0];
             const messages = parsedLines.slice(1);
-            await getChatRepo().save(owner.handle, charDir, baseName, header, messages, null);
+            const saved = await getChatRepo().save(owner.handle, charDir, baseName, header, messages, null);
+            scheduleTimelineSnapshot(owner, {
+                kind: 'import',
+                isGroup: false,
+                familyKey: charDir,
+                chatName: baseName,
+                charDir,
+                header,
+                body: messages,
+                integrity: saved?.integrity || '',
+                opReason: 'import',
+                mutationHint: { kind: 'full' },
+            });
+            try {
+                serverEvents.emit(EVENT_NAMES.CHAT_MUTATED, {
+                    kind: 'import',
+                    handle: owner.handle,
+                    isGroup: false,
+                    familyKey: charDir,
+                    charDir,
+                    chatName: baseName,
+                    integrity: saved?.integrity || '',
+                    floorCount: messages.length,
+                    opReason: 'import',
+                });
+            } catch {
+                // ignore listener errors
+            }
             if (typeof owner.directories?.chats === 'string' && owner.directories.chats) {
                 const chatFilePath = path.join(owner.directories.chats, charDir, chatName);
                 await refreshRecentChatIndexEntry(

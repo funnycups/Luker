@@ -129,6 +129,47 @@ function extractMetadataPatchIntegrity(body) {
     return null;
 }
 
+const ALLOWED_OP_REASONS = new Set([
+    'user_send',
+    'ai_reply',
+    'swipe_new',
+    'auto_swipe',
+    'swipe_switch',
+    'swipe_delete',
+    'regen_remove',
+    'regen_reply',
+    'continue',
+    'stream_abort',
+    'tool_call',
+    'edit',
+    'edit_autosave',
+    'delete',
+    'truncate',
+    'checkpoint',
+    'branch',
+    'import',
+    'merge',
+    'split',
+    'rename',
+    'state_backfill',
+    'state_update',
+    'pre_restore',
+    'restore_in_place',
+    'restore_new',
+    'ws_server_persisted',
+    'manual',
+    'initial_capture',
+    'state_delete',
+]);
+
+function extractChatOpHints(request) {
+    const rawReason = String(request?.get?.('x-luker-op-reason') ?? request?.headers?.['x-luker-op-reason'] ?? '').trim();
+    const opReason = rawReason.length <= 32 && ALLOWED_OP_REASONS.has(rawReason) ? rawReason : '';
+    const rawTurnId = String(request?.get?.('x-luker-op-turn-id') ?? request?.headers?.['x-luker-op-turn-id'] ?? '').trim();
+    const opTurnId = /^[a-zA-Z0-9_-]{1,64}$/.test(rawTurnId) ? rawTurnId : '';
+    return { opReason, opTurnId };
+}
+
 function isCharacterPathSafe(request, charDir, fileName = '') {
     const chatsDir = request.user?.directories?.chats;
     if (!chatsDir) {
@@ -355,6 +396,7 @@ router.post('/save', validateAvatarUrlMiddleware, async function (request, respo
             return response.status(400).send({ error: 'The request\'s body.chat is not an array.' });
         }
 
+        const { opReason, opTurnId } = extractChatOpHints(request);
         const { integrity } = await saveChat(
             ownerFromRequest(request),
             characterTarget(request.body),
@@ -364,6 +406,8 @@ router.post('/save', validateAvatarUrlMiddleware, async function (request, respo
                 checkIntegrity: isChatIntegrityCheckEnabled(),
                 allowHeaderless: false,
                 syncGate: false,
+                opReason,
+                opTurnId,
             },
         );
 
@@ -430,6 +474,7 @@ router.post('/append', validateAvatarUrlMiddleware, async function (request, res
             return response.status(400).send({ error: 'No message payload found. Expected body.messages or body.message.' });
         }
 
+        const { opReason, opTurnId } = extractChatOpHints(request);
         const result = await appendMessages(
             ownerFromRequest(request),
             characterTarget(request.body),
@@ -440,6 +485,8 @@ router.post('/append', validateAvatarUrlMiddleware, async function (request, res
                 force: Boolean(request.body?.force),
                 incomingGenerationId: typeof request.body?.luker_generation_id === 'string' ? request.body.luker_generation_id : '',
                 syncGate: false,
+                opReason,
+                opTurnId,
             },
         );
 
@@ -457,6 +504,7 @@ router.post('/patch', validateAvatarUrlMiddleware, async function (request, resp
             return response.status(400).send({ error: 'No patch operations found. Expected body.operations or body.operation.' });
         }
 
+        const { opReason, opTurnId } = extractChatOpHints(request);
         const result = await patchMessages(
             ownerFromRequest(request),
             characterTarget(request.body),
@@ -469,6 +517,8 @@ router.post('/patch', validateAvatarUrlMiddleware, async function (request, resp
                 allowMissing: true,
                 allowDocumentPointers: false,
                 syncGate: false,
+                opReason,
+                opTurnId,
             },
         );
 
@@ -488,6 +538,7 @@ router.post('/meta', validateAvatarUrlMiddleware, async function (request, respo
             return response.status(400).send({ error: 'Expected body.file_name string.' });
         }
 
+        const { opReason, opTurnId } = extractChatOpHints(request);
         const result = await updateMetadata(
             ownerFromRequest(request),
             characterTarget(request.body),
@@ -496,6 +547,8 @@ router.post('/meta', validateAvatarUrlMiddleware, async function (request, respo
                 integrity: typeof request.body.integrity === 'string' ? request.body.integrity : null,
                 force: Boolean(request.body.force),
                 syncGate: false,
+                opReason,
+                opTurnId,
             },
         );
 
@@ -515,6 +568,7 @@ router.post('/meta/patch', validateAvatarUrlMiddleware, async function (request,
             return response.status(400).send({ error: 'No metadata patch operations found. Expected body.operations or body.operation.' });
         }
 
+        const { opReason, opTurnId } = extractChatOpHints(request);
         const result = await patchMetadata(
             ownerFromRequest(request),
             characterTarget(request.body),
@@ -523,6 +577,8 @@ router.post('/meta/patch', validateAvatarUrlMiddleware, async function (request,
                 integrity: extractMetadataPatchIntegrity(request.body),
                 force: Boolean(request.body.force),
                 syncGate: false,
+                opReason,
+                opTurnId,
             },
         );
 
@@ -687,6 +743,7 @@ router.post('/rename', validateAvatarUrlMiddleware, async function (request, res
             return response.status(400).send({ error: 'invalid_request' });
         }
 
+        const { opReason, opTurnId } = extractChatOpHints(request);
         const result = await renameChat(ownerFromRequest(request), {
             isGroup,
             charDir,
@@ -694,6 +751,8 @@ router.post('/rename', validateAvatarUrlMiddleware, async function (request, res
             renamedName: request.body.renamed_file,
             avatar: request.body.avatar_url || '',
             syncGate: false,
+            opReason,
+            opTurnId,
         });
 
         console.info('Successfully renamed chat file.');
@@ -776,10 +835,11 @@ router.post('/delete', validateAvatarUrlMiddleware, async function (request, res
             return response.sendStatus(400);
         }
 
+        const { opReason, opTurnId } = extractChatOpHints(request);
         await deleteChat(
             ownerFromRequest(request),
             { isGroup: false, avatarUrl: request.body.avatar_url, chatfile: request.body.chatfile },
-            { syncGate: false },
+            { syncGate: false, opReason, opTurnId },
         );
         return response.send({ ok: true });
     } catch (error) {
@@ -913,7 +973,8 @@ router.post('/group/delete', async (request, response) => {
             return response.sendStatus(400);
         }
 
-        await deleteChat(ownerFromRequest(request), groupTarget(request.body), { syncGate: false });
+        const { opReason, opTurnId } = extractChatOpHints(request);
+        await deleteChat(ownerFromRequest(request), groupTarget(request.body), { syncGate: false, opReason, opTurnId });
         return response.send({ ok: true });
     } catch (error) {
         if (error instanceof ChatValidationError) {
@@ -938,6 +999,7 @@ router.post('/group/save', async function (request, response) {
             return response.status(400).send({ error: 'The request\'s body.chat is not an array.' });
         }
 
+        const { opReason, opTurnId } = extractChatOpHints(request);
         const { integrity } = await saveChat(
             ownerFromRequest(request),
             groupTarget(request.body),
@@ -947,6 +1009,8 @@ router.post('/group/save', async function (request, response) {
                 checkIntegrity: isChatIntegrityCheckEnabled(),
                 allowHeaderless: true,
                 syncGate: false,
+                opReason,
+                opTurnId,
             },
         );
 
@@ -1015,6 +1079,7 @@ router.post('/group/append', async function (request, response) {
             return response.status(400).send({ error: 'No message payload found. Expected body.messages or body.message.' });
         }
 
+        const { opReason, opTurnId } = extractChatOpHints(request);
         const result = await appendMessages(
             ownerFromRequest(request),
             groupTarget(request.body),
@@ -1025,6 +1090,8 @@ router.post('/group/append', async function (request, response) {
                 force: Boolean(request.body.force),
                 incomingGenerationId: typeof request.body.luker_generation_id === 'string' ? request.body.luker_generation_id : '',
                 syncGate: false,
+                opReason,
+                opTurnId,
             },
         );
 
@@ -1046,6 +1113,7 @@ router.post('/group/patch', async function (request, response) {
             return response.status(400).send({ error: 'No patch operations found. Expected body.operations or body.operation.' });
         }
 
+        const { opReason, opTurnId } = extractChatOpHints(request);
         const result = await patchMessages(
             ownerFromRequest(request),
             groupTarget(request.body),
@@ -1058,6 +1126,8 @@ router.post('/group/patch', async function (request, response) {
                 allowMissing: false,
                 allowDocumentPointers: true,
                 syncGate: false,
+                opReason,
+                opTurnId,
             },
         );
 
@@ -1077,6 +1147,7 @@ router.post('/group/meta', async function (request, response) {
             return response.status(400).send({ error: 'Expected body.chat_metadata object.' });
         }
 
+        const { opReason, opTurnId } = extractChatOpHints(request);
         const result = await updateMetadata(
             ownerFromRequest(request),
             groupTarget(request.body),
@@ -1085,6 +1156,8 @@ router.post('/group/meta', async function (request, response) {
                 integrity: typeof request.body.integrity === 'string' ? request.body.integrity : null,
                 force: Boolean(request.body.force),
                 syncGate: false,
+                opReason,
+                opTurnId,
             },
         );
 
@@ -1104,6 +1177,7 @@ router.post('/group/meta/patch', async function (request, response) {
             return response.status(400).send({ error: 'No metadata patch operations found. Expected body.operations or body.operation.' });
         }
 
+        const { opReason, opTurnId } = extractChatOpHints(request);
         const result = await patchMetadata(
             ownerFromRequest(request),
             groupTarget(request.body),
@@ -1112,6 +1186,8 @@ router.post('/group/meta/patch', async function (request, response) {
                 integrity: extractMetadataPatchIntegrity(request.body),
                 force: Boolean(request.body.force),
                 syncGate: false,
+                opReason,
+                opTurnId,
             },
         );
 

@@ -16,7 +16,7 @@ import { applyIntegrityToMetadata } from './transforms.js';
 
 export const CHAT_BACKUPS_PREFIX = 'chat_';
 
-function isChatBackupEnabled() {
+export function isChatBackupEnabled() {
     return !!getConfigValue('backups.chat.enabled', true, 'boolean');
 }
 
@@ -64,8 +64,9 @@ function backupChat(directory, name, data, backupPrefix = CHAT_BACKUPS_PREFIX) {
         name = getBackupKey(name);
 
         const backupFile = path.join(directory, `${backupPrefix}${name}_${generateTimestamp()}.jsonl`);
+        const payload = typeof data === 'function' ? data() : data;
 
-        tryWriteFileSync(backupFile, data);
+        tryWriteFileSync(backupFile, payload);
         removeOldBackups(directory, `${backupPrefix}${name}_`);
         const maxTotalChatBackups = getMaxTotalChatBackups();
         if (isNaN(maxTotalChatBackups) || maxTotalChatBackups < 0) {
@@ -156,10 +157,12 @@ export function scheduleChatBackup({
             ...(header ?? {}),
             chat_metadata: applyIntegrityToMetadata(header?.chat_metadata, integrity),
         };
-        const jsonlData = [headerWithIntegrity, ...(Array.isArray(body) ? body : [])]
+        const bodySnapshot = Array.isArray(body) ? body.slice() : [];
+        // 延迟到节流器真正落盘时才执行全量序列化，避免被节流丢弃的中间写入阻塞主线程。
+        const serializeJsonl = () => [headerWithIntegrity, ...bodySnapshot]
             .map(m => JSON.stringify(m))
             .join('\n');
-        runBackup(backupDirectory, backupName, jsonlData);
+        runBackup(backupDirectory, backupName, serializeJsonl);
     } catch (backupErr) {
         console.error(`Chat backup after ${contextLabel} failed`, backupErr);
     }

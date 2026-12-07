@@ -27,6 +27,7 @@ import { router as assetsRouter } from './endpoints/assets.js';
 import { router as filesRouter } from './endpoints/files.js';
 import { router as charactersRouter } from './endpoints/characters.js';
 import { router as chatsRouter } from './endpoints/chats.js';
+import { router as chatTimelineRouter } from './endpoints/chat-timeline.js';
 import { router as stateRouter } from './endpoints/state.js';
 import { router as groupsRouter } from './endpoints/groups.js';
 import { router as worldInfoRouter } from './endpoints/worldinfo.js';
@@ -159,6 +160,7 @@ export function setupPrivateEndpoints(app) {
     app.use('/api/minimax', minimaxRouter);
     app.use('/api/data-maid', dataMaidRouter);
     app.use('/api/backups', backupsRouter);
+    app.use('/api/chat-timeline', chatTimelineRouter);
     app.use('/api/image-metadata', imageMetadataRouter);
     app.use('/api/request-inspector', requestInspectorRouter);
     app.use('/api/card-app', cardAppRouter);
