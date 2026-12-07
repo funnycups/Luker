@@ -12,7 +12,7 @@ function cloneJson(value) {
     return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
-function stripInternalFields(doc) {
+export function stripInternalThemeFieldsClient(doc) {
     if (!isPlainObject(doc)) {
         return {};
     }
@@ -20,7 +20,87 @@ function stripInternalFields(doc) {
     delete copy.builtin;
     delete copy.builtin_stylesheet;
     delete copy._summary;
+    delete copy.source;
     return copy;
+}
+
+/**
+ * Sanitizes an imported theme JSON object sparsely without baking in fields
+ * from the currently active theme (e.g., Lens bubbles or transparent chat tint).
+ * Preserves unknown community/declarative metadata fields.
+ * @param {unknown} parsed
+ * @param {string} [resolvedName]
+ * @returns {Record<string, any>}
+ */
+export function sanitizeImportedTheme(parsed, resolvedName = undefined) {
+    if (!isPlainObject(parsed)) {
+        throw new Error('Theme must be a JSON object');
+    }
+    const cleaned = stripInternalThemeFieldsClient(cloneJson(parsed));
+    const name = typeof resolvedName === 'string' && resolvedName.trim()
+        ? resolvedName.trim()
+        : (typeof cleaned.name === 'string' ? cleaned.name.trim() : '');
+    if (!name) {
+        throw new Error('Missing name');
+    }
+    cleaned.name = name;
+
+    if (cleaned.custom_css !== undefined) {
+        cleaned.custom_css = String(cleaned.custom_css ?? '');
+    }
+
+    if (cleaned.palettes !== undefined) {
+        const normalizedPalettes = normalizeThemePalettes(cleaned.palettes);
+        if (normalizedPalettes) {
+            cleaned.palettes = cloneJson(normalizedPalettes);
+        } else {
+            delete cleaned.palettes;
+        }
+    }
+
+    return cleaned;
+}
+
+/**
+ * Compares a locally stored unsaved Custom CSS draft against the current server/disk CSS.
+ * Ensures remote synced updates are never silently overwritten by stale local drafts.
+ * @param {object} params
+ * @param {{ baseHash?: string, draftCss?: string } | null | undefined} params.savedDraft
+ * @param {string} params.serverCss
+ * @param {(input: string) => string | number} params.hashFn
+ * @returns {{ status: 'none' | 'clear' | 'draft' | 'conflict', css: string, draftCss?: string, baseHash?: string }}
+ */
+export function reconcileThemeCssDraft({ savedDraft, serverCss, hashFn }) {
+    const base = String(serverCss ?? '');
+    if (!savedDraft || typeof savedDraft.draftCss !== 'string' || typeof savedDraft.baseHash !== 'string') {
+        return { status: 'none', css: base };
+    }
+    if (savedDraft.draftCss === base) {
+        return { status: 'clear', css: base };
+    }
+    const serverHash = String(hashFn(base));
+    if (savedDraft.baseHash === serverHash) {
+        return { status: 'draft', css: savedDraft.draftCss, draftCss: savedDraft.draftCss, baseHash: serverHash };
+    }
+    return { status: 'conflict', css: base, draftCss: savedDraft.draftCss, baseHash: serverHash };
+}
+
+function normalizeThemeSource(source, fallbackBuiltin = false) {
+    if (source === 'builtin' || source === 'user') {
+        return source;
+    }
+    return fallbackBuiltin ? 'builtin' : 'user';
+}
+
+function getDocSource(doc) {
+    if (!isPlainObject(doc)) {
+        return 'user';
+    }
+    return normalizeThemeSource(doc.source, doc.builtin === true);
+}
+
+function makeEntryKey(name, source) {
+    return `${source}:${name}`;
 }
 
 async function defaultFetchStylesheetText(stylesheetPath) {
@@ -39,60 +119,128 @@ async function defaultFetchStylesheetText(stylesheetPath) {
 
 /**
  * Creates a client-side Theme Manager that:
- * - tracks built-in (read-only) vs user/external themes without pre-loading all bodies
- * - lazy-loads theme bodies via `/api/themes/get` on demand
+ * - tracks built-in (read-only) vs user/external themes including same-name coexistence (`source: 'user' | 'builtin'`)
+ * - lazy-loads theme bodies via `/api/themes/get` on demand with optional `source` disambiguation
  * - mounts built-in stylesheets via `<link id="builtin-theme-style">` before `<style id="custom-style">`
- * - proxies `power_user.custom_css` and `power_user.palettes` directly to the active theme
- *   with automatic Theme API writeback and zero persistence into `settings.json`
+ * - proxies `power_user.custom_css` and `power_user.palettes` to session state (no automatic 300ms disk overwrites;
+ *   user themes persist explicitly via Update Theme + local baseHash-checked draft; extensions writing
+ *   `power_user.custom_css` on built-in themes apply to `<style id="custom-style">` for the session only)
  * - creates completely independent derived copies for both built-in and non-built-in themes
  */
 export function createThemeManager({
-    readTheme = (name) => readThemeDocument(name),
+    readTheme = (name, options) => readThemeDocument(name, options),
     fetchStylesheet = defaultFetchStylesheetText,
-    patchTheme = null,
     invalidateReads = invalidateThemeResourceReads,
     normalizePalettes = normalizeThemePalettes,
     onCustomCssApplied = null,
+    onCustomCssDraftChanged = null,
     onPalettesApplied = null,
     onBuiltinWriteBlocked = null,
     onStylesheetLoaded = null,
-    onPatchError = null,
-    patchDelayMs = 300,
     getDocument = () => (typeof document !== 'undefined' ? document : null),
 } = {}) {
-    /** @type {Map<string, { name: string, builtin: boolean }>} */
+    /** @type {Map<string, { name: string, source: 'user' | 'builtin', builtin: boolean }>} */
     const directory = new Map();
     /** @type {Map<string, Record<string, any>>} */
     const docCache = new Map();
     /** @type {Record<string, any> | null} */
     let activeThemeDoc = null;
+    // Session-scoped CSS draft (for user themes) or session-only CSS overlay (for extensions on built-in themes).
+    // Never mutates the cached disk master doc and resets on every theme switch.
+    /** @type {string | null} */
+    let sessionCustomCss = null;
+    /** @type {any} */
+    let sessionPalettes = undefined;
     // Detached in-memory fallback used only before any theme is active or when
     // power_user.theme references a missing theme name. Never persisted to settings.json.
     let detachedCustomCss = '';
     let detachedPalettes = null;
 
-    /** @type {{ name: string, patch: Record<string, any>, prev: Record<string, { had: boolean, value: any }>, timer: any } | null} */
-    let pendingPatch = null;
-    /** @type {Promise<void>} */
-    let patchChain = Promise.resolve();
-    /** @type {Promise<void> | null} */
-    let inFlightPatch = null;
-
-    function upsertDirectoryEntry(name, builtin) {
+    function upsertDirectoryEntry(name, sourceOrBuiltin) {
         if (typeof name !== 'string' || !name) return;
-        const existing = directory.get(name);
-        directory.set(name, {
+        const source = typeof sourceOrBuiltin === 'string'
+            ? normalizeThemeSource(sourceOrBuiltin)
+            : (sourceOrBuiltin === true ? 'builtin' : 'user');
+        const entryKey = makeEntryKey(name, source);
+        directory.set(entryKey, {
             name,
-            builtin: builtin !== undefined ? Boolean(builtin) : Boolean(existing?.builtin),
+            source,
+            builtin: source === 'builtin',
         });
     }
 
-    function isBuiltin(name) {
-        return directory.get(name)?.builtin === true;
+    function hasUserTheme(name) {
+        return typeof name === 'string' && Boolean(name) && directory.has(makeEntryKey(name, 'user'));
+    }
+
+    function hasBuiltinTheme(name) {
+        return typeof name === 'string' && Boolean(name) && directory.has(makeEntryKey(name, 'builtin'));
+    }
+
+    function hasNameCollision(name) {
+        return hasUserTheme(name) && hasBuiltinTheme(name);
+    }
+
+    function resolveSourceForName(name, requestedSource = undefined) {
+        if (requestedSource === 'user' || requestedSource === 'builtin') {
+            return requestedSource;
+        }
+        if (hasUserTheme(name)) {
+            return 'user';
+        }
+        if (hasBuiltinTheme(name)) {
+            return 'builtin';
+        }
+        return 'user';
+    }
+
+    /**
+     * Computes the preference key for a theme.
+     * Normal and user themes keep `name`; only a built-in theme colliding with a
+     * same-name user theme uses `builtin:${name}` to prevent key collisions.
+     * @param {string} name
+     * @param {'user' | 'builtin'} [source]
+     * @returns {string}
+     */
+    function getThemeKey(name, source = undefined) {
+        if (typeof name !== 'string' || !name) {
+            return '';
+        }
+        const resolved = resolveSourceForName(name, source);
+        if (resolved === 'builtin' && hasNameCollision(name)) {
+            return `builtin:${name}`;
+        }
+        return name;
+    }
+
+    function getActiveThemeKey() {
+        if (!activeThemeDoc) {
+            return '';
+        }
+        return getThemeKey(activeThemeDoc.name, getDocSource(activeThemeDoc));
+    }
+
+    function isBuiltin(name, source = undefined) {
+        if (typeof name !== 'string' || !name) return false;
+        if (source === 'user') return false;
+        if (source === 'builtin') return hasBuiltinTheme(name);
+        // User-first resolution for bare names: only built-in if no user theme shares this name.
+        return hasBuiltinTheme(name) && !hasUserTheme(name);
     }
 
     function isActiveThemeBuiltin() {
-        return Boolean(activeThemeDoc && (activeThemeDoc.builtin === true || isBuiltin(activeThemeDoc.name)));
+        return Boolean(activeThemeDoc && getDocSource(activeThemeDoc) === 'builtin');
+    }
+
+    function stampDoc(doc, fallbackSource = undefined) {
+        const source = fallbackSource
+            ? normalizeThemeSource(fallbackSource)
+            : getDocSource(doc);
+        return {
+            ...doc,
+            source,
+            builtin: source === 'builtin',
+        };
     }
 
     function hydrateFromSettingsData(data) {
@@ -100,79 +248,129 @@ export function createThemeManager({
             return;
         }
         const incomingDir = data.theme_directory;
-        if (incomingDir && Array.isArray(incomingDir.names)) {
+        if (incomingDir && (Array.isArray(incomingDir.names) || Array.isArray(incomingDir.builtin) || Array.isArray(incomingDir.user))) {
             directory.clear();
-            const builtinSet = new Set(Array.isArray(incomingDir.builtin) ? incomingDir.builtin : []);
-            for (const name of incomingDir.names) {
-                upsertDirectoryEntry(name, builtinSet.has(name));
+            const builtinList = Array.isArray(incomingDir.builtin) ? incomingDir.builtin : [];
+            const userList = Array.isArray(incomingDir.user) ? incomingDir.user : [];
+            const namesList = Array.isArray(incomingDir.names) ? incomingDir.names : [];
+            const builtinSet = new Set(builtinList);
+
+            for (const name of builtinList) {
+                upsertDirectoryEntry(name, 'builtin');
+            }
+            for (const name of userList) {
+                upsertDirectoryEntry(name, 'user');
+            }
+            for (const name of namesList) {
+                if (!builtinSet.has(name)) {
+                    upsertDirectoryEntry(name, 'user');
+                }
             }
         } else if (Array.isArray(data.themes)) {
             directory.clear();
             for (const item of data.themes) {
                 if (typeof item?.name === 'string' && item.name) {
-                    upsertDirectoryEntry(item.name, Boolean(item.builtin));
+                    upsertDirectoryEntry(item.name, getDocSource(item));
                 }
             }
         }
 
         if (Array.isArray(data.themes)) {
             for (const item of data.themes) {
-                if (isPlainObject(item) && typeof item.name === 'string' && item.name && item._summary !== true) {
-                    docCache.set(item.name, cloneJson(item));
-                    upsertDirectoryEntry(item.name, Boolean(item.builtin));
+                if (isPlainObject(item) && typeof item.name === 'string' && item.name) {
+                    const source = getDocSource(item);
+                    upsertDirectoryEntry(item.name, source);
+                    if (item._summary !== true) {
+                        docCache.set(makeEntryKey(item.name, source), stampDoc(cloneJson(item), source));
+                    }
                 }
             }
         }
 
         if (isPlainObject(data.active_theme) && typeof data.active_theme.name === 'string' && data.active_theme.name) {
-            docCache.set(data.active_theme.name, cloneJson(data.active_theme));
-            upsertDirectoryEntry(data.active_theme.name, Boolean(data.active_theme.builtin));
+            const source = getDocSource(data.active_theme);
+            const stamped = stampDoc(cloneJson(data.active_theme), source);
+            docCache.set(makeEntryKey(stamped.name, source), stamped);
+            upsertDirectoryEntry(stamped.name, source);
         }
     }
 
     function listThemeEntries() {
-        return [...directory.values()].sort((a, b) => a.name.localeCompare(b.name));
+        return [...directory.values()].sort(
+            (a, b) => a.name.localeCompare(b.name) || (a.source === 'user' ? -1 : 1),
+        );
     }
 
     function listThemeNames() {
-        return listThemeEntries().map(entry => entry.name);
+        return [...new Set(listThemeEntries().map(entry => entry.name))];
     }
 
-    function hasTheme(name) {
-        return directory.has(name);
+    function hasTheme(name, source = undefined) {
+        if (typeof name !== 'string' || !name) return false;
+        if (source === 'user' || source === 'builtin') {
+            return directory.has(makeEntryKey(name, source));
+        }
+        return hasUserTheme(name) || hasBuiltinTheme(name);
     }
 
-    function getCachedTheme(name) {
-        return docCache.get(name) ?? null;
+    function getCachedTheme(name, source = undefined) {
+        if (typeof name !== 'string' || !name) return null;
+        if (source === 'user' || source === 'builtin') {
+            return docCache.get(makeEntryKey(name, source)) ?? null;
+        }
+        return docCache.get(makeEntryKey(name, 'user'))
+            ?? docCache.get(makeEntryKey(name, 'builtin'))
+            ?? null;
     }
 
     function getActiveTheme() {
         return activeThemeDoc;
     }
 
-    async function ensureThemeLoaded(name, { forceRefresh = false } = {}) {
+    function getActiveThemeBaseCss() {
+        return typeof activeThemeDoc?.custom_css === 'string' ? activeThemeDoc.custom_css : '';
+    }
+
+    async function ensureThemeLoaded(name, { source, forceRefresh = false } = {}) {
         if (typeof name !== 'string' || !name) {
             return null;
         }
-        if (!forceRefresh && docCache.has(name)) {
-            return docCache.get(name);
+        const explicitSource = (source === 'user' || source === 'builtin') ? source : undefined;
+        const cacheSource = explicitSource ?? (hasUserTheme(name) ? 'user' : (hasBuiltinTheme(name) ? 'builtin' : undefined));
+        if (!forceRefresh && cacheSource) {
+            const cached = docCache.get(makeEntryKey(name, cacheSource));
+            if (cached) {
+                return cached;
+            }
         }
-        const loaded = await readTheme(name);
+
+        const shouldPassSource = Boolean(explicitSource || (cacheSource && hasNameCollision(name)));
+        const loaded = shouldPassSource
+            ? await readTheme(name, { source: cacheSource })
+            : await readTheme(name);
         if (!isPlainObject(loaded)) {
             return null;
         }
-        const normalized = typeof loaded.name === 'string' && loaded.name ? loaded : { ...loaded, name };
-        const doc = cloneJson(normalized);
-        docCache.set(doc.name, doc);
-        upsertDirectoryEntry(doc.name, Boolean(doc.builtin));
+        const resolvedName = typeof loaded.name === 'string' && loaded.name ? loaded.name : name;
+        const resolvedSource = loaded.source === 'user' || loaded.source === 'builtin'
+            ? loaded.source
+            : (loaded.builtin === true ? 'builtin' : (explicitSource || 'user'));
+        const doc = stampDoc(cloneJson({ ...loaded, name: resolvedName }), resolvedSource);
+        docCache.set(makeEntryKey(doc.name, resolvedSource), doc);
+        upsertDirectoryEntry(doc.name, resolvedSource);
         return doc;
     }
 
     function setActiveTheme(doc) {
+        sessionCustomCss = null;
+        sessionPalettes = undefined;
         if (isPlainObject(doc) && typeof doc.name === 'string' && doc.name) {
-            const stored = docCache.get(doc.name) === doc ? doc : cloneJson(doc);
-            docCache.set(stored.name, stored);
-            upsertDirectoryEntry(stored.name, Boolean(stored.builtin));
+            const source = getDocSource(doc);
+            const entryKey = makeEntryKey(doc.name, source);
+            const cached = docCache.get(entryKey);
+            const stored = cached === doc ? doc : stampDoc(cloneJson(doc), source);
+            docCache.set(entryKey, stored);
+            upsertDirectoryEntry(stored.name, source);
             activeThemeDoc = stored;
             detachedCustomCss = '';
             detachedPalettes = null;
@@ -181,115 +379,68 @@ export function createThemeManager({
         }
     }
 
+    function setCustomCssDraft(cssText, { notify = true } = {}) {
+        if (!activeThemeDoc || isActiveThemeBuiltin()) {
+            return;
+        }
+        const nextCss = String(cssText ?? '');
+        const baseCss = getActiveThemeBaseCss();
+        const isDirty = nextCss !== baseCss;
+        sessionCustomCss = isDirty ? nextCss : null;
+        if (notify) {
+            onCustomCssApplied?.(nextCss, { builtinSessionOverlay: false });
+        }
+    }
+
+    function discardCustomCssDraft() {
+        if (!activeThemeDoc || isActiveThemeBuiltin()) {
+            return '';
+        }
+        sessionCustomCss = null;
+        const baseCss = getActiveThemeBaseCss();
+        onCustomCssApplied?.(baseCss, { builtinSessionOverlay: false, resetHistory: true });
+        return baseCss;
+    }
+
+    function hasUnsavedCustomCssDraft() {
+        return Boolean(
+            activeThemeDoc
+            && !isActiveThemeBuiltin()
+            && sessionCustomCss !== null
+            && sessionCustomCss !== getActiveThemeBaseCss(),
+        );
+    }
+
     function registerSavedTheme(doc) {
         if (!isPlainObject(doc) || typeof doc.name !== 'string' || !doc.name) {
             return null;
         }
-        const clean = stripInternalFields(doc);
+        const clean = stripInternalThemeFieldsClient(doc);
         clean.name = doc.name;
-        const stored = cloneJson(clean);
-        directory.set(stored.name, { name: stored.name, builtin: false });
-        docCache.set(stored.name, stored);
-        if (activeThemeDoc && activeThemeDoc.name === stored.name) {
+        const stored = stampDoc(cloneJson(clean), 'user');
+        const entryKey = makeEntryKey(stored.name, 'user');
+        directory.set(entryKey, { name: stored.name, source: 'user', builtin: false });
+        docCache.set(entryKey, stored);
+        if (activeThemeDoc && activeThemeDoc.name === stored.name && getDocSource(activeThemeDoc) === 'user') {
             activeThemeDoc = stored;
+            sessionCustomCss = null;
+            sessionPalettes = undefined;
         }
         invalidateReads();
         return stored;
     }
 
-    function removeDeletedTheme(name) {
-        if (pendingPatch && pendingPatch.name === name) {
-            clearTimeout(pendingPatch.timer);
-            pendingPatch = null;
-        }
-        directory.delete(name);
-        docCache.delete(name);
-        if (activeThemeDoc && activeThemeDoc.name === name) {
+    function removeDeletedTheme(name, source = 'user') {
+        const targetSource = source === 'builtin' ? 'builtin' : 'user';
+        const entryKey = makeEntryKey(name, targetSource);
+        directory.delete(entryKey);
+        docCache.delete(entryKey);
+        if (activeThemeDoc && activeThemeDoc.name === name && getDocSource(activeThemeDoc) === targetSource) {
             activeThemeDoc = null;
+            sessionCustomCss = null;
+            sessionPalettes = undefined;
         }
         invalidateReads();
-    }
-
-    function rollbackFailedPatch(batch) {
-        const cached = docCache.get(batch.name);
-        if (cached && isPlainObject(cached)) {
-            for (const [key, prev] of Object.entries(batch.prev)) {
-                const pendingValue = batch.patch[key];
-                const currentMatchesFailed = pendingValue === null
-                    ? cached[key] === undefined
-                    : JSON.stringify(cached[key]) === JSON.stringify(pendingValue);
-                if (!currentMatchesFailed) continue;
-                if (prev.had) {
-                    cached[key] = cloneJson(prev.value);
-                } else {
-                    delete cached[key];
-                }
-                if (activeThemeDoc && activeThemeDoc.name === batch.name) {
-                    if (key === 'custom_css') {
-                        onCustomCssApplied?.(typeof cached.custom_css === 'string' ? cached.custom_css : '');
-                    } else if (key === 'palettes') {
-                        onPalettesApplied?.(batch.name, normalizePalettes(cached.palettes));
-                    }
-                }
-            }
-        }
-        invalidateReads();
-    }
-
-    function flushPendingPatch() {
-        if (pendingPatch) {
-            const batch = pendingPatch;
-            clearTimeout(batch.timer);
-            pendingPatch = null;
-            if (typeof patchTheme === 'function' && !isBuiltin(batch.name)) {
-                const attempt = patchChain.then(async () => {
-                    try {
-                        await patchTheme(batch.name, batch.patch);
-                        invalidateReads();
-                    } catch (error) {
-                        rollbackFailedPatch(batch);
-                        console.error(`Failed to persist theme "${batch.name}" patch:`, error);
-                        onPatchError?.(error, batch.name, batch.patch);
-                        throw error;
-                    }
-                });
-                inFlightPatch = attempt;
-                patchChain = attempt.then(
-                    () => { if (inFlightPatch === attempt) inFlightPatch = null; },
-                    () => { if (inFlightPatch === attempt) inFlightPatch = null; },
-                );
-                return attempt;
-            }
-        }
-        return inFlightPatch ?? patchChain;
-    }
-
-    function queuePatch(themeName, fields, prevFields) {
-        if (typeof patchTheme !== 'function' || !themeName || isBuiltin(themeName)) {
-            return;
-        }
-        if (pendingPatch && pendingPatch.name !== themeName) {
-            void flushPendingPatch().catch(() => {});
-        }
-        if (!pendingPatch) {
-            pendingPatch = {
-                name: themeName,
-                patch: { ...fields },
-                prev: { ...prevFields },
-                timer: null,
-            };
-        } else {
-            for (const [key, snap] of Object.entries(prevFields)) {
-                if (!Object.prototype.hasOwnProperty.call(pendingPatch.prev, key)) {
-                    pendingPatch.prev[key] = snap;
-                }
-            }
-            Object.assign(pendingPatch.patch, fields);
-            clearTimeout(pendingPatch.timer);
-        }
-        pendingPatch.timer = setTimeout(() => {
-            void flushPendingPatch().catch(() => {});
-        }, patchDelayMs);
     }
 
     function installPowerUserProxies(powerUserObj) {
@@ -304,7 +455,10 @@ export function createThemeManager({
             configurable: true,
             get() {
                 if (activeThemeDoc) {
-                    return typeof activeThemeDoc.custom_css === 'string' ? activeThemeDoc.custom_css : '';
+                    if (sessionCustomCss !== null) {
+                        return sessionCustomCss;
+                    }
+                    return getActiveThemeBaseCss();
                 }
                 return detachedCustomCss;
             },
@@ -312,29 +466,29 @@ export function createThemeManager({
                 const nextCss = String(value ?? '');
                 if (activeThemeDoc) {
                     if (isActiveThemeBuiltin()) {
-                        const currentCss = typeof activeThemeDoc.custom_css === 'string' ? activeThemeDoc.custom_css : '';
-                        if (nextCss !== currentCss) {
-                            onBuiltinWriteBlocked?.('custom_css', activeThemeDoc.name);
-                        }
+                        // Allow extensions to apply session-only CSS overrides on top of built-in themes
+                        // via <style id="custom-style"> without mutating the built-in theme document or disk.
+                        sessionCustomCss = nextCss;
+                        applyCustomStyleTag(nextCss);
+                        onCustomCssApplied?.(nextCss, { builtinSessionOverlay: true });
                         return;
                     }
-                    const hadPrevCss = Object.prototype.hasOwnProperty.call(activeThemeDoc, 'custom_css');
-                    const prevRawCss = activeThemeDoc.custom_css;
-                    const prevCss = typeof prevRawCss === 'string' ? prevRawCss : '';
-                    activeThemeDoc.custom_css = nextCss;
-                    docCache.set(activeThemeDoc.name, activeThemeDoc);
-                    onCustomCssApplied?.(nextCss);
-                    if (prevCss !== nextCss) {
-                        queuePatch(
-                            activeThemeDoc.name,
-                            { custom_css: nextCss },
-                            { custom_css: { had: hadPrevCss, value: prevRawCss } },
-                        );
-                    }
+                    const baseCss = getActiveThemeBaseCss();
+                    const isDirty = nextCss !== baseCss;
+                    sessionCustomCss = isDirty ? nextCss : null;
+                    onCustomCssApplied?.(nextCss, { builtinSessionOverlay: false });
+                    onCustomCssDraftChanged?.({
+                        name: activeThemeDoc.name,
+                        source: 'user',
+                        themeKey: getActiveThemeKey(),
+                        baseCss,
+                        draftCss: nextCss,
+                        isDirty,
+                    });
                     return;
                 }
                 detachedCustomCss = nextCss;
-                onCustomCssApplied?.(nextCss);
+                onCustomCssApplied?.(nextCss, { builtinSessionOverlay: false });
             },
         });
 
@@ -343,6 +497,9 @@ export function createThemeManager({
             configurable: true,
             get() {
                 if (activeThemeDoc) {
+                    if (sessionPalettes !== undefined) {
+                        return sessionPalettes;
+                    }
                     return normalizePalettes(activeThemeDoc.palettes);
                 }
                 return detachedPalettes;
@@ -358,28 +515,12 @@ export function createThemeManager({
                         }
                         return;
                     }
-                    const hadPrevPalettes = Object.prototype.hasOwnProperty.call(activeThemeDoc, 'palettes');
-                    const prevRawPalettes = hadPrevPalettes ? cloneJson(activeThemeDoc.palettes) : undefined;
-                    const prevStr = JSON.stringify(normalizePalettes(activeThemeDoc.palettes));
-                    const nextStr = JSON.stringify(nextPalettes);
-                    if (nextPalettes) {
-                        activeThemeDoc.palettes = cloneJson(nextPalettes);
-                    } else {
-                        delete activeThemeDoc.palettes;
-                    }
-                    docCache.set(activeThemeDoc.name, activeThemeDoc);
-                    onPalettesApplied?.(activeThemeDoc.name, nextPalettes);
-                    if (prevStr !== nextStr) {
-                        queuePatch(
-                            activeThemeDoc.name,
-                            { palettes: nextPalettes ?? null },
-                            { palettes: { had: hadPrevPalettes, value: prevRawPalettes } },
-                        );
-                    }
+                    sessionPalettes = nextPalettes ? cloneJson(nextPalettes) : null;
+                    onPalettesApplied?.(getActiveThemeKey(), nextPalettes, activeThemeDoc.name);
                     return;
                 }
                 detachedPalettes = nextPalettes;
-                onPalettesApplied?.('', nextPalettes);
+                onPalettesApplied?.('', nextPalettes, '');
             },
         });
     }
@@ -460,7 +601,7 @@ export function createThemeManager({
         const cleanBase = String(sourceName || 'Theme').trim() || 'Theme';
         let candidate = `${cleanBase} (${suffix})`;
         let counter = 2;
-        while (directory.has(candidate)) {
+        while (hasTheme(candidate)) {
             candidate = `${cleanBase} (${suffix} ${counter})`;
             counter += 1;
         }
@@ -470,26 +611,36 @@ export function createThemeManager({
     /**
      * Builds a completely independent, self-contained theme object from a source
      * theme (whether built-in or external/user). Built-in stylesheets are
-     * snapshotted into `custom_css` and all built-in metadata is stripped so the
-     * derived theme never stays coupled to its source.
+     * snapshotted into `custom_css`, declarative/community fields are preserved,
+     * and all internal metadata is stripped so the copy never stays coupled to its source.
      */
     async function buildIndependentThemeSnapshot({ name, baseFields, sourceTheme }) {
+        const sourceClean = isPlainObject(sourceTheme) ? stripInternalThemeFieldsClient(cloneJson(sourceTheme)) : {};
+        const baseClean = isPlainObject(baseFields) ? stripInternalThemeFieldsClient(cloneJson(baseFields)) : {};
         const snapshot = {
-            ...stripInternalFields(baseFields),
+            ...sourceClean,
+            ...baseClean,
             name,
         };
 
         let resolvedCss = '';
         if (sourceTheme?.builtin_stylesheet) {
             resolvedCss = await fetchStylesheet(sourceTheme.builtin_stylesheet);
-        } else if (typeof sourceTheme?.custom_css === 'string') {
-            resolvedCss = sourceTheme.custom_css;
+        } else if (sourceTheme?.builtin) {
+            resolvedCss = typeof sourceTheme.custom_css === 'string' ? sourceTheme.custom_css : '';
         } else if (typeof baseFields?.custom_css === 'string') {
             resolvedCss = baseFields.custom_css;
+        } else if (typeof sourceTheme?.custom_css === 'string') {
+            resolvedCss = sourceTheme.custom_css;
         }
         snapshot.custom_css = resolvedCss;
 
-        const normalizedPalettes = normalizePalettes(sourceTheme?.palettes ?? baseFields?.palettes);
+        const hasBasePalettes = isPlainObject(baseFields)
+            && Object.prototype.hasOwnProperty.call(baseFields, 'palettes');
+        const rawPalettes = sourceTheme?.builtin
+            ? sourceTheme.palettes
+            : (hasBasePalettes ? baseFields.palettes : sourceTheme?.palettes);
+        const normalizedPalettes = normalizePalettes(rawPalettes);
         if (normalizedPalettes) {
             snapshot.palettes = cloneJson(normalizedPalettes);
         } else {
@@ -504,15 +655,23 @@ export function createThemeManager({
         listThemeEntries,
         listThemeNames,
         hasTheme,
+        hasUserTheme,
+        hasBuiltinTheme,
+        hasNameCollision,
+        getThemeKey,
+        getActiveThemeKey,
         isBuiltin,
         isActiveThemeBuiltin,
         getCachedTheme,
         getActiveTheme,
+        getActiveThemeBaseCss,
         ensureThemeLoaded,
         setActiveTheme,
+        setCustomCssDraft,
+        discardCustomCssDraft,
+        hasUnsavedCustomCssDraft,
         registerSavedTheme,
         removeDeletedTheme,
-        flushPendingPatch,
         installPowerUserProxies,
         applyCustomStyleTag,
         mountBuiltinStylesheet,

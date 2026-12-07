@@ -3,6 +3,7 @@ import { assembleJsonFields } from './util/resource-fields.js';
 import {
     listThemeDirectory,
     listWorldInfoNames,
+    loadAllThemeDocuments,
     loadLazyNamedDocumentEntries,
     loadLazyPresetDocumentEntries,
     loadNamedDocumentEntries,
@@ -100,6 +101,10 @@ export async function loadSettingsEnvelope({ bootstrap = false, signal } = {}) {
     const selectedThemeName = typeof settingsDocument?.power_user?.theme === 'string'
         ? settingsDocument.power_user.theme
         : '';
+    const rawThemeSource = settingsDocument?.power_user?.theme_source;
+    const selectedThemeSource = (rawThemeSource === 'builtin' || rawThemeSource === 'user')
+        ? rawThemeSource
+        : undefined;
     const selectedInstructNames = uniqueNonEmptyStrings([settingsDocument?.power_user?.instruct?.preset]);
     const selectedContextNames = uniqueNonEmptyStrings([settingsDocument?.power_user?.context?.preset]);
     const selectedSyspromptNames = uniqueNonEmptyStrings([settingsDocument?.power_user?.sysprompt?.name]);
@@ -124,12 +129,34 @@ export async function loadSettingsEnvelope({ bootstrap = false, signal } = {}) {
         bootstrap
             ? Promise.all([
                 listThemeDirectory({ signal }),
-                selectedThemeName ? readThemeDocument(selectedThemeName, { signal }) : Promise.resolve(null),
-            ]).then(([directory, activeTheme]) => ({ directory, activeTheme }))
-            : Promise.all([
-                listThemeDirectory({ signal }),
-                loadNamedDocumentEntries('themes', { signal }),
-            ]).then(([directory, entries]) => ({ directory, entries })),
+                selectedThemeName
+                    ? readThemeDocument(selectedThemeName, { source: selectedThemeSource, signal })
+                    : Promise.resolve(null),
+            ]).then(async ([directory, initialTheme]) => {
+                let activeTheme = initialTheme;
+                if (!activeTheme && selectedThemeName && selectedThemeSource) {
+                    const builtinList = Array.isArray(directory?.builtin) ? directory.builtin : [];
+                    const builtinSet = new Set(builtinList);
+                    const userList = Array.isArray(directory?.user)
+                        ? directory.user
+                        : (Array.isArray(directory?.names) ? directory.names.filter(n => !builtinSet.has(n)) : []);
+                    const hasRequested = selectedThemeSource === 'user'
+                        ? userList.includes(selectedThemeName)
+                        : builtinSet.has(selectedThemeName);
+                    const fallbackSource = selectedThemeSource === 'user' ? 'builtin' : 'user';
+                    const hasFallback = fallbackSource === 'builtin'
+                        ? builtinSet.has(selectedThemeName)
+                        : userList.includes(selectedThemeName);
+                    if (!hasRequested && hasFallback) {
+                        activeTheme = await readThemeDocument(selectedThemeName, { source: fallbackSource, signal });
+                    }
+                }
+                return { directory, activeTheme };
+            })
+            : listThemeDirectory({ signal }).then(async (directory) => ({
+                directory,
+                themes: await loadAllThemeDocuments(directory, { signal }),
+            })),
         bootstrap
             ? loadLazyNamedDocumentEntries('movingUI', [], { signal })
             : loadNamedDocumentEntries('movingUI', { signal }).then(stampNamedDocuments),
@@ -149,22 +176,63 @@ export async function loadSettingsEnvelope({ bootstrap = false, signal } = {}) {
     ]);
 
     const themeDirectory = themeData.directory;
-    const builtinSet = new Set(themeDirectory.builtin);
+    const resolveDocSource = (doc) => {
+        if (doc?.source === 'builtin' || doc?.source === 'user') {
+            return doc.source;
+        }
+        return doc?.builtin === true ? 'builtin' : 'user';
+    };
+    const builtinNames = Array.from(new Set(Array.isArray(themeDirectory.builtin) ? themeDirectory.builtin : []))
+        .filter(name => typeof name === 'string' && name.length > 0)
+        .sort((a, b) => a.localeCompare(b));
+    const builtinSet = new Set(builtinNames);
+    const rawUserNames = Array.isArray(themeDirectory.user) ? themeDirectory.user : [];
+    const fallbackUserNames = Array.isArray(themeDirectory.names)
+        ? themeDirectory.names.filter(name => !builtinSet.has(name))
+        : [];
+    const userNames = Array.from(new Set([...rawUserNames, ...fallbackUserNames]))
+        .filter(name => typeof name === 'string' && name.length > 0)
+        .sort((a, b) => a.localeCompare(b));
+
     let themes;
     let activeTheme = null;
     if (bootstrap) {
-        activeTheme = themeData.activeTheme ?? null;
-        themes = themeDirectory.names.map((name) => {
-            if (activeTheme && activeTheme.name === name) {
-                return activeTheme;
-            }
-            return { name, builtin: builtinSet.has(name), _summary: true };
-        });
+        if (themeData.activeTheme) {
+            const activeSource = resolveDocSource(themeData.activeTheme);
+            activeTheme = {
+                ...themeData.activeTheme,
+                source: activeSource,
+                builtin: activeSource === 'builtin',
+            };
+        }
+        const activeSource = activeTheme ? resolveDocSource(activeTheme) : null;
+        themes = [
+            ...userNames.map((name) => {
+                if (activeTheme && activeTheme.name === name && activeSource === 'user') {
+                    return activeTheme;
+                }
+                return { name, source: 'user', builtin: false, _summary: true };
+            }),
+            ...builtinNames.map((name) => {
+                if (activeTheme && activeTheme.name === name && activeSource === 'builtin') {
+                    return activeTheme;
+                }
+                return { name, source: 'builtin', builtin: true, _summary: true };
+            }),
+        ].sort((a, b) => a.name.localeCompare(b.name) || (resolveDocSource(a) === 'user' ? -1 : 1));
     } else {
-        themes = stampNamedDocuments(themeData.entries);
-        activeTheme = selectedThemeName
-            ? (themes.find(t => t?.name === selectedThemeName) ?? null)
-            : null;
+        themes = Array.isArray(themeData.themes) ? themeData.themes : [];
+        if (selectedThemeName) {
+            if (selectedThemeSource) {
+                activeTheme = themes.find(t => t?.name === selectedThemeName && resolveDocSource(t) === selectedThemeSource)
+                    ?? themes.find(t => t?.name === selectedThemeName)
+                    ?? null;
+            } else {
+                activeTheme = themes.find(t => t?.name === selectedThemeName && resolveDocSource(t) === 'user')
+                    ?? themes.find(t => t?.name === selectedThemeName)
+                    ?? null;
+            }
+        }
     }
 
     return {

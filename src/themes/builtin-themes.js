@@ -18,6 +18,23 @@ export const LEGACY_LENS_CSS_SHA256 = Object.freeze(new Set([
     'e1750df01e32153710518588622a700e114ace8aba4e0295d2879f592e01f766',
 ]));
 
+// Built-in themes that older versions of Luker seeded into each user's `themes/`
+// bucket via `default/content/index.json`. Only unmodified copies of these
+// historical seeds may be auto-cleaned during migration; newly added built-ins
+// must never hijack or rename pre-existing user themes with the same name.
+export const HISTORICALLY_SEEDED_BUILTIN_THEMES = Object.freeze(new Set([
+    'Azure',
+    'Cappuccino',
+    'Celestial Macaron',
+    'Dark Lite',
+    'Dark V 1.0',
+    'Lens',
+]));
+
+export function isHistoricallySeededBuiltinTheme(name) {
+    return typeof name === 'string' && HISTORICALLY_SEEDED_BUILTIN_THEMES.has(name);
+}
+
 /** @type {{ byName: Map<string, Record<string, any>>, sortedNames: string[] } | null} */
 let cachedRegistry = null;
 
@@ -84,6 +101,8 @@ export function stripInternalThemeFields(doc) {
     const copy = { ...doc };
     delete copy.builtin;
     delete copy.builtin_stylesheet;
+    delete copy.source;
+    delete copy._summary;
     return copy;
 }
 

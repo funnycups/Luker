@@ -8781,5 +8781,17 @@
     "Failed to open the temporary LAN migration listener (${0}). Check whether another program is using that port.": "無法開啟臨時區域網路遷移監聽（${0}）。請檢查連接埠是否被其他程式佔用。",
     "LAN sync protocol listener is active on ${0} (sync protocol only, web interface is not exposed). It closes automatically when all LAN devices are removed.": "區域網路同步協定監聽已開啟於 ${0}（僅同步協定，不暴露網頁介面）。移除所有區域網路同步物件後會自動關閉。",
     "Temporary LAN migration listener is active on ${0}. It closes automatically after the transfer finishes or expires.": "臨時區域網路遷移監聽已開啟於 ${0}。傳輸完成或連結過期後會自動關閉。",
-    "No LAN or hotspot network was detected. Connect both devices to the same Wi-Fi or hotspot, then generate the link again.": "未偵測到區域網路或熱點網路。請將兩台裝置連線到同一 Wi-Fi 或熱點，然後重新生成連結。"
+    "No LAN or hotspot network was detected. Connect both devices to the same Wi-Fi or hotspot, then generate the link again.": "未偵測到區域網路或熱點網路。請將兩台裝置連線到同一 Wi-Fi 或熱點，然後重新生成連結。",
+    "Built-in": "內建",
+    "You have unsaved Custom CSS changes for this theme.": "此主題有未儲存的自訂 CSS 修改。",
+    "Save update": "儲存更新",
+    "Discard draft": "放棄還原",
+    "This theme was updated on another device, and an older local Custom CSS draft was found.": "此主題已從其他裝置更新，偵測到較早的本機自訂 CSS 草稿。",
+    "Keep remote version": "保留遠端新版",
+    "Load local draft": "載入本機草稿",
+    "Theme name \"${0}\" is reserved by a built-in theme. Enter a new name to import it as a copy:": "主題名稱「${0}」已被內建主題保留，請輸入新名稱以副本匯入：",
+    "A theme named \"${0}\" already exists. Enter a new name to import it as a copy:": "已存在名為「${0}」的主題，請輸入新名稱以副本匯入：",
+    "Theme with that name already exists": "已存在同名主題",
+    "Theme \"${0}\" was not found. If you use cross-device sync, check that the \"Themes\" category is enabled.": "找不到主題「${0}」。如使用了跨裝置同步，請檢查「主題」分類是否已開啟。",
+    "Theme not found": "找不到主題"
 }

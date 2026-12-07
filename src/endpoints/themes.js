@@ -19,17 +19,18 @@ router.get('/list', async (request, response) => {
         await ensureLegacyThemesMigrated(handle);
         const entries = await getNamedDocRepo().list(handle, 'themes');
         const builtinNames = listBuiltinThemeNames();
-        const nameSet = new Set(builtinNames);
+        const userNameSet = new Set();
         for (const entry of entries) {
             const name = entry?.key?.name;
             if (typeof name === 'string' && name.length > 0) {
-                nameSet.add(name);
+                userNameSet.add(name);
             }
         }
-        const names = [...nameSet].sort((a, b) => a.localeCompare(b));
+        const userNames = [...userNameSet].sort((a, b) => a.localeCompare(b));
+        const names = [...new Set([...builtinNames, ...userNames])].sort((a, b) => a.localeCompare(b));
         return sendJsonResource(request, response, {
             resource: 'themes:list',
-            value: { names, builtin: builtinNames },
+            value: { names, builtin: builtinNames, user: userNames },
         });
     } catch (error) {
         console.error('Error reading themes directory:', error);
@@ -52,37 +53,80 @@ router.get('/get', async (request, response) => {
             status: 400,
         });
     }
+    const rawSource = request.query?.source;
+    const source = rawSource === undefined || rawSource === '' ? '' : String(rawSource);
+    if (source !== '' && source !== 'builtin' && source !== 'user') {
+        return sendResourceReadError(response, {
+            code: 'invalid_args',
+            resource: `themes:${name}`,
+            detail: 'Theme source must be "builtin" or "user".',
+            status: 400,
+        });
+    }
     try {
-        const builtinTheme = getBuiltinTheme(name);
-        if (builtinTheme) {
+        if (source === 'builtin') {
+            const builtinTheme = getBuiltinTheme(name);
+            if (!builtinTheme) {
+                return sendResourceReadError(response, {
+                    code: 'not_found',
+                    resource: `themes:builtin:${name}`,
+                    detail: 'Document does not exist.',
+                    status: 404,
+                });
+            }
             return sendJsonResource(request, response, {
                 resource: `themes:builtin:${name}`,
                 value: builtinTheme,
             });
         }
+
         const handle = request.user.profile.handle;
         await ensureLegacyThemesMigrated(handle);
         const result = await getNamedDocRepo().read(handle, 'themes', name);
-        if (!result.exists) {
-            return sendResourceReadError(response, {
-                code: 'not_found',
+        if (result.exists) {
+            if (!result.valid) {
+                return sendResourceReadError(response, {
+                    code: 'invalid_resource',
+                    resource: `themes:${name}`,
+                    detail: result.detail || 'Document is not valid JSON.',
+                    status: 422,
+                });
+            }
+            const rawDoc = result.value;
+            const hasDirtyInternalFields = Boolean(
+                rawDoc
+                && typeof rawDoc === 'object'
+                && !Array.isArray(rawDoc)
+                && (
+                    Object.prototype.hasOwnProperty.call(rawDoc, 'builtin')
+                    || Object.prototype.hasOwnProperty.call(rawDoc, 'builtin_stylesheet')
+                    || Object.prototype.hasOwnProperty.call(rawDoc, 'source')
+                    || Object.prototype.hasOwnProperty.call(rawDoc, '_summary')
+                ),
+            );
+            const responseValue = hasDirtyInternalFields ? stripInternalThemeFields(rawDoc) : rawDoc;
+            return sendJsonResource(request, response, {
                 resource: `themes:${name}`,
-                detail: 'Document does not exist.',
-                status: 404,
+                value: responseValue,
+                cacheEntry: hasDirtyInternalFields ? null : result.cacheEntry,
             });
         }
-        if (!result.valid) {
-            return sendResourceReadError(response, {
-                code: 'invalid_resource',
-                resource: `themes:${name}`,
-                detail: result.detail || 'Document is not valid JSON.',
-                status: 422,
-            });
+
+        if (source === '') {
+            const builtinTheme = getBuiltinTheme(name);
+            if (builtinTheme) {
+                return sendJsonResource(request, response, {
+                    resource: `themes:builtin:${name}`,
+                    value: builtinTheme,
+                });
+            }
         }
-        return sendJsonResource(request, response, {
+
+        return sendResourceReadError(response, {
+            code: 'not_found',
             resource: `themes:${name}`,
-            value: result.value,
-            cacheEntry: result.cacheEntry,
+            detail: 'Document does not exist.',
+            status: 404,
         });
     } catch (error) {
         console.error('Error reading themes document:', error);
@@ -106,15 +150,27 @@ router.post('/save', async (request, response) => {
         }
         throw err;
     }
-    if (isBuiltinThemeName(safeName)) {
-        return response.status(403).send({
-            error: 'Built-in themes are read-only and cannot be overwritten.',
-            code: 'builtin_theme_readonly',
-        });
-    }
     try {
+        const handle = request.user.profile.handle;
+        await ensureLegacyThemesMigrated(handle);
+        if (request.body.source === 'builtin') {
+            return response.status(403).send({
+                error: 'Built-in themes are read-only and cannot be overwritten.',
+                code: 'builtin_theme_readonly',
+            });
+        }
+        const repo = getNamedDocRepo();
+        if (isBuiltinThemeName(safeName)) {
+            const existingUser = await repo.read(handle, 'themes', safeName);
+            if (!existingUser.exists) {
+                return response.status(403).send({
+                    error: 'Built-in themes are read-only and cannot be overwritten.',
+                    code: 'builtin_theme_readonly',
+                });
+            }
+        }
         const doc = stripInternalThemeFields(request.body);
-        await getNamedDocRepo().save(request.user.profile.handle, 'themes', safeName, doc);
+        await repo.save(handle, 'themes', safeName, doc);
         return response.sendStatus(200);
     } catch (err) {
         console.error('Error saving theme:', err);
@@ -137,17 +193,24 @@ router.post('/patch', async (request, response) => {
         }
         throw err;
     }
-    if (isBuiltinThemeName(safeName)) {
-        return response.status(403).send({
-            error: 'Built-in themes are read-only and cannot be modified.',
-            code: 'builtin_theme_readonly',
-        });
-    }
     try {
         const handle = request.user.profile.handle;
+        await ensureLegacyThemesMigrated(handle);
+        if (request.body?.source === 'builtin') {
+            return response.status(403).send({
+                error: 'Built-in themes are read-only and cannot be modified.',
+                code: 'builtin_theme_readonly',
+            });
+        }
         const repo = getNamedDocRepo();
         const readResult = await repo.read(handle, 'themes', safeName);
         if (!readResult.exists) {
+            if (isBuiltinThemeName(safeName)) {
+                return response.status(403).send({
+                    error: 'Built-in themes are read-only and cannot be modified.',
+                    code: 'builtin_theme_readonly',
+                });
+            }
             return response.status(404).send({ error: 'Theme not found.', code: 'not_found' });
         }
         if (!readResult.valid || !readResult.value || typeof readResult.value !== 'object' || Array.isArray(readResult.value)) {
@@ -189,14 +252,26 @@ router.post('/delete', async (request, response) => {
         }
         throw err;
     }
-    if (isBuiltinThemeName(safeName)) {
-        return response.status(403).send({
-            error: 'Built-in themes are read-only and cannot be deleted.',
-            code: 'builtin_theme_readonly',
-        });
-    }
     try {
-        await getNamedDocRepo().delete(request.user.profile.handle, 'themes', safeName, { strict: true });
+        const handle = request.user.profile.handle;
+        await ensureLegacyThemesMigrated(handle);
+        if (request.body.source === 'builtin') {
+            return response.status(403).send({
+                error: 'Built-in themes are read-only and cannot be deleted.',
+                code: 'builtin_theme_readonly',
+            });
+        }
+        const repo = getNamedDocRepo();
+        if (isBuiltinThemeName(safeName)) {
+            const existingUser = await repo.read(handle, 'themes', safeName);
+            if (!existingUser.exists) {
+                return response.status(403).send({
+                    error: 'Built-in themes are read-only and cannot be deleted.',
+                    code: 'builtin_theme_readonly',
+                });
+            }
+        }
+        await repo.delete(handle, 'themes', safeName, { strict: true });
         return response.sendStatus(200);
     } catch (err) {
         if (err instanceof NotFoundError) {

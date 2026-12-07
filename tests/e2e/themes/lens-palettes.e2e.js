@@ -407,12 +407,26 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     expect(derivedOnDisk.builtin_stylesheet).toBeUndefined();
     expect(derivedOnDisk.custom_css.length).toBeGreaterThan(10000);
 
-    // Edit Custom CSS via real CodeMirror input -> writes via /api/themes/patch, NEVER settings.json
-    const patchPromise = page.waitForResponse((res) => res.url().includes('/api/themes/patch') && res.status() === 200);
+    // Edit Custom CSS via real CodeMirror input -> stays as an unsaved local draft until explicitly saved
+    const requestedUrls = [];
+    const trackRequest = (req) => requestedUrls.push(req.url());
+    page.on('request', trackRequest);
     const markerRule = '\n/* e2e-marker */ #send_form { --e2e-theme-patch: 42px; }';
     const currentCss = await readCodeEditorText(customCssEditor);
     await replaceCodeEditorText(page, customCssEditor, currentCss + markerRule);
-    await patchPromise;
+    await page.waitForTimeout(500);
+    page.off('request', trackRequest);
+
+    expect(requestedUrls.filter((url) => url.includes('/api/themes/patch'))).toEqual([]);
+    await expect(page.locator('#customCSS_draft_notice')).toBeVisible();
+    const unpatchedOnDisk = JSON.parse(fs.readFileSync(derivedPath, 'utf8'));
+    expect(unpatchedOnDisk.custom_css).not.toContain('--e2e-theme-patch: 42px;');
+
+    // Explicitly save the draft via the draft notice primary button -> writes via /api/themes/save, NEVER settings.json
+    const savePromise = page.waitForResponse((res) => res.url().includes('/api/themes/save') && res.status() === 200);
+    await page.locator('#customCSS_draft_primary_btn').click();
+    await savePromise;
+    await expect(page.locator('#customCSS_draft_notice')).toBeHidden();
 
     const updatedOnDisk = JSON.parse(fs.readFileSync(derivedPath, 'utf8'));
     expect(updatedOnDisk.custom_css).toContain('--e2e-theme-patch: 42px;');
@@ -432,9 +446,11 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     await page.locator('.popup-button-ok').click();
     await expect(page.locator('#themes')).toHaveValue('Lens Independent Fork');
 
-    const forkPatchPromise = page.waitForResponse((res) => res.url().includes('/api/themes/patch') && res.status() === 200);
     await replaceCodeEditorText(page, customCssEditor, '/* fork only */ #send_form { --e2e-fork-only: 99px; }');
-    await forkPatchPromise;
+    await expect(page.locator('#customCSS_draft_notice')).toBeVisible();
+    const forkSavePromise = page.waitForResponse((res) => res.url().includes('/api/themes/save') && res.status() === 200);
+    await page.locator('#customCSS_draft_primary_btn').click();
+    await forkSavePromise;
 
     // Original user theme must remain completely untouched
     const originalAfterForkEdit = JSON.parse(fs.readFileSync(derivedPath, 'utf8'));

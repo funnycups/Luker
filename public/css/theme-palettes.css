@@ -98,3 +98,29 @@ html.theme-palettes-active #theme-palette-strip {
         transition: none;
     }
 }
+
+/* Unsaved Custom CSS draft / cross-device conflict notice */
+#customCSS_draft_notice {
+    padding: 7px 9px;
+    border: 1px solid color-mix(in srgb, var(--theme-palette-accent, var(--SmartThemeQuoteColor)) 42%, var(--SmartThemeBorderColor));
+    border-radius: var(--lt-radius-sm, 7px);
+    background-color: color-mix(in srgb, var(--theme-palette-accent, var(--SmartThemeQuoteColor)) 9%, var(--SmartThemeBlurTintColor, rgba(23, 23, 23, 0.92)));
+    align-items: stretch;
+    box-sizing: border-box;
+}
+
+#customCSS_draft_notice[data-state="conflict"] {
+    border-color: color-mix(in srgb, #d99026 52%, var(--SmartThemeBorderColor));
+    background-color: color-mix(in srgb, #d99026 12%, var(--SmartThemeBlurTintColor, rgba(23, 23, 23, 0.92)));
+}
+
+#customCSS_draft_notice .custom-css-draft-actions {
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+#customCSS_draft_notice .menu_button {
+    font-size: 11.5px;
+    padding: 3px 9px;
+    min-height: 26px;
+}

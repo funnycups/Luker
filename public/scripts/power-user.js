@@ -104,7 +104,12 @@ import { setFrontendConsoleDebugLoggingEnabled } from './frontend-log-manager.js
 import { setAndroidDebugRecordingEnabled, isAndroidDebugTrailAvailable, getAndroidDebugRecordingActualState } from './luker-android-debug-trail.js';
 import { t, translate } from './i18n.js';
 import { getActiveThemePaletteColor, initThemePalettes, normalizeThemePalettes, syncThemePalettes } from './theme-palettes.js';
-import { createThemeManager } from './theme-manager.js';
+import {
+    createThemeManager,
+    reconcileThemeCssDraft,
+    sanitizeImportedTheme,
+    stripInternalThemeFieldsClient,
+} from './theme-manager.js';
 import { getBackgroundPath, isCustomBackgroundUrl } from './backgrounds.js';
 import { downloadCurrentSelfProfileReport, setSelfProfilerPreference, syncSelfProfilerEnabled } from './self-profiler.js';
 import { registerDebugMenuAction, setDebugMenuToggleState } from './debug-export.js';
@@ -159,6 +164,28 @@ const messageNotificationDetailModes = {
     STATUS: 'status',
     CONTENT: 'content',
 };
+
+const NEUTRAL_THEME_DEFAULTS = Object.freeze({
+    main_text_color: 'rgba(220, 220, 210, 1)',
+    italics_text_color: 'rgba(145, 145, 145, 1)',
+    underline_text_color: 'rgba(188, 231, 207, 1)',
+    quote_text_color: 'rgba(225, 138, 36, 1)',
+    blur_tint_color: 'rgba(23, 23, 23, 1)',
+    chat_tint_color: 'rgba(23, 23, 23, 1)',
+    user_mes_blur_tint_color: 'rgba(0, 0, 0, 0.3)',
+    bot_mes_blur_tint_color: 'rgba(60, 60, 60, 0.3)',
+    shadow_color: 'rgba(0, 0, 0, 0.5)',
+    border_color: 'rgba(0, 0, 0, 0.5)',
+    blur_strength: 10,
+    shadow_width: 2,
+    font_scale: 1,
+    fast_ui_mode: false,
+    waifuMode: false,
+    avatar_style: avatar_styles.ROUND,
+    chat_display: chat_styles.DEFAULT,
+    noShadows: false,
+    chat_width: 50,
+});
 
 export const power_user = {
     charListGrid: false,
@@ -223,7 +250,7 @@ export const power_user = {
     movingUIState: {},
     movingUIPreset: '',
     noShadows: false,
-    theme: 'Default (Dark) 1.7.1',
+    theme: 'Lens',
 
     gestures: true,
     arrow_key_swipes: true,
@@ -419,16 +446,65 @@ Object.defineProperty(power_user, 'tokenizer', {
     },
 });
 
-async function patchThemeOnServer(name, patch) {
-    const response = await fetch('/api/themes/patch', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({ name, patch }),
-    });
-    if (!response.ok) {
-        throw new Error(`Failed to patch theme "${name}" (${response.status})`);
+const THEME_CSS_DRAFT_STORAGE_PREFIX = 'luker_theme_css_draft:';
+let accountsEnabledHint = false;
+/** @type {{ mode: 'draft' | 'conflict', themeKey: string, draftCss: string, serverBaseCss: string, serverBaseHash: string } | null} */
+let pendingCssDraftState = null;
+
+const themeCssDraftStorage = accountLocalStorage(() => {
+    const ctx = globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+    if (ctx?.currentUser?.handle) {
+        return ctx;
     }
-    return await response.json();
+    if (ctx?.settingsReady || settingsReady) {
+        return { settingsReady: true, accountsEnabled: Boolean(ctx?.accountsEnabled ?? accountsEnabledHint) };
+    }
+    if (!accountsEnabledHint) {
+        return { settingsReady: true, accountsEnabled: false };
+    }
+    return ctx;
+});
+
+function readLocalThemeCssDraft(themeKey) {
+    if (typeof themeKey !== 'string' || !themeKey) {
+        return null;
+    }
+    const raw = themeCssDraftStorage.getItem(`${THEME_CSS_DRAFT_STORAGE_PREFIX}${themeKey}`);
+    if (!raw) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && typeof parsed.draftCss === 'string' && typeof parsed.baseHash === 'string') {
+            return {
+                baseHash: parsed.baseHash,
+                draftCss: parsed.draftCss,
+                updatedAt: Number(parsed.updatedAt) || 0,
+            };
+        }
+    } catch {
+        // Ignore malformed local draft JSON
+    }
+    return null;
+}
+
+function writeLocalThemeCssDraft(themeKey, { baseCss, draftCss }) {
+    if (typeof themeKey !== 'string' || !themeKey) {
+        return;
+    }
+    const payload = {
+        baseHash: String(getStringHash(String(baseCss ?? ''))),
+        draftCss: String(draftCss ?? ''),
+        updatedAt: Date.now(),
+    };
+    themeCssDraftStorage.setItem(`${THEME_CSS_DRAFT_STORAGE_PREFIX}${themeKey}`, JSON.stringify(payload));
+}
+
+function clearLocalThemeCssDraft(themeKey) {
+    if (typeof themeKey !== 'string' || !themeKey) {
+        return;
+    }
+    themeCssDraftStorage.removeItem(`${THEME_CSS_DRAFT_STORAGE_PREFIX}${themeKey}`);
 }
 
 const customCssEditorController = {
@@ -469,7 +545,7 @@ const customCssEditorController = {
             theme: 'auto',
             ariaLabel: t`Custom CSS`,
             onChange: (next) => {
-                if (themeManager.isBuiltin(power_user.theme) || themeManager.isActiveThemeBuiltin()) {
+                if (!themeManager.getActiveTheme() || themeManager.isActiveThemeBuiltin()) {
                     return;
                 }
                 this.value = next;
@@ -530,7 +606,7 @@ const customCssEditorController = {
 };
 
 function openCustomCssMaximizeModal() {
-    if (themeManager.isBuiltin(power_user.theme) || themeManager.isActiveThemeBuiltin()) {
+    if (!themeManager.getActiveTheme() || themeManager.isActiveThemeBuiltin()) {
         return;
     }
     const wrapper = document.createElement('div');
@@ -562,7 +638,7 @@ function openCustomCssMaximizeModal() {
                 ariaLabel: t`Custom CSS`,
                 signal: controller.signal,
                 onChange: (next) => {
-                    if (themeManager.isBuiltin(power_user.theme) || themeManager.isActiveThemeBuiltin()) {
+                    if (!themeManager.getActiveTheme() || themeManager.isActiveThemeBuiltin()) {
                         return;
                     }
                     customCssEditorController.value = next;
@@ -591,16 +667,38 @@ function openCustomCssMaximizeModal() {
 }
 
 const themeManager = createThemeManager({
-    patchTheme: patchThemeOnServer,
-    onCustomCssApplied: (cssText) => {
+    onCustomCssApplied: (cssText, options = {}) => {
         const next = String(cssText ?? '');
-        customCssEditorController.setValue(next);
-        themeManager.applyCustomStyleTag(next);
+        if (!options?.builtinSessionOverlay) {
+            customCssEditorController.setValue(next, { resetHistory: Boolean(options?.resetHistory) });
+            themeManager.applyCustomStyleTag(next);
+        }
         refreshComposerDraftLayout();
         syncIosSystemBarsColor();
     },
-    onPalettesApplied: (themeName, palettes) => {
-        syncThemePalettes(themeName, palettes);
+    onCustomCssDraftChanged: ({ themeKey, baseCss, draftCss, isDirty }) => {
+        if (!themeKey) {
+            return;
+        }
+        if (isDirty) {
+            writeLocalThemeCssDraft(themeKey, { baseCss, draftCss });
+            pendingCssDraftState = {
+                mode: 'draft',
+                themeKey,
+                draftCss,
+                serverBaseCss: baseCss,
+                serverBaseHash: String(getStringHash(baseCss)),
+            };
+        } else {
+            clearLocalThemeCssDraft(themeKey);
+            if (pendingCssDraftState?.themeKey === themeKey) {
+                pendingCssDraftState = null;
+            }
+        }
+        renderCustomCssDraftNotice();
+    },
+    onPalettesApplied: (themeKey, palettes) => {
+        syncThemePalettes(themeKey, palettes);
         refreshComposerDraftLayout();
         syncThemeChromeColors();
     },
@@ -612,12 +710,117 @@ const themeManager = createThemeManager({
         syncThemeChromeColors();
         syncIosSystemBarsColor();
     },
-    onPatchError: (error) => {
-        toastr.error(String(error?.message || error), t`Theme could not be saved`);
-    },
 });
 
 themeManager.installPowerUserProxies(power_user);
+
+function getActiveThemeKey() {
+    return themeManager.getActiveThemeKey() || power_user.theme || '';
+}
+
+function syncThemeSourceSetting(name, source) {
+    if (name && (source === 'user' || source === 'builtin') && themeManager.hasNameCollision(name)) {
+        power_user.theme_source = source;
+    } else {
+        delete power_user.theme_source;
+    }
+}
+
+function renderCustomCssDraftNotice() {
+    if (typeof document === 'undefined') {
+        return;
+    }
+    const notice = document.getElementById('customCSS_draft_notice');
+    if (!notice) {
+        return;
+    }
+    const textEl = document.getElementById('customCSS_draft_notice_text');
+    const primaryBtn = document.getElementById('customCSS_draft_primary_btn');
+    const secondaryBtn = document.getElementById('customCSS_draft_secondary_btn');
+    const activeThemeKey = getActiveThemeKey();
+    const shouldShow = Boolean(
+        pendingCssDraftState
+        && !themeManager.isActiveThemeBuiltin()
+        && activeThemeKey
+        && pendingCssDraftState.themeKey === activeThemeKey,
+    );
+    if (!shouldShow) {
+        notice.classList.add('displayNone');
+        delete notice.dataset.state;
+        return;
+    }
+    notice.dataset.state = pendingCssDraftState.mode;
+    if (pendingCssDraftState.mode === 'conflict') {
+        if (textEl) {
+            textEl.textContent = t`This theme was updated on another device, and an older local Custom CSS draft was found.`;
+        }
+        if (primaryBtn) {
+            primaryBtn.textContent = t`Keep remote version`;
+        }
+        if (secondaryBtn) {
+            secondaryBtn.textContent = t`Load local draft`;
+        }
+    } else {
+        if (textEl) {
+            textEl.textContent = t`You have unsaved Custom CSS changes for this theme.`;
+        }
+        if (primaryBtn) {
+            primaryBtn.textContent = t`Save update`;
+        }
+        if (secondaryBtn) {
+            secondaryBtn.textContent = t`Discard draft`;
+        }
+    }
+    notice.classList.remove('displayNone');
+}
+
+function reconcileActiveThemeCssDraft() {
+    pendingCssDraftState = null;
+    const activeTheme = themeManager.getActiveTheme();
+    if (!activeTheme || themeManager.isActiveThemeBuiltin()) {
+        renderCustomCssDraftNotice();
+        return;
+    }
+    const themeKey = getActiveThemeKey();
+    const serverCss = themeManager.getActiveThemeBaseCss();
+    const savedDraft = readLocalThemeCssDraft(themeKey);
+    const result = reconcileThemeCssDraft({
+        savedDraft,
+        serverCss,
+        hashFn: getStringHash,
+    });
+    if (result.status === 'clear') {
+        clearLocalThemeCssDraft(themeKey);
+    } else if (result.status === 'draft') {
+        themeManager.setCustomCssDraft(result.draftCss, { notify: false });
+        pendingCssDraftState = {
+            mode: 'draft',
+            themeKey,
+            draftCss: result.draftCss,
+            serverBaseCss: serverCss,
+            serverBaseHash: result.baseHash || String(getStringHash(serverCss)),
+        };
+    } else if (result.status === 'conflict') {
+        pendingCssDraftState = {
+            mode: 'conflict',
+            themeKey,
+            draftCss: result.draftCss,
+            serverBaseCss: serverCss,
+            serverBaseHash: result.baseHash || String(getStringHash(serverCss)),
+        };
+    }
+    renderCustomCssDraftNotice();
+}
+
+function discardActiveThemeCssDraft() {
+    const themeKey = getActiveThemeKey();
+    if (themeKey) {
+        clearLocalThemeCssDraft(themeKey);
+    }
+    pendingCssDraftState = null;
+    themeManager.discardCustomCssDraft();
+    renderCustomCssDraftNotice();
+}
 
 let movingUIPresets = [];
 /** @type {ContextSettings[]} */
@@ -2159,21 +2362,27 @@ function applyThemeColor(type) {
 }
 
 function syncThemeActionControls() {
-    const builtin = themeManager.isBuiltin(power_user.theme) || themeManager.isActiveThemeBuiltin();
+    const activeTheme = themeManager.getActiveTheme();
+    const builtin = themeManager.isActiveThemeBuiltin();
+    const editable = Boolean(activeTheme) && !builtin;
     $('#ui-preset-update-button')
-        .toggleClass('disabled', builtin)
-        .attr('aria-disabled', String(builtin));
+        .toggleClass('disabled', !editable)
+        .attr('aria-disabled', String(!editable));
     $('#ui-preset-delete-button')
-        .toggleClass('disabled', builtin)
-        .attr('aria-disabled', String(builtin));
+        .toggleClass('disabled', !editable)
+        .attr('aria-disabled', String(!editable));
     $('#customCSS_builtin_notice').toggleClass('displayNone', !builtin);
-    customCssEditorController.setReadOnly(builtin);
-    $('#customCSS_maximize').toggleClass('displayNone', builtin);
+    customCssEditorController.setReadOnly(!editable);
+    $('#customCSS_maximize').toggleClass('displayNone', !editable);
+    renderCustomCssDraftNotice();
 }
 
 function applyCustomCSS() {
     const cssText = power_user.custom_css;
-    customCssEditorController.setValue(cssText, { resetHistory: true });
+    const editorCss = themeManager.isActiveThemeBuiltin()
+        ? themeManager.getActiveThemeBaseCss()
+        : cssText;
+    customCssEditorController.setValue(editorCss, { resetHistory: true });
     themeManager.applyCustomStyleTag(cssText);
     refreshComposerDraftLayout();
     syncThemeActionControls();
@@ -2255,7 +2464,7 @@ function showMediaDisplayReloadPrompt() {
 
 let applyThemeSeq = 0;
 
-async function applyTheme(name) {
+async function applyTheme(name, { source = undefined } = {}) {
     const seq = ++applyThemeSeq;
     const restoreActiveBuiltinStylesheet = async () => {
         if (seq !== applyThemeSeq) return;
@@ -2268,11 +2477,10 @@ async function applyTheme(name) {
     };
     let theme;
     try {
-        await themeManager.flushPendingPatch();
         if (seq !== applyThemeSeq) {
             return false;
         }
-        theme = await themeManager.ensureThemeLoaded(name);
+        theme = await themeManager.ensureThemeLoaded(name, { source });
     } catch (error) {
         await restoreActiveBuiltinStylesheet();
         throw error;
@@ -2297,6 +2505,7 @@ async function applyTheme(name) {
     }
 
     themeManager.setActiveTheme(theme);
+    syncThemeSourceSetting(theme.name, theme.source);
 
     const themeProperties = [
         { key: 'main_text_color', selector: '#main-text-color-picker', type: 'main' },
@@ -2486,9 +2695,12 @@ async function applyTheme(name) {
     ];
 
     for (const { key, selector, type, action } of themeProperties) {
-        if (theme[key] !== undefined) {
+        const hasDeclaredValue = theme[key] !== undefined;
+        const newValue = hasDeclaredValue
+            ? theme[key]
+            : (Object.hasOwn(NEUTRAL_THEME_DEFAULTS, key) ? NEUTRAL_THEME_DEFAULTS[key] : undefined);
+        if (newValue !== undefined) {
             const oldValue = power_user[key];
-            const newValue = theme[key];
             power_user[key] = newValue;
             if (selector) $(selector).attr('color', newValue);
             if (type) applyThemeColor(type);
@@ -2498,8 +2710,10 @@ async function applyTheme(name) {
         }
     }
 
+    reconcileActiveThemeCssDraft();
     applyCustomCSS();
-    syncThemePalettes(theme.name, normalizeThemePalettes(theme.palettes));
+    const themeKey = themeManager.getThemeKey(theme.name, theme.source);
+    syncThemePalettes(themeKey, normalizeThemePalettes(theme.palettes));
     syncThemeChromeColors();
 
     console.log('theme applied: ' + name);
@@ -2610,9 +2824,11 @@ export function applyPowerUserSettings() {
     applyBlurStrength();
     applyShadowWidth();
     const activeTheme = themeManager.getActiveTheme();
+    const activeThemeKey = getActiveThemeKey();
     void themeManager.mountBuiltinStylesheet(activeTheme?.builtin ? activeTheme.builtin_stylesheet : '');
+    reconcileActiveThemeCssDraft();
     applyCustomCSS();
-    syncThemePalettes(power_user.theme, power_user.palettes);
+    syncThemePalettes(activeThemeKey, power_user.palettes);
     syncThemeChromeColors();
     switchMovingUI();
     applyNoShadows();
@@ -2703,6 +2919,7 @@ function normalizePowerUserTokenizer(tokenizer) {
 }
 
 export async function loadPowerUserSettings(settings, data) {
+    accountsEnabledHint = Boolean(data?.enable_accounts);
     const defaultStscript = JSON.parse(JSON.stringify(power_user.stscript));
     initTokenizerSelects();
     // Load from settings.json
@@ -2769,13 +2986,43 @@ export async function loadPowerUserSettings(settings, data) {
         delete power_user.stscript.autocomplete_style;
     }
 
+    if (power_user.theme_source !== 'builtin' && power_user.theme_source !== 'user') {
+        delete power_user.theme_source;
+    }
+
     themeManager.hydrateFromSettingsData(data);
-    const activeTheme = power_user.theme
-        ? await themeManager.ensureThemeLoaded(power_user.theme)
-        : null;
+    let activeTheme = null;
+    if (power_user.theme) {
+        const requestedSource = power_user.theme_source;
+        activeTheme = await themeManager.ensureThemeLoaded(power_user.theme, { source: requestedSource });
+        if (!activeTheme && requestedSource && !themeManager.hasTheme(power_user.theme, requestedSource)) {
+            const fallbackSource = requestedSource === 'user' ? 'builtin' : 'user';
+            if (themeManager.hasTheme(power_user.theme, fallbackSource)) {
+                activeTheme = await themeManager.ensureThemeLoaded(power_user.theme, { source: fallbackSource });
+            }
+        }
+    }
     themeManager.setActiveTheme(activeTheme);
-    if (activeTheme?.builtin && activeTheme.builtin_stylesheet) {
-        await themeManager.mountBuiltinStylesheet(activeTheme.builtin_stylesheet);
+    if (activeTheme) {
+        const prevThemeSource = power_user.theme_source;
+        syncThemeSourceSetting(activeTheme.name, activeTheme.source);
+        if (power_user.theme_source !== prevThemeSource) {
+            saveSettingsDebounced();
+        }
+        if (activeTheme.builtin && activeTheme.builtin_stylesheet) {
+            await themeManager.mountBuiltinStylesheet(activeTheme.builtin_stylesheet);
+        }
+    } else if (power_user.theme) {
+        const hadThemeSource = Object.hasOwn(power_user, 'theme_source');
+        delete power_user.theme_source;
+        if (hadThemeSource) {
+            saveSettingsDebounced();
+        }
+        toastr.warning(
+            t`Theme "${power_user.theme}" was not found. If you use cross-device sync, check that the "Themes" category is enabled.`,
+            t`Theme not found`,
+            { preventDuplicates: true },
+        );
     }
 
     if (data.movingUIPresets !== undefined) {
@@ -2977,7 +3224,7 @@ export async function loadPowerUserSettings(settings, data) {
     $('#media_display').val(power_user.media_display);
     $('#image_overswipe').val(power_user.image_overswipe);
 
-    renderThemeSelectOptions(power_user.theme);
+    renderThemeSelectOptions(power_user.theme, activeTheme?.source ?? power_user.theme_source);
 
     for (const movingUIPreset of movingUIPresets) {
         const option = document.createElement('option');
@@ -3600,30 +3847,42 @@ export function sortEntitiesList(entities, forceSearch, filterHelper = null) {
     });
 }
 
-function renderThemeSelectOptions(selectedName = power_user.theme) {
+function renderThemeSelectOptions(
+    selectedName = power_user.theme,
+    selectedSource = themeManager.getActiveTheme()?.source ?? power_user.theme_source,
+) {
     const $select = $('#themes');
     if (!$select.length) {
         return;
     }
     $select.empty();
+    const selectedValue = selectedName ? themeManager.getThemeKey(selectedName, selectedSource) : '';
     for (const theme of themeManager.listThemeEntries()) {
         const option = document.createElement('option');
-        option.value = theme.name;
-        option.innerText = theme.name;
-        option.selected = theme.name === selectedName;
+        const colliding = themeManager.hasNameCollision(theme.name);
+        const optionValue = themeManager.getThemeKey(theme.name, theme.source);
+        option.value = optionValue;
+        option.dataset.themeName = theme.name;
+        option.dataset.themeSource = theme.source;
+        option.textContent = colliding
+            ? `${theme.name} (${theme.source === 'builtin' ? t`Built-in` : t`User`})`
+            : theme.name;
+        option.selected = optionValue === selectedValue;
         $select.append(option);
     }
-    if (selectedName) {
-        $select.val(selectedName);
+    if (selectedValue) {
+        $select.val(selectedValue);
     }
     syncThemeActionControls();
 }
 
 async function persistThemeDocToServer(name, theme) {
+    const cleanTheme = stripInternalThemeFieldsClient(theme);
+    cleanTheme.name = name;
     const response = await fetch('/api/themes/save', {
         method: 'POST',
         headers: getRequestHeaders(),
-        body: JSON.stringify(theme),
+        body: JSON.stringify(cleanTheme),
     });
 
     if (!response.ok) {
@@ -3636,32 +3895,38 @@ async function persistThemeDocToServer(name, theme) {
         throw new Error('Theme could not be saved');
     }
 
-    return themeManager.registerSavedTheme(theme) ?? theme;
+    return themeManager.registerSavedTheme(cleanTheme) ?? cleanTheme;
 }
 
 /**
  * Updates the current UI theme file.
  */
 async function updateTheme() {
-    if (themeManager.isBuiltin(power_user.theme) || themeManager.isActiveThemeBuiltin()) {
+    if (themeManager.isActiveThemeBuiltin()) {
         toastr.info(t`Built-in themes are read-only. Create an editable copy to save changes.`);
         return;
     }
-    await themeManager.flushPendingPatch();
-    await saveTheme(power_user.theme);
-    toastr.success(t`Theme saved.`);
-}
-
-async function deleteTheme() {
-    const themeName = power_user.theme;
-
-    if (!themeName) {
+    const activeName = themeManager.getActiveTheme()?.name;
+    if (!activeName) {
         toastr.info(t`No theme selected.`);
         return;
     }
+    const saved = await saveTheme(activeName, undefined, { source: 'user' });
+    if (saved) {
+        toastr.success(t`Theme saved.`);
+    }
+}
 
-    if (themeManager.isBuiltin(themeName) || themeManager.isActiveThemeBuiltin()) {
+async function deleteTheme() {
+    if (themeManager.isActiveThemeBuiltin()) {
         toastr.info(t`Built-in themes cannot be deleted.`);
+        return;
+    }
+
+    const themeName = themeManager.getActiveTheme()?.name;
+
+    if (!themeName) {
+        toastr.info(t`No theme selected.`);
         return;
     }
 
@@ -3672,12 +3937,13 @@ async function deleteTheme() {
         return;
     }
 
-    await themeManager.flushPendingPatch();
+    const hadCollision = themeManager.hasNameCollision(themeName);
+    const deletedThemeKey = themeManager.getThemeKey(themeName, 'user');
 
     const response = await fetch('/api/themes/delete', {
         method: 'POST',
         headers: getRequestHeaders(),
-        body: JSON.stringify({ name: themeName }),
+        body: JSON.stringify({ name: themeName, source: 'user' }),
     });
 
     if (!response.ok) {
@@ -3685,16 +3951,23 @@ async function deleteTheme() {
         return;
     }
 
-    themeManager.removeDeletedTheme(themeName);
-    const remainingNames = themeManager.listThemeNames();
-    const nextThemeName = remainingNames[0] || '';
-    power_user.theme = nextThemeName;
-    renderThemeSelectOptions(power_user.theme);
+    clearLocalThemeCssDraft(deletedThemeKey);
+    if (pendingCssDraftState?.themeKey === deletedThemeKey) {
+        pendingCssDraftState = null;
+    }
+    themeManager.removeDeletedTheme(themeName, 'user');
+    const remainingEntries = themeManager.listThemeEntries();
+    const nextEntry = (hadCollision && themeManager.hasBuiltinTheme(themeName))
+        ? { name: themeName, source: 'builtin' }
+        : (remainingEntries[0] || null);
+    power_user.theme = nextEntry?.name || '';
+    syncThemeSourceSetting(power_user.theme, nextEntry?.source);
+    renderThemeSelectOptions(power_user.theme, nextEntry?.source);
     let fallbackApplied = false;
     let fallbackError = null;
-    if (power_user.theme) {
+    if (nextEntry) {
         try {
-            fallbackApplied = await applyTheme(power_user.theme);
+            fallbackApplied = await applyTheme(nextEntry.name, { source: nextEntry.source });
         } catch (err) {
             fallbackError = err;
             console.error('Failed to apply fallback theme after deletion:', err);
@@ -3703,7 +3976,8 @@ async function deleteTheme() {
     if (!fallbackApplied && (!power_user.theme || !themeManager.getActiveTheme())) {
         if (!fallbackError) {
             power_user.theme = '';
-            renderThemeSelectOptions('');
+            delete power_user.theme_source;
+            renderThemeSelectOptions('', undefined);
         }
         await themeManager.mountBuiltinStylesheet('');
         applyCustomCSS();
@@ -3722,10 +3996,17 @@ async function deleteTheme() {
  * Derives a completely independent, self-contained copy of a theme (works for
  * both built-in and external/user themes) and switches to the derived theme.
  */
-async function deriveTheme({ sourceName = power_user.theme, promptForName = true, focusCustomCss = false, suffix = 'Copy' } = {}) {
-    await themeManager.flushPendingPatch();
+async function deriveTheme({
+    sourceName = power_user.theme,
+    source = themeManager.getActiveTheme()?.source ?? power_user.theme_source,
+    promptForName = true,
+    focusCustomCss = false,
+    suffix = 'Copy',
+} = {}) {
     const resolvedSourceName = typeof sourceName === 'string' ? sourceName : '';
-    const sourceTheme = resolvedSourceName ? await themeManager.ensureThemeLoaded(resolvedSourceName) : null;
+    const sourceTheme = resolvedSourceName
+        ? await themeManager.ensureThemeLoaded(resolvedSourceName, { source })
+        : null;
     const defaultName = themeManager.suggestDerivedThemeName(resolvedSourceName || 'Theme', suffix);
 
     let targetName = defaultName;
@@ -3742,7 +4023,7 @@ async function deriveTheme({ sourceName = power_user.theme, promptForName = true
         targetName = await getSanitizedFilename(defaultName);
     }
 
-    if (themeManager.isBuiltin(targetName)) {
+    if (themeManager.hasBuiltinTheme(targetName)) {
         toastr.warning(t`Built-in theme names are reserved. Please choose another name.`);
         return null;
     }
@@ -3756,8 +4037,9 @@ async function deriveTheme({ sourceName = power_user.theme, promptForName = true
 
     await persistThemeDocToServer(targetName, standaloneTheme);
     power_user.theme = targetName;
-    renderThemeSelectOptions(targetName);
-    const applied = await applyTheme(targetName);
+    syncThemeSourceSetting(targetName, 'user');
+    renderThemeSelectOptions(targetName, 'user');
+    const applied = await applyTheme(targetName, { source: 'user' });
     if (applied) {
         saveSettingsDebounced();
     }
@@ -3771,27 +4053,22 @@ async function deriveTheme({ sourceName = power_user.theme, promptForName = true
 }
 
 /**
- * Exports the current theme to a standalone file.
+ * Exports the current theme to a standalone file without writing to disk.
  */
 async function exportTheme() {
-    await themeManager.flushPendingPatch();
-    const currentName = power_user.theme;
+    const activeTheme = themeManager.getActiveTheme();
+    const currentName = activeTheme?.name || power_user.theme;
     if (!currentName) {
         toastr.info(t`No theme selected.`);
         return;
     }
-
-    let themeFile;
-    if (themeManager.isBuiltin(currentName) || themeManager.isActiveThemeBuiltin()) {
-        const sourceTheme = await themeManager.ensureThemeLoaded(currentName);
-        themeFile = await themeManager.buildIndependentThemeSnapshot({
-            name: currentName,
-            baseFields: getThemeObject(currentName),
-            sourceTheme,
-        });
-    } else {
-        themeFile = await saveTheme(currentName);
-    }
+    const currentSource = activeTheme?.source ?? power_user.theme_source;
+    const sourceTheme = await themeManager.ensureThemeLoaded(currentName, { source: currentSource });
+    const themeFile = await themeManager.buildIndependentThemeSnapshot({
+        name: currentName,
+        baseFields: getThemeObject(currentName),
+        sourceTheme,
+    });
     if (!themeFile) {
         return;
     }
@@ -3812,16 +4089,39 @@ async function importTheme(file) {
     const fileText = await getFileText(file);
     const parsed = JSON.parse(fileText);
 
-    if (!parsed.name) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Theme must be a JSON object');
+    }
+    if (typeof parsed.name !== 'string' || !parsed.name.trim()) {
         throw new Error('Missing name');
     }
 
-    if (themeManager.isBuiltin(parsed.name)) {
-        throw new Error(t`Built-in theme names are reserved. Please choose another name.`);
+    let targetName = await getSanitizedFilename(parsed.name.trim());
+    if (!targetName) {
+        throw new Error('Missing name');
     }
 
-    if (themeManager.hasTheme(parsed.name)) {
-        throw new Error('Theme with that name already exists');
+    const collidesBuiltin = themeManager.hasBuiltinTheme(targetName);
+    const collidesExisting = themeManager.hasTheme(targetName);
+    if (collidesBuiltin || collidesExisting) {
+        const suggestedName = themeManager.suggestDerivedThemeName(targetName, 'Imported');
+        const promptText = collidesBuiltin
+            ? t`Theme name "${targetName}" is reserved by a built-in theme. Enter a new name to import it as a copy:`
+            : t`A theme named "${targetName}" already exists. Enter a new name to import it as a copy:`;
+        const entered = await callGenericPopup(promptText, POPUP_TYPE.INPUT, suggestedName);
+        if (!entered) {
+            return;
+        }
+        targetName = await getSanitizedFilename(String(entered).trim());
+        if (!targetName) {
+            return;
+        }
+        if (themeManager.hasBuiltinTheme(targetName)) {
+            throw new Error(t`Built-in theme names are reserved. Please choose another name.`);
+        }
+        if (themeManager.hasTheme(targetName)) {
+            throw new Error(t`Theme with that name already exists`);
+        }
     }
 
     if (typeof parsed.custom_css === 'string' && parsed.custom_css.includes('@import')) {
@@ -3832,37 +4132,52 @@ async function importTheme(file) {
         }
     }
 
-    const newTheme = getNewTheme(parsed);
-    await persistThemeDocToServer(parsed.name, newTheme);
-    renderThemeSelectOptions(power_user.theme);
-    toastr.success(parsed.name, t`Theme imported`);
+    const newTheme = getNewTheme(parsed, targetName);
+    await persistThemeDocToServer(targetName, newTheme);
+    renderThemeSelectOptions(power_user.theme, themeManager.getActiveTheme()?.source ?? power_user.theme_source);
+    toastr.success(targetName, t`Theme imported`);
 }
 
 /**
  * Saves the current theme to the server.
  * @param {string|undefined} name Theme name. If undefined, derives/prompts for a new name.
  * @param {object|undefined} theme Theme object. If undefined, the current theme will be saved.
+ * @param {object} [options]
+ * @param {boolean} [options.saveSettings=true] Whether to persist settings.json after saving.
+ * @param {'user'|'builtin'} [options.source='user'] Target theme source bucket.
  * @returns {Promise<object|null>} A promise that resolves when the theme is saved.
  */
-async function saveTheme(name = undefined, theme = undefined, { saveSettings = true } = {}) {
+async function saveTheme(name = undefined, theme = undefined, { saveSettings = true, source = 'user' } = {}) {
     if (typeof name !== 'string') {
         return await deriveTheme({ promptForName: true, suffix: 'Copy' });
     }
 
-    if (themeManager.isBuiltin(name)) {
+    if (source === 'builtin' || (themeManager.hasBuiltinTheme(name) && !themeManager.hasUserTheme(name))) {
         toastr.warning(t`Built-in themes are read-only. Create an editable copy to save changes.`);
         return null;
     }
 
-    await themeManager.flushPendingPatch();
-
     if (typeof theme !== 'object' || theme === null) {
-        theme = getThemeObject(name);
+        const active = themeManager.getActiveTheme();
+        const baseDoc = (active && !active.builtin && active.name === name)
+            ? stripInternalThemeFieldsClient(active)
+            : {};
+        theme = { ...baseDoc, ...getThemeObject(name) };
+        if (theme.palettes === undefined) {
+            delete theme.palettes;
+        }
     }
 
     const saved = await persistThemeDocToServer(name, theme);
+    const savedKey = themeManager.getThemeKey(name, 'user');
+    clearLocalThemeCssDraft(savedKey);
+    if (pendingCssDraftState?.themeKey === savedKey) {
+        pendingCssDraftState = null;
+    }
     power_user.theme = name;
-    renderThemeSelectOptions(name);
+    syncThemeSourceSetting(name, 'user');
+    renderThemeSelectOptions(name, 'user');
+    renderCustomCssDraftNotice();
     if (saveSettings) {
         saveSettingsDebounced();
     }
@@ -3921,21 +4236,13 @@ export function getThemeObject(name) {
 }
 
 /**
- * Applies imported theme properties to the theme object.
+ * Sanitizes an imported theme sparsely without leaking active theme fields.
  * @param {object} parsed Parsed object to get the theme from.
- * @returns {Theme} Theme assigned to the parsed object.
+ * @param {string} [resolvedName] Optional sanitized target theme name.
+ * @returns {Theme} Sanitized sparse theme object.
  */
-function getNewTheme(parsed) {
-    const theme = getThemeObject(parsed.name);
-    theme.custom_css = '';
-    theme.palettes = undefined;
-    for (const key in parsed) {
-        if (Object.hasOwn(theme, key)) {
-            theme[key] = parsed[key];
-        }
-    }
-    theme.palettes = normalizeThemePalettes(theme.palettes) ?? undefined;
-    return theme;
+function getNewTheme(parsed, resolvedName = undefined) {
+    return /** @type {Theme} */ (sanitizeImportedTheme(parsed, resolvedName));
 }
 
 async function saveMovingUI() {
@@ -4241,7 +4548,7 @@ async function setAvgBG(args) {
     const bgName = deriveBackgroundName(bgUrl);
     const themeName = nameOverride || `bgcol - ${bgName}`;
 
-    if (themeManager.isBuiltin(themeName)) {
+    if (themeManager.hasBuiltinTheme(themeName)) {
         toastr.warning(t`Built-in theme names are reserved. Please choose another name.`);
         return '';
     }
@@ -4270,7 +4577,8 @@ async function setAvgBG(args) {
     // Create an independent theme snapshot from current settings (preserving
     // built-in stylesheets such as Lens), then override extracted palette colors.
     const activeName = power_user.theme;
-    const sourceTheme = activeName ? await themeManager.ensureThemeLoaded(activeName) : null;
+    const activeSource = themeManager.getActiveTheme()?.source ?? power_user.theme_source;
+    const sourceTheme = activeName ? await themeManager.ensureThemeLoaded(activeName, { source: activeSource }) : null;
     const baseFields = getThemeObject(themeName);
     Object.assign(baseFields, palette);
     const theme = await themeManager.buildIndependentThemeSnapshot({
@@ -4280,13 +4588,14 @@ async function setAvgBG(args) {
     });
 
     // Save as a new theme
-    const saved = await saveTheme(themeName, theme, { saveSettings: false });
+    const saved = await saveTheme(themeName, theme, { saveSettings: false, source: 'user' });
     if (!saved) {
         return '';
     }
     power_user.theme = themeName;
-    renderThemeSelectOptions(themeName);
-    const applied = await applyTheme(themeName);
+    syncThemeSourceSetting(themeName, 'user');
+    renderThemeSelectOptions(themeName, 'user');
+    const applied = await applyTheme(themeName, { source: 'user' });
     if (applied) {
         saveSettingsDebounced();
         toastr.success(`Theme "${themeName}" generated and applied.`);
@@ -4294,10 +4603,12 @@ async function setAvgBG(args) {
     return '';
 }
 
-async function switchThemeWithRollback(themeName, { updateSelect = false } = {}) {
+async function switchThemeWithRollback(themeName, { source = undefined, updateSelect = false } = {}) {
     const committedTheme = themeManager.getActiveTheme()?.name || power_user.theme;
+    const committedSource = themeManager.getActiveTheme()?.source ?? power_user.theme_source;
     power_user.theme = themeName;
-    const applyPromise = applyTheme(themeName);
+    syncThemeSourceSetting(themeName, source);
+    const applyPromise = applyTheme(themeName, { source });
     const mySeq = applyThemeSeq;
     try {
         const applied = await applyPromise;
@@ -4305,24 +4616,33 @@ async function switchThemeWithRollback(themeName, { updateSelect = false } = {})
             return false;
         }
         if (applied) {
-            power_user.theme = themeName;
-            if (updateSelect || $('#themes').val() !== themeName) {
-                $('#themes').val(themeName);
+            const active = themeManager.getActiveTheme();
+            const appliedName = active?.name || themeName;
+            const appliedSource = active?.source ?? source;
+            const selectValue = themeManager.getThemeKey(appliedName, appliedSource);
+            power_user.theme = appliedName;
+            syncThemeSourceSetting(appliedName, appliedSource);
+            if (updateSelect || $('#themes').val() !== selectValue) {
+                $('#themes').val(selectValue);
             }
             saveSettingsDebounced();
             return true;
         }
         const rollbackTheme = themeManager.getActiveTheme()?.name || committedTheme;
+        const rollbackSource = themeManager.getActiveTheme()?.source ?? committedSource;
         power_user.theme = rollbackTheme;
-        $('#themes').val(rollbackTheme);
+        syncThemeSourceSetting(rollbackTheme, rollbackSource);
+        $('#themes').val(themeManager.getThemeKey(rollbackTheme, rollbackSource));
         return false;
     } catch (err) {
         console.error('Failed to apply theme:', err);
         toastr.error(String(err?.message || err), t`Failed to apply theme.`);
         if (mySeq === applyThemeSeq) {
             const rollbackTheme = themeManager.getActiveTheme()?.name || committedTheme;
+            const rollbackSource = themeManager.getActiveTheme()?.source ?? committedSource;
             power_user.theme = rollbackTheme;
-            $('#themes').val(rollbackTheme);
+            syncThemeSourceSetting(rollbackTheme, rollbackSource);
+            $('#themes').val(themeManager.getThemeKey(rollbackTheme, rollbackSource));
         }
         return false;
     }
@@ -4351,7 +4671,7 @@ async function setThemeCallback(_, themeName) {
         return '';
     }
 
-    await switchThemeWithRollback(theme.name, { updateSelect: true });
+    await switchThemeWithRollback(theme.name, { source: theme.source, updateSelect: true });
     return '';
 }
 
@@ -4774,8 +5094,42 @@ jQuery(() => {
         });
     });
 
-    window.addEventListener('pagehide', () => {
-        void themeManager.flushPendingPatch();
+    $('#customCSS_draft_primary_btn').on('click', () => {
+        if (!pendingCssDraftState) {
+            return;
+        }
+        if (pendingCssDraftState.mode === 'conflict') {
+            clearLocalThemeCssDraft(pendingCssDraftState.themeKey);
+            pendingCssDraftState = null;
+            renderCustomCssDraftNotice();
+            return;
+        }
+        void updateTheme().catch((err) => {
+            console.error('Failed to update theme:', err);
+            toastr.error(String(err?.message || err), t`Theme could not be saved`);
+        });
+    });
+
+    $('#customCSS_draft_secondary_btn').on('click', () => {
+        if (!pendingCssDraftState) {
+            return;
+        }
+        if (pendingCssDraftState.mode === 'conflict') {
+            const { themeKey, draftCss, serverBaseCss, serverBaseHash } = pendingCssDraftState;
+            themeManager.setCustomCssDraft(draftCss, { notify: false });
+            writeLocalThemeCssDraft(themeKey, { baseCss: serverBaseCss, draftCss });
+            pendingCssDraftState = {
+                mode: 'draft',
+                themeKey,
+                draftCss,
+                serverBaseCss,
+                serverBaseHash,
+            };
+            applyCustomCSS();
+            renderCustomCssDraftNotice();
+            return;
+        }
+        discardActiveThemeCssDraft();
     });
 
     $('#movingUImode').on('change', function () {
@@ -4936,8 +5290,11 @@ jQuery(() => {
     });
 
     $('#themes').on('change', async function () {
-        const themeSelected = String($(this).find(':selected').val());
-        await switchThemeWithRollback(themeSelected);
+        const $selected = $(this).find(':selected');
+        const themeSelected = String($selected.attr('data-theme-name') || $selected.val() || '');
+        const rawSource = $selected.attr('data-theme-source');
+        const source = (rawSource === 'user' || rawSource === 'builtin') ? rawSource : undefined;
+        await switchThemeWithRollback(themeSelected, { source });
     });
 
     $('#movingUIPresets').on('change', async function () {
