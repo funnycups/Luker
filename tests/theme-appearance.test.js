@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 import {
     FONT_PRESETS,
     MINIMAL_MODE_STORAGE_KEY,
-    WEB_FONT_LINK_ID,
     __resetThemeAppearanceForTests,
     detectLocalFontAvailable,
     hasActiveAppearanceOverride,
@@ -105,11 +104,6 @@ describe('Theme appearance: tiered font selection, on-demand web fonts & minimal
             'local-georgia',
             'builtin-noto-sans',
             'builtin-noto-mono',
-            'web-lxgw-wenkai',
-            'web-noto-serif-sc',
-            'web-noto-sans-sc',
-            'web-kinghwa-oldsong',
-            'web-jf-openhuninn',
             'custom-local',
         ]);
 
@@ -119,16 +113,15 @@ describe('Theme appearance: tiered font selection, on-demand web fonts & minimal
             expect(stack).not.toMatch(/@import|url\s*\(/i);
         }
 
-        const webPresets = FONT_PRESETS.filter((p) => p.group === 'web');
-        expect(webPresets).toHaveLength(5);
-        for (const preset of webPresets) {
-            expect(preset.stylesheetUrl).toMatch(/^https:\/\/fontsapi\.zeoseven\.com\/\d+\/main\/result\.css$/);
+        // No preset may pull a stylesheet or font from a third-party host.
+        for (const preset of FONT_PRESETS) {
+            expect(preset.stylesheetUrl).toBeUndefined();
         }
+        expect(APPEARANCE_JS).not.toMatch(/https?:\/\//);
 
         expect(APPEARANCE_JS).not.toMatch(/pingfang|苹方/i);
         expect(LENS_CSS).not.toContain('PingFangSC-Web');
         expect(MINIMAL_MODE_STORAGE_KEY).toBe('luker_ui_minimal_last');
-        expect(WEB_FONT_LINK_ID).toBe('luker-web-font-link');
     });
 
     test('sanitizeCustomFontName allows valid English/CJK names and rejects CSS injection', () => {
@@ -213,7 +206,6 @@ describe('Theme appearance: tiered font selection, on-demand web fonts & minimal
         expect(perfSection.hidden).toBe(false);
         expect(customInput.hidden).toBe(true);
         expect(customInput.placeholder).toBe('e.g. LXGW WenKai, MiSans, Source Han Serif SC');
-        expect(document.getElementById(WEB_FONT_LINK_ID)).toBeNull();
         expect(syncDrawerVisibility).toHaveBeenCalled();
         expect(meta.dataset.status).toBe('zero');
         expect(meta.textContent).toContain('0 KB');
@@ -223,7 +215,6 @@ describe('Theme appearance: tiered font selection, on-demand web fonts & minimal
         select.dispatchEvent(new Event('change'));
         expect(meta.dataset.status).toBe('zero');
         expect(meta.textContent).toContain('Detected on this device');
-        expect(document.getElementById(WEB_FONT_LINK_ID)).toBeNull();
 
         // Uninstalled Tier 0 local font -> warn + auto-fallback message
         select.value = 'local-harmony-sans';
@@ -272,76 +263,6 @@ describe('Theme appearance: tiered font selection, on-demand web fonts & minimal
         select.dispatchEvent(new Event('change'));
         expect(document.documentElement.style.getPropertyValue('--luker-user-font')).toBe('');
         expect(store.Lens).toBeUndefined();
-    });
-
-    test('Tier 2 on-demand split web fonts mount <link> only when selected, handle load/error, and unmount cleanly on switch', () => {
-        const { store, getOverride, patchOverride } = createOverrideStore();
-        const onBadgeChange = jest.fn();
-        const syncDrawerVisibility = jest.fn();
-
-        initThemeAppearance({
-            getOverride,
-            patchOverride,
-            onBadgeChange,
-            syncDrawerVisibility,
-        });
-
-        syncThemeAppearance('Lens');
-        expect(document.getElementById(WEB_FONT_LINK_ID)).toBeNull();
-
-        const select = document.getElementById('ui_font_preset');
-        const meta = document.getElementById('ui_font_meta');
-
-        // Select web-lxgw-wenkai -> mounts <link> on demand and shows loading hint
-        select.value = 'web-lxgw-wenkai';
-        select.dispatchEvent(new Event('change'));
-
-        const link1 = document.getElementById(WEB_FONT_LINK_ID);
-        expect(link1).not.toBeNull();
-        expect(link1.tagName).toBe('LINK');
-        expect(link1.getAttribute('rel')).toBe('stylesheet');
-        expect(link1.getAttribute('href')).toBe('https://fontsapi.zeoseven.com/292/main/result.css');
-        expect(document.documentElement.style.getPropertyValue('--luker-user-font')).toContain('"LXGW WenKai"');
-        expect(store.Lens.font).toEqual({ preset: 'web-lxgw-wenkai' });
-        expect(meta.dataset.status).toBe('bundled');
-        expect(meta.textContent).toContain('Loading split font chunks');
-
-        // Link finishes loading -> updates to steady resource/RAM hint
-        link1.dispatchEvent(new Event('load'));
-        expect(meta.dataset.status).toBe('bundled');
-        expect(meta.textContent).toContain('~0.6–1.5 MB');
-        expect(meta.textContent).toContain('+10–25 MB');
-
-        // Switch to another web font -> replaces link href; error event shows friendly fallback
-        select.value = 'web-noto-serif-sc';
-        select.dispatchEvent(new Event('change'));
-        const link2 = document.getElementById(WEB_FONT_LINK_ID);
-        expect(link2).not.toBe(link1);
-        expect(link2.getAttribute('href')).toBe('https://fontsapi.zeoseven.com/285/main/result.css');
-        expect(document.documentElement.style.getPropertyValue('--luker-user-font')).toContain('"Noto Serif CJK"');
-
-        // Stale event on old link1 must be ignored
-        link1.dispatchEvent(new Event('error'));
-        expect(meta.dataset.status).toBe('bundled');
-
-        // Real error on active link2 switches status to warn with fallback guidance
-        link2.dispatchEvent(new Event('error'));
-        expect(meta.dataset.status).toBe('warn');
-        expect(meta.textContent).toContain('Web font failed to load');
-
-        // Switching to a different theme without web font immediately removes #luker-web-font-link
-        syncThemeAppearance('Azure');
-        expect(document.getElementById(WEB_FONT_LINK_ID)).toBeNull();
-        expect(document.documentElement.style.getPropertyValue('--luker-user-font')).toBe('');
-
-        // Switching back to Lens restores web font link, and choosing local font unmounts it
-        syncThemeAppearance('Lens');
-        expect(document.getElementById(WEB_FONT_LINK_ID)?.getAttribute('href')).toBe('https://fontsapi.zeoseven.com/285/main/result.css');
-
-        select.value = 'sys-sans';
-        select.dispatchEvent(new Event('change'));
-        expect(document.getElementById(WEB_FONT_LINK_ID)).toBeNull();
-        expect(meta.dataset.status).toBe('zero');
     });
 
     test('switching themes leaves zero residue and keeps minimal localStorage mirror reconciled', () => {

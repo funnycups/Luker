@@ -1,5 +1,5 @@
 /**
- * Per-theme font selection (tiered local / built-in / on-demand web split / custom
+ * Per-theme font selection (tiered local / built-in same-origin / custom local name,
  * with transparent resource & performance hints) and zero-runtime-JS pure-static
  * Minimal Mode controller.
  *
@@ -9,7 +9,6 @@
  */
 
 export const MINIMAL_MODE_STORAGE_KEY = 'luker_ui_minimal_last';
-export const WEB_FONT_LINK_ID = 'luker-web-font-link';
 
 const FONT_SECTION_ID = 'theme-font-section';
 const PERF_SECTION_ID = 'theme-performance-section';
@@ -29,9 +28,8 @@ const CJK_PROBE_SAMPLE = '永一国测书体龙墨繁简';
 const PROBE_BASE_FAMILIES = Object.freeze(['monospace', 'sans-serif', 'serif']);
 
 /**
- * Tiered font presets (zero @import; on-demand <link> only for user-selected Tier 2 web split fonts).
+ * Tiered font presets (zero @import, no third-party requests).
  * Tier 1 sizes reflect measured files under `public/webfonts/`.
- * Tier 2 URLs are verified public SIL OFL-1.1 unicode-range split stylesheets (HTTP 200).
  */
 export const FONT_PRESETS = Object.freeze([
     // Tier 0 · System & Local Installed Fonts (0 KB · zero network · zero perf overhead)
@@ -204,58 +202,6 @@ export const FONT_PRESETS = Object.freeze([
         latinOnly: true,
     }),
 
-    // Tier 2 · On-Demand Split Chinese Web Fonts (zero request unless selected; removed on switch)
-    Object.freeze({
-        id: 'web-lxgw-wenkai',
-        tier: 2,
-        group: 'web',
-        label: 'LXGW WenKai (Web Split)',
-        stack: '"LXGW WenKai", "Kaiti SC", "STKaiti", "Songti SC", serif',
-        stylesheetUrl: 'https://fontsapi.zeoseven.com/292/main/result.css',
-        source: 'web',
-        sizeLabel: '~0.6–1.5 MB',
-    }),
-    Object.freeze({
-        id: 'web-noto-serif-sc',
-        tier: 2,
-        group: 'web',
-        label: 'Source Han Serif (Web Split · Variable)',
-        stack: '"Noto Serif CJK", "Source Han Serif SC", "Songti SC", "SimSun", serif',
-        stylesheetUrl: 'https://fontsapi.zeoseven.com/285/main/result.css',
-        source: 'web',
-        sizeLabel: '~0.8–1.8 MB',
-    }),
-    Object.freeze({
-        id: 'web-noto-sans-sc',
-        tier: 2,
-        group: 'web',
-        label: 'Source Han Sans (Web Split · Variable)',
-        stack: '"Noto Sans CJK", "Source Han Sans SC", system-ui, sans-serif',
-        stylesheetUrl: 'https://fontsapi.zeoseven.com/69/main/result.css',
-        source: 'web',
-        sizeLabel: '~0.8–1.8 MB',
-    }),
-    Object.freeze({
-        id: 'web-kinghwa-oldsong',
-        tier: 2,
-        group: 'web',
-        label: 'KingHwa Old Song (Web Split)',
-        stack: '"KingHwaOldSong", "Songti SC", "Source Han Serif SC", "SimSun", serif',
-        stylesheetUrl: 'https://fontsapi.zeoseven.com/309/main/result.css',
-        source: 'web',
-        sizeLabel: '~0.8–1.8 MB',
-    }),
-    Object.freeze({
-        id: 'web-jf-openhuninn',
-        tier: 2,
-        group: 'web',
-        label: 'OpenHuninn Rounded (Web Split)',
-        stack: '"jf-openhuninn-2.1", "STYuanti", "YouYuan", ui-rounded, sans-serif',
-        stylesheetUrl: 'https://fontsapi.zeoseven.com/52/main/result.css',
-        source: 'web',
-        sizeLabel: '~0.5–1.2 MB',
-    }),
-
     // Tier 3 · Custom Local Font Name (0 KB · zero network)
     Object.freeze({
         id: 'custom-local',
@@ -279,10 +225,6 @@ let boundPerfSections = new WeakSet();
 
 let activeThemeKey = '';
 let minimalModeActive = false;
-let webFontLoadSeq = 0;
-let activeWebFontUrl = '';
-/** @type {'idle'|'loading'|'loaded'|'error'} */
-let webFontLoadState = 'idle';
 
 let getOverrideCallback = null;
 let patchOverrideCallback = null;
@@ -422,81 +364,7 @@ function resolveFontStack(presetId, customFamily) {
     return preset.stack;
 }
 
-/**
- * Removes any mounted on-demand web font <link> and invalidates in-flight callbacks.
- */
-function unmountWebFontLink() {
-    webFontLoadSeq += 1;
-    activeWebFontUrl = '';
-    webFontLoadState = 'idle';
-    if (typeof document === 'undefined') return;
-    const existing = document.getElementById(WEB_FONT_LINK_ID);
-    if (existing) {
-        existing.remove();
-    }
-}
-
-/**
- * Mounts or unmounts the on-demand split web font stylesheet <link>.
- * Never uses @import; never fires any request unless a Tier 2 web preset is selected.
- * @param {string} presetId Selected font preset ID.
- */
-function syncWebFontLink(presetId) {
-    const preset = FONT_PRESET_MAP.get(presetId);
-    const targetUrl = preset?.group === 'web' && typeof preset.stylesheetUrl === 'string'
-        ? preset.stylesheetUrl
-        : '';
-
-    if (!targetUrl) {
-        unmountWebFontLink();
-        return;
-    }
-
-    if (typeof document === 'undefined' || !document.head) {
-        return;
-    }
-
-    const existing = document.getElementById(WEB_FONT_LINK_ID);
-    if (
-        existing
-        && existing.getAttribute('href') === targetUrl
-        && activeWebFontUrl === targetUrl
-        && (webFontLoadState === 'loaded' || webFontLoadState === 'loading')
-    ) {
-        return;
-    }
-
-    if (existing) {
-        existing.remove();
-    }
-
-    const seq = ++webFontLoadSeq;
-    activeWebFontUrl = targetUrl;
-    webFontLoadState = 'loading';
-
-    const link = document.createElement('link');
-    link.id = WEB_FONT_LINK_ID;
-    link.rel = 'stylesheet';
-    link.type = 'text/css';
-    link.href = targetUrl;
-
-    link.addEventListener('load', () => {
-        if (seq !== webFontLoadSeq) return;
-        webFontLoadState = 'loaded';
-        updateFontMetaUi(presetId);
-    }, { once: true });
-
-    link.addEventListener('error', () => {
-        if (seq !== webFontLoadSeq) return;
-        webFontLoadState = 'error';
-        updateFontMetaUi(presetId);
-    }, { once: true });
-
-    document.head.appendChild(link);
-}
-
 function applyFontToDom(presetId, customFamily) {
-    syncWebFontLink(presetId);
     if (typeof document === 'undefined' || !document.documentElement) return;
     const stack = resolveFontStack(presetId, customFamily);
     if (stack) {
@@ -550,31 +418,6 @@ function describeFontMeta(presetId, rawCustomInput = '') {
             badge: tr('Built-in · ~133–268 KB'),
             text: tr('Cached after first load · No perf impact · Latin/digits only, CJK uses system'),
             tooltip: tr('Same-origin monospace woff2 loaded on demand; slight swap FOUT, minimal memory (<1 MB), zero frame-rate impact.'),
-        };
-    }
-
-    if (preset.group === 'web') {
-        if (webFontLoadState === 'error' && activeWebFontUrl === preset.stylesheetUrl) {
-            return {
-                status: 'warn',
-                badge: tr('Web Split · Failed'),
-                text: tr('Web font failed to load; automatically fell back to system font'),
-                tooltip: tr('Check network connectivity or switch to a local 0 KB font preset.'),
-            };
-        }
-        if (webFontLoadState === 'loading' && activeWebFontUrl === preset.stylesheetUrl) {
-            return {
-                status: 'bundled',
-                badge: tr('Web Split · ${0}', preset.sizeLabel),
-                text: tr('Loading split font chunks on demand…'),
-                tooltip: tr('Lazy-loaded by character frequency via unicode-range; slight initial FOUT, +10–25 MB decode RAM, no scrolling frame-rate impact.'),
-            };
-        }
-        return {
-            status: 'bundled',
-            badge: tr('Web Split · ${0}', preset.sizeLabel),
-            text: tr('Lazy-loaded by frequency · Slight initial FOUT, +10–25 MB RAM, smooth scrolling'),
-            tooltip: tr('Lazy-loaded by character frequency via unicode-range; slight initial FOUT, +10–25 MB decode RAM, no scrolling frame-rate impact.'),
         };
     }
 
@@ -743,7 +586,6 @@ function ensureFontSectionRendered() {
         const groups = [
             { key: 'system', labelKey: 'System Local Fonts (0 KB · Zero Overhead)' },
             { key: 'builtin', labelKey: 'Built-in Same-Origin Fonts (Cached)' },
-            { key: 'web', labelKey: 'Online Split Chinese Fonts (On-Demand)' },
             { key: 'custom', labelKey: 'Custom Local Font (0 KB)' },
         ];
 
@@ -890,7 +732,7 @@ export function initThemeAppearance({
 }
 
 /**
- * Resets previous theme's font/minimal DOM injections (including any mounted web font link)
+ * Resets previous theme's font/minimal DOM injections
  * and restores the overrides belonging to `themeKey`. Both slots remain visible across all themes.
  * @param {string} themeKey Active theme override key.
  */
@@ -913,7 +755,7 @@ export function syncThemeAppearance(themeKey) {
     const fontConfig = normalizeFontOverride(override?.font);
     const nextMinimal = Boolean(hasTheme && override?.minimal_mode === true);
 
-    // Step 2: Apply font override (and mount/unmount on-demand web font <link>)
+    // Step 2: Apply font override
     applyFontToDom(fontConfig.preset, fontConfig.custom_family);
 
     if (typeof document !== 'undefined') {
@@ -977,7 +819,6 @@ export function hasActiveAppearanceOverride(themeKey = activeThemeKey) {
 export function __resetThemeAppearanceForTests() {
     activeThemeKey = '';
     minimalModeActive = false;
-    unmountWebFontLink();
     getOverrideCallback = null;
     patchOverrideCallback = null;
     onMinimalModeChangeCallback = null;

@@ -391,10 +391,6 @@ app.get('/login', loginPageMiddleware);
 const webpackMiddleware = getWebpackServeMiddleware();
 app.use(webpackMiddleware);
 app.use(userCssMiddleware);
-app.use('/webfonts', express.static(
-    path.join(serverDirectory, 'public/webfonts'),
-    { maxAge: '30d', immutable: true },
-));
 app.use(express.static(path.join(serverDirectory, 'public'), {}));
 
 // Tokenizer libs and data — let the browser run tokenization directly instead
