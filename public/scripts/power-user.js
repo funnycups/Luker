@@ -105,6 +105,7 @@ import { setAndroidDebugRecordingEnabled, isAndroidDebugTrailAvailable, getAndro
 import { t, translate } from './i18n.js';
 import { getActiveThemePaletteColor, initThemePalettes, normalizeThemePalettes, syncThemePalettes } from './theme-palettes.js';
 import {
+    CUSTOM_STYLE_ID,
     createThemeManager,
     reconcileThemeCssDraft,
     sanitizeImportedTheme,
@@ -1029,14 +1030,66 @@ function sampleCompositeBarColor(selectors, fallbackCssColor) {
 }
 
 const pendingIosBarSyncStyleLinks = new WeakSet();
+const observedIosBarSyncStyles = new WeakSet();
+let iosSystemBarsWatchersInstalled = false;
+
+function styleElementHasImportRule(style) {
+    try {
+        const rules = style?.sheet?.cssRules;
+        if (rules) {
+            const importRuleType = typeof CSSRule !== 'undefined' ? CSSRule.IMPORT_RULE : 3;
+            const charsetRuleType = typeof CSSRule !== 'undefined' ? CSSRule.CHARSET_RULE : 2;
+            for (const rule of rules) {
+                if (rule.type === importRuleType) {
+                    return true;
+                }
+                // CSS requires @import to precede all rules other than @charset and statement @layer.
+                if (rule.type !== charsetRuleType
+                    && !(typeof globalThis.CSSLayerStatementRule === 'function' && rule instanceof globalThis.CSSLayerStatementRule)) {
+                    return false;
+                }
+            }
+            return false;
+        }
+    } catch {
+        // Fall through to text check if CSSOM access is unavailable.
+    }
+    return /@import\b/i.test(style?.textContent || '');
+}
+
+function installIosSystemBarsWatchers() {
+    if (iosSystemBarsWatchersInstalled) {
+        return;
+    }
+    iosSystemBarsWatchersInstalled = true;
+
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        const colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
+        if (typeof colorSchemeQuery.addEventListener === 'function') {
+            colorSchemeQuery.addEventListener('change', () => {
+                syncIosSystemBarsColor();
+            });
+        }
+    }
+
+    if (typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.documentElement) {
+        const rootClassObserver = new MutationObserver(() => {
+            syncIosSystemBarsColor();
+        });
+        rootClassObserver.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ['class'],
+        });
+    }
+}
 
 function scheduleIosSystemBarsSyncAfterPendingStylesheets() {
     if (typeof document === 'undefined') {
         return;
     }
     // WebKit defers active stylesheet recalculation while any <link rel="stylesheet">
-    // is still loading, causing getComputedStyle() after style.innerHTML mutations
-    // to read pre-update colors. Re-sync once in-flight stylesheets settle.
+    // or <style> @import rule is still loading, causing getComputedStyle() after
+    // style mutations to read pre-update colors. Re-sync once in-flight stylesheets settle.
     const links = document.querySelectorAll('link[rel~="stylesheet" i]');
     for (const link of links) {
         if (link.disabled || link.sheet || pendingIosBarSyncStyleLinks.has(link)) {
@@ -1052,12 +1105,32 @@ function scheduleIosSystemBarsSyncAfterPendingStylesheets() {
         link.addEventListener('load', onSettle);
         link.addEventListener('error', onSettle);
     }
+
+    // Keep persistent listeners on #custom-style and any @import-bearing <style>:
+    // when textContent is updated with @import rules, WebKit emits an initial pre-import
+    // load event before applying rules, followed by a post-settle load or error event.
+    const styles = document.querySelectorAll('style');
+    for (const style of styles) {
+        if (style.disabled || observedIosBarSyncStyles.has(style)) {
+            continue;
+        }
+        if (style.id !== CUSTOM_STYLE_ID && !styleElementHasImportRule(style)) {
+            continue;
+        }
+        observedIosBarSyncStyles.add(style);
+        const onStyleSettle = () => {
+            syncIosSystemBarsColor();
+        };
+        style.addEventListener('load', onStyleSettle);
+        style.addEventListener('error', onStyleSettle);
+    }
 }
 
 function syncIosSystemBarsColor() {
     if (!canUseIosSystemBarsColorBridge()) {
         return;
     }
+    installIosSystemBarsWatchers();
     scheduleIosSystemBarsSyncAfterPendingStylesheets();
     const fallback = getEffectiveThemeColor();
     const baseSelectors = [document.documentElement, document.body, '#bg1'];

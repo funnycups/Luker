@@ -13,7 +13,7 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
     markOnboarded({ dataRoot: server.dataRoot });
 });
 
-async function openApp(page, { bridge = true } = {}) {
+async function openApp(page, { bridge = true, baseURL = server.baseURL } = {}) {
     await page.route('**/css/mobile-styles.css', async route => {
         const response = await route.fetch();
         await route.fulfill({ response, body: (await response.text()).replace(
@@ -33,7 +33,7 @@ async function openApp(page, { bridge = true } = {}) {
             };
         });
     }
-    await page.goto(server.baseURL);
+    await page.goto(baseURL);
     await page.waitForFunction(() => !document.getElementById('preloader') && !!window.Luker?.getContext);
 }
 
@@ -134,4 +134,88 @@ test('without the native bridge the page keeps standard layout and skips iOS bar
 
     const borderBottom = await page.locator('#send_form').evaluate((el) => getComputedStyle(el).borderBottomWidth);
     expect(borderBottom).toBe('1px');
+});
+
+test('iOS bars re-sync after custom CSS @import stylesheets settle and color scheme or root class changes', async ({ page, resources }) => {
+    const isolatedServer = await startServer({
+        scope: resources,
+        batchKey: 'regression',
+        scenarioId: 'ios-safe-area-custom-style-import',
+    });
+    markOnboarded({ dataRoot: isolatedServer.dataRoot });
+
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.route('https://theme-fonts.test/ok.css', async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        await route.fulfill({ status: 200, contentType: 'text/css', body: '/* stub font sheet */' });
+    });
+    await page.route('https://theme-fonts.test/missing.css', async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        await route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' });
+    });
+
+    await openApp(page, { baseURL: isolatedServer.baseURL });
+
+    await page.locator('#user-settings-button').click();
+    await expect(page.locator('#user-settings-block')).toHaveClass(/openDrawer/);
+    await page.locator('#themes').selectOption('Dark Lite');
+    await expect(page.locator('#themes')).toHaveValue('Dark Lite');
+
+    await page.locator('#ui_preset_derive_button').click();
+    const customCssEditor = page.locator('#customCSS');
+    await expectCodeEditorReadOnly(customCssEditor, false, { timeout: 10_000 });
+
+    const importThemeCss = [
+        '@import url("https://theme-fonts.test/ok.css");',
+        '#top-bar, #top-settings-holder, #form_sheld { background-color: rgb(3, 79, 70) !important; }',
+        '#send_form { background: transparent !important; border: 0 !important; }',
+        '@media (prefers-color-scheme: light) {',
+        '  :root:not(.custom-night) #top-bar,',
+        '  :root:not(.custom-night) #top-settings-holder,',
+        '  :root:not(.custom-night) #form_sheld { background-color: rgb(255, 255, 235) !important; }',
+        '}',
+        ':root.custom-day #top-bar,',
+        ':root.custom-day #top-settings-holder,',
+        ':root.custom-day #form_sheld { background-color: rgb(248, 244, 232) !important; }',
+    ].join('\n');
+
+    await replaceCodeEditorText(page, customCssEditor, importThemeCss);
+    await expect.poll(() => page.evaluate(() => window.__lukerSystemBarCalls.at(-1)), { timeout: 5_000 })
+        .toEqual({ top: 'rgb(255, 255, 235)', bottom: 'rgb(255, 255, 235)' });
+
+    // Persist the theme and reload to verify cold startup sync after @import settles.
+    const themeSavePromise = page.waitForResponse((res) => res.url().includes('/api/themes/save') && res.status() === 200);
+    const settingsSavePromise = page.waitForResponse((res) => res.url().includes('/api/settings/save') && res.status() === 200);
+    await page.locator('#ui-preset-update-button').click();
+    await Promise.all([themeSavePromise, settingsSavePromise]);
+
+    await page.reload();
+    await page.waitForFunction(() => !document.getElementById('preloader') && !!window.Luker?.getContext);
+    await expect.poll(() => page.evaluate(() => window.__lukerSystemBarCalls.at(-1)), { timeout: 5_000 })
+        .toEqual({ top: 'rgb(255, 255, 235)', bottom: 'rgb(255, 255, 235)' });
+
+    // Toggling OS color scheme updates bars for pure-CSS media-query themes.
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect.poll(() => page.evaluate(() => window.__lukerSystemBarCalls.at(-1)), { timeout: 5_000 })
+        .toEqual({ top: 'rgb(3, 79, 70)', bottom: 'rgb(3, 79, 70)' });
+
+    // Toggling a root class (e.g. a theme mode toggle on <html>) updates bars immediately.
+    await page.evaluate(() => document.documentElement.classList.add('custom-day'));
+    await expect.poll(() => page.evaluate(() => window.__lukerSystemBarCalls.at(-1)), { timeout: 5_000 })
+        .toEqual({ top: 'rgb(248, 244, 232)', bottom: 'rgb(248, 244, 232)' });
+
+    await page.evaluate(() => document.documentElement.classList.remove('custom-day'));
+    await expect.poll(() => page.evaluate(() => window.__lukerSystemBarCalls.at(-1)), { timeout: 5_000 })
+        .toEqual({ top: 'rgb(3, 79, 70)', bottom: 'rgb(3, 79, 70)' });
+
+    // Failing @import stylesheets fire an error event on <style> in WebKit and must also re-sync.
+    await page.locator('#user-settings-button').click();
+    await expect(page.locator('#user-settings-block')).toHaveClass(/openDrawer/);
+    await replaceCodeEditorText(page, customCssEditor, [
+        '@import url("https://theme-fonts.test/missing.css");',
+        '#top-bar, #top-settings-holder, #form_sheld { background-color: rgb(18, 52, 86) !important; }',
+        '#send_form { background: transparent !important; border: 0 !important; }',
+    ].join('\n'));
+    await expect.poll(() => page.evaluate(() => window.__lukerSystemBarCalls.at(-1)), { timeout: 5_000 })
+        .toEqual({ top: 'rgb(18, 52, 86)', bottom: 'rgb(18, 52, 86)' });
 });
