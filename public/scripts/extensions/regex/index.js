@@ -3118,7 +3118,7 @@ async function checkPresetEmbeddedRegexScripts(event = {}) {
                     await presetManager.writePresetExtensionField({ name, path: 'regex_scripts', value: [] });
                 }
             }
-        } else if (getCurrentChatId() && scripts.filter(script => !script.disabled).length > 0) {
+        } else if (getCurrentChatId() && chatElement.children('.mes').length > 0 && scripts.filter(script => !script.disabled).length > 0) {
             notifyReloadCurrentChat(name);
         }
     }

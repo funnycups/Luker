@@ -278,8 +278,10 @@ async function managePresetLinkedLorebook(apiId) {
 
 /**
  * Automatically select a preset for current API based on character or group name.
+ * Resolves only after the selected preset has finished applying.
+ * @returns {Promise<void>}
  */
-function autoSelectPreset() {
+export async function autoSelectPreset() {
     const presetManager = getPresetManager();
 
     if (!presetManager) {
@@ -294,7 +296,7 @@ function autoSelectPreset() {
         const rawBoundPreset = hasExplicitCharacterPresetConfig ? lukerExtensions.chat_completion_preset : undefined;
         const boundPresetName = typeof rawBoundPreset === 'string'
             ? rawBoundPreset.trim()
-            : String(rawBoundPreset?.name || '').trim();
+            : String(rawBoundPreset?.defaultPresetName || rawBoundPreset?.name || '').trim();
 
         if (hasExplicitCharacterPresetConfig) {
             if (boundPresetName) {
@@ -323,7 +325,7 @@ function autoSelectPreset() {
 
     if (preset !== undefined && preset !== null) {
         console.log(`Preset found for API: ${main_api}, name: ${name}`);
-        presetManager.selectPreset(preset);
+        await presetManager.selectPreset(preset);
     }
 }
 

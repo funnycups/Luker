@@ -6686,7 +6686,19 @@ function removeCharacterBoundRuntimeOptions() {
     updateCharacterBoundPresetBadge(false);
 }
 
-function restoreOpenAIPresetAfterCharacterBound(preferredName = '') {
+async function triggerOpenAIPresetChangeAndAwait(selectValue = undefined) {
+    const $select = $('#settings_preset_openai');
+    const previousApplication = presetApplicationPromise;
+    if (selectValue !== undefined) {
+        $select.val(selectValue);
+    }
+    $select.trigger('change');
+    if (presetApplicationPromise !== previousApplication) {
+        await presetApplicationPromise;
+    }
+}
+
+async function restoreOpenAIPresetAfterCharacterBound(preferredName = '') {
     const targetPresetName = resolveOpenAIPresetRestoreTarget(preferredName);
     removeCharacterBoundRuntimeOptions();
 
@@ -6700,9 +6712,12 @@ function restoreOpenAIPresetAfterCharacterBound(preferredName = '') {
         return false;
     }
 
+    const previousApplication = presetApplicationPromise;
     const restored = applyPresetByName(targetPresetName, { forceChange: true });
     if (!restored) {
         console.warn(`Failed to restore chat completion preset after removing character binding: ${targetPresetName}`);
+    } else if (presetApplicationPromise !== previousApplication) {
+        await presetApplicationPromise;
     }
     return restored;
 }
@@ -6836,21 +6851,24 @@ async function maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext 
             && (characterBoundPresetState.active || isCharacterBoundPresetOptionSelected() || characterBoundPresetState.legacyDefaultApplied),
         );
         if (shouldRestoreBoundFallback) {
-            const restored = restoreOpenAIPresetAfterCharacterBound(characterBoundPresetState.previousPreset);
-            if (!restored && characterBoundPresetState.previousPreset) {
-                console.warn(`Failed to restore previous chat completion preset: ${characterBoundPresetState.previousPreset}`);
-            }
+            const previousPreset = characterBoundPresetState.previousPreset;
             characterBoundPresetState.active = false;
             characterBoundPresetState.legacyDefaultApplied = false;
             characterBoundPresetState.previousPreset = '';
+            characterBoundPresetState.appliedContextKey = '';
+            updateCharacterBoundPresetBadge(false);
+            const restored = await restoreOpenAIPresetAfterCharacterBound(previousPreset);
+            if (!restored && previousPreset) {
+                console.warn(`Failed to restore previous chat completion preset: ${previousPreset}`);
+            }
         } else {
             removeCharacterBoundRuntimeOptions();
             clearCharacterBoundActiveAfterRemoval(characterBoundPresetState);
             characterBoundPresetState.legacyDefaultApplied = false;
             characterBoundPresetState.previousPreset = '';
+            characterBoundPresetState.appliedContextKey = '';
+            updateCharacterBoundPresetBadge(false);
         }
-        characterBoundPresetState.appliedContextKey = '';
-        updateCharacterBoundPresetBadge(false);
         return;
     }
 
@@ -6871,21 +6889,24 @@ async function maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext 
             && (characterBoundPresetState.active || isCharacterBoundPresetOptionSelected() || characterBoundPresetState.legacyDefaultApplied),
         );
         if (shouldRestoreBoundFallback) {
-            const restored = restoreOpenAIPresetAfterCharacterBound(characterBoundPresetState.previousPreset);
-            if (!restored && characterBoundPresetState.previousPreset) {
-                console.warn(`Failed to restore previous chat completion preset: ${characterBoundPresetState.previousPreset}`);
-            }
+            const previousPreset = characterBoundPresetState.previousPreset;
             characterBoundPresetState.active = false;
             characterBoundPresetState.legacyDefaultApplied = false;
             characterBoundPresetState.previousPreset = '';
+            characterBoundPresetState.appliedContextKey = '';
+            updateCharacterBoundPresetBadge(false);
+            const restored = await restoreOpenAIPresetAfterCharacterBound(previousPreset);
+            if (!restored && previousPreset) {
+                console.warn(`Failed to restore previous chat completion preset: ${previousPreset}`);
+            }
         } else {
             removeCharacterBoundRuntimeOptions();
             clearCharacterBoundActiveAfterRemoval(characterBoundPresetState);
             characterBoundPresetState.legacyDefaultApplied = false;
             characterBoundPresetState.previousPreset = '';
+            characterBoundPresetState.appliedContextKey = '';
+            updateCharacterBoundPresetBadge(false);
         }
-        characterBoundPresetState.appliedContextKey = '';
-        updateCharacterBoundPresetBadge(false);
         return;
     }
 
@@ -6917,7 +6938,7 @@ async function maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext 
 
         if (isSameContext) {
             if (selectedBodyChanged && selectedValue) {
-                $('#settings_preset_openai').val(selectedValue).trigger('change');
+                await triggerOpenAIPresetChangeAndAwait(selectedValue);
             } else {
                 const ghostSelected = isCharacterBoundPresetOptionSelected();
                 characterBoundPresetState.active = ghostSelected;
@@ -6932,7 +6953,7 @@ async function maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext 
         const targetName = defaultName || '';
         if (!targetName) {
             if (selectedBodyChanged && selectedValue) {
-                $('#settings_preset_openai').val(selectedValue).trigger('change');
+                await triggerOpenAIPresetChangeAndAwait(selectedValue);
             } else {
                 const ghostSelected = isCharacterBoundPresetOptionSelected();
                 characterBoundPresetState.active = ghostSelected;
@@ -6949,7 +6970,7 @@ async function maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext 
             stashPreviousPresetIfNeeded();
             characterBoundPresetState.active = true;
             if ($('#settings_preset_openai').val() !== targetValue || selectedBodyChanged) {
-                $('#settings_preset_openai').val(targetValue).trigger('change');
+                await triggerOpenAIPresetChangeAndAwait(targetValue);
             } else {
                 updateCharacterBoundPresetBadge(true);
             }
@@ -6971,10 +6992,15 @@ async function maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext 
         return;
     }
     stashPreviousPresetIfNeeded();
+    const previousApplication = presetApplicationPromise;
     const changed = applyPresetByName(defaultName);
     characterBoundPresetState.legacyDefaultApplied = Boolean(changed);
     if (!changed) {
         toastr.warning(t`Bound chat completion preset '${defaultName}' was not found.`, t`Preset Not Found`);
+        return;
+    }
+    if (presetApplicationPromise !== previousApplication) {
+        await presetApplicationPromise;
     }
 }
 

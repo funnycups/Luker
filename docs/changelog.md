@@ -34,6 +34,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Presets
 
+- Fixed preset-scoped regex scripts from character-bound and auto-selected presets not taking effect on initial message rendering when opening an existing chat.
 - Added collapsible multi-level preset groups and search across plugin, popup, Workbench, Multi-Agent Orchestrator, and Memory Graph preset selectors, and exposed read-only preset group lookup on the extension and CardApp APIs.
 - Fixed preset group headers leaking into preset lists, stale group markup remaining after deleting the last group, card-bound presets colliding with grouped global presets, and primary preset search skipping presets inside collapsed groups.
 - Added read-only built-in presets plugin-only and agent-director loaded on demand as the default selection across plugin, AI iteration, and Multi-Agent Orchestrator Director mode preset selectors, alongside an option to follow the active main preset.

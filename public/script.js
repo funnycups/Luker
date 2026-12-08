@@ -340,7 +340,7 @@ import { BulkEditOverlay } from './scripts/BulkEditOverlay.js';
 import { initTextGenModels, initTextGenModelSelects } from './scripts/textgen-models.js';
 import { appendFileContent, hasPendingFileAttachment, populateFileAttachment, decodeStyleTags, encodeStyleTags, hideChatMessageRange, isExternalMediaAllowed, preserveNeutralChat, restoreNeutralChat, formatCreatorNotes, initChatUtilities, addDOMPurifyHooks } from './scripts/chats.js';
 import { wireEntryPoints as wireChatMergeSplit } from './scripts/chat-merge-split.js';
-import { getPresetManager, initPresetManager } from './scripts/preset-manager.js';
+import { autoSelectPreset, getPresetManager, initPresetManager } from './scripts/preset-manager.js';
 import { evaluateMacros, getLastMessageId, initMacros } from './scripts/macros.js';
 import { initVariableOpLog, extractMessageById, pushFloorVarOp } from './scripts/variable-op-log/index.js';
 import { extractFromText as extractSideEffectMacrosFromText } from './scripts/variable-op-log/extractor.js';
@@ -15715,6 +15715,14 @@ export async function getChat() {
 async function getChatResult(isCurrent = () => true) {
     if (!isCurrent()) return;
     name2 = getCharacterName(characters[this_chid]);
+    // Both first-message regex processing and the display lane resolve
+    // preset-scoped regex rules, so character-bound and name-matched presets
+    // must finish applying before getFirstMessage and printMessages run.
+    // The CHAT_CHANGED handlers run after printMessages.
+    await maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext: true });
+    if (!isCurrent()) return;
+    await autoSelectPreset();
+    if (!isCurrent()) return;
     let freshChat = false;
     if (chat.length === 0) {
         const message = getFirstMessage();
@@ -15738,11 +15746,6 @@ async function getChatResult(isCurrent = () => true) {
     }
 
     await loadItemizedPrompts(getCurrentChatId());
-    if (!isCurrent()) return;
-    // The display lane resolves preset-scoped regex rules while printing, so
-    // the card-bound preset has to be in effect before this render. The
-    // CHAT_CHANGED handler that applies it runs after printMessages.
-    await maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext: true });
     if (!isCurrent()) return;
     await printMessages();
     if (!isCurrent()) return;

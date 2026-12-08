@@ -118,6 +118,7 @@ import { isExternalMediaAllowed } from './chats.js';
 import { POPUP_TYPE, Popup, callGenericPopup } from './popup.js';
 import { t } from './i18n.js';
 import { accountStorage } from './util/AccountStorage.js';
+import { autoSelectPreset } from './preset-manager.js';
 import { showUndoToast } from './undo-toast.js';
 import { compressRequest } from './request-compression.js';
 import { fetchMediaDeletionCandidates, deleteMediaFiles, promptMediaDeletion, notifyMediaDeleteResult } from './media-deletion-dialog.js';
@@ -365,9 +366,12 @@ export async function getGroupChat(groupId, reload = false) {
     let initialized = false;
 
     // The display lane resolves preset-scoped regex rules while rendering, so a
-    // card-bound preset left over from a character chat has to be restored
-    // before this render. The CHAT_CHANGED handler that does it runs after.
+    // card-bound preset left over from a character chat has to be restored and
+    // any group-matched preset settled before this render. The CHAT_CHANGED
+    // handlers that also run these fire after printMessages.
     await maybeApplyCharacterBoundPreset();
+    if (!ownsChat()) return;
+    await autoSelectPreset();
     if (!ownsChat()) return;
 
     if (group && Array.isArray(group.members) && freshChat) {
