@@ -30,6 +30,7 @@
     "files": [
       "main.js",
       "appimage-update.js",
+      "context-menu.js",
       "data-location.js",
       "first-run.html",
       "first-run-preload.js",

@@ -11,6 +11,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Client Apps
 
+- Added right-click context menus in the desktop app for copying and saving images, saving audio and video, copying media and link addresses, opening links in the browser, editing input fields, and copying selected text.
 - Unified memory snapshot and performance trace capture in the Android and HarmonyOS apps across both local and custom endpoints, switching HarmonyOS to native capture with full trace details.
 - Enabled Safari Web Inspector debugging in the iOS app and included MetricKit hang, CPU, disk, and launch diagnostics alongside performance metrics in iOS diagnostics bundles.
 

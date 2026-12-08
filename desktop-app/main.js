@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, session, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 
 import { replaceRunningAppImage } from './appimage-update.js';
+import { buildContextMenuTemplate } from './context-menu.js';
 import {
     POINTER_VERSION,
     checkFreeSpace,
@@ -670,6 +671,21 @@ const SHELL_STRINGS = {
         unloadConfirmTitle: 'Leave this page?',
         unloadConfirmMessage: 'Changes you made will be lost if you leave.',
         unloadConfirmLeave: 'Leave',
+        contextMenuCopyImage: 'Copy Image',
+        contextMenuSaveImageAs: 'Save Image As…',
+        contextMenuCopyImageAddress: 'Copy Image Address',
+        contextMenuSaveAudioAs: 'Save Audio As…',
+        contextMenuCopyAudioAddress: 'Copy Audio Address',
+        contextMenuSaveVideoAs: 'Save Video As…',
+        contextMenuCopyVideoAddress: 'Copy Video Address',
+        contextMenuOpenLinkInBrowser: 'Open Link in Browser',
+        contextMenuCopyLinkAddress: 'Copy Link Address',
+        contextMenuUndo: 'Undo',
+        contextMenuRedo: 'Redo',
+        contextMenuCut: 'Cut',
+        contextMenuCopy: 'Copy',
+        contextMenuPaste: 'Paste',
+        contextMenuSelectAll: 'Select All',
     },
     'zh-CN': {
         showWindow: '显示 Luker',
@@ -714,6 +730,21 @@ const SHELL_STRINGS = {
         unloadConfirmTitle: '离开此页面？',
         unloadConfirmMessage: '未保存的更改将在离开后丢失。',
         unloadConfirmLeave: '离开',
+        contextMenuCopyImage: '复制图片',
+        contextMenuSaveImageAs: '图片另存为……',
+        contextMenuCopyImageAddress: '复制图片地址',
+        contextMenuSaveAudioAs: '音频另存为……',
+        contextMenuCopyAudioAddress: '复制音频地址',
+        contextMenuSaveVideoAs: '视频另存为……',
+        contextMenuCopyVideoAddress: '复制视频地址',
+        contextMenuOpenLinkInBrowser: '在浏览器中打开链接',
+        contextMenuCopyLinkAddress: '复制链接地址',
+        contextMenuUndo: '撤销',
+        contextMenuRedo: '重做',
+        contextMenuCut: '剪切',
+        contextMenuCopy: '复制',
+        contextMenuPaste: '粘贴',
+        contextMenuSelectAll: '全选',
     },
     'zh-TW': {
         showWindow: '顯示 Luker',
@@ -758,6 +789,21 @@ const SHELL_STRINGS = {
         unloadConfirmTitle: '離開此頁面？',
         unloadConfirmMessage: '未儲存的變更將在離開後遺失。',
         unloadConfirmLeave: '離開',
+        contextMenuCopyImage: '複製圖片',
+        contextMenuSaveImageAs: '圖片另存新檔……',
+        contextMenuCopyImageAddress: '複製圖片網址',
+        contextMenuSaveAudioAs: '音訊另存新檔……',
+        contextMenuCopyAudioAddress: '複製音訊網址',
+        contextMenuSaveVideoAs: '影片另存新檔……',
+        contextMenuCopyVideoAddress: '複製影片網址',
+        contextMenuOpenLinkInBrowser: '在瀏覽器中開啟連結',
+        contextMenuCopyLinkAddress: '複製連結網址',
+        contextMenuUndo: '撤銷',
+        contextMenuRedo: '重做',
+        contextMenuCut: '剪下',
+        contextMenuCopy: '複製',
+        contextMenuPaste: '貼上',
+        contextMenuSelectAll: '全選',
     },
 };
 
@@ -1738,6 +1784,68 @@ if (hasSingleInstanceLock) {
 }
 
 app.on('web-contents-created', (_event, contents) => {
+    contents.on('context-menu', (_menuEvent, params) => {
+        if (contents.isDestroyed()) {
+            return;
+        }
+        const strings = pickShellStrings(app.getLocale());
+        const template = buildContextMenuTemplate(params, strings, {
+            copyImageAt: (x, y) => {
+                if (!contents.isDestroyed()) {
+                    contents.copyImageAt(x, y);
+                }
+            },
+            downloadURL: (url) => {
+                if (!contents.isDestroyed()) {
+                    contents.downloadURL(url);
+                }
+            },
+            writeClipboardText: (text) => clipboard.writeText(text),
+            openExternal: (url) => openInSystemBrowser(url),
+            replaceMisspelling: (word) => {
+                if (!contents.isDestroyed()) {
+                    contents.replaceMisspelling(word);
+                }
+            },
+            undo: () => {
+                if (!contents.isDestroyed()) {
+                    contents.undo();
+                }
+            },
+            redo: () => {
+                if (!contents.isDestroyed()) {
+                    contents.redo();
+                }
+            },
+            cut: () => {
+                if (!contents.isDestroyed()) {
+                    contents.cut();
+                }
+            },
+            copy: () => {
+                if (!contents.isDestroyed()) {
+                    contents.copy();
+                }
+            },
+            paste: () => {
+                if (!contents.isDestroyed()) {
+                    contents.paste();
+                }
+            },
+            selectAll: () => {
+                if (!contents.isDestroyed()) {
+                    contents.selectAll();
+                }
+            },
+        });
+        if (template.length === 0) {
+            return;
+        }
+        const owner = BrowserWindow.fromWebContents(contents);
+        const menu = Menu.buildFromTemplate(template);
+        menu.popup(owner && !owner.isDestroyed() ? { window: owner } : undefined);
+    });
+
     contents.on('will-prevent-unload', (event) => {
         if (quitting) {
             event.preventDefault();

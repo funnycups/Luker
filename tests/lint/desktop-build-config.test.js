@@ -74,7 +74,7 @@ test('the packaged icon is 512x512 and both light and dark tray icons are packag
         expect(files).toContain(trayFile);
         expect(pngSize(path.join(DESKTOP_DIR, trayFile))).toEqual({ width: 64, height: 64 });
     }
-    expect(files).toEqual(expect.arrayContaining(['first-run.html', 'first-run-preload.js']));
+    expect(files).toEqual(expect.arrayContaining(['first-run.html', 'first-run-preload.js', 'context-menu.js']));
 });
 
 // A checkout that satisfies the staging entry list, holding one shippable file
