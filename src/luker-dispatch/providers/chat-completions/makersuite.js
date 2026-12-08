@@ -293,9 +293,20 @@ export async function dispatchMakerSuite(ctx) {
             requestBody.tools = tools;
 
             const hasFunctionDeclarations = tools.some(tool => Array.isArray(tool.functionDeclarations) && tool.functionDeclarations.length > 0);
+            // Built-in tools (Google Search grounding, code execution, URL context)
+            // sent next to function declarations trigger the Gemini tool-combination
+            // path on the Developer API, which only runs when server-side invocations
+            // are echoed back. Vertex AI rejects this field.
+            const hasBuiltinTools = customTools.length > 0 || (enableWebSearch && !hasBuiltinSearch);
+            const needsServerSideToolInvocations = !useVertexAi && hasFunctionDeclarations && hasBuiltinTools;
             let functionCallingConfig = hasFunctionDeclarations
                 ? convertGeminiToolChoice(body.tool_choice)
                 : null;
+
+            if (needsServerSideToolInvocations && functionCallingConfig?.mode === 'AUTO') {
+                // Tool combinations reject AUTO; VALIDATED is the supported mode.
+                functionCallingConfig = { ...functionCallingConfig, mode: 'VALIDATED' };
+            }
 
             if (hasFunctionDeclarations) {
                 const preview = normalizeStreamingToolReplyConfig(ctx.streamingToolReply ?? body.luker_streaming_tool_reply);
@@ -307,14 +318,18 @@ export async function dispatchMakerSuite(ctx) {
                     const leafSchema = resolveSchemaPropertyAtPath(declaration?.parameters, preview.path);
                     if (isStringSchemaNode(leafSchema)) {
                         functionCallingConfig = {
-                            ...(functionCallingConfig || { mode: 'AUTO' }),
+                            ...(functionCallingConfig || { mode: needsServerSideToolInvocations ? 'VALIDATED' : 'AUTO' }),
                             streamFunctionCallArguments: true,
                         };
                     }
                 }
-                if (functionCallingConfig) {
-                    requestBody.toolConfig = { functionCallingConfig };
-                }
+            }
+
+            if (functionCallingConfig || needsServerSideToolInvocations) {
+                requestBody.toolConfig = {
+                    ...(functionCallingConfig ? { functionCallingConfig } : {}),
+                    ...(needsServerSideToolInvocations ? { includeServerSideToolInvocations: true } : {}),
+                };
             }
         }
 

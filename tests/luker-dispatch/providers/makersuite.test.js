@@ -780,7 +780,63 @@ describe('dispatchMakerSuite', () => {
                 expect(sent.tools).toHaveLength(2);
                 expect(sent.tools[0].functionDeclarations[0].name).toBe('lookup');
                 expect(sent.tools[1]).toEqual({ googleSearch: {} });
+                expect(sent.toolConfig).toEqual({ includeServerSideToolInvocations: true });
             }
+        });
+
+        test('Gemini 3 and Gemini 4 tool combination replaces AUTO function calling mode with VALIDATED', async () => {
+            for (const model of ['gemini-3.1-pro-preview', 'gemini-4-argon']) {
+                const ctx = fakeCtx({
+                    body: {
+                        model,
+                        enable_web_search: true,
+                        tool_choice: 'auto',
+                        tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object', properties: { q: { type: 'string' } } } } }],
+                    },
+                });
+                await dispatchMakerSuite(ctx);
+                expect(ctx.fetch).toHaveBeenCalledTimes(1);
+                const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+                expect(sent.toolConfig).toEqual({
+                    functionCallingConfig: { mode: 'VALIDATED' },
+                    includeServerSideToolInvocations: true,
+                });
+            }
+
+            // Streaming argument preview defaults to AUTO on its own; tool
+            // combinations must still land on VALIDATED.
+            const streamCtx = fakeCtx({
+                body: {
+                    model: 'gemini-4-argon',
+                    stream: true,
+                    enable_web_search: true,
+                    tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object', properties: { q: { type: 'string' } } } } }],
+                    luker_streaming_tool_reply: { name: 'lookup', argument: 'q' },
+                },
+            });
+            await dispatchMakerSuite(streamCtx);
+            const streamed = JSON.parse(streamCtx.fetch.mock.calls[0][1].body);
+            expect(streamed.toolConfig).toEqual({
+                functionCallingConfig: { mode: 'VALIDATED', streamFunctionCallArguments: true },
+                includeServerSideToolInvocations: true,
+            });
+
+            // Vertex AI rejects includeServerSideToolInvocations, so the same
+            // combination must leave the Vertex request unchanged.
+            const vertexCtx = fakeCtx({
+                source: 'vertexai',
+                body: {
+                    reverse_proxy: 'https://vertex-proxy.example.com',
+                    proxy_password: 'proxy-token-xyz',
+                    model: 'gemini-3-flash-preview',
+                    enable_web_search: true,
+                    tool_choice: 'auto',
+                    tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object', properties: { q: { type: 'string' } } } } }],
+                },
+            });
+            await dispatchMakerSuite(vertexCtx);
+            const vertexBody = JSON.parse(vertexCtx.fetch.mock.calls[0][1].body);
+            expect(vertexBody.toolConfig).toEqual({ functionCallingConfig: { mode: 'AUTO' } });
         });
 
         test('emits explicit non-retryable HTTP 400 conflict without fetching on incompatible combinations', async () => {

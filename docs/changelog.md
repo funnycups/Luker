@@ -6,6 +6,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Connections & Models
 
+- Fixed AI Studio requests combining web search with function calling failing on Gemini 3 and Gemini 4 models.
 - Fixed legacy connection profiles retaining stale Additional Parameters on profile switches and isolated profile requests inheriting Additional Parameters from the active API connection.
 
 ### Client Apps
