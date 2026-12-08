@@ -124,8 +124,6 @@ before(async () => {
     ({
         appendMessages,
         deleteChat,
-        extractMetadataPatchHint,
-        extractPatchMutationHint,
         getChat,
         getChatState,
         patchChatState,
@@ -135,6 +133,10 @@ before(async () => {
         saveChat,
         setChatState,
     } = await import('../src/chats/service.js'));
+    ({
+        extractMetadataPatchHint,
+        extractPatchMutationHint,
+    } = await import('../src/chats/timeline/chat-helpers.js'));
     ({
         closeAllTimelineDbs,
         flushTimelineQueue,

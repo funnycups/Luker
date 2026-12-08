@@ -7,12 +7,15 @@ import sanitize from 'sanitize-filename';
 import { ChatIntegrityConflictError, ChatValidationError } from '../chats/errors.js';
 import {
     getChat,
-    loadAllChatSidecars,
-    resolveFamilyKey,
+    resolveChatTarget,
     saveChat,
     setChatState,
     deleteChatState,
 } from '../chats/service.js';
+import {
+    loadAllChatSidecars,
+    resolveFamilyKey,
+} from '../chats/timeline/chat-helpers.js';
 import {
     createManualCheckpoint,
     deleteTargetTimeline,
@@ -290,7 +293,7 @@ router.post('/target/toggle', async (request, response) => {
                 try {
                     const chat = await getChat(owner, chatArgs);
                     if (!chat) return;
-                    const sidecars = await loadAllChatSidecars(owner, chatArgs);
+                    const sidecars = await loadAllChatSidecars(owner, chatArgs, resolveChatTarget);
                     scheduleTimelineSnapshot(owner, {
                         kind: 'write',
                         opReason: 'initial_capture',
@@ -360,7 +363,7 @@ router.post('/snapshot', async (request, response) => {
         if (!chat) {
             throw new NotFoundError('chat', { chatName: target.chatName });
         }
-        const sidecars = await loadAllChatSidecars(owner, chatArgs);
+        const sidecars = await loadAllChatSidecars(owner, chatArgs, resolveChatTarget);
         const isCheckpoint = Boolean(request.body?.isCheckpoint);
         const label = typeof request.body?.label === 'string' ? request.body.label.trim().slice(0, 120) : '';
         const note = typeof request.body?.note === 'string' ? request.body.note.trim().slice(0, 500) : '';
@@ -841,7 +844,7 @@ router.post('/restore/in-place', async (request, response) => {
 
         let safetyCommitId = '';
         if (currentChat) {
-            const currentSidecars = await loadAllChatSidecars(owner, chatArgs);
+            const currentSidecars = await loadAllChatSidecars(owner, chatArgs, resolveChatTarget);
             scheduleTimelineSnapshot(owner, {
                 kind: 'write',
                 pinned: true,

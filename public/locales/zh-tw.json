@@ -9041,7 +9041,6 @@
     "Current floor ${0} → Floor ${1} (+${2} message(s) will be restored)": "目前第 ${0} 樓 → 回到第 ${1} 樓（將恢復補充 ${2} 條訊息）",
     "Current floor ${0} → Floor ${1} (${2} later message(s) will be tucked away)": "目前第 ${0} 樓 → 回到第 ${1} 樓（會撤回後面 ${2} 條訊息）",
     "Nothing changed between these two saves.": "這兩個存檔之間沒有劇情或變數變化。",
-    "Variables": "變數",
     "New message": "新增訊息",
     "Advanced data changes": "進階資料變動",
     "Story variables": "劇情變數變化",
