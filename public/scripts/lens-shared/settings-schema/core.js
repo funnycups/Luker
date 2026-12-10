@@ -813,6 +813,168 @@ export function subscribeContextCatalogEvents(listener, { onSettingsUpdated = nu
     };
 }
 
+/**
+ * Binds text / number / textarea controls with save-failure draft retention and
+ * same-value retry across both native and Workbench settings renderers.
+ *
+ * State transitions:
+ * - `failedDraft`: `commitRaw` threw/returned false; unrelated `SETTINGS_UPDATED`
+ *   events never clear it so the user's unsaved draft is not overwritten.
+ * - `pendingPersist`: `commitRaw` succeeded while `SETTINGS_UPDATED` tracking is
+ *   active, awaiting server confirmation; cleared on `onPersisted` or external
+ *   `onStoreUpdate`.
+ * - `lastBrowserChangeBaseline`: mirrors the value browsers compare against to
+ *   decide whether Enter / blur will emit a native `change` event.
+ *
+ * @param {HTMLInputElement | HTMLTextAreaElement} inputEl
+ * @param {{
+ *   multiline?: boolean,
+ *   readStoreString: () => string,
+ *   commitRaw: (raw: string) => Promise<boolean>,
+ *   isDestroyed?: () => boolean,
+ *   registerLifecycle: (handler: { onPersisted?: () => void, onStoreUpdate?: () => void }) => () => void,
+ * }} opts
+ */
+export function bindTextCommitControl(inputEl, {
+    multiline = false,
+    readStoreString,
+    commitRaw,
+    isDestroyed = () => false,
+    registerLifecycle,
+}) {
+    let pendingPersist = false;
+    let failedDraft = false;
+    let dirtySinceCommit = false;
+    let submittedInFocusSession = false;
+    let lastSubmittedValue = null;
+    let lastBrowserChangeBaseline = inputEl.value;
+    let focusEpoch = 0;
+    let inOwnCommit = false;
+
+    const cleanupLifecycle = registerLifecycle({
+        onPersisted() {
+            // Only clear persistence-pending state; a field whose own store.set
+            // failed must keep its unsaved draft when unrelated settings save.
+            pendingPersist = false;
+        },
+        onStoreUpdate() {
+            if (!inOwnCommit) {
+                failedDraft = false;
+                pendingPersist = false;
+            }
+        },
+    });
+
+    const runCommit = async (raw) => {
+        if (isDestroyed()) return false;
+        const tracksPersistence = hasSettingsPersistenceSignal();
+        const epoch = focusEpoch;
+        dirtySinceCommit = false;
+        if (tracksPersistence) pendingPersist = true;
+        inOwnCommit = true;
+        try {
+            const ok = await commitRaw(raw);
+            if (isDestroyed()) return false;
+            if (ok) {
+                failedDraft = false;
+                pendingPersist = tracksPersistence;
+            } else {
+                failedDraft = true;
+                pendingPersist = false;
+                if (focusEpoch === epoch) {
+                    submittedInFocusSession = false;
+                    lastSubmittedValue = null;
+                }
+            }
+            return ok;
+        } finally {
+            inOwnCommit = false;
+        }
+    };
+
+    const onFocus = () => {
+        focusEpoch++;
+        submittedInFocusSession = false;
+        dirtySinceCommit = false;
+        lastSubmittedValue = null;
+        lastBrowserChangeBaseline = inputEl.value;
+    };
+
+    const onInput = () => {
+        submittedInFocusSession = false;
+        dirtySinceCommit = true;
+    };
+
+    const onChange = () => {
+        const value = inputEl.value;
+        lastBrowserChangeBaseline = value;
+        // Swallow the browser's deferred blur-time `change` when Ctrl/Cmd+Enter
+        // already committed this exact value in the same focus session.
+        if (submittedInFocusSession && !dirtySinceCommit && !failedDraft && value === lastSubmittedValue) {
+            return;
+        }
+        submittedInFocusSession = true;
+        lastSubmittedValue = value;
+        void runCommit(value);
+    };
+
+    const onKeydown = (event) => {
+        if (event.isComposing) return;
+        if (!multiline && event.key === 'Enter') {
+            const value = inputEl.value;
+            const browserWillNotFireChange = value === lastBrowserChangeBaseline;
+            const needsCommit = failedDraft || pendingPersist || dirtySinceCommit || value !== readStoreString();
+            if (browserWillNotFireChange && needsCommit) {
+                submittedInFocusSession = true;
+                lastSubmittedValue = value;
+                void runCommit(value);
+            }
+        } else if (multiline && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+            const value = inputEl.value;
+            submittedInFocusSession = true;
+            lastSubmittedValue = value;
+            void runCommit(value);
+        }
+    };
+
+    const onBlur = () => {
+        focusEpoch++;
+        if (isDestroyed()) return;
+        const value = inputEl.value;
+        const shouldCommit = !submittedInFocusSession && (
+            failedDraft
+            || pendingPersist
+            || dirtySinceCommit
+            || value !== readStoreString()
+        );
+        submittedInFocusSession = false;
+        dirtySinceCommit = false;
+        lastSubmittedValue = null;
+        if (shouldCommit) {
+            void runCommit(value);
+        }
+    };
+
+    inputEl.addEventListener('focus', onFocus);
+    inputEl.addEventListener('input', onInput);
+    inputEl.addEventListener('change', onChange);
+    inputEl.addEventListener('keydown', onKeydown);
+    inputEl.addEventListener('blur', onBlur);
+
+    return {
+        hasFailedDraft: () => failedDraft,
+        runCommit,
+        cleanup() {
+            inputEl.removeEventListener('focus', onFocus);
+            inputEl.removeEventListener('input', onInput);
+            inputEl.removeEventListener('change', onChange);
+            inputEl.removeEventListener('keydown', onKeydown);
+            inputEl.removeEventListener('blur', onBlur);
+            cleanupLifecycle();
+        },
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Quick tiers
 // ---------------------------------------------------------------------------

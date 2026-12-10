@@ -10,7 +10,7 @@
 import { h } from '../util.js';
 import { button, switchControl } from '../ui.js';
 import {
-    hasSettingsPersistenceSignal,
+    bindTextCommitControl,
     isDisabled,
     isVisible,
     readMaster,
@@ -133,6 +133,7 @@ export function renderWorkbenchSettings(def, host, {
     }
 
     const commitField = async (field, raw, forceSync, { skipForceSyncOnError = false } = {}) => {
+        if (destroyed) return false;
         let failed = false;
         try {
             await writeField(field, def.store, raw, def);
@@ -148,90 +149,14 @@ export function renderWorkbenchSettings(def, host, {
         return !failed;
     };
 
-    function bindTextCommitControl(inputEl, { multiline = false, field, forceSync }) {
-        let unconfirmedWrite = false;
-        let hasFailedDraft = false;
-        let changeCommitted = false;
-        let hadInput = false;
-        let valueAtFocus = '';
-        let inOwnCommit = false;
-
-        const cleanupLifecycle = registerLifecycle({
-            onPersisted() {
-                unconfirmedWrite = false;
-                hasFailedDraft = false;
-            },
-            onStoreUpdate() {
-                if (!inOwnCommit) hasFailedDraft = false;
-            },
+    function bindFieldTextCommit(inputEl, { multiline = false, field, forceSync }) {
+        return bindTextCommitControl(inputEl, {
+            multiline,
+            readStoreString: () => String(readState(def)[field.key] ?? ''),
+            commitRaw: (raw) => commitField(field, raw, forceSync, { skipForceSyncOnError: true }),
+            isDestroyed: () => destroyed,
+            registerLifecycle,
         });
-
-        const readStoreString = () => String(readState(def)[field.key] ?? '');
-
-        const runCommit = async (raw) => {
-            const tracksPersistence = hasSettingsPersistenceSignal();
-            unconfirmedWrite = true;
-            inOwnCommit = true;
-            try {
-                const ok = await commitField(field, raw, forceSync, { skipForceSyncOnError: true });
-                if (ok) {
-                    hasFailedDraft = false;
-                    if (!tracksPersistence) unconfirmedWrite = false;
-                } else {
-                    hasFailedDraft = true;
-                    unconfirmedWrite = true;
-                }
-            } finally {
-                inOwnCommit = false;
-            }
-        };
-
-        inputEl.addEventListener('focus', () => {
-            changeCommitted = false;
-            hadInput = false;
-            valueAtFocus = inputEl.value;
-        });
-        inputEl.addEventListener('input', () => {
-            changeCommitted = false;
-            hadInput = true;
-        });
-        inputEl.addEventListener('change', () => {
-            changeCommitted = true;
-            hadInput = false;
-            void runCommit(inputEl.value);
-        });
-        inputEl.addEventListener('keydown', (event) => {
-            if (event.isComposing) return;
-            if (!multiline && event.key === 'Enter') {
-                if (inputEl.value === valueAtFocus && (unconfirmedWrite || hadInput || inputEl.value !== readStoreString())) {
-                    changeCommitted = true;
-                    hadInput = false;
-                    void runCommit(inputEl.value);
-                }
-            } else if (multiline && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-                changeCommitted = true;
-                hadInput = false;
-                void runCommit(inputEl.value);
-            }
-        });
-        inputEl.addEventListener('blur', () => {
-            const shouldRetry = !changeCommitted && (
-                unconfirmedWrite
-                || hadInput
-                || inputEl.value !== readStoreString()
-            );
-            changeCommitted = false;
-            hadInput = false;
-            if (shouldRetry) {
-                void runCommit(inputEl.value);
-            }
-        });
-
-        return {
-            hasFailedDraft: () => hasFailedDraft,
-            runCommit,
-            cleanup: cleanupLifecycle,
-        };
     }
 
     function fieldView(field, group) {
@@ -347,7 +272,7 @@ export function renderWorkbenchSettings(def, host, {
                 num.value = freshVal;
                 if (range) range.value = freshVal;
             };
-            const binding = bindTextCommitControl(num, { multiline: false, field, forceSync: forceSyncNum });
+            const binding = bindFieldTextCommit(num, { multiline: false, field, forceSync: forceSyncNum });
             range?.addEventListener('input', () => { num.value = range.value; });
             range?.addEventListener('change', () => { void binding.runCommit(range.value); });
             ctlHost.append(...[range, num].filter(Boolean));
@@ -368,7 +293,7 @@ export function renderWorkbenchSettings(def, host, {
             const forceSyncText = () => {
                 input.value = String(readState(def)[field.key] ?? '');
             };
-            const binding = bindTextCommitControl(input, {
+            const binding = bindFieldTextCommit(input, {
                 multiline: field.type === 'textarea',
                 field,
                 forceSync: forceSyncText,

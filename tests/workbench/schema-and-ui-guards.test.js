@@ -516,4 +516,120 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         syncRunPanelMenuItem();
         expect(wbSubs.size).toBe(0);
     });
+
+    test('text commit controls keep failed drafts across unrelated saves, retry single-line Enter failures, avoid Ctrl+Enter double writes, and block writes after destroy', async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        const listeners = new Map();
+        const emit = (evt) => {
+            for (const fn of [...(listeners.get(evt) || [])]) fn();
+        };
+        globalThis.Luker = {
+            getContext: () => ({
+                translate: (s) => s,
+                eventTypes: { SETTINGS_UPDATED: 'settings_updated' },
+                eventSource: {
+                    on(evt, fn) {
+                        if (!listeners.has(evt)) listeners.set(evt, []);
+                        listeners.get(evt).push(fn);
+                    },
+                    removeListener(evt, fn) {
+                        const arr = listeners.get(evt) || [];
+                        const idx = arr.indexOf(fn);
+                        if (idx >= 0) arr.splice(idx, 1);
+                    },
+                },
+            }),
+        };
+
+        const emitter = createEmitter();
+        const data = { title: 'a', note: 'init' };
+        const writes = [];
+        let failTitle = false;
+
+        const def = {
+            apiVersion: 1,
+            id: 'commit_edge_guards',
+            title: 'Commit Edge Guards',
+            store: {
+                get: (k) => data[k],
+                set: async (k, v) => {
+                    writes.push([k, v]);
+                    if (k === 'title' && failTitle) throw new Error('rejected');
+                    data[k] = v;
+                    emitter.emit();
+                },
+                subscribe: emitter.subscribe,
+            },
+            groups: [{
+                id: 'main',
+                title: 'Main',
+                fields: [
+                    { key: 'title', type: 'text', label: 'Title' },
+                    { key: 'note', type: 'textarea', label: 'Note' },
+                ],
+            }],
+        };
+
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const view = renderWorkbenchSettings(def, host, { toast: () => {} });
+        const input = host.querySelector('input[type="text"]');
+        const textarea = host.querySelector('textarea');
+
+        // 1. Single-line Enter failure preserves draft across unrelated SETTINGS_UPDATED and retries on Enter or blur
+        failTitle = true;
+        input.focus();
+        input.value = 'b';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        await flush();
+        expect(input.value).toBe('b');
+
+        // Unrelated global SETTINGS_UPDATED must not overwrite the failed draft
+        emit('settings_updated');
+        expect(input.value).toBe('b');
+
+        // Retrying Enter without leaving focus commits immediately
+        failTitle = false;
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        await flush();
+        expect(data.title).toBe('b');
+        expect(writes.filter(([k]) => k === 'title')).toEqual([['title', 'b'], ['title', 'b']]);
+
+        // Subsequent blur after successful Enter does not duplicate the write
+        input.dispatchEvent(new Event('blur'));
+        await flush();
+        expect(writes.filter(([k]) => k === 'title')).toHaveLength(2);
+        emit('settings_updated');
+
+        // 2. Multiline Ctrl+Enter followed by deferred browser change + blur commits once
+        textarea.focus();
+        textarea.value = 'edited note';
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+        await flush();
+        textarea.dispatchEvent(new Event('change', { bubbles: true }));
+        textarea.blur();
+        await flush();
+        expect(writes.filter(([k]) => k === 'note')).toEqual([['note', 'edited note']]);
+
+        // 3. External store update while blurred clears pending persistence so passive focus + blur does not re-write
+        data.note = 'external update';
+        emitter.emit();
+        expect(textarea.value).toBe('external update');
+        textarea.focus();
+        textarea.blur();
+        await flush();
+        expect(writes.filter(([k]) => k === 'note')).toHaveLength(1);
+
+        // 4. Destroy prevents subsequent blur/change events from writing to store
+        const totalBeforeDestroy = writes.length;
+        textarea.focus();
+        textarea.value = 'after destroy';
+        view.destroy();
+        textarea.dispatchEvent(new Event('change', { bubbles: true }));
+        textarea.dispatchEvent(new Event('blur'));
+        await flush();
+        expect(writes).toHaveLength(totalBeforeDestroy);
+    });
 });

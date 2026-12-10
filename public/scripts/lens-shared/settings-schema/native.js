@@ -13,7 +13,7 @@
 //   5. complex-view entries are buttons at the bottom.
 
 import {
-    hasSettingsPersistenceSignal,
+    bindTextCommitControl,
     isDisabled,
     isVisible,
     readMaster,
@@ -130,95 +130,6 @@ function reportError(err) {
     globalThis.toastr?.error?.(String(err?.message || err));
 }
 
-function bindTextCommitControl(inputEl, {
-    multiline = false,
-    readStoreString,
-    commitRaw,
-    registerLifecycle,
-}) {
-    let unconfirmedWrite = false;
-    let hasFailedDraft = false;
-    let changeCommitted = false;
-    let hadInput = false;
-    let valueAtFocus = '';
-    let inOwnCommit = false;
-
-    const cleanupLifecycle = registerLifecycle({
-        onPersisted() {
-            unconfirmedWrite = false;
-            hasFailedDraft = false;
-        },
-        onStoreUpdate() {
-            if (!inOwnCommit) hasFailedDraft = false;
-        },
-    });
-
-    const runCommit = async (raw) => {
-        const tracksPersistence = hasSettingsPersistenceSignal();
-        unconfirmedWrite = true;
-        inOwnCommit = true;
-        try {
-            const ok = await commitRaw(raw);
-            if (ok) {
-                hasFailedDraft = false;
-                if (!tracksPersistence) unconfirmedWrite = false;
-            } else {
-                hasFailedDraft = true;
-                unconfirmedWrite = true;
-            }
-        } finally {
-            inOwnCommit = false;
-        }
-    };
-
-    inputEl.addEventListener('focus', () => {
-        changeCommitted = false;
-        hadInput = false;
-        valueAtFocus = inputEl.value;
-    });
-    inputEl.addEventListener('input', () => {
-        changeCommitted = false;
-        hadInput = true;
-    });
-    inputEl.addEventListener('change', () => {
-        changeCommitted = true;
-        hadInput = false;
-        void runCommit(inputEl.value);
-    });
-    inputEl.addEventListener('keydown', (event) => {
-        if (event.isComposing) return;
-        if (!multiline && event.key === 'Enter') {
-            if (inputEl.value === valueAtFocus && (unconfirmedWrite || hadInput || inputEl.value !== readStoreString())) {
-                changeCommitted = true;
-                hadInput = false;
-                void runCommit(inputEl.value);
-            }
-        } else if (multiline && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-            changeCommitted = true;
-            hadInput = false;
-            void runCommit(inputEl.value);
-        }
-    });
-    inputEl.addEventListener('blur', () => {
-        const shouldRetry = !changeCommitted && (
-            unconfirmedWrite
-            || hadInput
-            || inputEl.value !== readStoreString()
-        );
-        changeCommitted = false;
-        hadInput = false;
-        if (shouldRetry) {
-            void runCommit(inputEl.value);
-        }
-    });
-
-    return {
-        hasFailedDraft: () => hasFailedDraft,
-        runCommit,
-        cleanup: cleanupLifecycle,
-    };
-}
-
 function buildField(def, field, group, getState, { isDestroyed, onCommitted, registerLifecycle }) {
     const state = getState();
     const label = resolveText(field.label, state);
@@ -233,6 +144,7 @@ function buildField(def, field, group, getState, { isDestroyed, onCommitted, reg
     let destroy = () => {};
 
     const commit = async (raw, { skipForceSyncOnError = false } = {}) => {
+        if (isDestroyed()) return false;
         let failed = false;
         try {
             await writeField(field, def.store, raw, def);
@@ -334,6 +246,7 @@ function buildField(def, field, group, getState, { isDestroyed, onCommitted, reg
             multiline: false,
             readStoreString: () => String(readState(def)[field.key] ?? ''),
             commitRaw: (raw) => commit(raw, { skipForceSyncOnError: true }),
+            isDestroyed,
             registerLifecycle,
         });
         range?.addEventListener('input', () => { num.value = range.value; });
@@ -363,6 +276,7 @@ function buildField(def, field, group, getState, { isDestroyed, onCommitted, reg
             multiline: field.type === 'textarea',
             readStoreString: () => String(readState(def)[field.key] ?? ''),
             commitRaw: (raw) => commit(raw, { skipForceSyncOnError: true }),
+            isDestroyed,
             registerLifecycle,
         });
         row.append(head(), input);
