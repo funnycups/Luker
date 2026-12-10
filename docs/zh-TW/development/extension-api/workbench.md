@@ -214,7 +214,7 @@ const unregister = wb.registerSuggestRuleProvider({
 
 ## 註冊設定介面
 
-`registerSettings(def)` 會將擴充套件的一份設定宣告放入工作台的**擴充套件設定**頁（`page: 'plugins'`）。一份宣告、兩套渲染器：工作台以自家元件渲染，`lens-shared/settings-schema/native.js` 則在 Luker 原生擴充套件抽屜中渲染同一份宣告。兩端共用同一套驗證、狀態與顯隱邏輯。
+`registerSettings(def)` 會將擴充套件的一份設定宣告放入工作台的**擴充套件設定**頁（`page: 'plugins'`）。一份宣告、兩套繪製器：工作台以自家元件繪製，`lens-shared/settings-schema/native.js` 則在 Luker 原生擴充套件抽屜中呈現同一份宣告。兩端共用同一套驗證、狀態與顯隱邏輯。
 
 ```js
 const handle = wb.registerSettings({
@@ -286,7 +286,7 @@ export const SETTINGS_DEF = {
 | `key` | 點分路徑的存取鍵（`button` / `custom` 不需要） |
 | `label` | 文字：字串（會經過 `translate`，可直接寫 i18n key）或 `() => string` |
 | `help` | 放進 `?` 彈窗的說明，不會在控制項下方堆疊小字 |
-| `describe(state)` | 隨設定變化的動態說明（例如「目前每 2 輪擷取一次」）。兩套渲染器皆會顯示於標籤列與 `?` 彈窗中；分組也支援 `describe` |
+| `describe(state)` | 隨設定變化的動態說明（例如「目前每 2 輪擷取一次」）。兩套繪製器皆會顯示於標籤列與 `?` 彈窗中；分組也支援 `describe` |
 | `visibleWhen(state)` / `disabledWhen(state)` | 條件顯示 / 條件停用 |
 | `options` | `segment` / `select` 的 `{ value, label }` 陣列，或 `(state) => 陣列` |
 | `min`、`max`、`step`、`placeholder`、`rows` | 控制項參數 |
@@ -321,7 +321,7 @@ store: {
 工作台可能不存在（未安裝、已停用、介面版本過舊或拒絕了宣告）。此時擴充套件仍須保持完整可用：
 
 1. 僅透過 `getExtensionApi('workbench')?.…` 存取工作台，將 `null` / `undefined` / 回傳 `null` 的控制代碼均視為「沒有工作台」。
-2. 設定宣告保留在自己的擴充套件內，註冊失敗時改用原生介面渲染：`renderNativeSettings(def, host)`，或直接使用 `mountExtensionSettings(def, { host })` 由它完成整套判斷。
+2. 設定宣告保留在自己的擴充套件內，註冊失敗時改用原生介面呈現：`renderNativeSettings(def, host)`，或直接使用 `mountExtensionSettings(def, { host })` 由它完成整套判斷。
 3. 註冊成功後，原生抽屜僅保留一行「在工作台中開啟」，不重複顯示設定。
 4. 切勿匯入工作台擴充套件目錄內的任何檔案；一律透過 `getExtensionApi('workbench')` 存取工作台。
 5. 擴充套件卸載時呼叫 `unregister()` / `destroy()`。若需在執行期回應工作台的出現或消失，請重新執行掛載邏輯。
