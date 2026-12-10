@@ -89,6 +89,12 @@ import {
 import { resolveStreamingToolReplyTarget } from './lib/streaming-tool-reply.js';
 import { hasNativePartsInlineImage, matchesNativePartsImageRef } from './lib/native-parts-media.js';
 import {
+    encodeRelativeMediaUrl,
+    isAudioInliningAllowed,
+    isImageInliningAllowed,
+    isVideoInliningAllowed,
+} from './lib/media-inlining.js';
+import {
     ensureAllBuiltinPresetsLoaded,
     ensureBuiltinPresetLoaded,
     getBuiltinPresetSync,
@@ -1429,7 +1435,7 @@ async function populationInjectionPrompts(prompts, messages) {
  * @param type
  * @param cyclePrompt
  */
-async function populateChatHistory(messages, prompts, chatCompletion, type = null, cyclePrompt = null, pauseTurnResume = false) {
+async function populateChatHistory(messages, prompts, chatCompletion, type = null, cyclePrompt = null, pauseTurnResume = false, dryRun = false) {
     if (!prompts.has('chatHistory')) {
         return;
     }
@@ -1585,8 +1591,10 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
     }
 
     const batchedMessages = await Message.createManyAsync(batchedMessageDefinitions);
+    let skippedLatestUserMedia = false;
     for (const entry of chatEntries) {
         const chatMessage = batchedMessages[entry.chatMessageIndex];
+        const isLatestUserMessage = entry.chatPrompt === lastNonInjectedMessage && entry.chatPrompt.role === 'user';
 
         if (entry.postCountSignature) {
             chatMessage.signature = entry.postCountSignature;
@@ -1604,17 +1612,24 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
                 media.type = MEDIA_TYPE.IMAGE;
             }
             let attached = false;
-            if (imageInlining && media.type === MEDIA_TYPE.IMAGE) {
-                await chatMessage.addImage(media.url);
-                attached = true;
-            }
-            if (videoInlining && media.type === MEDIA_TYPE.VIDEO) {
-                await chatMessage.addVideo(media.url);
-                attached = true;
-            }
-            if (audioInlining && media.type === MEDIA_TYPE.AUDIO) {
-                await chatMessage.addAudio(media.url);
-                attached = true;
+            if (media.type === MEDIA_TYPE.IMAGE) {
+                if (imageInlining) {
+                    attached = await chatMessage.addImage(media.url, { dryRun });
+                } else if (isLatestUserMessage) {
+                    skippedLatestUserMedia = true;
+                }
+            } else if (media.type === MEDIA_TYPE.VIDEO) {
+                if (videoInlining) {
+                    attached = await chatMessage.addVideo(media.url, { dryRun });
+                } else if (isLatestUserMessage) {
+                    skippedLatestUserMedia = true;
+                }
+            } else if (media.type === MEDIA_TYPE.AUDIO) {
+                if (audioInlining) {
+                    attached = await chatMessage.addAudio(media.url, { dryRun });
+                } else if (isLatestUserMessage) {
+                    skippedLatestUserMedia = true;
+                }
             }
             if (attached) {
                 const keepGeminiNativeForImage = media.type === MEDIA_TYPE.IMAGE
@@ -1652,6 +1667,14 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
 
         for (const media of activeMedia) {
             await inlineMediaAttachment(media);
+        }
+
+        if (isLatestUserMessage && skippedLatestUserMedia && !dryRun) {
+            const warning = !oai_settings.media_inlining
+                ? t`Attached media was not sent because "Send inline media" is disabled in the current preset.`
+                : t`Attached media was not sent because the current model or API source does not support inline media for this attachment type.`;
+            toastr.warning(warning, '', { preventDuplicates: true });
+            skippedLatestUserMedia = false;
         }
 
         if (canUseTools && Array.isArray(entry.chatPrompt.invocations)) {
@@ -1835,7 +1858,7 @@ export function getPromptRole(role) {
  * @param {object[]} options.messageExamples - Array containing all message examples.
  * @returns {Promise<void>}
  */
-async function populateChatCompletion(prompts, chatCompletion, { bias, quietPrompt, quietImage, type, cyclePrompt, worldInfoBeforeEntries, worldInfoAfterEntries, messages, messageExamples }) {
+async function populateChatCompletion(prompts, chatCompletion, { bias, quietPrompt, quietImage, type, cyclePrompt, worldInfoBeforeEntries, worldInfoAfterEntries, messages, messageExamples, dryRun = false }) {
     // Helper function for preparing a prompt, that already exists within the prompt collection, for completion
     const addToChatCompletion = async (source, target = null) => {
         // We need the prompts array to determine a position for the source.
@@ -1901,7 +1924,7 @@ async function populateChatCompletion(prompts, chatCompletion, { bias, quietProm
     const quietPromptMessage = quietPromptEntry ? await Message.fromPromptAsync(quietPromptEntry) : null;
     if (quietPromptMessage && quietPromptMessage.content) {
         if (isImageInliningSupported() && quietImage) {
-            await quietPromptMessage.addImage(quietImage);
+            await quietPromptMessage.addImage(quietImage, { dryRun });
         }
 
         controlPrompts.add(quietPromptMessage);
@@ -2042,9 +2065,9 @@ async function populateChatCompletion(prompts, chatCompletion, { bias, quietProm
     // Decide whether dialogue examples should always be added
     if (power_user.pin_examples) {
         await populateDialogueExamples(prompts, chatCompletion, messageExamples);
-        await populateChatHistory(messages, prompts, chatCompletion, type, cyclePrompt, isClaudePauseTurnResume);
+        await populateChatHistory(messages, prompts, chatCompletion, type, cyclePrompt, isClaudePauseTurnResume, dryRun);
     } else {
-        await populateChatHistory(messages, prompts, chatCompletion, type, cyclePrompt, isClaudePauseTurnResume);
+        await populateChatHistory(messages, prompts, chatCompletion, type, cyclePrompt, isClaudePauseTurnResume, dryRun);
         await populateDialogueExamples(prompts, chatCompletion, messageExamples);
     }
 
@@ -2318,6 +2341,7 @@ export async function prepareOpenAIMessages({
             worldInfoAfterEntries,
             messages,
             messageExamples,
+            dryRun,
         });
     } catch (error) {
         if (error instanceof TokenBudgetExceededError) {
@@ -5537,21 +5561,29 @@ class Message {
     /**
      * Adds an image to the message.
      * @param {string} image Image URL or Data URL.
-     * @returns {Promise<void>}
+     * @param {object} [options]
+     * @param {boolean} [options.dryRun=false] Suppress error toasts during dry-run token counting.
+     * @returns {Promise<boolean>} True if the image was attached to the message.
      */
-    async addImage(image) {
-        this.content = this.ensureContentIsArray();
+    async addImage(image, { dryRun = false } = {}) {
         const isDataUrl = isDataURL(image);
         const rawImageUrl = isDataUrl ? '' : String(image || '');
         if (!isDataUrl) {
             try {
-                const response = await fetch(image, { method: 'GET', cache: 'force-cache' });
-                if (!response.ok) throw new Error('Failed to fetch image');
+                const fetchUrl = encodeRelativeMediaUrl(rawImageUrl);
+                const response = await fetch(fetchUrl, { method: 'GET', cache: 'force-cache' });
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`);
+                }
                 const blob = await response.blob();
                 image = await getBase64Async(blob);
             } catch (error) {
-                console.error('Image adding skipped', error);
-                return;
+                const reason = error instanceof Error ? error.message : String(error);
+                console.error(`Failed to load attached image (${rawImageUrl}):`, error);
+                if (!dryRun) {
+                    toastr.error(t`Failed to load attached image (${rawImageUrl}): ${reason}`, '', { preventDuplicates: true });
+                }
+                return false;
             }
         }
 
@@ -5569,6 +5601,7 @@ class Message {
             image = await this.compressImage(image);
         }
 
+        this.content = this.ensureContentIsArray();
         const quality = oai_settings.inline_image_quality || default_settings.inline_image_quality;
         this.content.push({ type: 'image_url', image_url: { 'url': image, 'detail': quality } });
 
@@ -5579,28 +5612,39 @@ class Message {
             this.tokens += Message.tokensPerImage;
             console.error('Failed to get image token cost', error);
         }
+        return true;
     }
 
     /**
      * Adds a video to the message.
      * @param {string} video Video URL or Data URL.
-     * @returns {Promise<void>}
+     * @param {object} [options]
+     * @param {boolean} [options.dryRun=false] Suppress error toasts during dry-run token counting.
+     * @returns {Promise<boolean>} True if the video was attached to the message.
      */
-    async addVideo(video) {
-        this.content = this.ensureContentIsArray();
+    async addVideo(video, { dryRun = false } = {}) {
         const isDataUrl = isDataURL(video);
+        const rawVideoUrl = isDataUrl ? '' : String(video || '');
         if (!isDataUrl) {
             try {
-                const response = await fetch(video, { method: 'GET', cache: 'force-cache' });
-                if (!response.ok) throw new Error('Failed to fetch video');
+                const fetchUrl = encodeRelativeMediaUrl(rawVideoUrl);
+                const response = await fetch(fetchUrl, { method: 'GET', cache: 'force-cache' });
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`);
+                }
                 const blob = await response.blob();
                 video = await getBase64Async(blob);
             } catch (error) {
-                console.error('Video adding skipped', error);
-                return;
+                const reason = error instanceof Error ? error.message : String(error);
+                console.error(`Failed to load attached video (${rawVideoUrl}):`, error);
+                if (!dryRun) {
+                    toastr.error(t`Failed to load attached video (${rawVideoUrl}): ${reason}`, '', { preventDuplicates: true });
+                }
+                return false;
             }
         }
 
+        this.content = this.ensureContentIsArray();
         // Note: No compression for videos (unlike images)
         const quality = oai_settings.inline_image_quality || default_settings.inline_image_quality;
         this.content.push({ type: 'video_url', video_url: { 'url': video, 'detail': quality } });
@@ -5614,28 +5658,39 @@ class Message {
             this.tokens += 263 * 40; // ~40 second video (60 seconds max)
             console.error('Failed to get video token cost', error);
         }
+        return true;
     }
 
     /**
      * Adds a audio to the message.
      * @param {string} audio Audio URL or Data URL.
-     * @returns {Promise<void>}
+     * @param {object} [options]
+     * @param {boolean} [options.dryRun=false] Suppress error toasts during dry-run token counting.
+     * @returns {Promise<boolean>} True if the audio was attached to the message.
      */
-    async addAudio(audio) {
-        this.content = this.ensureContentIsArray();
+    async addAudio(audio, { dryRun = false } = {}) {
         const isDataUrl = isDataURL(audio);
+        const rawAudioUrl = isDataUrl ? '' : String(audio || '');
         if (!isDataUrl) {
             try {
-                const response = await fetch(audio, { method: 'GET', cache: 'force-cache' });
-                if (!response.ok) throw new Error('Failed to fetch audio');
+                const fetchUrl = encodeRelativeMediaUrl(rawAudioUrl);
+                const response = await fetch(fetchUrl, { method: 'GET', cache: 'force-cache' });
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`);
+                }
                 const blob = await response.blob();
                 audio = await getBase64Async(blob);
             } catch (error) {
-                console.error('Audio adding skipped', error);
-                return;
+                const reason = error instanceof Error ? error.message : String(error);
+                console.error(`Failed to load attached audio (${rawAudioUrl}):`, error);
+                if (!dryRun) {
+                    toastr.error(t`Failed to load attached audio (${rawAudioUrl}): ${reason}`, '', { preventDuplicates: true });
+                }
+                return false;
             }
         }
 
+        this.content = this.ensureContentIsArray();
         this.content.push({ type: 'audio_url', audio_url: { 'url': audio } });
 
         try {
@@ -5648,6 +5703,7 @@ class Message {
             this.tokens += tokens;
             console.error('Failed to get audio token cost', error);
         }
+        return true;
     }
 
     /**
@@ -9161,6 +9217,7 @@ function onReverseProxyInput() {
     oai_settings.reverse_proxy = String($(this).val());
     $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy != '' || oai_settings.base_url != '');
     updateReverseProxyConflictWarning();
+    updateFeatureSupportFlags();
     saveSettingsDebounced();
 }
 
@@ -9359,144 +9416,11 @@ async function onCustomizeParametersClick() {
  * @returns {boolean} True if the model supports image inlining
  */
 export function isImageInliningSupported() {
-    if (main_api !== 'openai') {
-        return false;
-    }
-
-    if (!oai_settings.media_inlining) {
-        return false;
-    }
-
-    // gultra just isn't being offered as multimodal, thanks google.
-    const visionSupportedModels = [
-        // OpenAI
-        'chatgpt-4o-latest',
-        'gpt-4-turbo',
-        'gpt-4-vision',
-        'gpt-4.1',
-        'gpt-4.5-preview',
-        'gpt-4o',
-        'gpt-6-astra',
-        'gpt-6.1-sol',
-        'gpt-5',
-        'o1',
-        'o3',
-        'o4-mini',
-        // Claude
-        'claude-3',
-        'claude-fable',
-        'claude-opus-4',
-        'claude-opus-5',
-        'claude-sonnet-4',
-        'claude-sonnet-5',
-        'claude-haiku-4',
-        'claude-haiku-5',
-        // Cohere
-        'c4ai-aya-vision',
-        'command-a-vision',
-        // Google AI Studio
-        'gemini-nano-banana',
-        'gemini-2.0',
-        'gemini-2.5',
-        'gemini-3',
-        'gemini-4',
-        'gemini-exp-1206',
-        'learnlm',
-        'gemini-robotics',
-        'gemma-3-27b',
-        'gemma-3-12b',
-        'gemma-3-4b',
-        'gemma-4',
-        // MistralAI
-        'mistral-small-2503',
-        'mistral-small-2506',
-        'mistral-small-latest',
-        'mistral-medium-latest',
-        'mistral-medium-2505',
-        'mistral-medium-2508',
-        'pixtral',
-        // xAI (Grok)
-        'grok-4',
-        'grok-2-vision',
-        // Moonshot
-        'moonshot-v1-8k-vision-preview',
-        'moonshot-v1-32k-vision-preview',
-        'moonshot-v1-128k-vision-preview',
-        'kimi-k2.5',
-        'kimi-latest',
-        // DeepSeek
-        'deepseek-v4-flash-vision-exp',
-        // Z.AI (GLM)
-        'glm-4.5v',
-        'glm-4.6v',
-        'glm-5v-turbo',
-        'autoglm-phone',
-        // SiliconFlow
-        'Qwen/Qwen3-VL-32B-Instruct',
-        'Qwen/Qwen3-VL-8B-Instruct',
-        'Qwen/Qwen3-VL-235B-A22B-Instruct',
-        'Qwen/Qwen3-VL-30B-A3B-Instruct',
-        'zai-org/GLM-4.5V',
-    ];
-
-    switch (oai_settings.chat_completion_source) {
-        case chat_completion_sources.OPENAI:
-        case chat_completion_sources.AZURE_OPENAI: {
-            const modelToCheck = oai_settings.chat_completion_source === chat_completion_sources.AZURE_OPENAI
-                ? oai_settings.azure_openai_model
-                : oai_settings.openai_model;
-            return visionSupportedModels.some(model =>
-                modelToCheck.includes(model)
-                && ['gpt-4-turbo-preview', 'o1-mini', 'o3-mini'].some(x => !modelToCheck.includes(x)),
-            );
-        }
-        case chat_completion_sources.MAKERSUITE:
-            return visionSupportedModels.some(model => oai_settings.google_model.includes(model));
-        case chat_completion_sources.VERTEXAI:
-            return visionSupportedModels.some(model => oai_settings.vertexai_model.includes(model));
-        case chat_completion_sources.CLAUDE:
-            return visionSupportedModels.some(model => oai_settings.claude_model.includes(model));
-        case chat_completion_sources.OPENROUTER:
-            return (Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.openrouter_model)?.architecture?.input_modalities?.includes('image'));
-        case chat_completion_sources.OPENAI_RESPONSES:
-        case chat_completion_sources.CUSTOM:
-            return true;
-        case chat_completion_sources.MISTRALAI:
-            return (Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.mistralai_model)?.capabilities?.vision);
-        case chat_completion_sources.COHERE:
-            return visionSupportedModels.some(model => oai_settings.cohere_model.includes(model));
-        case chat_completion_sources.XAI:
-            // TODO: xAI's /models endpoint doesn't return modality info
-            return visionSupportedModels.some(model => oai_settings.xai_model.includes(model));
-        case chat_completion_sources.AIMLAPI:
-            return (Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.aimlapi_model)?.features?.includes('openai/chat-completion.vision'));
-        case chat_completion_sources.CHUTES:
-            return (Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.chutes_model)?.input_modalities?.includes('image'));
-        case chat_completion_sources.ELECTRONHUB:
-            return (Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.electronhub_model)?.metadata?.vision);
-        case chat_completion_sources.POLLINATIONS:
-            return (Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.pollinations_model)?.input_modalities?.includes('image'));
-        case chat_completion_sources.COMETAPI:
-            return true;
-        case chat_completion_sources.MOONSHOT:
-            return (Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.moonshot_model)?.supports_image_in);
-        case chat_completion_sources.NANOGPT:
-            return (Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.nanogpt_model)?.capabilities?.vision);
-        case chat_completion_sources.ZAI:
-            return visionSupportedModels.some(model => oai_settings.zai_model.includes(model));
-        case chat_completion_sources.SILICONFLOW:
-            return visionSupportedModels.some(model => oai_settings.siliconflow_model.includes(model));
-        case chat_completion_sources.DEEPSEEK:
-            return visionSupportedModels.some(model => oai_settings.deepseek_model.includes(model));
-        case chat_completion_sources.WORKERS_AI: {
-            const waiModel = Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.workers_ai_model);
-            return Boolean(waiModel && Array.isArray(waiModel.properties) && waiModel.properties.some(p => p.property_id === 'vision' && p.value === 'true'));
-        }
-        case chat_completion_sources.FIREWORKS:
-            return (Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.fireworks_model)?.supports_image_input);
-        default:
-            return false;
-    }
+    return isImageInliningAllowed({
+        mainApi: main_api,
+        settings: oai_settings,
+        modelList: model_list,
+    });
 }
 
 /**
@@ -9504,83 +9428,23 @@ export function isImageInliningSupported() {
  * @returns {boolean} True if the model supports video inlining
  */
 export function isVideoInliningSupported() {
-    if (main_api !== 'openai') {
-        return false;
-    }
-
-    if (!oai_settings.media_inlining) {
-        return false;
-    }
-
-    const videoSupportedModels = [
-        // Gemini
-        'gemini-2.0',
-        'gemini-2.5',
-        'gemini-exp-1206',
-        'gemini-3',
-        'gemini-4',
-        'gemma-4',
-        // Z.AI (GLM)
-        'glm-4.5v',
-        'glm-4.6v',
-        'glm-5v-turbo',
-    ];
-
-    switch (oai_settings.chat_completion_source) {
-        case chat_completion_sources.MAKERSUITE:
-            return videoSupportedModels.some(model => oai_settings.google_model.includes(model));
-        case chat_completion_sources.VERTEXAI:
-            return videoSupportedModels.some(model => oai_settings.vertexai_model.includes(model));
-        case chat_completion_sources.OPENROUTER:
-            return (Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.openrouter_model)?.architecture?.input_modalities?.includes('video'));
-        case chat_completion_sources.ZAI:
-            return videoSupportedModels.some(model => oai_settings.zai_model.includes(model));
-        default:
-            return false;
-    }
+    return isVideoInliningAllowed({
+        mainApi: main_api,
+        settings: oai_settings,
+        modelList: model_list,
+    });
 }
 
 /**
- * Check if the model supports video inlining
+ * Check if the model supports audio inlining
  * @returns {boolean} True if the model supports audio inlining
  */
 export function isAudioInliningSupported() {
-    if (main_api !== 'openai') {
-        return false;
-    }
-
-    if (!oai_settings.media_inlining) {
-        return false;
-    }
-
-    const audioSupportedModels = [
-        'gemini-2.0',
-        'gemini-2.5',
-        'gemini-3',
-        'gemini-4',
-        'gemini-exp-1206',
-        'gpt-4o-audio',
-        'gpt-4o-realtime',
-        'gpt-4o-mini-audio',
-        'gpt-4o-mini-realtime',
-        'gpt-audio',
-        'gpt-realtime',
-    ];
-
-    switch (oai_settings.chat_completion_source) {
-        case chat_completion_sources.OPENAI:
-            return audioSupportedModels.some(model => oai_settings.openai_model.includes(model));
-        case chat_completion_sources.MAKERSUITE:
-            return audioSupportedModels.some(model => oai_settings.google_model.includes(model));
-        case chat_completion_sources.VERTEXAI:
-            return audioSupportedModels.some(model => oai_settings.vertexai_model.includes(model));
-        case chat_completion_sources.OPENROUTER:
-            return (Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.openrouter_model)?.architecture?.input_modalities?.includes('audio'));
-        case chat_completion_sources.CUSTOM:
-            return true;
-        default:
-            return false;
-    }
+    return isAudioInliningAllowed({
+        mainApi: main_api,
+        settings: oai_settings,
+        modelList: model_list,
+    });
 }
 
 /**
@@ -10724,6 +10588,7 @@ export function initOpenAI() {
         oai_settings.base_url = String($(this).val()).trim();
         $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy != '' || oai_settings.base_url != '');
         updateReverseProxyConflictWarning();
+        updateFeatureSupportFlags();
         saveSettingsDebounced();
         reconnectOpenAi();
     });

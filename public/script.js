@@ -122,6 +122,7 @@ import {
     applyMobileKeepAliveChoice,
 } from './scripts/power-user.js';
 
+import { encodeRelativeMediaUrl } from './scripts/lib/media-inlining.js';
 import {
     setOpenAIMessageExamples,
     setOpenAIMessages,
@@ -4928,7 +4929,7 @@ export function appendMediaToMessage(mes, messageElement, scrollBehavior = SCROL
         const imageElement = image.get(0);
         if (imageElement instanceof HTMLImageElement) {
             prepareMessageMediaElement(imageElement, {
-                sourceUrl: attachment.url,
+                sourceUrl: encodeRelativeMediaUrl(attachment.url),
                 preserveExistingSource: false,
             });
         }
@@ -4970,7 +4971,7 @@ export function appendMediaToMessage(mes, messageElement, scrollBehavior = SCROL
         const videoElement = video.get(0);
         if (videoElement instanceof HTMLVideoElement) {
             prepareMessageMediaElement(videoElement, {
-                sourceUrl: attachment.url,
+                sourceUrl: encodeRelativeMediaUrl(attachment.url),
                 preserveExistingSource: false,
             });
         }
@@ -5005,7 +5006,7 @@ export function appendMediaToMessage(mes, messageElement, scrollBehavior = SCROL
         const template = $('#message_audio_template .mes_audio_container').clone();
         template.attr('data-index', index);
         const audio = template.find('.mes_audio');
-        audio.attr('src', attachment.url);
+        audio.attr('src', encodeRelativeMediaUrl(attachment.url));
         audio.attr('title', attachment.title || mes.extra.title || '');
 
         mediaPromises.push(new Promise((resolve) => {

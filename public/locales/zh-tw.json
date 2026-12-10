@@ -8793,5 +8793,10 @@
     "A theme named \"${0}\" already exists. Enter a new name to import it as a copy:": "已存在名為「${0}」的主題，請輸入新名稱以副本匯入：",
     "Theme with that name already exists": "已存在同名主題",
     "Theme \"${0}\" was not found. If you use cross-device sync, check that the \"Themes\" category is enabled.": "找不到主題「${0}」。如使用了跨裝置同步，請檢查「主題」分類是否已開啟。",
-    "Theme not found": "找不到主題"
+    "Theme not found": "找不到主題",
+    "Attached media was not sent because \"Send inline media\" is disabled in the current preset.": "由於當前預設未啟用「傳送內聯媒體」，已附加的媒體未隨請求傳送。",
+    "Attached media was not sent because the current model or API source does not support inline media for this attachment type.": "由於當前模型或 API 來源不支援此類型附件的內聯媒體，已附加的媒體未隨請求傳送。",
+    "Failed to load attached image (${0}): ${1}": "載入附加圖片失敗（${0}）：${1}",
+    "Failed to load attached video (${0}): ${1}": "載入附加影片失敗（${0}）：${1}",
+    "Failed to load attached audio (${0}): ${1}": "載入附加音訊失敗（${0}）：${1}"
 }

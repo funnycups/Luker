@@ -46,11 +46,12 @@ import {
     extractTextFromOffice,
     download,
     getFileText,
-    getFileExtension,
+    convertImageFile,
     convertTextToBase64,
     isSameFile,
     clamp,
 } from './utils.js';
+import { encodeRelativeMediaUrl, resolveAttachmentMedia } from './lib/media-inlining.js';
 import { extension_settings, renderExtensionTemplateAsync, saveMetadataDebounced } from './extensions.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup, callGenericPopup } from './popup.js';
 import { ScraperManager } from './scrapers.js';
@@ -244,12 +245,14 @@ export async function populateFileAttachment(message, inputId = 'file_form_input
         for (const file of fileInput.files) {
             const slug = getStringHash(file.name);
             const fileNamePrefix = `${Date.now()}_${slug}`;
-            const fileBase64 = await getBase64Async(file);
-            let base64Data = fileBase64.split(',')[1];
-            const extension = getFileExtension(file);
+            const { mediaType, extension, needsImageConversion } = resolveAttachmentMedia(file);
 
-            const mediaType = MEDIA_TYPE.getFromMime(file.type);
             if (mediaType) {
+                const uploadFile = mediaType === MEDIA_TYPE.IMAGE && needsImageConversion
+                    ? await convertImageFile(file, 'image/png')
+                    : file;
+                const fileBase64 = await getBase64Async(uploadFile);
+                const base64Data = fileBase64.split(',')[1];
                 const imageUrl = await saveBase64AsFile(base64Data, name2, fileNamePrefix, extension);
                 if (!Array.isArray(message.extra.media)) {
                     message.extra.media = [];
@@ -265,6 +268,8 @@ export async function populateFileAttachment(message, inputId = 'file_form_input
                 message.extra.media_index = message.extra.media.length - 1;
                 message.extra.inline_image = true;
             } else {
+                const fileBase64 = await getBase64Async(file);
+                let base64Data = fileBase64.split(',')[1];
                 const uniqueFileName = `${fileNamePrefix}.txt`;
 
                 if (isConvertible(file.type)) {
@@ -366,19 +371,27 @@ export async function getFileAttachment(url) {
  * @returns {Promise<boolean>} True if file is valid, false otherwise.
  */
 async function validateFile(file) {
-    const fileText = await file.text();
-    const isMedia = file.type.startsWith('image/') || file.type.startsWith('video/') || file.type.startsWith('audio/');
-    const isBinary = /^[\x00-\x08\x0E-\x1F\x7F-\xFF]*$/.test(fileText);
+    const { mediaType } = resolveAttachmentMedia(file);
+    if (mediaType) {
+        return true;
+    }
 
-    if (!isMedia && file.size > fileSizeLimit) {
+    if (file.size > fileSizeLimit) {
         toastr.error(t`File is too big. Maximum size is ${humanFileSize(fileSizeLimit)}.`);
         return false;
     }
 
-    // If file is binary
-    if (isBinary && !isMedia && !isConvertible(file.type)) {
-        toastr.error(t`Binary files are not supported. Select a text file or image.`);
-        return false;
+    if (!isConvertible(file.type)) {
+        // Probe the standard 8 KiB prefix window for NUL bytes to distinguish binary blobs from text files.
+        const sample = new Uint8Array(await file.slice(0, 8192).arrayBuffer());
+        const isUtf16Bom = sample.length >= 2 && (
+            (sample[0] === 0xFF && sample[1] === 0xFE)
+            || (sample[0] === 0xFE && sample[1] === 0xFF)
+        );
+        if (!isUtf16Bom && sample.includes(0)) {
+            toastr.error(t`Binary files are not supported. Select a text file or image.`);
+            return false;
+        }
     }
 
     return true;
@@ -944,16 +957,17 @@ function expandMessageMedia(messageId, mediaIndex) {
      * @returns {HTMLElement} Media element
      */
     function getMediaElement() {
+        const encodedUrl = encodeRelativeMediaUrl(mediaAttachment.url);
         function getImageElement() {
             const img = document.createElement('img');
-            img.src = mediaAttachment.url;
+            img.src = encodedUrl;
             img.classList.add('img_enlarged');
             return img;
         }
 
         function getVideoElement() {
             const video = document.createElement('video');
-            video.src = mediaAttachment.url;
+            video.src = encodedUrl;
             video.classList.add('img_enlarged');
             video.controls = true;
             video.autoplay = true;
