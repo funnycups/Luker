@@ -571,21 +571,30 @@ async function deleteConnectionProfile(profileId = extension_settings.connection
     }
 
     const removedName = String(profile.name || '').trim();
+    const wasSelected = extension_settings.connectionManager.selectedProfile === selectedProfile;
+    const previousAuxiliary = extension_settings.connectionManager.auxiliaryProfile;
+    const clearedAuxiliary = Boolean(removedName)
+        && String(previousAuxiliary || '').trim() === removedName;
     extension_settings.connectionManager.profiles.splice(index, 1);
-    if (extension_settings.connectionManager.selectedProfile === selectedProfile) {
+    if (wasSelected) {
         extension_settings.connectionManager.selectedProfile = null;
     }
-    let clearedAuxiliary = false;
-    if (removedName && extension_settings.connectionManager.auxiliaryProfile === removedName) {
+    if (clearedAuxiliary) {
         extension_settings.connectionManager.auxiliaryProfile = '';
-        clearedAuxiliary = true;
     }
-    await saveSettings();
+    const saved = await saveSettings();
+    if (!saved?.ok) {
+        extension_settings.connectionManager.profiles.splice(index, 0, profile);
+        if (wasSelected) {
+            extension_settings.connectionManager.selectedProfile = selectedProfile;
+        }
+        if (clearedAuxiliary) {
+            extension_settings.connectionManager.auxiliaryProfile = previousAuxiliary;
+        }
+        return false;
+    }
 
     await eventSource.emit(event_types.CONNECTION_PROFILE_DELETED, profile);
-    if (clearedAuxiliary) {
-        await eventSource.emit(event_types.SETTINGS_UPDATED);
-    }
     return true;
 }
 
