@@ -7,6 +7,7 @@ import endpointFailureTest from './EndpointFailure.test';
 import httpAuthTest from './HttpAuth.test';
 import webRecoveryStateTest from './WebRecoveryState.test';
 import safeAreaPolicyTest from './SafeAreaPolicy.test';
+import litePolicyTest from './LitePolicy.test';
 
 export default function testsuite(): void {
   crashSummaryTest();
@@ -18,4 +19,5 @@ export default function testsuite(): void {
   httpAuthTest();
   webRecoveryStateTest();
   safeAreaPolicyTest();
+  litePolicyTest();
 }

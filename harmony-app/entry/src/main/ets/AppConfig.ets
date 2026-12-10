@@ -1,7 +1,9 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import BuildProfile from 'BuildProfile';
 import { isLocalBaseUrl, normalizeCustomBaseUrl, resolveBaseUrl } from './EndpointUrl';
+import { treatsLoopbackAsLocalRuntime } from './LitePolicy';
 
 const TAG: string = 'luker.config';
 const DOMAIN: number = 0xE1EC;
@@ -36,6 +38,19 @@ export class AppConfig {
     return AppConfig.failure;
   }
 
+  static isLiteBuild(): boolean {
+    const isLite: boolean = BuildProfile.IS_LITE;
+    return isLite;
+  }
+
+  static hasConfiguredEndpoint(): boolean {
+    return AppConfig.customBaseUrl() !== null;
+  }
+
+  static usesLocalRuntime(): boolean {
+    return !AppConfig.isLiteBuild() && !AppConfig.hasConfiguredEndpoint();
+  }
+
   static customBaseUrl(): string | null {
     const store: preferences.Preferences | null = AppConfig.store;
     if (store === null) {
@@ -58,14 +73,14 @@ export class AppConfig {
       hilog.error(DOMAIN, TAG, 'invalid custom_base_url: %{public}s', raw);
       return null;
     }
-    if (isLocalBaseUrl(normalized)) {
+    if (treatsLoopbackAsLocalRuntime(AppConfig.isLiteBuild()) && isLocalBaseUrl(normalized)) {
       return null;
     }
     return normalized;
   }
 
   static resolveBaseUrl(): string {
-    return resolveBaseUrl(AppConfig.customBaseUrl());
+    return resolveBaseUrl(AppConfig.customBaseUrl(), AppConfig.isLiteBuild());
   }
 
   static usesCustomEndpoint(): boolean {
@@ -73,14 +88,18 @@ export class AppConfig {
   }
 
   static saveCustomBaseUrl(url: string): void {
-    if (isLocalBaseUrl(url)) {
+    const normalized: string | null = normalizeCustomBaseUrl(url);
+    if (normalized === null) {
+      throw new Error('invalid custom endpoint: ' + url);
+    }
+    if (treatsLoopbackAsLocalRuntime(AppConfig.isLiteBuild()) && isLocalBaseUrl(normalized)) {
       AppConfig.resetCustomBaseUrl();
       return;
     }
     const store: preferences.Preferences = AppConfig.requireStore();
     const previous: string = String(store.getSync(KEY_CUSTOM_BASE_URL, ''));
     try {
-      store.putSync(KEY_CUSTOM_BASE_URL, url);
+      store.putSync(KEY_CUSTOM_BASE_URL, normalized);
       store.flushSync();
     } catch (e) {
       AppConfig.restore(store, previous);

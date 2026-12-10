@@ -12,6 +12,7 @@ import { launchInProcessEarly, prepareDataDir } from '../BackendLauncher';
 import { LastExit, recordLastExit } from '../crash/LastExit';
 import { AppConfig } from '../AppConfig';
 import { HttpAuthStore } from '../HttpAuthStore';
+import { shouldStartLocalBackend } from '../LitePolicy';
 import { RuntimeNotification } from '../RuntimeNotification';
 import {
   ACTION_OPEN_ENDPOINT_SETTINGS,
@@ -30,6 +31,7 @@ export default class EntryAbility extends UIAbility {
     AppConfig.attach(this.context);
     HttpAuthStore.attach(this.context);
     RuntimeNotification.attach(this.context);
+    const isLite: boolean = AppConfig.isLiteBuild();
     const customEndpoint: boolean = AppConfig.usesCustomEndpoint();
     AppStorage.setOrCreate(STORAGE_SERVER_URL, AppConfig.resolveBaseUrl());
     AppStorage.setOrCreate(STORAGE_CUSTOM_ENDPOINT, customEndpoint);
@@ -54,11 +56,15 @@ export default class EntryAbility extends UIAbility {
       hilog.warn(DOMAIN, TAG, 'previous exit abnormal (%{public}d); backend deferred',
         launchParam.lastExitReason);
       LastExit.deferBackend = true;
-      prepareDataDir(this.context);
+      if (!isLite) {
+        prepareDataDir(this.context);
+      }
       return;
     }
-    if (customEndpoint) {
-      hilog.info(DOMAIN, TAG, 'custom endpoint configured; local backend skipped');
+    if (!shouldStartLocalBackend(isLite, customEndpoint)) {
+      hilog.info(DOMAIN, TAG, isLite
+        ? 'lite build; local backend disabled'
+        : 'custom endpoint configured; local backend skipped');
       return;
     }
     launchInProcessEarly(this.context as common.UIAbilityContext);
@@ -113,6 +119,8 @@ export default class EntryAbility extends UIAbility {
   onDestroy(): void {
     RuntimeNotification.exit();
     KeepAliveManager.release();
-    BackendManager.killBackend();
+    if (!AppConfig.isLiteBuild()) {
+      BackendManager.killBackend();
+    }
   }
 }

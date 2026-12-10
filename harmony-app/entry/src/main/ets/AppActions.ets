@@ -1,9 +1,16 @@
+import BuildProfile from 'BuildProfile';
+import {
+  notificationRemovedEventForBundle,
+  openEndpointActionForBundle,
+  reloadWebViewActionForBundle,
+} from './LitePolicy';
+
 export const ACTION_OPEN_ENDPOINT_SETTINGS: string =
-  'com.luker.hmos.action.OPEN_ENDPOINT_SETTINGS';
+  openEndpointActionForBundle(BuildProfile.BUNDLE_NAME);
 export const ACTION_RELOAD_WEBVIEW: string =
-  'com.luker.hmos.action.RELOAD_WEBVIEW';
+  reloadWebViewActionForBundle(BuildProfile.BUNDLE_NAME);
 export const NOTIFICATION_REMOVED_EVENT: string =
-  'com.luker.hmos.event.NOTIFICATION_REMOVED';
+  notificationRemovedEventForBundle(BuildProfile.BUNDLE_NAME);
 
 // The Index page uses these exact strings in @StorageLink decorators. Keep
 // both sides in sync when renaming one of them.

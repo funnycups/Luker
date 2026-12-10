@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { connection } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { startBackend } from 'libnode_ctl.so';
+import { AppConfig } from './AppConfig';
 import { BackendManager } from './BackendManager';
 import { assembleEntryParams, formatSystemProxyEnv, SystemProxyEnv } from './BackendEntryParams';
 
@@ -68,6 +69,9 @@ function resolveScriptPath(bundleCodeDir: string): string {
  * them.
  */
 export function prepareDataDir(context: common.Context): void {
+  if (AppConfig.isLiteBuild()) {
+    return;
+  }
   if (BackendManager.dataDir === '') {
     BackendManager.dataDir = pickDataDir(context);
   }
@@ -94,6 +98,10 @@ export function buildEntryParams(context: common.Context, systemProxy?: SystemPr
 }
 
 export async function launchInProcessEarly(context: common.Context): Promise<boolean> {
+  if (AppConfig.isLiteBuild()) {
+    hilog.warn(DOMAIN, TAG, 'launchInProcessEarly skipped in Lite build');
+    return false;
+  }
   if (BackendManager.launchAttempted) {
     return BackendManager.inProcess;
   }

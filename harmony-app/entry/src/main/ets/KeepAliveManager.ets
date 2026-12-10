@@ -7,6 +7,8 @@ import { ImmersiveManager } from './ImmersiveManager';
 import { SafeAreaManager } from './SafeAreaManager';
 import { ExternalLinkSettings } from './ExternalLinkPolicy';
 import { RuntimeNotification } from './RuntimeNotification';
+import { AppConfig } from './AppConfig';
+import { BridgeEndpointInfo, buildBridgeEndpointInfo } from './LitePolicy';
 import { writeStartupDiagnostics as persistStartupDiagnostics } from './crash/StartupDiagnosticsStore';
 
 const TAG: string = 'luker.keepalive';
@@ -210,7 +212,8 @@ export class KeepAliveManager {
     }
     try {
       const mgr = context.resourceManager;
-      const title: string = mgr.getStringByNameSync('keepalive_notification_title');
+      const title: string = mgr.getStringByNameSync(
+        AppConfig.isLiteBuild() ? 'keepalive_notification_title_lite' : 'keepalive_notification_title');
       const text: string = mgr.getStringByNameSync('keepalive_notification_text',
         formatElapsed(Date.now() - KeepAliveManager.generationStartedAt));
       // A generation has no completion percentage; the elapsed time in the
@@ -258,6 +261,7 @@ function formatElapsed(ms: number): string {
 export class LukerHarmonyBridge {
   onOpenEndpointSettings: (() => void) | null = null;
   onReloadWebView: (() => void) | null = null;
+  onGetEndpoint: (() => BridgeEndpointInfo) | null = null;
   onCaptureHeapSnapshot: (() => boolean) | null = null;
   onStartPerformanceTrace: (() => boolean) | null = null;
   onStopPerformanceTrace: (() => boolean) | null = null;
@@ -304,6 +308,17 @@ export class LukerHarmonyBridge {
 
   reloadWebView(): void {
     this.onReloadWebView?.();
+  }
+
+  getEndpoint(): BridgeEndpointInfo {
+    if (this.onGetEndpoint !== null) {
+      return this.onGetEndpoint();
+    }
+    return buildBridgeEndpointInfo(
+      AppConfig.resolveBaseUrl(),
+      AppConfig.usesLocalRuntime(),
+      AppConfig.isLiteBuild(),
+    );
   }
 
   writeStartupDiagnostics(json: string): void {

@@ -1,3 +1,4 @@
+import BuildProfile from 'BuildProfile';
 import { killNode } from 'libnode_ctl.so';
 
 export class BackendManager {
@@ -18,7 +19,8 @@ export class BackendManager {
   }
 
   static killBackend(): void {
-    if (BackendManager.inProcess) {
+    const isLite: boolean = BuildProfile.IS_LITE;
+    if (isLite || BackendManager.inProcess) {
       return;
     }
     if (BackendManager.pid > 0) {

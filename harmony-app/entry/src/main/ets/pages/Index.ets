@@ -30,7 +30,16 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { AppConfig } from '../AppConfig';
 import { HttpAuthCredentials, HttpAuthDecision, decideHttpAuth, httpAuthKey } from '../HttpAuth';
 import { HttpAuthStore } from '../HttpAuthStore';
-import { DEFAULT_LOCAL_BASE_URL, isLocalBaseUrl, normalizeCustomBaseUrl } from '../EndpointUrl';
+import { isLocalBaseUrl, normalizeCustomBaseUrl } from '../EndpointUrl';
+import {
+  BridgeEndpointInfo,
+  buildBridgeEndpointInfo,
+  clearedEndpointTargetUrl,
+  needsInitialEndpointSetup,
+  shouldAutoOpenEndpointDialog,
+  shouldStartLocalBackend,
+  treatsLoopbackAsLocalRuntime,
+} from '../LitePolicy';
 import {
   shouldShowEndpointFailureForError,
   shouldShowEndpointFailureForStatus,
@@ -76,8 +85,8 @@ struct Index {
   @State webInstanceKey: number = 0;
   @State rendererExited: boolean = false;
   @State rendererExitReason: number = -1;
-  @StorageLink('luker.serverUrl') serverUrl: string = DEFAULT_LOCAL_BASE_URL;
-  @StorageLink('luker.customEndpoint') customEndpoint: boolean = false;
+  @StorageLink('luker.serverUrl') serverUrl: string = AppConfig.resolveBaseUrl();
+  @StorageLink('luker.customEndpoint') customEndpoint: boolean = AppConfig.usesCustomEndpoint();
   @StorageLink('luker.pendingAction') @Watch('onPendingAction') pendingAction: string = '';
   // Filled by SafeAreaManager with the system bar and cutout insets; the page
   // paints the theme colour into them instead of letting the system show a white strip.
@@ -112,10 +121,27 @@ struct Index {
   private captureSequence: number = 0;
   private pageDisappeared: boolean = false;
 
+  private isLite(): boolean {
+    return AppConfig.isLiteBuild();
+  }
+
+  private needsEndpointSetup(): boolean {
+    return needsInitialEndpointSetup(this.isLite(), this.customEndpoint);
+  }
+
+  private currentBridgeEndpointInfo(): BridgeEndpointInfo {
+    return buildBridgeEndpointInfo(
+      this.serverUrl,
+      !this.isLite() && !this.customEndpoint,
+      this.isLite(),
+    );
+  }
+
   aboutToAppear(): void {
     this.pageDisappeared = false;
     this.bridge.onOpenEndpointSettings = () => this.requestEndpointDialog();
     this.bridge.onReloadWebView = () => this.reloadWeb();
+    this.bridge.onGetEndpoint = () => this.currentBridgeEndpointInfo();
     this.bridge.onCaptureHeapSnapshot = () => this.handleCaptureHeapSnapshot();
     this.bridge.onStartPerformanceTrace = () => this.handleStartPerformanceTrace();
     this.bridge.onStopPerformanceTrace = () => this.handleStopPerformanceTrace();
@@ -126,10 +152,20 @@ struct Index {
       }
     });
     if (AppConfig.warning().length > 0) {
-      promptAction.showToast({ message: this.res($r('app.string.endpoint_config_failed').id) });
+      promptAction.showToast({
+        message: this.res(this.isLite()
+          ? $r('app.string.endpoint_config_failed_lite').id
+          : $r('app.string.endpoint_config_failed').id)
+      });
     }
     const launchAction: string = this.pendingAction;
-    this.statusMessage = this.res($r('app.string.starting_engine').id, '0s');
+    if (this.needsEndpointSetup()) {
+      this.statusMessage = this.res($r('app.string.endpoint_lite_setup_message').id);
+    } else if (this.isLite()) {
+      this.statusMessage = this.res($r('app.string.connecting_endpoint').id, '0s');
+    } else {
+      this.statusMessage = this.res($r('app.string.starting_engine').id, '0s');
+    }
     let dialogShown: boolean = false;
     try {
       dialogShown = this.checkPendingCrash();
@@ -138,7 +174,7 @@ struct Index {
     }
     if (!dialogShown) {
       this.onPendingAction();
-      if (this.customEndpoint && launchAction.length === 0) {
+      if (shouldAutoOpenEndpointDialog(this.isLite(), this.customEndpoint, launchAction.length > 0)) {
         this.requestEndpointDialog();
       }
       this.start();
@@ -384,22 +420,32 @@ struct Index {
     const launchAction: string = this.pendingAction;
     this.start();
     this.onPendingAction();
-    if (this.customEndpoint && launchAction.length === 0) {
+    if (shouldAutoOpenEndpointDialog(this.isLite(), this.customEndpoint, launchAction.length > 0)) {
       this.requestEndpointDialog();
     }
   }
 
   async start(): Promise<void> {
     const token: number = ++this.startToken;
+    const isLite: boolean = this.isLite();
     const serverUrl: string = this.serverUrl;
     const customEndpoint: boolean = this.customEndpoint;
-    const readyLimit: number = customEndpoint ? 400 : 500;
+    if (needsInitialEndpointSetup(isLite, customEndpoint) || serverUrl.trim().length === 0) {
+      ImmersiveManager.setKeepScreenOn(false);
+      this.serverReady = false;
+      this.startupFailed = false;
+      this.statusMessage = this.res($r('app.string.endpoint_lite_setup_message').id);
+      return;
+    }
+    const remoteMode: boolean = isLite || customEndpoint;
+    const readyLimit: number = remoteMode ? 400 : 500;
     let lastProbeError: string = '';
     this.startupFailed = false;
-    this.statusMessage = this.res($r('app.string.starting_engine').id, '0s');
+    this.statusMessage = this.res(
+      isLite ? $r('app.string.connecting_endpoint').id : $r('app.string.starting_engine').id, '0s');
     ImmersiveManager.setKeepScreenOn(true);
     const context = getContext(this) as common.UIAbilityContext;
-    if (!customEndpoint) {
+    if (shouldStartLocalBackend(isLite, customEndpoint)) {
       if (getBackendStatusSafe().startsWith('failed:')) {
         BackendManager.launchAttempted = false;
       }
@@ -424,8 +470,10 @@ struct Index {
       }
       lastProbeError = result.error;
       const secs: number = Math.round((Date.now() - startedAt) / 1000);
-      if (customEndpoint) {
-        let message: string = this.res($r('app.string.starting_engine').id, `${secs}s`);
+      if (remoteMode) {
+        let message: string = this.res(
+          isLite ? $r('app.string.connecting_endpoint').id : $r('app.string.starting_engine').id,
+          `${secs}s`);
         if (lastProbeError.length > 0) {
           message += '\n' + this.res($r('app.string.endpoint_probe_failed').id, lastProbeError);
         }
@@ -449,7 +497,7 @@ struct Index {
     }
     ImmersiveManager.setKeepScreenOn(false);
     this.startupFailed = true;
-    if (customEndpoint) {
+    if (remoteMode) {
       let message: string = this.res($r('app.string.endpoint_timeout').id);
       if (lastProbeError.length > 0) {
         message += '\n' + this.res($r('app.string.endpoint_probe_failed').id, lastProbeError);
@@ -531,6 +579,10 @@ struct Index {
   }
 
   private reloadWeb(): void {
+    if (this.needsEndpointSetup()) {
+      this.start();
+      return;
+    }
     const plan = planReload(this.recoverySnapshot());
     if (plan.strategy === 'recreate') {
       this.controller = new webview.WebviewController();
@@ -688,6 +740,7 @@ struct Index {
         initialUrl: AppConfig.customBaseUrl() ?? '',
         currentUrl: this.serverUrl,
         usesCustom: this.customEndpoint,
+        isLite: this.isLite(),
         onSave: (url: string) => this.applyEndpoint(url),
         onReset: () => this.applyEndpoint(null),
         onClose: () => this.closeEndpointDialog(),
@@ -752,6 +805,7 @@ struct Index {
   }
 
   private applyEndpoint(customBaseUrl: string | null): boolean {
+    const isLite: boolean = this.isLite();
     try {
       if (customBaseUrl === null) {
         AppConfig.resetCustomBaseUrl();
@@ -763,16 +817,19 @@ struct Index {
       promptAction.showToast({ message: this.res($r('app.string.endpoint_save_failed').id) });
       return false;
     }
-    const nextUrl: string = customBaseUrl ?? DEFAULT_LOCAL_BASE_URL;
+    const nextUrl: string = customBaseUrl !== null
+      ? customBaseUrl
+      : clearedEndpointTargetUrl(isLite);
     const nextCustom: boolean = customBaseUrl !== null;
     promptAction.showToast({
       message: this.res(customBaseUrl === null
-        ? $r('app.string.endpoint_reset_done').id
+        ? (isLite ? $r('app.string.endpoint_lite_cleared').id : $r('app.string.endpoint_reset_done').id)
         : $r('app.string.endpoint_saved').id)
     });
     if (nextUrl === this.serverUrl && nextCustom === this.customEndpoint) {
       return true;
     }
+    this.startToken += 1;
     this.endpointFailureShown = false;
     this.pendingEndpointFailureUrl = '';
     this.closePopupDialog();
@@ -781,10 +838,29 @@ struct Index {
     RuntimeNotification.setServerReady(false);
     RuntimeNotification.setKeepAliveActive(false);
     this.finalizeActiveTrace();
+    if (this.controllerAttached) {
+      try {
+        this.controller.stop();
+      } catch {
+        // best effort before detaching old controller
+      }
+      try {
+        this.controller.clearHistory();
+      } catch {
+        // best effort before detaching old controller
+      }
+      try {
+        this.controller.loadUrl('about:blank');
+      } catch {
+        // best effort before detaching old controller
+      }
+    }
     this.serverUrl = nextUrl;
     this.customEndpoint = nextCustom;
     this.controller = new webview.WebviewController();
+    this.webInstanceKey += 1;
     this.serverReady = false;
+    this.startupFailed = false;
     this.controllerAttached = false;
     this.rendererExited = false;
     this.rendererExitReason = -1;
@@ -1107,6 +1183,7 @@ struct Index {
                 'openExternalUrl',
                 'openEndpointSettings',
                 'reloadWebView',
+                'getEndpoint',
                 'writeStartupDiagnostics',
                 'captureHeapSnapshot',
                 'startPerformanceTrace',
@@ -1163,7 +1240,7 @@ struct Index {
               });
             })
             .onErrorReceive((event) => {
-              if (!event || !event.request.isMainFrame()) {
+              if (!event || !event.request.isMainFrame() || this.needsEndpointSetup()) {
                 return;
               }
               if (shouldShowEndpointFailureForError(
@@ -1174,7 +1251,7 @@ struct Index {
               }
             })
             .onHttpErrorReceive((event) => {
-              if (!event || !event.request.isMainFrame()) {
+              if (!event || !event.request.isMainFrame() || this.needsEndpointSetup()) {
                 return;
               }
               if (shouldShowEndpointFailureForStatus(event.response.getResponseCode(), true)) {
@@ -1252,8 +1329,11 @@ struct Index {
         }
       } else {
         Column({ space: 16 }) {
-          Text('Luker').fontSize(24).fontWeight(FontWeight.Bold).fontColor('#cfd6e4')
-          if (!this.startupFailed) {
+          Text(this.isLite() ? 'Luker Lite' : 'Luker')
+            .fontSize(24)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#cfd6e4')
+          if (!this.startupFailed && !this.needsEndpointSetup()) {
             LoadingProgress().width(36).height(36).color('#4aa3ff')
           }
           Text(this.statusMessage)
@@ -1261,11 +1341,13 @@ struct Index {
             .fontColor(this.startupFailed ? '#ff6b6b' : '#8b93a7')
             .textAlign(TextAlign.Center)
             .padding({ left: 24, right: 24 })
-          Text(this.serverUrl)
-            .fontSize(11)
-            .fontColor('#5c6370')
-            .textAlign(TextAlign.Center)
-            .padding({ left: 24, right: 24 })
+          if (this.serverUrl.length > 0) {
+            Text(this.serverUrl)
+              .fontSize(11)
+              .fontColor('#5c6370')
+              .textAlign(TextAlign.Center)
+              .padding({ left: 24, right: 24 })
+          }
           if (this.startupFailed) {
             Row({ space: 12 }) {
               Button($r('app.string.endpoint_failure_retry'))
@@ -1280,11 +1362,20 @@ struct Index {
                 .onClick(() => this.doExport())
             }
           }
-          Button($r('app.string.endpoint_settings'))
-            .fontSize(13)
-            .fontColor('#4aa3ff')
-            .backgroundColor(Color.Transparent)
-            .onClick(() => this.openEndpointDialog())
+          if (this.needsEndpointSetup()) {
+            Button($r('app.string.endpoint_configure_button'))
+              .fontSize(14)
+              .fontColor('#ffffff')
+              .backgroundColor('#4aa3ff')
+              .padding({ left: 20, right: 20, top: 10, bottom: 10 })
+              .onClick(() => this.openEndpointDialog())
+          } else {
+            Button($r('app.string.endpoint_settings'))
+              .fontSize(13)
+              .fontColor('#4aa3ff')
+              .backgroundColor(Color.Transparent)
+              .onClick(() => this.openEndpointDialog())
+          }
         }
         .width('100%')
         .height('100%')
@@ -1506,6 +1597,7 @@ struct EndpointDialog {
   initialUrl: string = '';
   currentUrl: string = '';
   usesCustom: boolean = false;
+  isLite: boolean = false;
   onSave?: (url: string) => boolean;
   onReset?: () => boolean;
   onClose?: () => void;
@@ -1531,7 +1623,7 @@ struct EndpointDialog {
       this.error = this.res($r('app.string.endpoint_invalid_url').id);
       return;
     }
-    if (isLocalBaseUrl(normalized)) {
+    if (treatsLoopbackAsLocalRuntime(this.isLite) && isLocalBaseUrl(normalized)) {
       if (this.onReset?.() === false) {
         return;
       }
@@ -1551,18 +1643,20 @@ struct EndpointDialog {
 
   build() {
     Column({ space: 12 }) {
-      Text($r('app.string.endpoint_dialog_title'))
+      Text(this.isLite ? $r('app.string.endpoint_lite_dialog_title') : $r('app.string.endpoint_dialog_title'))
         .fontSize(18)
         .fontWeight(FontWeight.Bold)
         .fontColor('#cfd6e4')
         .width('100%')
       Text(this.usesCustom
         ? this.res($r('app.string.endpoint_dialog_current_custom').id, this.currentUrl)
-        : this.res($r('app.string.endpoint_dialog_current_local').id))
+        : this.res(this.isLite
+          ? $r('app.string.endpoint_lite_dialog_current_unconfigured').id
+          : $r('app.string.endpoint_dialog_current_local').id))
         .fontSize(12)
         .fontColor('#8b93a7')
         .width('100%')
-      Text($r('app.string.endpoint_dialog_message'))
+      Text(this.isLite ? $r('app.string.endpoint_lite_dialog_message') : $r('app.string.endpoint_dialog_message'))
         .fontSize(12)
         .fontColor('#8b93a7')
         .width('100%')
@@ -1587,16 +1681,18 @@ struct EndpointDialog {
           .fontColor('#8b93a7')
           .backgroundColor(Color.Transparent)
           .onClick(() => this.onClose?.())
-        Button($r('app.string.endpoint_dialog_reset'))
-          .fontSize(13)
-          .fontColor('#cfd6e4')
-          .backgroundColor('#2d333d')
-          .onClick(() => {
-            if (this.onReset?.() === false) {
-              return;
-            }
-            this.onClose?.();
-          })
+        if (!this.isLite || this.usesCustom) {
+          Button(this.isLite ? $r('app.string.endpoint_lite_dialog_clear') : $r('app.string.endpoint_dialog_reset'))
+            .fontSize(13)
+            .fontColor('#cfd6e4')
+            .backgroundColor('#2d333d')
+            .onClick(() => {
+              if (this.onReset?.() === false) {
+                return;
+              }
+              this.onClose?.();
+            })
+        }
         Button($r('app.string.endpoint_dialog_save'))
           .fontSize(13)
           .fontColor('#ffffff')

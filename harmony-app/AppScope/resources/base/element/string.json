@@ -1,5 +1,6 @@
 {
   "string": [
-    { "name": "app_name", "value": "Luker" }
+    { "name": "app_name", "value": "Luker" },
+    { "name": "app_name_lite", "value": "Luker Lite" }
   ]
 }

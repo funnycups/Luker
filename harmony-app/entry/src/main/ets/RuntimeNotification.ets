@@ -2,11 +2,12 @@ import { common, wantAgent, Want, WantAgent } from '@kit.AbilityKit';
 import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import BuildProfile from 'BuildProfile';
 import { AppConfig } from './AppConfig';
+import { notificationRemovedEventForBundle } from './LitePolicy';
 import {
   ACTION_OPEN_ENDPOINT_SETTINGS,
   ACTION_RELOAD_WEBVIEW,
-  NOTIFICATION_REMOVED_EVENT,
 } from './AppActions';
 
 const TAG: string = 'luker.notification';
@@ -169,11 +170,17 @@ export class RuntimeNotification {
     }
   }
 
+  private static removalEventName(): string {
+    const bundleName: string = RuntimeNotification.context?.abilityInfo.bundleName ?? BuildProfile.BUNDLE_NAME;
+    return notificationRemovedEventForBundle(bundleName);
+  }
+
   private static canShow(): boolean {
     return RuntimeNotification.context !== null
       && RuntimeNotification.serverReady
       && !RuntimeNotification.keepAliveActive
-      && !RuntimeNotification.exiting;
+      && !RuntimeNotification.exiting
+      && (!AppConfig.isLiteBuild() || AppConfig.hasConfiguredEndpoint());
   }
 
   private static isCurrent(token: number, generation: number): boolean {
@@ -188,7 +195,7 @@ export class RuntimeNotification {
     }
     try {
       const info: commonEventManager.CommonEventSubscribeInfo = {
-        events: [NOTIFICATION_REMOVED_EVENT]
+        events: [RuntimeNotification.removalEventName()]
       };
       const subscriber: commonEventManager.CommonEventSubscriber =
         commonEventManager.createSubscriberSync(info);
@@ -272,10 +279,18 @@ export class RuntimeNotification {
         return;
       }
       const mgr = context.resourceManager;
+      const isLite: boolean = AppConfig.isLiteBuild();
       const customBaseUrl: string | null = AppConfig.customBaseUrl();
-      const text: string = customBaseUrl === null
-        ? mgr.getStringByNameSync('notification_text_local')
-        : mgr.getStringByNameSync('notification_text_custom', customBaseUrl);
+      const title: string = mgr.getStringByNameSync(
+        isLite ? 'notification_title_lite' : 'notification_title');
+      let text: string;
+      if (customBaseUrl !== null) {
+        text = mgr.getStringByNameSync('notification_text_custom', customBaseUrl);
+      } else if (isLite) {
+        text = mgr.getStringByNameSync('notification_text_lite_unconfigured');
+      } else {
+        text = mgr.getStringByNameSync('notification_text_local');
+      }
       const request: notificationManager.NotificationRequest = {
         id: NOTIFICATION_ID,
         notificationSlotType: notificationManager.SlotType.OTHER_TYPES,
@@ -285,7 +300,7 @@ export class RuntimeNotification {
           notificationContentType:
             notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
           normal: {
-            title: mgr.getStringByNameSync('notification_title'),
+            title: title,
             text: text
           }
         },
@@ -384,7 +399,7 @@ export class RuntimeNotification {
     const info: wantAgent.WantAgentInfo = {
       wants: [
         {
-          action: NOTIFICATION_REMOVED_EVENT,
+          action: RuntimeNotification.removalEventName(),
           parameters: {}
         }
       ],

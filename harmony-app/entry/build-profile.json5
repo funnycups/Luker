@@ -17,6 +17,32 @@
     }
   ],
   "targets": [
-    { "name": "default", "runtimeOS": "HarmonyOS" }
+    {
+      "name": "default",
+      "runtimeOS": "HarmonyOS",
+      "resource": {
+        "directories": [
+          "./src/main/resources",
+          "./src/full/resources"
+        ]
+      }
+    },
+    {
+      "name": "lite",
+      "runtimeOS": "HarmonyOS",
+      "resource": {
+        "directories": [
+          "./src/main/resources"
+        ]
+      },
+      "source": {
+        "abilities": [
+          {
+            "name": "EntryAbility",
+            "label": "$string:EntryAbility_label_lite"
+          }
+        ]
+      }
+    }
   ]
 }

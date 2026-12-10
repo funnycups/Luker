@@ -7,7 +7,37 @@
         "signingConfig": "default",
         "compatibleSdkVersion": "26.0.0",
         "targetSdkVersion": "26.0.0",
-        "runtimeOS": "HarmonyOS"
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "arkOptions": {
+            "buildProfileFields": {
+              "IS_LITE": false
+            }
+          }
+        }
+      },
+      {
+        "name": "lite",
+        "signingConfig": "default",
+        "compatibleSdkVersion": "26.0.0",
+        "targetSdkVersion": "26.0.0",
+        "runtimeOS": "HarmonyOS",
+        "bundleName": "com.luker.hmos.lite",
+        "label": "$string:app_name_lite",
+        "buildOption": {
+          "arkOptions": {
+            "buildProfileFields": {
+              "IS_LITE": true
+            }
+          },
+          "nativeLib": {
+            "filter": {
+              "excludes": [
+                "**/libnode.so"
+              ]
+            }
+          }
+        }
       }
     ],
     "buildModeSet": [
@@ -28,6 +58,12 @@
           "name": "default",
           "applyToProducts": [
             "default"
+          ]
+        },
+        {
+          "name": "lite",
+          "applyToProducts": [
+            "lite"
           ]
         }
       ]

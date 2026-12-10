@@ -1,7 +1,9 @@
 /node_modules
 /oh_modules
+/dist
 /entry/libs
 /entry/src/main/resources/resfile
+/entry/src/full/resources/resfile
 /entry/oh_modules
 /local.properties
 /.idea

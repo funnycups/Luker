@@ -72,6 +72,22 @@ export default function endpointUrlTest(): void {
 
     it('resolves a custom endpoint as-is', 0, () => {
       expect(resolveBaseUrl('https://example.com')).assertEqual('https://example.com');
+      expect(resolveBaseUrl('https://example.com', false)).assertEqual('https://example.com');
+      expect(resolveBaseUrl('https://example.com', true)).assertEqual('https://example.com');
+    });
+
+    it('returns an empty string without local fallback when unconfigured in lite mode', 0, () => {
+      expect(resolveBaseUrl(null, false)).assertEqual(DEFAULT_LOCAL_BASE_URL);
+      expect(resolveBaseUrl('', false)).assertEqual(DEFAULT_LOCAL_BASE_URL);
+      expect(resolveBaseUrl('   ', false)).assertEqual(DEFAULT_LOCAL_BASE_URL);
+
+      const nullLite: string = resolveBaseUrl(null, true);
+      expect(nullLite).assertEqual('');
+      expect(nullLite.includes('127.0.0.1')).assertFalse();
+
+      expect(resolveBaseUrl('', true)).assertEqual('');
+      expect(resolveBaseUrl('   ', true)).assertEqual('');
+      expect(resolveBaseUrl('http://127.0.0.1:8000', true)).assertEqual('http://127.0.0.1:8000');
     });
   });
 }

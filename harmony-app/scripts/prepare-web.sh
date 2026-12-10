@@ -5,8 +5,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${PROJECT_ROOT}/.." && pwd)"
 
-RESFILE_DIR="${PROJECT_ROOT}/entry/src/main/resources/resfile/luker"
-BUNDLES_DIR="${RESFILE_DIR}/_prebuilt-bundles"
+RESFILE_DIR="${PROJECT_ROOT}/entry/src/full/resources/resfile/luker"
+LEGACY_RESFILE_DIR="${PROJECT_ROOT}/entry/src/main/resources/resfile/luker"
+
+if [ -e "${LEGACY_RESFILE_DIR}" ]; then
+  rm -rf "${LEGACY_RESFILE_DIR}"
+fi
 
 echo "==> Building frontend bundles"
 cd "${REPO_ROOT}"

@@ -108,8 +108,10 @@ export function isLocalBaseUrl(raw: string): boolean {
   return (host === '127.0.0.1' || host === 'localhost') && Number(port) === 8000;
 }
 
-export function resolveBaseUrl(customBaseUrl: string | null): string {
-  return customBaseUrl !== null && customBaseUrl.length > 0
-    ? customBaseUrl
-    : DEFAULT_LOCAL_BASE_URL;
+export function resolveBaseUrl(customBaseUrl: string | null, isLite: boolean = false): string {
+  const trimmed: string = customBaseUrl !== null ? customBaseUrl.trim() : '';
+  if (trimmed.length > 0) {
+    return trimmed;
+  }
+  return isLite ? '' : DEFAULT_LOCAL_BASE_URL;
 }
