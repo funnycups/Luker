@@ -222,8 +222,13 @@ describe('orchestrator/lens/index.js & source-luker.js', () => {
             const allFields = orchDef.groups.flatMap(g => g.fields || []);
             expect(allFields.some(f => f.key === 'activePresetIds.single')).toBe(false);
             expect(allFields.some(f => f.key === 'activePresetIds.loop')).toBe(true);
+            expect(allFields.some(f => f.key === 'singleAgentModeEnabled')).toBe(false);
             expect(allFields.find(f => f.key === 'requestLlmPresetName')?.builtin).toBe('plugin-only');
             expect(allFields.find(f => f.key === 'rpmLimit')?.max).toBeUndefined();
+
+            const singlePromptField = allFields.find(f => f.key === 'singleAgentSystemPrompt');
+            expect(singlePromptField?.visibleWhen?.({ executionMode: 'single' })).toBe(true);
+            expect(singlePromptField?.visibleWhen?.({ executionMode: 'loop', singleAgentModeEnabled: true })).toBe(false);
 
             orchDef.store.set('executionMode', 'single');
             expect(harness.ctx.extensionSettings.orchestrator.singleAgentModeEnabled).toBe(true);
