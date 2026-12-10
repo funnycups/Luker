@@ -91,7 +91,6 @@ import {
     refreshSnapshotIntegrityFromActiveLive,
     resolveChatWriteConflictForTarget,
     runSerializedChatWrite,
-    getLastLukerGenerationIdForApi,
     getCharacterAlternateGreetings,
     getCharacterDescription,
     getCharacterFirstMessage,
@@ -820,6 +819,10 @@ async function saveGroupChatInternal(groupId, shouldSaveGroup, force = false, re
     /** @type {{endpoint: string, opSummary: string|null} | null} */
     let requestSummary = null;
 
+    const lukerGenerationId = typeof saveContext?.lukerGenerationId === 'string'
+        ? saveContext.lukerGenerationId.trim()
+        : '';
+
     if (!effectiveForce && Array.isArray(previousMessages)) {
         const operations = await buildChatMessagePatchOperations(previousMessages, messagesSnapshot, { nextIsWireForm: true });
         if (operations.length > 0) {
@@ -842,7 +845,7 @@ async function saveGroupChatInternal(groupId, shouldSaveGroup, force = false, re
                     chat_metadata: { ...metadataSnapshot },
                     integrity: metadataSnapshot?.integrity,
                     force: effectiveForce,
-                    luker_generation_id: getLastLukerGenerationIdForApi(),
+                    ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
                 }),
             });
         } else {
@@ -885,7 +888,12 @@ async function saveGroupChatInternal(groupId, shouldSaveGroup, force = false, re
         response = await fetch('/api/chats/group/save', {
             method: 'POST',
             headers: getRequestHeaders(),
-            body: JSON.stringify({ id: chatId, chat: [chatHeader, ...messagesSnapshot], force: effectiveForce }),
+            body: JSON.stringify({
+                id: chatId,
+                chat: [chatHeader, ...messagesSnapshot],
+                force: effectiveForce,
+                ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
+            }),
         });
     }
 

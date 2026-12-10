@@ -970,6 +970,7 @@ async function persistGeneratedReply(job, text, generationId = '', modelName = '
                 chatMetadata: persistTarget.chat_metadata || {},
                 integrity: persistTarget.integrity || '',
                 force: Boolean(persistTarget.force),
+                incomingGenerationId: generationId,
             },
         );
         return true;
@@ -991,6 +992,7 @@ async function persistGeneratedReply(job, text, generationId = '', modelName = '
                 chatMetadata: persistTarget.chat_metadata || {},
                 integrity: persistTarget.integrity || '',
                 force: Boolean(persistTarget.force),
+                incomingGenerationId: generationId,
             },
         );
         return true;

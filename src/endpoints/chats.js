@@ -21,6 +21,7 @@ import { isChatIntegrityCheckEnabled } from '../chats/backups.js';
 import {
     isChatMessageLike,
     normalizeChatStateNamespace,
+    patchOperationsTouchMessageContent,
     resolveAvatarDirectoryName,
     withEmbeddedIntegrity,
 } from '../chats/transforms.js';
@@ -153,8 +154,17 @@ function readUploadedTempFile(file) {
     }
 }
 
+function isRfc6902TestOperation(value) {
+    return _.isObjectLike(value)
+        && !Array.isArray(value)
+        && !isChatMessageLike(value)
+        && typeof value.op === 'string'
+        && value.op.trim().toLowerCase() === 'test'
+        && (value.path === undefined || value.path === null || typeof value.path === 'string');
+}
+
 function collectLukerGenerationIds(value, generationIds = new Set(), depth = 0) {
-    if (depth > 8 || value === null || value === undefined) {
+    if (depth > 8 || value === null || value === undefined || isRfc6902TestOperation(value)) {
         return generationIds;
     }
 
@@ -183,12 +193,21 @@ function collectLukerGenerationIds(value, generationIds = new Set(), depth = 0) 
     return generationIds;
 }
 
-function acknowledgeGenerationIdsFromValue(request, value) {
-    const generationIds = Array.from(collectLukerGenerationIds(value));
-    if (generationIds.length === 0) {
+function acknowledgeGenerationIdsFromValue(request, value, { includeBodyGenerationId = true } = {}) {
+    const generationIds = collectLukerGenerationIds(value);
+    if (includeBodyGenerationId) {
+        const bodyGenerationId = typeof request?.body?.luker_generation_id === 'string'
+            ? request.body.luker_generation_id.trim()
+            : '';
+        if (bodyGenerationId) {
+            generationIds.add(bodyGenerationId);
+        }
+    }
+    const ids = Array.from(generationIds);
+    if (ids.length === 0) {
         return [];
     }
-    return acknowledgeGenerationJobsForRequest(request, generationIds);
+    return acknowledgeGenerationJobsForRequest(request, ids);
 }
 
 function acknowledgeGenerationFromValueOrPersistTarget(request, value, persistTarget) {
@@ -457,6 +476,10 @@ router.post('/patch', validateAvatarUrlMiddleware, async function (request, resp
             return response.status(400).send({ error: 'No patch operations found. Expected body.operations or body.operation.' });
         }
 
+        const touchesMessageContent = patchOperationsTouchMessageContent(operations);
+        const incomingGenerationId = touchesMessageContent && typeof request.body?.luker_generation_id === 'string'
+            ? request.body.luker_generation_id
+            : '';
         const result = await patchMessages(
             ownerFromRequest(request),
             characterTarget(request.body),
@@ -465,14 +488,18 @@ router.post('/patch', validateAvatarUrlMiddleware, async function (request, resp
                 chatMetadata: _.isObjectLike(request.body?.chat_metadata) ? request.body.chat_metadata : {},
                 integrity: typeof request.body?.integrity === 'string' ? request.body.integrity : '',
                 force: Boolean(request.body?.force),
-                incomingGenerationId: typeof request.body?.luker_generation_id === 'string' ? request.body.luker_generation_id : '',
+                incomingGenerationId,
                 allowMissing: true,
                 allowDocumentPointers: false,
                 syncGate: false,
             },
         );
 
-        acknowledgeGenerationFromValueOrPersistTarget(request, operations, buildCharacterPersistTargetHint(request));
+        if (touchesMessageContent) {
+            acknowledgeGenerationFromValueOrPersistTarget(request, operations, buildCharacterPersistTargetHint(request));
+        } else {
+            acknowledgeGenerationIdsFromValue(request, operations, { includeBodyGenerationId: false });
+        }
         return response.send({ ok: true, ...result });
     } catch (error) {
         return handleChatWriteError(response, error);
@@ -1046,6 +1073,10 @@ router.post('/group/patch', async function (request, response) {
             return response.status(400).send({ error: 'No patch operations found. Expected body.operations or body.operation.' });
         }
 
+        const touchesMessageContent = patchOperationsTouchMessageContent(operations);
+        const incomingGenerationId = touchesMessageContent && typeof request.body.luker_generation_id === 'string'
+            ? request.body.luker_generation_id
+            : '';
         const result = await patchMessages(
             ownerFromRequest(request),
             groupTarget(request.body),
@@ -1054,14 +1085,18 @@ router.post('/group/patch', async function (request, response) {
                 chatMetadata: _.isObjectLike(request.body.chat_metadata) ? request.body.chat_metadata : {},
                 integrity: typeof request.body.integrity === 'string' ? request.body.integrity : '',
                 force: Boolean(request.body.force),
-                incomingGenerationId: typeof request.body.luker_generation_id === 'string' ? request.body.luker_generation_id : '',
+                incomingGenerationId,
                 allowMissing: false,
                 allowDocumentPointers: true,
                 syncGate: false,
             },
         );
 
-        acknowledgeGenerationFromValueOrPersistTarget(request, operations, buildGroupPersistTargetHint(request));
+        if (touchesMessageContent) {
+            acknowledgeGenerationFromValueOrPersistTarget(request, operations, buildGroupPersistTargetHint(request));
+        } else {
+            acknowledgeGenerationIdsFromValue(request, operations, { includeBodyGenerationId: false });
+        }
         return response.send({ ok: true, ...result });
     } catch (error) {
         return handleChatWriteError(response, error, { notFoundMessage: 'Chat not found.' });

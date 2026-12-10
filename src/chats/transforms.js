@@ -248,6 +248,44 @@ export function sanitizeOperationsAgainstLukerGenerationId(operations) {
     return result;
 }
 
+const METADATA_ONLY_PATCH_PATH_RE = /^\/(?:(?:body\/)?\d+\/(?:extra|swipe_info\/\d+\/extra)(?:\/|$)|(?:header\/)?chat_metadata(?:\/|$)|extra(?:\/|$))/;
+
+/**
+ * Returns true when any mutating RFC 6902 patch operation targets message
+ * content rather than pure metadata (`extra`, `swipe_info/<n>/extra`, or
+ * `chat_metadata`). Read-only `test` guards are ignored; `move` checks both
+ * `path` and `from` because moving out of message content mutates the source.
+ * @param {object[]} operations
+ * @returns {boolean}
+ */
+export function patchOperationsTouchMessageContent(operations) {
+    if (!Array.isArray(operations)) {
+        return false;
+    }
+
+    for (const op of operations) {
+        if (!op || typeof op !== 'object') {
+            continue;
+        }
+        const opName = String(op.op || '').trim().toLowerCase();
+        if (opName === 'test') {
+            continue;
+        }
+        const opPath = String(op.path || '').trim();
+        if (!opPath || !METADATA_ONLY_PATCH_PATH_RE.test(opPath)) {
+            return true;
+        }
+        if (opName === 'move') {
+            const fromPath = String(op.from || '').trim();
+            if (!fromPath || !METADATA_ONLY_PATCH_PATH_RE.test(fromPath)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 function decodeJsonPointerSegment(segment) {
     return String(segment || '').replace(/~1/g, '/').replace(/~0/g, '~');
 }

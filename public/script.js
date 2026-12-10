@@ -7015,7 +7015,10 @@ class StreamingProcessor {
         // luker_generation_id is a protocol-layer ack/dedup token; it travels in
         // the request body of append/patch, not embedded in chat[i].extra. Keeping
         // it off the message keeps it off disk and out of snapshot diffs.
-        const serverPersistedReply = isLastLukerReplyPersistedByServerForApi();
+        // Only types that initiated Luker server persistence own this tracker;
+        // swipe/continue must never inherit the previous turn's state.
+        const tracksLukerPersistence = shouldUseLukerServerPersistenceForType(this.type);
+        const serverPersistedReply = tracksLukerPersistence && isLastLukerReplyPersistedByServerForApi();
         const canUseIncrementalAppend = !isAborted
             && this.type === 'normal'
             && this.messageId >= 0
@@ -7023,11 +7026,12 @@ class StreamingProcessor {
             && !chat[this.messageId]?.is_user
             && !serverPersistedReply;
         const localSaveStrategy = serverPersistedReply ? 'skip_local_save' : canUseIncrementalAppend ? 'append' : 'save';
-        if (shouldUseLukerServerPersistenceForType(this.type)) {
+        const commitGenerationId = tracksLukerPersistence ? getLastLukerGenerationIdForApi() : '';
+        if (tracksLukerPersistence) {
             logLukerPersistenceDebug(main_api, 'save_decision', {
                 type: this.type,
                 strategy: localSaveStrategy,
-                generation_id: getLastLukerGenerationIdForApi(),
+                generation_id: commitGenerationId,
                 server_persisted: serverPersistedReply,
                 aborted: isAborted,
                 message_id: this.messageId,
@@ -7036,12 +7040,12 @@ class StreamingProcessor {
         if (serverPersistedReply) {
             // Backend persisted the reply after ACK timeout; avoid writing it again on the client.
         } else if (canUseIncrementalAppend) {
-            const appended = await appendChatMessages([chat[this.messageId]]);
+            const appended = await appendChatMessages([chat[this.messageId]], 0, { lukerGenerationId: commitGenerationId });
             if (!appended && !this.isStaleEpoch()) {
-                await saveChatConditional();
+                await saveChatConditional({ lukerGenerationId: commitGenerationId });
             }
         } else {
-            await saveChatConditional();
+            await saveChatConditional({ lukerGenerationId: commitGenerationId });
         }
         if (this.isStaleEpoch()) {
             return;
@@ -9487,7 +9491,9 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                     showSwipeButtons,
                     appendChatMessages,
                     saveChatConditional,
-                    isLastLukerReplyPersistedByServerForApi,
+                    // Plugin takeover bypasses main /generate server persistence;
+                    // never inherit the previous turn's generation ID or persisted flag.
+                    isLastLukerReplyPersistedByServerForApi: () => false,
                     emitEvent: (event, ...args) => eventSource.emit(event, ...args),
                     unblockThisGeneration,
                     triggerAutoContinue,
@@ -9887,17 +9893,21 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         console.debug('/api/chats/save called by /Generate');
         // luker_generation_id is a protocol-layer ack/dedup token now — passed
         // as a separate request body field, never glued to chat[i].extra.
-        const serverPersistedReply = isLastLukerReplyPersistedByServerForApi();
+        // Only types that initiated Luker server persistence own this tracker;
+        // swipe/continue must never inherit the previous turn's state.
+        const tracksLukerPersistence = shouldUseLukerServerPersistenceForType(type);
+        const serverPersistedReply = tracksLukerPersistence && isLastLukerReplyPersistedByServerForApi();
         const canUseIncrementalAppend = type === 'normal'
             && chat.length > 0
             && !chat[chat.length - 1]?.is_user
             && !serverPersistedReply;
         const localSaveStrategy = serverPersistedReply ? 'skip_local_save' : canUseIncrementalAppend ? 'append' : 'save';
-        if (shouldUseLukerServerPersistenceForType(type)) {
+        const commitGenerationId = tracksLukerPersistence ? getLastLukerGenerationIdForApi() : '';
+        if (tracksLukerPersistence) {
             logLukerPersistenceDebug(main_api, 'save_decision', {
                 type,
                 strategy: localSaveStrategy,
-                generation_id: getLastLukerGenerationIdForApi(),
+                generation_id: commitGenerationId,
                 server_persisted: serverPersistedReply,
                 aborted: Boolean(isAborted),
                 message_id: chat.length - 1,
@@ -9906,12 +9916,12 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         if (serverPersistedReply) {
             // Backend persisted the reply after ACK timeout; avoid writing it again on the client.
         } else if (canUseIncrementalAppend) {
-            const appended = await appendChatMessages([chat[chat.length - 1]]);
+            const appended = await appendChatMessages([chat[chat.length - 1]], 0, { lukerGenerationId: commitGenerationId });
             if (!appended && !isStaleEpoch()) {
-                await saveChatConditional();
+                await saveChatConditional({ lukerGenerationId: commitGenerationId });
             }
         } else {
-            await saveChatConditional();
+            await saveChatConditional({ lukerGenerationId: commitGenerationId });
         }
         if (isStaleEpoch()) {
             return;
@@ -14461,6 +14471,10 @@ async function appendChatMessagesInternal(messages, retryCount = 0, context = nu
             rememberChatMessageSnapshot(target, [...previousMessages, ...messages]);
         }
 
+        const lukerGenerationId = typeof context?.lukerGenerationId === 'string'
+            ? context.lukerGenerationId.trim()
+            : '';
+
         if (target?.is_group) {
             const groupChatId = target.id;
             refreshSnapshotIntegrityFromActiveLive(target, metadata);
@@ -14473,7 +14487,7 @@ async function appendChatMessagesInternal(messages, retryCount = 0, context = nu
                     messages: messages,
                     chat_metadata: { ...metadata },
                     integrity: metadata.integrity,
-                    luker_generation_id: getLastLukerGenerationIdForApi(),
+                    ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
                 }),
             });
 
@@ -14550,7 +14564,7 @@ async function appendChatMessagesInternal(messages, retryCount = 0, context = nu
                 avatar_url: avatar,
                 chat_metadata: { ...metadata },
                 integrity: metadata.integrity,
-                luker_generation_id: getLastLukerGenerationIdForApi(),
+                ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
             }),
         });
 
@@ -14619,10 +14633,16 @@ async function appendChatMessagesInternal(messages, retryCount = 0, context = nu
     }
 }
 
-export async function appendChatMessages(messages, retryCount = 0) {
+export async function appendChatMessages(messages, retryCount = 0, options = {}) {
     const queuedMessages = cloneAsJsonWire(messages) ?? messages;
-    const context = selected_group ? buildActiveChatSaveContext() : null;
-    if (selected_group && !context) return false;
+    const lukerGenerationId = (options && typeof options === 'object' && typeof options.lukerGenerationId === 'string')
+        ? options.lukerGenerationId.trim()
+        : '';
+    const baseContext = selected_group ? buildActiveChatSaveContext() : null;
+    if (selected_group && !baseContext) return false;
+    const context = lukerGenerationId
+        ? { ...(baseContext || {}), lukerGenerationId }
+        : baseContext;
     return await runSerializedChatWrite(() => appendChatMessagesInternal(queuedMessages, retryCount, context));
 }
 
@@ -14685,6 +14705,10 @@ async function patchChatMessagesInternal(operations, retryCount = 0, context = n
             }
         }
 
+        const lukerGenerationId = typeof context?.lukerGenerationId === 'string'
+            ? context.lukerGenerationId.trim()
+            : '';
+
         if (target?.is_group) {
             const groupChatId = target.id;
             refreshSnapshotIntegrityFromActiveLive(target, metadata);
@@ -14697,7 +14721,7 @@ async function patchChatMessagesInternal(operations, retryCount = 0, context = n
                     operations: guardedOperations,
                     chat_metadata: { ...metadata },
                     integrity: metadata.integrity,
-                    luker_generation_id: getLastLukerGenerationIdForApi(),
+                    ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
                 }),
             });
 
@@ -14742,7 +14766,7 @@ async function patchChatMessagesInternal(operations, retryCount = 0, context = n
                 avatar_url: avatar,
                 chat_metadata: { ...metadata },
                 integrity: metadata.integrity,
-                luker_generation_id: getLastLukerGenerationIdForApi(),
+                ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
             }),
         });
 
@@ -15239,6 +15263,10 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
         const effectiveForce = force || Boolean(forceRecovery);
         const previousMessages = chatIntegrityStore.getRawMessageSnapshot(writeTarget);
 
+        const lukerGenerationId = typeof saveContext?.lukerGenerationId === 'string'
+            ? saveContext.lukerGenerationId.trim()
+            : '';
+
         if (!effectiveForce && Array.isArray(previousMessages)) {
             const operations = await buildChatMessagePatchOperations(previousMessages, trimmedChat, { nextIsWireForm: true });
 
@@ -15260,7 +15288,7 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
                         chat_metadata: metadata,
                         integrity: metadata?.integrity,
                         force: effectiveForce,
-                        luker_generation_id: getLastLukerGenerationIdForApi(),
+                        ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
                     }),
                 });
 
@@ -15328,6 +15356,7 @@ async function saveChatInternal({ chatName, withMetadata, mesId, force = false, 
                 chat: [chatHeader, ...trimmedChat],
                 avatar_url: avatar,
                 force: effectiveForce,
+                ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
             }),
         });
         const result = await fetch('/api/chats/save', saveChatRequest);
@@ -18307,12 +18336,18 @@ export async function saveMetadata(options = {}) {
     }
 }
 
-export async function saveChatConditional() {
+export async function saveChatConditional(options = {}) {
     try {
         cancelDebouncedChatSave();
         const saveContext = buildActiveChatSaveContext();
         if (!saveContext) {
             return;
+        }
+        const lukerGenerationId = (options && typeof options === 'object' && typeof options.lukerGenerationId === 'string')
+            ? options.lukerGenerationId.trim()
+            : '';
+        if (lukerGenerationId) {
+            saveContext.lukerGenerationId = lukerGenerationId;
         }
 
         await runSerializedChatWrite(async () => {
