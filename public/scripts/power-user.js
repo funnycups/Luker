@@ -105,6 +105,11 @@ import { setAndroidDebugRecordingEnabled, isAndroidDebugTrailAvailable, getAndro
 import { t, translate } from './i18n.js';
 import { getActiveThemePaletteColor, initThemePalettes, normalizeThemePalettes, syncThemePalettes } from './theme-palettes.js';
 import {
+    initThemeAppearance,
+    refreshTypographySizeReadout,
+    syncThemeAppearance,
+} from './theme-appearance.js';
+import {
     CUSTOM_STYLE_ID,
     createThemeManager,
     reconcileThemeCssDraft,
@@ -2544,11 +2549,13 @@ function applyFontScale(type) {
     if (type === 'forced') {
         document.documentElement.style.setProperty('--fontScale', String(power_user.font_scale));
         refreshComposerDraftLayout();
+        refreshTypographySizeReadout();
     } else {
         //this is to prevent the slider from updating page in real time
         $('#font_scale').off('mouseup touchend').on('mouseup touchend', () => {
             document.documentElement.style.setProperty('--fontScale', String(power_user.font_scale));
             refreshComposerDraftLayout();
+            refreshTypographySizeReadout();
         });
     }
 
@@ -2848,6 +2855,7 @@ async function applyTheme(name, { source = undefined } = {}) {
     applyCustomCSS();
     const themeKey = themeManager.getThemeKey(theme.name, theme.source);
     syncThemePalettes(themeKey, normalizeThemePalettes(theme.palettes), { legacyThemeName: theme.name, notify: false });
+    syncThemeAppearance(themeKey);
     syncThemeChromeColors();
 
     console.log('theme applied: ' + name);
@@ -2964,6 +2972,7 @@ export function applyPowerUserSettings() {
     reconcileActiveThemeCssDraft();
     applyCustomCSS();
     syncThemePalettes(activeThemeKey, power_user.palettes, { legacyThemeName: activeThemeName, notify: false });
+    syncThemeAppearance(activeThemeKey);
     syncThemeChromeColors();
     switchMovingUI();
     applyNoShadows();
@@ -4128,6 +4137,7 @@ async function deleteTheme() {
         await themeManager.mountBuiltinStylesheet('');
         applyCustomCSS();
         syncThemePalettes('', null, { notify: false });
+        syncThemeAppearance('');
         syncThemeChromeColors();
     }
     saveSettingsDebounced();
@@ -4991,6 +5001,14 @@ jQuery(() => {
         onPaletteChange: () => {
             refreshComposerDraftLayout();
             syncThemeChromeColors();
+        },
+    });
+    initThemeAppearance({
+        translate,
+        getOverride: getThemeOverride,
+        patchOverride: patchThemeOverride,
+        onUiFontChange: () => {
+            refreshComposerDraftLayout();
         },
     });
 

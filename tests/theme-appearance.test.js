@@ -1,0 +1,295 @@
+/** @jest-environment jsdom */
+
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+
+import {
+    FONT_PRESETS,
+    THEME_APPEARANCE_BADGE_ID,
+    THEME_APPEARANCE_DRAWER_ID,
+    THEME_APPEARANCE_PANEL_ID,
+    THEME_APPEARANCE_RESET_BTN_ID,
+    __resetThemeAppearanceForTests,
+    hasActiveAppearanceOverride,
+    initThemeAppearance,
+    normalizeFontOverride,
+    normalizeTypographyOverride,
+    refreshTypographySizeReadout,
+    resetThemeAppearance,
+    sanitizeCustomFontName,
+    syncThemeAppearance,
+} from '../public/scripts/theme-appearance.js';
+
+function mountAppearanceDrawer() {
+    document.body.innerHTML = `
+        <div id="${THEME_APPEARANCE_DRAWER_ID}" class="inline-drawer" hidden>
+            <div class="inline-drawer-toggle inline-drawer-header">
+                <b><span data-i18n="Reading & Appearance">Reading &amp; Appearance</span></b>
+                <span id="${THEME_APPEARANCE_BADGE_ID}" hidden></span>
+                <div class="fa-solid fa-circle-chevron-down inline-drawer-icon down"></div>
+            </div>
+            <div class="inline-drawer-content">
+                <div id="${THEME_APPEARANCE_PANEL_ID}"></div>
+            </div>
+        </div>
+    `;
+}
+
+function createOverrideStore(initial = {}) {
+    const store = JSON.parse(JSON.stringify(initial));
+    const getOverride = jest.fn((key) => store[key]);
+    const patchOverride = jest.fn((key, patch) => {
+        if (!key) return;
+        const next = { ...(store[key] || {}), ...patch };
+        for (const k of Object.keys(next)) {
+            if (next[k] === undefined || next[k] === null) delete next[k];
+        }
+        if (Object.keys(next).length === 0) {
+            delete store[key];
+        } else {
+            store[key] = next;
+        }
+    });
+    return { store, getOverride, patchOverride };
+}
+
+describe('Per-theme UI font, reading font, and reading typography overrides', () => {
+    beforeEach(() => {
+        __resetThemeAppearanceForTests();
+        document.documentElement.style.cssText = '';
+        mountAppearanceDrawer();
+    });
+
+    afterEach(() => {
+        __resetThemeAppearanceForTests();
+        document.documentElement.style.cssText = '';
+    });
+
+    test('FONT_PRESETS only ships local system stacks, same-origin built-in fonts, and custom local input', () => {
+        expect(FONT_PRESETS.map((p) => p.id)).toEqual([
+            'sys-sans',
+            'sys-serif',
+            'sys-kaiti',
+            'sys-mono',
+            'builtin-noto-sans',
+            'builtin-noto-mono',
+            'custom-local',
+        ]);
+        for (const preset of FONT_PRESETS) {
+            expect(preset.stylesheetUrl).toBeUndefined();
+            if (preset.stack) {
+                expect(preset.stack).not.toMatch(/@import|url\s*\(/i);
+            }
+        }
+    });
+
+    test('sanitizeCustomFontName accepts valid English/CJK names and rejects CSS injection tokens and keywords', () => {
+        expect(sanitizeCustomFontName('LXGW WenKai')).toBe('LXGW WenKai');
+        expect(sanitizeCustomFontName('  "Source Han   Serif SC"  ')).toBe('Source Han Serif SC');
+        expect(sanitizeCustomFontName('\'霞鹜文楷\'')).toBe('霞鹜文楷');
+        expect(sanitizeCustomFontName('MiSans_VF-1.0')).toBe('MiSans_VF-1.0');
+
+        expect(sanitizeCustomFontName('')).toBe('');
+        expect(sanitizeCustomFontName('   ')).toBe('');
+        expect(sanitizeCustomFontName(null)).toBe('');
+        expect(sanitizeCustomFontName('foo; background: red')).toBe('');
+        expect(sanitizeCustomFontName('url(https://evil.example/font.woff2)')).toBe('');
+        expect(sanitizeCustomFontName('@import "https://evil.example/a.css"')).toBe('');
+        expect(sanitizeCustomFontName('expression(alert(1))')).toBe('');
+        expect(sanitizeCustomFontName('Foo"Bar')).toBe('');
+        expect(sanitizeCustomFontName('Foo\\Bar')).toBe('');
+        expect(sanitizeCustomFontName('FontA, sans-serif')).toBe('');
+        expect(sanitizeCustomFontName('inherit')).toBe('');
+        expect(sanitizeCustomFontName('none')).toBe('');
+    });
+
+    test('normalizers treat null, empty strings, booleans, and defaults as inactive rather than zero', () => {
+        expect(normalizeFontOverride(null, 'theme')).toEqual({ preset: 'theme', custom_family: '' });
+        expect(normalizeFontOverride({ preset: 'unknown' }, 'inherit')).toEqual({ preset: 'inherit', custom_family: '' });
+        expect(normalizeFontOverride({ preset: 'custom-local', custom_family: 'bad;css' }, 'theme')).toEqual({
+            preset: 'custom-local',
+            custom_family: '',
+        });
+
+        expect(normalizeTypographyOverride({
+            font_size_offset: null,
+            font_weight: '',
+            line_height: false,
+            para_spacing: '',
+        })).toEqual({
+            font_size_offset: null,
+            font_weight: null,
+            line_height: null,
+            para_spacing: null,
+        });
+
+        expect(normalizeTypographyOverride({
+            font_size_offset: 0,
+            font_weight: 450,
+            line_height: 1.75,
+            para_spacing: 0.9,
+        })).toEqual({
+            font_size_offset: null,
+            font_weight: null,
+            line_height: 1.75,
+            para_spacing: 0.9,
+        });
+    });
+
+    test('keeps UI font and reading font orthogonal, injects zero defaults, and isolates overrides per theme', () => {
+        const { store, getOverride, patchOverride } = createOverrideStore();
+        const onUiFontChange = jest.fn();
+
+        initThemeAppearance({ getOverride, patchOverride, onUiFontChange });
+        syncThemeAppearance('Lens');
+
+        const drawer = document.getElementById(THEME_APPEARANCE_DRAWER_ID);
+        const badge = document.getElementById(THEME_APPEARANCE_BADGE_ID);
+        const resetBtn = /** @type {HTMLButtonElement} */ (document.getElementById(THEME_APPEARANCE_RESET_BTN_ID));
+        const uiSelect = /** @type {HTMLSelectElement} */ (document.getElementById('theme_ui_font_preset'));
+        const readingSelect = /** @type {HTMLSelectElement} */ (document.getElementById('theme_reading_font_preset'));
+        const readingCustom = /** @type {HTMLInputElement} */ (document.getElementById('theme_reading_font_custom'));
+        const readingStatus = document.getElementById('theme_reading_font_status');
+
+        expect(drawer.hidden).toBe(false);
+        expect(badge.hidden).toBe(true);
+        expect(resetBtn.disabled).toBe(true);
+        expect(document.documentElement.hasAttribute('data-ui-font')).toBe(false);
+        expect(document.documentElement.hasAttribute('data-reading-font')).toBe(false);
+
+        // Select UI font -> sets data-ui-font and notifies composer layout, leaves reading font unset
+        uiSelect.value = 'sys-sans';
+        uiSelect.dispatchEvent(new Event('change'));
+        expect(document.documentElement.getAttribute('data-ui-font')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-ui-font')).toContain('system-ui');
+        expect(document.documentElement.hasAttribute('data-reading-font')).toBe(false);
+        expect(onUiFontChange).toHaveBeenCalledTimes(1);
+        expect(store.Lens).toEqual({ ui_font: { preset: 'sys-sans' } });
+        expect(badge.hidden).toBe(false);
+        expect(resetBtn.disabled).toBe(false);
+
+        // Select separate custom local reading font
+        readingSelect.value = 'custom-local';
+        readingSelect.dispatchEvent(new Event('change'));
+        expect(readingCustom.hidden).toBe(false);
+        expect(document.documentElement.hasAttribute('data-reading-font')).toBe(false);
+
+        // Reject unsafe input
+        readingCustom.value = 'url(https://evil.example/x.woff2)';
+        readingCustom.dispatchEvent(new Event('change'));
+        expect(readingStatus.dataset.status).toBe('warn');
+        expect(document.documentElement.hasAttribute('data-reading-font')).toBe(false);
+
+        // Accept valid CJK local font and avoid duplicate persistence on unchanged commit
+        patchOverride.mockClear();
+        readingCustom.value = '"霞鹜文楷"';
+        readingCustom.dispatchEvent(new Event('change'));
+        expect(readingCustom.value).toBe('霞鹜文楷');
+        expect(document.documentElement.getAttribute('data-reading-font')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-reading-font')).toContain('"霞鹜文楷"');
+        expect(store.Lens).toEqual({
+            ui_font: { preset: 'sys-sans' },
+            reading_font: { preset: 'custom-local', custom_family: '霞鹜文楷' },
+        });
+        expect(patchOverride).toHaveBeenCalledTimes(1);
+
+        // Committing the exact same custom font again must not trigger redundant persistence
+        readingCustom.dispatchEvent(new Event('change'));
+        expect(patchOverride).toHaveBeenCalledTimes(1);
+
+        // Switch to Azure -> clears all root attributes & vars with zero residue
+        syncThemeAppearance('Azure');
+        expect(document.documentElement.hasAttribute('data-ui-font')).toBe(false);
+        expect(document.documentElement.hasAttribute('data-reading-font')).toBe(false);
+        expect(document.documentElement.style.getPropertyValue('--luker-ui-font')).toBe('');
+        expect(document.documentElement.style.getPropertyValue('--luker-reading-font')).toBe('');
+        expect(uiSelect.value).toBe('theme');
+        expect(readingSelect.value).toBe('inherit');
+        expect(readingCustom.hidden).toBe(true);
+        expect(badge.hidden).toBe(true);
+        expect(hasActiveAppearanceOverride('Azure')).toBe(false);
+        expect(hasActiveAppearanceOverride('Lens')).toBe(true);
+
+        // Switch back to Lens -> restores both independent font overrides
+        syncThemeAppearance('Lens');
+        expect(uiSelect.value).toBe('sys-sans');
+        expect(readingSelect.value).toBe('custom-local');
+        expect(readingCustom.value).toBe('霞鹜文楷');
+        expect(document.documentElement.getAttribute('data-ui-font')).toBe('custom');
+        expect(document.documentElement.getAttribute('data-reading-font')).toBe('custom');
+        expect(badge.hidden).toBe(false);
+    });
+
+    test('reading typography controls work on any theme, update size readout from --mainFontSize/--fontScale, and reset cleanly', () => {
+        const { store, getOverride, patchOverride } = createOverrideStore();
+        initThemeAppearance({ getOverride, patchOverride });
+
+        document.documentElement.style.setProperty('--mainFontSize', '16px');
+        syncThemeAppearance('Azure');
+
+        const panel = document.getElementById(THEME_APPEARANCE_PANEL_ID);
+        const sizeReadout = panel.querySelector('[data-typography-readout="font_size_offset"]');
+        expect(sizeReadout.textContent).toBe('16px · Follow Theme');
+
+        // Weight radiogroup keyboard navigation (Default -> Light -> End -> Home)
+        const weightButtons = Array.from(panel.querySelectorAll('.theme-weight-item'));
+        expect(weightButtons).toHaveLength(4);
+        expect(weightButtons[0].dataset.weight).toBe('default');
+        expect(weightButtons[0].getAttribute('aria-checked')).toBe('true');
+
+        weightButtons[0].focus();
+        weightButtons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+        expect(document.activeElement).toBe(weightButtons[1]);
+        expect(document.documentElement.getAttribute('data-reading-weight')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-reading-weight')).toBe('300');
+
+        weightButtons[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+        expect(document.activeElement).toBe(weightButtons[0]);
+        expect(document.documentElement.hasAttribute('data-reading-weight')).toBe(false);
+        expect(store.Azure).toBeUndefined();
+
+        // Size offset slider live input (no persist) then change (persist)
+        patchOverride.mockClear();
+        const sizeSlider = /** @type {HTMLInputElement} */ (panel.querySelector('input[data-typography-key="font_size_offset"]'));
+        sizeSlider.value = '2';
+        sizeSlider.dispatchEvent(new Event('input', { bubbles: true }));
+        expect(document.documentElement.getAttribute('data-reading-size')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-reading-size')).toBe('clamp(11px, calc(var(--mainFontSize) + 2px), 28px)');
+        expect(sizeReadout.textContent).toBe('18px (+2)');
+        expect(patchOverride).not.toHaveBeenCalled();
+
+        sizeSlider.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(store.Azure).toEqual({ typography: { font_size_offset: 2 } });
+
+        // External --fontScale fallback when --mainFontSize is not a direct px literal
+        document.documentElement.style.removeProperty('--mainFontSize');
+        document.documentElement.style.setProperty('--fontScale', '1.2');
+        refreshTypographySizeReadout();
+        expect(sizeReadout.textContent).toBe('20px (+2)');
+
+        // Line height & paragraph spacing sliders + single-field clear button
+        const lineSlider = /** @type {HTMLInputElement} */ (panel.querySelector('input[data-typography-key="line_height"]'));
+        lineSlider.value = '1.9';
+        lineSlider.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(document.documentElement.getAttribute('data-reading-line-height')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-reading-line-height')).toBe('1.9');
+
+        const paraSlider = /** @type {HTMLInputElement} */ (panel.querySelector('input[data-typography-key="para_spacing"]'));
+        paraSlider.value = '1.2';
+        paraSlider.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(document.documentElement.getAttribute('data-reading-para-spacing')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-reading-para-spacing')).toBe('1.2em');
+
+        const lineClearBtn = /** @type {HTMLButtonElement} */ (panel.querySelector('button[data-typography-clear="line_height"]'));
+        expect(lineClearBtn.hidden).toBe(false);
+        lineClearBtn.click();
+        expect(document.documentElement.hasAttribute('data-reading-line-height')).toBe(false);
+        expect(store.Azure.typography).toEqual({ font_size_offset: 2, para_spacing: 1.2 });
+
+        // One-click reset clears everything sparsely
+        expect(resetThemeAppearance()).toBe(true);
+        expect(document.documentElement.hasAttribute('data-reading-size')).toBe(false);
+        expect(document.documentElement.hasAttribute('data-reading-para-spacing')).toBe(false);
+        expect(store.Azure).toBeUndefined();
+        expect(hasActiveAppearanceOverride('Azure')).toBe(false);
+    });
+});

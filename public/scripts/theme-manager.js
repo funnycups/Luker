@@ -3,6 +3,27 @@ import { normalizeThemePalettes } from './theme-palettes.js';
 
 export const BUILTIN_THEME_STYLE_ID = 'builtin-theme-style';
 export const CUSTOM_STYLE_ID = 'custom-style';
+export const THEME_OVERRIDES_STYLE_ID = 'theme-overrides-style';
+
+function isNodeAfter(head, node, ref) {
+    if (!head || !node || !ref || node === ref) {
+        return false;
+    }
+    if (typeof node.compareDocumentPosition === 'function') {
+        return Boolean(node.compareDocumentPosition(ref) & 2);
+    }
+    const children = head.children;
+    if (children && typeof children.length === 'number') {
+        let nodeIdx = -1;
+        let refIdx = -1;
+        for (let i = 0; i < children.length; i += 1) {
+            if (children[i] === node) nodeIdx = i;
+            if (children[i] === ref) refIdx = i;
+        }
+        return nodeIdx !== -1 && refIdx !== -1 && nodeIdx > refIdx;
+    }
+    return false;
+}
 
 function isPlainObject(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -531,11 +552,18 @@ export function createThemeManager({
             return;
         }
         let style = doc.getElementById(CUSTOM_STYLE_ID);
+        const overridesStyle = doc.getElementById(THEME_OVERRIDES_STYLE_ID);
         if (!style) {
             style = doc.createElement('style');
             style.setAttribute('type', 'text/css');
             style.setAttribute('id', CUSTOM_STYLE_ID);
-            doc.head.appendChild(style);
+            if (overridesStyle) {
+                doc.head.insertBefore(style, overridesStyle);
+            } else {
+                doc.head.appendChild(style);
+            }
+        } else if (overridesStyle && isNodeAfter(doc.head, style, overridesStyle)) {
+            doc.head.insertBefore(style, overridesStyle);
         }
         const nextText = String(cssText ?? '');
         if (style.textContent !== nextText) {
@@ -557,9 +585,16 @@ export function createThemeManager({
         }
 
         const customStyle = doc.getElementById(CUSTOM_STYLE_ID);
+        const overridesStyle = doc.getElementById(THEME_OVERRIDES_STYLE_ID);
+        if (customStyle && overridesStyle && isNodeAfter(doc.head, customStyle, overridesStyle)) {
+            doc.head.insertBefore(customStyle, overridesStyle);
+        }
+        const anchor = customStyle || overridesStyle;
         if (existing && existing.getAttribute('href') === stylesheetPath) {
             if (customStyle && existing.nextSibling !== customStyle) {
                 doc.head.insertBefore(existing, customStyle);
+            } else if (!customStyle && overridesStyle && isNodeAfter(doc.head, existing, overridesStyle)) {
+                doc.head.insertBefore(existing, overridesStyle);
             }
             return Promise.resolve();
         }
@@ -589,8 +624,8 @@ export function createThemeManager({
             }, { once: true });
         });
 
-        if (customStyle) {
-            doc.head.insertBefore(link, customStyle);
+        if (anchor) {
+            doc.head.insertBefore(link, anchor);
         } else {
             doc.head.appendChild(link);
         }

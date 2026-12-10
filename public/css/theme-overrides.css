@@ -1,0 +1,48 @@
+/*
+ * Per-theme UI font, reading font, and reading typography override layer.
+ * Mounted as the tail anchor <link id="theme-overrides-style"> after
+ * #builtin-theme-style and #custom-style.
+ *
+ * All rules are dormant unless their corresponding root data attribute is set.
+ * No !important declarations are used so character card inline styles and
+ * explicit user Custom CSS overrides remain respected.
+ */
+
+/* 1. UI font override (applies to interface text; leaves --monoFontFamily & icon fonts intact) */
+html[data-ui-font="custom"] {
+    --mainFontFamily: var(--luker-ui-font);
+    --lt-font: var(--luker-ui-font);
+}
+
+html[data-ui-font="custom"] body {
+    font-family: var(--luker-ui-font);
+}
+
+/* 2. Reading font override (scoped to chat message and reasoning body containers) */
+html[data-reading-font="custom"] .mes_text,
+html[data-reading-font="custom"] .mes_reasoning {
+    font-family: var(--luker-reading-font);
+}
+
+/* 3. Reading typography overrides (container inheritance + direct child paragraphs only
+ *    so nested status-bar cards inside .mes_text are not disrupted) */
+html[data-reading-size="custom"] .mes_text {
+    font-size: var(--luker-reading-size);
+}
+
+html[data-reading-weight="custom"] .mes_text,
+html[data-reading-weight="custom"] .mes_reasoning {
+    font-weight: var(--luker-reading-weight);
+}
+
+html[data-reading-line-height="custom"] .mes_text,
+html[data-reading-line-height="custom"] .mes_reasoning,
+html[data-reading-line-height="custom"] .mes_text > p,
+html[data-reading-line-height="custom"] .mes_reasoning > p {
+    line-height: var(--luker-reading-line-height);
+}
+
+html[data-reading-para-spacing="custom"] .mes_text > p:not(:last-child),
+html[data-reading-para-spacing="custom"] .mes_reasoning > p:not(:last-child) {
+    margin-bottom: var(--luker-reading-para-spacing);
+}

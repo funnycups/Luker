@@ -1047,4 +1047,36 @@ describe('Client theme-manager proxy, lazy loading, stylesheet order, and indepe
         expect(externalTheme.custom_css).toBe('body { margin: 4px; }');
         expect(externalTheme.palettes.items[0].label).toBe('Warm');
     });
+
+    test('keeps #builtin-theme-style -> #custom-style -> #theme-overrides-style tail anchor order in <head>', async () => {
+        const fakeDoc = createFakeDocument();
+        const overridesLink = fakeDoc.createElement('link');
+        overridesLink.setAttribute('id', 'theme-overrides-style');
+        overridesLink.setAttribute('rel', 'stylesheet');
+        overridesLink.setAttribute('href', 'css/theme-overrides.css');
+        fakeDoc.head.appendChild(overridesLink);
+
+        const manager = createThemeManager({
+            invalidateReads: jest.fn(),
+            getDocument: () => fakeDoc,
+        });
+
+        const mount1 = manager.mountBuiltinStylesheet('css/themes/lens.css');
+        const builtinEl = fakeDoc.getElementById('builtin-theme-style');
+        builtinEl.dispatchEvent('load');
+        await mount1;
+        manager.applyCustomStyleTag('body { color: white; }');
+
+        const customEl = fakeDoc.getElementById('custom-style');
+        const idxOf = (el) => fakeDoc.head.children.indexOf(el);
+        expect(idxOf(builtinEl)).toBeLessThan(idxOf(customEl));
+        expect(idxOf(customEl)).toBeLessThan(idxOf(overridesLink));
+
+        // Even if #custom-style is appended after #theme-overrides-style, mounting/applying restores tail order
+        fakeDoc.head.appendChild(customEl);
+        expect(idxOf(customEl)).toBeGreaterThan(idxOf(overridesLink));
+        await manager.mountBuiltinStylesheet('css/themes/lens.css');
+        expect(idxOf(builtinEl)).toBeLessThan(idxOf(customEl));
+        expect(idxOf(customEl)).toBeLessThan(idxOf(overridesLink));
+    });
 });

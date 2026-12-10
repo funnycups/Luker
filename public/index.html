@@ -59,6 +59,7 @@
     <link rel="stylesheet" type="text/css" href="css/storage-inspector.css">
     <link rel="stylesheet" type="text/css" href="css/sync-conflicts.css">
     <link rel="stylesheet" type="text/css" href="css/media-deletion-dialog.css">
+    <link id="theme-overrides-style" rel="stylesheet" type="text/css" href="css/theme-overrides.css">
     <link rel="mask-icon" href="favicon.svg" color="#000000">
     <link rel="alternate icon" class="js-site-favicon" type="image/png" href="favicon.png">
     <link rel="icon" class="js-site-favicon" type="image/svg+xml" href="favicon.svg">
@@ -5260,6 +5261,16 @@
                                     <span id="theme-palette-current-name" class="theme-palette-row-current"></span>
                                 </div>
                                 <div id="theme-palette-strip" role="radiogroup" aria-label="Theme palette" data-i18n="[aria-label]Theme palette"></div>
+                            </div>
+                            <div id="theme-appearance-drawer" class="inline-drawer wide100p flexFlowColumn" hidden>
+                                <div class="inline-drawer-toggle inline-drawer-header userSettingsInnerExpandable">
+                                    <b><span data-i18n="Reading & Appearance">Reading &amp; Appearance</span></b>
+                                    <span id="theme-appearance-badge" class="theme-appearance-badge" hidden></span>
+                                    <div class="fa-solid fa-circle-chevron-down inline-drawer-icon down"></div>
+                                </div>
+                                <div class="inline-drawer-content">
+                                    <div id="theme-appearance-panel" class="flex-container flexFlowColumn"></div>
+                                </div>
                             </div>
                         </div>
                         <div name="themeElements" class="flex-container flexFlowColumn flexNoGap">
