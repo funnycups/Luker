@@ -23,6 +23,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Fixed version details and Update Channel controls overflowing the User Settings header on mobile and narrow screens.
 - Fixed chat reloads, metadata-only updates, and cross-turn generation state causing empty chat overwrites, premature generation acknowledgements, or redundant full saves.
 - Fixed streaming tool-call replies, retries, and server-persisted responses hanging or losing sync after mobile backgrounding, stalled handshakes, or transient disconnects.
 - Fixed World Info entry sizing and editor opening hanging indefinitely when triggered while the page is backgrounded.
