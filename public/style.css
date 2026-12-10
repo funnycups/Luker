@@ -614,6 +614,8 @@ input[type='checkbox']:focus-visible {
     display: block;
     overflow-x: auto;
     padding: 1em;
+    white-space: pre;
+    overflow-wrap: normal;
 }
 
 .mes_text img:not(.mes_img),
@@ -5596,6 +5598,8 @@ body:not(.caption) .mes_img_caption {
     display: block;
     overflow-x: auto;
     padding: 1em;
+    white-space: pre;
+    overflow-wrap: normal;
 }
 
 .img_enlarged_container pre {
