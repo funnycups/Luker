@@ -191,7 +191,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
     // permanently returning null.
     attachJobToRequest(request, job);
     const jobAttempt = Number(job._attempt || 1);
-    const isCurrentJobAttempt = () => job._attempt === jobAttempt;
+    const isCurrentJobAttempt = () => Number(job._attempt || 1) === jobAttempt;
     const abortController = new AbortController();
     job.abortController = abortController;
 
