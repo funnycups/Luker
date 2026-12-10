@@ -340,3 +340,93 @@ export function batchResizeTextareas(elements, { supportsFieldSizing = false, ex
         }
     }
 }
+
+// ~4 frames at 60Hz (16.67ms/frame): bounds WebViews that throttle or suspend
+// requestAnimationFrame without flipping document.hidden.
+const ANIMATION_FRAME_FALLBACK_MS = 64;
+
+/**
+ * Waits for the next animation frame when the document is visible and invokes
+ * `callback` before resolving. Avoids hanging forever in backgrounded mobile
+ * WebViews where `requestAnimationFrame` is paused:
+ *   - Returns immediately without running `callback` when `doc.hidden` is
+ *     already true (callers already performed the synchronous pass).
+ *   - Cancels the pending frame and runs `callback` immediately if the page
+ *     becomes hidden mid-wait, preventing a stale callback from firing later on
+ *     foreground return and overwriting newer scroll positions.
+ *   - Bounds suspended rAF queues with a short multi-frame fallback timer.
+ *
+ * @param {(() => void) | null | undefined} callback
+ * @param {object} [options]
+ * @param {Document | { hidden?: boolean, addEventListener?: Function, removeEventListener?: Function } | null} [options.doc]
+ * @param {typeof requestAnimationFrame | null} [options.scheduleFrame]
+ * @param {typeof cancelAnimationFrame | null} [options.cancelFrame]
+ * @param {number} [options.fallbackDelayMs]
+ * @param {typeof setTimeout | null} [options.scheduleTimeout]
+ * @param {typeof clearTimeout | null} [options.clearTimeoutFn]
+ * @returns {Promise<boolean>} true when resolved by an animation frame, false when skipped/bypassed
+ */
+export function runAfterPaintOrWhenHidden(callback, {
+    doc = typeof document !== 'undefined' ? document : null,
+    scheduleFrame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null,
+    cancelFrame = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : null,
+    fallbackDelayMs = ANIMATION_FRAME_FALLBACK_MS,
+    scheduleTimeout = typeof setTimeout === 'function' ? setTimeout : null,
+    clearTimeoutFn = typeof clearTimeout === 'function' ? clearTimeout : null,
+} = {}) {
+    if (doc?.hidden || typeof scheduleFrame !== 'function') {
+        return Promise.resolve(false);
+    }
+
+    return new Promise((resolve) => {
+        let settled = false;
+        let rafId = null;
+        let fallbackTimer = null;
+
+        const cleanup = () => {
+            if (fallbackTimer !== null && typeof clearTimeoutFn === 'function') {
+                clearTimeoutFn(fallbackTimer);
+                fallbackTimer = null;
+            }
+            if (doc && typeof doc.removeEventListener === 'function') {
+                doc.removeEventListener('visibilitychange', onVisibilityChange);
+            }
+        };
+
+        const finish = (fromFrame) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            if (!fromFrame && rafId !== null && typeof cancelFrame === 'function') {
+                cancelFrame(rafId);
+            }
+            rafId = null;
+            cleanup();
+            try {
+                callback?.();
+            } finally {
+                resolve(fromFrame);
+            }
+        };
+
+        const onVisibilityChange = () => {
+            if (doc?.hidden) {
+                finish(false);
+            }
+        };
+
+        if (doc && typeof doc.addEventListener === 'function') {
+            doc.addEventListener('visibilitychange', onVisibilityChange);
+        }
+
+        if (typeof scheduleTimeout === 'function' && Number.isFinite(fallbackDelayMs) && fallbackDelayMs > 0) {
+            fallbackTimer = scheduleTimeout(() => finish(false), fallbackDelayMs);
+            if (typeof fallbackTimer?.unref === 'function') {
+                fallbackTimer.unref();
+            }
+        }
+
+        rafId = scheduleFrame(() => finish(true));
+    });
+}

@@ -60,6 +60,7 @@ import {
     getProgressiveObserverAnchorIndex,
     computeReorderedPageUids,
     batchResizeTextareas,
+    runAfterPaintOrWhenHidden,
 } from './lib/world-info-render-helpers.js';
 
 function buildWorldInfoDragHelper(item) {
@@ -2887,10 +2888,9 @@ async function resetWorldInfoTextareaHeights(textareas, { preserveScroll = true 
     const scrollSnapshots = getWorldInfoScrollSnapshots(elements);
     batchResizeTextareas(elements, { supportsFieldSizing: false, extraPx: 3 });
     restoreWorldInfoScrollSnapshots(scrollSnapshots);
-    await new Promise((resolve) => requestAnimationFrame(() => {
+    await runAfterPaintOrWhenHidden(() => {
         restoreWorldInfoScrollSnapshots(scrollSnapshots);
-        resolve();
-    }));
+    });
 }
 
 function getWorldInfoPointerXY(event) {
@@ -10654,7 +10654,7 @@ export async function openWorldInfoEditor(worldName) {
         const rect = element.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0;
     }, 1000, 16, { rejectOnTimeout: false });
-    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await runAfterPaintOrWhenHidden(null);
     selectWorld();
 }
 

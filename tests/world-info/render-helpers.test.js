@@ -13,6 +13,7 @@ import {
     getProgressiveObserverAnchorIndex,
     computeReorderedPageUids,
     batchResizeTextareas,
+    runAfterPaintOrWhenHidden,
 } from '../../public/scripts/lib/world-info-render-helpers.js';
 
 describe('world-info-render-helpers', () => {
@@ -220,6 +221,106 @@ describe('world-info-render-helpers', () => {
                 'write:b:67px',
                 'write:c:41px',
             ]);
+        });
+    });
+
+    describe('runAfterPaintOrWhenHidden', () => {
+        const makeFakeDoc = (initialHidden = false) => {
+            const listeners = new Set();
+            return {
+                hidden: initialHidden,
+                listeners,
+                addEventListener(type, fn) {
+                    if (type === 'visibilitychange') listeners.add(fn);
+                },
+                removeEventListener(type, fn) {
+                    if (type === 'visibilitychange') listeners.delete(fn);
+                },
+                setHidden(next) {
+                    this.hidden = next;
+                    for (const fn of [...listeners]) fn();
+                },
+            };
+        };
+
+        test('resolves immediately without scheduling a frame when document is already hidden', async () => {
+            const doc = makeFakeDoc(true);
+            let scheduled = 0;
+            let ran = 0;
+
+            const fromFrame = await runAfterPaintOrWhenHidden(() => { ran++; }, {
+                doc,
+                scheduleFrame: () => { scheduled++; return 1; },
+                cancelFrame: () => {},
+            });
+
+            expect(fromFrame).toBe(false);
+            expect(scheduled).toBe(0);
+            expect(ran).toBe(0);
+            expect(doc.listeners.size).toBe(0);
+        });
+
+        test('runs callback on animation frame when visible and cleans up listeners', async () => {
+            const doc = makeFakeDoc(false);
+            let frameCb = null;
+            let cancelled = 0;
+            let ran = 0;
+
+            const promise = runAfterPaintOrWhenHidden(() => { ran++; }, {
+                doc,
+                scheduleFrame: (cb) => { frameCb = cb; return 42; },
+                cancelFrame: () => { cancelled++; },
+                fallbackDelayMs: 500,
+            });
+
+            expect(doc.listeners.size).toBe(1);
+            frameCb();
+            await expect(promise).resolves.toBe(true);
+            expect(ran).toBe(1);
+            expect(cancelled).toBe(0);
+            expect(doc.listeners.size).toBe(0);
+        });
+
+        test('cancels pending frame and settles immediately when document transitions to hidden mid-wait', async () => {
+            const doc = makeFakeDoc(false);
+            let frameCb = null;
+            const cancelledIds = [];
+            let ran = 0;
+
+            const promise = runAfterPaintOrWhenHidden(() => { ran++; }, {
+                doc,
+                scheduleFrame: (cb) => { frameCb = cb; return 77; },
+                cancelFrame: (id) => { cancelledIds.push(id); },
+                fallbackDelayMs: 500,
+            });
+
+            doc.setHidden(true);
+            await expect(promise).resolves.toBe(false);
+            expect(cancelledIds).toEqual([77]);
+            expect(ran).toBe(1);
+            expect(doc.listeners.size).toBe(0);
+
+            // Late frame firing after cancellation must not invoke callback again.
+            frameCb();
+            expect(ran).toBe(1);
+        });
+
+        test('falls back and cancels stalled animation frame when WebView pauses rAF without hiding document', async () => {
+            const doc = makeFakeDoc(false);
+            const cancelledIds = [];
+            let ran = 0;
+
+            const fromFrame = await runAfterPaintOrWhenHidden(() => { ran++; }, {
+                doc,
+                scheduleFrame: () => 99,
+                cancelFrame: (id) => { cancelledIds.push(id); },
+                fallbackDelayMs: 15,
+            });
+
+            expect(fromFrame).toBe(false);
+            expect(cancelledIds).toEqual([99]);
+            expect(ran).toBe(1);
+            expect(doc.listeners.size).toBe(0);
         });
     });
 });
