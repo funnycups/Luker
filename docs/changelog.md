@@ -4,6 +4,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ## Unreleased
 
+### Documentation
+
+- Added the [Themes](/features/themes) guide and [Theme Authoring Guide](/development/themes) covering built-in themes, declarative palettes, per-theme font and reading typography overrides, and Custom CSS drafts.
+
 ### Connections & Models
 
 - Fixed attached media being silently dropped across compatible channels, custom proxies, special-character file paths, and multimodal prompt merging, and added warnings when attachments are skipped or fail to load.
@@ -58,6 +62,12 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed custom theme container or card width overrides collapsing, stretching, or failing to apply to docked notifications.
 - Optimized notification dismissal to skip top-bar layout measurements when fading out or clearing the final notification.
+
+### Themes
+
+- Hosted built-in themes read-only with on-demand loading, independent editable copies, same-name user and built-in coexistence, and explicit Custom CSS draft saving with cross-device conflict prompts.
+- Moved the declarative theme palette switcher under User Settings → UI Theme and synchronized per-theme palette selections across devices with user settings.
+- Added per-theme Interface Font, Reading Font, and Reading Typography overrides under User Settings → UI Theme → Reading & Appearance.
 
 ## v2.10.0 (2026-12-01)
 

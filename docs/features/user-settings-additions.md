@@ -21,6 +21,10 @@ The top row adds three troubleshooting controls:
 
 The Logs viewer and the frontend log buffer are described in more detail under [Logging](/features/logging).
 
+## UI Theme
+
+Under **UI Theme**, Luker adds read-only built-in theme hosting with **Create editable copy**, a **Theme palette** selector row for multi-palette themes, a collapsible **Reading & Appearance** panel for per-theme interface font, reading font, and reading typography overrides, and explicit **Custom CSS** draft management. See [Themes](/features/themes) for details.
+
 ## Immersive mode
 
 **Enter immersive mode** hides the interface chrome and goes fullscreen where the browser allows it. It is intended for reading long replies without interface distractions. Exit from the same button, from the on-screen exit control, with `Esc`, or — in the Android app — with the back gesture. Luker remembers whether you were in immersive mode and restores it.
@@ -76,5 +80,5 @@ Two settings matter when generation leaves the foreground.
 - **Arrow key swipes** — enabled by default, shown on desktop only. When turned off, the left and right arrow keys no longer swipe the last reply.
 
 ::: tip Related pages
-[Logging](/features/logging) · [Request Inspector](/improvements/request-inspector) · [Storage Inspector](/features/storage-inspector) · [Sync](/improvements/sync) · [LAN Sync](/improvements/lan-sync) · [S3 Sync](/improvements/s3-sync) · [Other Features](/features/other-features)
+[Themes](/features/themes) · [Logging](/features/logging) · [Request Inspector](/improvements/request-inspector) · [Storage Inspector](/features/storage-inspector) · [Sync](/improvements/sync) · [LAN Sync](/improvements/lan-sync) · [S3 Sync](/improvements/s3-sync) · [Other Features](/features/other-features)
 :::

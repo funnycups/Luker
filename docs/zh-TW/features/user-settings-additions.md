@@ -21,6 +21,10 @@ Luker 保留了 SillyTavern 的**使用者設定**面板原貌，熟悉的設定
 
 日誌檢視器與前端日誌緩衝區的更多細節見[日誌系統](/zh-TW/features/logging)。
 
+## 介面主題
+
+在 **介面主題** 中，Luker 新增了支援**建立可編輯副本**的唯讀內建主題託管、面向多配色主題的**主題配色**切換列、用於依主題獨立調整介面字體、閱讀字體與閱讀排版的**閱讀與外觀**抽屜，以及顯式儲存的**自訂 CSS 樣式**草稿管理。詳見[主題系統](/zh-TW/features/themes)。
+
 ## 沉浸模式
 
 **進入沉浸模式**會隱藏介面裝飾，並在瀏覽器允許的範圍內進入全螢幕，適合在不被介面干擾的情況下閱讀長回覆。退出方式包括：同一個按鈕、螢幕上的退出控制項、`Esc` 鍵，或在 Android 應用中使用返回手勢。Luker 會記住你上次是否處於沉浸模式，並在下次恢復。
@@ -76,5 +80,5 @@ Luker 保留了 SillyTavern 的**使用者設定**面板原貌，熟悉的設定
 - **方向鍵切換回覆** —— 預設開啟，僅桌面版顯示。關閉後左右方向鍵不再切換最後一則回覆。
 
 ::: tip 相關頁面
-[日誌系統](/zh-TW/features/logging) · [請求檢查器](/zh-TW/improvements/request-inspector) · [儲存審查](/zh-TW/features/storage-inspector) · [同步](/zh-TW/improvements/sync) · [區域網路同步](/zh-TW/improvements/lan-sync) · [S3 同步](/zh-TW/improvements/s3-sync) · [其他功能](/zh-TW/features/other-features)
+[主題系統](/zh-TW/features/themes) · [日誌系統](/zh-TW/features/logging) · [請求檢查器](/zh-TW/improvements/request-inspector) · [儲存審查](/zh-TW/features/storage-inspector) · [同步](/zh-TW/improvements/sync) · [區域網路同步](/zh-TW/improvements/lan-sync) · [S3 同步](/zh-TW/improvements/s3-sync) · [其他功能](/zh-TW/features/other-features)
 :::
