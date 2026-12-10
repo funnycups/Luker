@@ -3,6 +3,7 @@
  */
 import './_mocks/luker-zh.js';
 import { describe, test, expect, beforeEach, jest } from '@jest/globals';
+import { attachWorkbench } from '../../_wb-ctx.js';
 
 const invalidateMock = jest.fn();
 const persistCharSchemaMock = jest.fn(async () => true);
@@ -81,6 +82,7 @@ jest.unstable_mockModule('../../../public/scripts/extensions/connection-manager/
 }));
 
 jest.unstable_mockModule('../../../public/scripts/extensions/memory-graph/lens/filter/filter-runtime.js', () => ({
+    FILTER_CHANGED_EVENT: 'memory-lens:tagfilter',
     startTagFilter: startTagFilterMock,
     readFilterSettings: () => ({ enabled: false, active: 'default', presets: [{ id: 'default', name: 'Default', black: '', white: '' }] }),
     writeFilterSettings: () => {},
@@ -151,7 +153,7 @@ describe('lens index registration & source-luker fixes', () => {
 
         const prevCtx = globalThis.Luker.getContext();
         globalThis.Luker = {
-            getContext: () => ({
+            getContext: () => (attachWorkbench({
                 ...prevCtx,
                 extensionSettings: { disabledExtensions },
                 saveSettings: saveSettingsMock,
@@ -182,7 +184,7 @@ describe('lens index registration & source-luker fixes', () => {
                     registerSuggestRuleProvider: (def) => { registeredSuggest.push(def); return () => {}; },
                     registerIterateTarget: (def) => { registeredIterate.push(def); return () => {}; },
                 },
-            }),
+            })),
         };
     });
 

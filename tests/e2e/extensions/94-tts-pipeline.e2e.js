@@ -21,9 +21,13 @@ import {
     awaitMainUI,
     selectCharacterByName,
     sendMessageAndAwaitReply,
-    openExtensionsDrawer,
-    openInlineDrawer,
 } from '../_lib/page.js';
+import {
+    closeWorkbench,
+    openExtensionSettingsCard,
+    setExtensionSettingField,
+    setExtensionSettingMaster,
+} from '../_lib/ui-workbench.js';
 
 let server, mock;
 
@@ -88,23 +92,18 @@ test.describe('#94 — TTS pipeline reaches playback via real .mes_narrate click
             ctx.eventSource.on(ctx.eventTypes.TTS_AUDIO_READY, () => { window.__ttsEvents.audioReady++; });
         });
 
-        // Open Extensions → TTS settings.
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'tts_settings');
+        // Open Workbench -> Extensions -> TTS settings.
+        const ttsCard = await openExtensionSettingsCard(page, 'tts');
 
         // Switch to Stub provider via the REAL dropdown. The change handler
         // calls loadTtsProvider('Stub').
-        const providerSel = page.locator('#tts_provider');
-        await providerSel.waitFor({ state: 'attached', timeout: 10_000 });
-        await providerSel.scrollIntoViewIfNeeded().catch(() => {});
-        await providerSel.selectOption('Stub');
+        await setExtensionSettingField(ttsCard, 'currentProvider', 'Stub');
         // Give the provider switch + voiceMap reset a beat.
         await page.waitForTimeout(800);
 
-        // Enable TTS via REAL checkbox.
-        const enableCb = page.locator('#tts_enabled');
-        await enableCb.scrollIntoViewIfNeeded().catch(() => {});
-        await enableCb.check();
+        // Enable TTS via REAL master switch.
+        await setExtensionSettingMaster(ttsCard, true);
+        await closeWorkbench(page);
 
         // Force-seed voiceMap so onNarrateOneMessage can resolve a voice
         // for the current character. The legitimate UI gesture is to

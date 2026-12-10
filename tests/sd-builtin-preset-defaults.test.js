@@ -3,24 +3,19 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import fs from 'node:fs';
-import path from 'node:path';
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import {
     BUILTIN_PRESET_REFS,
     CURRENT_PRESET_SENTINEL,
 } from '../public/scripts/lib/builtin-presets.js';
+import { attachWorkbench } from './_wb-ctx.js';
 
-const ROOT = path.resolve(process.cwd(), '..');
-const templateHtml = fs.readFileSync(
-    path.join(ROOT, 'public/scripts/extensions/stable-diffusion/illustration-settings.html'),
-    'utf8',
-);
+// The illustration settings are rendered from a schema declaration (no HTML template any more).
+const templateHtml = '';
 
 const mockPresetNames = ['CustomPreset', 'OtherPreset'];
 const savePresetSpy = jest.fn(async () => {});
 const workbenchOpenSpy = jest.fn(async () => ({ opened: true }));
-const saveSettingsCheckedSpy = jest.fn(async () => {});
 const openBuiltinPresetViewerSpy = jest.fn(async (_ref, opts) => {
     opts?.onCopied?.('CopiedPluginOnly');
 });
@@ -188,7 +183,7 @@ function installMinimalJQuery() {
 }
 
 function makeUiContext(overrides = {}) {
-    return {
+    return attachWorkbench({
         translate: (s) => String(s ?? ''),
         connectionProfiles: { list: () => [] },
         getPresetManager: (kind) => (kind === 'openai'
@@ -200,8 +195,8 @@ function makeUiContext(overrides = {}) {
             : null),
         workbench: {
             open: workbenchOpenSpy,
-            saveSettingsChecked: saveSettingsCheckedSpy,
         },
+        saveSettings: jest.fn(async (_delay, opts) => { opts?.onSaved?.(); }),
         extensionSettings: { sd: {} },
         presets: {
             builtins: {
@@ -214,7 +209,7 @@ function makeUiContext(overrides = {}) {
             },
         },
         ...overrides,
-    };
+    });
 }
 
 describe('SD built-in plugin-only preset defaults', () => {
@@ -520,10 +515,13 @@ describe('SD built-in plugin-only preset defaults', () => {
             onEnabledChange: jest.fn(),
         });
 
-        const llmSelect = document.getElementById('sd_illustration_llm_preset');
-        const expLlmSelect = document.getElementById('sd_illustration_exploration_llm_preset');
-        const viewBtn = document.getElementById('sd_illustration_view_builtin_preset');
-        const deriveBtn = document.getElementById('sd_illustration_derive_preset');
+        const block = document.querySelector('#sd_container [data-settings-id]');
+        expect(block).toBeTruthy();
+        const llmSelect = block.querySelector('[data-field-key="preset.llm.llmPresetName"] select');
+        const expLlmSelect = block.querySelector('[data-field-key="preset.explorationLlm.llmPresetName"] select');
+        const button = (text) => [...block.querySelectorAll('.lns-button')].find(b => b.textContent.includes(text)) || null;
+        const viewBtn = button('View built-in plugin-only');
+        const deriveBtn = button('Derive from an existing preset');
         expect(llmSelect).toBeTruthy();
         expect(expLlmSelect).toBeTruthy();
         expect(viewBtn).toBeTruthy();
@@ -539,28 +537,24 @@ describe('SD built-in plugin-only preset defaults', () => {
         expect(expOptions[1]).toEqual({ value: BUILTIN_PRESET_REFS.pluginOnly, label: 'Built-in · plugin-only' });
         expect(expOptions.some(o => o.value === CURRENT_PRESET_SENTINEL && o.label === 'Follow active main preset')).toBe(true);
 
-        const mainCard = document.querySelector('.luker-bsum[data-bsum-id="sd-illustration-main"]');
-        const getMainPresetTok = () => mainCard.querySelector('button[data-bsum-fields="llmPresetName"]');
-        expect(getMainPresetTok().textContent).toBe('DeletedPreset (missing)');
-        expect(getMainPresetTok().classList.contains('is-warn')).toBe(true);
+        const selectedLabel = () => llmSelect.options[llmSelect.selectedIndex]?.textContent;
+        const savedValue = () => settings.presets[0].llm.llmPresetName;
+        expect(selectedLabel()).toBe('DeletedPreset (missing)');
 
         llmSelect.value = '';
         llmSelect.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(getMainPresetTok().textContent).toBe('Default (Built-in plugin-only)');
-        expect(getMainPresetTok().classList.contains('is-warn')).toBe(false);
-        expect(getMainPresetTok().classList.contains('is-active')).toBe(true);
+        expect(savedValue()).toBe('');
+        expect(selectedLabel()).toBe('Default (Built-in plugin-only)');
 
         llmSelect.value = CURRENT_PRESET_SENTINEL;
         llmSelect.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(getMainPresetTok().textContent).toBe('Follow active main preset');
-        expect(getMainPresetTok().classList.contains('is-warn')).toBe(false);
-        expect(getMainPresetTok().classList.contains('is-active')).toBe(true);
+        expect(savedValue()).toBe(CURRENT_PRESET_SENTINEL);
+        expect(selectedLabel()).toBe('Follow active main preset');
 
         llmSelect.value = 'CustomPreset';
         llmSelect.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(getMainPresetTok().textContent).toBe('CustomPreset');
-        expect(getMainPresetTok().classList.contains('is-warn')).toBe(false);
-        expect(getMainPresetTok().classList.contains('is-active')).toBe(true);
+        expect(savedValue()).toBe('CustomPreset');
+        expect(selectedLabel()).toBe('CustomPreset');
 
         viewBtn.click();
         await Promise.resolve();
@@ -574,10 +568,8 @@ describe('SD built-in plugin-only preset defaults', () => {
         await Promise.resolve();
         expect(openPresetDerivationSpy).toHaveBeenCalledWith('jailbreak-only', {
             referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
-            workbench: context.workbench,
+            workbench: expect.objectContaining({ open: workbenchOpenSpy }),
         });
-        expect(document.getElementById('sd_illustration_llm_preset').classList.contains('luker-gpselect-native')).toBe(true);
-        expect(document.getElementById('sd_illustration_exploration_llm_preset').classList.contains('luker-gpselect-native')).toBe(true);
     });
 
     test('initIllustration fresh init preserves active connection profile without seeding active OpenAI RP preset', async () => {
@@ -602,6 +594,7 @@ describe('SD built-in plugin-only preset defaults', () => {
                 }
                 : null),
             extensionSettings: hostExtensionSettings,
+            getExtensionApi: (name) => (name === 'connection-manager' ? { getState: () => ({ selectedProfileId: 'prof_1' }) } : null),
         });
         currentHostContext = context;
         globalThis.Luker = { getContext: () => context };
@@ -620,5 +613,95 @@ describe('SD built-in plugin-only preset defaults', () => {
                 llmPresetName: BUILTIN_PRESET_REFS.pluginOnly,
             });
         }
+    });
+
+    test('initSettingsUi uses readable English two-arg translate fallbacks, mounts live behavior summary cards with chip jump, and rolls back updatedAt on failed resetPrompt', async () => {
+        installMinimalJQuery();
+        const sdContainer = document.createElement('div');
+        sdContainer.id = 'sd_container';
+        const refLabel = document.createElement('label');
+        refLabel.className = 'checkbox_label';
+        const refInput = document.createElement('input');
+        refInput.type = 'checkbox';
+        refInput.id = 'sd_character_reference_enabled';
+        refLabel.appendChild(refInput);
+        sdContainer.appendChild(refLabel);
+        document.body.appendChild(sdContainer);
+
+        const hostBlock = document.createElement('div');
+        hostBlock.id = 'sd_illustration_container';
+        document.body.appendChild(hostBlock);
+
+        hostExtensionSettings.sd = {
+            source: 'google',
+            character_reference_enabled: false,
+            illustration: {
+                enabled: true,
+                autoGenerate: false,
+                initialized: true,
+                currentPresetId: 'p1',
+                presets: [{
+                    id: 'p1',
+                    name: 'Tag style',
+                    updatedAt: 12345,
+                    promptDefaultsInitialized: true,
+                    illustrationPrompt: 'Custom prompt',
+                    studioPrompt: 'Custom studio',
+                    explorationPrompt: 'Custom exploration',
+                    llm: { apiPresetName: '', llmPresetName: '' },
+                    explorationLlm: { apiPresetName: '', llmPresetName: '' },
+                    visualInspection: false,
+                }],
+            },
+        };
+
+        let failSave = false;
+        const context = makeUiContext({
+            extensionSettings: hostExtensionSettings,
+            translate: (fallback, _key) => fallback,
+            saveSettings: async () => {
+                if (failSave) throw new Error('Disk full');
+            },
+            workbench: undefined,
+        });
+        delete context.workbench;
+        currentHostContext = context;
+        globalThis.Luker = { getContext: () => context };
+
+        const { initSettingsUi } = await import('../public/scripts/extensions/stable-diffusion/illustration/settings-ui.js');
+        const handle = await initSettingsUi({
+            settings: hostExtensionSettings.sd.illustration,
+            saveSettings: () => {},
+            context,
+            onEnabledChange: () => {},
+        });
+
+        const block = document.querySelector('#sd_container [data-settings-id]');
+        expect(block).toBeTruthy();
+        expect(block.textContent).not.toContain('sd_illustration_');
+        expect(block.textContent).toContain('Illustrate assistant messages automatically');
+        expect(block.textContent).toContain('Image Studio');
+
+        const mainCard = block.querySelector('.luker-bsum[data-bsum-id="sd-illustration-main"]');
+        const profileCard = block.querySelector('.luker-bsum[data-bsum-id="sd-illustration-profile-agent"]');
+        expect(mainCard).not.toBeNull();
+        expect(profileCard).not.toBeNull();
+
+        const refChip = profileCard.querySelector('button.luker-bsum-tok[data-bsum-fields="characterReferenceEnabled"]');
+        expect(refChip).not.toBeNull();
+        refChip.click();
+        expect(document.activeElement).toBe(refInput);
+
+        failSave = true;
+        const resetBtns = [...block.querySelectorAll('button, [role="button"]')].filter(
+            el => el.textContent.trim() === 'Reset to default',
+        );
+        expect(resetBtns).toHaveLength(3);
+        resetBtns[2].click();
+        await new Promise(r => setTimeout(r, 20));
+        expect(hostExtensionSettings.sd.illustration.presets[0].explorationPrompt).toBe('Custom exploration');
+        expect(hostExtensionSettings.sd.illustration.presets[0].updatedAt).toBe(12345);
+
+        handle?.destroy?.();
     });
 });

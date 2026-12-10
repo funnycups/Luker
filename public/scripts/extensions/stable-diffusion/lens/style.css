@@ -957,3 +957,191 @@
         max-width: 100%;
     }
 }
+
+/* 奶人版「画图预设」主屏 */
+.sdlens-presets {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 18px 20px 24px;
+}
+
+.sdlens-presets-wrap {
+    max-width: 720px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.sdlens-presets-head {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.sdlens-presets-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--lw-ink);
+}
+
+.sdlens-presets-sub {
+    margin: 0;
+    font-size: 13px;
+    color: var(--lw-muted);
+    line-height: 1.5;
+}
+
+.sdlens-presets-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 10px;
+}
+
+.sdlens-preset-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 14px 15px;
+    border-radius: var(--lw-r-md, 10px);
+    border: 1px solid var(--lw-border);
+    background: var(--lw-raised);
+    color: var(--lw-ink);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}
+
+.sdlens-preset-card:hover {
+    border-color: var(--lw-t-sd, var(--lw-accent));
+}
+
+.sdlens-preset-card.is-active {
+    border-color: var(--lw-t-sd, var(--lw-accent));
+    background: color-mix(in srgb, var(--lw-t-sd, var(--lw-accent)) 10%, var(--lw-raised));
+    box-shadow: inset 3px 0 0 var(--lw-t-sd, var(--lw-accent));
+}
+
+.sdlens-preset-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.sdlens-preset-title {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.sdlens-preset-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+
+.sdlens-preset-badge {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--lw-border);
+    font-size: 11px;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+
+.sdlens-preset-badge.is-active {
+    border-color: var(--lw-t-sd, var(--lw-accent));
+    color: var(--lw-t-sd, var(--lw-accent));
+    background: color-mix(in srgb, var(--lw-t-sd, var(--lw-accent)) 14%, var(--lw-raised));
+    font-weight: 600;
+}
+
+.sdlens-preset-badge.is-ok {
+    border-color: color-mix(in srgb, var(--lw-ok, #3ca374) 55%, var(--lw-border));
+    color: var(--lw-ok, #3ca374);
+}
+
+.sdlens-preset-badge.is-warn {
+    border-color: color-mix(in srgb, var(--lw-warn, #d99b26) 60%, var(--lw-border));
+    color: var(--lw-warn, #d99b26);
+}
+
+.sdlens-preset-badge.is-neutral {
+    color: var(--lw-muted);
+}
+
+.sdlens-preset-desc {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--lw-muted);
+    line-height: 1.5;
+}
+
+.sdlens-simple-conn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    border-radius: var(--lw-r-sm, 8px);
+    border: 1px solid var(--lw-border);
+    background: var(--lw-raised);
+    font-size: 13px;
+}
+
+.sdlens-simple-conn.is-ready {
+    border-color: color-mix(in srgb, var(--lw-ok, #3ca374) 45%, var(--lw-border));
+}
+
+.sdlens-simple-conn.is-missing {
+    border-color: color-mix(in srgb, var(--lw-warn, #d99b26) 60%, var(--lw-border));
+    background: color-mix(in srgb, var(--lw-warn, #d99b26) 8%, var(--lw-raised));
+}
+
+.sdlens-simple-conn-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 220px;
+}
+
+.sdlens-simple-cta {
+    display: flex;
+    justify-content: flex-start;
+}
+
+.sdlens-simple-cta .lw-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.sdlens-simple-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding-top: 12px;
+    border-top: 1px dashed var(--lw-border);
+    font-size: 12.5px;
+    color: var(--lw-muted);
+}
+
+@media (max-width: 640px) {
+    .sdlens-presets {
+        padding: 12px 12px 20px;
+    }
+
+    .sdlens-presets-grid {
+        grid-template-columns: 1fr;
+    }
+}

@@ -482,6 +482,22 @@ const serialized = ctx.formatPromptPresetEnvelope(envelope);
 console.log(serialized);
 ```
 
+### getLastItemizedPromptParams
+
+```ts
+getLastItemizedPromptParams(): Promise<Record<string, any> | null>
+```
+
+Returns the computed prompt itemization breakdown (per-section token counts and prompt metadata, matching Luker's Prompt Itemization inspector) for the most recent generation in the current session, or `null` when no itemized prompt has been recorded yet.
+
+```js
+const ctx = Luker.getContext();
+const breakdown = await ctx.getLastItemizedPromptParams();
+if (breakdown) {
+    console.log('World Info tokens:', breakdown.worldInfoStringTokens);
+}
+```
+
 ## Reasoning
 
 Reasoning helpers parse and render the `<thinking>...</thinking>` style blocks emitted by reasoning models (Claude reasoning, DeepSeek-R1, o1, etc.).

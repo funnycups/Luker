@@ -444,7 +444,7 @@ export async function deleteSecret(key, id) {
 
 /**
  * Reads the current state of secrets from the server.
- * @returns {Promise<void>}
+ * @returns {Promise<boolean>} True if the secret state was successfully refreshed.
  */
 export async function readSecretState() {
     try {
@@ -454,7 +454,7 @@ export async function readSecretState() {
         if (hasFullSecretStateShape(primedState)) {
             applySecretState(primedState);
             await checkOpenRouterAuth();
-            return;
+            return true;
         }
 
         const response = await fetch('/api/secrets/read', {
@@ -462,12 +462,23 @@ export async function readSecretState() {
             headers: getRequestHeaders({ omitContentType: true }),
         });
 
-        if (response.ok) {
-            applySecretState(await response.json());
-            await checkOpenRouterAuth();
+        if (!response.ok) {
+            console.error(`Could not read secrets file: HTTP ${response.status}`);
+            return false;
         }
+
+        const nextState = await response.json();
+        if (!nextState || typeof nextState !== 'object' || Array.isArray(nextState)) {
+            console.error('Could not read secrets file: invalid payload shape');
+            return false;
+        }
+
+        applySecretState(nextState);
+        await checkOpenRouterAuth();
+        return true;
     } catch {
         console.error('Could not read secrets file');
+        return false;
     }
 }
 

@@ -5,21 +5,24 @@
 
 import { describe, test, expect } from '@jest/globals';
 
-// Intentionally import workbench modules BEFORE Luker / registerWorkbenchLocaleData exist.
+// Intentionally import workbench modules BEFORE Luker exists.
 delete globalThis.Luker;
 delete globalThis.lukerContext;
 
-const { readLabel, getReadLabels, readsSummary } = await import('../../public/scripts/workbench/model/ask.js');
-const { baseRules } = await import('../../public/scripts/workbench/model/suggest.js');
-const { chips, wsName } = await import('../../public/scripts/workbench/pages/ask.js');
-const { nameMap, formatChangeName } = await import('../../public/scripts/workbench/pages/history.js');
-const { knownRoles, sourceDefs } = await import('../../public/scripts/workbench/pages/settings.js');
-const { toneLabel, getTones } = await import('../../public/scripts/workbench/ui/components.js');
-const { cardUnits } = await import('../../public/scripts/workbench/model/adapters.js');
-const { registerWorkbenchLocaleData } = await import('../../public/scripts/workbench/locale-data.js');
+const { readLabel, getReadLabels, readsSummary } = await import('../../public/scripts/extensions/workbench/model/ask.js');
+const { baseRules } = await import('../../public/scripts/extensions/workbench/model/suggest.js');
+const { chips, wsName } = await import('../../public/scripts/extensions/workbench/pages/ask.js');
+const { nameMap, formatChangeName } = await import('../../public/scripts/extensions/workbench/pages/history.js');
+const { knownRoles, sourceDefs } = await import('../../public/scripts/extensions/workbench/pages/settings.js');
+const { toneLabel, getTones } = await import('../../public/scripts/extensions/workbench/ui/components.js');
+const { cardUnits } = await import('../../public/scripts/extensions/workbench/model/adapters.js');
+const { registerWorkbenchLocaleData } = await import('../../public/scripts/extensions/workbench/locale-data.js');
 
-describe('lazy i18n evaluation after Luker locale registration', () => {
-    test('modules imported before Luker initializes still evaluate translate() lazily once Luker is attached', () => {
+describe('lazy createPluginI18n evaluation after Luker context attachment', () => {
+    test('modules imported before Luker initializes fall back to source text and lazily bind createScopedI18n once Luker is attached', () => {
+        // Before Luker exists, lookups return untranslated English source text without throwing.
+        expect(readLabel('wb_list_requests')).toBe('Request list');
+
         const tables = {};
         registerWorkbenchLocaleData((loc, data) => {
             tables[loc] = { ...(tables[loc] || {}), ...data };
@@ -29,14 +32,26 @@ describe('lazy i18n evaluation after Luker locale registration', () => {
         globalThis.Luker = {
             getContext: () => ({
                 getCurrentLocale: () => 'zh-cn',
-                translate: (text) => {
-                    translatedCalls.push(text);
-                    return `TR:${text}`;
+                translate: (text) => `CORE:${text}`,
+                createScopedI18n: (scopedTables) => {
+                    const translate = (text, key = null) => {
+                        const lookupKey = key || text;
+                        translatedCalls.push(lookupKey);
+                        const own = scopedTables?.['zh-cn']?.[lookupKey];
+                        return `TR:${own || text}`;
+                    };
+                    const format = (template, ...values) => translate(template).replace(/\$\{(\d+)\}/g, (m, i) => (Number(i) < values.length ? String(values[Number(i)] ?? '') : m));
+                    const t = (strings, ...values) => {
+                        const key = strings.reduce((r, s, i) => r + s + (values[i] !== undefined ? `\${${i}}` : ''), '');
+                        return translate(key).replace(/\$\{(\d+)\}/g, (_m, i) => String(values[Number(i)] ?? ''));
+                    };
+                    const has = (k) => Boolean(scopedTables?.['zh-cn'] && Object.hasOwn(scopedTables['zh-cn'], k));
+                    return Object.freeze({ t, translate, format, has });
                 },
             }),
         };
 
-        expect(readLabel('wb_list_requests')).toMatch(/^TR:/);
+        expect(readLabel('wb_list_requests')).toBe('TR:请求列表');
         expect(getReadLabels().wb_read_frontend_logs).toMatch(/^TR:/);
         expect(readsSummary([{ name: 'wb_list_requests' }])).toBe(readLabel('wb_list_requests'));
 

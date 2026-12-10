@@ -197,7 +197,7 @@ async function verifyAbandonedTurn(page, action) {
         if (action === 'applied') {
             rewoundIds = await page.evaluate(async () => {
                 const ctx = window.Luker.getContext();
-                const { sessionBodyNamespace } = await import('/scripts/workbench/model/sessions.js');
+                const { sessionBodyNamespace } = await import('/scripts/extensions/workbench/model/sessions.js');
                 const result = await ctx.getChatState('workbench_sessions');
                 if (result.ok !== true) throw new Error(JSON.stringify(result));
                 const summary = result.state.sessions.find(item => item.kind === 'iterate' && item.ws === 'memory_graph');
@@ -226,7 +226,7 @@ async function verifyAbandonedTurn(page, action) {
     await expect(win.locator('.wb-chg.is-pending')).toHaveCount(2);
     const busState = await page.evaluate(async () => {
         const ctx = window.Luker.getContext();
-        const { sessionBodyNamespace } = await import('/scripts/workbench/model/sessions.js');
+        const { sessionBodyNamespace } = await import('/scripts/extensions/workbench/model/sessions.js');
         const result = await ctx.getChatState('workbench_sessions');
         if (result.ok !== true) throw new Error(JSON.stringify(result));
         const summary = result.state.sessions.find(item => item.kind === 'iterate' && item.ws === 'memory_graph');
@@ -267,7 +267,7 @@ test.describe('#92 — MG graph studio negative paths', () => {
         const prompt = 'Inspect the current chat watchpost without editing it.';
         const readOwnership = () => page.evaluate(async ({ before, after, prompt }) => {
             const ctx = window.Luker.getContext();
-            const { sessionBodyNamespace } = await import('/scripts/workbench/model/sessions.js');
+            const { sessionBodyNamespace } = await import('/scripts/extensions/workbench/model/sessions.js');
             const read = async target => {
                 const result = await ctx.getChatState('workbench_sessions', { target });
                 if (!result.ok) throw new Error(JSON.stringify(result));
@@ -352,7 +352,7 @@ test.describe('#92 — MG graph studio negative paths', () => {
         }
         const readOriginalTurn = () => page.evaluate(async (target) => {
             const ctx = window.Luker.getContext();
-            const { sessionBodyNamespace } = await import('/scripts/workbench/model/sessions.js');
+            const { sessionBodyNamespace } = await import('/scripts/extensions/workbench/model/sessions.js');
             const result = await ctx.getChatState('workbench_sessions', { target });
             if (!result.ok) throw new Error(JSON.stringify(result));
             const summary = result.state.sessions.find(item => item.ws === 'memory_graph');

@@ -10,7 +10,14 @@ import { resolve } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, closeAnyOpenTopSettingsDrawer, openExtensionsDrawer, selectCharacterByName, sendMessageAndAwaitReply } from '../_lib/page.js';
+import { awaitMainUI, closeAnyOpenTopSettingsDrawer, selectCharacterByName, sendMessageAndAwaitReply } from '../_lib/page.js';
+import {
+    closeWorkbench,
+    getExtensionSettingField,
+    openExtensionSettingsCard,
+    setExtensionSettingField,
+    setExtensionSettingMaster,
+} from '../_lib/ui-workbench.js';
 
 function startMockSearxng() {
     const queries = [];
@@ -183,23 +190,11 @@ async function setStreamingViaUi(page, enabled) {
 }
 
 async function enableSearchToolsViaUi(page, searxngBaseUrl) {
-    await openExtensionsDrawer(page);
-    const block = page.locator('#search_tools_settings');
-    await expect(block).toBeVisible({ timeout: 10_000 });
-    const content = block.locator('> .inline-drawer-content');
-    if (!(await content.isVisible())) {
-        await block.locator('> .inline-drawer-toggle').click();
-        await expect(content).toBeVisible({ timeout: 5_000 });
-    }
-    const enabled = page.locator('#search_tools_enabled');
-    if (!(await enabled.isChecked())) {
-        await enabled.check();
-    }
-    const provider = page.locator('#search_tools_provider');
-    if ((await provider.inputValue()) !== 'searxng') {
-        await provider.selectOption('searxng');
-    }
-    const baseUrlInput = page.locator('#search_tools_field_baseUrl');
+    const searchCard = await openExtensionSettingsCard(page, 'search-tools');
+    await setExtensionSettingMaster(searchCard, true);
+    await setExtensionSettingField(searchCard, 'provider', 'searxng');
+    const baseUrlField = await getExtensionSettingField(searchCard, 'providers.searxng.baseUrl', { groupId: 'engine' });
+    const baseUrlInput = baseUrlField.locator('input').first();
     await expect(baseUrlInput).toBeVisible({ timeout: 5_000 });
     if ((await baseUrlInput.inputValue()) !== searxngBaseUrl) {
         const savedPromise = page.waitForResponse(
@@ -222,7 +217,7 @@ async function enableSearchToolsViaUi(page, searxngBaseUrl) {
         provider: 'searxng',
         baseUrl: searxngBaseUrl,
     });
-    await closeAnyOpenTopSettingsDrawer(page);
+    await closeWorkbench(page);
 }
 
 test.afterAll(async () => {

@@ -8,6 +8,9 @@ import {
     awaitMainUI, openExtensionsDrawer, openInlineDrawer, closeAnyOpenTopSettingsDrawer,
     selectCharacterByName, sendMessageAndAwaitReply, swipeRightOnLatest, connectViaApiDrawer,
 } from '../_lib/page.js';
+import {
+    closeWorkbench, openExtensionSettingsCard, setExtensionSettingField, setExtensionSettingMaster,
+} from '../_lib/ui-workbench.js';
 import { startSdWebUiMock } from '../_lib/sdMock.js';
 
 const MAIN_REPLY = '*Ash sets the brass spyglass on the chart and studies the reef.*';
@@ -123,12 +126,11 @@ test.describe('illustration actions', () => {
         await connectViaApiDrawer(page);
         await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
 
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await page.locator('#sd_illustration_enabled').check();
-        await page.locator('#sd_illustration_auto_generate').check();
+        const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        await setExtensionSettingMaster(sdCard, true);
+        await setExtensionSettingField(sdCard, 'autoGenerate', true);
         await page.waitForTimeout(1500);
-        await closeAnyOpenTopSettingsDrawer(page);
+        await closeWorkbench(page);
 
         await sendMessageAndAwaitReply(page, 'Show me the chart.');
         await page.waitForFunction(() => {
@@ -275,12 +277,11 @@ test.describe('illustration actions', () => {
         await connectViaApiDrawer(page);
         await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
 
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await page.locator('#sd_illustration_enabled').check();
-        await page.locator('#sd_illustration_auto_generate').check();
+        const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        await setExtensionSettingMaster(sdCard, true);
+        await setExtensionSettingField(sdCard, 'autoGenerate', true);
         await page.waitForTimeout(1000);
-        await closeAnyOpenTopSettingsDrawer(page);
+        await closeWorkbench(page);
 
         await sendMessageAndAwaitReply(page, 'Show me the chart again.');
         await page.waitForFunction(() => {
@@ -299,10 +300,9 @@ test.describe('illustration actions', () => {
             ).toBeGreaterThan(txt2imgBefore);
 
             // Disable auto-generate through the real UI so the new swipe does not trigger a new illustration.
-            await openExtensionsDrawer(page);
-            await openInlineDrawer(page, 'sd_illustration_container');
-            await page.locator('#sd_illustration_auto_generate').uncheck();
-            await closeAnyOpenTopSettingsDrawer(page);
+            const sdCardForSwipe = await openExtensionSettingsCard(page, 'stable-diffusion');
+            await setExtensionSettingField(sdCardForSwipe, 'autoGenerate', false);
+            await closeWorkbench(page);
             await swipeRightOnLatest(page);
         } finally {
             sdMock.setTxt2imgDelayMs(0);
@@ -332,12 +332,11 @@ test.describe('illustration actions', () => {
         await connectViaApiDrawer(page);
         await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
 
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await page.locator('#sd_illustration_enabled').check();
-        await page.locator('#sd_illustration_auto_generate').uncheck();
+        const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        await setExtensionSettingMaster(sdCard, true);
+        await setExtensionSettingField(sdCard, 'autoGenerate', false);
         await page.waitForTimeout(800);
-        await closeAnyOpenTopSettingsDrawer(page);
+        await closeWorkbench(page);
         await sendMessageAndAwaitReply(page, 'Show me the chart.');
 
         const clickGenerate = async () => {
@@ -385,17 +384,15 @@ test.describe('illustration actions', () => {
         await connectViaApiDrawer(page);
         await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
 
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await page.locator('#sd_illustration_enabled').check();
-        await page.locator('#sd_illustration_auto_generate').check();
-        await page.locator('#sd_illustration_max_concurrent').fill('2');
-        await page.locator('#sd_illustration_max_concurrent').press('Tab');
+        const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        await setExtensionSettingMaster(sdCard, true);
+        await setExtensionSettingField(sdCard, 'autoGenerate', true);
+        await setExtensionSettingField(sdCard, 'maxConcurrentGenerations', '2', { groupId: 'queue' });
         await expect.poll(
             () => page.evaluate(() => window.Luker.getContext().extensionSettings.sd.illustration.maxConcurrentGenerations),
             { timeout: 5000 },
         ).toBe(2);
-        await closeAnyOpenTopSettingsDrawer(page);
+        await closeWorkbench(page);
 
         await sendMessageAndAwaitReply(page, 'Two prompts');
         await page.waitForFunction(() => {

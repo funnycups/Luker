@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { test, expect, beforeAll } from '@jest/globals';
-import { defaultBox, clampBox, compactDefaultBox, clampCompactBox, maxBox, isCompactWidth, parseSavedBox, clampPill, MIN_W, MIN_COMPACT_W } from '../../public/scripts/workbench/model/geometry.js';
+import { defaultBox, clampBox, compactDefaultBox, clampCompactBox, maxBox, isCompactWidth, parseSavedBox, clampPill, MIN_W, MIN_COMPACT_W } from '../../public/scripts/extensions/workbench/model/geometry.js';
 import { formatTokens, relativeTime, formatDuration } from '../../public/scripts/lens-shared/util.js';
 import { registerLensSharedLocaleData } from '../../public/scripts/lens-shared/locale-data.js';
-import { registerWorkbenchLocaleData } from '../../public/scripts/workbench/locale-data.js';
+import { registerWorkbenchLocaleData } from '../../public/scripts/extensions/workbench/locale-data.js';
 
 const zhTable = {
     'just now': '刚刚',

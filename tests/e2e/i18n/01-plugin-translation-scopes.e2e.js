@@ -24,16 +24,22 @@
 // `npm run lint:i18n` checks statically.
 
 import { test, expect } from '../../harness/playwright.js';
-import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, openExtensionsDrawer, closeExtensionsDrawer, selectCharacterByName } from '../_lib/page.js';
+import { awaitMainUI, openExtensionsDrawer, selectCharacterByName } from '../_lib/page.js';
 import { openIterStudio, sendIterPrompt, closeIterStudio } from '../_lib/ui-iter-studio.js';
 import { normalizeIterStudioSettings } from '../preset/_helpers.js';
-import { closeWorkbench, openMemoryWorkspace, openOrchWorkspace, setOrchMode } from '../_lib/ui-workbench.js';
+import {
+    closeWorkbench,
+    openExtensionSettingsCard,
+    openMemoryWorkspace,
+    openOrchWorkspace,
+    setExtensionSettingField,
+    setOrchMode,
+} from '../_lib/ui-workbench.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 const ITERATION_PLUGINS = [
@@ -75,6 +81,12 @@ function tableValue(owner, locale, key) {
 function scopedTableValue(owner, key) {
     const value = tableValue(owner, 'zh-cn', key);
     expect(value, `${owner} zh-cn table must define ${JSON.stringify(key)}`).toBeTruthy();
+    return value;
+}
+
+function workbenchTableValue(key) {
+    const value = tableValue('workbench', 'zh-cn', key);
+    expect(value, `workbench zh-cn table must define ${JSON.stringify(key)}`).toBeTruthy();
     return value;
 }
 
@@ -219,16 +231,12 @@ async function prepareSinglePlugin(page, server, plugin, { alsoDisable = [] } = 
 }
 
 async function enablePreRequestAgent(page) {
-    await openExtensionsDrawer(page);
-    await page.locator('#search_tools_settings').waitFor({ state: 'attached', timeout: 10_000 });
-    await page.locator('#search_tools_settings .inline-drawer-toggle').first().click();
-    await page.locator('#search_tools_settings .inline-drawer-content').first().waitFor({ state: 'visible' });
-    await page.locator('#search_tools_agent_api_preset_name').selectOption('');
-    await selectGroupedPresetOption(page, page.locator('#search_tools_agent_preset_name'), '');
-    const checkbox = page.locator('#search_tools_pre_request_enabled');
-    await checkbox.check();
-    await expect(checkbox).toBeChecked();
-    await closeExtensionsDrawer(page);
+    const searchCard = await openExtensionSettingsCard(page, 'search-tools');
+    const preReqSw = await setExtensionSettingField(searchCard, 'preRequestEnabled', true);
+    await expect(preReqSw).toHaveAttribute('aria-checked', 'true');
+    await setExtensionSettingField(searchCard, 'agentApiPresetName', '', { groupId: 'agent' });
+    await setExtensionSettingField(searchCard, 'agentPresetName', '', { groupId: 'agent' });
+    await closeWorkbench(page);
 }
 
 test.describe('i18n — zh-cn translations per plugin configuration', () => {
@@ -300,7 +308,7 @@ test.describe('i18n — zh-cn translations per plugin configuration', () => {
             await sendIterPrompt(page, 'mg', 'Add a node type for the watchpost tide ledger.');
             const studio = page.locator('.wbench .wb-win');
             await expect(studio.locator('.wb-chg.is-pending .wb-chg-foot button.is-primary')).toHaveText(
-                scopedTableValue('core:workbench/locale-data', 'Apply selected (${0})').replace('${0}', '2'));
+                workbenchTableValue('Apply selected (${0})').replace('${0}', '2'));
             await closeIterStudio(page);
 
             const missed = await collectDynamicMisses(page);
@@ -327,7 +335,7 @@ test.describe('i18n — zh-cn translations per plugin configuration', () => {
             await sendIterPrompt(page, 'cpa', 'Lower the temperature a little for the long watch scenes.');
             const studio = page.locator('.wbench .wb-win');
             await expect(studio.locator('.wb-chg.is-pending .wb-chg-foot button.is-primary')).toHaveText(
-                scopedTableValue('core:workbench/locale-data', 'Apply selected (${0})').replace('${0}', '1'));
+                workbenchTableValue('Apply selected (${0})').replace('${0}', '1'));
             await closeIterStudio(page);
 
             const missed = await collectDynamicMisses(page);

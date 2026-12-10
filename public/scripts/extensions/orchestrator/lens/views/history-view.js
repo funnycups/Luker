@@ -7,7 +7,7 @@ import { h, clear, put, formatTime, truncate } from '../../../../lens-shared/uti
 import { icon } from '../icons.js';
 import { i18n, i18nFormat, statusLabel, modeInfo } from '../i18n.js';
 import { buildRunView, displayStatus, formatDuration, formatTokens } from '../model/run.js';
-import { emptyState, segmented, button } from '../ui/components.js';
+import { emptyState, segmented, button, confirmDialog } from '../ui/components.js';
 import { agentAvatar } from './flow-view.js';
 
 const ANCHOR_PAGE_SIZE = 50; // cap-ok: initial viewport pagination size with explicit Load more button
@@ -27,6 +27,7 @@ export function createHistoryView(app) {
     const el = h('section', { class: 'ol-history', 'aria-label': i18n('History') });
     let scope = 'chat';
     let anchorLimit = ANCHOR_PAGE_SIZE;
+    let clearing = false;
 
     function runRow(raw) {
         const view = buildRunView(raw, []);
@@ -86,11 +87,26 @@ export function createHistoryView(app) {
                 h('p', { class: 'ol-history-hint', text: i18n('Orchestra Lens keeps the recent run processes (only in this browser).') })),
             h('span', { class: 'ol-spacer' }),
             segmented([{ value: 'chat', label: i18n('Current chat') }, { value: 'all', label: i18n('All chats') }], scope, (value) => { scope = value; anchorLimit = ANCHOR_PAGE_SIZE; render(); }, { className: 'ol-seg-sm' }),
-            items.length ? button(i18n('Clear records'), () => {
-                if (!globalThis.confirm?.(i18n('Clear the run records of this chat?'))) return;
-                const keys = new Set(items.map(item => app.runKey(item)));
-                app.recorder.removeWhere(item => keys.has(app.runKey(item)));
-                render();
+            items.length ? button(i18n('Clear records'), async () => {
+                if (clearing) return;
+                clearing = true;
+                try {
+                    const ok = await confirmDialog(el.closest('.olens, .wbench') || document.body, {
+                        title: i18n('Clear records'),
+                        message: scope === 'all'
+                            ? i18n('Clear the run records across all chats?')
+                            : i18n('Clear the run records of this chat?'),
+                        okLabel: i18n('Clear'),
+                        cancelLabel: i18n('Cancel'),
+                        danger: true,
+                    });
+                    if (!ok) return;
+                    const keys = new Set(items.map(item => app.runKey(item)));
+                    app.recorder.removeWhere(item => keys.has(app.runKey(item)));
+                    render();
+                } finally {
+                    clearing = false;
+                }
             }, { className: 'ol-btn-sm ol-btn-ghost', iconName: 'trash' }) : null));
 
         const body = h('div', { class: 'ol-history-body' });

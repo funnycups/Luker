@@ -3,7 +3,7 @@
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { compare, applyPatch } from '../../public/scripts/util/fast-json-patch.js';
 import { createSettingsSaveCoordinator, createSettingsSnapshotStore } from '../../public/scripts/lib/settings-save-coordinator.js';
-import { saveSettingsChecked } from '../../public/scripts/workbench/model/patch.js';
+import { saveSettingsChecked } from '../../public/scripts/lens-shared/model/patch.js';
 
 describe('settings-save-coordinator saveSettings onSaved ack chain', () => {
     let origFetch;

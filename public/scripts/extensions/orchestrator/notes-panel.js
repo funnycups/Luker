@@ -16,14 +16,13 @@
  * switching chats would leave the panel rendering the previous chat's
  * floor state until reload.
  *
- * UX note: `window.prompt` / `window.confirm` are placeholders for the
- * close-reason input and delete confirmation. A SillyTavern
- * Popup-based UX can replace these later without touching this module's
- * floor-state plumbing.
+ * Uses shared `promptDialog` and `confirmDialog` from `lens-shared/ui.js` for
+ * cancel-safe closure reason input and permanent delete confirmation.
  */
 
 import { renderNotesPanelTemplate } from './ui-templates.js';
 import { escapeHtml } from '../../lib/html-escape.js';
+import { confirmDialog, promptDialog } from '../../lens-shared/ui.js';
 import { attachNotesFloorState, onNotesChanged } from './loop-runtime.js';
 import { i18n as t } from './i18n.js';
 
@@ -149,28 +148,55 @@ export async function mountNotesPanel(host, context) {
         }
     }
 
+    let dialogBusy = false;
+
+    function restorePanelFocusIfLost() {
+        const doc = host.ownerDocument || document;
+        if (!doc.activeElement || doc.activeElement === doc.body) {
+            const activeTabBtn = host.querySelector('.luker-notes-tab.is-active') || host.querySelector('.luker-notes-tab');
+            if (typeof activeTabBtn?.focus === 'function') {
+                activeTabBtn.focus({ preventScroll: true });
+            }
+        }
+    }
+
     async function handleRowAction(ev, entry) {
         const btn = ev.target.closest('[data-action]');
         if (!btn) return;
         ev.stopPropagation();
         const action = btn.dataset.action;
         if (!fs) return;
+        const dialogHost = btn.closest('.olens, .wbench') || host.ownerDocument?.body || document.body;
         if (action === 'close') {
-            const reason = (window.prompt(t('Closure reason (optional)')) || '').trim();
-            const r = await fs.updateStatusById(entry.id, 'closed', reason);
-            if (r && r.ok === false) {
-                if (r.reason) {
-                    // Write rejection — surface to the user so the click doesn't
-                    // appear to no-op silently.
-                    toastReasonForUser(t('Close'), r);
-                } else {
-                    // Reducer no-op (not_found / already_closed) — the row
-                    // probably went stale (chat switch, sibling write). Log so
-                    // devs can see it; the re-render below restores the view.
-                    console.debug(`[${MODULE_NAME}/notes] close no-op: ${r.error || 'unknown'}`);
+            if (dialogBusy) return;
+            dialogBusy = true;
+            try {
+                const raw = await promptDialog(dialogHost, {
+                    title: t('Close note'),
+                    placeholder: t('Closure reason (optional)'),
+                    okLabel: t('Close'),
+                    cancelLabel: t('Cancel'),
+                });
+                if (raw === null) return;
+                const reason = raw.trim();
+                const r = await fs.updateStatusById(entry.id, 'closed', reason);
+                if (r && r.ok === false) {
+                    if (r.reason) {
+                        // Write rejection — surface to the user so the click doesn't
+                        // appear to no-op silently.
+                        toastReasonForUser(t('Close'), r);
+                    } else {
+                        // Reducer no-op (not_found / already_closed) — the row
+                        // probably went stale (chat switch, sibling write). Log so
+                        // devs can see it; the re-render below restores the view.
+                        console.debug(`[${MODULE_NAME}/notes] close no-op: ${r.error || 'unknown'}`);
+                    }
                 }
+                await rerender();
+            } finally {
+                dialogBusy = false;
+                restorePanelFocusIfLost();
             }
-            await rerender();
         } else if (action === 'edit') {
             const row = btn.closest('.luker-notes-row');
             const textEl = row.querySelector('.luker-notes-row__text');
@@ -193,19 +219,33 @@ export async function mountNotesPanel(host, context) {
                 textEl.focus();
             }
         } else if (action === 'delete') {
-            if (!window.confirm(t('Confirm delete (permanent)?'))) return;
-            const r = await fs.deleteByIds([entry.id]);
-            // deleteByIds either returns the {removed, missing} manifest on
-            // success OR the {ok:false, reason, hint} envelope on a write
-            // rejection of a real delete. The envelope is the only failure
-            // shape; an empty `removed` with a non-empty `missing` is a
-            // stale-row no-op (the row vanished between render and click).
-            if (r && r.ok === false && r.reason) {
-                toastReasonForUser(t('Delete'), r);
-            } else if (r && Array.isArray(r.missing) && r.missing.length > 0 && (!r.removed || r.removed.length === 0)) {
-                console.debug(`[${MODULE_NAME}/notes] delete no-op: id missing`);
+            if (dialogBusy) return;
+            dialogBusy = true;
+            try {
+                const ok = await confirmDialog(dialogHost, {
+                    title: t('Delete'),
+                    message: t('Confirm delete (permanent)?'),
+                    okLabel: t('Delete'),
+                    cancelLabel: t('Cancel'),
+                    danger: true,
+                });
+                if (!ok) return;
+                const r = await fs.deleteByIds([entry.id]);
+                // deleteByIds either returns the {removed, missing} manifest on
+                // success OR the {ok:false, reason, hint} envelope on a write
+                // rejection of a real delete. The envelope is the only failure
+                // shape; an empty `removed` with a non-empty `missing` is a
+                // stale-row no-op (the row vanished between render and click).
+                if (r && r.ok === false && r.reason) {
+                    toastReasonForUser(t('Delete'), r);
+                } else if (r && Array.isArray(r.missing) && r.missing.length > 0 && (!r.removed || r.removed.length === 0)) {
+                    console.debug(`[${MODULE_NAME}/notes] delete no-op: id missing`);
+                }
+                await rerender();
+            } finally {
+                dialogBusy = false;
+                restorePanelFocusIfLost();
             }
-            await rerender();
         }
     }
 

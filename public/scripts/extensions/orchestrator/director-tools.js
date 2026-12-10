@@ -35,7 +35,7 @@
 
 import { FINALIZE_TOOL_SCHEMA, getEnabledToolSchemas, resolveToolSource } from './loop-tools.js';
 import { resolveAgentToolFlags } from './persistence.js';
-import { resolveCardFirstPresetName, resolveModeAwarePromptPreset } from './agent-preset-resolver.js';
+import { resolveCardFirstPresetName, resolveModeAwarePromptPreset, resolveOrchestratorTaskAi } from './agent-preset-resolver.js';
 import {
     appendText,
     applyPatch,
@@ -64,26 +64,22 @@ async function loadSkillResolution() {
 }
 
 /**
- * Resolve the connection-profile name for a director sub-agent: per-spec
- * setting wins; falls back to the orchestrator's global LLM-node setting
- * (`settings.llmNodeApiPresetName`). Card-first — an embedded card
- * preset with the same name overrides a same-named local global preset,
- * matching the orchestrator's card-first binding rule shared with the
- * loop / agenda / spec modes.
- * Delegates to `resolveCardFirstPresetName` so all orchestrator modes
- * share one resolution path; kept as a local string-returning wrapper
- * because callers feed the result into `runDispatchInternal` which
- * threads it straight into `generateTask({apiPresetName, llmPresetName})`.
- * `resolveByName` + character are pulled from the ctx layer lazily so
- * this module stays Jest-clean.
+ * 解析导演子代理的连接配置名：
+ * 子代理属于侦察/审校/整理类后台任务，按 `role: 'auxiliary'` 接入 `resolveTaskAi`，
+ * 依次采用子代理显式配置 → 编排全局默认 → 全局后台打杂模型，并按角色卡优先解析。
  */
 function resolveAgentApiPresetName(settings, agentConfig) {
     const ctx = (typeof Luker !== 'undefined') ? Luker.getContext() : null;
     const character = ctx?.characters?.[ctx?.characterId] ?? null;
     const resolveByName = ctx?.character?.presets?.resolveByName;
+    const routed = resolveOrchestratorTaskAi(ctx, {
+        role: 'auxiliary',
+        ownConnection: agentConfig?.apiPresetName,
+        pluginConnection: settings?.llmNodeApiPresetName,
+    });
     const resolved = resolveCardFirstPresetName({
-        explicitName: agentConfig?.apiPresetName,
-        fallbackName: settings?.llmNodeApiPresetName,
+        explicitName: routed?.apiPresetName,
+        fallbackName: '',
         character,
         resolveByName,
     });
@@ -91,18 +87,20 @@ function resolveAgentApiPresetName(settings, agentConfig) {
 }
 
 /**
- * Mirror of `resolveAgentApiPresetName` for chat-completion prompt
- * presets. Per-spec setting wins; falls back to
- * `settings.llmNodePresetName`. Mode-aware and card-first via
- * `resolveModeAwarePromptPreset`.
+ * 解析导演子代理的对话补全预设名：
+ * 依次采用子代理显式配置 → 编排全局 `llmNodePresetName` → 全局后台预设 `auxiliaryPreset`，
+ * 均留空时默认回退至 `luker:builtin:agent-director`（支持 `luker:current-preset` 哨兵）。
  */
 function resolveAgentPromptPresetName(settings, agentConfig) {
     const ctx = (typeof Luker !== 'undefined') ? Luker.getContext() : null;
     const character = ctx?.characters?.[ctx?.characterId] ?? null;
     const resolveByName = ctx?.character?.presets?.resolveByName;
+    const cm = ctx?.getExtensionApi?.('connection-manager')?.getState?.();
+    const auxPreset = String(cm?.auxiliaryPreset || '').trim();
+    const fallbackName = String(settings?.llmNodePresetName || '').trim() || auxPreset;
     const resolved = resolveModeAwarePromptPreset({
         explicitName: agentConfig?.promptPresetName,
-        fallbackName: settings?.llmNodePresetName,
+        fallbackName,
         mode: 'director',
         character,
         resolveByName,

@@ -1,41 +1,41 @@
 # 工作台 API
 
-`context.workbench` 暴露 Luker 统一工作台的注册表与导航运行时。扩展可以通过它注册嵌入式工作区、AI 迭代目标、问答只读数据源与本地建议规则，无需直接导入工作台内部文件或跨插件耦合。
+工作台是内置扩展（`public/scripts/extensions/workbench/`，`loading_order: 0`），通过 `registerExtensionApi('workbench', api)` 发布公开且冻结的接口（`apiVersion: 1`）。其他扩展借助它注册设置界面、嵌入式工作区、AI 迭代目标、问答数据源和本地建议规则，无需导入工作台内部文件，也不必互相依赖。Luker 核心不内置工作台命名空间，扩展一律通过扩展 API 注册表访问工作台。
 
 仓库内参考实现：
 
-- `public/scripts/extensions/memory-graph/lens/index.js` —— 工作区（`'memory'`）、AskProvider、SuggestRuleProvider，以及 `'memory'` / `'memory_graph'` 迭代目标
-- `public/scripts/extensions/orchestrator/lens/index.js` —— 工作区（`'orch'`）、AskProvider、SuggestRuleProvider，以及 `'orch'` 迭代目标
-- `public/scripts/extensions/stable-diffusion/lens/index.js` —— 工作区（`'sd'`）、AskProvider、SuggestRuleProvider，以及 `'sd'` 迭代目标
-- `public/scripts/workbench/targets/{preset,card,world}.js` —— 内置 `'preset'`、`'card'` 与 `'world'` 迭代目标
+- `public/scripts/extensions/memory-graph/settings-def.js`、`orchestrator/settings-def.js` — 完整的 `registerSettings` 声明，含 `store`、`status`、`describe`
+- `public/scripts/extensions/memory-graph/lens/index.js` — 工作区（`'memory'`）、问答数据源、建议规则与迭代目标
+- `public/scripts/extensions/orchestrator/lens/index.js` — 工作区（`'orch'`）、问答数据源、建议规则与迭代目标
+- `public/scripts/extensions/stable-diffusion/lens/index.js` — 工作区（`'sd'`）、问答数据源、建议规则与迭代目标
+- `public/scripts/extensions/workbench/targets/{preset,card,world}.js` — 内置 `'preset'`、`'card'`、`'world'` 迭代目标
 
-## 三层 API 暴露
+## 获取接口
+
+访问工作台的唯一方式是扩展 API 注册表，不要导入工作台目录里的文件。
 
 ```js
-// Layer 1 —— 直接 ESM import（仓库内扩展）
-import {
-    registerWorkspace,
-    registerIterateTarget,
-    registerAskProvider,
-    registerSuggestRuleProvider,
-    open,
-} from '/scripts/workbench/registry.js';
-
-// Layer 2 —— lukerContext 属性
-const { registerWorkspace, open } = lukerContext.workbench;
-
-// Layer 3 —— Luker.getContext()（第三方扩展）
-const { registerWorkspace, registerIterateTarget, open } = Luker.getContext().workbench;
+const wb = Luker.getContext().getExtensionApi?.('workbench') ?? null;
+if (wb) {
+    wb.registerWorkspace({ id: 'my-ext', title: 'My Workspace', mount() { /* ... */ } });
+}
 ```
 
-所有 `register*` 方法均与加载顺序无关，并按 `id` 幂等（重复注册相同 `id` 会替换旧定义并保留排序槽位），返回值均为带唯一令牌校验的 `unregister()` 清理函数。
+- 工作台未安装或被禁用时，`getExtensionApi('workbench')` 返回 `undefined` / `null`。务必使用可选链并保留回退（见[回退约定](#回退约定)）。
+- 返回对象已冻结。`wb.apiVersion` 为 `1`；`wb.settingsApiVersion` 是它能理解的设置声明的最高版本。后续版本只会新增成员，已有成员行为不变。
+- 工作台最先激活（`loading_order: 0`），其他扩展执行 `activate` 时它的 API 已就绪。
+- Luker 自带扩展可使用 `public/scripts/lens-shared/workbench-api.js` 中的 `getWorkbenchApi(ctx, minApiVersion = 1)`；接口缺失或版本低于 `minApiVersion` 时返回 `null`。
+
+所有 `register*` 方法与调用顺序无关，并按 `id` 幂等（用同一 `id` 重新注册会替换旧定义，保留原排序位置）；`registerSettings` 例外，它会拒绝重复的 `id`。工作区、迭代目标、问答数据源、建议规则的注册都返回 `unregister()` 清理函数。
 
 ## 打开与导航
 
 ```ts
-workbench.open(opts?: {
-    page?: 'home' | 'ask' | 'ai' | 'hist' | 'settings' | `ws:${string}`;
+wb.open(opts?: {
+    page?: 'home' | 'ask' | 'ai' | 'hist' | 'plugins' | 'settings' | `ws:${string}`;
     ws?: string;       // 工作区 id（导航到 ws:<id>），或在 page === 'ai' 时指定迭代目标 id
+    settings?: string; // 打开 page: 'plugins' 时自动展开并滚动定位的扩展设置声明 id
+    chrome?: 'full' | 'focused'; // 窗口外观模式（'focused' 在单个工作区或 AI 视图下隐藏左侧栏）
     subview?: string;  // 工作区子视图，例如 'run'、'graph'、'schema'
     runKey?: string;   // 例如 'orchestrator:<runId>'，跳转到特定运行记录
     scope?: string;    // 例如 'global' | 'character' | 'preset' | 'chat'
@@ -44,9 +44,11 @@ workbench.open(opts?: {
     onCancelWithoutApply?: () => void | Promise<void>;
     draft?: string;    // 打开 page: 'ai' 时预填的输入框文本
 }): Promise<WorkbenchHandle | null>
+
+wb.collapse(): boolean
 ```
 
-在工作台 UI 挂载完成前发起的 `open()` 会自动排队，待启动时 `setOpenHandler` 就绪后依次执行。
+在工作台 UI 挂载完成前发起的 `open()` 会自动排队，待启动时 `setOpenHandler` 就绪后依次执行。`wb.collapse()` 在工作台窗口已打开时将其收起并返回 `true`（若已收起或尚未挂载则返回 `false`）。
 
 `scopeOwner` 用于绑定 AI 迭代的角色身份。角色身份变化时，工作台停止自动请求，提示目标变化，并执行取消清理。
 
@@ -57,7 +59,7 @@ workbench.open(opts?: {
 `registerWorkspace(def)` 在工作台左侧栏核心页面下方新增一个工作区标签页。
 
 ```js
-const unregister = Luker.getContext().workbench.registerWorkspace({
+const unregister = wb.registerWorkspace({
     id: 'my-ext',
     title: 'My Workspace',
     icon: 'mark',        // 工作台内置图标名或 DOM 节点
@@ -120,7 +122,7 @@ const unregister = Luker.getContext().workbench.registerWorkspace({
 `registerAskProvider(def)` 向**总览**与**问问**提供插件的状态快照、概览卡片与只读工具：
 
 ```js
-const unregister = Luker.getContext().workbench.registerAskProvider({
+const unregister = wb.registerAskProvider({
     id: 'my-ext',
     label: 'My Extension',
     tone: 'other',
@@ -175,7 +177,7 @@ const unregister = Luker.getContext().workbench.registerAskProvider({
 `registerSuggestRuleProvider(def)` 注册在**总览**展示、且可在**设置 → 小建议**中开关的零 AI 本地规则检查：
 
 ```js
-const unregister = Luker.getContext().workbench.registerSuggestRuleProvider({
+const unregister = wb.registerSuggestRuleProvider({
     id: 'my-ext',
     tone: 'other',
     rules: [
@@ -210,11 +212,185 @@ const unregister = Luker.getContext().workbench.registerSuggestRuleProvider({
 - `{ kind: 'setHorizon', label, value, primary? }` —— 调整记忆图常驻注入最大回溯楼层数
 - `{ label, run: async (app) => { ... }, primary? }` —— 执行接收工作台 `app` 句柄的自定义异步回调
 
-## 查询与订阅
+## 注册设置界面
 
-- `workbench.getWorkspaces({ enabledOnly? })`
-- `workbench.getIterateTargets()`
-- `workbench.getAskProviders()`
-- `workbench.getSuggestRuleProviders()`
-- `workbench.subscribe(listener)` —— 注册表变更时触发，返回 `unsubscribe()`
-- `workbench.saveSettingsChecked(ctx)` —— 刷新保存设置，失败时抛出带类型的错误
+`registerSettings(def)` 把扩展的一份设置声明放进工作台的**扩展设置**页（`page: 'plugins'`）。一份声明、两套渲染器：工作台用自己的组件渲染，`lens-shared/settings-schema/native.js` 在 Luker 原生扩展抽屉里渲染同一份声明。两边共用同一套校验、状态和显隐逻辑。
+
+```js
+const handle = wb.registerSettings({
+    apiVersion: 1,
+    id: 'my_ext',
+    title: 'My Extension',
+    store: { get, set, subscribe },
+    groups: [{ id: 'basic', title: 'Basics', fields: [{ key: 'enabled', type: 'toggle', label: 'Enable' }] }],
+});
+// handle: { id, unregister(), refresh(), open(opts?) }  or  null
+```
+
+`registerSettings` 不会抛异常，出现以下情况返回 `null`：
+
+- 声明不是对象，`apiVersion` 缺失、不是正整数，或高于 `wb.settingsApiVersion`；
+- `id`、`title`、`store.get`、`store.set`、`groups` 缺失或格式错误，分组或字段 id 重复，字段类型未知，或 `hooks` 不合法（原因会用 `console.warn` 输出）；
+- 该 `id` 已被另一个声明对象注册。
+
+句柄为 `{ id, unregister(), refresh(), open(opts?) }`；`open()` 会打开工作台插件页并定位到该声明。
+
+### 声明结构（schema）
+
+```js
+export const SETTINGS_DEF = {
+    apiVersion: 1,
+    id: 'my_ext',                 // /^[a-z0-9][a-z0-9_.-]{0,63}$/i, unique
+    extension: 'my-ext',          // optional: extension folder name
+    title: 'My Extension',        // string (i18n key) or () => string
+    description: 'One plain sentence.',
+    icon: 'mark',
+    order: 30,                    // ascending order in the Workbench list (default 100)
+    workspace: 'my-ext',          // optional: id of your registerWorkspace() workspace
+    store,                        // see "The store adapter"
+    master: { key: 'enabled', label: 'Enable My Extension' },
+    status: (state) => `Every ${state.interval} turns`,   // one-line live status
+    groups: [
+        {
+            id: 'basic',
+            title: 'Basics',
+            fields: [
+                { key: 'interval', type: 'number', label: 'Run every N turns', min: 1, max: 20,
+                  help: 'Shown in the ? popup.',
+                  describe: (state) => `Currently every ${state.interval} turn(s)` },
+                { key: 'mode', type: 'segment', label: 'Mode', simple: true,
+                  options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] },
+            ],
+        },
+        {
+            id: 'advanced',
+            title: 'Advanced',
+            collapsed: true,
+            fields: [
+                { key: 'presetRef', type: 'preset-ref', label: 'Background preset' },
+                { key: 'embeddingProfile', type: 'connection-profile', profileKind: 'embedding', label: 'Embedding model' },
+                { key: 'rerank', type: 'toggle', label: 'Rerank', visibleWhen: (s) => Boolean(s.embeddingProfile) },
+            ],
+        },
+    ],
+    links: [{ label: 'Open my workspace', workspace: 'my-ext' }],
+};
+```
+
+字段类型：`toggle`、`segment`、`select`、`number`、`slider`、`text`、`textarea`、`preset-ref`、`connection-profile`、`button`、`custom`。`button` 使用 `run({ store, state })`；`custom` 使用 `mount(host, { store, state, renderer })`，可返回卸载函数或 `{ update(state), destroy() }`。
+
+通用字段属性：
+
+| 属性 | 作用 |
+| --- | --- |
+| `key` | 点分路径的存取键（`button` / `custom` 不需要） |
+| `label` | 文本：字符串（会经过 `translate`，可直接写 i18n key）或 `() => string` |
+| `help` | 放进 `?` 弹窗的说明，不会在控件下方堆小字 |
+| `describe(state)` | 随设置变化的动态说明（如“当前每 2 轮提取一次”）。两套渲染器都会显示在标签行和 `?` 弹窗里；分组也支持 `describe` |
+| `visibleWhen(state)` / `disabledWhen(state)` | 条件显示 / 条件禁用 |
+| `options` | `segment` / `select` 的 `{ value, label }` 数组，或 `(state) => 数组` |
+| `min`、`max`、`step`、`placeholder`、`rows` | 控件参数 |
+| `profileKind` | `connection-profile` 的类型：`'chat'`（默认）、`'embedding'`、`'rerank'` |
+| `builtin`、`inheritLabel`、`allowEmpty`、`emptyLabel` | 插件预设槽用的 `preset-ref` 选项 |
+| `parse(value)` | 写入 `store.set` 之前对控件值做规范化 |
+
+`state` 是扁平快照：每个已声明的字段 key（以及总开关 key）对应当前值，`state.get(path)` 可读取其他 store 路径。
+
+顶层 `status(state)` 是一句话实时状态，显示在原生抽屉的扩展行和工作台卡片上，例如“每 2 轮提取 · 均衡”。`master` 是总开关：`{ key, label }` 或 `{ label, get(store), set(store, value) }`。
+
+`links` 项为 `{ label, icon?, workspace?, open?, run? }`：工作台里打开通过 `registerWorkspace` 注册的工作区；原生界面显示按钮并调用 `run`（有工作台时则打开对应工作区）。
+
+`hooks` 是可选的深度集成对象：`wasConfiguredAtStartup()`、`runPanelProducer()`、`askSnapshot()`、`isActive(store)`（功能实际是否在运行，当它不止取决于总开关时声明）以及 `aiSlots`（AI 连接 / 预设槽）。未知的顶层属性会被忽略。
+
+### store 适配器
+
+数据始终归扩展所有。工作台不会按路径直接写 `extension_settings`，所有读写都经过 `store`：
+
+```ts
+store: {
+    get(path: string): any;
+    set(path: string, value: any): void | Promise<void>;   // 在这里持久化并执行副作用
+    subscribe?(listener: () => void): () => void;           // 任何变化后调用 listener；返回取消订阅函数
+}
+```
+
+`createObjectStore({ root, save?, write?, read? })`（从 `lens-shared/settings-schema/core.js` 和 `index.js` 导出）可以基于你自己的设置对象生成这样的 store。`write(path, value, root)` 可拦截某个路径来执行自己的副作用（处理完返回 `true`）；`read(path, root)` 可回答计算出来的路径（返回 `undefined` 表示交给默认读取）。返回的 store 还带有 `emit()`。
+
+## 回退约定
+
+工作台可能不存在（没装、被禁用、接口版本太旧，或拒绝了声明）。这时扩展必须仍然完整可用：
+
+1. 只通过 `getExtensionApi('workbench')?.…` 访问工作台，把 `null` / `undefined` / 返回 `null` 的句柄都当作“没有工作台”。
+2. 设置声明留在自己的扩展里，注册失败时用原生界面渲染：`renderNativeSettings(def, host)`，或直接用 `mountExtensionSettings(def, { host })`，它会替你完成整个判断。
+3. 注册成功后，原生抽屉只保留一行“在工作台中打开”，不重复显示设置。
+4. 不要导入工作台扩展目录里的任何文件；一律通过 `getExtensionApi('workbench')` 访问工作台。
+5. 扩展卸载时调用 `unregister()` / `destroy()`。如果需要在运行时响应工作台的出现或消失，请重新执行你的挂载逻辑。
+
+## 查询、订阅与偏好
+
+- `wb.getWorkspaces({ enabledOnly? })`、`wb.getIterateTargets()`、`wb.getAskProviders()`、`wb.getSuggestRuleProviders()`
+- `wb.getSettingsDefs({ withHook? })` — 按 `order` 排序的已注册设置声明；`wb.getSettingsDef(id)` — 单个声明，不存在返回 `null`
+- `wb.collapse()` — 窗口已打开时将其收起（返回布尔值）
+- `wb.subscribe(listener)` — 注册或设置变化时触发，返回 `unsubscribe()`；`wb.notify()` 让工作台重新读取全部内容
+- `wb.getUiMode()` / `wb.setUiMode(mode)` / `wb.onUiModeChange(fn)` — `'simple'` 或 `'advanced'`
+- `wb.getEntryMode()` / `wb.setEntryMode(mode)` — `'topbar'`、`'pill'` 或 `'menu'`
+- `wb.getAiAssignment(role)` — 用户给工作台角色（`'memory'`、`'orch'`、`'sd'` 等）指定的 `{ connection, preset, defaultConnection, defaultPreset }`
+
+## 完整示例
+
+```js
+// public/scripts/extensions/my-ext/settings-def.js
+import { createObjectStore } from '../../lens-shared/settings-schema/index.js';
+
+const ctx = () => Luker.getContext();
+
+export const store = createObjectStore({
+    root: () => (ctx().extensionSettings.my_ext ??= { enabled: false, interval: 2 }),
+    save: () => ctx().saveSettingsDebounced(),
+});
+
+export const SETTINGS_DEF = {
+    apiVersion: 1,
+    id: 'my_ext',
+    extension: 'my-ext',
+    title: 'My Extension',
+    order: 30,
+    store,
+    master: { key: 'enabled', label: 'Enable My Extension' },
+    status: (s) => (s.enabled ? `Every ${s.interval} turn(s)` : 'Off'),
+    groups: [{
+        id: 'basic',
+        title: 'Basics',
+        fields: [
+            { key: 'interval', type: 'number', label: 'Run every N turns', min: 1, max: 20,
+              describe: (s) => `Currently every ${s.interval} turn(s)` },
+        ],
+    }],
+};
+```
+
+```js
+// public/scripts/extensions/my-ext/index.js
+import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
+import { SETTINGS_DEF } from './settings-def.js';
+
+let mounted = null;
+
+function mount() {
+    mounted?.destroy();
+    // Workbench present  -> registered there; the drawer keeps one "Open in Workbench" line.
+    // Workbench missing / disabled / rejected -> the full native settings UI is rendered here.
+    mounted = mountExtensionSettings(SETTINGS_DEF, { host: '#extensions_settings2', id: 'my_ext_settings' });
+}
+
+jQuery(mount);   // run once the settings container exists
+```
+
+不使用该辅助函数时，同一份声明同样适用：
+
+```js
+import { renderNativeSettings } from '../../lens-shared/settings-schema/native.js';
+
+const handle = Luker.getContext().getExtensionApi?.('workbench')?.registerSettings?.(SETTINGS_DEF) ?? null;
+if (!handle) renderNativeSettings(SETTINGS_DEF, '#extensions_settings2');
+```

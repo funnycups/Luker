@@ -1,11 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import { askSystemPrompt, askUserMessage, askTools, runAsk, readsSummary, readLabel, buildAskHistory } from '../../public/scripts/workbench/model/ask.js';
-import { attribute, groupByGeneration, describeRequest } from '../../public/scripts/workbench/model/requests.js';
-import { SourceError, aiRequest, askOverview, askReaders, listAiChoices, loadSnapshot } from '../../public/scripts/workbench/source-luker.js';
+import { askSystemPrompt, askUserMessage, askTools, runAsk, readsSummary, readLabel, buildAskHistory } from '../../public/scripts/extensions/workbench/model/ask.js';
+import { attribute, groupByGeneration, describeRequest } from '../../public/scripts/lib/request-attribution.js';
+import { SourceError, aiRequest, askOverview, askReaders, listAiChoices, loadSnapshot } from '../../public/scripts/extensions/workbench/source-luker.js';
 import { createMemoryAskProvider } from '../../public/scripts/extensions/memory-graph/lens/providers.js';
 import { createOrchAskProvider } from '../../public/scripts/extensions/orchestrator/lens/providers.js';
+import { defaultRegistry } from '../../public/scripts/extensions/workbench/registry.js';
+import { registerStandardPlugins, unregisterStandardPlugins } from './_plugin-defs.js';
+
+// The plugins' iterate-target modules read `Luker.getContext()` at import time; give them a bare context.
+const prevLuker = globalThis.Luker;
+globalThis.Luker = { getContext: () => ({ skills: {}, lib: { yaml: {} }, extensionSettings: {}, eventTypes: {}, eventSource: { on() {}, removeListener() {} } }) };
+const { createMemoryConfigTarget, createMemoryGraphTarget } = await import('../../public/scripts/extensions/memory-graph/lens/iterate-targets.js');
+const { createOrchIterateTarget } = await import('../../public/scripts/extensions/orchestrator/lens/iterate-target.js');
+const { createSdIterateTarget } = await import('../../public/scripts/extensions/stable-diffusion/lens/iterate-target.js');
+if (prevLuker === undefined) delete globalThis.Luker; else globalThis.Luker = prevLuker;
+
+// The Ask page hands runAsk / askTools the registered iterate targets (`app.iterateTargets()`); the
+// plugins' own targets are what put memory / memory_graph / orch / sd into wb_answer.suggest.
+const enabledTargets = () => [createMemoryConfigTarget(), createMemoryGraphTarget(), createOrchIterateTarget(), createSdIterateTarget(), 'preset', 'card', 'world'];
 
 describe('workbench Ask model & source readers', () => {
     beforeEach(() => {
@@ -135,6 +149,7 @@ describe('workbench Ask model & source readers', () => {
         const seen = [];
         const result = await runAsk({
             question: 'Why slow?',
+            enabledTargetIds: enabledTargets(),
             overview: { chat: 'x' },
             readers: { wb_list_requests: async () => [{ id: 'r3' }], wb_read_frontend_logs: async () => hugePayload },
             request: async (messages, tools) => {
@@ -190,7 +205,7 @@ describe('workbench Ask model & source readers', () => {
             return out;
         };
 
-        const tools = askTools();
+        const tools = askTools({}, [], enabledTargets());
         const allEnums = tools.flatMap(t => collectEnums(t.function?.parameters, t.function?.name || 'unknown'));
         expect(allEnums.length).toBeGreaterThan(0);
         for (const { path, values } of allEnums) {
@@ -223,7 +238,7 @@ describe('workbench Ask model & source readers', () => {
 
     test('request attribution, grouping, clip, and tools filtering', () => {
         expect(askTools({ inspector: false }).map(t => t.function.name)).not.toContain('wb_list_requests');
-        const answerTool = askTools().find(t => t.function.name === 'wb_answer');
+        const answerTool = askTools({}, [], enabledTargets()).find(t => t.function.name === 'wb_answer');
         expect(answerTool.function.parameters.properties.suggest.enum).toEqual(
             expect.arrayContaining(['memory', 'memory_graph']),
         );
@@ -469,6 +484,7 @@ describe('workbench Ask model & source readers', () => {
         ];
         const res = await runAsk({
             question: 'Why 429?',
+            enabledTargetIds: enabledTargets(),
             overview: {},
             readers: { wb_list_requests: async () => [{ id: 'req-429', status: '失败 429' }] },
             request: async (messages) => {
@@ -1114,145 +1130,153 @@ describe('workbench Ask model & source readers', () => {
     });
 
     test('wb_read_luker_env, wb_read_connections, wb_read_skills, and askOverview handle Search Tools dual switch, real Sync fields, and safe Connections', async () => {
-        globalThis.Luker = {
-            getContext: () => ({
-                chat: [],
-                chatCompletionSettings: { chat_completion_source: 'openai' },
-                connectionProfiles: {
-                    list: () => [
-                        {
-                            name: 'MainAPI',
-                            api: 'openai',
-                            model: 'gemini-2.5-pro',
-                            proxy: 'MyReverseProxy',
-                            'function-calling-plain-text': 'false',
-                            'rpm-limit': 30,
-                            'request-timeout': 60000,
-                            'max-request-retries': 3,
-                            'api-url': 'https://private-gateway.internal/v1',
-                            'network-proxy': 'http://alice:pw@proxy.internal:7890',
-                            apiKey: 'sk-should-never-appear-12345678',
-                        },
-                        {
-                            name: 'PlainTextAPI',
-                            api: 'openai',
-                            model: 'deepseek-r1',
-                            'function-calling-plain-text': true,
-                        },
-                    ],
-                },
-                listExtensionNames: () => ['memory-graph', 'orchestrator', 'regex', 'search-tools'],
-                skills: {
-                    list: async () => [
-                        { name: 'anti-cliche', scope: { kind: 'global' }, description: 'Avoid repetition' },
-                        { name: 'orch-helper', scope: { kind: 'orch-preset', presetId: 'p1' }, description: 'Orch preset skill' },
-                        { name: 'alice-private', scope: { kind: 'character', avatar: 'alice.png' }, description: 'Card skill' },
-                        { name: 'rp-preset-skill', scope: { kind: 'preset', presetName: 'Main' }, description: 'Preset skill' },
-                    ],
-                },
-                getRequestHeaders: () => ({}),
-                extensionSettings: {
-                    workbench: {},
-                    // Tool mode OFF, pre-request agent mode ON
-                    search_tools: {
-                        enabled: false,
-                        preRequestEnabled: true,
-                        provider: 'tavily',
-                        lorebookPosition: 2,
-                        lorebookDepth: 4,
-                        apiKey: 'sk-secret-search-99999999',
+        // the Workbench learns about Web Search only from the plugin's own settings declaration
+        const searchPlugin = await registerStandardPlugins(defaultRegistry, { only: ['search-tools'] });
+        try {
+            globalThis.Luker = {
+                getContext: () => ({
+                    chat: [],
+                    chatCompletionSettings: { chat_completion_source: 'openai' },
+                    connectionProfiles: {
+                        list: () => [
+                            {
+                                name: 'MainAPI',
+                                api: 'openai',
+                                model: 'gemini-2.5-pro',
+                                proxy: 'MyReverseProxy',
+                                'function-calling-plain-text': 'false',
+                                'rpm-limit': 30,
+                                'request-timeout': 60000,
+                                'max-request-retries': 3,
+                                'api-url': 'https://private-gateway.internal/v1',
+                                'network-proxy': 'http://alice:pw@proxy.internal:7890',
+                                apiKey: 'sk-should-never-appear-12345678',
+                            },
+                            {
+                                name: 'PlainTextAPI',
+                                api: 'openai',
+                                model: 'deepseek-r1',
+                                'function-calling-plain-text': true,
+                            },
+                        ],
                     },
-                    disabledExtensions: ['tts'],
-                },
-            }),
-        };
-
-        globalThis.fetch = jest.fn(async () => ({
-            ok: true,
-            json: async () => ({
-                backends: {
-                    s3_primary: {
-                        kind: 's3',
-                        label: 'Primary S3',
-                        running: true,
-                        lastSync: { at: 1700000005000, error: 'etag conflict', stalled: ['chat_a.jsonl', 'chat_b.jsonl'] },
-                        pendingError: { message: 'retrying in 30s' },
+                    listExtensionNames: () => ['memory-graph', 'orchestrator', 'regex', 'search-tools'],
+                    skills: {
+                        list: async () => [
+                            { name: 'anti-cliche', scope: { kind: 'global' }, description: 'Avoid repetition' },
+                            { name: 'orch-helper', scope: { kind: 'orch-preset', presetId: 'p1' }, description: 'Orch preset skill' },
+                            { name: 'alice-private', scope: { kind: 'character', avatar: 'alice.png' }, description: 'Card skill' },
+                            { name: 'rp-preset-skill', scope: { kind: 'preset', presetName: 'Main' }, description: 'Preset skill' },
+                        ],
                     },
-                },
-                conflicts: [{ id: 'cf-1' }],
-                notices: [{ id: 'nt-1' }, { id: 'nt-2' }],
-                errors: { s3_primary: { code: 'E_SYNC', message: 'timeout' } },
-            }),
-        }));
+                    getRequestHeaders: () => ({}),
+                    extensionSettings: {
+                        workbench: {},
+                        // Tool mode OFF, pre-request agent mode ON
+                        search_tools: {
+                            enabled: false,
+                            preRequestEnabled: true,
+                            provider: 'tavily',
+                            lorebookPosition: 2,
+                            lorebookDepth: 4,
+                            apiKey: 'sk-secret-search-99999999',
+                        },
+                        disabledExtensions: ['tts'],
+                    },
+                }),
+            };
 
-        // askOverview recognizes search_tools as ON when only preRequestEnabled is true
-        const overview = await askOverview({
-            sources: { content: false, plugins: true, inspector: false, frontLogs: false },
-            redactText: true,
-        });
-        expect(overview.环境.联网搜索).toBe('开');
+            globalThis.fetch = jest.fn(async () => ({
+                ok: true,
+                json: async () => ({
+                    backends: {
+                        s3_primary: {
+                            kind: 's3',
+                            label: 'Primary S3',
+                            running: true,
+                            lastSync: { at: 1700000005000, error: 'etag conflict', stalled: ['chat_a.jsonl', 'chat_b.jsonl'] },
+                            pendingError: { message: 'retrying in 30s' },
+                        },
+                    },
+                    conflicts: [{ id: 'cf-1' }],
+                    notices: [{ id: 'nt-1' }, { id: 'nt-2' }],
+                    errors: { s3_primary: { code: 'E_SYNC', message: 'timeout' } },
+                }),
+            }));
 
-        const fullReaders = askReaders({ redactText: true });
+            // askOverview recognizes search_tools as ON when only preRequestEnabled is true
+            const overview = await askOverview({
+                sources: { content: false, plugins: true, inspector: false, frontLogs: false },
+                redactText: true,
+            });
+            expect(overview.environment['Web Search']).toBe('On');
 
-        const searchTools = await fullReaders.wb_read_luker_env({ part: 'search_tools' });
-        expect(searchTools).toEqual({
-            installed: true,
-            enabled: false,
-            preRequestEnabled: true,
-            provider: 'tavily',
-            lorebookPosition: 2,
-            lorebookDepth: 4,
-        });
+            const fullReaders = askReaders({ redactText: true });
 
-        const envConns = await fullReaders.wb_read_connections({});
-        expect(envConns.profiles[0]).toEqual({
-            name: 'MainAPI',
-            api: 'openai',
-            model: 'gemini-2.5-pro',
-            proxy: 'MyReverseProxy',
-            plainTextFunctionCalling: false,
-            rpmLimit: 30,
-            requestTimeout: 60000,
-            maxRetries: 3,
-            hasCustomUrl: true,
-            hasNetworkProxy: true,
-        });
-        expect(envConns.profiles[1].plainTextFunctionCalling).toBe(true);
-        expect(envConns.profiles[1].hasCustomUrl).toBe(false);
-        expect(envConns.profiles[1].hasNetworkProxy).toBe(false);
-        expect(JSON.stringify(envConns)).not.toContain('private-gateway.internal');
-        expect(JSON.stringify(envConns)).not.toContain('proxy.internal');
-        expect(JSON.stringify(envConns)).not.toContain('sk-should-never-appear');
+            const features = await fullReaders.wb_read_luker_env({ part: 'features' });
+            const searchTools = features.find(f => f.id === 'search-tools');
+            expect(searchTools.enabled).toBe(false);
+            expect(searchTools.settings).toEqual({
+                enabled: false,
+                preRequestEnabled: true,
+                provider: 'tavily',
+                lorebookPosition: 2,
+                lorebookDepth: 4,
+            });
+            expect(JSON.stringify(features)).not.toContain('sk-secret-search');
 
-        const skillsRes = await fullReaders.wb_read_skills({});
-        expect(skillsRes.available).toBe(true);
-        expect(skillsRes.total).toBe(4);
-        expect(skillsRes.skills.map(s => s.name)).toEqual(['anti-cliche', 'orch-helper', 'alice-private', 'rp-preset-skill']);
+            const envConns = await fullReaders.wb_read_connections({});
+            expect(envConns.profiles[0]).toEqual({
+                name: 'MainAPI',
+                api: 'openai',
+                model: 'gemini-2.5-pro',
+                proxy: 'MyReverseProxy',
+                plainTextFunctionCalling: false,
+                rpmLimit: 30,
+                requestTimeout: 60000,
+                maxRetries: 3,
+                hasCustomUrl: true,
+                hasNetworkProxy: true,
+            });
+            expect(envConns.profiles[1].plainTextFunctionCalling).toBe(true);
+            expect(envConns.profiles[1].hasCustomUrl).toBe(false);
+            expect(envConns.profiles[1].hasNetworkProxy).toBe(false);
+            expect(JSON.stringify(envConns)).not.toContain('private-gateway.internal');
+            expect(JSON.stringify(envConns)).not.toContain('proxy.internal');
+            expect(JSON.stringify(envConns)).not.toContain('sk-should-never-appear');
 
-        const envSync = await fullReaders.wb_read_luker_env({ part: 'sync' });
-        expect(envSync).toEqual({
-            available: true,
-            backendCount: 1,
-            backends: [{
-                id: 's3_primary',
-                kind: 's3',
-                label: 'Primary S3',
-                running: true,
-                lastSyncAt: 1700000005000,
-                lastError: 'etag conflict',
-                pendingError: 'retrying in 30s',
-                stalledCount: 2,
-            }],
-            pendingConflicts: 1,
-            pendingNotices: 2,
-            errors: [{ backendId: 's3_primary', code: 'E_SYNC', message: 'timeout' }],
-        });
+            const skillsRes = await fullReaders.wb_read_skills({});
+            expect(skillsRes.available).toBe(true);
+            expect(skillsRes.total).toBe(4);
+            expect(skillsRes.skills.map(s => s.name)).toEqual(['anti-cliche', 'orch-helper', 'alice-private', 'rp-preset-skill']);
 
-        const envSummary = await fullReaders.wb_read_luker_env({ part: 'summary' });
-        expect(envSummary.activeConnection).toBeUndefined();
-        expect(envSummary.connectionProfileCount).toBeUndefined();
-        expect(envSummary.workbenchAskTarget).toBeUndefined();
-        expect(envSummary.enabledExtensionsCount).toBe(4);
+            const envSync = await fullReaders.wb_read_luker_env({ part: 'sync' });
+            expect(envSync).toEqual({
+                available: true,
+                backendCount: 1,
+                backends: [{
+                    id: 's3_primary',
+                    kind: 's3',
+                    label: 'Primary S3',
+                    running: true,
+                    lastSyncAt: 1700000005000,
+                    lastError: 'etag conflict',
+                    pendingError: 'retrying in 30s',
+                    stalledCount: 2,
+                }],
+                pendingConflicts: 1,
+                pendingNotices: 2,
+                errors: [{ backendId: 's3_primary', code: 'E_SYNC', message: 'timeout' }],
+            });
+
+            const envSummary = await fullReaders.wb_read_luker_env({ part: 'summary' });
+            expect(envSummary.activeConnection).toBeUndefined();
+            expect(envSummary.connectionProfileCount).toBeUndefined();
+            expect(envSummary.workbenchAskTarget).toBeUndefined();
+            expect(envSummary.enabledExtensionsCount).toBe(4);
+        } finally {
+            unregisterStandardPlugins(searchPlugin);
+        }
     });
 
     test('wb_read_memory uses real read-api node shape, schema shape, settings keys, recency sort, seq_to=-1, and preserves full fields', async () => {
@@ -1613,7 +1637,7 @@ describe('workbench Ask model & source readers', () => {
     });
 
     test('wb_answer.suggest includes memory_graph and memory, and ask page renders distinct jump labels plus clickable requestIds chips', async () => {
-        const answerTool = askTools({}).find(t => t.function.name === 'wb_answer');
+        const answerTool = askTools({}, [], enabledTargets()).find(t => t.function.name === 'wb_answer');
         const suggestEnum = answerTool.function.parameters.properties.suggest.enum;
         expect(suggestEnum).toContain('memory_graph');
         expect(suggestEnum).toContain('memory');
@@ -1631,7 +1655,7 @@ describe('workbench Ask model & source readers', () => {
         globalThis.Node = dom.window.Node;
         globalThis.requestAnimationFrame = (cb) => cb();
         try {
-            const { createAskPage } = await import('../../public/scripts/workbench/pages/ask.js');
+            const { createAskPage } = await import('../../public/scripts/extensions/workbench/pages/ask.js');
             const openSpy = jest.fn(async () => {});
             const goSpy = jest.fn();
             const sessionObj = {
@@ -1676,7 +1700,8 @@ describe('workbench Ask model & source readers', () => {
                 settings: () => ({ ask: { sources: {} } }),
                 suggestions: () => [],
                 askProviders: () => [],
-                iterateTargets: () => [{ id: 'memory_graph' }, { id: 'memory' }],
+                // the plugin's real targets: memory_graph declares that it needs an open chat
+                iterateTargets: () => [createMemoryGraphTarget(), createMemoryConfigTarget()],
                 go: goSpy,
                 toast: jest.fn(),
                 saveSettings: jest.fn(),
@@ -1732,7 +1757,7 @@ describe('workbench Ask model & source readers', () => {
                 redactText: false,
             });
             expect(getScriptsSpy).toHaveBeenCalledWith({ allowedOnly: true });
-            expect(overviewEnabled.正则).toBe('启用 1 条');
+            expect(overviewEnabled.regex).toBe('1 scripts enabled');
 
             let currentSnap = await loadSnapshot();
             expect(currentSnap.variables).toEqual({ count: 2, opFloors: 0 });
@@ -1766,7 +1791,7 @@ describe('workbench Ask model & source readers', () => {
             expect(regexItemIdx).toBeGreaterThanOrEqual(0);
             const regexLabelBefore = sideItemsBefore[regexItemIdx].querySelector('.wb-src-n').textContent;
 
-            // Disabling the regex extension marks overview as '扩展已关闭', loadSnapshot regex.disabled as true, and side panel row as is-off
+            // Disabling the regex extension marks overview as 'Extension disabled', loadSnapshot regex.disabled as true, and side panel row as is-off
             globalThis.Luker = savedLuker;
             disabledExts = ['regex'];
             getScriptsSpy.mockClear();
@@ -1774,7 +1799,7 @@ describe('workbench Ask model & source readers', () => {
                 sources: { content: true, plugins: false, inspector: false, frontLogs: false },
                 redactText: false,
             });
-            expect(overviewDisabled.正则).toBe('扩展已关闭');
+            expect(overviewDisabled.regex).toBe('Extension disabled');
             expect(getScriptsSpy).not.toHaveBeenCalled();
 
             currentSnap = await loadSnapshot();
@@ -1861,7 +1886,7 @@ describe('workbench Ask model & source readers', () => {
         globalThis.requestAnimationFrame = (cb) => cb();
         delete globalThis.Luker;
         try {
-            const { createAskPage } = await import('../../public/scripts/workbench/pages/ask.js');
+            const { createAskPage } = await import('../../public/scripts/extensions/workbench/pages/ask.js');
 
             // 1) Scope change while session === null and send() is awaiting overview:
             //    syncScopeChange must increment selectionVersion so Chat B isn't stuck busy or hijacked.
@@ -1992,7 +2017,7 @@ describe('workbench Ask model & source readers', () => {
         globalThis.requestAnimationFrame = (cb) => cb();
         delete globalThis.Luker;
         try {
-            const { createAskPage } = await import('../../public/scripts/workbench/pages/ask.js');
+            const { createAskPage } = await import('../../public/scripts/extensions/workbench/pages/ask.js');
 
             const byId = new Map();
             const existing = {

@@ -10,9 +10,10 @@ import {
     hasChatSwitchGuard,
     hasKeepAliveHold,
     cancelChatSwitchActivities,
+    withActivityLease,
 } from '../../public/scripts/activity-guard.js';
-import { createIteratePage } from '../../public/scripts/workbench/pages/iterate.js';
-import { createAskPage } from '../../public/scripts/workbench/pages/ask.js';
+import { createIteratePage } from '../../public/scripts/extensions/workbench/pages/iterate.js';
+import { createAskPage } from '../../public/scripts/extensions/workbench/pages/ask.js';
 
 function deferred() {
     let resolve;
@@ -99,6 +100,8 @@ beforeEach(() => {
     document.body.innerHTML = '';
     globalThis.Luker = {
         getContext: () => ({
+            // the Workbench takes its activity lease from the context (same API as st-context.js)
+            activityGuard: { run: withActivityLease },
             translate: (text) => String(text ?? ''),
             getCurrentLocale: () => 'en',
             getCurrentChatId: () => 'chat-wb-1',

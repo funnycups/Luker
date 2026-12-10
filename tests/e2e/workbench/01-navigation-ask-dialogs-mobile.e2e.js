@@ -77,32 +77,51 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         await awaitMainUI(page, server.baseURL);
         await selectCharacterByName(page, 'Ash the Cartographer');
 
-        // 0. Verify live three-layer workbench platform API exposure on getContext() and lukerContext.
+        // 0. Verify live Workbench extension API exposure on getContext().getExtensionApi('workbench') and lukerContext.
         const wbApiShape = await page.evaluate(() => {
             const ctx = window.SillyTavern.getContext();
             const lukerCtx = window.lukerContext;
+            const api = ctx.getExtensionApi?.('workbench');
+            const lukerApi = lukerCtx.getExtensionApi?.('workbench');
             const expectedMethods = [
+                'registerSettings',
+                'getSettingsDefs',
+                'getSettingsDef',
                 'registerWorkspace',
                 'registerIterateTarget',
                 'registerAskProvider',
                 'registerSuggestRuleProvider',
                 'open',
-                'saveSettingsChecked',
+                'collapse',
                 'getWorkspaces',
                 'getIterateTargets',
                 'getAskProviders',
                 'getSuggestRuleProviders',
                 'subscribe',
+                'getUiMode',
+                'setUiMode',
+                'getEntryMode',
+                'setEntryMode',
             ];
             return {
-                sameObject: Boolean(ctx.workbench) && lukerCtx.workbench === ctx.workbench,
-                missingMethods: expectedMethods.filter(m => typeof ctx.workbench?.[m] !== 'function'),
+                sameObject: Boolean(api) && lukerApi === api,
+                apiVersion: api?.apiVersion ?? 0,
+                defaultUiMode: api?.getUiMode?.() || '',
+                defaultEntryMode: api?.getEntryMode?.() || '',
+                missingMethods: expectedMethods.filter(m => typeof api?.[m] !== 'function'),
             };
         });
-        expect(wbApiShape).toEqual({ sameObject: true, missingMethods: [] });
+        expect(wbApiShape).toEqual({
+            sameObject: true,
+            apiVersion: 1,
+            defaultUiMode: 'advanced',
+            defaultEntryMode: 'topbar',
+            missingMethods: [],
+        });
 
-        // 1. Entry points: pill, wand menu, Alt+W shortcut.
-        await openWorkbench(page, { via: 'pill' });
+        // 1. Entry points: default topbar icon, wand menu, Alt+W shortcut.
+        await openWorkbench(page, { via: 'topbar' });
+        await expect(workbenchLayer(page)).toHaveAttribute('data-ui-mode', 'advanced');
         await closeWorkbench(page);
         await openWorkbench(page, { via: 'wand' });
         await closeWorkbench(page);
@@ -113,13 +132,31 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         // 2. Desktop navigation across Overview, Q&A, AI iteration, Change history, Memory graph, Orchestration, Settings.
         await switchWorkbenchTab(page, 'home');
         await expect(win.locator('.wb-h2')).toHaveText(/^(Overview|总览|總覽)$/);
+        await expect(win.locator('.wb-cards .wb-card')).toHaveCount(4);
+        await expect(win.locator('.wb-cards .wb-card .wb-card-name')).toHaveText([
+            /^(Image Generation|图像生成|圖像生成|画室|畫室)$/,
+            /^(Preset|预设|預設)$/,
+            /^(Character card|角色卡)$/,
+            /^(World book|世界书|世界書)$/,
+        ]);
+        const moreDetails = win.locator('.wb-home-more').first();
+        await moreDetails.locator('> summary').click();
+        const mgMoreToggle = moreDetails.getByRole('checkbox', { name: /^(Memory graph|记忆图|記憶圖)$/i });
+        const orchMoreToggle = moreDetails.getByRole('checkbox', { name: /^(Orchestration|编排|編排)$/i });
+        await expect(mgMoreToggle).toHaveAttribute('aria-checked', 'false');
+        await expect(orchMoreToggle).toHaveAttribute('aria-checked', 'false');
+        await mgMoreToggle.click();
+        await orchMoreToggle.click();
         await expect(win.locator('.wb-cards .wb-card')).toHaveCount(6);
+        await mgMoreToggle.click();
+        await orchMoreToggle.click();
+        await expect(win.locator('.wb-cards .wb-card')).toHaveCount(4);
 
         await switchWorkbenchTab(page, 'ai');
         await expect(win.locator('.wb-ws-seg .lw-seg-btn').first()).toBeVisible();
 
         await switchWorkbenchTab(page, 'hist');
-        await expect(win.locator('.wb-h2')).toHaveText(/^(Change history|改动记录|改動記錄)$/);
+        await expect(win.locator('.wb-h2').filter({ hasText: /^(Change history|改动记录|改動記錄)$/ })).toBeVisible();
 
         await switchWorkbenchTab(page, 'ws:memory');
         await expect(win.locator('.mlens')).toBeVisible();
@@ -251,6 +288,15 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         expect(stacking.tcZ).toBeGreaterThan(stacking.wbZ);
         expect(stacking.hitsToast).toBe(true);
 
+        await Promise.all([
+            page.waitForResponse((res) => {
+                const { pathname } = new URL(res.url());
+                return (pathname === '/api/settings/patch' || pathname === '/api/settings/save')
+                    && res.request().method() === 'POST'
+                    && res.ok();
+            }),
+            setMgSettings(page, { enabled: false }),
+        ]);
         await closeWorkbench(page);
     });
 
@@ -261,12 +307,13 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
 
         const baselineDocScrollHeight = await page.evaluate(() => document.documentElement.scrollHeight);
 
-        await openWorkbench(page, { via: 'pill' });
+        await openWorkbench(page);
         const layer = workbenchLayer(page);
         const win = workbenchWindow(page);
 
         await expect(layer).toHaveClass(/is-compact/);
-        await expect(layer.locator('.wb-scrim')).toHaveCount(0);
+        await expect(layer).toHaveClass(/is-sheet/);
+        await expect(layer.locator('.wb-scrim')).toBeVisible();
 
         const box = await win.boundingBox();
         expect(box).toBeTruthy();
@@ -275,7 +322,13 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
 
         await switchWorkbenchTab(page, 'home');
         await expect(win.locator('.wb-h2')).toHaveText(/^(Overview|总览|總覽)$/);
-        await expect(win.locator('.wb-cards .wb-card')).toHaveCount(6);
+        await expect(win.locator('.wb-cards .wb-card')).toHaveCount(4);
+        await expect(win.locator('.wb-cards .wb-card .wb-card-name')).toHaveText([
+            /^(Image Generation|图像生成|圖像生成|画室|畫室)$/,
+            /^(Preset|预设|預設)$/,
+            /^(Character card|角色卡)$/,
+            /^(World book|世界书|世界書)$/,
+        ]);
 
         const homeLayout = await page.evaluate(() => {
             const main = document.querySelector('.wbench .wb-main');
@@ -326,7 +379,7 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         await expect(win.locator('.wb-chat .wb-input')).toBeVisible();
 
         await switchWorkbenchTab(page, 'hist');
-        await expect(win.locator('.wb-h2')).toHaveText(/^(Change history|改动记录|改動記錄)$/);
+        await expect(win.locator('.wb-h2').filter({ hasText: /^(Change history|改动记录|改動記錄)$/ })).toBeVisible();
 
         await switchWorkbenchTab(page, 'ws:memory');
         await expect(win.locator('.mlens')).toHaveClass(/is-compact/);

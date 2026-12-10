@@ -6,6 +6,7 @@
 // and the platform `card` IterateTarget bootstrap (`load` / `tools`).
 
 import { describe, expect, jest, test } from '@jest/globals';
+import { attachWorkbench } from '../_wb-ctx.js';
 
 globalThis.jQuery = (cb) => {
     if (typeof cb === 'function') { /* swallow init handlers */ }
@@ -106,16 +107,16 @@ const sharedLukerCtx = {
 globalThis.Luker = { getContext: () => sharedLukerCtx };
 
 const CEA = await import('../../public/scripts/extensions/character-editor-assistant/main.js');
-const { createCardTarget } = await import('../../public/scripts/workbench/targets/card.js');
+const { createCardTarget } = await import('../../public/scripts/extensions/workbench/targets/card.js');
 
 describe('CEA Workbench entry-point & card target bootstrap', () => {
     test('openCharacterEditorPopup opens Workbench bound to the captured character', async () => {
         const openSpy = jest.fn(async () => ({ opened: true }));
-        const ctx = {
+        const ctx = attachWorkbench({
             characterId: 0,
             characters: [{ avatar: 'alice.png', name: 'Alice' }],
             workbench: { open: openSpy },
-        };
+        });
         await CEA.openCharacterEditorPopup(ctx);
         expect(openSpy).toHaveBeenCalledWith({
             page: 'ai', ws: 'card', scope: 'character',
@@ -130,11 +131,11 @@ describe('CEA Workbench entry-point & card target bootstrap', () => {
             expect(await CEA.openCharacterEditorPopup({ characterId: 0, characters: [] })).toBeNull();
             expect(warnSpy).toHaveBeenCalled();
 
-            expect(await CEA.openCharacterEditorPopup({
+            expect(await CEA.openCharacterEditorPopup(attachWorkbench({
                 characterId: 0,
                 characters: [{ avatar: 'alice.png', name: 'Alice' }],
                 workbench: null,
-            })).toBeNull();
+            }))).toBeNull();
             expect(errSpy).toHaveBeenCalled();
         } finally {
             warnSpy.mockRestore();

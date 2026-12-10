@@ -17,7 +17,6 @@
 // from the scripted sequence, not from the live search results.
 
 import { test, expect } from '../../harness/playwright.js';
-import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import {
@@ -28,10 +27,13 @@ import {
 import {
     awaitMainUI,
     selectCharacterByName,
-    openExtensionsDrawer,
-    closeExtensionsDrawer,
     sendMessageViaUI,
 } from '../_lib/page.js';
+import {
+    closeWorkbench,
+    openExtensionSettingsCard,
+    setExtensionSettingField,
+} from '../_lib/ui-workbench.js';
 
 const AGENT_SEARCH = 'luker_search_agent_search';
 const AGENT_UPSERT = 'luker_search_agent_upsert_lorebook_entry';
@@ -201,22 +203,17 @@ test.describe('search-tools program-driven agent', () => {
 });
 
 async function enablePreRequestAgent(page) {
-    await openExtensionsDrawer(page);
-    await page.locator('#search_tools_settings').waitFor({ state: 'attached', timeout: 10_000 });
-    await page.locator('#search_tools_settings .inline-drawer-toggle').first().click();
-    await page.locator('#search_tools_settings .inline-drawer-content').first().waitFor({ state: 'visible' });
+    const searchCard = await openExtensionSettingsCard(page, 'search-tools');
+    const preReqSw = await setExtensionSettingField(searchCard, 'preRequestEnabled', true);
+    await expect(preReqSw).toHaveAttribute('aria-checked', 'true');
 
     // Point the agent at the current backend / current preset. A dev data
     // clone can carry a persisted agent-level connection profile + prompt
     // preset that routes the agent LLM away from the e2e mock; the "(Current
     // ...)" options clear both through the same selects a user drives.
-    await page.locator('#search_tools_agent_api_preset_name').selectOption('');
-    await selectGroupedPresetOption(page, page.locator('#search_tools_agent_preset_name'), '');
-
-    const checkbox = page.locator('#search_tools_pre_request_enabled');
-    await checkbox.check();
-    await expect(checkbox).toBeChecked();
-    await closeExtensionsDrawer(page);
+    await setExtensionSettingField(searchCard, 'agentApiPresetName', '', { groupId: 'agent' });
+    await setExtensionSettingField(searchCard, 'agentPresetName', '', { groupId: 'agent' });
+    await closeWorkbench(page);
 }
 
 async function readSharedManagedEntries(page) {

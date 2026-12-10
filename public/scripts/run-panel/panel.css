@@ -217,8 +217,8 @@
 .luker-run-panel .section pre {
     margin: 4px 0 8px;
     padding: 6px 8px;
-    background: color-mix(in srgb, var(--panel-fg) 6%, transparent);
-    border: 1px solid color-mix(in srgb, var(--panel-fg) 8%, transparent);
+    background: color-mix(in srgb, var(--panel-fg) 6%, var(--panel-bg));
+    border: 1px solid color-mix(in srgb, var(--panel-fg) 8%, var(--panel-bg));
     border-radius: 4px;
     font-size: 11px;
     line-height: 1.4;
@@ -243,7 +243,7 @@
     margin: 4px 0 8px;
     border-radius: 4px;
     object-fit: contain;
-    background: color-mix(in srgb, var(--panel-fg) 6%, transparent);
+    background: color-mix(in srgb, var(--panel-fg) 6%, var(--panel-bg));
 }
 
 .luker-run-panel .copy-btn {

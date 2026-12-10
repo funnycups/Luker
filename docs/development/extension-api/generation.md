@@ -310,6 +310,47 @@ Breaking out of `for await (const chunk of stream)` does **not** cancel the unde
 
 `await result` works on its own. Increments arriving before any consumer attaches are dropped (not buffered for late delivery); the internal accumulator still builds the complete terminal `result`. Use this when you want the response shape without per-token rendering.
 
+### resolveTaskAi
+
+Resolves the effective connection profile (`apiPresetName`) and prompt preset (`llmPresetName`) for a plugin LLM task, following Luker's standard fallback hierarchy without reading `extensionSettings.connectionManager` directly.
+
+```ts
+context.resolveTaskAi(options?: {
+    role?: 'auxiliary' | 'main';     // default: 'auxiliary'
+    ownConnection?: string;
+    ownPreset?: string;
+    pluginConnection?: string;
+    pluginPreset?: string;
+    fallbackConnection?: string;
+    fallbackPreset?: string;
+    defaultBuiltin?: string;
+}): {
+    apiPresetName: string;
+    llmPresetName: string;
+    connectionSource: 'own' | 'plugin' | 'fallback' | 'global' | 'main';
+    presetSource: 'own' | 'plugin' | 'fallback' | 'global' | 'builtin' | 'main';
+}
+```
+
+- **`role: 'auxiliary'` (default)** — for background tasks (memory extraction, search, AI iteration, etc.):
+  - Connection resolves in order: `ownConnection` → `pluginConnection` → `fallbackConnection` → global background auxiliary model (`connectionManager.auxiliaryProfile`) → current main chat connection (`''`, `connectionSource: 'main'`).
+  - Preset resolves in order: `ownPreset` → `pluginPreset` → `fallbackPreset` → global background preset override (`connectionManager.auxiliaryPreset`) → built-in clean template (`defaultBuiltin` or `plugin-only`), preventing background tasks from accidentally inheriting the user's main RP preset.
+- **`role: 'main'`** — for primary writing/director tasks:
+  - Connection resolves in order: `ownConnection` → `pluginConnection` → current main chat connection (never inherits the global background auxiliary model).
+  - Preset resolves in order: `ownPreset` → `pluginPreset` → `defaultBuiltin` (if supplied) or current main chat preset (`''`).
+
+```js
+const ctx = Luker.getContext();
+const { apiPresetName, llmPresetName } = ctx.resolveTaskAi({
+    role: 'auxiliary',
+    ownConnection: settings.recallApiPresetName,
+    ownPreset: settings.recallPresetName,
+    pluginConnection: settings.defaultApiPresetName,
+    pluginPreset: settings.defaultPresetName,
+});
+const result = await ctx.generateTask({ apiPresetName, llmPresetName, taskMessages });
+```
+
 ### Background Activity Guard
 
 Both `generateTask` and `generateTaskStream` accept `activity` (default `true`):

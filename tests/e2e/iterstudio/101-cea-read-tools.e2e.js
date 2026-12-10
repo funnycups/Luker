@@ -10,14 +10,14 @@
 // type into the composer → Send. mockLLM scripts the tool calls.
 
 import { test, expect } from '../../harness/playwright.js';
-import { getGroupedPresetTrigger, selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, openExtensionsDrawer, openInlineDrawer, selectCharacterByName } from '../_lib/page.js';
+import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
 import { openIterStudio, closeIterStudio } from '../_lib/ui-iter-studio.js';
+import { getExtensionSettingField, openExtensionSettingsCard } from '../_lib/ui-workbench.js';
 import { normalizeIterStudioSettings } from '../preset/_helpers.js';
 import { takeDocScreenshot } from '../_lib/doc-screenshots.js';
 
@@ -132,40 +132,36 @@ test.describe('#101 — CEA editor read tools via the shared lorebook executor',
 
     test('settings panel persists edits and cleans up legacy maxJournalEntries on save', async ({ page }) => {
         await awaitMainUI(page, server.baseURL);
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'character_editor_assistant_settings');
+        const panel = await openExtensionSettingsCard(page, 'character-editor-assistant');
 
-        const panel = page.locator('#character_editor_assistant_settings');
-        await expect(getGroupedPresetTrigger(panel.locator('#cea_sync_llm_preset'))).toBeVisible();
+        await expect((await getExtensionSettingField(panel, 'requestLlmPresetName')).locator('select').first()).toBeVisible();
 
         // A real settings change persists the CEA block and drops legacy maxJournalEntries.
-        const retries = panel.locator('#cea_tool_retries');
+        const retries = (await getExtensionSettingField(panel, 'toolCallRetryMax')).locator('input').first();
         await retries.fill('4');
         await retries.press('Tab');
         await expect.poll(() => readCeaSettings(server.dataRoot).toolCallRetryMax, { timeout: 15_000 }).toBe(4);
         expect(Object.hasOwn(readCeaSettings(server.dataRoot), 'maxJournalEntries')).toBe(false);
 
-        await takeDocScreenshot(panel.locator('.inline-drawer').first(), resolve(REPO_ROOT, 'docs/public/images/card-editor-popup/cea-extensions-panel.png'));
+        await takeDocScreenshot(panel, resolve(REPO_ROOT, 'docs/public/images/card-editor-popup/cea-extensions-panel.png'));
     });
 
     test('a settings save while the retries field is being edited keeps the typed value', async ({ page }) => {
         await awaitMainUI(page, server.baseURL);
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'character_editor_assistant_settings');
+        const panel = await openExtensionSettingsCard(page, 'character-editor-assistant');
 
-        const panel = page.locator('#character_editor_assistant_settings');
-        const retries = panel.locator('#cea_tool_retries');
-        const llmPreset = panel.locator('#cea_sync_llm_preset');
-        await expect(getGroupedPresetTrigger(llmPreset)).toBeVisible();
+        const retries = (await getExtensionSettingField(panel, 'toolCallRetryMax')).locator('input').first();
+        const llmPreset = (await getExtensionSettingField(panel, 'requestLlmPresetName')).locator('select').first();
+        await expect(llmPreset).toBeVisible();
         const presetValues = await llmPreset.locator('option').evaluateAll(options => options.map(o => o.value));
         const presetName = presetValues.find(Boolean);
         expect(presetName).toBeTruthy();
 
-        // Trigger a debounced settings save via real UI click on the grouped
-        // preset selector, then immediately focus and type into retries before
+        // Trigger a debounced settings save via real UI change on the preset
+        // selector, then immediately focus and type into retries before
         // the save returns and emits SETTINGS_UPDATED.
         const saved = page.waitForResponse(r => /\/api\/settings\/(save|patch)$/.test(new URL(r.url()).pathname) && r.ok());
-        await selectGroupedPresetOption(page, llmPreset, presetName);
+        await llmPreset.selectOption(presetName);
         await retries.click();
         await retries.fill('7');
         await expect(retries).toBeFocused();

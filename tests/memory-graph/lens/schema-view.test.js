@@ -4,6 +4,7 @@
 import './_mocks/luker-zh.js';
 import { describe, test, expect, beforeEach, jest } from '@jest/globals';
 import { createSchemaView } from '../../../public/scripts/extensions/memory-graph/lens/schema/schema-view.js';
+import { attachWorkbench } from '../../_wb-ctx.js';
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 
@@ -55,10 +56,10 @@ describe('schema-view fixes & Workbench AI navigation', () => {
         const prevGetContext = globalThis.Luker.getContext;
         const baseCtx = prevGetContext();
         globalThis.Luker = {
-            getContext: () => ({
+            getContext: () => (attachWorkbench({
                 ...baseCtx,
                 workbench: { open: openSpy },
-            }),
+            })),
         };
     });
 
@@ -216,5 +217,66 @@ describe('schema-view fixes & Workbench AI navigation', () => {
         expect(pkBoxesAfter[0].getAttribute('aria-checked')).toBe('true');
         expect(pkBoxesAfter[1].getAttribute('aria-checked')).toBe('true');
         expect(pkBoxesAfter[2].getAttribute('aria-checked')).toBe('false');
+    });
+
+    test('buildTemplate uses localized extractionInstructions without hardcoded Chinese in en locale and MEMORY_SETTINGS_DEF syncs template labels & lorebookEntryOrderBase bounds', async () => {
+        const { TEMPLATES, buildTemplate } = await import('../../../public/scripts/extensions/memory-graph/lens/schema/templates.js');
+        const { registerStandardPlugins } = await import('../../workbench/_plugin-defs.js');
+
+        const prevLuker = globalThis.Luker;
+        const testCtx = {
+            getCurrentLocale: () => 'en',
+            translate: s => String(s ?? ''),
+            extensionSettings: { memory_graph: { enabled: true, updateEvery: 2, llmVisibleRecentMessages: 5 }, memory_lens: {} },
+            saveSettingsDebounced: jest.fn(),
+        };
+        try {
+            globalThis.Luker = { getContext: () => testCtx };
+            const customEnTpl = {
+                id: 'custom_en',
+                name: 'Custom EN',
+                note: 'English template',
+                types: [{
+                    id: 'bond',
+                    label: 'Bond',
+                    intro: 'Long-term bond between characters.',
+                    columns: [
+                        { key: 'title', label: 'Both sides', hint: 'Format A x B' },
+                        { key: 'promise', label: 'Promises', hint: 'Unkept promises' },
+                    ],
+                    always: true,
+                    latest: true,
+                    required: ['title'],
+                    keywords: ['bond'],
+                }],
+            };
+            const builtEn = buildTemplate(customEnTpl, SCHEMA_TYPES, SCHEMA_TYPES);
+            const bondSpec = builtEn.types.find(t => t.id === 'bond');
+            expect(bondSpec.extractionInstructions).toContain('Field rules:');
+            expect(bondSpec.extractionInstructions).toContain('(required)');
+            expect(bondSpec.extractionInstructions).not.toMatch(/[\u4e00-\u9fff]/);
+            expect(Object.keys(builtEn.labels)).toContain('bond');
+
+            const romance = TEMPLATES.find(t => t.id === 'romance');
+            expect(Object.keys(buildTemplate(romance, SCHEMA_TYPES, SCHEMA_TYPES).labels)).toContain('relationship');
+
+            let mgDef = null;
+            await registerStandardPlugins({
+                registerSettings(def) {
+                    if (def.id === 'memory-graph') mgDef = def;
+                    return { unregister() {} };
+                },
+            }, { only: ['memory-graph'] });
+            expect(mgDef).toBeTruthy();
+
+            const allFields = mgDef.groups.flatMap(g => g.fields || []);
+            const orderField = allFields.find(f => f.key === 'lorebookEntryOrderBase');
+            expect(orderField).toMatchObject({ min: 100, max: 100000 });
+
+            await mgDef.store.set('schemaTemplate', 'romance');
+            expect(Object.keys(globalThis.Luker.getContext().extensionSettings.memory_lens.columnLabels || {})).toContain('relationship');
+        } finally {
+            globalThis.Luker = prevLuker;
+        }
     });
 });

@@ -160,6 +160,8 @@ import {
 import { __recordInjectedNodeIds } from './external-api.js';
 import { escapeHtml } from '../../lib/html-escape.js';
 import { createAbortError, isAbortError, isAbortSignalLike, linkAbortSignals, throwIfAborted } from '../../lib/abort-utils.js';
+import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
+import { notifyMemorySettingsChanged } from './settings-events.js';
 
 const CHAT_STATE_NAMESPACE = MODULE_NAME;
 const META_NAMESPACE = floorStateAdapterConstants.META_NAMESPACE;
@@ -238,6 +240,46 @@ let pendingMutationInvalidation = Promise.resolve();
 // without exercising the real LLM / lorebook stack.
 let __testSafeInjectMemoryPromptsHook = null;
 let __testPersistentDrainHook = null;
+// 统一解析记忆图辅助任务模型（提取/压缩/召回/改写）：优先单槽覆写，其次继承全局后台辅助模型与官方内置 plugin-only 预设
+function resolveAuxTaskAi(context, ownConnection = '', ownPreset = '') {
+    const conn = String(ownConnection || '').trim();
+    const preset = String(ownPreset || '').trim();
+    const resolver = context?.resolveTaskAi || getContext()?.resolveTaskAi;
+    if (typeof resolver === 'function') {
+        const resolved = resolver({
+            role: 'auxiliary',
+            ownConnection: conn,
+            ownPreset: preset,
+        });
+        if (resolved && typeof resolved === 'object') {
+            return {
+                apiPresetName: String(resolved.apiPresetName || '').trim(),
+                llmPresetName: String(resolved.llmPresetName || '').trim(),
+            };
+        }
+    }
+    const cmApi = context?.getExtensionApi?.('connection-manager') || getContext()?.getExtensionApi?.('connection-manager');
+    const cm = cmApi?.getState?.() || {};
+    const rawPreset = preset || String(cm?.auxiliaryPreset || '').trim();
+    return {
+        apiPresetName: conn || String(cm?.auxiliaryProfile || '').trim(),
+        llmPresetName: resolveMgPresetRef(context, rawPreset),
+    };
+}
+
+// 仅当当前聊天图谱已有有效提取覆盖或非归档节点时，才允许隐藏旧楼层，避免存量聊天首开空图瞬间失忆
+function hasEffectiveGraphCoverage(context) {
+    const store = getMemoryStore(context);
+    if (!store || typeof store !== 'object') {
+        return false;
+    }
+    if (getStoreCoveredSeqTo(store) > 0) {
+        return true;
+    }
+    const nodes = store.nodes && typeof store.nodes === 'object' ? Object.values(store.nodes) : [];
+    return nodes.some(node => Boolean(node) && !node.archived);
+}
+
 function getGenerationVisibleHistoryRuntimeRegexScripts() {
     const context = getContext();
     const settings = getEffectiveSettings(context, getSettings());
@@ -248,9 +290,15 @@ function getGenerationVisibleHistoryRuntimeRegexScripts() {
     if (visibleLayers <= 0) {
         return [];
     }
+    if (!hasEffectiveGraphCoverage(context)) {
+        return [];
+    }
     const suffix = visibleLayers > 0 ? ` (${visibleLayers})` : '';
 
     const regexApi = (getContext?.() || __ctx)?.regex;
+    if (!regexApi?.placement) {
+        return [];
+    }
 
     return [{
         id: GENERATION_VISIBLE_HISTORY_REGEX_SCRIPT_ID,
@@ -263,14 +311,15 @@ function getGenerationVisibleHistoryRuntimeRegexScripts() {
         markdownOnly: false,
         promptOnly: true,
         runOnEdit: false,
-        substituteRegex: regexApi.substituteFindRegex.NONE,
+        substituteRegex: regexApi.substituteFindRegex?.NONE ?? 0,
         minDepth: visibleLayers,
         maxDepth: null,
     }];
 }
 
 export function syncGenerationVisibleHistoryRuntimeRegexScripts(options = {}) {
-    generationVisibleHistoryRegexProvider?.setScripts(getGenerationVisibleHistoryRuntimeRegexScripts(), options);
+    if (!generationVisibleHistoryRegexProvider) return;
+    generationVisibleHistoryRegexProvider.setScripts(getGenerationVisibleHistoryRuntimeRegexScripts(), options);
 }
 
 function cloneDefault(value) {
@@ -1337,6 +1386,8 @@ export async function ensureMemoryStoreLoaded(context, { force = false } = {}) {
 
         setCachedMeta(chatKey, loaded.meta || metaFieldsFromStore(loaded.store));
         memoryStoreCache.set(chatKey, loaded.store);
+        // 图谱加载完成后同步旧楼层隐藏正则（空图不隐藏，有覆盖才隐藏）
+        syncGenerationVisibleHistoryRuntimeRegexScripts();
         if (loaded.migrated) {
             const migrationSeq = getStoreCoveredSeqTo(loaded.store);
             await commitMemoryStoreReplaceByChatKey(
@@ -1457,6 +1508,8 @@ export async function commitGraphUiMutation(context, chatKey, {
 }
 
 function emitStoreCommit(chatKey) {
+    // 图谱变更落地后同步旧楼层隐藏状态（例如首轮补抽完成后生效，清空后解除隐藏）
+    syncGenerationVisibleHistoryRuntimeRegexScripts();
     if (storeCommitListeners.size === 0) return;
     // Frozen signal — re-query through the Lookup API for fresh data; the
     // cached runtime store is not exposed. Each listener is wrapped
@@ -2553,6 +2606,7 @@ async function summarizeRollupWithLLM(context, settings, spec, instruction, grou
     }
 
     const userPrompt = rows.map(row => JSON.stringify(row)).join('\n');
+    const compressAi = resolveAuxTaskAi(context, settings.extractApiPresetName, settings.extractPresetName);
     const result = await runFunctionCallTask(context, settings, {
         systemPrompt: [
             instruction,
@@ -2560,8 +2614,8 @@ async function summarizeRollupWithLLM(context, settings, spec, instruction, grou
             'Do not continue story.',
         ].join('\n'),
         userPrompt,
-        apiPresetName: settings.extractApiPresetName || '',
-        promptPresetName: resolveMgPresetRef(context, settings.extractPresetName),
+        apiPresetName: compressAi.apiPresetName,
+        promptPresetName: compressAi.llmPresetName,
         functionName: 'luker_rpg_summary',
         functionDescription: 'Return compressed memory summary text for the higher-level rollup node.',
         parameters: {
@@ -4026,8 +4080,9 @@ async function extractNodesWithLLM(context, store, settings, schema, messageBatc
         return [];
     }
 
-    const apiPresetName = String(settings.extractApiPresetName || '').trim();
-    const promptPresetName = resolveMgPresetRef(context, settings.extractPresetName);
+    const extractAi = resolveAuxTaskAi(context, settings.extractApiPresetName, settings.extractPresetName);
+    const apiPresetName = extractAi.apiPresetName;
+    const promptPresetName = extractAi.llmPresetName;
     const forceUpdateTypes = new Set(
         schema
             .filter(item => item && typeof item === 'object' && item.forceUpdate)
@@ -5259,10 +5314,11 @@ async function buildExtractionCrawlGraph(context, store, settings, schema, messa
             `Exploration round ${round}/${maxRounds}. Reads used: ${readKeys.size}/${maxReads}.`,
             'Call one or more read tools, or call luker_rpg_extract_crawl_done.',
         ].filter(Boolean).join('\n\n');
+        const crawlAi = resolveAuxTaskAi(context, settings.extractApiPresetName, settings.extractPresetName);
         const turn = await requestToolTurn(context, settings, {
             taskMessages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: prompt }],
-            apiPresetName: settings.extractApiPresetName || '',
-            llmPresetName: resolveMgPresetRef(context, settings.extractPresetName),
+            apiPresetName: crawlAi.apiPresetName,
+            llmPresetName: crawlAi.llmPresetName,
             tools,
             // Crawl is a read-only warm-up; unlike the extract pass there is no
             // semantic-retry loop around this call, so transient transport/parse
@@ -6306,17 +6362,14 @@ function getRecallQueryBundle(payload, context, settings = null) {
     };
 }
 
-// Optional pre-recall step: ask the LLM to rewrite the recent dialogue context
-// into a single concise sentence optimised for vector recall. The rewrite call
-// runs against ragRewriteApiPresetName + ragRewriteLlmPresetName (independent
-// of the main chat preset). Returns the rewritten string, or null on failure
-// — caller falls back to the raw query.
+// 查询改写步骤：优先使用单槽覆写，留空则自动继承全局后台打杂模型与内置干净工具模板，不再因单槽留空短路跳过
 async function runQueryRewrite(context, settings, queryBundle, opts = {}) {
-    const apiPresetName = String(settings?.ragRewriteApiPresetName || '').trim();
+    const rewriteAi = resolveAuxTaskAi(context, settings?.ragRewriteApiPresetName, settings?.ragRewriteLlmPresetName);
+    const apiPresetName = rewriteAi.apiPresetName;
     if (!apiPresetName) {
         return null;
     }
-    const llmPresetName = resolveMgPresetRef(context, settings?.ragRewriteLlmPresetName);
+    const llmPresetName = rewriteAi.llmPresetName;
     const systemPrompt = readStoredPrompt(settings?.ragRewriteSystemPrompt, 'Query rewrite system prompt');
     const recentMessages = Array.isArray(queryBundle?.recent_messages) ? queryBundle.recent_messages : [];
     if (recentMessages.length === 0) {
@@ -6792,6 +6845,7 @@ async function chooseRecallRoute(context, settings, recallState) {
             recallState?.queryBundle?.recent_messages || [],
             context,
         );
+        const recallRouteAi = resolveAuxTaskAi(context, settings.recallApiPresetName, settings.recallPresetName);
         const parsed = await runFunctionCallTask(context, settings, {
             taskMessages: [
                 { role: 'system', content: routeSystemPrompt },
@@ -6799,8 +6853,8 @@ async function chooseRecallRoute(context, settings, recallState) {
                 ...roleSplitChatMessages,
                 { role: 'user', content: routeInputTail },
             ],
-            apiPresetName: settings.recallApiPresetName || '',
-            promptPresetName: resolveMgPresetRef(context, settings.recallPresetName),
+            apiPresetName: recallRouteAi.apiPresetName,
+            promptPresetName: recallRouteAi.llmPresetName,
             includeWorldInfo: settings?.recallIncludeWorldInfo !== false,
             worldInfoMessages: Array.isArray(recallState?.worldInfoMessages) ? recallState.worldInfoMessages : null,
             runtimeWorldInfo: recallState?.runtimeWorldInfo && typeof recallState.runtimeWorldInfo === 'object'
@@ -6999,6 +7053,7 @@ async function chooseFocusNodes(context, settings, recallState) {
             recallState?.queryBundle?.recent_messages || [],
             context,
         );
+        const recallFinalizeAi = resolveAuxTaskAi(context, settings.recallApiPresetName, settings.recallPresetName);
         const parsed = await runFunctionCallTask(context, settings, {
             taskMessages: [
                 { role: 'system', content: finalizeSystemPrompt },
@@ -7006,8 +7061,8 @@ async function chooseFocusNodes(context, settings, recallState) {
                 ...roleSplitChatMessages,
                 { role: 'user', content: finalizeInputTail },
             ],
-            apiPresetName: settings.recallApiPresetName || '',
-            promptPresetName: resolveMgPresetRef(context, settings.recallPresetName),
+            apiPresetName: recallFinalizeAi.apiPresetName,
+            promptPresetName: recallFinalizeAi.llmPresetName,
             includeWorldInfo: settings?.recallIncludeWorldInfo !== false,
             worldInfoMessages: Array.isArray(recallState?.worldInfoMessages) ? recallState.worldInfoMessages : null,
             runtimeWorldInfo: recallState?.runtimeWorldInfo && typeof recallState.runtimeWorldInfo === 'object'
@@ -8283,7 +8338,7 @@ async function collectRecallSelection(context, store, payload, settings, {
 
         let rewrittenQuery = null;
         const degradedReasons = [];
-        if (settings.ragUseQueryRewrite && String(settings.ragRewriteApiPresetName || '').trim()) {
+        if (settings.ragUseQueryRewrite) {
             try {
                 rewrittenQuery = await runQueryRewrite(context, settings, queryBundle, {
                     abortSignal: payload?.signal || null,
@@ -8454,7 +8509,7 @@ async function injectMemoryPrompts(context, payload) {
     if (!settings.enabled) {
         latestRecallSnapshot = null;
         await clearAllMemoryLorebookProjection(context, settings);
-        updateUiStatus(i18n('Memory disabled, cleared memory lorebook injections.'));
+        updateUiStatus(i18n('Memory disabled, cleared memory lorebook injections.'), { disabled: true });
         return false;
     }
 
@@ -9297,8 +9352,8 @@ async function stopMemoryRuntimeWork() {
     }
 }
 
-function updateUiStatus(text) {
-    emitMemoryStatus(text);
+function updateUiStatus(text, options = {}) {
+    emitMemoryStatus(text, options);
 }
 
 /** Kept for its callers; Memory Lens reads the stats when it renders. */
@@ -9483,15 +9538,21 @@ async function runVectorRecompute(context, settings, store, chatKey, { mode }) {
 
 const memoryStatusListeners = new Set();
 let lastMemoryStatus = '';
+let lastMemoryStatusDisabled = false;
 
-function emitMemoryStatus(text) {
+function emitMemoryStatus(text, { disabled = false } = {}) {
     lastMemoryStatus = String(text || '');
+    lastMemoryStatusDisabled = Boolean(disabled && lastMemoryStatus);
+    const effective = getMemoryStatus();
     for (const cb of memoryStatusListeners) {
-        try { cb(lastMemoryStatus); } catch { /* listener errors stay local */ }
+        try { cb(effective); } catch { /* listener errors stay local */ }
     }
 }
 
 export function getMemoryStatus() {
+    if (lastMemoryStatusDisabled && Boolean(getSettings()?.enabled)) {
+        return '';
+    }
     return lastMemoryStatus;
 }
 
@@ -9533,7 +9594,7 @@ export function getRebuildableLatestSeq(context, settings = getSettings()) {
 
 /** Routes to Workbench AI iteration for the chat memory graph. */
 export function openMemoryGraphStudio(context = getContext()) {
-    const wb = context?.workbench || getContext()?.workbench;
+    const wb = getWorkbenchApi(context);
     if (typeof wb?.open !== 'function') {
         notifyError(i18n('Workbench is unavailable.'));
         return Promise.resolve(null);
@@ -9554,10 +9615,13 @@ const MEMORY_SETTING_RULES = {
             syncGenerationVisibleHistoryRuntimeRegexScripts();
             void syncMemoryLorebookActivation(getContext(), settings);
             if (settings.enabled) {
+                if (lastMemoryStatusDisabled) {
+                    updateUiStatus('');
+                }
                 void syncPersistentProjectionForCurrentChat(getContext());
             } else {
                 void stopMemoryRuntimeWork();
-                updateUiStatus(i18n('Memory disabled, cleared memory lorebook injections.'));
+                updateUiStatus(i18n('Memory disabled, cleared memory lorebook injections.'), { disabled: true });
             }
         },
     },
@@ -9587,7 +9651,15 @@ const MEMORY_SETTING_RULES = {
     extractPresetName: plainPreset,
     requestApiPresetName: plainPreset,
     requestLlmPresetName: plainPreset,
+    lorebookEntryOrderBase: {
+        read: (v) => (Number.isFinite(Number(v)) ? Math.max(100, Math.min(100000, Math.floor(Number(v)))) : 9800),
+        recall: true,
+        projection: true,
+    },
 };
+
+/** Keys `setMemorySetting` accepts (the drawer-level settings). */
+export const MEMORY_SETTING_KEYS = Object.freeze(Object.keys(MEMORY_SETTING_RULES));
 
 /** Writes one drawer-level setting with the side effects of its native control. */
 export function setMemorySetting(key, value) {
@@ -9596,10 +9668,36 @@ export function setMemorySetting(key, value) {
     const settings = getSettings();
     settings[key] = rule.read(value);
     if (rule.recall) invalidateLatestRecallSnapshot();
-    if (rule.projection) void syncPersistentProjectionForCurrentChat(getContext());
+    if (rule.projection) {
+        const context = getContext();
+        if (typeof context?.loadWorldInfo === 'function' && typeof context?.resolveChatStateTarget === 'function') {
+            void Promise.resolve(syncPersistentProjectionForCurrentChat(context)).catch(() => {});
+        }
+    }
     rule.after?.(settings);
     saveSettingsDebounced();
+    notifyMemorySettingsChanged();
     return settings[key];
+}
+
+/** Re-runs floor-hiding regex sync, recall invalidation, lorebook projection and settings notification after external backup/pack import. */
+export function syncMemoryAfterExternalImport(context = getContext()) {
+    const settings = getSettings();
+    invalidateLatestRecallSnapshot();
+    syncGenerationVisibleHistoryRuntimeRegexScripts();
+    if (typeof context?.loadWorldInfo === 'function') {
+        void Promise.resolve(syncMemoryLorebookActivation(context, settings)).catch((err) => {
+            console.warn(`[${MODULE_NAME}] Failed to sync memory lorebook activation after import`, err);
+        });
+    }
+    if (settings.enabled) {
+        if (typeof context?.loadWorldInfo === 'function' && typeof context?.resolveChatStateTarget === 'function') {
+            void Promise.resolve(syncPersistentProjectionForCurrentChat(context)).catch(() => {});
+        }
+    } else {
+        void Promise.resolve(stopMemoryRuntimeWork()).catch(() => {});
+    }
+    notifyMemorySettingsChanged();
 }
 
 /** Everything the settings page shows: values, choices and the advanced scope. */
@@ -9657,6 +9755,7 @@ export async function saveMemoryAdvancedSettings(context, values, scope, expecte
         }
     }
     syncGenerationVisibleHistoryRuntimeRegexScripts();
+    notifyMemorySettingsChanged();
 }
 
 export async function clearMemoryAdvancedOverride(context, expectedAvatar) {
@@ -9668,6 +9767,7 @@ export async function clearMemoryAdvancedOverride(context, expectedAvatar) {
     }
     syncGenerationVisibleHistoryRuntimeRegexScripts();
     invalidateLatestRecallSnapshot();
+    notifyMemorySettingsChanged();
 }
 
 
@@ -9734,6 +9834,8 @@ export async function resetMemoryGraphForChat(context, settings = getSettings())
         memoryStoreTargets.set(chatKey, target);
     }
     memoryStoreCache.set(chatKey, createEmptyStore());
+    // 图谱清空后立即解除旧楼层隐藏
+    syncGenerationVisibleHistoryRuntimeRegexScripts();
     clearCachedMeta(chatKey);
     clearRollbackHistory(chatKey);
     let resetResult = { ok: true, partial: {} };
@@ -10023,7 +10125,7 @@ export async function runRecallDebug(context, query = '') {
         const queryText = normalizeText(queryBundle.fullText || '');
 
         let rewrittenQuery = null;
-        if (effectiveSettings.ragUseQueryRewrite && String(effectiveSettings.ragRewriteApiPresetName || '').trim()) {
+        if (effectiveSettings.ragUseQueryRewrite) {
             rewrittenQuery = await runQueryRewrite(context, effectiveSettings, queryBundle, {
                 abortSignal: null,
                 recallRunToken: null,
@@ -10193,7 +10295,7 @@ export async function runFillGraph(context, settings = getSettings()) {
 
 /** Routes to Workbench AI iteration for Memory Graph configuration. */
 export function openMemoryConfigStudio(context = getContext(), _settings = getSettings()) {
-    const wb = context?.workbench || getContext()?.workbench;
+    const wb = getWorkbenchApi(context);
     if (typeof wb?.open !== 'function') {
         notifyError(i18n('Workbench is unavailable.'));
         return Promise.resolve(null);
@@ -10375,31 +10477,13 @@ export async function applyRawGraphJson(context, raw, base) {
 }
 
 function ensureUi() {
-    if (typeof jQuery !== 'function' || typeof document === 'undefined') {
+    if (typeof document === 'undefined') {
         return;
     }
-    const host = jQuery('#extensions_settings2');
-    if (!host.length || jQuery(`#${UI_BLOCK_ID}`).length) {
-        return;
-    }
-    const block = jQuery(`<div id="${UI_BLOCK_ID}" class="extension_settings">`)
-        .append(
-            jQuery('<div class="inline-drawer">').append(
-                jQuery('<div class="inline-drawer-toggle inline-drawer-header">').append(
-                    jQuery('<b>').text(i18n('Memory')),
-                    jQuery('<div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>'),
-                ),
-                jQuery('<div class="inline-drawer-content">').append(
-                    jQuery('<p class="opacity70p">').text(i18n('Memory graph settings, visualization, and schema tools are located in Workbench.')),
-                    jQuery('<button type="button" class="menu_button">')
-                        .text(i18n('Open in Workbench'))
-                        .on('click', () => {
-                            void getContext()?.workbench?.open?.({ ws: 'memory' });
-                        }),
-                ),
-            ),
-        );
-    host.append(block);
+    // 设置界面由声明驱动：工作台可用时注册进工作台并在抽屉保留一行入口，否则在抽屉渲染完整原生设置
+    import('./settings-def.js')
+        .then(({ mountMemorySettings }) => mountMemorySettings(UI_BLOCK_ID))
+        .catch(err => console.error(`[${MODULE_NAME}] Failed to mount settings`, err));
 }
 
 /**
@@ -10477,6 +10561,8 @@ async function refreshMemoryStoreCacheFromFloorState(runtimeContext, chatKey) {
     if (meta) setCachedMeta(chatKey, meta);
     const runtimeStore = buildRuntimeStoreFromGraphPayloadAndMeta(payload, meta || getCachedMeta(chatKey));
     memoryStoreCache.set(chatKey, runtimeStore);
+    // 刷新缓存后同步旧楼层隐藏正则状态
+    syncGenerationVisibleHistoryRuntimeRegexScripts();
     // One-shot post-recovery notice: floor-state just discarded a broken
     // commit + everything on/after its floor, backing the full pre-truncate
     // log up to `<ns>__orphans`. Users on that chat lost the nodes covered
@@ -10730,6 +10816,8 @@ async function drainAndSyncPersistentForCurrentChat() {
     // injection is a separate managed entry and stays untouched.
     await clearRuntimeLorebookProjection(ctx, settings);
     const store = await ensureStoreSyncedWithChat(ctx);
+    // 世界书扫描前再次校准旧楼层隐藏状态，确保空图不隐藏旧历史
+    syncGenerationVisibleHistoryRuntimeRegexScripts();
     if (!store) return;
     try {
         await syncPersistentLorebookProjection(ctx, settings, store);
@@ -10887,6 +10975,8 @@ jQuery(async () => {
         }
         await initializeCharacterPromptDefaults(getContext());
         latestRecallSnapshot = null;
+        // 切换聊天时先同步一次隐藏窗口（避免上一聊天的覆盖状态残留到新聊天）
+        syncGenerationVisibleHistoryRuntimeRegexScripts();
         void ensureMemoryStoreLoaded(getContext()).catch(() => {});
         const runtimeContext = getContext();
         const newTarget = buildMemoryTargetFromContext(runtimeContext);

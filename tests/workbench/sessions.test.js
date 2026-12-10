@@ -8,7 +8,7 @@ import {
     SESSIONS_NAMESPACE,
     SESSIONS_INDEX_VERSION,
     sessionBodyNamespace,
-} from '../../public/scripts/workbench/model/sessions.js';
+} from '../../public/scripts/extensions/workbench/model/sessions.js';
 
 function makeMockStateContext() {
     const store = {

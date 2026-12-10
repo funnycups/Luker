@@ -39,6 +39,38 @@ let cachedInventory = null;
 let cacheStamp = 0;
 const CACHE_TTL_MS = 5000;
 
+// 随出厂附带的导演模式子代理专用 Skills（非 `director-` 前缀的 14 个配套方法论技能）
+const DIRECTOR_DEDICATED_SKILL_NAMES = new Set([
+    'canon-scout-method-zh',
+    'chat-scout-method-zh',
+    'continuity-critic-method-zh',
+    'draft-writer-style-zh',
+    'epistemic-scout-method-zh',
+    'event-summary-rules-zh',
+    'intent-scout-method-zh',
+    'lorebook-scout-method-zh',
+    'memory-curator-method-zh',
+    'memory-scout-method-zh',
+    'notes-curator-method-zh',
+    'notes-pickup-scout-method-zh',
+    'plot-brainstormer-method-zh',
+    'voice-critic-method-zh',
+]);
+
+/**
+ * 判断某个 Skill 名是否属于导演模式（Director）专属内置技能。
+ * 非导演模式在使用通配符 `*` 时默认屏蔽这些技能，避免污染 Spec / Loop / Agenda 的系统提示词；
+ * 若用户在 `visible` 中显式写出技能名，则依然按白名单放行。
+ *
+ * @param {string} name
+ * @returns {boolean}
+ */
+export function isDirectorDedicatedSkillName(name) {
+    const value = String(name || '').trim();
+    if (!value) return false;
+    return value.startsWith('director-') || DIRECTOR_DEDICATED_SKILL_NAMES.has(value);
+}
+
 /**
  * Resolve the list of skills visible to an agent.
  *
@@ -145,11 +177,26 @@ export async function resolveAgentVisibleSkills({ modeProfile, agentConfig, runt
     const denySet = new Set(effectiveDeny);
     const wildcard = visibleSet.has('*');
 
-    return inventory.filter(s =>
-        s && typeof s.name === 'string'
-        && (wildcard || visibleSet.has(s.name))
-        && !denySet.has(s.name),
-    );
+    // 推断当前运行模式：当明确处于非导演模式（spec / loop / agenda / single）时，
+    // 通配符 `*` 默认过滤导演模式专用 Skills；显式写入 visible 白名单的技能不受影响。
+    const resolvedMode = String(
+        runtimeContext?.orchPreset?.mode
+        || modeProfile?.mode
+        || (Array.isArray(modeProfile?.stages) ? 'spec' : '')
+        || (modeProfile?.planner && modeProfile?.agents ? 'agenda' : ''),
+    ).trim().toLowerCase();
+    const excludeDirectorDedicated = Boolean(resolvedMode && resolvedMode !== 'director');
+
+    return inventory.filter((s) => {
+        if (!s || typeof s.name !== 'string') return false;
+        if (denySet.has(s.name)) return false;
+        const explicitlyVisible = visibleSet.has(s.name);
+        if (!wildcard && !explicitlyVisible) return false;
+        if (excludeDirectorDedicated && !explicitlyVisible && isDirectorDedicatedSkillName(s.name)) {
+            return false;
+        }
+        return true;
+    });
 }
 
 /**

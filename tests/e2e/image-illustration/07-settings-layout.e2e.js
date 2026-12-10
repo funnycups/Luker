@@ -1,6 +1,7 @@
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
-import { awaitMainUI, openExtensionsDrawer, openInlineDrawer } from '../_lib/page.js';
+import { awaitMainUI } from '../_lib/page.js';
+import { ensureSettingsGroupOpen, getExtensionSettingField, openExtensionSettingsCard } from '../_lib/ui-workbench.js';
 
 test.describe.configure({ mode: 'default' });
 test.use({ viewport: { width: 390, height: 844 } });
@@ -23,32 +24,35 @@ for (const locale of ['en', 'zh-cn', 'zh-tw']) {
         await page.waitForFunction(() => document.getElementById('preloader') === null
             && performance.getEntriesByName('[init] complete').length > 0);
         await expect(page.locator('html')).toHaveAttribute('lang', locale);
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await page.locator('#sd_illustration_container .inline-drawer .inline-drawer > .inline-drawer-toggle').click();
-        await expect(page.locator('#sd_illustration_exploration_api_preset')).toBeVisible();
+        const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        for (const groupId of ['model', 'profile-agent', 'queue']) {
+            await ensureSettingsGroupOpen(sdCard, groupId);
+        }
+        await expect((await getExtensionSettingField(sdCard, 'preset.explorationLlm.apiPresetName', { groupId: 'profile-agent' })).locator('select').first()).toBeVisible();
 
-        // Cover a narrow phone, a standard phone, and the desktop settings drawer.
+        // Cover a narrow phone, a standard phone, and the desktop settings panel.
         for (const width of [320, 390, 1280]) {
             await page.setViewportSize({ width, height: 844 });
-            const rows = await page.locator('#sd_illustration_container .sd_illustration_row').evaluateAll(elements => elements.map(row => {
-                const label = row.querySelector('label');
-                const nativeControl = row.querySelector('select, input');
-                const control = row.querySelector('.luker-gpselect-trigger') || nativeControl;
-                return {
-                    id: nativeControl.id,
-                    row: row.getBoundingClientRect().toJSON(),
-                    label: label.getBoundingClientRect().toJSON(),
-                    control: control.getBoundingClientRect().toJSON(),
-                };
-            }));
+            const rows = await sdCard.locator('.lss-field:not([hidden])').evaluateAll(elements => elements
+                .filter(row => row.querySelector('select, input[type="number"]'))
+                .map(row => {
+                    const label = row.querySelector('.lss-label');
+                    const control = row.querySelector('select, input[type="number"]');
+                    return {
+                        id: row.dataset.fieldKey || '',
+                        row: row.getBoundingClientRect().toJSON(),
+                        label: label.getBoundingClientRect().toJSON(),
+                        control: control.getBoundingClientRect().toJSON(),
+                    };
+                }));
 
-            expect(rows).toHaveLength(10);
+            expect(rows).toHaveLength(9);
             for (const { id, row, label, control } of rows) {
                 const context = `${locale}, ${width}px, ${id}`;
                 // Allow one CSS pixel for subpixel layout rounding.
-                expect(label.width, `${context}: label uses the available row width`).toBeGreaterThanOrEqual(row.width - 1);
-                expect(control.top, `${context}: control is below its label`).toBeGreaterThanOrEqual(label.bottom - 1);
+                expect(label.width, `${context}: label remains legible`).toBeGreaterThan(20);
+                expect(label.left, `${context}: label stays inside the row`).toBeGreaterThanOrEqual(row.left - 1);
+                expect(label.right, `${context}: label stays inside the row`).toBeLessThanOrEqual(row.right + 1);
                 expect(control.left, `${context}: control stays inside the row`).toBeGreaterThanOrEqual(row.left - 1);
                 expect(control.right, `${context}: control stays inside the row`).toBeLessThanOrEqual(row.right + 1);
             }

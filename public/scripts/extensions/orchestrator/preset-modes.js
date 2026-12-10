@@ -7,6 +7,7 @@
  * of this list (see `ORCH_EXECUTION_MODES` in defaults.js). Import-free so
  * every orchestrator module can use it without cycles.
  */
+export const ORCH_EXECUTION_MODES = Object.freeze(['spec', 'single', 'agenda', 'loop', 'director']);
 export const ORCH_PRESET_MODES = Object.freeze(['spec', 'agenda', 'loop', 'director']);
 
 /**

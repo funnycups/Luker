@@ -1,5 +1,5 @@
 import { debounce } from '../../utils.js';
-import { saveTtsProviderSettings } from './index.js';
+import { saveTtsProviderSettings, setTtsNarrationOption } from './index.js';
 
 export { AllTalkTtsProvider };
 
@@ -290,26 +290,11 @@ class AllTalkTtsProvider {
         }
         // Apply settings to AT Narrator Enabled dropdown
         if (atNarratorSelect) {
-            const ttsPassAsterisksCheckbox = document.getElementById('tts_pass_asterisks');
-            const ttsNarrateQuotedCheckbox = document.getElementById('tts_narrate_quoted');
-            const ttsNarrateDialoguesCheckbox = document.getElementById('tts_narrate_dialogues');
+            // Narrator on: pass asterisks through, narrate all text (not only quotes).
+            setTtsNarrationOption('pass_asterisks', Boolean(this.settings.narrator_enabled));
             if (this.settings.narrator_enabled) {
-                ttsPassAsterisksCheckbox.checked = false;
-                $('#tts_pass_asterisks').trigger('click');
-                $('#tts_pass_asterisks').trigger('change');
-            }
-            if (!this.settings.narrator_enabled) {
-                ttsPassAsterisksCheckbox.checked = true;
-                $('#tts_pass_asterisks').trigger('click');
-                $('#tts_pass_asterisks').trigger('change');
-            }
-            if (this.settings.narrator_enabled) {
-                ttsNarrateQuotedCheckbox.checked = true;
-                ttsNarrateDialoguesCheckbox.checked = true;
-                $('#tts_narrate_quoted').trigger('click');
-                $('#tts_narrate_quoted').trigger('change');
-                $('#tts_narrate_dialogues').trigger('click');
-                $('#tts_narrate_dialogues').trigger('change');
+                setTtsNarrationOption('narrate_quoted_only', false);
+                setTtsNarrationOption('narrate_dialogues_only', false);
             }
             atNarratorSelect.value = this.settings.narrator_enabled.toString();
             this.settings.narrator_enabled = this.settings.narrator_enabled.toString();
@@ -767,9 +752,6 @@ class AllTalkTtsProvider {
 
         // AT Narrator Dropdown Listener
         const atNarratorSelect = document.getElementById('at_narrator_enabled');
-        const ttsPassAsterisksCheckbox = document.getElementById('tts_pass_asterisks');
-        const ttsNarrateQuotedCheckbox = document.getElementById('tts_narrate_quoted');
-        const ttsNarrateDialoguesCheckbox = document.getElementById('tts_narrate_dialogues');
 
         if (atNarratorSelect && textNotInsideSelect && narratorVoiceSelect) {
             atNarratorSelect.addEventListener('change', (event) => {
@@ -781,23 +763,13 @@ class AllTalkTtsProvider {
                 narratorVoiceSelect.disabled = isNarratorDisabled;
 
                 if (narratorOption === 'true') {
-                    ttsPassAsterisksCheckbox.checked = false;
-                    $('#tts_pass_asterisks').trigger('click');
-                    $('#tts_pass_asterisks').trigger('change');
-                    ttsNarrateQuotedCheckbox.checked = true;
-                    ttsNarrateDialoguesCheckbox.checked = true;
-                    $('#tts_narrate_quoted').trigger('click');
-                    $('#tts_narrate_quoted').trigger('change');
-                    $('#tts_narrate_dialogues').trigger('click');
-                    $('#tts_narrate_dialogues').trigger('change');
+                    setTtsNarrationOption('pass_asterisks', true);
+                    setTtsNarrationOption('narrate_quoted_only', false);
+                    setTtsNarrationOption('narrate_dialogues_only', false);
                 } else if (narratorOption === 'silent') {
-                    ttsPassAsterisksCheckbox.checked = false;
-                    $('#tts_pass_asterisks').trigger('click');
-                    $('#tts_pass_asterisks').trigger('change');
+                    setTtsNarrationOption('pass_asterisks', true);
                 } else {
-                    ttsPassAsterisksCheckbox.checked = true;
-                    $('#tts_pass_asterisks').trigger('click');
-                    $('#tts_pass_asterisks').trigger('change');
+                    setTtsNarrationOption('pass_asterisks', false);
                 }
 
                 this.onSettingsChange();

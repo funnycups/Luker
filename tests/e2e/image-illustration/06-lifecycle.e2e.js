@@ -3,9 +3,12 @@ import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import {
-    awaitMainUI, openExtensionsDrawer, openInlineDrawer, closeAnyOpenTopSettingsDrawer,
+    awaitMainUI,
     selectCharacterByName, sendMessageAndAwaitReply, swipeRightOnLatest, deleteMessageViaUI,
 } from '../_lib/page.js';
+import {
+    closeWorkbench, openExtensionSettingsCard, setExtensionSettingField, setExtensionSettingMaster,
+} from '../_lib/ui-workbench.js';
 import { startSdWebUiMock } from '../_lib/sdMock.js';
 
 const MAIN_REPLY = '*Ash sets the brass spyglass on the chart and studies the reef.*';
@@ -70,23 +73,16 @@ async function boot(page) {
     await configureSd(page);
 }
 
-async function openIllustrationDrawer(page) {
-    await openExtensionsDrawer(page);
-    await openInlineDrawer(page, 'sd_illustration_container');
-}
-
 async function setToggles(page, { enabled, auto }) {
-    await openIllustrationDrawer(page);
-    const enabledBox = page.locator('#sd_illustration_enabled');
-    const autoBox = page.locator('#sd_illustration_auto_generate');
+    const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
     if (enabled !== undefined) {
-        await enabledBox.setChecked(enabled);
+        await setExtensionSettingMaster(sdCard, enabled);
     }
     if (auto !== undefined) {
-        await autoBox.setChecked(auto);
+        await setExtensionSettingField(sdCard, 'autoGenerate', auto);
     }
     await page.waitForTimeout(800);
-    await closeAnyOpenTopSettingsDrawer(page);
+    await closeWorkbench(page);
 }
 
 async function waitForIllustration(page, messageIndex = -1) {
@@ -105,8 +101,6 @@ function isIllustrationTaskRequest(request) {
 test.describe.serial('illustration lifecycle', () => {
     test('feature switch hides entries while existing illustrations stay interactive', async ({ page }) => {
         await boot(page);
-        await openIllustrationDrawer(page);
-        await closeAnyOpenTopSettingsDrawer(page);
         await setToggles(page, { enabled: true, auto: true });
 
         await sendMessageAndAwaitReply(page, 'Show me the chart.');

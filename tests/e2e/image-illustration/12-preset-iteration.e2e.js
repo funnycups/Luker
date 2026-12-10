@@ -8,13 +8,12 @@ import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import {
     awaitMainUI,
-    closeAnyOpenTopSettingsDrawer,
-    openExtensionsDrawer,
-    openInlineDrawer,
 } from '../_lib/page.js';
 import {
     applyIterateChanges,
     closeWorkbench,
+    getExtensionSettingField,
+    openExtensionSettingsCard,
     openWorkbenchIterate,
     sendIteratePrompt,
     switchWorkbenchTab,
@@ -88,12 +87,11 @@ test.describe('Workbench SD AI iteration prompt preset management', () => {
 
         await awaitMainUI(page, server.baseURL);
 
-        // Inspect initial presets in Extensions -> Image Generation -> AI Illustration.
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'sd_container');
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await expect(page.locator('#sd_illustration_preset option')).toHaveCount(2);
-        await closeAnyOpenTopSettingsDrawer(page);
+        // Inspect initial presets in Workbench -> Extensions -> AI Illustration.
+        let sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        let presetSelect = (await getExtensionSettingField(sdCard, 'currentPresetId')).locator('select').first();
+        await expect(presetSelect.locator('option')).toHaveCount(2);
+        await closeWorkbench(page);
 
         // Open Workbench -> AI iteration -> Image Generation and run preset create + delete.
         await openWorkbenchIterate(page, 'sd');
@@ -124,12 +122,11 @@ test.describe('Workbench SD AI iteration prompt preset management', () => {
         await expect(studioPresetSelect.locator('option[value="preset_watercolor_iter"]')).toHaveText('Watercolor Natural');
         await expect(studioPresetSelect.locator(`option[value="${deletedPresetId}"]`)).toHaveCount(0);
 
-        // Close Workbench and verify Extensions -> AI Illustration dropdown was refreshed without page reload.
-        await closeWorkbench(page);
-        await openExtensionsDrawer(page);
-        await expect(page.locator('#sd_illustration_preset option[value="preset_watercolor_iter"]')).toHaveText('Watercolor Natural');
-        await expect(page.locator(`#sd_illustration_preset option[value="${deletedPresetId}"]`)).toHaveCount(0);
-        await closeAnyOpenTopSettingsDrawer(page);
+        // Verify Workbench -> Extensions -> AI Illustration dropdown was refreshed without page reload.
+        sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        presetSelect = (await getExtensionSettingField(sdCard, 'currentPresetId')).locator('select').first();
+        await expect(presetSelect.locator('option[value="preset_watercolor_iter"]')).toHaveText('Watercolor Natural');
+        await expect(presetSelect.locator(`option[value="${deletedPresetId}"]`)).toHaveCount(0);
 
         // Reopen AI iteration and undo the applied card -> original presets return on disk and in the settings dropdown.
         await openWorkbenchIterate(page, 'sd');
@@ -141,9 +138,9 @@ test.describe('Workbench SD AI iteration prompt preset management', () => {
         }, { timeout: 15_000 }).toContain(deletedPresetId);
         expect(readIllustrationSettings().presets.some(p => p.id === 'preset_watercolor_iter')).toBe(false);
 
-        await closeWorkbench(page);
-        await openExtensionsDrawer(page);
-        await expect(page.locator('#sd_illustration_preset option[value="preset_watercolor_iter"]')).toHaveCount(0);
-        await expect(page.locator(`#sd_illustration_preset option[value="${deletedPresetId}"]`)).toHaveCount(1);
+        sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        presetSelect = (await getExtensionSettingField(sdCard, 'currentPresetId')).locator('select').first();
+        await expect(presetSelect.locator('option[value="preset_watercolor_iter"]')).toHaveCount(0);
+        await expect(presetSelect.locator(`option[value="${deletedPresetId}"]`)).toHaveCount(1);
     });
 });

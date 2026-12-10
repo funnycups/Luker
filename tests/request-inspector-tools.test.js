@@ -5,7 +5,7 @@ import {
     describeToolChoice,
     buildToolParamRows,
     countToolParams,
-} from '../public/scripts/request-inspector-tools.js';
+} from '../public/scripts/lib/request-inspector-tools.js';
 
 describe('normalizeWireTools: provider dialects', () => {
     test('OpenAI tools[].function shape', () => {

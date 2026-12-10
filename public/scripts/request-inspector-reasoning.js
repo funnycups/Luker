@@ -8,7 +8,7 @@
  * is passed in by the rendering layer.
  */
 
-import { joinReasoningDetailsText } from './util/reasoning-details.js';
+import { joinReasoningDetailsText } from './lib/reasoning-details.js';
 
 function escapeHtml(str) {
     return String(str ?? '')

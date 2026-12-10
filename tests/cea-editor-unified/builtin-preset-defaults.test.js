@@ -10,6 +10,7 @@ import {
     BUILTIN_PRESET_REFS,
     CURRENT_PRESET_SENTINEL,
 } from '../../public/scripts/lib/builtin-presets.js';
+import { attachWorkbench } from '../_wb-ctx.js';
 
 const extensionSettings = {
     character_editor_assistant: {
@@ -25,7 +26,7 @@ const workbenchOpenSpy = jest.fn(async () => ({ opened: true }));
 const savePresetSpy = jest.fn(async () => {});
 const mockPresetNames = ['CustomPreset', 'OtherPreset'];
 
-const mockContext = {
+const mockContext = attachWorkbench({
     extensionSettings,
     saveSettingsDebounced: jest.fn(),
     translate: (s) => String(s ?? ''),
@@ -53,7 +54,7 @@ const mockContext = {
             }),
         },
     },
-};
+});
 
 globalThis.Luker = { getContext: () => mockContext };
 globalThis.toastr = {
@@ -212,7 +213,7 @@ describe('CEA built-in plugin-only preset defaults', () => {
         expect(customModel.rows[0].tokens.requestLlmPresetName.text).toBe('CustomPreset');
     });
 
-    test('CEA selector uses renderPluginOpenAIPresetOptions and exposes View built-in + Derive actions', async () => {
+    function mountCeaNativeUi() {
         installMinimalJQuery();
         const host = document.createElement('div');
         host.id = 'extensions_settings2';
@@ -230,11 +231,17 @@ describe('CEA built-in plugin-only preset defaults', () => {
             refreshPresetSelectors: ceaSettingsMod.refreshPresetSelectors,
             saveSettingsDebounced: mockContext.saveSettingsDebounced,
         });
-
         ui.ensureUi();
-        await ui.refreshUiState(mockContext);
+        const block = document.getElementById('character_editor_assistant_settings');
+        const select = block?.querySelector('[data-field-key="requestLlmPresetName"] select') || null;
+        const button = (text) => [...(block?.querySelectorAll('.lns-button') || [])].find(b => b.textContent.includes(text)) || null;
+        return { block, select, button };
+    }
 
-        const select = document.getElementById('cea_sync_llm_preset');
+    test('CEA native settings: the preset field lists built-in/current/user presets and exposes View built-in + Derive actions', async () => {
+        const { block, select, button } = mountCeaNativeUi();
+        // No Workbench registerSettings here (the mock only exposes open), so the full native UI renders.
+        expect(block).toBeTruthy();
         expect(select).toBeTruthy();
         const optionValues = [...select.options].map(opt => opt.value);
         const optionLabels = [...select.options].map(opt => opt.textContent);
@@ -243,11 +250,11 @@ describe('CEA built-in plugin-only preset defaults', () => {
         expect(optionLabels[1]).toBe('Follow active main preset');
         expect(optionLabels.join(' ')).not.toContain('(Current preset)');
 
-        const viewBtn = document.getElementById('cea_view_builtin_preset');
-        const deriveBtn = document.getElementById('cea_derive_preset');
+        const viewBtn = button('View built-in plugin-only');
+        const deriveBtn = button('Derive from an existing preset');
         expect(viewBtn).toBeTruthy();
         expect(deriveBtn).toBeTruthy();
-        expect(document.getElementById('cea_import_preset_example')).toBeNull();
+        expect(button('Import')).toBeNull();
 
         deriveBtn.click();
         await new Promise(r => setTimeout(r, 0));
@@ -261,56 +268,28 @@ describe('CEA built-in plugin-only preset defaults', () => {
         });
     });
 
-    test('live CEA summary propagates warn tone for missing user preset and keeps empty and current-preset active', async () => {
-        installMinimalJQuery();
-        const host = document.createElement('div');
-        host.id = 'extensions_settings2';
-        document.body.appendChild(host);
-
+    test('CEA native settings: a deleted user preset stays visible as missing, empty and current-preset are valid choices', async () => {
         extensionSettings.character_editor_assistant.requestLlmPresetName = 'DeletedPreset';
+        const { select, block } = mountCeaNativeUi();
+        const label = () => select.options[select.selectedIndex]?.textContent;
 
-        const ui = createCharacterEditorUi({
-            STYLE_ID: 'character_editor_assistant_style',
-            UI_BLOCK_ID: 'character_editor_assistant_settings',
-            defaultSettings: ceaSettingsMod.defaultSettings,
-            escapeHtml: (s) => String(s ?? ''),
-            getContext: () => mockContext,
-            getSettings: ceaSettingsMod.getSettings,
-            i18n: (s) => String(s ?? ''),
-            openCharacterEditorPopup: async () => {},
-            refreshPresetSelectors: ceaSettingsMod.refreshPresetSelectors,
-            saveSettingsDebounced: mockContext.saveSettingsDebounced,
-        });
-
-        ui.ensureUi();
-        await ui.refreshUiState(mockContext);
-
-        const summaryCard = document.querySelector('.luker-bsum[data-bsum-id="cea-settings-summary"]');
-        const select = document.getElementById('cea_sync_llm_preset');
-        const getPresetTok = () => summaryCard.querySelector('button[data-bsum-fields="requestLlmPresetName"]');
-
-        expect(getPresetTok().textContent).toBe('DeletedPreset (missing)');
-        expect(getPresetTok().classList.contains('is-warn')).toBe(true);
+        expect(label()).toBe('DeletedPreset (missing)');
+        expect(block.querySelector('.lns-status')?.textContent).toContain('DeletedPreset');
 
         select.value = '';
         select.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(getPresetTok().textContent).toBe('Default (Built-in plugin-only)');
-        expect(getPresetTok().classList.contains('is-warn')).toBe(false);
-        expect(getPresetTok().classList.contains('is-active')).toBe(true);
+        expect(extensionSettings.character_editor_assistant.requestLlmPresetName).toBe('');
+        expect(label()).toBe('Default (Built-in plugin-only)');
 
         select.value = CURRENT_PRESET_SENTINEL;
         select.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(getPresetTok().textContent).toBe('Follow active main preset');
-        expect(getPresetTok().classList.contains('is-warn')).toBe(false);
-        expect(getPresetTok().classList.contains('is-active')).toBe(true);
+        expect(extensionSettings.character_editor_assistant.requestLlmPresetName).toBe(CURRENT_PRESET_SENTINEL);
+        expect(label()).toBe('Follow active main preset');
 
         select.value = 'CustomPreset';
         select.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(getPresetTok().textContent).toBe('CustomPreset');
-        expect(getPresetTok().classList.contains('is-warn')).toBe(false);
-        expect(getPresetTok().classList.contains('is-active')).toBe(true);
-        expect(select.classList.contains('luker-gpselect-native')).toBe(true);
-        expect(select.closest('.luker-gpselect')?.querySelector('.luker-gpselect-trigger')?.textContent.trim()).toBe('CustomPreset');
+        expect(extensionSettings.character_editor_assistant.requestLlmPresetName).toBe('CustomPreset');
+        expect(label()).toBe('CustomPreset');
     });
 
     test('resolveCeaPresetRef resolves empty, current-preset sentinel, and literal preset names', () => {

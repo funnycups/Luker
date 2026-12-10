@@ -489,6 +489,28 @@ ctx.registerDebugFunction(
 );
 ```
 
+### getFrontendLogsSnapshot
+
+```ts
+getFrontendLogsSnapshot(options?: {
+    limit?: number | null;     // default: 300; pass null or Infinity for all buffered entries
+    sinceId?: number;          // return entries with id > sinceId
+    startTime?: number | string;
+    endTime?: number | string;
+}): {
+    entries: Array<{ id: number, level: string, timestamp: number, message: string, [key: string]: any }>;
+    latestId: number;
+}
+```
+
+Returns a snapshot of the in-memory browser console log ring buffer captured by Luker (the same shape used by the debug log export), optionally filtered by `sinceId`, time range (`startTime` / `endTime`), and trailing `limit`.
+
+```js
+const ctx = Luker.getContext();
+const { entries, latestId } = ctx.getFrontendLogsSnapshot({ limit: 100 });
+console.log(`Captured ${entries.length} recent logs (latestId=${latestId})`);
+```
+
 ## Data Bank Scrapers
 
 ### registerDataBankScraper

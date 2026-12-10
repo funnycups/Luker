@@ -5,11 +5,11 @@
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 
-import { createSessionStore, titleFrom } from '../../public/scripts/workbench/model/sessions.js';
-import { buildAskHistory, runAsk } from '../../public/scripts/workbench/model/ask.js';
-import { trimMessages } from '../../public/scripts/workbench/model/iterate.js';
-import { createIteratePage } from '../../public/scripts/workbench/pages/iterate.js';
-import { createAskPage } from '../../public/scripts/workbench/pages/ask.js';
+import { createSessionStore, titleFrom } from '../../public/scripts/extensions/workbench/model/sessions.js';
+import { buildAskHistory, runAsk } from '../../public/scripts/extensions/workbench/model/ask.js';
+import { trimMessages } from '../../public/scripts/extensions/workbench/model/iterate.js';
+import { createIteratePage } from '../../public/scripts/extensions/workbench/pages/iterate.js';
+import { createAskPage } from '../../public/scripts/extensions/workbench/pages/ask.js';
 
 function flushMicrotasks() {
     return new Promise(resolve => setTimeout(resolve, 0));

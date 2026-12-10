@@ -4,11 +4,16 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
-import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { awaitMainUI, closeAnyOpenTopSettingsDrawer, fillTopmostPopupAndAccept, openExtensionsDrawer, openInlineDrawer } from '../_lib/page.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
-import { selectWorkbenchTab } from '../_lib/ui-workbench.js';
+import {
+    closeWorkbench,
+    openExtensionSettingsCard,
+    selectWorkbenchTab,
+    setExtensionSettingField,
+    setExtensionSettingMaster,
+} from '../_lib/ui-workbench.js';
 import { importWorldDocument } from '../_lib/ui-worldinfo.js';
 import { openCharacterList } from '../_lib/ui-character.js';
 
@@ -81,25 +86,21 @@ async function configureSourceConnection(page, { visualInspection = true, illust
     await expect(page.locator('#connection_profiles option', { hasText: profileName })).toHaveCount(1);
     await page.locator('#API-status-top').click();
 
-    await openExtensionsDrawer(page);
     if (characterReferenceEnabled) {
+        await openExtensionsDrawer(page);
         await openInlineDrawer(page, 'sd_container');
         await page.locator('#sd_character_reference_enabled').setChecked(true);
         await expect(page.locator('#sd_character_reference_mode')).toBeVisible();
         await page.locator('#sd_character_reference_mode').selectOption('text_only');
+        await closeAnyOpenTopSettingsDrawer(page);
     }
-    await openInlineDrawer(page, 'sd_illustration_container');
-    await page.locator('#sd_illustration_enabled').setChecked(illustrationEnabled);
-    await page.locator('#sd_illustration_api_preset').selectOption({ label: profileName });
-    await selectGroupedPresetOption(page, page.locator('#sd_illustration_llm_preset'), { label: completionPreset });
-    const connection = page.locator('#sd_illustration_exploration_api_preset');
-    if (!(await connection.isVisible())) {
-        await connection.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " inline-drawer ")][1]')
-            .locator('> .inline-drawer-toggle').click();
-    }
-    await connection.selectOption({ label: profileName });
-    await selectGroupedPresetOption(page, page.locator('#sd_illustration_exploration_llm_preset'), { label: completionPreset });
-    await page.locator('#sd_illustration_visual_inspection').setChecked(visualInspection);
+    const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+    await setExtensionSettingMaster(sdCard, illustrationEnabled);
+    await setExtensionSettingField(sdCard, 'preset.llm.apiPresetName', { label: profileName }, { groupId: 'model' });
+    await setExtensionSettingField(sdCard, 'preset.llm.llmPresetName', { label: completionPreset }, { groupId: 'model' });
+    await setExtensionSettingField(sdCard, 'preset.explorationLlm.apiPresetName', { label: profileName }, { groupId: 'profile-agent' });
+    await setExtensionSettingField(sdCard, 'preset.explorationLlm.llmPresetName', { label: completionPreset }, { groupId: 'profile-agent' });
+    await setExtensionSettingField(sdCard, 'preset.visualInspection', visualInspection, { groupId: 'profile-agent' });
     await expect.poll(() => {
         const sd = readSdSettings();
         const settings = sd.illustration;
@@ -111,7 +112,7 @@ async function configureSourceConnection(page, { visualInspection = true, illust
         explorationLlm: { apiPresetName: profileName, llmPresetName: completionPreset },
         ...(characterReferenceEnabled ? { characterRef: true } : {}),
     });
-    await closeAnyOpenTopSettingsDrawer(page);
+    await closeWorkbench(page);
 }
 
 function builderRequests() {

@@ -227,3 +227,35 @@
 .olens .ol-textarea { resize: vertical; line-height: 1.5; }
 .olens.is-compact .ol-setup-bar .ol-select { flex-basis: 100%; max-width: 100%; }
 .olens.is-compact .ol-input, .olens.is-compact .ol-textarea { font-size: 16px; }
+
+/* 场景快速选择卡与双轨冲突守卫提示卡 */
+.olens .ol-scenario-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.olens .ol-scenario-card {
+    display: grid; gap: 6px; align-content: start; padding: 12px 14px; text-align: left; cursor: pointer;
+    border-radius: var(--ol-radius-lg); border: 1px solid var(--ol-border-strong);
+    background: var(--ol-surface); color: var(--ol-text); transition: border-color 140ms ease, background-color 140ms ease;
+}
+.olens .ol-scenario-card:hover { border-color: var(--ol-accent); background: var(--ol-hover); }
+.olens .ol-scenario-card.is-active {
+    border-color: var(--ol-accent);
+    background: color-mix(in srgb, var(--ol-accent) 10%, var(--ol-surface));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--ol-accent) 45%, var(--ol-border));
+}
+.olens .ol-scenario-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.olens .ol-scenario-title { font-size: 13px; font-weight: 650; color: var(--ol-text); }
+.olens .ol-scenario-tag {
+    font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+    color: var(--ol-accent); background: var(--ol-accent-soft);
+}
+.olens .ol-scenario-desc { margin: 0; font-size: 12px; line-height: 1.5; color: var(--ol-text-muted); }
+.olens .ol-scenario-adv { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+.olens .ol-scenario-adv-label { font-size: 11.5px; color: var(--ol-text-faint); }
+.olens .ol-scenario-adv-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.olens .ol-conflict-card {
+    display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--ol-radius-lg);
+    border: 1px solid color-mix(in srgb, var(--ol-recalled) 55%, var(--ol-border));
+    background: color-mix(in srgb, var(--ol-recalled) 12%, var(--ol-surface));
+}
+.olens .ol-conflict-head { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--ol-recalled); }
+.olens .ol-conflict-body { margin: 0; font-size: 12px; line-height: 1.55; color: var(--ol-text); }

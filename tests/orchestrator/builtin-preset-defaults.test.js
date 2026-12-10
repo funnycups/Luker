@@ -13,10 +13,10 @@ import {
     clearBuiltinPresetCache,
 } from '../../public/scripts/lib/builtin-presets.js';
 import { registerLensSharedLocaleData } from '../../public/scripts/lens-shared/locale-data.js';
-import { registerWorkbenchLocaleData } from '../../public/scripts/workbench/locale-data.js';
 import { registerRunPanelLocaleData } from '../../public/scripts/run-panel/locale-data.js';
 import { registerLocaleData as registerOrchLocaleData } from '../../public/scripts/extensions/orchestrator/i18n.js';
 import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
+import { attachWorkbench } from '../_wb-ctx.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const CORE_LOCALES = {
@@ -36,7 +36,6 @@ function rebuildLocaleTables() {
         }
     };
     registerLensSharedLocaleData(collect);
-    registerWorkbenchLocaleData(collect);
     registerRunPanelLocaleData(collect);
     registerOrchLocaleData(collect);
 }
@@ -56,7 +55,7 @@ const popupConfirmQueue = [];
 const popupInputQueue = [];
 const popupShownInstances = [];
 
-const ctxState = {
+const ctxState = attachWorkbench({
     groupId: null,
     characters: [{ avatar: 'alice.png', name: 'Alice', data: { extensions: {} } }],
     characterId: 0,
@@ -157,7 +156,7 @@ const ctxState = {
     lib: {
         yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
     },
-};
+});
 
 globalThis.Luker = {
     getContext: () => ctxState,
@@ -210,6 +209,9 @@ FakePopup.show = {
     input: async (_heading, _body, defaultValue) => (popupInputQueue.length ? popupInputQueue.shift() : defaultValue),
     confirm: async () => (popupConfirmQueue.length ? popupConfirmQueue.shift() : 1),
 };
+ctxState.Popup = FakePopup;
+ctxState.POPUP_TYPE = { TEXT: 0, INPUT: 1, CONFIRM: 2, DISPLAY: 4 };
+ctxState.POPUP_RESULT = { AFFIRMATIVE: 1, CANCELLED: 0, CUSTOM1: 1001, CUSTOM2: 1002 };
 
 jest.unstable_mockModule('../../public/lib.js', async () => {
     const { default: lodash } = await import('lodash');
@@ -324,7 +326,7 @@ beforeAll(async () => {
     flowViewMod = await import('../../public/scripts/extensions/orchestrator/lens/views/flow-view.js');
     draftsMod = await import('../../public/scripts/extensions/orchestrator/lens/model/drafts.js');
     iterateTargetMod = await import('../../public/scripts/extensions/orchestrator/lens/iterate-target.js');
-    workbenchSourceMod = await import('../../public/scripts/workbench/source-luker.js');
+    workbenchSourceMod = await import('../../public/scripts/extensions/workbench/source-luker.js');
     ({ clearCurrentRun } = await import('../../public/scripts/extensions/orchestrator/run-state/store.js'));
 });
 

@@ -17,7 +17,7 @@ import {
     toInspectorUsage,
 } from '../public/scripts/lib/protocol-parser/index.js';
 import { getRequestTransientSession } from './transient-sessions.js';
-import { attribute as attributeInspectorEntry } from '../public/scripts/workbench/model/requests.js';
+import { attribute as attributeInspectorEntry } from '../public/scripts/lib/request-attribution.js';
 
 const RING_BUFFER_SIZE = 200;
 // Completed records are diagnostic snapshots, not durable data — 2h covers

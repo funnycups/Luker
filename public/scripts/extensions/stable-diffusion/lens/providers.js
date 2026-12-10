@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { formatDuration } from '../../../lens-shared/util.js';
-import { redact } from '../../../workbench/model/requests.js';
+import { redact } from '../../../lib/request-attribution.js';
 import { computeImageCapabilities } from '../capabilities.js';
 import { createCharacterProfileStore } from '../character-archive/store.js';
 import { formatWorkflowTopology } from '../comfy-workflow-graph.js';
@@ -9,6 +9,7 @@ import { getPresetById } from '../illustration/settings.js';
 import { inspectReferenceSlots } from '../reference/workflow.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { fetchDiskWorkflows } from './iterate-target.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 
 const PRIVATE_SD_URL_KEYS = [
     'auto_url',
@@ -439,7 +440,7 @@ export function createSdSuggestRuleProvider(getContext = () => globalThis.Luker?
                         actions: [
                             {
                                 label: i18n('Run Traces'),
-                                run: () => void getContext()?.workbench?.open?.({ ws: 'sd', subview: 'run', runKey: run.runKey }),
+                                run: () => void getWorkbenchApi(getContext())?.open?.({ ws: 'sd', subview: 'run', runKey: run.runKey }),
                             },
                             {
                                 kind: 'ai',

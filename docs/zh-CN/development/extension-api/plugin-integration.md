@@ -489,6 +489,28 @@ ctx.registerDebugFunction(
 );
 ```
 
+### getFrontendLogsSnapshot
+
+```ts
+getFrontendLogsSnapshot(options?: {
+    limit?: number | null;     // 默认：300；传入 null 或 Infinity 返回全部缓冲条目
+    sinceId?: number;          // 仅返回 id > sinceId 的条目
+    startTime?: number | string;
+    endTime?: number | string;
+}): {
+    entries: Array<{ id: number, level: string, timestamp: number, message: string, [key: string]: any }>;
+    latestId: number;
+}
+```
+
+返回 Luker 前端内存中捕获的浏览器控制台日志环形缓冲快照（与调试导出格式一致），支持按 `sinceId`、时间范围（`startTime` / `endTime`）以及末尾条数 `limit` 过滤。
+
+```js
+const ctx = Luker.getContext();
+const { entries, latestId } = ctx.getFrontendLogsSnapshot({ limit: 100 });
+console.log(`Captured ${entries.length} recent logs (latestId=${latestId})`);
+```
+
 ## 数据库抓取器（Data Bank Scrapers）
 
 ### registerDataBankScraper

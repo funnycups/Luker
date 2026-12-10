@@ -18,6 +18,7 @@ import {
 import { buildMgSchemaTypeModel } from '../settings/behavior-summary-models.js';
 import { TEMPLATES, buildTemplate, templateTypeNames } from './templates.js';
 import { openFilterDialog } from '../filter/filter-panel.js';
+import { getWorkbenchApi } from '../../../../lens-shared/workbench-api.js';
 
 const UNDO_MS = 12000;
 const IDENTITY_CANDIDATES = ['title', 'name', 'aliases'];
@@ -105,7 +106,7 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
     }) || (() => {});
 
     const workbenchOpen = (extra = {}) => {
-        const wb = globalThis.Luker?.getContext?.()?.workbench;
+        const wb = getWorkbenchApi();
         if (typeof wb?.open !== 'function') return;
         wb.open({
             page: 'ai',
@@ -189,7 +190,7 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
                     ? h('button', { type: 'button', class: 'ml-linkbtn ml-schema-scope-note', onClick: () => useGlobal() }, h('span', { text: i18n('Switch back to the shared structure') }))
                     : null)
             : h('div', { class: 'ml-schema-scope' }, h('span', { class: 'ml-schema-scope-label', text: i18n('Changes apply to all characters') }));
-        const hasWorkbenchAi = typeof globalThis.Luker?.getContext?.()?.workbench?.open === 'function';
+        const hasWorkbenchAi = typeof getWorkbenchApi()?.open === 'function';
         put(bar,
             scope,
             h('div', { class: 'ml-schema-actions' },
@@ -300,7 +301,7 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
             className: 'ml-schema-intro',
             onInput: (value) => { draft.intro = value; touched(); },
         });
-        const hasWorkbenchAi = typeof globalThis.Luker?.getContext?.()?.workbench?.open === 'function';
+        const hasWorkbenchAi = typeof getWorkbenchApi()?.open === 'function';
         const suggestBtn = hasWorkbenchAi
             ? button(i18n('Improve this type'), () => workbenchOpen({
                 draft: i18nFormat('Improve the "${0}" memory type', draft.name.trim() || draft.id),

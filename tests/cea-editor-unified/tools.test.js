@@ -11,7 +11,7 @@ jest.unstable_mockModule('../../public/lib.js', async () => {
 
 let tools;
 beforeAll(async () => {
-    tools = await import('../../public/scripts/workbench/targets/card-tools.js');
+    tools = await import('../../public/scripts/extensions/workbench/targets/card-tools.js');
 });
 
 describe('unified CEA editor tools.js', () => {

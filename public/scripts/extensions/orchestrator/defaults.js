@@ -62,15 +62,9 @@ import {
     createFullDirectorProfile as _createFullDirectorProfile,
     createMinimalDirectorProfile as _createMinimalDirectorProfile,
 } from './director-defaults.js';
-import { makeModeMap } from './preset-modes.js';
+import { ORCH_EXECUTION_MODES, makeModeMap } from './preset-modes.js';
 import { LOOP_PROFILE_DEFAULTS } from './persistence.js';
-export const ORCH_EXECUTION_MODES = Object.freeze([
-    ORCH_EXECUTION_MODE_SPEC,
-    ORCH_EXECUTION_MODE_SINGLE,
-    ORCH_EXECUTION_MODE_AGENDA,
-    ORCH_EXECUTION_MODE_LOOP,
-    _ORCH_EXECUTION_MODE_DIRECTOR,
-]);
+export { ORCH_EXECUTION_MODES };
 export const PORTABLE_PROFILE_FORMAT_V1 = 'luker_orchestrator_profile_v1';
 export const PORTABLE_PROFILE_FORMAT_V2 = 'luker_orchestrator_profile_v2';
 export const PORTABLE_PROFILE_FORMAT_V3 = 'luker_orchestrator_profile_v3';
@@ -509,7 +503,8 @@ export const defaultLoopProfile = LOOP_PROFILE_DEFAULTS;
 
 export const defaultSettings = {
     enabled: false,
-    executionMode: ORCH_EXECUTION_MODE_SPEC,
+    // 冷启动默认切到中文友好的轻量剧情指引（Loop），老旧英文 Spec 退居高级模式列表
+    executionMode: ORCH_EXECUTION_MODE_LOOP,
     singleAgentModeEnabled: false,
     singleAgentSystemPrompt: DEFAULT_SINGLE_AGENT_SYSTEM_PROMPT,
     singleAgentUserPromptTemplate: DEFAULT_SINGLE_AGENT_USER_PROMPT_TEMPLATE,

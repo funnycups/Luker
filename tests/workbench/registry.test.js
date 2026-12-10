@@ -20,10 +20,10 @@ import {
     getAskProviders,
     getSuggestRuleProviders,
     subscribe as subscribeRegistry,
-} from '../../public/scripts/workbench/registry.js';
-import { mountWorkbench } from '../../public/scripts/workbench/app.js';
-import { initWorkbench, resetWorkbenchForTest } from '../../public/scripts/workbench/index.js';
-import { registerWorkbenchLocaleData } from '../../public/scripts/workbench/locale-data.js';
+} from '../../public/scripts/extensions/workbench/registry.js';
+import { mountWorkbench } from '../../public/scripts/extensions/workbench/app.js';
+import { activate, resetWorkbenchForTest } from '../../public/scripts/extensions/workbench/index.js';
+import { registerWorkbenchLocaleData } from '../../public/scripts/extensions/workbench/locale-data.js';
 import { segmented } from '../../public/scripts/lens-shared/ui.js';
 
 function createMockLukerContext({
@@ -318,7 +318,7 @@ describe('workbench registry (order-independent)', () => {
 });
 
 describe('workbench index bootstrap', () => {
-    test('initWorkbench mounts corner pill on APP_READY, adds wand item, and supports Alt+W', async () => {
+    test('activate mounts corner pill on APP_READY, adds wand item, and supports Alt+W', async () => {
         const menu = document.createElement('div');
         menu.id = 'extensionsMenu';
         document.body.appendChild(menu);
@@ -327,18 +327,18 @@ describe('workbench index bootstrap', () => {
             extensionSettings: { workbench: { pill: true, hotkey: 'alt+w' } },
         });
         globalThis.Luker = { getContext: () => ctx };
-        initWorkbench();
+        activate();
 
         // Wand menu item added
         const wandItem = document.getElementById('luker_workbench_wand_item');
         expect(wandItem).not.toBeNull();
         expect(wandItem.textContent).toContain('Workbench');
 
-        // APP_READY mounts collapsed pill and injects stylesheets idempotently
+        // APP_READY mounts collapsed pill and injects workbench/style.css without duplicate tokens.css <link>
         await ctx.eventSource.emit('APP_READY');
         expect(document.querySelector('.wbench .wb-pill')).not.toBeNull();
         expect(document.querySelector('.wbench .wb-win').hidden).toBe(true);
-        expect(document.querySelectorAll('link[href*="lens-shared/tokens.css"]')).toHaveLength(1);
+        expect(document.querySelectorAll('link[href*="lens-shared/tokens.css"]')).toHaveLength(0);
         expect(document.querySelectorAll('link[href*="workbench/style.css"]')).toHaveLength(1);
 
         // Alt+W opens and toggles
@@ -381,8 +381,8 @@ describe('workbench index bootstrap', () => {
 });
 
 describe('workbench boundary and locale-data contracts', () => {
-    test('public/scripts/workbench/ has zero imports from extensions/, extensions.js, or script.js, and zero innerHTML', () => {
-        const rootDir = fileURLToPath(new URL('../../public/scripts/workbench/', import.meta.url));
+    test('public/scripts/extensions/workbench/ has zero imports from extensions/, extensions.js, or script.js, and zero innerHTML', () => {
+        const rootDir = fileURLToPath(new URL('../../public/scripts/extensions/workbench/', import.meta.url));
         const collectJs = (dir) => {
             const out = [];
             for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -434,7 +434,7 @@ describe('workbench boundary and locale-data contracts', () => {
     });
 
     test('shell.css lifts host #toast-container above open Workbench windows across all pages, not only memory-graph settings', () => {
-        const shellCss = readFileSync(fileURLToPath(new URL('../../public/scripts/workbench/css/shell.css', import.meta.url)), 'utf8');
+        const shellCss = readFileSync(fileURLToPath(new URL('../../public/scripts/extensions/workbench/css/shell.css', import.meta.url)), 'utf8');
         const mgSettingsCss = readFileSync(fileURLToPath(new URL('../../public/scripts/extensions/memory-graph/lens/css/settings.css', import.meta.url)), 'utf8');
         expect(shellCss).toMatch(/body:has\(\.wbench\s+\.wb-win:not\(\[hidden\]\)\)\s+#toast-container\s*\{\s*z-index:\s*2147483000\s*;/);
         expect(mgSettingsCss).not.toContain('#toast-container');

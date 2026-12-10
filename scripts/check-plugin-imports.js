@@ -23,10 +23,10 @@
  *
  *   1. Plugin files: a target outside `extensions/` that is not in the Luker
  *      platform layer (`iteration-library/`, `lens-shared/`, `run-panel/`,
- *      `workbench/`, `skills/`, `lib/`, `vendor/`) is a plugin → core
+ *      `skills/`, `lib/`, `vendor/`) is a plugin → core
  *      violation; a target in a sibling banned extension directory is a
  *      plugin → plugin violation.
- *   2. Platform-layer files (`workbench/`, `lens-shared/`, `run-panel/` ban
+ *   2. Platform-layer files (`lens-shared/`, `run-panel/` ban
  *      any `extensions/*` import; all `LUKER_PLATFORM_DIRS` ban any Luker-new
  *      plugin import).
  *   3. Core files (`public/script.js`, `public/scripts/*.js`, `src/**`):
@@ -52,6 +52,7 @@ export const LUKER_PLUGIN_DIRS = new Set([
     'memory-graph',
     'orchestrator',
     'search-tools',
+    'workbench',
 ]);
 
 export const BANNED_EXTENSION_PEERS = new Set([
@@ -66,11 +67,9 @@ export const LUKER_PLATFORM_DIRS = new Set([
     'skills',
     'lib',
     'vendor',
-    'workbench',
 ]);
 
 export const PLATFORM_REVERSE_SCAN_DIRS = [
-    'workbench',
     'lens-shared',
     'run-panel',
 ];

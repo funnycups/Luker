@@ -5,6 +5,7 @@
 
 import './_mocks/luker-zh.js';
 import { describe, test, expect, beforeEach, jest } from '@jest/globals';
+import { attachWorkbench } from '../../_wb-ctx.js';
 
 let currentListExtensions = ['orchestrator'];
 let disabledExtensions = [];
@@ -34,7 +35,7 @@ function makeContext({ settings = {}, characters = [], chat = [] } = {}) {
     const attachDockMock = jest.fn();
     const openWorkbenchMock = jest.fn();
 
-    const ctx = {
+    const ctx = attachWorkbench({
         groupId: null,
         characterId: characters.length ? 0 : -1,
         characters,
@@ -94,7 +95,7 @@ function makeContext({ settings = {}, characters = [], chat = [] } = {}) {
                 subscribe: () => () => {},
             }),
         },
-    };
+    });
     return { ctx, workspaces, askProviders, suggestProviders, iterateTargets, attachDockMock, openWorkbenchMock };
 }
 
@@ -201,5 +202,35 @@ describe('orchestrator/lens/index.js & source-luker.js', () => {
         const slowRule = suggest.rules.find(r => r.id === 'orch.slowRun');
         expect(failedRule.check({ orch: snap })).toBeTruthy();
         expect(slowRule.check({ orch: snap })).toBeTruthy();
+    });
+
+    test('ORCHESTRATOR_SETTINGS_DEF omits single preset dropdown, syncs singleAgentModeEnabled, marks requestLlmPresetName plugin-only, and leaves rpmLimit uncapped', async () => {
+        const { registerStandardPlugins } = await import('../../workbench/_plugin-defs.js');
+        const harness = makeContext({ settings: { enabled: true, executionMode: 'loop', singleAgentModeEnabled: false } });
+        const prevLuker = globalThis.Luker;
+        globalThis.Luker = { getContext: () => harness.ctx };
+        try {
+            let orchDef = null;
+            await registerStandardPlugins({
+                registerSettings(def) {
+                    if (def.id === 'orchestrator') orchDef = def;
+                    return { unregister() {} };
+                },
+            }, { only: ['orchestrator'] });
+            expect(orchDef).toBeTruthy();
+
+            const allFields = orchDef.groups.flatMap(g => g.fields || []);
+            expect(allFields.some(f => f.key === 'activePresetIds.single')).toBe(false);
+            expect(allFields.some(f => f.key === 'activePresetIds.loop')).toBe(true);
+            expect(allFields.find(f => f.key === 'requestLlmPresetName')?.builtin).toBe('plugin-only');
+            expect(allFields.find(f => f.key === 'rpmLimit')?.max).toBeUndefined();
+
+            orchDef.store.set('executionMode', 'single');
+            expect(harness.ctx.extensionSettings.orchestrator.singleAgentModeEnabled).toBe(true);
+            orchDef.store.set('executionMode', 'director');
+            expect(harness.ctx.extensionSettings.orchestrator.singleAgentModeEnabled).toBe(false);
+        } finally {
+            globalThis.Luker = prevLuker;
+        }
     });
 });

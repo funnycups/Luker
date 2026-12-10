@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { markOnboarded, bootstrapCustomBackend, appendConnectionProfile, writeWorldBook } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName, openExtensionsDrawer, openInlineDrawer, closeExtensionsDrawer } from '../_lib/page.js';
+import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
+import { openCardAppStudio as openCardAppStudioHelper } from '../_lib/ui-workbench.js';
 import { writeEmbeddedCharacter } from './_helpers.js';
 import { read as readPngCard, write as writePngCard } from '../../../src/character-card-parser.js';
 
@@ -50,12 +51,9 @@ test.beforeEach(async ({ resources, page }) => {
 test.afterEach(async () => { await mock.stop(); });
 
 async function openCardAppStudio(page) {
-    await openExtensionsDrawer(page);
-    await openInlineDrawer(page, 'character_editor_assistant_settings');
-    await page.locator('#cea_open_cardapp_studio').click();
+    await openCardAppStudioHelper(page);
     const input = page.locator('[data-studio-input]');
     await input.waitFor({ state: 'visible', timeout: 20_000 });
-    await closeExtensionsDrawer(page);
     return input;
 }
 

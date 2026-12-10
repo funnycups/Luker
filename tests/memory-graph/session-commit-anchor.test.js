@@ -16,6 +16,7 @@
 
 import { describe, test, expect, jest, beforeAll, afterAll } from '@jest/globals';
 import { installBrowserModuleContext, installDomReadyJQuery } from '../util/browser-module-context.js';
+import { attachWorkbench } from '../_wb-ctx.js';
 
 // ---- Browser / jQuery shims ----
 const jqueryEnv = installDomReadyJQuery();
@@ -188,11 +189,11 @@ describe('graph-iteration commit surface', () => {
             '../../public/scripts/extensions/memory-graph/main.js'
         );
         const open = jest.fn(async () => {});
-        const globalCtx = { workbench: { open }, characters: [], characterId: -1 };
+        const globalCtx = attachWorkbench({ workbench: { open }, characters: [], characterId: -1 });
         await mod.openMemoryConfigStudio(globalCtx);
         expect(open).toHaveBeenCalledWith({ page: 'ai', ws: 'memory', scope: 'global' });
 
-        const charCtx = { workbench: { open }, characters: [{ avatar: 'alice.png', name: 'Alice' }], characterId: 0 };
+        const charCtx = attachWorkbench({ workbench: { open }, characters: [{ avatar: 'alice.png', name: 'Alice' }], characterId: 0 });
         await mod.openMemoryConfigStudio(charCtx);
         expect(open).toHaveBeenCalledWith({ page: 'ai', ws: 'memory', scope: 'character' });
 
