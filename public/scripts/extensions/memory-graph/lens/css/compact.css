@@ -17,14 +17,11 @@
 .mlens.is-compact .ml-brand-name,
 .mlens.is-compact .ml-searchbtn,
 .mlens.is-compact .ml-sync-text,
-.mlens.is-compact .ml-simple-schema-link,
 .mlens.is-compact .ml-hide-compact { display: none; }
 .mlens.is-compact .ml-viewswitch { display: flex; justify-content: flex-start; min-width: 0; overflow: hidden; }
 .mlens.is-compact .ml-viewswitch .lw-seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .mlens.is-compact .ml-viewswitch .lw-seg::-webkit-scrollbar { display: none; }
 .mlens.is-compact .lw-seg-compact .lw-seg-btn { flex: none; padding: 0 10px; height: 34px; }
-.mlens.is-compact .ml-seg-simple .lw-seg-btn { flex: none; padding: 0 9px; height: 32px; font-size: 12px; gap: 4px; }
-.mlens.is-compact .ml-seg-simple .lw-seg-btn .mlens-icon { display: none; }
 .mlens.is-compact .lw-seg.is-sm .lw-seg-btn { height: 32px; padding: 0 11px; }
 .mlens.is-compact .lw-switch { min-height: 40px; }
 .mlens.is-compact .ml-filteritem { height: 40px; }
@@ -170,12 +167,6 @@
 .mlens.is-compact .lw-check-box { width: 20px; height: 20px; }
 .mlens.is-compact .lw-check { padding: 8px; margin: -8px; font-size: 13px; }
 
-/* 窄屏手机首帧兜底：隐藏工具栏长文案切换按钮，并收紧视图切换槽内边距，保证 4 格完整展示 */
-@media (max-width: 640px) {
-    .mlens .lw-btn.ml-simple-schema-link,
-    .mlens .ml-simple-schema-link { display: none; }
-}
 @media (max-width: 420px) {
     .mlens.is-compact .lw-seg-compact .lw-seg-btn { padding: 0 8px; }
-    .mlens.is-compact .ml-seg-simple .lw-seg-btn { padding: 0 7px; font-size: 11.5px; }
 }
