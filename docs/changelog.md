@@ -18,6 +18,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Fixed message code blocks with long lines or omitted language tags freezing rendering and spiking memory on iOS and Safari.
 - Hid JS Self-Profiling menu items in browsers that do not support the JS Self-Profiling API.
 - Moved tool-call parameter schema validation into per-call execution across Workbench, Multi-Agent Orchestrator, Memory Graph, Search Tools, Image Generation, CardApp Studio, TTS, and chat tool calling.
 - Added stateless single-turn tool-calling primitives to the Iteration Library and deprecated the legacy retry wrapper.
