@@ -347,10 +347,11 @@ export function createLukerDelivery({
 
     function handleEntryTimeout(requestId, entry) {
         entry.timeoutTimer = null;
+        if (pending.get(requestId) !== entry) return;
         const secondsText = String(Math.round((entry.timeoutMs / 1000) * 10) / 10);
         const err = new DOMException(`No upstream activity for ${secondsText}s (request timed out)`, 'TimeoutError');
         console.warn(`[ws-delivery] request timed out request_id=${requestId} timeout_ms=${entry.timeoutMs}`);
-        unsubscribe(requestId, err);
+        unsubscribe(requestId, err, entry);
         try {
             if (typeof entry.onTimeout === 'function') entry.onTimeout(requestId);
         } catch (cbErr) {
@@ -411,6 +412,10 @@ export function createLukerDelivery({
                 const failHandshake = (err) => {
                     if (settled) return;
                     settled = true;
+                    socket.onopen = null;
+                    socket.onmessage = null;
+                    socket.onerror = null;
+                    socket.onclose = null;
                     if (connectGeneration === myGen) clearConnectTimer();
                     if (connectingSocket === socket) connectingSocket = null;
                     reject(err);
@@ -420,12 +425,8 @@ export function createLukerDelivery({
                 };
                 socket.onopen = () => {
                     if (closed || connectGeneration !== myGen) {
-                        socket.onopen = null;
-                        socket.onmessage = null;
-                        socket.onerror = null;
-                        socket.onclose = null;
-                        try { socket.close(4001, 'superseded'); } catch { /* ignore */ }
                         failHandshake(new Error('ws connect superseded'));
+                        try { socket.close(4001, 'superseded'); } catch { /* ignore */ }
                         return;
                     }
                     settled = true;
@@ -457,11 +458,12 @@ export function createLukerDelivery({
                         failHandshake(new Error(`ws closed before open (${evt?.code || 0})`));
                         return;
                     }
-                    if (ws === socket) {
-                        ws = null;
-                        clearProbeTimer();
-                        stopStaleCheck();
+                    if (ws !== socket) {
+                        return;
                     }
+                    ws = null;
+                    clearProbeTimer();
+                    stopStaleCheck();
                     console.warn(`[ws-delivery] closed code=${evt?.code} reason="${evt?.reason || ''}" wasClean=${evt?.wasClean}`);
                     if (!closed) scheduleReconnect();
                 };
@@ -591,11 +593,7 @@ export function createLukerDelivery({
                         msg.message || 'Generation completed and persisted on server',
                         'AbortError',
                     );
-                    if (!entry.headResolved) {
-                        entry.headResolved = true;
-                        entry.rejectHead(persistedErr);
-                    }
-                    try { entry.controller.error(persistedErr); } catch { /* ignore */ }
+                    persistedErr.lukerReplayPersisted = true;
                     pending.delete(msg.request_id);
                     entry.onSettle?.();
                     if (typeof entry.onReplayPersisted === 'function') {
@@ -603,6 +601,11 @@ export function createLukerDelivery({
                             console.error('[ws-delivery] onReplayPersisted callback threw:', cbErr);
                         }
                     }
+                    if (!entry.headResolved) {
+                        entry.headResolved = true;
+                        entry.rejectHead(persistedErr);
+                    }
+                    try { entry.controller.error(persistedErr); } catch { /* ignore */ }
                     return;
                 }
                 // Structured error frame from dispatch (thrown Error path).
@@ -642,10 +645,12 @@ export function createLukerDelivery({
         // chunk fans out N times → `text += replyDelta` triplicates
         // streaming text (`"你你你好好好"` bug).
         if (closed) return;
+        if (ws && ws.readyState === WebSocket.OPEN) return;
         if (reconnectTimer || connectInFlight) return;
         reconnectTimer = setTimeout(async () => {
             reconnectTimer = null;
             if (closed) return;
+            if (ws && ws.readyState === WebSocket.OPEN) return;
             try {
                 await connectOnce();
                 // Re-subscribe / resume all pending. Always use `resume` with
@@ -699,9 +704,13 @@ export function createLukerDelivery({
 
     function subscribeInternal(requestId, initialHeaders, fromSeq, options = {}) {
         let controller;
+        let entry = null;
         const stream = new ReadableStream({
             start(c) { controller = c; },
-            cancel() { unsubscribe(requestId); },
+            cancel() {
+                if (!entry || pending.get(requestId) !== entry) return;
+                unsubscribe(requestId, null, entry);
+            },
         });
         // headPromise resolves with upstream {status, headers} from the
         // dispatch's `head` frame. proxiedFetch awaits this before
@@ -721,7 +730,7 @@ export function createLukerDelivery({
         const transientSessionId = typeof options.transientSessionId === 'string' && options.transientSessionId.trim()
             ? options.transientSessionId.trim()
             : undefined;
-        const entry = {
+        entry = {
             controller,
             lastSeq: fromSeq > 0 ? fromSeq - 1 : 0,
             initialHeaders,
@@ -745,7 +754,19 @@ export function createLukerDelivery({
             timeoutTimer: null,
             detachAbort: null,
         };
+        const previousEntry = pending.get(requestId);
         pending.set(requestId, entry);
+        if (previousEntry && previousEntry !== entry) {
+            disarmEntryTimer(previousEntry);
+            detachAbortListener(previousEntry);
+            if (!previousEntry.headResolved) {
+                previousEntry.headResolved = true;
+                previousEntry.rejectHead(new DOMException('ws-delivery: subscription superseded', 'AbortError'));
+            } else if (previousEntry.controller) {
+                try { previousEntry.controller.close(); } catch { /* controller may already be closed */ }
+            }
+            previousEntry.onSettle?.();
+        }
         if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify(fromSeq > 0
                 ? {
@@ -774,8 +795,9 @@ export function createLukerDelivery({
         const callerSignal = options.signal;
         if (callerSignal && typeof callerSignal.addEventListener === 'function') {
             const onAbort = () => {
+                if (pending.get(requestId) !== entry) return;
                 const abortErr = new DOMException('The user aborted a request.', 'AbortError');
-                unsubscribe(requestId, abortErr);
+                unsubscribe(requestId, abortErr, entry);
                 if (typeof options.onAbort === 'function') {
                     try { options.onAbort(requestId); } catch (cbErr) {
                         console.error('[ws-delivery] onAbort callback threw:', cbErr);
@@ -792,12 +814,17 @@ export function createLukerDelivery({
         return {
             stream,
             headPromise,
-            unsubscribe: (reason) => unsubscribe(requestId, reason),
+            unsubscribe: (reason) => unsubscribe(requestId, reason, entry),
         };
     }
 
-    function unsubscribe(requestId, reason = null) {
+    function unsubscribe(requestId, reason = null, expectedEntry = null) {
         const entry = pending.get(requestId);
+        if (expectedEntry && entry !== expectedEntry) {
+            disarmEntryTimer(expectedEntry);
+            detachAbortListener(expectedEntry);
+            return;
+        }
         disarmEntryTimer(entry);
         detachAbortListener(entry);
         if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1013,13 +1040,14 @@ export function installFetchProxy(delivery, options = {}) {
     // Fire-and-forget POST to notify the server that a proxied generation
     // was aborted client-side. The server endpoint may not exist yet; any
     // error (404, network) is swallowed so aborts remain best-effort.
-    function sendAbortNotification(requestId, transientSessionId) {
+    function sendAbortNotification(requestId, transientSessionId, attempt = '') {
         try {
             const p = originalFetch(`/api/generation/${encodeURIComponent(requestId)}/abort`, {
                 method: 'POST',
                 headers: {
                     ...getExtraHeaders(),
                     'x-luker-request-id': requestId,
+                    ...(attempt ? { 'x-luker-generation-attempt': String(attempt) } : {}),
                     ...(transientSessionId ? { [TRANSIENT_SESSION_HEADER]: transientSessionId } : {}),
                 },
             });
@@ -1079,6 +1107,7 @@ export function installFetchProxy(delivery, options = {}) {
         if (serverJobId && serverJobId !== requestId) {
             requestId = serverJobId;
         }
+        const serverAttempt = String(httpResp.headers.get('x-luker-generation-attempt') || '').trim();
         const initialHeaders = {};
         httpResp.headers.forEach((v, k) => {
             if (k.toLowerCase().startsWith('x-luker-')) initialHeaders[k] = v;
@@ -1110,14 +1139,14 @@ export function installFetchProxy(delivery, options = {}) {
         const { stream, headPromise } = delivery.subscribe(requestId, initialHeaders, {
             transientSessionId,
             timeoutMs: requestTimeoutMs,
-            onTimeout: () => sendAbortNotification(requestId, transientSessionId),
+            onTimeout: () => sendAbortNotification(requestId, transientSessionId, serverAttempt),
             // Caller-supplied AbortSignal is wired inside the delivery so the
             // listener is removed on every entry teardown (unsubscribe / end /
             // error / timeout / close). The handler terminates the caller's
             // ReadableStream with an AbortError and notifies the server so
             // upstream generation stops. Server endpoint is best-effort.
             signal: init?.signal,
-            onAbort: () => sendAbortNotification(requestId, transientSessionId),
+            onAbort: () => sendAbortNotification(requestId, transientSessionId, serverAttempt),
             // Server-initiated abort (request inspector). The callback lets
             // the owning page abort its local generation controller so
             // retry / auto-continue / auto-swipe paths see a user stop.
@@ -1271,4 +1300,104 @@ export function installFetchProxyForAllIframes(delivery, options = {}) {
     mo.observe(document.documentElement, { childList: true, subtree: true });
 
     return () => mo.disconnect();
+}
+
+/**
+ * Create the page-level `onReplayPersisted` handler so post-head streaming
+ * recovery suppresses premature `MESSAGE_RECEIVED` / `CHARACTER_MESSAGE_RENDERED`
+ * emits on the truncated in-memory reply and runs the recovered-reply
+ * finalization sequence (`extractMessageById` -> `redrawMessageBubble` ->
+ * `saveChatConditional` -> `MESSAGE_RECEIVED` -> `CHARACTER_MESSAGE_RENDERED`)
+ * after `reloadCurrentChat()` finishes.
+ *
+ * @param {object} deps
+ * @returns {(requestId: string) => void}
+ */
+export function createReplayPersistedHandler(deps = {}) {
+    const {
+        getLastGenerationId,
+        getCurrentChatId,
+        getStreamingProcessor,
+        isGenerationBusy,
+        hasActiveChatTarget,
+        getChat,
+        reloadCurrentChat,
+        extractMessageById,
+        redrawMessageBubble,
+        saveChatConditional,
+        emitMessageReceived,
+        emitCharacterMessageRendered,
+        playMessageSound,
+        notifyMessageComplete,
+        scheduleMacrotask = (fn) => setTimeout(fn, 0),
+        scheduleRetry = (fn, delayMs = 50) => setTimeout(fn, delayMs),
+        retryDelayMs = 50,
+        maxWaitAttempts = 200,
+    } = deps;
+
+    return function handleReplayPersisted(requestId) {
+        const mainGenerationId = getLastGenerationId?.();
+        if (!mainGenerationId || String(requestId) !== String(mainGenerationId)) {
+            return;
+        }
+        const activeStream = getStreamingProcessor?.();
+        if (activeStream && typeof activeStream === 'object') {
+            activeStream.suppressErrorEvents = true;
+            try { activeStream.abortController?.abort?.(); } catch { /* ignore */ }
+        }
+        const chatIdSnapshot = getCurrentChatId?.();
+        const runFinalize = async (attempt = 0) => {
+            try {
+                const currentGenerationId = getLastGenerationId?.();
+                if (!currentGenerationId || String(requestId) !== String(currentGenerationId)) {
+                    return;
+                }
+                if (getCurrentChatId?.() !== chatIdSnapshot) {
+                    return;
+                }
+                if (isGenerationBusy?.()) {
+                    if (attempt < maxWaitAttempts) {
+                        scheduleRetry(() => { void runFinalize(attempt + 1); }, retryDelayMs);
+                    }
+                    return;
+                }
+                await reloadCurrentChat?.();
+                const latestGenerationId = getLastGenerationId?.();
+                if (!latestGenerationId || String(requestId) !== String(latestGenerationId)) {
+                    return;
+                }
+                if (getCurrentChatId?.() !== chatIdSnapshot || isGenerationBusy?.()) {
+                    return;
+                }
+                if (hasActiveChatTarget && !hasActiveChatTarget()) {
+                    return;
+                }
+                const chatMessages = getChat?.();
+                if (!Array.isArray(chatMessages) || chatMessages.length === 0) {
+                    return;
+                }
+                const messageId = chatMessages.length - 1;
+                const message = chatMessages[messageId];
+                if (!message || message.is_user || !message.extra?.luker_server_persisted) {
+                    return;
+                }
+                extractMessageById?.(messageId);
+                redrawMessageBubble?.(messageId);
+                await saveChatConditional?.();
+                if (getCurrentChatId?.() !== chatIdSnapshot || isGenerationBusy?.()) {
+                    return;
+                }
+                await emitMessageReceived?.(messageId, 'normal');
+                if (getCurrentChatId?.() !== chatIdSnapshot || isGenerationBusy?.()) {
+                    return;
+                }
+                await emitCharacterMessageRendered?.(messageId, 'normal');
+                playMessageSound?.();
+                notifyMessageComplete?.(String(message.mes || ''), String(message.name || ''));
+            } catch (error) {
+                console.warn('[ws-delivery] Failed to finalize replay_persisted reply', error);
+            }
+        };
+        scheduleMacrotask(() => { void runFinalize(0); });
+    };
 }

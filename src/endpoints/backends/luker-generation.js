@@ -92,6 +92,7 @@ function releaseJobPayloadBuffers(job) {
         job.events.length = 0;
     }
     job.parsedTurn = null;
+    job._toolCallPreview = '';
     releaseJobParserBuffers(job);
 }
 
@@ -696,8 +697,12 @@ export function createGenerationJob(request, options) {
         _plainTextMaskActive: false,
         _plainTextVisibleText: '',
         _lastNotifiedDisplayText: '',
+        _attempt: 0,
         ...(session ? { transientSessionId: session.id } : {}),
     };
+
+    const nextAttempt = (existing ? Number(existing._attempt || 0) : 0) + 1;
+    job._attempt = nextAttempt;
 
     // A recycled job_id (the client re-POSTs the same job_id when it retries a
     // request) must start from a clean stream state. Without this reset the
@@ -708,10 +713,11 @@ export function createGenerationJob(request, options) {
     // never aborted, so it keeps generating in parallel with the retry.
     if (existing) {
         try { existing.abortController?.abort('superseded by retry'); } catch { /* ignore */ }
-        // Detach stale subscribers from the previous attempt so early frames
-        // from the retry are never forwarded to an already-settled client before
-        // it registers its fresh WS resume subscription.
-        jobSubscribers.delete(jobId);
+        // Evict per-attempt WS delivery subscriptions from the previous attempt
+        // so early frames from the retry are never forwarded to an already-
+        // settled client before it registers its fresh WS resume subscription,
+        // while keeping shared `/jobs/events-stream` SSE recovery listeners live.
+        notifyJobSubscribers(job, { type: 'reset' });
         releaseJobPayloadBuffers(job);
         job.events = [];
         job.lastSeq = 0;
@@ -753,6 +759,9 @@ export function createGenerationJob(request, options) {
     job.abortController = null;
 
     generationJobs.set(jobId, job);
+    if (existing) {
+        notifyJobStatus(job);
+    }
     pruneGenerationJobs();
     return job;
 }
@@ -1251,6 +1260,7 @@ export function acknowledgeGenerationJobsForRequest(request, generationIds = [])
             continue;
         }
 
+        const shouldNotifyStatus = !job.acked || job.status !== 'completed';
         clearGenerationJobPersistenceTimer(job);
         job.acked = true;
         job.ackedAt = acknowledgedAt;
@@ -1260,6 +1270,9 @@ export function acknowledgeGenerationJobsForRequest(request, generationIds = [])
         job.finishedAt = acknowledgedAt;
         job.abortController = null;
         releaseJobPayloadBuffers(job);
+        if (shouldNotifyStatus) {
+            notifyJobStatus(job);
+        }
         acknowledged.push(id);
     }
 

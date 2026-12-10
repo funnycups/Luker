@@ -316,6 +316,11 @@ export function createDeliveryServer({ httpServer, verifyTicket, path = '/api/ws
                     }
                 };
                 rawUnsub = subscribeToJob(requestId, (payload) => {
+                    if (deliveredTerminal) return;
+                    if (payload.type === 'reset') {
+                        cleanupSub();
+                        return;
+                    }
                     if (payload.type !== 'event') return;
                     const frame = eventToFrame(requestId, payload.entry, job);
                     if (!frame) return;

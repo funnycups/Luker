@@ -190,6 +190,8 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
     // the refactor forgot to carry it over, leaving getJobFromRequest
     // permanently returning null.
     attachJobToRequest(request, job);
+    const jobAttempt = Number(job._attempt || 1);
+    const isCurrentJobAttempt = () => job._attempt === jobAttempt;
     const abortController = new AbortController();
     job.abortController = abortController;
 
@@ -223,6 +225,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
 
     response.status(200);
     response.setHeader('x-luker-generation-id', requestId);
+    response.setHeader('x-luker-generation-attempt', String(jobAttempt));
     // Initial snapshot only — always '0' because dispatch has not yet run
     // and headers are flushed by response.json() below (setHeader after flush
     // is a no-op). The authoritative persisted/status metadata is delivered
@@ -306,7 +309,9 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
         let endEmitted = false;
         let upstreamHeadStatus = 200;
         let effectiveIsStream = Boolean(request.body?.stream || request.body?.streaming);
-        job._isStream = effectiveIsStream;
+        if (isCurrentJobAttempt()) {
+            job._isStream = effectiveIsStream;
+        }
         const wantsNativeWire = String(request.headers?.['x-luker-wire'] || '').trim().toLowerCase() === 'native';
         const declaredProtocol = endpoint === 'chat-completions'
             ? resolveWireProtocol(request.body?.chat_completion_source)
@@ -321,6 +326,10 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
         function flushBufferedNonStreamChunks(replacementBytes = null) {
             if (bufferedNonStreamFlushed) return;
             bufferedNonStreamFlushed = true;
+            if (!isCurrentJobAttempt()) {
+                bufferedNonStreamChunks.length = 0;
+                return;
+            }
             if (replacementBytes !== null) {
                 bufferedNonStreamChunks.length = 0;
                 appendGenerationEvent(job, { kind: 'chunk', data: replacementBytes });
@@ -342,6 +351,10 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
             streamingToolReply,
             onStreamMode: (streamMode) => {
                 effectiveIsStream = Boolean(streamMode);
+                if (!isCurrentJobAttempt()) {
+                    bufferedNonStreamChunks.length = 0;
+                    return;
+                }
                 job._isStream = effectiveIsStream;
                 if (effectiveIsStream && bufferedNonStreamChunks.length > 0) {
                     flushBufferedNonStreamChunks(null);
@@ -349,6 +362,13 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
             },
             onEmit: (rawEvent) => {
                 const event = normalizeDispatchHeadEvent(rawEvent, { endpoint, isStream: effectiveIsStream });
+                if (!isCurrentJobAttempt()) {
+                    if (event?.kind === 'error') {
+                        dispatchSawError = true;
+                        dispatchErrorMessage = String(event.data?.message || 'Dispatch error');
+                    }
+                    return;
+                }
                 if (event?.kind === 'end') {
                     // Defer appending the terminal `end` envelope until the
                     // runner has completed inspection, plain-text evaluation,
@@ -507,10 +527,14 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
             } else {
                 // Flush providers that did not call ctx.emit.end() themselves
                 // before computing final job.text / job.parsedTurn.
-                ctx.emit.end();
+                if (isCurrentJobAttempt()) {
+                    ctx.emit.end();
+                } else {
+                    flushSseTailBuffer();
+                }
 
                 const isSuccessStatus = upstreamHeadStatus >= 200 && upstreamHeadStatus < 300;
-                const isAborted = abortController.signal.aborted || job.status === 'cancelled';
+                const isAborted = abortController.signal.aborted || !isCurrentJobAttempt() || job.status === 'cancelled';
                 // Runner-side inspector completion runs BEFORE plain-text
                 // evaluation and BEFORE emitting `meta` + `end` so the
                 // inspector entry is complete and race-free the moment the
@@ -567,6 +591,17 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                     }
                 } catch (err) {
                     console.error('[Runner] Failed to finalize request inspection:', err);
+                }
+
+                if (!isCurrentJobAttempt()) {
+                    if (plainTextSession.active && isSuccessStatus) {
+                        updateInspectionPlainTextState(request, {
+                            status: 'aborted',
+                            failureReason: 'aborted',
+                            error: 'Aborted',
+                        });
+                    }
+                    return;
                 }
 
                 // Validate non-streaming chat protocol responses even when
@@ -720,6 +755,9 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                             finalRetryOf = retryOutcome.retryOf;
                             finalOriginalError = retryOutcome.originalError;
                             finalEntryId = retryOutcome.inspectorEntryId || finalEntryId;
+                            if (!isCurrentJobAttempt()) {
+                                return;
+                            }
                         }
 
                         job._plainTextMaskActive = false;
@@ -771,6 +809,9 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                     || clientPlainTextMeta.status === 'network_error'
                     || clientPlainTextMeta.status === 'aborted'
                 );
+                if (!isCurrentJobAttempt()) {
+                    return;
+                }
                 try {
                     if (abortedNow || job.status === 'failed') {
                         if (job.status !== 'cancelled' && job.status !== 'failed') {
@@ -788,6 +829,9 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                     }
                 } catch (err) {
                     console.error('[Runner] Failed to update generation job state:', err);
+                }
+                if (!isCurrentJobAttempt()) {
+                    return;
                 }
                 // Emit dedicated out-of-band WS `meta` frame for BOTH streaming
                 // and non-streaming requests so upstream response.body stays
@@ -828,8 +872,10 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
             // try/catch: any one throwing must not prevent the others (a
             // failInspection throw was previously swallowing the
             // failGenerationJob call above the fix).
-            try { ctx.emit.error(safeErr); } catch (e) { console.warn('[Runner] emit.error threw:', e); }
-            try { failGenerationJob(job, safeErr?.message || String(safeErr)); } catch (e) { console.warn('[Runner] failGenerationJob threw:', e); }
+            if (isCurrentJobAttempt()) {
+                try { ctx.emit.error(safeErr); } catch (e) { console.warn('[Runner] emit.error threw:', e); }
+                try { failGenerationJob(job, safeErr?.message || String(safeErr)); } catch (e) { console.warn('[Runner] failGenerationJob threw:', e); }
+            }
             try {
                 const entry = findEntry(request);
                 if (entry && entry.status === 'running') {
@@ -860,6 +906,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
         registerTransientCleanup(session, () => releaseTransientGenerationJobs(session));
     }
     void operation.catch(error => {
+        if (!isCurrentJobAttempt()) return;
         appendGenerationEvent(job, {
             kind: 'error',
             data: { code: 'internal', message: error.message },

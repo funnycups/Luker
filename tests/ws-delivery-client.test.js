@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import { createLukerDelivery, installLifecycleHooks } from '../public/scripts/ws-delivery.js';
+import { createLukerDelivery, createReplayPersistedHandler, installLifecycleHooks } from '../public/scripts/ws-delivery.js';
 
 function saveGlobalDescriptor(name) {
     return {
@@ -774,5 +774,272 @@ describe('lukerDelivery request inactivity timeout', () => {
             && fixture.sockets[1].sent.some(s => s.includes('"resume"') && s.includes('"req-after-initial-timeout"') && s.includes('"from_seq":1')));
         expect(ticketSeq).toBe(2);
         expect(fixture.sockets[1].protocols).toEqual(['luker-ws-ticket.tik-2']);
+    });
+
+    test('failed handshake onerror -> late onclose detaches handlers and never triggers a redundant reconnect once OPEN', async () => {
+        let ticketSeq = 0;
+        const BaseWS = globalThis.WebSocket;
+        let created = 0;
+        let firstSocket = null;
+        let capturedFirstOnClose = null;
+        class FailingFirstWebSocket extends BaseWS {
+            constructor(url, protocols) {
+                super(url, protocols);
+                created += 1;
+                if (created === 1) {
+                    firstSocket = this;
+                    clearTimeout(this._openTimer);
+                    this._openTimer = setTimeout(() => {
+                        this._openTimer = null;
+                        capturedFirstOnClose = this.onclose;
+                        if (this.onerror) this.onerror(new Error('handshake rejected'));
+                    }, 0);
+                }
+            }
+        }
+        FailingFirstWebSocket.OPEN = BaseWS.OPEN;
+        FailingFirstWebSocket.CLOSED = BaseWS.CLOSED;
+        Object.defineProperty(globalThis, 'WebSocket', { value: FailingFirstWebSocket, configurable: true, writable: true });
+
+        const delivery = fixture.createDelivery({ reconnectBackoffMs: 5 });
+        await expect(delivery.connect(async () => `tik-${++ticketSeq}`)).rejects.toThrow(/ws connection failed/);
+        expect(firstSocket.onclose).toBeNull();
+        expect(firstSocket.onerror).toBeNull();
+        expect(firstSocket.onopen).toBeNull();
+
+        // Wait for reconnect socket #2 to reach OPEN.
+        await waitFor(() => fixture.sockets.length >= 2 && delivery.isConnected());
+        expect(fixture.sockets).toHaveLength(2);
+
+        // Even if a pre-captured onclose reference fired late after socket #2 opened,
+        // both the `ws !== socket` check and `scheduleReconnect()` OPEN guard keep socket #2 intact.
+        if (typeof capturedFirstOnClose === 'function') {
+            capturedFirstOnClose({ code: 1006, reason: 'abnormal', wasClean: false });
+        }
+        await sleep(30);
+        expect(fixture.sockets).toHaveLength(2);
+        expect(delivery.isConnected()).toBe(true);
+    });
+
+    test('re-subscribing a reused job_id before Attempt 1 settles disarms stale timer/abort and isolates stream cancel()', async () => {
+        const { delivery, ws } = await fixture.connect();
+        const onTimeout1 = jest.fn();
+        const onAbort1 = jest.fn();
+        let sub1 = null;
+        const onSettle1 = jest.fn(() => {
+            // Re-entrant unsubscribe from onSettle during supersede must neither
+            // recurse infinitely nor emit an `{ type: "unsubscribe" }` frame.
+            sub1?.unsubscribe(new Error('re-entrant unsubscribe on settle'));
+        });
+        const ctrl1 = new AbortController();
+
+        sub1 = delivery.subscribe('req-reuse-id', {}, {
+            timeoutMs: 25,
+            onTimeout: onTimeout1,
+            signal: ctrl1.signal,
+            onAbort: onAbort1,
+            onSettle: onSettle1,
+        });
+        // Attempt 1 resolves head with HTTP 502, prompting retry before end arrives.
+        ws._receive({ type: 'head', request_id: 'req-reuse-id', seq: 1, status: 502, headers: {} });
+        await expect(sub1.headPromise).resolves.toEqual({ status: 502, headers: {} });
+
+        const sentBeforeSupersede = ws.sent.length;
+        const onTimeout2 = jest.fn();
+        const onAbort2 = jest.fn();
+        const ctrl2 = new AbortController();
+        const sub2 = delivery.subscribe('req-reuse-id', {}, {
+            timeoutMs: 250,
+            onTimeout: onTimeout2,
+            signal: ctrl2.signal,
+            onAbort: onAbort2,
+        });
+        expect(onSettle1).toHaveBeenCalledTimes(1);
+        expect(ws.sent.slice(sentBeforeSupersede).some(s => s.includes('"unsubscribe"'))).toBe(false);
+
+        const sentBeforeStaleTeardown = ws.sent.length;
+        // Stale Attempt 1 teardown actions must NOT unsubscribe or disturb Attempt 2.
+        await sub1.stream.cancel();
+        sub1.unsubscribe(new Error('stale unsubscribe'));
+        ctrl1.abort();
+        await sleep(45);
+
+        expect(onTimeout1).not.toHaveBeenCalled();
+        expect(onAbort1).not.toHaveBeenCalled();
+        expect(onTimeout2).not.toHaveBeenCalled();
+        expect(onAbort2).not.toHaveBeenCalled();
+        expect(ws.sent.slice(sentBeforeStaleTeardown).some(s => s.includes('"unsubscribe"'))).toBe(false);
+
+        // Attempt 2 completes cleanly.
+        ws._receive({ type: 'head', request_id: 'req-reuse-id', seq: 1, status: 200, headers: {} });
+        ws._receive({ type: 'chunk', request_id: 'req-reuse-id', seq: 2, data: 'T0s=' }); // 'OK'
+        ws._receive({ type: 'end', request_id: 'req-reuse-id', seq: 3 });
+        await expect(sub2.headPromise).resolves.toEqual({ status: 200, headers: {} });
+        const reader2 = sub2.stream.getReader();
+        const first = await reader2.read();
+        expect(new TextDecoder().decode(first.value)).toBe('OK');
+        const done = await reader2.read();
+        expect(done.done).toBe(true);
+    });
+
+    test('post-head streaming replay_persisted suppresses truncated MESSAGE_RECEIVED and runs recovered-reply finalization after reload', async () => {
+        const { delivery, ws } = await fixture.connect();
+        const callOrder = [];
+        let generationId = 'gen-persisted-stream-1';
+        let chatId = 'Hero - 2026-12-10';
+        let busy = true;
+        const activeStreamProcessor = { suppressErrorEvents: false };
+        let chat = [
+            { name: 'User', is_user: true, mes: 'Hi', extra: {} },
+            { name: 'Hero', is_user: false, mes: 'Truncated partial...', extra: {} },
+        ];
+
+        const handleReplayPersisted = createReplayPersistedHandler({
+            getLastGenerationId: () => generationId,
+            getCurrentChatId: () => chatId,
+            getStreamingProcessor: () => activeStreamProcessor,
+            isGenerationBusy: () => busy,
+            hasActiveChatTarget: () => true,
+            getChat: () => chat,
+            reloadCurrentChat: async () => {
+                callOrder.push('reloadCurrentChat');
+                chat = [
+                    { name: 'User', is_user: true, mes: 'Hi', extra: {} },
+                    {
+                        name: 'Hero',
+                        is_user: false,
+                        mes: 'Full server-persisted reply {{setvar::ok::1}}',
+                        extra: { luker_server_persisted: true },
+                    },
+                ];
+            },
+            extractMessageById: (id) => callOrder.push(`extractMessageById:${id}`),
+            redrawMessageBubble: (id) => callOrder.push(`redrawMessageBubble:${id}`),
+            saveChatConditional: async () => { callOrder.push('saveChatConditional'); },
+            emitMessageReceived: async (id, type) => { callOrder.push(`MESSAGE_RECEIVED:${id}:${type}`); },
+            emitCharacterMessageRendered: async (id, type) => { callOrder.push(`CHARACTER_MESSAGE_RENDERED:${id}:${type}`); },
+            playMessageSound: () => callOrder.push('playMessageSound'),
+            notifyMessageComplete: (mes, name) => callOrder.push(`notifyMessageComplete:${name}:${mes.length}`),
+        });
+
+        const { stream, headPromise } = delivery.subscribe(generationId, {}, {
+            onReplayPersisted: handleReplayPersisted,
+        });
+        ws._receive({ type: 'head', request_id: generationId, seq: 1, status: 200, headers: {} });
+        ws._receive({ type: 'chunk', request_id: generationId, seq: 2, data: 'VHJ1bmNhdGVk' });
+        await expect(headPromise).resolves.toEqual({ status: 200, headers: {} });
+
+        const reader = stream.getReader();
+        await reader.read(); // consume initial chunk
+
+        ws._receive({ type: 'meta', request_id: generationId, meta: { generation_id: generationId, persisted: true, status: 'completed' } });
+        ws._receive({ type: 'error', request_id: generationId, seq: 5, code: 'replay_persisted', message: 'persisted on server' });
+
+        // onReplayPersisted must have run synchronously BEFORE reader.read() rejects
+        // so StreamingProcessor.onErrorStreaming() suppresses premature truncated emits.
+        expect(activeStreamProcessor.suppressErrorEvents).toBe(true);
+
+        let caughtErr = null;
+        try {
+            await reader.read();
+        } catch (err) {
+            caughtErr = err;
+            // Simulate StreamingProcessor.onErrorStreaming() checking suppressErrorEvents
+            // and releasing the UI lock.
+            if (!activeStreamProcessor.suppressErrorEvents) {
+                callOrder.push('TRUNCATED_MESSAGE_RECEIVED');
+            }
+            busy = false;
+        }
+        expect(caughtErr).toMatchObject({ name: 'AbortError', lukerReplayPersisted: true });
+
+        await waitFor(() => callOrder.includes('playMessageSound'));
+        expect(callOrder).toEqual([
+            'reloadCurrentChat',
+            'extractMessageById:1',
+            'redrawMessageBubble:1',
+            'saveChatConditional',
+            'MESSAGE_RECEIVED:1:normal',
+            'CHARACTER_MESSAGE_RENDERED:1:normal',
+            'playMessageSound',
+            'notifyMessageComplete:Hero:45',
+        ]);
+    });
+
+    test('post-head streaming replay_persisted aborts activeStream.abortController and waits past >150ms smooth-streaming drain', async () => {
+        const { delivery, ws } = await fixture.connect();
+        const callOrder = [];
+        const generationId = 'gen-persisted-smooth-1';
+        let busy = true;
+        const activeStreamProcessor = {
+            suppressErrorEvents: false,
+            abortController: new AbortController(),
+        };
+        let chat = [
+            { name: 'User', is_user: true, mes: 'Hi', extra: {} },
+            { name: 'Hero', is_user: false, mes: 'Partial.', extra: {} },
+        ];
+
+        const handleReplayPersisted = createReplayPersistedHandler({
+            getLastGenerationId: () => generationId,
+            getCurrentChatId: () => 'Hero - smooth',
+            getStreamingProcessor: () => activeStreamProcessor,
+            isGenerationBusy: () => busy,
+            hasActiveChatTarget: () => true,
+            getChat: () => chat,
+            reloadCurrentChat: async () => {
+                callOrder.push('reloadCurrentChat');
+                chat = [
+                    { name: 'User', is_user: true, mes: 'Hi', extra: {} },
+                    {
+                        name: 'Hero',
+                        is_user: false,
+                        mes: 'Complete smooth reply',
+                        extra: { luker_server_persisted: true },
+                    },
+                ];
+            },
+            extractMessageById: (id) => callOrder.push(`extractMessageById:${id}`),
+            redrawMessageBubble: (id) => callOrder.push(`redrawMessageBubble:${id}`),
+            saveChatConditional: async () => { callOrder.push('saveChatConditional'); },
+            emitMessageReceived: async (id, type) => { callOrder.push(`MESSAGE_RECEIVED:${id}:${type}`); },
+            emitCharacterMessageRendered: async (id, type) => { callOrder.push(`CHARACTER_MESSAGE_RENDERED:${id}:${type}`); },
+            playMessageSound: () => callOrder.push('playMessageSound'),
+            notifyMessageComplete: (mes, name) => callOrder.push(`notifyMessageComplete:${name}:${mes.length}`),
+            retryDelayMs: 25,
+        });
+
+        const { stream, headPromise } = delivery.subscribe(generationId, {}, {
+            onReplayPersisted: handleReplayPersisted,
+        });
+        ws._receive({ type: 'head', request_id: generationId, seq: 1, status: 200, headers: {} });
+        await expect(headPromise).resolves.toEqual({ status: 200, headers: {} });
+
+        ws._receive({ type: 'meta', request_id: generationId, meta: { generation_id: generationId, persisted: true, status: 'completed' } });
+        ws._receive({ type: 'error', request_id: generationId, seq: 3, code: 'replay_persisted', message: 'persisted on server' });
+
+        // Both suppressErrorEvents and stream abort signal must flip synchronously.
+        expect(activeStreamProcessor.suppressErrorEvents).toBe(true);
+        expect(activeStreamProcessor.abortController.signal.aborted).toBe(true);
+
+        const reader = stream.getReader();
+        await expect(reader.read()).rejects.toMatchObject({ name: 'AbortError', lukerReplayPersisted: true });
+
+        // Simulate SmoothEventSourceStream sentence-punctuation delay holding busy for ~160ms.
+        await sleep(160);
+        expect(callOrder).toEqual([]);
+        busy = false;
+
+        await waitFor(() => callOrder.includes('playMessageSound'));
+        expect(callOrder).toEqual([
+            'reloadCurrentChat',
+            'extractMessageById:1',
+            'redrawMessageBubble:1',
+            'saveChatConditional',
+            'MESSAGE_RECEIVED:1:normal',
+            'CHARACTER_MESSAGE_RENDERED:1:normal',
+            'playMessageSound',
+            'notifyMessageComplete:Hero:21',
+        ]);
     });
 });

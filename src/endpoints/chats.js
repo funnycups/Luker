@@ -153,8 +153,17 @@ function readUploadedTempFile(file) {
     }
 }
 
-function collectLukerGenerationIds(value, generationIds = new Set(), depth = 0) {
-    if (depth > 8 || value === null || value === undefined) {
+function isRfc6902TestOperation(value) {
+    return _.isObjectLike(value)
+        && !Array.isArray(value)
+        && !isChatMessageLike(value)
+        && typeof value.op === 'string'
+        && value.op.trim().toLowerCase() === 'test'
+        && (value.path === undefined || value.path === null || typeof value.path === 'string');
+}
+
+export function collectLukerGenerationIds(value, generationIds = new Set(), depth = 0) {
+    if (depth > 8 || value === null || value === undefined || isRfc6902TestOperation(value)) {
         return generationIds;
     }
 
@@ -200,7 +209,19 @@ function acknowledgeGenerationIdsFromValue(request, value, { includeBodyGenerati
     return acknowledgeGenerationJobsForRequest(request, ids);
 }
 
-function patchOperationsTouchMessageContent(operations) {
+function isMetadataOnlyPatchPath(rawPath) {
+    const opPath = String(rawPath || '').trim();
+    if (!opPath) {
+        return false;
+    }
+    // Pure metadata/extra patches (e.g. extension variable updates, both
+    // message-relative `/0/extra/...` and group document pointers
+    // `/header/chat_metadata/...` or `/body/0/extra/...`) must not ACK an
+    // unrelated awaiting_ack generation job or advance the generation dedup cache.
+    return /^\/(?:(?:body\/)?\d+\/extra(?:\/|$)|(?:header\/)?chat_metadata(?:\/|$)|extra(?:\/|$))/.test(opPath);
+}
+
+export function patchOperationsTouchMessageContent(operations) {
     if (!Array.isArray(operations)) {
         return false;
     }
@@ -208,18 +229,16 @@ function patchOperationsTouchMessageContent(operations) {
         if (!op || typeof op !== 'object') {
             continue;
         }
-        const opPath = String(op.path || '').trim();
-        if (!opPath) {
-            return true;
-        }
-        // Pure metadata/extra patches (e.g. extension variable updates, both
-        // message-relative `/0/extra/...` and group document pointers
-        // `/header/chat_metadata/...` or `/body/0/extra/...`) must not ACK an
-        // unrelated awaiting_ack generation job.
-        if (/^\/(?:(?:body\/)?\d+\/extra(?:\/|$)|(?:header\/)?chat_metadata(?:\/|$)|extra(?:\/|$))/.test(opPath)) {
+        const opName = String(op.op || '').trim().toLowerCase();
+        if (opName === 'test') {
             continue;
         }
-        return true;
+        if (!isMetadataOnlyPatchPath(op.path)) {
+            return true;
+        }
+        if (opName === 'move' && !isMetadataOnlyPatchPath(op.from)) {
+            return true;
+        }
     }
     return false;
 }
@@ -490,6 +509,10 @@ router.post('/patch', validateAvatarUrlMiddleware, async function (request, resp
             return response.status(400).send({ error: 'No patch operations found. Expected body.operations or body.operation.' });
         }
 
+        const touchesMessageContent = patchOperationsTouchMessageContent(operations);
+        const incomingGenerationId = touchesMessageContent && typeof request.body?.luker_generation_id === 'string'
+            ? request.body.luker_generation_id
+            : '';
         const result = await patchMessages(
             ownerFromRequest(request),
             characterTarget(request.body),
@@ -498,14 +521,14 @@ router.post('/patch', validateAvatarUrlMiddleware, async function (request, resp
                 chatMetadata: _.isObjectLike(request.body?.chat_metadata) ? request.body.chat_metadata : {},
                 integrity: typeof request.body?.integrity === 'string' ? request.body.integrity : '',
                 force: Boolean(request.body?.force),
-                incomingGenerationId: typeof request.body?.luker_generation_id === 'string' ? request.body.luker_generation_id : '',
+                incomingGenerationId,
                 allowMissing: true,
                 allowDocumentPointers: false,
                 syncGate: false,
             },
         );
 
-        if (patchOperationsTouchMessageContent(operations)) {
+        if (touchesMessageContent) {
             acknowledgeGenerationFromValueOrPersistTarget(request, operations, buildCharacterPersistTargetHint(request));
         } else {
             acknowledgeGenerationIdsFromValue(request, operations, { includeBodyGenerationId: false });
@@ -1083,6 +1106,10 @@ router.post('/group/patch', async function (request, response) {
             return response.status(400).send({ error: 'No patch operations found. Expected body.operations or body.operation.' });
         }
 
+        const touchesMessageContent = patchOperationsTouchMessageContent(operations);
+        const incomingGenerationId = touchesMessageContent && typeof request.body.luker_generation_id === 'string'
+            ? request.body.luker_generation_id
+            : '';
         const result = await patchMessages(
             ownerFromRequest(request),
             groupTarget(request.body),
@@ -1091,14 +1118,14 @@ router.post('/group/patch', async function (request, response) {
                 chatMetadata: _.isObjectLike(request.body.chat_metadata) ? request.body.chat_metadata : {},
                 integrity: typeof request.body.integrity === 'string' ? request.body.integrity : '',
                 force: Boolean(request.body.force),
-                incomingGenerationId: typeof request.body.luker_generation_id === 'string' ? request.body.luker_generation_id : '',
+                incomingGenerationId,
                 allowMissing: false,
                 allowDocumentPointers: true,
                 syncGate: false,
             },
         );
 
-        if (patchOperationsTouchMessageContent(operations)) {
+        if (touchesMessageContent) {
             acknowledgeGenerationFromValueOrPersistTarget(request, operations, buildGroupPersistTargetHint(request));
         } else {
             acknowledgeGenerationIdsFromValue(request, operations, { includeBodyGenerationId: false });

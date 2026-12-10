@@ -428,7 +428,7 @@ import { showUndoToast } from './scripts/undo-toast.js';
 import { compressRequest, setRequestCompressionConfig } from './scripts/request-compression.js';
 import { canJumpToSwipeForMessage, canOpenSwipePickerForMessage, initSwipePicker } from './scripts/swipe-picker.js';
 import { bootSelfProfilerFromStorage } from './scripts/self-profiler.js';
-import { createLukerDelivery, installFetchProxy, installFetchProxyForAllIframes, installLifecycleHooks, onLukerResponseMeta } from './scripts/ws-delivery.js';
+import { createLukerDelivery, createReplayPersistedHandler, installFetchProxy, installFetchProxyForAllIframes, installLifecycleHooks, onLukerResponseMeta } from './scripts/ws-delivery.js';
 import { createGenerationMetaTracker } from './scripts/lib/response-meta-subscription.js';
 import { createSettingsSaveCoordinator, createSettingsSnapshotStore, persistFirstRunCompletion } from './scripts/lib/settings-save-coordinator.js';
 import { activePresetApiId, loadSettingsEnvelope } from './scripts/settings-resource-read.js';
@@ -1897,25 +1897,22 @@ async function firstLoadInit() {
         stopGeneration();
     }
 
-    function handleReplayPersisted(requestId) {
-        const mainGenerationId = getLastLukerGenerationIdForApi();
-        if (!mainGenerationId || String(requestId) !== String(mainGenerationId)) {
-            return;
-        }
-        const chatIdSnapshot = getCurrentChatId();
-        // Defer one turn so the AbortError catch/finally in Generate() cleans
-        // up streaming state and send buttons before reloadCurrentChat repaints.
-        setTimeout(() => {
-            const currentGenerationId = getLastLukerGenerationIdForApi();
-            if (!currentGenerationId || String(requestId) !== String(currentGenerationId)) {
-                return;
-            }
-            if (getCurrentChatId() !== chatIdSnapshot) {
-                return;
-            }
-            void reloadCurrentChat();
-        }, 0);
-    }
+    const handleReplayPersisted = createReplayPersistedHandler({
+        getLastGenerationId: () => getLastLukerGenerationIdForApi(),
+        getCurrentChatId: () => getCurrentChatId(),
+        getStreamingProcessor: () => streamingProcessor,
+        isGenerationBusy: () => isGenerating() || Boolean(streamingProcessor),
+        hasActiveChatTarget: () => Boolean(selected_group || this_chid !== undefined),
+        getChat: () => chat,
+        reloadCurrentChat: () => reloadCurrentChat(),
+        extractMessageById: (messageId) => extractMessageById(messageId),
+        redrawMessageBubble: (messageId) => redrawMessageBubble(messageId),
+        saveChatConditional: () => saveChatConditional(),
+        emitMessageReceived: (messageId, type) => eventSource.emit(event_types.MESSAGE_RECEIVED, messageId, type),
+        emitCharacterMessageRendered: (messageId, type) => eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, messageId, type),
+        playMessageSound: () => playMessageSound(),
+        notifyMessageComplete: (mes, name) => notifyMessageComplete(mes, name),
+    });
 
     // Boot the WebSocket delivery channel and install the fetch proxy that
     // tunnels long-running /generate requests through it. The proxy replaces
@@ -6597,6 +6594,7 @@ class StreamingProcessor {
         this.force_name2 = forceName2;
         this.isStopped = false;
         this.isFinished = false;
+        this.suppressErrorEvents = false;
         this.generator = this.nullStreamingGeneration;
         this.abortController = new AbortController();
         this.firstMessageText = '...';
@@ -7053,6 +7051,9 @@ class StreamingProcessor {
     }
 
     onErrorStreaming() {
+        if (this.isStopped) {
+            return;
+        }
         this.abortController.abort();
         this.isStopped = true;
         if (streamingProcessor === this) {
@@ -7066,7 +7067,7 @@ class StreamingProcessor {
         this.markUIGenStopped();
 
         const noEmitTypes = ['swipe', 'continue'];
-        if (!noEmitTypes.includes(this.type)) {
+        if (!this.suppressErrorEvents && !noEmitTypes.includes(this.type)) {
             eventSource.emit(event_types.MESSAGE_RECEIVED, this.messageId, this.type);
             eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, this.messageId, this.type);
         }
@@ -7135,6 +7136,9 @@ class StreamingProcessor {
                     this.timeToFirstToken = now - this.createdAt.getTime();
                 }
                 if (this.isStopped || this.abortController.signal.aborted || this.isStaleEpoch()) {
+                    if (this.suppressErrorEvents && !this.isFinished && !this.isStopped) {
+                        this.onErrorStreaming();
+                    }
                     return getFinalReturn();
                 }
 
@@ -7200,9 +7204,14 @@ class StreamingProcessor {
             const seconds = (timestamps[timestamps.length - 1] - timestamps[0]) / 1000;
             console.warn(`Stream stats: ${timestamps.length} tokens, ${seconds.toFixed(2)} seconds, rate: ${Number(timestamps.length / seconds).toFixed(2)} TPS`);
         } catch (err) {
+            if (err?.lukerReplayPersisted) {
+                this.suppressErrorEvents = true;
+            }
             // in the case of a self-inflicted abort, we have already cleaned up
             if (!this.isFinished) {
-                console.error(err);
+                if (!err?.lukerReplayPersisted) {
+                    console.error(err);
+                }
                 this.onErrorStreaming();
             }
             return getFinalReturn();

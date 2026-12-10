@@ -1,8 +1,12 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import express from 'express';
 import WebSocket from 'ws';
 import { createDeliveryServer } from '../src/ws-delivery.js';
+import { router as chatCompletionsRouter } from '../src/endpoints/backends/chat-completions.js';
+import { generationControlRouter } from '../src/endpoints/generation-control.js';
+import { runLukerDispatch } from '../src/luker-dispatch/runner.js';
 import {
     createGenerationJob,
     appendGenerationEvent,
@@ -12,13 +16,15 @@ import {
     persistGenerationJobIfUnacked,
     acknowledgeGenerationJobsForRequest,
     failGenerationJob,
+    getJobDisplayText,
+    subscribeToJob,
 } from '../src/endpoints/backends/luker-generation.js';
 import { initStorage } from '../src/storage/index.js';
 import { flushChatBackups } from '../src/chats/backups.js';
 import { currentScopeForResources } from './harness/storage-scope.js';
 
-async function startTestServer({ verifyTicket }) {
-    const httpServer = http.createServer((req, res) => res.end('ok'));
+async function startTestServer({ verifyTicket, requestHandler = null }) {
+    const httpServer = http.createServer(requestHandler || ((req, res) => res.end('ok')));
     const sockets = new Set();
     const clients = new Set();
     httpServer.on('connection', (socket) => {
@@ -594,5 +600,306 @@ describe('ws-delivery server', () => {
             expect(failedReply).toMatchObject({ type: 'error', code: 'failed', request_id: 'failed-no-event-1', message: 'upstream timeout' });
             ws.close();
         } finally { await server.close(); }
+    });
+
+    test('retry reusing job_id evicts stale WS subscription without stranding active /jobs/events-stream SSE listener', async () => {
+        const app = express();
+        app.use((req, _res, next) => {
+            req.user = { profile: { handle: 'alice' }, directories: {} };
+            next();
+        });
+        app.use('/api/backends/chat-completions', chatCompletionsRouter);
+
+        const server = await startTestServer({
+            verifyTicket: () => ({ user_handle: 'alice' }),
+            requestHandler: app,
+        });
+        try {
+            const request = { user: { profile: { handle: 'alice' }, directories: {} }, body: {} };
+            const jobId = 'retry-sse-survives-1';
+            const job1 = createGenerationJob(request, { job_id: jobId, persist_target: null });
+            appendGenerationEvent(job1, { kind: 'head', data: { status: 502, headers: {} } });
+
+            // Attempt 1 WS client subscribes and receives head (not yet terminal).
+            const ws = server.connect('good');
+            await waitOpen(ws);
+            const nextMsg = makeMsgQueue(ws);
+            ws.send(JSON.stringify({ type: 'resume', request_id: jobId, from_seq: 1 }));
+            expect(await nextMsg()).toMatchObject({ type: 'head', status: 502 });
+
+            // Another tab opens GET /jobs/events-stream SSE recovery stream while Attempt 1 is active.
+            let sseReadyResolve;
+            const sseReady = new Promise((resolve) => { sseReadyResolve = resolve; });
+            const sseCompleted = new Promise((resolve, reject) => {
+                const req = http.get(
+                    `http://127.0.0.1:${server.port}/api/backends/chat-completions/jobs/events-stream?id=${encodeURIComponent(jobId)}&after_seq=0`,
+                    { agent: false },
+                    (res) => {
+                        let body = '';
+                        res.setEncoding('utf8');
+                        res.on('data', (chunk) => {
+                            body += chunk;
+                            if (body.includes('"status":"running"')) {
+                                sseReadyResolve();
+                            }
+                        });
+                        res.on('end', () => resolve({ statusCode: res.statusCode, body }));
+                        res.on('error', reject);
+                    },
+                );
+                req.on('error', reject);
+            });
+            await sseReady;
+
+            // Attempt 2 recycles the same job_id and emits frames BEFORE WS client re-subscribes.
+            const job2 = createGenerationJob(request, { job_id: jobId, persist_target: null });
+            appendGenerationEvent(job2, { kind: 'head', data: { status: 200, headers: {} } });
+            appendGenerationEvent(job2, { kind: 'chunk', data: Buffer.from('retry-ok', 'utf8') });
+            await completeGenerationJobFromText(request, job2, 'retry-ok');
+            acknowledgeGenerationJobsForRequest(request, [jobId]);
+            appendGenerationEvent(job2, { kind: 'end', data: null });
+
+            // Stale Attempt 1 WS subscription must NOT have received early Attempt 2 frames unsolicited.
+            const unsolicited = await Promise.race([
+                nextMsg().then((m) => ({ got: m })),
+                new Promise((r) => setTimeout(() => r({ got: null }), 40)),
+            ]);
+            expect(unsolicited.got).toBeNull();
+
+            // Active SSE recovery stream must NOT be stranded: it receives retry events + terminal status and ends cleanly.
+            const sseResult = await sseCompleted;
+            expect(sseResult.statusCode).toBe(200);
+            expect(sseResult.body).toContain('"status":"completed"');
+            expect(sseResult.body).toContain('"text":"retry-ok"');
+
+            ws.close();
+        } finally {
+            await server.close();
+        }
+    });
+
+    test('synchronous replay stops after the first terminal frame when job.events holds a trailing error after aborted', async () => {
+        const server = await startTestServer({
+            verifyTicket: () => ({ user_handle: 'alice' }),
+        });
+        try {
+            const request = { user: { profile: { handle: 'alice' }, directories: {} }, body: {} };
+            const job = createGenerationJob(request, { job_id: 'double-terminal-replay', persist_target: null });
+            appendGenerationEvent(job, { kind: 'head', data: { status: 200, headers: {} } });
+            appendGenerationEvent(job, { kind: 'error', data: { code: 'aborted', message: 'Aborted by inspector' } });
+            appendGenerationEvent(job, { kind: 'error', data: { code: 'failed', message: 'Trailing AbortError catch' } });
+
+            const ws = server.connect('good');
+            await waitOpen(ws);
+            const nextMsg = makeMsgQueue(ws);
+            ws.send(JSON.stringify({ type: 'resume', request_id: 'double-terminal-replay', from_seq: 1 }));
+
+            expect(await nextMsg()).toMatchObject({ type: 'head', status: 200 });
+            expect(await nextMsg()).toMatchObject({ type: 'error', code: 'aborted', message: 'Aborted by inspector' });
+
+            const trailing = await Promise.race([
+                nextMsg().then((m) => ({ got: m })),
+                new Promise((r) => setTimeout(() => r({ got: null }), 50)),
+            ]);
+            expect(trailing.got).toBeNull();
+            ws.close();
+        } finally {
+            await server.close();
+        }
+    });
+
+    test('acknowledging a completed streaming_tool_reply job keeps terminal SSE status text empty instead of leaking _toolCallPreview', async () => {
+        const request = {
+            user: { profile: { handle: 'alice' }, directories: {} },
+            body: { chat_completion_source: 'openai', model: 'gpt-4o', stream: true },
+        };
+        const jobId = 'tool-preview-ack-sse-1';
+        const job = createGenerationJob(request, {
+            job_id: jobId,
+            streaming_tool_reply: { name: 'reply', argument: 'body', path: ['body'] },
+        });
+        const statusPayloads = [];
+        const unsub = subscribeToJob(jobId, (payload) => {
+            if (payload?.type === 'status') {
+                statusPayloads.push(payload);
+            }
+        });
+        try {
+            const sseFrames = [
+                'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"reply","arguments":"{\\"body\\":\\"Preview text"}}]}}]}\n\n',
+                'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":" done\\"}"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n',
+            ].join('');
+            accumulateChunkTextIntoJob(job, Buffer.from(sseFrames, 'utf8'));
+            finalizeJobProtocolStream(job);
+            expect(job._toolCallPreview).toBe('Preview text done');
+            expect(job.parsedTurn?.toolCalls).toHaveLength(1);
+            expect(getJobDisplayText(job)).toBe('');
+
+            await completeGenerationJobFromText(request, job, '');
+            expect(statusPayloads.at(-1)).toMatchObject({ status: 'awaiting_ack', text: '' });
+
+            acknowledgeGenerationJobsForRequest(request, [jobId]);
+            expect(job._toolCallPreview).toBe('');
+            expect(getJobDisplayText(job)).toBe('');
+            expect(statusPayloads.at(-1)).toMatchObject({ status: 'completed', text: '' });
+        } finally {
+            unsub();
+        }
+    });
+
+    test('runLukerDispatch retry reusing job_id isolates superseded Attempt 1 async abort unwind from Attempt 2 WS and SSE streams', async () => {
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+            req.user = { profile: { handle: 'alice' }, directories: {} };
+            next();
+        });
+        let attemptCount = 0;
+        app.post('/test-generate', (req, res) => {
+            attemptCount += 1;
+            const myAttempt = attemptCount;
+            void runLukerDispatch(req, res, {
+                endpoint: 'chat-completions',
+                select: () => async (ctx) => {
+                    if (myAttempt === 1) {
+                        ctx.emit.head({ status: 503, headers: { 'content-type': 'application/json' } });
+                        await new Promise((_, reject) => {
+                            const failOnAbort = () => {
+                                setImmediate(() => {
+                                    const err = new Error('superseded by retry');
+                                    err.name = 'AbortError';
+                                    reject(err);
+                                });
+                            };
+                            if (ctx.signal.aborted) {
+                                failOnAbort();
+                            } else {
+                                ctx.signal.addEventListener('abort', failOnAbort, { once: true });
+                            }
+                        });
+                        return;
+                    }
+                    // Let Attempt 1's setImmediate abort unwind run BEFORE Attempt 2 emits frames.
+                    await new Promise((r) => setTimeout(r, 25));
+                    ctx.emit.head({ status: 200, headers: { 'content-type': 'text/event-stream' } });
+                    ctx.emit.chunk(Buffer.from(
+                        'data: {"choices":[{"index":0,"delta":{"content":"Recovered reply"}}]}\n\ndata: [DONE]\n\n',
+                        'utf8',
+                    ));
+                    ctx.emit.end();
+                },
+            });
+        });
+        app.use('/api/backends/chat-completions', chatCompletionsRouter);
+        app.use('/api/generation', generationControlRouter);
+
+        const server = await startTestServer({
+            verifyTicket: () => ({ user_handle: 'alice' }),
+            requestHandler: app,
+        });
+        const postJson = (urlPath, body, extraHeaders = {}) => new Promise((resolve, reject) => {
+            const payload = JSON.stringify(body);
+            const req = http.request({
+                hostname: '127.0.0.1',
+                port: server.port,
+                path: urlPath,
+                method: 'POST',
+                agent: false,
+                headers: {
+                    'content-type': 'application/json',
+                    'content-length': Buffer.byteLength(payload),
+                    ...extraHeaders,
+                },
+            }, (res) => {
+                let raw = '';
+                res.setEncoding('utf8');
+                res.on('data', (c) => { raw += c; });
+                res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: raw ? JSON.parse(raw) : {} }));
+            });
+            req.on('error', reject);
+            req.end(payload);
+        });
+
+        try {
+            const jobId = `runner-retry-epoch-${Date.now()}`;
+            const genBody = {
+                chat_completion_source: 'openai',
+                model: 'gpt-4o',
+                stream: true,
+                messages: [{ role: 'user', content: 'hello' }],
+                luker_generation: { job_id: jobId },
+            };
+
+            // 1) Start Attempt 1 via real runLukerDispatch.
+            const resp1 = await postJson('/test-generate', genBody);
+            expect(resp1.status).toBe(200);
+            expect(resp1.headers['x-luker-generation-attempt']).toBe('1');
+
+            const ws = server.connect('good');
+            await waitOpen(ws);
+            const nextMsg = makeMsgQueue(ws);
+            ws.send(JSON.stringify({ type: 'resume', request_id: jobId, from_seq: 1 }));
+            expect(await nextMsg()).toMatchObject({ type: 'head', status: 503 });
+
+            // Open shared `/jobs/events-stream` SSE recovery listener while Attempt 1 is still open.
+            let sseReadyResolve;
+            const sseReady = new Promise((resolve) => { sseReadyResolve = resolve; });
+            const sseCompleted = new Promise((resolve, reject) => {
+                const req = http.get(
+                    `http://127.0.0.1:${server.port}/api/backends/chat-completions/jobs/events-stream?id=${encodeURIComponent(jobId)}&after_seq=0`,
+                    { agent: false },
+                    (res) => {
+                        let body = '';
+                        res.setEncoding('utf8');
+                        res.on('data', (chunk) => {
+                            body += chunk;
+                            if (body.includes('"status":"running"')) {
+                                sseReadyResolve();
+                            }
+                        });
+                        res.on('end', () => resolve({ statusCode: res.statusCode, body }));
+                        res.on('error', reject);
+                    },
+                );
+                req.on('error', reject);
+            });
+            await sseReady;
+
+            // 2) Client immediately retries with the same job_id before Attempt 1 unwinds.
+            const resp2 = await postJson('/test-generate', genBody);
+            expect(resp2.status).toBe(200);
+            expect(resp2.headers['x-luker-generation-attempt']).toBe('2');
+
+            // A delayed client abort notification tagged with Attempt 1 must NOT abort Attempt 2.
+            const staleAbortResp = await postJson(`/api/generation/${encodeURIComponent(jobId)}/abort`, {}, {
+                'x-luker-generation-attempt': '1',
+            });
+            expect(staleAbortResp.body).toEqual({ aborted: false });
+
+            // 3) Client subscribes for Attempt 2: must receive Attempt 2's 200 head/chunk/meta/end,
+            //    never Attempt 1's `superseded by retry` error frame.
+            ws.send(JSON.stringify({ type: 'resume', request_id: jobId, from_seq: 1 }));
+            const fHead = await nextMsg();
+            const fChunk = await nextMsg();
+            const fMeta = await nextMsg();
+            const fEnd = await nextMsg();
+            expect(fHead).toMatchObject({ type: 'head', status: 200 });
+            expect(fChunk.type).toBe('chunk');
+            expect(Buffer.from(fChunk.data, 'base64').toString('utf8')).toContain('Recovered reply');
+            expect(fMeta).toMatchObject({ type: 'meta', meta: { generation_id: jobId, status: 'awaiting_ack' } });
+            expect(fEnd.type).toBe('end');
+
+            // 4) Acknowledge Attempt 2 and confirm SSE recovery stream received completed (never failed).
+            acknowledgeGenerationJobsForRequest({ user: { profile: { handle: 'alice' }, directories: {} } }, [jobId]);
+            const sseResult = await sseCompleted;
+            expect(sseResult.statusCode).toBe(200);
+            expect(sseResult.body).not.toContain('"status":"failed"');
+            expect(sseResult.body).toContain('"status":"completed"');
+            expect(sseResult.body).toContain('"text":"Recovered reply"');
+
+            ws.close();
+        } finally {
+            await server.close();
+        }
     });
 });
