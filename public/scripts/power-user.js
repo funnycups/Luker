@@ -252,6 +252,7 @@ export const power_user = {
     movingUIPreset: '',
     noShadows: false,
     theme: 'Lens',
+    theme_overrides: {},
 
     gestures: true,
     arrow_key_swipes: true,
@@ -698,8 +699,8 @@ const themeManager = createThemeManager({
         }
         renderCustomCssDraftNotice();
     },
-    onPalettesApplied: (themeKey, palettes) => {
-        syncThemePalettes(themeKey, palettes);
+    onPalettesApplied: (themeKey, palettes, themeName) => {
+        syncThemePalettes(themeKey, palettes, { legacyThemeName: themeName || themeKey, notify: false });
         refreshComposerDraftLayout();
         syncThemeChromeColors();
     },
@@ -725,6 +726,66 @@ function syncThemeSourceSetting(name, source) {
     } else {
         delete power_user.theme_source;
     }
+}
+
+function isPlainThemeOverrideObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeThemeOverridesMap(raw) {
+    if (!isPlainThemeOverrideObject(raw)) {
+        return {};
+    }
+    /** @type {Record<string, Record<string, any>>} */
+    const normalized = {};
+    for (const [key, entry] of Object.entries(raw)) {
+        if (typeof key === 'string' && key && isPlainThemeOverrideObject(entry) && Object.keys(entry).length > 0) {
+            normalized[key] = entry;
+        }
+    }
+    return normalized;
+}
+
+function getThemeOverride(themeKey) {
+    if (typeof themeKey !== 'string' || !themeKey) {
+        return null;
+    }
+    const map = power_user.theme_overrides;
+    if (!isPlainThemeOverrideObject(map)) {
+        return null;
+    }
+    const entry = map[themeKey];
+    return isPlainThemeOverrideObject(entry) ? entry : null;
+}
+
+function patchThemeOverride(themeKey, patch) {
+    if (typeof themeKey !== 'string' || !themeKey || !isPlainThemeOverrideObject(patch)) {
+        return;
+    }
+    if (!isPlainThemeOverrideObject(power_user.theme_overrides)) {
+        power_user.theme_overrides = {};
+    }
+    const prevEntry = isPlainThemeOverrideObject(power_user.theme_overrides[themeKey])
+        ? power_user.theme_overrides[themeKey]
+        : null;
+    const nextEntry = prevEntry ? { ...prevEntry } : {};
+    for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined || value === null || (isPlainThemeOverrideObject(value) && Object.keys(value).length === 0)) {
+            delete nextEntry[key];
+        } else {
+            nextEntry[key] = value;
+        }
+    }
+    const nextValue = Object.keys(nextEntry).length > 0 ? nextEntry : null;
+    if (JSON.stringify(prevEntry) === JSON.stringify(nextValue)) {
+        return;
+    }
+    if (nextValue) {
+        power_user.theme_overrides[themeKey] = nextValue;
+    } else {
+        delete power_user.theme_overrides[themeKey];
+    }
+    saveSettingsDebounced();
 }
 
 function renderCustomCssDraftNotice() {
@@ -2786,7 +2847,7 @@ async function applyTheme(name, { source = undefined } = {}) {
     reconcileActiveThemeCssDraft();
     applyCustomCSS();
     const themeKey = themeManager.getThemeKey(theme.name, theme.source);
-    syncThemePalettes(themeKey, normalizeThemePalettes(theme.palettes));
+    syncThemePalettes(themeKey, normalizeThemePalettes(theme.palettes), { legacyThemeName: theme.name, notify: false });
     syncThemeChromeColors();
 
     console.log('theme applied: ' + name);
@@ -2897,11 +2958,12 @@ export function applyPowerUserSettings() {
     applyBlurStrength();
     applyShadowWidth();
     const activeTheme = themeManager.getActiveTheme();
+    const activeThemeName = activeTheme?.name || power_user.theme || '';
     const activeThemeKey = getActiveThemeKey();
     void themeManager.mountBuiltinStylesheet(activeTheme?.builtin ? activeTheme.builtin_stylesheet : '');
     reconcileActiveThemeCssDraft();
     applyCustomCSS();
-    syncThemePalettes(activeThemeKey, power_user.palettes);
+    syncThemePalettes(activeThemeKey, power_user.palettes, { legacyThemeName: activeThemeName, notify: false });
     syncThemeChromeColors();
     switchMovingUI();
     applyNoShadows();
@@ -3020,6 +3082,7 @@ export async function loadPowerUserSettings(settings, data) {
         delete powerUserSnapshot.palettes;
         Object.assign(power_user, powerUserSnapshot);
     }
+    power_user.theme_overrides = normalizeThemeOverridesMap(power_user.theme_overrides);
     power_user.message_complete_notification_detail_mode = normalizeMessageNotificationDetailMode(power_user.message_complete_notification_detail_mode);
     power_user.luker_onboarding_completed = normalizeOnboardingCompleted(power_user.luker_onboarding_completed);
     power_user.impersonate = normalizeImpersonateSettings(power_user.impersonate);
@@ -4029,6 +4092,16 @@ async function deleteTheme() {
         pendingCssDraftState = null;
     }
     themeManager.removeDeletedTheme(themeName, 'user');
+    if (isPlainThemeOverrideObject(power_user.theme_overrides)) {
+        delete power_user.theme_overrides[deletedThemeKey];
+        if (hadCollision) {
+            const builtinOverrideKey = `builtin:${themeName}`;
+            if (isPlainThemeOverrideObject(power_user.theme_overrides[builtinOverrideKey])) {
+                power_user.theme_overrides[themeName] = power_user.theme_overrides[builtinOverrideKey];
+                delete power_user.theme_overrides[builtinOverrideKey];
+            }
+        }
+    }
     const remainingEntries = themeManager.listThemeEntries();
     const nextEntry = (hadCollision && themeManager.hasBuiltinTheme(themeName))
         ? { name: themeName, source: 'builtin' }
@@ -4054,7 +4127,7 @@ async function deleteTheme() {
         }
         await themeManager.mountBuiltinStylesheet('');
         applyCustomCSS();
-        syncThemePalettes('', null);
+        syncThemePalettes('', null, { notify: false });
         syncThemeChromeColors();
     }
     saveSettingsDebounced();
@@ -4108,13 +4181,32 @@ async function deriveTheme({
         sourceTheme,
     });
 
+    const sourceOverrideKey = themeManager.getThemeKey(resolvedSourceName, sourceTheme?.source ?? source);
     await persistThemeDocToServer(targetName, standaloneTheme);
+    const sourceOverride = getThemeOverride(sourceOverrideKey);
+    const hadPrevTargetOverride = isPlainThemeOverrideObject(power_user.theme_overrides)
+        && Object.prototype.hasOwnProperty.call(power_user.theme_overrides, targetName);
+    const prevTargetOverride = hadPrevTargetOverride
+        ? JSON.parse(JSON.stringify(power_user.theme_overrides[targetName]))
+        : undefined;
+    if (sourceOverride) {
+        if (!isPlainThemeOverrideObject(power_user.theme_overrides)) {
+            power_user.theme_overrides = {};
+        }
+        power_user.theme_overrides[targetName] = JSON.parse(JSON.stringify(sourceOverride));
+    }
     power_user.theme = targetName;
     syncThemeSourceSetting(targetName, 'user');
     renderThemeSelectOptions(targetName, 'user');
     const applied = await applyTheme(targetName, { source: 'user' });
     if (applied) {
         saveSettingsDebounced();
+    } else if (sourceOverride && isPlainThemeOverrideObject(power_user.theme_overrides)) {
+        if (hadPrevTargetOverride) {
+            power_user.theme_overrides[targetName] = prevTargetOverride;
+        } else {
+            delete power_user.theme_overrides[targetName];
+        }
     }
 
     if (focusCustomCss) {
@@ -4894,6 +4986,8 @@ export function forceCharacterEditorTokenize() {
 jQuery(() => {
     initThemePalettes({
         translate,
+        readSavedMode: (themeKey) => getThemeOverride(themeKey)?.palette ?? null,
+        writeSavedMode: (themeKey, mode) => patchThemeOverride(themeKey, { palette: mode ?? null }),
         onPaletteChange: () => {
             refreshComposerDraftLayout();
             syncThemeChromeColors();

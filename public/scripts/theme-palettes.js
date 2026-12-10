@@ -1,8 +1,14 @@
-/** LocalStorage key storing per-theme palette mode preferences as a JSON object. */
+/** LocalStorage key storing per-theme palette mode mirror preferences as a JSON object. */
 export const THEME_PALETTES_STORAGE_KEY = 'luker_theme_palettes';
 
-/** DOM ID of the palette switcher strip mounted at the top of the #options menu. */
+/** DOM ID of the palette switcher row mounted under User Settings -> UI Theme. */
+export const THEME_PALETTE_ROW_ID = 'theme-palette-row';
+
+/** DOM ID of the palette switcher radiogroup strip inside #theme-palette-row. */
 export const THEME_PALETTE_STRIP_ID = 'theme-palette-strip';
+
+/** DOM ID of the current resolved palette label displayed in the row header. */
+export const THEME_PALETTE_CURRENT_NAME_ID = 'theme-palette-current-name';
 
 /** Class applied to documentElement while a theme with declarative palettes is active. */
 export const THEME_PALETTES_ACTIVE_CLASS = 'theme-palettes-active';
@@ -35,7 +41,7 @@ const UNSAFE_CSS_VALUE_PATTERN = /[;{}@\\]|url\s*\(|expression\s*\(|javascript:/
  */
 
 let isInitialized = false;
-let activeThemeName = '';
+let activeThemeKey = '';
 /** @type {ThemePalettesConfig|null} */
 let activeConfig = null;
 /** @type {ThemePaletteItem|null} */
@@ -46,6 +52,10 @@ let darkQuery = null;
 let schemeChangeListener = null;
 let onPaletteChangeCallback = null;
 let translateCallback = null;
+let readSavedModeCallback = null;
+let writeSavedModeCallback = null;
+/** @type {WeakSet<Element>} */
+let boundStripContainers = new WeakSet();
 
 function isSafeCssValue(value) {
     if (typeof value !== 'string') return false;
@@ -171,7 +181,11 @@ export function resolveThemePaletteId(config, mode, prefersDark) {
 }
 
 function getDefaultStorage() {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
+    try {
+        return typeof localStorage !== 'undefined' ? localStorage : null;
+    } catch {
+        return null;
+    }
 }
 
 function readPreferenceMap(storage) {
@@ -188,36 +202,94 @@ function readPreferenceMap(storage) {
 }
 
 /**
- * Reads the persisted palette mode for a theme, falling back to `config.default`.
- * @param {string} themeName Theme name used as the per-theme preference key.
+ * Reads the persisted palette mode for a theme from the localStorage mirror, falling back to `config.default`.
+ * @param {string} themeKey Theme preference key (theme name, or `builtin:<name>` when disambiguated).
  * @param {ThemePalettesConfig|null} config Normalized palette config.
  * @param {Storage|null} [storage] Optional Storage instance.
+ * @param {object} [options]
+ * @param {string} [options.legacyThemeName] Optional bare theme name for read-only legacy key lookup.
  * @returns {string|null} Valid mode for `config`, or null if `config` is absent.
  */
-export function getSavedThemePaletteMode(themeName, config, storage = getDefaultStorage()) {
+export function getSavedThemePaletteMode(themeKey, config, storage = getDefaultStorage(), { legacyThemeName } = {}) {
     if (!config) return null;
-    if (!themeName) return config.default;
+    if (!themeKey) return config.default;
     const map = readPreferenceMap(storage);
-    const saved = map[themeName];
-    return isValidModeForConfig(config, saved) ? saved : config.default;
+    const saved = map[themeKey];
+    if (isValidModeForConfig(config, saved)) {
+        return saved;
+    }
+    if (typeof legacyThemeName === 'string' && legacyThemeName && legacyThemeName !== themeKey) {
+        const legacySaved = map[legacyThemeName];
+        if (isValidModeForConfig(config, legacySaved)) {
+            return legacySaved;
+        }
+    }
+    return config.default;
 }
 
 /**
- * Persists a valid palette mode for the given theme.
- * @param {string} themeName Theme name.
+ * Persists a valid palette mode for the given theme key into the localStorage mirror.
+ * @param {string} themeKey Theme preference key.
  * @param {string} mode Palette ID or 'auto'.
  * @param {ThemePalettesConfig|null} config Normalized palette config.
  * @param {Storage|null} [storage] Optional Storage instance.
  */
-export function saveThemePaletteMode(themeName, mode, config, storage = getDefaultStorage()) {
-    if (!themeName || !isValidModeForConfig(config, mode) || !storage) return;
+export function saveThemePaletteMode(themeKey, mode, config, storage = getDefaultStorage()) {
+    if (!themeKey || !isValidModeForConfig(config, mode) || !storage) return;
     const map = readPreferenceMap(storage);
-    map[themeName] = mode;
+    if (map[themeKey] === mode) return;
+    map[themeKey] = mode;
     try {
         storage.setItem(THEME_PALETTES_STORAGE_KEY, JSON.stringify(map));
     } catch (error) {
         console.warn('Failed to save theme palette preference', error);
     }
+}
+
+/**
+ * Resolves the authoritative initial palette mode using synced-settings-first priority:
+ * 1. Synced override (`readSavedMode(themeKey)`) -> adopt and update local mirror
+ * 2. Local mirror (`localStorage[themeKey]`) -> adopt and migrate once to synced settings if non-default
+ * 3. Optional legacy bare key (`localStorage[legacyThemeName]`, read-only probe, never deleted) -> adopt and migrate
+ * 4. `config.default` (no write)
+ * @param {string} themeKey
+ * @param {ThemePalettesConfig} config
+ * @param {string} [legacyThemeName]
+ * @returns {string}
+ */
+function resolveInitialPaletteMode(themeKey, config, legacyThemeName) {
+    if (!themeKey) return config.default;
+    const storage = getDefaultStorage();
+
+    if (typeof readSavedModeCallback === 'function') {
+        const syncedMode = readSavedModeCallback(themeKey);
+        if (isValidModeForConfig(config, syncedMode)) {
+            saveThemePaletteMode(themeKey, syncedMode, config, storage);
+            return syncedMode;
+        }
+    }
+
+    const map = readPreferenceMap(storage);
+    const localMode = map[themeKey];
+    if (isValidModeForConfig(config, localMode)) {
+        if (localMode !== config.default && typeof writeSavedModeCallback === 'function') {
+            writeSavedModeCallback(themeKey, localMode);
+        }
+        return localMode;
+    }
+
+    if (typeof legacyThemeName === 'string' && legacyThemeName && legacyThemeName !== themeKey) {
+        const legacyMode = map[legacyThemeName];
+        if (isValidModeForConfig(config, legacyMode)) {
+            saveThemePaletteMode(themeKey, legacyMode, config, storage);
+            if (legacyMode !== config.default && typeof writeSavedModeCallback === 'function') {
+                writeSavedModeCallback(themeKey, legacyMode);
+            }
+            return legacyMode;
+        }
+    }
+
+    return config.default;
 }
 
 /**
@@ -298,6 +370,30 @@ function notifyAdaptiveIframes() {
     });
 }
 
+function updateCurrentPaletteLabel(effectiveMode, item) {
+    if (typeof document === 'undefined') return;
+    const currentEl = document.getElementById(THEME_PALETTE_CURRENT_NAME_ID);
+    if (!currentEl) return;
+
+    if (!item || !effectiveMode) {
+        currentEl.removeAttribute('title');
+        currentEl.textContent = '';
+        return;
+    }
+
+    if (effectiveMode === 'auto') {
+        const followText = translateLabel('Follow System');
+        const resolvedLabel = translateLabel(item.label);
+        const resolvedTitle = translateLabel(item.title);
+        currentEl.textContent = `${followText} · ${resolvedLabel}`;
+        currentEl.setAttribute('title', `${followText} · ${resolvedTitle}`);
+    } else {
+        const titleText = translateLabel(item.title);
+        currentEl.textContent = titleText;
+        currentEl.setAttribute('title', titleText);
+    }
+}
+
 function updateStripSelection(mode) {
     if (typeof document === 'undefined') return;
     const strip = document.getElementById(THEME_PALETTE_STRIP_ID);
@@ -317,8 +413,11 @@ function updateStripSelection(mode) {
 }
 
 function selectModeFromUser(mode) {
-    if (!activeConfig) return;
-    saveThemePaletteMode(activeThemeName, mode, activeConfig);
+    if (!activeConfig || !isValidModeForConfig(activeConfig, mode)) return;
+    saveThemePaletteMode(activeThemeKey, mode, activeConfig);
+    if (typeof writeSavedModeCallback === 'function' && activeThemeKey) {
+        writeSavedModeCallback(activeThemeKey, mode === activeConfig.default ? null : mode);
+    }
     applyThemePalette(mode, { notify: true });
 }
 
@@ -361,21 +460,32 @@ function handleStripKeyDown(event) {
 
 function ensureStripContainer() {
     if (typeof document === 'undefined') return null;
+
     let strip = document.getElementById(THEME_PALETTE_STRIP_ID);
-    if (strip) return strip;
+    if (!strip) {
+        const row = document.getElementById(THEME_PALETTE_ROW_ID);
+        if (!row) return null;
 
-    const options = document.getElementById('options');
-    if (!options) return null;
+        strip = document.createElement('div');
+        strip.id = THEME_PALETTE_STRIP_ID;
+        row.appendChild(strip);
+    }
 
-    strip = document.createElement('div');
-    strip.id = THEME_PALETTE_STRIP_ID;
-    strip.setAttribute('role', 'radiogroup');
-    strip.setAttribute('aria-label', translateLabel('Theme palette'));
-    strip.setAttribute('data-i18n', '[aria-label]Theme palette');
-    strip.addEventListener('click', (e) => e.stopPropagation());
-    strip.addEventListener('keydown', handleStripKeyDown);
+    if (!strip.getAttribute('role')) {
+        strip.setAttribute('role', 'radiogroup');
+    }
+    if (!strip.getAttribute('aria-label')) {
+        strip.setAttribute('aria-label', translateLabel('Theme palette'));
+    }
+    if (!strip.getAttribute('data-i18n')) {
+        strip.setAttribute('data-i18n', '[aria-label]Theme palette');
+    }
 
-    options.prepend(strip);
+    if (!boundStripContainers.has(strip)) {
+        strip.addEventListener('keydown', handleStripKeyDown);
+        boundStripContainers.add(strip);
+    }
+
     return strip;
 }
 
@@ -404,6 +514,7 @@ function renderStrip(config) {
         }
 
         const label = document.createElement('span');
+        label.className = 'theme-palette-label';
         label.setAttribute('data-i18n', escapeI18nKey(labelKey));
         label.textContent = translateLabel(labelKey);
 
@@ -446,14 +557,15 @@ export function applyThemePalette(mode, { notify = false } = {}) {
     activePalette = item;
     document.documentElement.dataset.themePalette = item.id;
     updateStripSelection(effectiveMode);
+    updateCurrentPaletteLabel(effectiveMode, item);
 
     if (notify) {
         if (typeof onPaletteChangeCallback === 'function') {
             onPaletteChangeCallback(item, effectiveMode);
         }
-        if (typeof requestAnimationFrame === 'function') {
-            requestAnimationFrame(() => notifyAdaptiveIframes());
-        }
+    }
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => notifyAdaptiveIframes());
     }
 
     return item;
@@ -462,40 +574,52 @@ export function applyThemePalette(mode, { notify = false } = {}) {
 /**
  * Synchronizes the palette switcher UI and document attributes with the active theme's
  * declarative `palettes` definition. Deactivates and cleans up when the theme declares none.
- * @param {string} themeName Name of the active theme.
+ * @param {string} themeKey Preference key of the active theme (theme name or `builtin:<name>`).
  * @param {unknown} rawPalettes Optional `palettes` field from the active theme.
+ * @param {object} [options]
+ * @param {string} [options.legacyThemeName] Optional bare theme name for one-time legacy localStorage migration.
+ * @param {boolean} [options.notify=true] Whether to fire onPaletteChange callback during sync.
  * @returns {boolean} True if declarative palettes are active for this theme.
  */
-export function syncThemePalettes(themeName, rawPalettes) {
+export function syncThemePalettes(themeKey, rawPalettes, { legacyThemeName, notify = true } = {}) {
     if (typeof document === 'undefined') return false;
 
     const nextConfig = normalizeThemePalettes(rawPalettes);
     const wasActive = Boolean(activeConfig);
     const root = document.documentElement;
+    const row = document.getElementById(THEME_PALETTE_ROW_ID);
 
     if (nextConfig) {
-        activeThemeName = String(themeName || '');
+        activeThemeKey = String(themeKey || '');
         activeConfig = nextConfig;
         renderStrip(nextConfig);
+        if (row) {
+            row.hidden = false;
+        }
         root.classList.add(THEME_PALETTES_ACTIVE_CLASS);
-        const savedMode = getSavedThemePaletteMode(activeThemeName, nextConfig);
-        applyThemePalette(savedMode, { notify: true });
+        const savedMode = resolveInitialPaletteMode(activeThemeKey, nextConfig, legacyThemeName);
+        applyThemePalette(savedMode, { notify });
         return true;
     }
 
-    activeThemeName = '';
+    activeThemeKey = '';
     activeConfig = null;
     activePalette = null;
     activeMode = null;
     root.classList.remove(THEME_PALETTES_ACTIVE_CLASS);
     delete root.dataset.themePalette;
 
+    if (row) {
+        row.hidden = true;
+    }
+
     const strip = document.getElementById(THEME_PALETTE_STRIP_ID);
     if (strip) {
         strip.replaceChildren();
     }
+    updateCurrentPaletteLabel(null, null);
 
-    if (wasActive && typeof onPaletteChangeCallback === 'function') {
+    if (notify && wasActive && typeof onPaletteChangeCallback === 'function') {
         onPaletteChangeCallback(null, null);
     }
 
@@ -507,13 +631,21 @@ export function syncThemePalettes(themeName, rawPalettes) {
  * @param {object} [options]
  * @param {(palette: ThemePaletteItem|null, mode: string|null) => void} [options.onPaletteChange]
  * @param {(text: string) => string} [options.translate]
+ * @param {(themeKey: string) => string|null|undefined} [options.readSavedMode]
+ * @param {(themeKey: string, mode: string|null) => void} [options.writeSavedMode]
  */
-export function initThemePalettes({ onPaletteChange, translate } = {}) {
+export function initThemePalettes({ onPaletteChange, translate, readSavedMode, writeSavedMode } = {}) {
     if (typeof onPaletteChange === 'function') {
         onPaletteChangeCallback = onPaletteChange;
     }
     if (typeof translate === 'function') {
         translateCallback = translate;
+    }
+    if (typeof readSavedMode === 'function') {
+        readSavedModeCallback = readSavedMode;
+    }
+    if (typeof writeSavedMode === 'function') {
+        writeSavedModeCallback = writeSavedMode;
     }
     if (!isInitialized && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
         darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
@@ -537,7 +669,7 @@ export function __resetThemePalettesForTests() {
         darkQuery.removeEventListener('change', schemeChangeListener);
     }
     isInitialized = false;
-    activeThemeName = '';
+    activeThemeKey = '';
     activeConfig = null;
     activePalette = null;
     activeMode = null;
@@ -545,4 +677,7 @@ export function __resetThemePalettesForTests() {
     schemeChangeListener = null;
     onPaletteChangeCallback = null;
     translateCallback = null;
+    readSavedModeCallback = null;
+    writeSavedModeCallback = null;
+    boundStripContainers = new WeakSet();
 }

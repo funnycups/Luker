@@ -53,14 +53,6 @@ async function selectTheme(page, themeName) {
     await closeUserSettingsDrawerIfOpen(page);
 }
 
-async function openOptionsMenu(page) {
-    const options = page.locator('#options');
-    if (!(await options.isVisible())) {
-        await page.locator('#options_button').click();
-    }
-    await expect(options).toBeVisible();
-}
-
 test('Lens theme declarative palettes switch styles, persist across reload, sync native bars, and clean up on theme switch', async ({ page }) => {
     await installNativeBarSpies(page);
     await page.emulateMedia({ colorScheme: 'dark' });
@@ -104,9 +96,12 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
     expect(layerOrder.beforeDisplay).toBe('block');
     expect(layerOrder.beforeZIndex).toBeLessThan(layerOrder.bg1ZIndex);
 
-    // Open #options menu and verify 5 palette radios
-    await openOptionsMenu(page);
-    const strip = page.locator('#theme-palette-strip');
+    // Open User Settings drawer and verify 5 palette radios in #theme-palette-row
+    await expect(page.locator('#options #theme-palette-strip')).toHaveCount(0);
+    await openUserSettingsDrawer(page);
+    const paletteRow = page.locator('#theme-palette-row');
+    await expect(paletteRow).toBeVisible();
+    const strip = paletteRow.locator('#theme-palette-strip');
     await expect(strip).toBeVisible();
     const radios = strip.locator('[role="radio"]');
     await expect(radios).toHaveCount(5);
@@ -164,8 +159,13 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
         meta: '#0f1219',
     });
 
-    // Wait for debounced settings save before reloading
-    await page.waitForTimeout(1500);
+    // Confirm non-default palette persists into settings.json under power_user.theme_overrides
+    const settingsPath = path.join(server.dataRoot, 'default-user', 'settings.json');
+    await expect.poll(() => {
+        const persisted = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        return persisted.power_user?.theme_overrides?.Lens?.palette ?? null;
+    }, { timeout: 5000 }).toBe('ink');
+
     await awaitMainUI(page, server.baseURL);
 
     await expect.poll(() => page.evaluate(() => ({
@@ -180,7 +180,7 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
         lastAndroid: ['#0f1219', '#0f1219'],
     });
 
-    // Switch away to Azure: strip hides, attributes clear, and meta + Android receive Azure's blur tint (not stale #333)
+    // Switch away to Azure: palette row hides, attributes clear, and meta + Android receive Azure's blur tint
     await selectTheme(page, 'Azure');
     await expect.poll(() => page.evaluate(() => ({
         active: document.documentElement.classList.contains('theme-palettes-active'),
@@ -194,8 +194,8 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
         lastAndroid: ['rgba(23, 30, 33, 0.61)', 'rgba(23, 30, 33, 0.61)'],
     });
 
-    await openOptionsMenu(page);
-    await expect(page.locator('#theme-palette-strip')).toBeHidden();
+    await openUserSettingsDrawer(page);
+    await expect(page.locator('#theme-palette-row')).toBeHidden();
 });
 
 test('imported themes honor declarative palettes without leaking palettes from Lens', async ({ page }) => {
@@ -251,11 +251,11 @@ test('imported themes honor declarative palettes without leaking palettes from L
         meta: 'rgba(18, 24, 32, 1)',
     });
 
-    // Selecting Dual Tone renders its own 2-button strip (no Auto) and switches cleanly
+    // Selecting Dual Tone renders its own 2-button palette row (no Auto) inside User Settings and switches cleanly
     await page.locator('#themes').selectOption('Dual Tone');
-    await closeUserSettingsDrawerIfOpen(page);
-    await openOptionsMenu(page);
-    const strip = page.locator('#theme-palette-strip');
+    const paletteRow = page.locator('#theme-palette-row');
+    await expect(paletteRow).toBeVisible();
+    const strip = paletteRow.locator('#theme-palette-strip');
     await expect(strip).toBeVisible();
     await expect(strip.locator('[role="radio"]')).toHaveCount(2);
 
@@ -273,27 +273,23 @@ test('imported themes honor declarative palettes without leaking palettes from L
     });
 });
 
-test('palette strip stays within viewport and mobile drawers disable backdrop blur on narrow screens', async ({ page }) => {
+test('palette row stays within viewport and mobile drawers disable backdrop blur on narrow screens', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await awaitMainUI(page, server.baseURL);
     await selectTheme(page, 'Lens');
 
-    // Open User Settings drawer on mobile and confirm full-screen drawer disables blur
+    // Open User Settings drawer on mobile, confirm full-screen drawer disables blur, and verify every palette radio fits inside drawer and viewport
     await openUserSettingsDrawer(page);
-    const drawerBlur = await page.evaluate(() => {
-        const drawer = document.querySelector('#user-settings-block')?.closest('.drawer-content');
-        return drawer ? getComputedStyle(drawer).backdropFilter : null;
-    });
-    expect(drawerBlur).toBe('none');
-    await closeUserSettingsDrawerIfOpen(page);
+    const paletteRow = page.locator('#theme-palette-row');
+    await expect(paletteRow).toBeVisible();
+    await paletteRow.scrollIntoViewIfNeeded();
 
-    // Open #options menu and verify every palette radio fits inside #options and viewport
-    await openOptionsMenu(page);
     const layout = await page.evaluate(() => {
-        const options = document.getElementById('options');
-        const strip = document.getElementById('theme-palette-strip');
-        const optionsRect = options.getBoundingClientRect();
-        const stripRect = strip.getBoundingClientRect();
+        const drawer = document.querySelector('#user-settings-block')?.closest('.drawer-content');
+        const row = document.getElementById('theme-palette-row');
+        const strip = row.querySelector('#theme-palette-strip');
+        const drawerRect = drawer.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
         const items = Array.from(strip.querySelectorAll('[role="radio"]')).map((btn) => {
             const r = btn.getBoundingClientRect();
             const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -301,27 +297,33 @@ test('palette strip stays within viewport and mobile drawers disable backdrop bl
                 mode: btn.dataset.mode,
                 width: r.width,
                 height: r.height,
+                left: r.left,
+                right: r.right,
                 hitOk: Boolean(hit && btn.contains(hit)),
             };
         });
         return {
+            drawerBlur: getComputedStyle(drawer).backdropFilter,
             viewportWidth: window.innerWidth,
-            optionsLeft: optionsRect.left,
-            optionsRight: optionsRect.right,
-            stripLeft: stripRect.left,
-            stripRight: stripRect.right,
+            drawerLeft: drawerRect.left,
+            drawerRight: drawerRect.right,
+            rowLeft: rowRect.left,
+            rowRight: rowRect.right,
             items,
         };
     });
 
-    expect(layout.optionsLeft).toBeGreaterThanOrEqual(0);
-    expect(layout.optionsRight).toBeLessThanOrEqual(layout.viewportWidth);
-    expect(layout.stripLeft).toBeGreaterThanOrEqual(layout.optionsLeft - 1);
-    expect(layout.stripRight).toBeLessThanOrEqual(layout.optionsRight + 1);
+    expect(layout.drawerBlur).toBe('none');
+    expect(layout.drawerLeft).toBeGreaterThanOrEqual(0);
+    expect(layout.drawerRight).toBeLessThanOrEqual(layout.viewportWidth + 1);
+    expect(layout.rowLeft).toBeGreaterThanOrEqual(layout.drawerLeft - 1);
+    expect(layout.rowRight).toBeLessThanOrEqual(layout.drawerRight + 1);
     expect(layout.items).toHaveLength(5);
     for (const item of layout.items) {
         expect(item.width).toBeGreaterThan(0);
         expect(item.height).toBeGreaterThanOrEqual(40);
+        expect(item.left).toBeGreaterThanOrEqual(0);
+        expect(item.right).toBeLessThanOrEqual(layout.viewportWidth + 1);
         expect(item.hitOk).toBe(true);
     }
 });
