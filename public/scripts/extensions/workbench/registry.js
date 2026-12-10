@@ -300,8 +300,7 @@ export function createWorkbenchRegistry() {
 
     function collapse() {
         if (typeof collapseHandler === 'function') {
-            collapseHandler();
-            return true;
+            return collapseHandler() !== false;
         }
         return false;
     }

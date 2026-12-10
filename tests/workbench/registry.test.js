@@ -260,6 +260,20 @@ describe('workbench registry (order-independent)', () => {
         expect(received[1]).toEqual({ page: 'home', ws: 'preset' });
     });
 
+    test('collapse() returns false when unmounted or already collapsed and true when collapsing', () => {
+        const reg = createWorkbenchRegistry();
+        expect(reg.collapse()).toBe(false);
+
+        let collapsed = false;
+        reg.setCollapseHandler(() => {
+            if (collapsed) return false;
+            collapsed = true;
+            return true;
+        });
+        expect(reg.collapse()).toBe(true);
+        expect(reg.collapse()).toBe(false);
+    });
+
     test('preserves property getters across register and get so dynamic labels stay live', () => {
         const reg = createWorkbenchRegistry();
         let lang = 'en';

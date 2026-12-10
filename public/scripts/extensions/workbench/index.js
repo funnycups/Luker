@@ -265,7 +265,11 @@ export function activate() {
     }
 
     setOpenHandler((opts) => open(opts));
-    setCollapseHandler(() => handle?.collapse?.());
+    setCollapseHandler(() => {
+        if (!handle || handle.isCollapsed?.()) return false;
+        handle.collapse?.();
+        return true;
+    });
     unsubRegistry = subscribe(() => syncEntrySurfaces());
     syncEntrySurfaces();
 
