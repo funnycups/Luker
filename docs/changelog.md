@@ -23,6 +23,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Fixed temporary reference image previews, Character Archive profile saves, and temporary media session cleanup failing when configured with a relative data directory.
 - Fixed message code blocks with long lines or omitted language tags freezing rendering and spiking memory on iOS and Safari.
 - Hid JS Self-Profiling menu items in browsers that do not support the JS Self-Profiling API.
 - Moved tool-call parameter schema validation into per-call execution across Workbench, Multi-Agent Orchestrator, Memory Graph, Search Tools, Image Generation, CardApp Studio, TTS, and chat tool calling.
