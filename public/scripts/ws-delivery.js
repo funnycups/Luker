@@ -405,6 +405,46 @@ export function createLukerDelivery({ reconnectBackoffMs = DEFAULT_RECONNECT_BAC
                     }
                     return;
                 }
+                // Replay buffer was released after server persisted the reply
+                // to chat storage. Surface as a tagged AbortError so retry loops
+                // never duplicate the generation, and notify the page to finalize
+                // the recovered message cleanly.
+                if (msg.code === 'replay_persisted') {
+                    const persistedErr = new DOMException(
+                        msg.message || 'Generation completed and persisted on server',
+                        'AbortError',
+                    );
+                    persistedErr.lukerReplayPersisted = true;
+                    if (!entry.headResolved) {
+                        entry.headResolved = true;
+                        entry.rejectHead(persistedErr);
+                    }
+                    try { entry.controller.error(persistedErr); } catch { /* ignore */ }
+                    pending.delete(msg.request_id);
+                    entry.onSettle?.();
+                    if (typeof entry.onReplayPersisted === 'function') {
+                        try { entry.onReplayPersisted(msg.request_id, msg); } catch (cbErr) {
+                            console.error('[ws-delivery] onReplayPersisted callback threw:', cbErr);
+                        }
+                    }
+                    return;
+                }
+                // Replay buffer was released/evicted without server persistence
+                // (e.g. already ACKed or evicted). Mark non-retriable so
+                // withProfileRetry never replays the whole generation request.
+                if (msg.code === 'replay_unavailable') {
+                    const unavailableErr = new Error(msg.message || 'Generation replay buffer is no longer available.');
+                    unavailableErr.code = 'replay_unavailable';
+                    unavailableErr.nonRetryable = true;
+                    if (!entry.headResolved) {
+                        entry.headResolved = true;
+                        entry.rejectHead(unavailableErr);
+                    }
+                    try { entry.controller.error(unavailableErr); } catch { /* ignore */ }
+                    pending.delete(msg.request_id);
+                    entry.onSettle?.();
+                    return;
+                }
                 // Structured error frame from dispatch (thrown Error path).
                 // If head hasn't resolved, surface as HTTP 502 with the
                 // legacy handler's JSON error body so every backend client
@@ -530,6 +570,7 @@ export function createLukerDelivery({ reconnectBackoffMs = DEFAULT_RECONNECT_BAC
             // its own AbortController so retry / auto-continue paths see a
             // user-style stop, not a retriable transport failure.
             onServerAbort: typeof options.onServerAbort === 'function' ? options.onServerAbort : null,
+            onReplayPersisted: typeof options.onReplayPersisted === 'function' ? options.onReplayPersisted : null,
             onMeta: typeof options.onMeta === 'function' ? options.onMeta : null,
             onSettle: typeof options.onSettle === 'function' ? options.onSettle : null,
             meta: null,
@@ -789,13 +830,14 @@ export function installFetchProxy(delivery, options = {}) {
     // Fire-and-forget POST to notify the server that a proxied generation
     // was aborted client-side. The server endpoint may not exist yet; any
     // error (404, network) is swallowed so aborts remain best-effort.
-    function sendAbortNotification(requestId, transientSessionId) {
+    function sendAbortNotification(requestId, transientSessionId, attempt = '') {
         try {
             const p = originalFetch(`/api/generation/${encodeURIComponent(requestId)}/abort`, {
                 method: 'POST',
                 headers: {
                     ...getExtraHeaders(),
                     'x-luker-request-id': requestId,
+                    ...(attempt ? { 'x-luker-generation-attempt': String(attempt) } : {}),
                     ...(transientSessionId ? { [TRANSIENT_SESSION_HEADER]: transientSessionId } : {}),
                 },
             });
@@ -855,6 +897,7 @@ export function installFetchProxy(delivery, options = {}) {
         if (serverJobId && serverJobId !== requestId) {
             requestId = serverJobId;
         }
+        const serverAttempt = String(httpResp.headers.get('x-luker-generation-attempt') || '').trim();
         const initialHeaders = {};
         httpResp.headers.forEach((v, k) => {
             if (k.toLowerCase().startsWith('x-luker-')) initialHeaders[k] = v;
@@ -886,19 +929,22 @@ export function installFetchProxy(delivery, options = {}) {
         const { stream, headPromise } = delivery.subscribe(requestId, initialHeaders, {
             transientSessionId,
             timeoutMs: requestTimeoutMs,
-            onTimeout: () => sendAbortNotification(requestId, transientSessionId),
+            onTimeout: () => sendAbortNotification(requestId, transientSessionId, serverAttempt),
             // Caller-supplied AbortSignal is wired inside the delivery so the
             // listener is removed on every entry teardown (unsubscribe / end /
             // error / timeout / close). The handler terminates the caller's
             // ReadableStream with an AbortError and notifies the server so
             // upstream generation stops. Server endpoint is best-effort.
             signal: init?.signal,
-            onAbort: () => sendAbortNotification(requestId, transientSessionId),
+            onAbort: () => sendAbortNotification(requestId, transientSessionId, serverAttempt),
             // Server-initiated abort (request inspector). The callback lets
             // the owning page abort its local generation controller so
             // retry / auto-continue / auto-swipe paths see a user stop.
             onServerAbort: typeof options.onServerAbort === 'function'
                 ? options.onServerAbort
+                : null,
+            onReplayPersisted: typeof options.onReplayPersisted === 'function'
+                ? options.onReplayPersisted
                 : null,
             onMeta: (meta) => {
                 metaSlot.latest = { ...(metaSlot.latest || {}), ...(meta || {}) };

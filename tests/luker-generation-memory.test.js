@@ -15,6 +15,7 @@ import {
     persistGenerationJobIfUnacked,
     releaseTransientGenerationJobs,
     setGenerationJobByteBudgetForTest,
+    subscribeToJob,
 } from '../src/endpoints/backends/luker-generation.js';
 import {
     TRANSIENT_SESSION_HEADER,
@@ -64,19 +65,27 @@ describe('Task B1: generationJobs memory bounds and buffer release', () => {
         job._sseBuffer = 'leftover-buffer';
         job._parsedRawNonStreamPayload = { large: 'x'.repeat(1024) };
         job.parsedTurn = { text: 'hello' };
+        job._toolCallPreview = 'stale preview';
+        const statusUpdates = [];
+        const unsub = subscribeToJob(jobId, (payload) => {
+            if (payload?.type === 'status') statusUpdates.push(payload.status);
+        });
 
         await completeGenerationJobFromText(req, job, 'hello');
         const beforeBytes = getGenerationJobByteBudgetStats().totalBytes;
         expect(beforeBytes).toBeGreaterThanOrEqual(128 * 1024);
 
         const acked = acknowledgeGenerationJobsForRequest(req, [jobId]);
+        unsub();
         expect(acked).toEqual([jobId]);
         expect(job.status).toBe('completed');
         expect(job.acked).toBe(true);
         expect(job.events).toEqual([]);
         expect(job._sseBuffer).toBe('');
+        expect(job._toolCallPreview).toBe('');
         expect(job._parsedRawNonStreamPayload).toBeNull();
         expect(job.parsedTurn).toBeNull();
+        expect(statusUpdates).toContain('completed');
         expect(getGenerationJobByteBudgetStats().totalBytes).toBeLessThan(beforeBytes);
     });
 
@@ -91,6 +100,34 @@ describe('Task B1: generationJobs memory bounds and buffer release', () => {
         expect(persisted).toBe(false);
         expect(job.status).toBe('completed');
         expect(job.events).toEqual([]);
+    });
+
+    test('persistGenerationJobIfUnacked retains bounded WS replay events for non-image jobs while releasing parser buffers and parsedTurn', async () => {
+        setGenerationJobByteBudgetForTest(64 * 1024);
+        const req = baseReq();
+        const jobId = `chat-tool-retain-${randomUUID()}`;
+        const job = createGenerationJob(req, { job_id: jobId, endpoint: 'chat-completions' });
+        appendGenerationEvent(job, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 67) });
+        job._sseBuffer = 'leftover-parser-buf';
+        job.parsedTurn = { text: '', images: ['data:image/png;base64,' + 'A'.repeat(1024)] };
+        await completeGenerationJobFromText(req, job, '');
+
+        const persisted = await persistGenerationJobIfUnacked(job);
+        expect(persisted).toBe(false);
+        expect(job.status).toBe('completed');
+        expect(job._sseBuffer).toBe('');
+        expect(job.parsedTurn).toBeNull();
+        expect(job.events).toHaveLength(1);
+
+        // Once global byte budget is exceeded by newer jobs, this completed job is evicted cleanly.
+        const activeId = `active-push-${randomUUID()}`;
+        const activeJob = createGenerationJob(req, { job_id: activeId, endpoint: 'chat-completions' });
+        appendGenerationEvent(activeJob, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 68) });
+        expect(getGenerationJobForRequest(req, jobId)).toBeNull();
+        expect(getGenerationJobForRequest(req, activeId)?.id).toBe(activeId);
+
+        await completeGenerationJobFromText(req, activeJob, 'done');
+        acknowledgeGenerationJobsForRequest(req, [activeId]);
     });
 
     test('byte budget evicts oldest terminal jobs including completed transient-session jobs while protecting active jobs', async () => {

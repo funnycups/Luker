@@ -190,6 +190,8 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
     // the refactor forgot to carry it over, leaving getJobFromRequest
     // permanently returning null.
     attachJobToRequest(request, job);
+    const dispatchAttempt = Number(job.attempt || 1);
+    const isSupersededAttempt = () => Number(job.attempt || 1) !== dispatchAttempt;
     const abortController = new AbortController();
     job.abortController = abortController;
 
@@ -223,6 +225,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
 
     response.status(200);
     response.setHeader('x-luker-generation-id', requestId);
+    response.setHeader('x-luker-generation-attempt', String(dispatchAttempt));
     // Initial snapshot only — always '0' because dispatch has not yet run
     // and headers are flushed by response.json() below (setHeader after flush
     // is a no-op). The authoritative persisted/status metadata is delivered
@@ -232,6 +235,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
 
     // Background dispatch
     const dispatch = async () => {
+        if (isSupersededAttempt()) return;
         // Two INDEPENDENT event stores fed from the same emit stream:
         //
         //   1. `job.events[]` — envelope shape `{seq, data:{kind, data}, ts}`.
@@ -319,7 +323,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
         const bufferedNonStreamChunks = [];
         let bufferedNonStreamFlushed = false;
         function flushBufferedNonStreamChunks(replacementBytes = null) {
-            if (bufferedNonStreamFlushed) return;
+            if (bufferedNonStreamFlushed || isSupersededAttempt()) return;
             bufferedNonStreamFlushed = true;
             if (replacementBytes !== null) {
                 bufferedNonStreamChunks.length = 0;
@@ -341,6 +345,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
             onCloseHandlers,
             streamingToolReply,
             onStreamMode: (streamMode) => {
+                if (isSupersededAttempt()) return;
                 effectiveIsStream = Boolean(streamMode);
                 job._isStream = effectiveIsStream;
                 if (effectiveIsStream && bufferedNonStreamChunks.length > 0) {
@@ -348,6 +353,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                 }
             },
             onEmit: (rawEvent) => {
+                if (isSupersededAttempt()) return;
                 const event = normalizeDispatchHeadEvent(rawEvent, { endpoint, isStream: effectiveIsStream });
                 if (event?.kind === 'end') {
                     // Defer appending the terminal `end` envelope until the
@@ -487,8 +493,31 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                 }
             },
         });
+        const finalizeSupersededInspection = () => {
+            if (plainTextSession.active) {
+                try {
+                    updateInspectionPlainTextState(request, {
+                        status: 'aborted',
+                        failureReason: 'aborted',
+                        error: 'Superseded by retry',
+                    });
+                } catch (updateErr) {
+                    console.error('[Runner] Failed to update plain-text inspection state:', updateErr);
+                }
+            }
+            try {
+                const entry = findEntry(request);
+                if (entry && entry.status === 'running') {
+                    ctx.inspection.abort();
+                }
+            } catch (e) { console.warn('[Runner] inspection.abort threw:', e); }
+        };
         try {
             await dispatchFn(ctx);
+            if (isSupersededAttempt()) {
+                finalizeSupersededInspection();
+                return;
+            }
             if (dispatchSawError) {
                 try {
                     const entry = findEntry(request);
@@ -721,6 +750,10 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                             finalOriginalError = retryOutcome.originalError;
                             finalEntryId = retryOutcome.inspectorEntryId || finalEntryId;
                         }
+                        if (isSupersededAttempt()) {
+                            finalizeSupersededInspection();
+                            return;
+                        }
 
                         job._plainTextMaskActive = false;
                         job._plainTextVisibleText = '';
@@ -761,6 +794,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
 
                 // Advance the generation job FIRST so the `meta` frame we emit
                 // next reports the accurate `persisted` flag and `status`.
+                if (isSupersededAttempt()) return;
                 // Non-2xx upstream statuses, protocol parse errors / in-stream
                 // provider errors, and aborted jobs must fail rather than
                 // entering `awaiting_ack` with an auto-persist grace timer.
@@ -804,6 +838,10 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                 }
             }
         } catch (err) {
+            if (isSupersededAttempt()) {
+                finalizeSupersededInspection();
+                return;
+            }
             const safeErr = redactError(err);
             if (plainTextSession.active) {
                 const isAbort = safeErr?.name === 'AbortError' || abortController.signal.aborted;
@@ -860,6 +898,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
         registerTransientCleanup(session, () => releaseTransientGenerationJobs(session));
     }
     void operation.catch(error => {
+        if (isSupersededAttempt()) return;
         appendGenerationEvent(job, {
             kind: 'error',
             data: { code: 'internal', message: error.message },

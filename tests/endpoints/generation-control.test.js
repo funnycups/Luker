@@ -120,6 +120,34 @@ describe('POST /api/generation/:request_id/abort', () => {
         expect(job.status).toBe('completed');
         expect(job.persisted).toBe(true);
     });
+
+    test('stale x-luker-generation-attempt header does not abort a newer retried attempt', async () => {
+        const req = makeRequestForOwner('alice');
+        createGenerationJob(req, { job_id: 'abort-attempt-mismatch-1', persist_target: null });
+        const jobAttempt2 = createGenerationJob(req, { job_id: 'abort-attempt-mismatch-1', persist_target: null });
+        const attempt2Controller = new AbortController();
+        jobAttempt2.abortController = attempt2Controller;
+        expect(jobAttempt2.attempt).toBe(2);
+
+        const app = makeApp('alice');
+        const staleRes = await request(app)
+            .post('/api/generation/abort-attempt-mismatch-1/abort')
+            .set('x-luker-generation-attempt', '1')
+            .send();
+        expect(staleRes.status).toBe(200);
+        expect(staleRes.body).toEqual({ aborted: false });
+        expect(attempt2Controller.signal.aborted).toBe(false);
+        expect(jobAttempt2.status).toBe('running');
+
+        const matchingRes = await request(app)
+            .post('/api/generation/abort-attempt-mismatch-1/abort')
+            .set('x-luker-generation-attempt', '2')
+            .send();
+        expect(matchingRes.status).toBe(200);
+        expect(matchingRes.body).toEqual({ aborted: true });
+        expect(attempt2Controller.signal.aborted).toBe(true);
+        expect(jobAttempt2.status).toBe('failed');
+    });
 });
 
 describe('POST /api/generation/:request_id/abort with source=inspector', () => {

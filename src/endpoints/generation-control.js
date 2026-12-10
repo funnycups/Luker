@@ -54,6 +54,10 @@ generationControlRouter.post('/:request_id/abort', (req, res) => {
         return res.json({ aborted: true });
     }
 
+    const expectedAttempt = Number(req.headers['x-luker-generation-attempt'] || 0);
+    if (Number.isInteger(expectedAttempt) && expectedAttempt > 0 && expectedAttempt !== Number(job.attempt || 1)) {
+        return res.json({ aborted: false });
+    }
     if (job.transientSessionId) {
         const aborted = withDispatchLogging(true, () => abortGenerationJobForInspector(job, 'Aborted by caller'));
         return res.json({ aborted });

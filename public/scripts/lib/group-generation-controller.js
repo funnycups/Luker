@@ -31,6 +31,7 @@ export function createGroupGenerationController({
     getChatTransitionEpoch,
     bumpChatTransitionEpoch,
     endChatTransition = undefined,
+    onReplayPersistedSettled = undefined,
     confirmChatSwitchGuard,
     shouldBlockChatSwitchWhileSaving,
     waitForChatSwitchAvailability,
@@ -141,6 +142,7 @@ export function createGroupGenerationController({
                 }
             }
             eventSource.on(event_types.GENERATION_STOPPED, onStop);
+            let sawReplayPersisted = false;
 
             try {
                 await unshallowGroupMembers(selectedGroup);
@@ -235,6 +237,10 @@ export function createGroupGenerationController({
                     const generateType = ['swipe', 'quiet', 'continue'].includes(type) ? type : 'normal';
                     textResult = await Generate(generateType, { automatic_trigger: byAutoMode, ...(params || {}), signal: groupAbortController.signal });
                     throwIfAborted();
+                    if (textResult?.lukerReplayPersisted) {
+                        sawReplayPersisted = true;
+                        break;
+                    }
                     let messageChunk = textResult?.messageChunk;
 
                     if (messageChunk) {
@@ -269,6 +275,9 @@ export function createGroupGenerationController({
                     activateSendButtons();
                     showSwipeButtons();
                     await eventSource.emit(event_types.GROUP_WRAPPER_FINISHED, { selected_group: getSelectedGroup(), type });
+                    if (sawReplayPersisted) {
+                        await onReplayPersistedSettled?.();
+                    }
                 }
             }
         });

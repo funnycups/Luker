@@ -754,18 +754,21 @@ function removeLukerRecoveryPreview() {
  *
  * @param {string} finalText Terminal job text (may be empty on failure)
  */
-async function finalizeLukerRecoveredGeneration(finalText = '') {
+async function finalizeLukerRecoveredGeneration(finalText = '', {
+    expectedChatId = undefined,
+    allowLoadedMessageText = false,
+} = {}) {
     if (lukerRecoveryFinalizeBusy) {
         return;
     }
     lukerRecoveryFinalizeBusy = true;
     try {
-        const finalizingChatId = lukerRecoveryChatId;
+        const finalizingChatId = expectedChatId !== undefined ? expectedChatId : lukerRecoveryChatId;
         const wasBusyAnnounced = is_send_press;
         stopLukerGenerationRecovery();
         await reloadCurrentChat();
 
-        if (!finalText || wasBusyAnnounced || isGenerating() || !selected_group && this_chid === undefined) {
+        if (wasBusyAnnounced || isGenerating() || (!selected_group && this_chid === undefined)) {
             return;
         }
         if (finalizingChatId !== getCurrentChatId()) {
@@ -775,6 +778,10 @@ async function finalizeLukerRecoveredGeneration(finalText = '') {
         const messageId = chat.length - 1;
         const message = chat[messageId];
         if (!message || message.is_user) {
+            return;
+        }
+        const effectiveText = finalText || (allowLoadedMessageText ? String(message.mes || '') : '');
+        if (!effectiveText) {
             return;
         }
 
@@ -793,6 +800,63 @@ async function finalizeLukerRecoveredGeneration(finalText = '') {
     } finally {
         lukerRecoveryFinalizeBusy = false;
     }
+}
+
+let pendingReplayPersistedRecovery = null;
+
+function queueReplayPersistedRecovery(requestId) {
+    const normalizedId = String(requestId || '').trim();
+    const mainGenerationId = getLastLukerGenerationIdForApi();
+    if (!normalizedId || !mainGenerationId || normalizedId !== String(mainGenerationId)) {
+        return false;
+    }
+    pendingReplayPersistedRecovery = {
+        requestId: normalizedId,
+        chatId: getCurrentChatId(),
+        epoch: getChatTransitionEpoch(),
+    };
+    return true;
+}
+
+export async function drainPendingReplayPersistedRecovery() {
+    const pending = pendingReplayPersistedRecovery;
+    if (!pending) {
+        return false;
+    }
+    const currentGenerationId = getLastLukerGenerationIdForApi();
+    if (getChatTransitionEpoch() !== pending.epoch
+        || getCurrentChatId() !== pending.chatId
+        || (currentGenerationId && String(currentGenerationId) !== pending.requestId)) {
+        pendingReplayPersistedRecovery = null;
+        return false;
+    }
+    if (isGenerating()) {
+        return false;
+    }
+    pendingReplayPersistedRecovery = null;
+    await finalizeLukerRecoveredGeneration('', {
+        expectedChatId: pending.chatId,
+        allowLoadedMessageText: true,
+    });
+    return true;
+}
+
+async function reconcileServerPersistedReply(isStale) {
+    // Backend persisted the reply after ACK timeout and rotated chat integrity.
+    // Re-sync local write snapshot + integrity from server BEFORE emitting
+    // MESSAGE_RECEIVED or accepting the next turn so subsequent saves stay
+    // incremental instead of tripping a 409 and falling back to full save.
+    const syncedSnapshot = await refreshChatWriteSnapshotsFromServer();
+    if (isStale?.()) {
+        return;
+    }
+    if (syncedSnapshot && !syncedSnapshot.existsOnServer) {
+        return;
+    }
+    // When snapshot refresh fails (null), still run saveChatConditional() so its
+    // conflict/error path reconciles or surfaces an actionable failure rather
+    // than silently dropping local extra updates and leaving integrity stale.
+    await saveChatConditional();
 }
 
 function stopLukerGenerationRecovery() {
@@ -1898,6 +1962,19 @@ async function firstLoadInit() {
         stopGeneration();
     }
 
+    function handleReplayPersisted(requestId) {
+        if (!queueReplayPersistedRecovery(requestId)) {
+            return;
+        }
+        // If generation is already unlocked, finalize immediately; otherwise
+        // Generate() / group-generation-controller drains deterministically
+        // right after unlocking send and group generation state (safe under
+        // smooth_streaming delays and multi-member group queues).
+        if (!isGenerating()) {
+            void drainPendingReplayPersistedRecovery();
+        }
+    }
+
     // Boot the WebSocket delivery channel and install the fetch proxy that
     // tunnels long-running /generate requests through it. The proxy replaces
     // window.fetch so all subsequent generate calls stream chunks over WS.
@@ -1912,6 +1989,7 @@ async function firstLoadInit() {
         installFetchProxy(delivery, {
             getExtraHeaders: () => getRequestHeaders({ omitContentType: true }),
             onServerAbort: handleServerAbort,
+            onReplayPersisted: handleReplayPersisted,
         });
         // Also patch every same-origin iframe's own fetch, current and future.
         // Script runtimes that sandbox user scripts inside their own
@@ -1925,6 +2003,7 @@ async function firstLoadInit() {
         installFetchProxyForAllIframes(delivery, {
             getExtraHeaders: () => getRequestHeaders({ omitContentType: true }),
             onServerAbort: handleServerAbort,
+            onReplayPersisted: handleReplayPersisted,
         });
         window.__lukerDelivery = delivery;
         await delivery.connect(async () => {
@@ -7038,7 +7117,7 @@ class StreamingProcessor {
             });
         }
         if (serverPersistedReply) {
-            // Backend persisted the reply after ACK timeout; avoid writing it again on the client.
+            await reconcileServerPersistedReply(() => this.isStaleEpoch());
         } else if (canUseIncrementalAppend) {
             const appended = await appendChatMessages([chat[this.messageId]], 0, { lukerGenerationId: commitGenerationId });
             if (!appended && !this.isStaleEpoch()) {
@@ -7213,6 +7292,23 @@ class StreamingProcessor {
             const seconds = (timestamps[timestamps.length - 1] - timestamps[0]) / 1000;
             console.warn(`Stream stats: ${timestamps.length} tokens, ${seconds.toFixed(2)} seconds, rate: ${Number(timestamps.length / seconds).toFixed(2)} TPS`);
         } catch (err) {
+            if (err?.lukerReplayPersisted) {
+                // Server persisted the final reply and released its WS replay buffer.
+                // Stop streaming quietly without emitting MESSAGE_RECEIVED on the
+                // incomplete placeholder; caller drains recovered finalization
+                // deterministically once generation state is unlocked.
+                queueReplayPersistedRecovery(getLastLukerGenerationIdForApi());
+                this.recoveredByServerPersistence = true;
+                this.abortController.abort();
+                this.isStopped = true;
+                if (streamingProcessor === this) {
+                    streamingProcessor = null;
+                }
+                if (!this.isStaleEpoch()) {
+                    this.markUIGenStopped();
+                }
+                return getFinalReturn();
+            }
             // in the case of a self-inflicted abort, we have already cleaned up
             if (!this.isFinished) {
                 console.error(err);
@@ -9491,6 +9587,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                     showSwipeButtons,
                     appendChatMessages,
                     saveChatConditional,
+                    reconcileServerPersistedReply: () => reconcileServerPersistedReply(isStaleEpoch),
                     // Plugin takeover bypasses main /generate server persistence;
                     // never inherit the previous turn's generation ID or persisted flag.
                     isLastLukerReplyPersistedByServerForApi: () => false,
@@ -9526,6 +9623,17 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
                 hideSwipeButtons();
                 let getMessage = await streamProcessor.generate();
+                if (streamProcessor.recoveredByServerPersistence) {
+                    clearStreamingProcessorIfOwned();
+                    if (!isStaleEpoch() && !isGenerating()) {
+                        await drainPendingReplayPersistedRecovery();
+                    }
+                    return Object.defineProperties(new String(''), {
+                        'messageChunk': { value: '' },
+                        'fromStream': { value: true },
+                        'lukerReplayPersisted': { value: true },
+                    });
+                }
                 if (isStaleEpoch() || streamProcessor.isStaleEpoch()) {
                     return Object.defineProperties(new String(''), {
                         'messageChunk': { value: '' },
@@ -9914,7 +10022,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             });
         }
         if (serverPersistedReply) {
-            // Backend persisted the reply after ACK timeout; avoid writing it again on the client.
+            await reconcileServerPersistedReply(isStaleEpoch);
         } else if (canUseIncrementalAppend) {
             const appended = await appendChatMessages([chat[chat.length - 1]], 0, { lukerGenerationId: commitGenerationId });
             if (!appended && !isStaleEpoch()) {
@@ -9946,7 +10054,26 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
      * @param {Error|object} exception Error or response JSON
      * @throws {Error|object} Re-throws the exception
      */
-    function onError(exception) {
+    async function onError(exception) {
+        if (exception?.lukerReplayPersisted) {
+            if (!isStaleEpoch()) {
+                if (!sharesInFlightController) {
+                    clearMessageProgressNotification();
+                }
+                queueReplayPersistedRecovery(getLastLukerGenerationIdForApi());
+                unblockThisGeneration(type);
+                if (!sharesInFlightController) {
+                    streamingProcessor = null;
+                }
+                if (!isGenerating()) {
+                    await drainPendingReplayPersistedRecovery();
+                }
+            }
+            return Object.defineProperties(new String(''), {
+                'messageChunk': { value: '' },
+                'lukerReplayPersisted': { value: true },
+            });
+        }
         if (isStaleEpoch()) {
             console.log(exception);
             throw exception;

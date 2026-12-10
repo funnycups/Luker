@@ -509,4 +509,55 @@ describe('lukerDelivery request inactivity timeout', () => {
         await sleep(25);
         expect(fixture.sockets).toHaveLength(2);
     });
+
+    test('replay_persisted error rejects with tagged AbortError, clears timer/abort listener, and triggers onReplayPersisted', async () => {
+        const { delivery, ws } = await fixture.connect();
+        const onReplayPersisted = jest.fn();
+        const onTimeout = jest.fn();
+        const onAbort = jest.fn();
+        const onMeta = jest.fn();
+        const controller = new AbortController();
+        const { stream, headPromise } = delivery.subscribe('req-persisted-gap', {}, {
+            onReplayPersisted,
+            onTimeout,
+            onAbort,
+            onMeta,
+            timeoutMs: 25,
+            signal: controller.signal,
+        });
+        ws._receive({ type: 'head', request_id: 'req-persisted-gap', seq: 1, status: 200, headers: {} });
+        await expect(headPromise).resolves.toEqual({ status: 200, headers: {} });
+        ws._receive({ type: 'meta', request_id: 'req-persisted-gap', seq: 3, meta: { persisted: false, status: 'awaiting_ack' } });
+        ws._receive({ type: 'meta', request_id: 'req-persisted-gap', meta: { persisted: true, status: 'completed' } });
+        ws._receive({ type: 'error', request_id: 'req-persisted-gap', seq: 4, code: 'replay_persisted', message: 'already persisted' });
+
+        const reader = stream.getReader();
+        await expect(reader.read()).rejects.toMatchObject({ name: 'AbortError', lukerReplayPersisted: true });
+        expect(onMeta).toHaveBeenLastCalledWith(expect.objectContaining({ persisted: true, status: 'completed' }));
+        expect(onReplayPersisted).toHaveBeenCalledWith('req-persisted-gap', expect.objectContaining({ code: 'replay_persisted' }));
+
+        controller.abort();
+        await sleep(45);
+        expect(onAbort).not.toHaveBeenCalled();
+        expect(onTimeout).not.toHaveBeenCalled();
+    });
+
+    test('replay_unavailable rejects pre-head and post-head as nonRetryable error instead of retriable 502', async () => {
+        const { delivery, ws } = await fixture.connect();
+        const pre = delivery.subscribe('req-unavail-pre', {});
+        ws._receive({ type: 'error', request_id: 'req-unavail-pre', seq: 3, code: 'replay_unavailable', message: 'buffer evicted' });
+        await expect(pre.headPromise).rejects.toMatchObject({
+            code: 'replay_unavailable',
+            nonRetryable: true,
+        });
+
+        const post = delivery.subscribe('req-unavail-post', {});
+        ws._receive({ type: 'head', request_id: 'req-unavail-post', seq: 1, status: 200, headers: {} });
+        await expect(post.headPromise).resolves.toEqual({ status: 200, headers: {} });
+        ws._receive({ type: 'error', request_id: 'req-unavail-post', seq: 4, code: 'replay_unavailable', message: 'buffer evicted' });
+        await expect(post.stream.getReader().read()).rejects.toMatchObject({
+            code: 'replay_unavailable',
+            nonRetryable: true,
+        });
+    });
 });

@@ -110,6 +110,7 @@ import {
     bumpChatTransitionEpoch,
     ensureChatTransition,
     endChatTransition,
+    drainPendingReplayPersistedRecovery,
 } from '../script.js';
 import { createGroupGenerationController } from './lib/group-generation-controller.js';
 import { settleChatChanged } from './floor-state.js';
@@ -1345,6 +1346,7 @@ const {
     getChatTransitionEpoch: (...args) => getChatTransitionEpoch(...args),
     bumpChatTransitionEpoch: (...args) => bumpChatTransitionEpoch(...args),
     endChatTransition: (...args) => endChatTransition(...args),
+    onReplayPersistedSettled: () => drainPendingReplayPersistedRecovery(),
     confirmChatSwitchGuard: (...args) => confirmChatSwitchGuard(...args),
     shouldBlockChatSwitchWhileSaving: (...args) => shouldBlockChatSwitchWhileSaving(...args),
     waitForChatSwitchAvailability: (...args) => waitForChatSwitchAvailability(...args),

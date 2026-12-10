@@ -803,4 +803,66 @@ describe('runLukerDispatch', () => {
             path: ['payload', 'body'],
         });
     });
+
+    test('superseded attempt-1 dispatch throwing on abort never pollutes recycled attempt-2 job state', async () => {
+        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
+        const { findEntry } = await import('../../src/request-inspector.js');
+        let releaseAttempt1Reject;
+        const attempt1Started = new Promise((resolve) => {
+            releaseAttempt1Reject = resolve;
+        });
+        let finishAttempt1;
+        const attempt1Gate = new Promise((resolve) => {
+            finishAttempt1 = resolve;
+        });
+
+        const req1 = fakeRequest({ requestId: 'recycled-attempt-isolation-1', body: { model: 'gpt-4o', stream: true } });
+        const res1 = fakeResponse();
+        await runLukerDispatch(req1, res1, {
+            endpoint: 'chat-completions',
+            select: () => async (ctx) => {
+                ctx.inspection.start('openai', 'gpt-4o', { model: 'gpt-4o', stream: true });
+                ctx.emit.head({ status: 502, headers: {} });
+                releaseAttempt1Reject();
+                await attempt1Gate;
+                // Simulate delayed abort rejection + late chunk from superseded attempt 1.
+                ctx.emit.chunk(Buffer.from('stale attempt-1 chunk', 'utf8'));
+                throw new Error('attempt-1 aborted after supersede');
+            },
+        });
+        await attempt1Started;
+        expect(res1.state.headers['x-luker-generation-attempt']).toBe('1');
+
+        // Attempt 2 recycles the same requestId and completes cleanly.
+        const req2 = fakeRequest({ requestId: 'recycled-attempt-isolation-1', body: { model: 'gpt-4o', stream: true } });
+        const res2 = fakeResponse();
+        await runLukerDispatch(req2, res2, {
+            endpoint: 'chat-completions',
+            select: () => async (ctx) => {
+                ctx.inspection.start('openai', 'gpt-4o', { model: 'gpt-4o', stream: true });
+                ctx.emit.head({ status: 200, headers: { 'content-type': 'text/event-stream' } });
+                ctx.emit.chunk(Buffer.from('data: {"choices":[{"index":0,"delta":{"content":"attempt-2 ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+                ctx.emit.end();
+            },
+        });
+        expect(res2.state.headers['x-luker-generation-attempt']).toBe('2');
+        await new Promise(r => setTimeout(r, 30));
+
+        // Now let attempt 1 wake up and throw after attempt 2 is active/completed.
+        finishAttempt1();
+        await new Promise(r => setTimeout(r, 30));
+
+        const job = getTaskByRequestId('recycled-attempt-isolation-1', 'alice');
+        expect(job).not.toBeNull();
+        expect(job.attempt).toBe(2);
+        expect(job.status).toBe('awaiting_ack');
+        expect(job.error).toBe('');
+        expect(job.events.map(e => e.data?.kind)).toEqual(['head', 'chunk', 'meta', 'end']);
+        expect(job.events.some(e => e.data?.kind === 'error')).toBe(false);
+        // Superseded attempt 1 finalized its own Request Inspector entry as aborted
+        // without corrupting attempt 2's completed entry.
+        expect(findEntry(req1)?.status).toBe('aborted');
+        expect(findEntry(req2)?.status).toBe('success');
+        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
+    });
 });

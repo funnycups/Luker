@@ -85,6 +85,7 @@ export const SCRIPT_EXPORT_NAMES = Object.freeze([
   "displayVersion",
   "doNavbarIconClick",
   "doNewChat",
+  "drainPendingReplayPersistedRecovery",
   "duplicateCharacter",
   "endChatTransition",
   "ensureChatTransition",

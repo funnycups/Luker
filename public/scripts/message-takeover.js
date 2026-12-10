@@ -355,6 +355,7 @@ export async function runTakeoverLifecycle({
     showSwipeButtons,
     appendChatMessages,
     saveChatConditional,
+    reconcileServerPersistedReply,
     isLastLukerReplyPersistedByServerForApi,
     emitEvent,
     unblockThisGeneration,
@@ -453,7 +454,7 @@ export async function runTakeoverLifecycle({
             && !liveChat[placeholderId].is_user
             && !serverPersistedReply;
         if (serverPersistedReply) {
-            // Server already has it; nothing to do.
+            await reconcileServerPersistedReply?.();
         } else if (canUseIncrementalAppend) {
             const appended = await appendChatMessages([liveChat[placeholderId]]);
             if (!appended && !isStale()) {

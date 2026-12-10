@@ -68,6 +68,18 @@ function adjustJobPayloadBytes(job, delta) {
     totalGenerationJobBytes = Math.max(0, totalGenerationJobBytes + (next - prev));
 }
 
+function releaseJobParserBuffers(job) {
+    if (!job || typeof job !== 'object') {
+        return;
+    }
+    job._sseBuffer = '';
+    job._parsedRawNonStreamPayload = null;
+    job.parsedTurn = null;
+    job._protocolParser = null;
+    job._sseFramer = null;
+    job._utf8Decoder = null;
+}
+
 function releaseJobPayloadBuffers(job) {
     if (!job || typeof job !== 'object') {
         return;
@@ -80,12 +92,8 @@ function releaseJobPayloadBuffers(job) {
     if (Array.isArray(job.events)) {
         job.events.length = 0;
     }
-    job._sseBuffer = '';
-    job._parsedRawNonStreamPayload = null;
-    job.parsedTurn = null;
-    job._protocolParser = null;
-    job._sseFramer = null;
-    job._utf8Decoder = null;
+    job._toolCallPreview = '';
+    releaseJobParserBuffers(job);
 }
 
 function deleteGenerationJob(id, job) {
@@ -659,6 +667,7 @@ export function createGenerationJob(request, options) {
     }
     const job = existing || {
         id: jobId,
+        attempt: 1,
         handle: request.user.profile.handle,
         owner: request.user.profile.handle,
         createdAt: now,
@@ -701,6 +710,10 @@ export function createGenerationJob(request, options) {
     // never aborted, so it keeps generating in parallel with the retry.
     if (existing) {
         try { existing.abortController?.abort('superseded by retry'); } catch { /* ignore */ }
+        // Advance attempt so attempt-bound WS subscribers from the superseded
+        // attempt never receive early frames from this retry, while unbound
+        // recovery subscribers (/jobs/events-stream) remain attached.
+        job.attempt = Number(job.attempt || 1) + 1;
         releaseJobPayloadBuffers(job);
         job.events = [];
         job.lastSeq = 0;
@@ -742,6 +755,9 @@ export function createGenerationJob(request, options) {
     job.abortController = null;
 
     generationJobs.set(jobId, job);
+    if (existing) {
+        notifyJobStatus(job);
+    }
     pruneGenerationJobs();
     return job;
 }
@@ -811,11 +827,13 @@ export function subscribeToJob(jobId, callback, options = {}) {
         return () => {};
     }
     const fromSeq = Number(options.fromSeq || 0);
+    const bindAttempt = Boolean(options.bindAttempt);
+    const initialJob = generationJobs.get(id);
+    const boundAttempt = bindAttempt ? Number(initialJob?.attempt || 1) : null;
     // Replay events with seq >= fromSeq
     if (fromSeq > 0) {
-        const job = generationJobs.get(id);
-        if (job && Array.isArray(job.events)) {
-            for (const entry of job.events) {
+        if (initialJob && Array.isArray(initialJob.events)) {
+            for (const entry of initialJob.events) {
                 if (entry.seq >= fromSeq) {
                     try {
                         callback({ type: 'event', entry });
@@ -826,16 +844,24 @@ export function subscribeToJob(jobId, callback, options = {}) {
             }
         }
     }
+    const subscriber = boundAttempt !== null
+        ? (payload, job) => {
+            if (job && Number(job.attempt || 1) !== boundAttempt) {
+                return;
+            }
+            callback(payload);
+        }
+        : callback;
     let set = jobSubscribers.get(id);
     if (!set) {
         set = new Set();
         jobSubscribers.set(id, set);
     }
-    set.add(callback);
+    set.add(subscriber);
     return () => {
         const current = jobSubscribers.get(id);
         if (current) {
-            current.delete(callback);
+            current.delete(subscriber);
             if (current.size === 0) jobSubscribers.delete(id);
         }
     };
@@ -846,7 +872,7 @@ function notifyJobSubscribers(job, payload) {
     const set = jobSubscribers.get(String(job.id));
     if (!set || set.size === 0) return;
     for (const cb of Array.from(set)) {
-        try { cb(payload); } catch (error) {
+        try { cb(payload, job); } catch (error) {
             console.warn('[LukerGeneration] subscriber threw', error);
         }
     }
@@ -1160,12 +1186,24 @@ export async function persistGenerationJobIfUnacked(job) {
 
     clearGenerationJobPersistenceTimer(job);
 
+    const isImageJob = String(job.endpoint || '').startsWith('sd/');
+    const hasPersistTarget = Boolean(job.persistTarget && typeof job.persistTarget === 'object');
     const persistableText = job.text || String(job.parsedTurn?.refusal || '');
-    if (!persistableText) {
+    if (!persistableText || !hasPersistTarget) {
         job.status = 'completed';
+        job.error = '';
         job.updatedAt = Date.now();
         job.finishedAt = Date.now();
-        releaseJobPayloadBuffers(job);
+        // Image jobs hold multi-MB payloads that must be released immediately.
+        // Non-image jobs without directly persistable prose (e.g. tool-call
+        // replies or extension stages without a persistTarget) retain their
+        // bounded WS replay events under the global byte budget and TTL while
+        // freeing parser buffers and parsedTurn.
+        if (isImageJob) {
+            releaseJobPayloadBuffers(job);
+        } else {
+            releaseJobParserBuffers(job);
+        }
         notifyJobStatus(job);
         return false;
     }
@@ -1182,7 +1220,10 @@ export async function persistGenerationJobIfUnacked(job) {
         job.error = persisted ? '' : 'Generation could not be persisted on server.';
         job.updatedAt = Date.now();
         job.finishedAt = Date.now();
-        releaseJobPayloadBuffers(job);
+        // Release parser buffers and parsedTurn while retaining bounded WS
+        // replay events under the global byte budget and TTL so a late-resuming
+        // client completes cleanly; ws-delivery refreshes meta.persisted.
+        releaseJobParserBuffers(job);
         notifyJobStatus(job);
         return Boolean(job.persisted);
     } catch (error) {
@@ -1191,6 +1232,7 @@ export async function persistGenerationJobIfUnacked(job) {
         job.error = String(error?.message || 'Generation could not be persisted on server.');
         job.updatedAt = Date.now();
         job.finishedAt = Date.now();
+        releaseJobParserBuffers(job);
         notifyJobStatus(job);
         return false;
     } finally {
@@ -1223,6 +1265,7 @@ export function acknowledgeGenerationJobsForRequest(request, generationIds = [])
             continue;
         }
 
+        const shouldNotifyStatus = !job.acked || job.status !== 'completed';
         clearGenerationJobPersistenceTimer(job);
         job.acked = true;
         job.ackedAt = acknowledgedAt;
@@ -1232,6 +1275,9 @@ export function acknowledgeGenerationJobsForRequest(request, generationIds = [])
         job.finishedAt = acknowledgedAt;
         job.abortController = null;
         releaseJobPayloadBuffers(job);
+        if (shouldNotifyStatus) {
+            notifyJobStatus(job);
+        }
         acknowledged.push(id);
     }
 
