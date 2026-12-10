@@ -764,6 +764,7 @@ hr {
 #version_display {
     padding: 5px;
     opacity: 0.8;
+    max-width: 100%;
 }
 
 /*TOPPER margin*/
@@ -5721,8 +5722,35 @@ body:not(.caption) .mes_img_caption {
     align-items: flex-start;
 }
 
+#user-settings-block [name="userSettingsRowOne"] {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    column-gap: 10px;
+}
+
+#user-settings-block [name="userSettingsRowOne"] h3 {
+    white-space: nowrap;
+}
+
+#UI-language-block {
+    flex-wrap: nowrap;
+    align-items: center;
+    max-width: 100%;
+}
+
+#UI-language-block > span,
+#luker_update_controls > label,
+#luker_check_update_button {
+    white-space: nowrap;
+}
+
 #ui_language_select {
     width: 8em;
+    min-width: 0;
+}
+
+#luker_update_controls {
+    max-width: 100%;
 }
 
 #extensions_settings .inline-drawer-toggle.inline-drawer-header:hover,

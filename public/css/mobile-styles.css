@@ -219,6 +219,19 @@
         flex-direction: column;
     }
 
+    #user-settings-block [name="userSettingsRowOne"] {
+        align-items: center;
+    }
+
+    #user-settings-block #version_display {
+        flex: 1 1 100%;
+        padding: 0;
+    }
+
+    #user-settings-block #luker_update_controls {
+        flex: 1 1 100%;
+    }
+
     #user-settings-block [name="UserSettingsRowTwo"] {
         flex-direction: column;
         align-items: stretch;

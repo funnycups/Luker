@@ -226,3 +226,117 @@ test('ring onboarding, settings persistence, and three-ring Update Center flows 
     expect(commitRequests().length).toBeGreaterThan(0);
     await expect(dialog.locator('.uc-commits-card')).toContainText('feat: stream unified update progress');
 });
+
+async function dismissStartupUpdateModals(page) {
+    const onboarding = onboardingDialog(page);
+    const onboardingShown = await onboarding.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false);
+    if (!onboardingShown) return;
+    await onboarding.locator('button.lw-btn.is-primary').click();
+    await onboarding.waitFor({ state: 'detached', timeout: 10_000 });
+    const dialog = updateCenterDialog(page);
+    const dialogShown = await dialog.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false);
+    if (dialogShown) {
+        await dialog.locator('.uc-head-controls button').click();
+        await dialog.waitFor({ state: 'detached', timeout: 10_000 });
+    }
+}
+
+function findOverlappingSiblings(children) {
+    const overlaps = [];
+    for (let i = 0; i < children.length; i++) {
+        for (let j = i + 1; j < children.length; j++) {
+            const a = children[i].rect;
+            const b = children[j].rect;
+            if (a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1) {
+                overlaps.push(`${children[i].id} overlaps ${children[j].id}`);
+            }
+        }
+    }
+    return overlaps;
+}
+
+test('mobile User Settings header keeps version and update controls within drawer bounds', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() => { localStorage.setItem('language', 'zh-cn'); });
+    await awaitMainUI(page, server.baseURL);
+
+    // If running standalone before a ring is persisted, finish onboarding via the real modal.
+    await dismissStartupUpdateModals(page);
+
+    await openUserSettingsDrawer(page);
+    await expect(page.locator('#luker_update_controls')).toBeVisible();
+    await expect(page.locator('#luker_update_ring')).toBeVisible();
+    await expect(page.locator('#luker_check_update_button')).toBeVisible();
+
+    const layout = await page.evaluate(() => {
+        const drawer = document.getElementById('user-settings-block');
+        const row = drawer?.querySelector('[name="userSettingsRowOne"]');
+        const titleSpan = row?.querySelector('h3 > span[data-i18n="User Settings"]');
+        const versionEl = document.getElementById('version_display');
+        const langBlock = document.getElementById('UI-language-block');
+        const langLabel = langBlock?.querySelector('span[data-i18n="UI Language"]');
+        const langSelect = document.getElementById('ui_language_select');
+        const controls = document.getElementById('luker_update_controls');
+        const label = controls?.querySelector('label[for="luker_update_ring"]');
+        const select = document.getElementById('luker_update_ring');
+        const button = document.getElementById('luker_check_update_button');
+
+        const rectOf = (el) => {
+            const r = el.getBoundingClientRect();
+            return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+        };
+
+        const textLineCount = (el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return range.getClientRects().length;
+        };
+
+        const drawerRect = rectOf(drawer);
+        const rowRect = rectOf(row);
+        const children = Array.from(row.children)
+            .filter(el => getComputedStyle(el).display !== 'none')
+            .map(el => ({ id: el.id || el.tagName, rect: rectOf(el) }));
+
+        return {
+            drawerOverflowX: drawer.scrollWidth - drawer.clientWidth,
+            rowOverflowX: row.scrollWidth - row.clientWidth,
+            drawerRect,
+            rowRect,
+            children,
+            titleLineCount: textLineCount(titleSpan),
+            langBlock: rectOf(langBlock),
+            langLabel: rectOf(langLabel),
+            langSelect: rectOf(langSelect),
+            version: rectOf(versionEl),
+            controls: rectOf(controls),
+            label: rectOf(label),
+            labelLineCount: textLineCount(label),
+            select: rectOf(select),
+            button: rectOf(button),
+            buttonLineCount: textLineCount(button.querySelector('span')),
+        };
+    });
+
+    expect(layout.drawerOverflowX).toBeLessThanOrEqual(1);
+    expect(layout.rowOverflowX).toBeLessThanOrEqual(1);
+
+    for (const box of [layout.langBlock, layout.version, layout.controls, layout.label, layout.select, layout.button]) {
+        expect(box.left).toBeGreaterThanOrEqual(layout.drawerRect.left - 1);
+        expect(box.right).toBeLessThanOrEqual(layout.drawerRect.right + 1);
+    }
+
+    // Header title and language label stay single-line alongside their controls.
+    expect(layout.titleLineCount).toBe(1);
+    expect(layout.langLabel.right).toBeLessThanOrEqual(layout.langSelect.left + 1);
+
+    // Version display must wrap onto its own usable width instead of collapsing into a narrow vertical column.
+    expect(layout.version.width).toBeGreaterThanOrEqual(layout.rowRect.width * 0.5);
+
+    // Update channel label and check button text stay on single lines without vertical wrapping.
+    expect(layout.labelLineCount).toBe(1);
+    expect(layout.buttonLineCount).toBe(1);
+
+    // Sibling blocks in userSettingsRowOne must not overlap each other.
+    expect(findOverlappingSiblings(layout.children)).toEqual([]);
+});
