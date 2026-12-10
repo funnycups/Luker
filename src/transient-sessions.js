@@ -324,7 +324,7 @@ function assertPromotionPaths(session, promotion) {
     for (const image of promotion.images) {
         ownedImagePath(session, image.sourcePath);
         const destination = absoluteClientPath(session.directories, image.imagePath);
-        const references = path.join(session.directories.userImages, '_references');
+        const references = path.resolve(session.directories.userImages, '_references');
         if (path.dirname(destination) !== references || !path.basename(destination).startsWith(promotion.id + '-')) {
             throw new Error(`Invalid promoted image path in session ${session.id}: ${image.imagePath}`);
         }

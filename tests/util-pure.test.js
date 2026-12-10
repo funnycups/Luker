@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { describe, test, expect, jest } from '@jest/globals';
 import {
     keyToEnv,
@@ -298,8 +299,28 @@ describe('clientRelativePath', () => {
         expect(clientRelativePath('/data/user', '/data/user/images/pic.png')).toBe('/images/pic.png');
     });
 
-    test('should throw if path does not start with root', () => {
-        expect(() => clientRelativePath('/data/user', '/other/path')).toThrow();
+    test('should normalize relative root against resolved absolute inputPath', () => {
+        const relativeRoot = path.join('data', 'default-user');
+        const resolvedInput = path.resolve(relativeRoot, 'user', 'images', 'pic.png');
+        expect(clientRelativePath(relativeRoot, resolvedInput)).toBe('/user/images/pic.png');
+    });
+
+    test('should normalize absolute root against relative inputPath', () => {
+        const relativeRoot = path.join('data', 'default-user');
+        const resolvedRoot = path.resolve(relativeRoot);
+        const relativeInput = path.join(relativeRoot, 'user', 'images', 'pic.png');
+        expect(clientRelativePath(resolvedRoot, relativeInput)).toBe('/user/images/pic.png');
+    });
+
+    test('should handle trailing separator on root and equal root path', () => {
+        expect(clientRelativePath('/data/user/', '/data/user/images/pic.png')).toBe('/images/pic.png');
+        expect(clientRelativePath('/data/user', '/data/user')).toBe('');
+    });
+
+    test('should throw if path is outside root or only shares a directory name prefix', () => {
+        expect(() => clientRelativePath('/data/user', '/other/path')).toThrow('Input path does not start with the root directory');
+        expect(() => clientRelativePath('/data/user', '/data/user2/images/pic.png')).toThrow('Input path does not start with the root directory');
+        expect(() => clientRelativePath('/data/user', '/data/user/../other/pic.png')).toThrow('Input path does not start with the root directory');
     });
 });
 
