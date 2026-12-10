@@ -482,6 +482,22 @@ const serialized = ctx.formatPromptPresetEnvelope(envelope);
 console.log(serialized);
 ```
 
+### getLastItemizedPromptParams
+
+```ts
+getLastItemizedPromptParams(): Promise<Record<string, any> | null>
+```
+
+回傳目前工作階段最近一次生成的提示詞明細統計（各區塊 token 數量與提示詞中繼資料，與 Luker 提示詞明細檢視器一致）；若尚未記錄任何生成明細則回傳 `null`。
+
+```js
+const ctx = Luker.getContext();
+const breakdown = await ctx.getLastItemizedPromptParams();
+if (breakdown) {
+    console.log('世界書 token 數：', breakdown.worldInfoStringTokens);
+}
+```
+
 ## 推理
 
 推理輔助函式用於解析和渲染推理模型（Claude reasoning、DeepSeek-R1、o1 等）發出的 `<thinking>...</thinking>` 風格區塊。

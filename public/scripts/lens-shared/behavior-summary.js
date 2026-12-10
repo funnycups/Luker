@@ -855,3 +855,31 @@ export function mountBehaviorSummary({
 
     return { el: summary.el, refresh, destroy };
 }
+
+/**
+ * Plain-text lines of a summary model (`{ rows: [{ role, template, tokens }], warnings }`)
+ * for places that show text only, such as the `?` popups of declarative
+ * settings (lens-shared/settings-schema). Tokens become their `text`.
+ * @param {object} model
+ * @returns {string[]}
+ */
+export function summaryModelToLines(model) {
+    if (!model || typeof model !== 'object') return [];
+    const fill = (template, tokens = {}) => String(template || '').replace(PLACEHOLDER_RE, (_, key) => {
+        const raw = tokens?.[key];
+        if (raw === undefined || raw === null) return '';
+        return typeof raw === 'object' ? String(raw.text ?? '') : String(raw);
+    });
+    const lines = [];
+    for (const row of Array.isArray(model.rows) ? model.rows : []) {
+        const rawText = row?.template ? fill(row.template, row?.tokens) : String(row?.text ?? '');
+        const text = rawText.trim();
+        if (!text) continue;
+        lines.push(row?.role ? `${row.role}: ${text}` : text);
+    }
+    for (const warn of Array.isArray(model.warnings) ? model.warnings : []) {
+        const text = typeof warn === 'string' ? warn : (warn?.template ? fill(warn.template, warn.tokens) : String(warn?.text ?? ''));
+        if (text.trim()) lines.push(text.trim());
+    }
+    return lines;
+}

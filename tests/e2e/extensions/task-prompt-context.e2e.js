@@ -18,6 +18,7 @@ import {
 } from '../_lib/page.js';
 import { openCharacterList } from '../_lib/ui-character.js';
 import { importWorldDocument, openWorldInfoDrawer } from '../_lib/ui-worldinfo.js';
+import { closeWorkbench, openExtensionSettingsCard, setExtensionSettingMaster } from '../_lib/ui-workbench.js';
 
 let server;
 let llm;
@@ -154,10 +155,9 @@ async function configureConnection(page) {
     await fillTopmostPopupAndAccept(page, connection);
     await expect(page.locator('#connection_profiles option', { hasText: connection })).toHaveCount(1);
     await page.locator('#API-status-top').click();
-    await openExtensionsDrawer(page);
-    await openInlineDrawer(page, 'sd_illustration_container');
-    await page.locator('#sd_illustration_enabled').uncheck();
-    await closeExtensionsDrawer(page);
+    const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+    await setExtensionSettingMaster(sdCard, false);
+    await closeWorkbench(page);
     return { connection, preset };
 }
 

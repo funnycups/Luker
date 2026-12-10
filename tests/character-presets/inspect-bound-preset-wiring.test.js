@@ -30,7 +30,7 @@ test('iteration-library/tools/index.js re-exports characterPresetsReads namespac
 // -- 2. CEA editor-iteration tool catalog --
 
 const { buildCeaEditorToolSet, isCeaEditorReadTool } = await import(
-    '/scripts/workbench/targets/card-tools.js'
+    '/scripts/extensions/workbench/targets/card-tools.js'
 );
 
 test('CEA editor tool catalog advertises inspect_bound_preset', () => {

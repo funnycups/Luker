@@ -31,9 +31,13 @@ import {
     awaitMainUI,
     selectCharacterByName,
     sendMessageAndAwaitReply,
-    openExtensionsDrawer,
-    openInlineDrawer,
 } from '../_lib/page.js';
+import {
+    closeWorkbench,
+    openExtensionSettingsCard,
+    setExtensionSettingField,
+    setExtensionSettingMaster,
+} from '../_lib/ui-workbench.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -109,23 +113,17 @@ test.describe('#99 — TTS NPC attribution end-to-end', () => {
             mod.registerTtsProvider('Stub', StubTts);
         });
 
-        // Open Extensions → TTS settings.
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'tts_settings');
+        // Open Workbench -> Extensions -> TTS settings.
+        const ttsCard = await openExtensionSettingsCard(page, 'tts');
 
         // Switch to Stub provider via the REAL dropdown. The change
         // handler calls loadTtsProvider('Stub').
-        const providerSel = page.locator('#tts_provider');
-        await providerSel.waitFor({ state: 'attached', timeout: 10_000 });
-        await providerSel.scrollIntoViewIfNeeded().catch(() => {});
-        await providerSel.selectOption('Stub');
+        await setExtensionSettingField(ttsCard, 'currentProvider', 'Stub');
         // Give the provider switch + voiceMap reset a beat.
         await page.waitForTimeout(800);
 
-        // Enable TTS via REAL checkbox.
-        const enableCb = page.locator('#tts_enabled');
-        await enableCb.scrollIntoViewIfNeeded().catch(() => {});
-        await enableCb.check();
+        // Enable TTS via REAL master switch.
+        await setExtensionSettingMaster(ttsCard, true);
 
         // Isolate the manual play path from auto-narration. With
         // auto_generation on (the default), the assistant reply itself
@@ -133,12 +131,8 @@ test.describe('#99 — TTS NPC attribution end-to-end', () => {
         // that job would occupy generateTtsCalls[0] with the author's
         // voiceMapKey ('Seraphina'). The act under test is the inline
         // button click, so turn the whole-message auto path off via the
-        // REAL #tts_auto_generation checkbox.
-        const autoGenCb = page.locator('#tts_auto_generation');
-        await autoGenCb.scrollIntoViewIfNeeded().catch(() => {});
-        if (await autoGenCb.isChecked()) {
-            await autoGenCb.uncheck();
-        }
+        // REAL auto_generation switch.
+        await setExtensionSettingField(ttsCard, 'auto_generation', false);
 
         // Seed the provider-scoped voiceMap. 94 precedent: the act
         // under test is the parse/cache/playback chain, not the
@@ -173,10 +167,8 @@ test.describe('#99 — TTS NPC attribution end-to-end', () => {
             }
         });
 
-        // Enable NPC attribution via the REAL checkbox.
-        const attrCb = page.locator('#tts_npc_attribution_enabled');
-        await attrCb.scrollIntoViewIfNeeded().catch(() => {});
-        await attrCb.check();
+        // Enable NPC attribution via the REAL switch.
+        await setExtensionSettingField(ttsCard, 'npcAttributionEnabled', true, { groupId: 'npc' });
 
         // Pre-configure the NPC via the REAL voice-map popup: open it
         // through the Manage voices button, add the name through the
@@ -184,7 +176,9 @@ test.describe('#99 — TTS NPC attribution end-to-end', () => {
         // land in the provider voiceMap before any AI pass runs, and
         // buildRoster must hand it to the attribution model as a
         // candidate speaker (asserted on the request body below).
-        const manageBtn = page.locator('#tts_voicemap_manage');
+        const manageBtn = ttsCard.locator('.tts_provider_panel .tts_buttons button').filter({
+            hasText: /Manage voices|管理语音|管理語音/i,
+        }).first();
         await manageBtn.scrollIntoViewIfNeeded().catch(() => {});
         await manageBtn.click();
         const popupInput = page.locator('#tts_voicemap_popup #tts_voicemap_add_name');
@@ -214,9 +208,8 @@ test.describe('#99 — TTS NPC attribution end-to-end', () => {
         // in flight when we click (the parse's in-flight guard would
         // then null the click's own parse and enqueue the author's name
         // instead of the NPC's).
-        const retryInput = page.locator('#tts_npc_attribution_retry_max');
-        await retryInput.scrollIntoViewIfNeeded().catch(() => {});
-        await retryInput.fill('0');
+        await setExtensionSettingField(ttsCard, 'npcAttributionRetryMax', '0', { groupId: 'npc' });
+        await closeWorkbench(page);
 
         // multi_voice stays OFF (default, untouched): the segment path
         // must use the bare speaker name as voiceMapKey — proven by the

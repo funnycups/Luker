@@ -98,8 +98,13 @@ test('AI diagnosis: bare body never gets a whitelist', () => {
 
 test('filter settings default and active plan', () => {
     const s = readFilterSettings({ extensionSettings: {} });
-    expect(s.enabled).toBe(false);
+    // 新用户未配置过标签过滤时默认开启基础思维链去噪，并保留对显式关闭配置的尊重
+    expect(s.enabled).toBe(true);
+    expect(s.mirrorPrompt).toBe(true);
     expect(s.presets.length).toBe(1);
+    expect(s.presets[0].black).toBe('think, thinking');
+    const disabledCtx = { extensionSettings: { memory_lens: { tagFilter: { enabled: false, active: 'default', presets: [{ id: 'default', black: 'think, thinking', white: '' }] } } } };
+    expect(readFilterSettings(disabledCtx).enabled).toBe(false);
     const ctx = { extensionSettings: { memory_lens: { tagFilter: { enabled: true, active: 'b', presets: [{ id: 'a', black: 'x' }, { id: 'b', black: 'think', white: 'content' }] } } } };
     expect(activePlan(readFilterSettings(ctx))).toEqual({ enabled: true, black: 'think', white: 'content', mirrorPrompt: true });
 });

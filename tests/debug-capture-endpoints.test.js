@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import express from 'express';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -87,12 +87,16 @@ describe('debug capture endpoints', () => {
         // 200 MB default response-size cap.
         const httpServer = http.createServer(adminApp);
         await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+        let activeReq = null;
+        let activeRes = null;
         try {
             const { port } = /** @type {import('node:net').AddressInfo} */ (httpServer.address());
             const downloaded = await new Promise((resolve, reject) => {
-                const req = http.get(
+                activeReq = http.get(
                     `http://127.0.0.1:${port}/api/debug/capture/artifact/${encodeURIComponent(captured.body.name)}`,
+                    { agent: false },
                     (res) => {
+                        activeRes = res;
                         let totalBytes = 0;
                         let prefix = '';
                         res.on('data', (chunk) => {
@@ -110,7 +114,7 @@ describe('debug capture endpoints', () => {
                         res.on('error', reject);
                     },
                 );
-                req.on('error', reject);
+                activeReq.on('error', reject);
             });
             expect(downloaded.status).toBe(200);
             expect(downloaded.headers['content-disposition']).toContain('attachment');
@@ -125,9 +129,65 @@ describe('debug capture endpoints', () => {
             );
             expect(secondFetch.status).toBe(404);
         } finally {
-            await new Promise((resolve) => httpServer.close(resolve));
+            if (activeRes && !activeRes.destroyed) {
+                activeRes.destroy();
+            }
+            if (activeReq && !activeReq.destroyed) {
+                activeReq.destroy();
+            }
+            const closePromise = new Promise((resolve) => httpServer.close(() => resolve()));
+            httpServer.closeIdleConnections?.();
+            httpServer.closeAllConnections?.();
+            await closePromise;
         }
-    }, 30000);
+    }, 60000);
+
+    test('deletes the downloaded artifact even if globalThis.DATA_ROOT is cleared mid-download', async () => {
+        mkdirSync(nodeHeap.captureDir(), { recursive: true });
+        const artifactName = 'race-guard.heapsnapshot';
+        const artifactFile = nodeHeap.artifactPath(artifactName);
+        writeFileSync(artifactFile, 'x'.repeat(256 * 1024), 'utf8');
+
+        const httpServer = http.createServer(adminApp);
+        await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+        let activeReq = null;
+        let activeRes = null;
+        try {
+            const { port } = /** @type {import('node:net').AddressInfo} */ (httpServer.address());
+            const downloaded = await new Promise((resolve, reject) => {
+                activeReq = http.get(
+                    `http://127.0.0.1:${port}/api/debug/capture/artifact/${encodeURIComponent(artifactName)}`,
+                    { agent: false },
+                    (res) => {
+                        activeRes = res;
+                        delete globalThis.DATA_ROOT;
+                        let totalBytes = 0;
+                        res.on('data', (chunk) => {
+                            totalBytes += chunk.length;
+                        });
+                        res.on('end', () => resolve({ status: res.statusCode, totalBytes }));
+                        res.on('error', reject);
+                    },
+                );
+                activeReq.on('error', reject);
+            });
+            expect(downloaded.status).toBe(200);
+            expect(downloaded.totalBytes).toBe(256 * 1024);
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(existsSync(artifactFile)).toBe(false);
+        } finally {
+            if (activeRes && !activeRes.destroyed) {
+                activeRes.destroy();
+            }
+            if (activeReq && !activeReq.destroyed) {
+                activeReq.destroy();
+            }
+            const closePromise = new Promise((resolve) => httpServer.close(() => resolve()));
+            httpServer.closeIdleConnections?.();
+            httpServer.closeAllConnections?.();
+            await closePromise;
+        }
+    }, 15000);
 
     test('rejects a name that escapes the artifact directory', async () => {
         const response = await request(adminApp).get('/api/debug/capture/artifact/..%2F..%2Fconfig.yaml');

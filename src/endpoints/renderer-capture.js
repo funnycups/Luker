@@ -4,14 +4,13 @@
  * Admin-only: a heap snapshot exposes process memory state, so a secondary
  * account must not be able to trigger or download one.
  */
-import { statSync } from 'node:fs';
+import { rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import {
     captureDir,
     captureNodeHeapSnapshot,
     readNodeMemoryStats,
-    removeArtifact,
 } from '../node-heap-snapshot.js';
 
 /**
@@ -79,7 +78,13 @@ export function createRendererCaptureRouter({ isAdmin }) {
         }
 
         response.download(file, name, (error) => {
-            removeArtifact(name);
+            try {
+                // Use the absolute path captured during request handling rather
+                // than re-reading globalThis.DATA_ROOT asynchronously.
+                rmSync(file, { force: true });
+            } catch {
+                // Best-effort cleanup after download completes or aborts.
+            }
             if (error && !response.headersSent) {
                 response.status(500).json({ error: error.message });
             }

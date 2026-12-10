@@ -8,9 +8,9 @@
 // composer cleanly and omits empty drafts.
 
 import { beforeAll, describe, expect, jest, test } from '@jest/globals';
-import { createIteratePage } from '../../public/scripts/workbench/pages/iterate.js';
-import { createCardTarget } from '../../public/scripts/workbench/targets/card.js';
-import { DEFAULT_CARD_SYSTEM_PROMPT } from '../../public/scripts/workbench/targets/card-prompts.js';
+import { createIteratePage } from '../../public/scripts/extensions/workbench/pages/iterate.js';
+import { createCardTarget } from '../../public/scripts/extensions/workbench/targets/card.js';
+import { DEFAULT_CARD_SYSTEM_PROMPT } from '../../public/scripts/lens-shared/targets/card-prompts.js';
 
 beforeAll(() => {
     if (!globalThis.requestAnimationFrame) {

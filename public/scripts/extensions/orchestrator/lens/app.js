@@ -18,16 +18,18 @@ import { createStatsView } from './views/stats-view.js';
 import { createSetupView } from './views/setup-view.js';
 import { createSettingsView } from './views/settings-view.js';
 import { createNotesView } from './views/notes-view.js';
+import { detectMemoryGraphDirectorConflict } from './views/conflict-guard.js';
 import { changeList } from './panels/change-list.js';
 import { createDrafts } from './model/drafts.js';
 import { agentFields, invertChanges } from './model/edit.js';
 import { createInspector } from './panels/inspector.js';
 import { createDialog } from './panels/dialog.js';
 import { iconButton, segmented, emptyState, button, switchControl, isTouch } from './ui/components.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 
 const COMPACT_QUERY = '(max-width: 860px)';
-const VIEWS = ['flow', 'run', 'history', 'stats', 'setup', 'settings', 'notes'];
-const VALID_VIEWS = new Set(VIEWS);
+const ADVANCED_VIEWS = ['flow', 'run', 'history', 'stats', 'setup', 'settings', 'notes'];
+const VALID_ADVANCED_VIEWS = new Set(ADVANCED_VIEWS);
 const ERROR_TEXT = { 'no-extension': 'Orchestrator extension not detected. Make sure it is enabled.' };
 
 function detectTheme() {
@@ -89,9 +91,10 @@ export function buildStatsDiagnoseDraft({ stats, mode, focus = '' } = {}) {
 export function mountOrchestraLens({ source, container = document.body, hostApp = null, opts = null, onClose = null, recorder = null, embedded = true }) {
     const prefs = loadPrefs();
     const compactMql = globalThis.matchMedia?.(COMPACT_QUERY);
-    const initialView = VALID_VIEWS.has(opts?.subview)
+    const ctxRef = () => globalThis.Luker?.getContext?.() ?? null;
+    const initialView = VALID_ADVANCED_VIEWS.has(opts?.subview)
         ? opts.subview
-        : (opts?.runKey ? 'run' : (VIEWS.includes(prefs.view) ? prefs.view : 'flow'));
+        : (opts?.runKey ? 'run' : (VALID_ADVANCED_VIEWS.has(prefs.view) ? prefs.view : 'flow'));
     const store = createStore({
         theme: prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : detectTheme(),
         view: initialView,
@@ -108,7 +111,6 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     const drafts = createDrafts();
     let modelOptions = { connections: [], presets: [] };
     let modelOptionsLoaded = false;
-    const ctxRef = () => globalThis.Luker?.getContext?.() ?? null;
     const rec = recorder || ctxRef()?.runPanel?.getRunRecorder?.() || createRecorder({ getRunContext: (from) => source.runContext?.(from) || {} });
     const runKey = (raw) => `${raw.source || 'orchestrator'}:${raw.runId}`;
     const runViewOf = (raw) => {
@@ -146,7 +148,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
             hostApp.go('ai', { ws: 'orch', ...(draft ? { draft } : {}) });
             return true;
         }
-        const wb = ctxRef()?.workbench;
+        const wb = getWorkbenchApi(ctxRef());
         if (typeof wb?.open === 'function') {
             void wb.open(nav);
             return true;
@@ -168,7 +170,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         drafts,
         draftsActive,
         canEdit: () => Boolean(snapshot?.target) && !editBlockedReason(),
-        canAi: () => Boolean(hostApp?.go || ctxRef()?.workbench?.open),
+        canAi: () => Boolean(hostApp?.go || getWorkbenchApi(ctxRef())?.open),
         editBlockedReason,
         fieldsOf: (id) => (draftsActive() ? agentFields(snapshot.target.mode, drafts.profile(), id) : []),
         modelOptions: () => modelOptions,
@@ -424,15 +426,24 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     }
 
     function renderBanner() {
-        const show = snapshot && !snapshot.enabled;
-        banner.hidden = !show;
-        if (!show) return;
-        put(clear(banner), icon('power', { size: 15 }), h('span', { text: i18n('Orchestration is off, so it will not run when you send a message.') }),
-            source.setEnabled ? button(i18n('Enable now'), async () => {
-                await source.setEnabled(true);
-                snapshot = { ...snapshot, enabled: true };
-                renderAll();
-            }, { className: 'ol-btn-sm' }) : null);
+        const showOff = Boolean(snapshot && !snapshot.enabled);
+        const conflict = snapshot && snapshot.enabled
+            ? detectMemoryGraphDirectorConflict({ ctx: ctxRef(), mode: snapshot.mode, profile: snapshot.profile })
+            : { hasConflict: false, activeItems: [] };
+        const showConflict = Boolean(!showOff && conflict.hasConflict);
+        banner.hidden = !showOff && !showConflict;
+        if (banner.hidden) return;
+        if (showOff) {
+            put(clear(banner), icon('power', { size: 15 }), h('span', { text: i18n('Orchestration is off, so it will not run when you send a message.') }),
+                source.setEnabled ? button(i18n('Enable now'), async () => {
+                    await source.setEnabled(true);
+                    snapshot = { ...snapshot, enabled: true };
+                    renderAll();
+                }, { className: 'ol-btn-sm' }) : null);
+            return;
+        }
+        put(clear(banner), icon('alert', { size: 15 }),
+            h('span', { text: i18n('Memory Graph auto-extract/recall is also enabled alongside Director memory sub-agents.') }));
     }
 
     // ----- Drafts: save bar, save / undo ------------------------------------
@@ -681,9 +692,10 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
 
     const renderLive = () => {
         if (destroyed) return;
-        const view = store.get().view;
+        const state = store.get();
+        const view = state.view;
         if (view === 'flow') flowView.onRunUpdate?.();
-        if (view === 'run' && !store.get().pinnedRunId) runView.render();
+        if (view === 'run' && !state.pinnedRunId) runView.render();
         if (view === 'history') historyView.render();
         inspector.onRunUpdate?.();
         const run = rec.current();
@@ -779,7 +791,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
             return;
         }
         if (isTypingTarget(event.target) || event.ctrlKey || event.metaKey || event.altKey) return;
-        if (['1', '2', '3', '4', '5', '6', '7'].includes(event.key)) store.set({ view: VIEWS[Number(event.key) - 1] });
+        if (['1', '2', '3', '4', '5', '6', '7'].includes(event.key)) store.set({ view: ADVANCED_VIEWS[Number(event.key) - 1] });
         else if (event.key === ']') toggleInspector();
     }
     root.addEventListener('keydown', onKeydown);
@@ -793,7 +805,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         if (!nextOpts || typeof nextOpts !== 'object') return;
         if (nextOpts.runKey) {
             store.set({ pinnedRunId: String(nextOpts.runKey), selectedSegment: '', view: 'run' });
-        } else if (VALID_VIEWS.has(nextOpts.subview)) {
+        } else if (VALID_ADVANCED_VIEWS.has(nextOpts.subview)) {
             store.set({ view: nextOpts.subview });
         }
         if (nextOpts.focusId) {

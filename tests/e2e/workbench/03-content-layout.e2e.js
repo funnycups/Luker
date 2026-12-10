@@ -1,5 +1,4 @@
 import { test, expect } from '../../harness/playwright.js';
-import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
@@ -8,8 +7,9 @@ import {
     awaitMainUI, openExtensionsDrawer, openInlineDrawer, closeAnyOpenTopSettingsDrawer,
 } from '../_lib/page.js';
 import {
-    clickWandMenuItem, openWorkbench, closeWorkbench, workbenchWindow,
+    clickWandMenuItem, closeWorkbench, workbenchWindow,
     switchWorkbenchTab, openOrchWorkspace,
+    openExtensionSettingsCard, setExtensionSettingMaster, setExtensionSettingField,
 } from '../_lib/ui-workbench.js';
 
 // A prompt much taller than the viewport exposes flex shrinking of the list
@@ -72,12 +72,14 @@ async function configureIllustration(page) {
     // Exercise a real backend failure, without replacing image generation or
     // the recorder. Only the upstream chat-completions response is mocked.
     await page.locator('#sd_auto_url').fill('http://127.0.0.1:1');
-    await openInlineDrawer(page, 'sd_illustration_container');
-    await page.locator('#sd_illustration_enabled').check();
-    await page.locator('#sd_illustration_auto_generate').uncheck();
-    await page.locator('#sd_illustration_api_preset').selectOption({ label: 'e2e-mock' });
-    await selectGroupedPresetOption(page, page.locator('#sd_illustration_llm_preset'), { label: 'Default' });
     await closeAnyOpenTopSettingsDrawer(page);
+
+    const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+    await setExtensionSettingMaster(sdCard, true);
+    await setExtensionSettingField(sdCard, 'autoGenerate', false);
+    await setExtensionSettingField(sdCard, 'preset.llm.apiPresetName', { label: 'e2e-mock' }, { groupId: 'model' });
+    await setExtensionSettingField(sdCard, 'preset.llm.llmPresetName', { label: 'Default' }, { groupId: 'model' });
+    await closeWorkbench(page);
 }
 
 async function expectContainedControls(root) {
@@ -196,8 +198,7 @@ test('long run details preserve the mobile run selector and embedded controls fi
 
     await page.setViewportSize({ width: 375, height: 812 });
     const initialScroll = await page.evaluate(() => ({ x: scrollX, y: scrollY }));
-    const win = await openWorkbench(page);
-    await win.locator('.wb-tab').filter({ hasText: /^Image Generation$/ }).click();
+    const win = await switchWorkbenchTab(page, 'ws:sd');
     const lens = win.locator('.sdlens');
     await lens.getByRole('button', { name: 'Run Traces', exact: true }).click();
     await expect(lens.locator('.sdlens-runs-list button')).toHaveCount(1);
@@ -317,8 +318,7 @@ test('long run details preserve the mobile run selector and embedded controls fi
         ]);
         await page.waitForFunction(() => document.getElementById('preloader') === null
             && performance.getEntriesByName('[init] complete').length > 0);
-        await openWorkbench(page);
-        await workbenchWindow(page).locator('.wb-tab').filter({ hasText: /^图像生成|^圖像生成/ }).click();
+        await switchWorkbenchTab(page, 'ws:sd');
         const localizedLens = workbenchWindow(page).locator('.sdlens');
         await localizedLens.getByRole('button', { name: /运行轨迹|執行軌跡/ }).click();
         await expect(localizedLens.locator('.sdlens-runs-detail > div').first()).toContainText(/失败|失敗/);

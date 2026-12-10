@@ -76,6 +76,7 @@
     border-top: 1px solid var(--ml-border); background: var(--ml-surface);
     position: relative; z-index: 9;
 }
+.mlens.is-compact.is-full-view .ml-bottomnav { display: none; }
 .mlens .ml-bn-btn {
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
     height: 48px; border: 0; border-radius: var(--ml-radius); background: none; cursor: pointer;
@@ -128,6 +129,7 @@
 .mlens.is-compact .ml-dialog-backdrop { padding: 10px; align-items: flex-end; }
 .mlens.is-compact .ml-dialog { max-height: 100%; border-radius: 16px 16px 12px 12px; }
 .mlens.is-compact .ml-settings-sticky { position: static; margin: 0; border-radius: var(--ml-radius); border: 1px solid var(--ml-border); }
+.mlens.is-compact .ml-settings-inner { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
 
 /* Schema editor: one pane at a time (list → editor) */
 .mlens.is-compact .ml-schema-bar { padding: 8px 12px; gap: 8px; }
@@ -158,8 +160,13 @@
 .mlens.is-compact .ml-ai { position: absolute; inset: 0; z-index: 5; border-left: 0; }
 .mlens.is-compact .ml-ai-foot { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
 .mlens.is-compact .ml-toast { left: 12px; right: 12px; transform: none; bottom: calc(68px + env(safe-area-inset-bottom)); white-space: normal; }
+.mlens.is-compact.is-full-view .ml-toast { bottom: calc(16px + env(safe-area-inset-bottom)); }
 .mlens.is-compact .ml-aiset-fields { grid-template-columns: 1fr; }
 .mlens.is-compact .ml-schema-typehead { flex-wrap: wrap; }
 .mlens.is-compact .lw-select { height: 40px; }
 .mlens.is-compact .lw-check-box { width: 20px; height: 20px; }
 .mlens.is-compact .lw-check { padding: 8px; margin: -8px; font-size: 13px; }
+
+@media (max-width: 420px) {
+    .mlens.is-compact .lw-seg-compact .lw-seg-btn { padding: 0 8px; }
+}

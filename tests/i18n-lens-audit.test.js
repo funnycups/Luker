@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, test, expect } from '@jest/globals';
 import { registerLensSharedLocaleData } from '../public/scripts/lens-shared/locale-data.js';
 import { registerRunPanelLocaleData } from '../public/scripts/run-panel/locale-data.js';
-import { registerWorkbenchLocaleData } from '../public/scripts/workbench/locale-data.js';
+import { registerWorkbenchLocaleData } from '../public/scripts/extensions/workbench/locale-data.js';
 import { registerLocaleData as registerMgLocaleData } from '../public/scripts/extensions/memory-graph/i18n.js';
 import { registerLocaleData as registerOrchLocaleData } from '../public/scripts/extensions/orchestrator/i18n.js';
 import { MODE_IDS, modeInfo } from '../public/scripts/extensions/orchestrator/lens/i18n.js';
@@ -21,8 +21,10 @@ function collectLocaleTables(registerFn) {
 }
 
 function walkJsFiles(dir) {
+    if (!fs.existsSync(dir)) {
+        throw new Error(`Expected i18n source directory does not exist: ${dir}`);
+    }
     const files = [];
-    if (!fs.existsSync(dir)) return files;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
@@ -52,7 +54,7 @@ function extractI18nCalls(filePath) {
 const CORE_LOCALE_MODULES = [
     { name: 'lens-shared', register: registerLensSharedLocaleData, dir: 'public/scripts/lens-shared' },
     { name: 'run-panel', register: registerRunPanelLocaleData, dir: 'public/scripts/run-panel' },
-    { name: 'workbench', register: registerWorkbenchLocaleData, dir: 'public/scripts/workbench' },
+    { name: 'workbench', register: registerWorkbenchLocaleData, dir: 'public/scripts/extensions/workbench' },
 ];
 
 const EXTENSION_MODULES = [

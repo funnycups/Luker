@@ -1,3 +1,6 @@
+/**
+ * @jest-environment jsdom
+ */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import fs from 'node:fs';
@@ -78,16 +81,8 @@ describe('search-tools/run-panel.js', () => {
         const { createSearchToolsSettingsUi } = await import('../../public/scripts/extensions/search-tools/settings-ui.js');
         const unsub = jest.fn();
         const subscribeRunDockPrefs = jest.fn(() => unsub);
-        const off = jest.fn();
-        const fakeRoot = {
-            length: 1,
-            find: () => ({ length: 0, html: () => {}, text: () => {}, prop: () => {}, val: () => '0', toggle: () => {} }),
-            off,
-            on: () => {},
-        };
-        const prevJQuery = globalThis.jQuery;
-        globalThis.jQuery = (sel) => (sel === '#search_tools_settings' ? fakeRoot : { length: 0 });
-        try {
+        document.body.innerHTML = '<div id="extensions_settings2"></div>';
+        {
             const ui = createSearchToolsSettingsUi({
                 DEFAULT_SETTINGS: { agentSystemPrompt: 'sys' },
                 UI_BLOCK_ID: 'search_tools_settings',
@@ -108,15 +103,14 @@ describe('search-tools/run-panel.js', () => {
                 normalizeProvider: (s) => s,
                 world_info_position: { atDepth: 4 },
             });
-            ui.bindSettingsUi();
+            ui.ensureUi();
+            expect(document.getElementById('search_tools_settings')).toBeTruthy();
             expect(subscribeRunDockPrefs).toHaveBeenCalledTimes(1);
             expect(unsub).not.toHaveBeenCalled();
 
             ui.destroy();
             expect(unsub).toHaveBeenCalledTimes(1);
-            expect(off).toHaveBeenCalledWith('.searchTools');
-        } finally {
-            globalThis.jQuery = prevJQuery;
+            expect(document.getElementById('search_tools_settings')).toBeNull();
         }
     });
 });

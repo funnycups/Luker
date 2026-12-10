@@ -10,6 +10,7 @@ import { getGroupedPresetTrigger, selectGroupedPresetOption } from './ui-grouped
 import { closeAnyOpenTopSettingsDrawer } from './page.js';
 
 const TAB_LABELS = {
+    simple: /^(Simple Home|奶人版主页|簡易主頁|极简主页|極簡主頁)$/i,
     home: /^(Overview|总览|總覽)$/i,
     overview: /^(Overview|总览|總覽)$/i,
     ask: /^(Q&A|问问|問問)$/i,
@@ -17,13 +18,31 @@ const TAB_LABELS = {
     iterate: /^(AI iteration|AI 迭代)$/i,
     hist: /^(Change history|改动记录|改動記錄)$/i,
     history: /^(Change history|改动记录|改動記錄)$/i,
+    api: /^(API & Presets|API 与预设|API 與預設|API 设置|API 設定)$/i,
+    plugins: /^(Extensions|扩展设置|擴充功能設定|扩展|擴充功能|擴充套件)$/i,
     settings: /^(Settings|设置|設定)$/i,
     'ws:memory': /^(Memory graph|记忆图|記憶圖)$/i,
     memory: /^(Memory graph|记忆图|記憶圖)$/i,
     'ws:orch': /^(Orchestration|编排|編排)$/i,
     orch: /^(Orchestration|编排|編排)$/i,
-    'ws:sd': /^(Image Generation|图像生成|圖像生成)$/i,
-    sd: /^(Image Generation|图像生成|圖像生成)$/i,
+    'ws:sd': /^(Image Generation|图像生成|圖像生成|画室|畫室)$/i,
+    sd: /^(Image Generation|图像生成|圖像生成|画室|畫室)$/i,
+};
+
+const WORKSPACE_SETTINGS_IDS = {
+    'ws:memory': 'memory-graph',
+    memory: 'memory-graph',
+    'ws:orch': 'orchestrator',
+    orch: 'orchestrator',
+    'ws:sd': 'stable-diffusion',
+    sd: 'stable-diffusion',
+};
+
+const ITERATE_TARGET_SETTINGS_IDS = {
+    memory: 'memory-graph',
+    memory_graph: 'memory-graph',
+    orch: 'orchestrator',
+    sd: 'stable-diffusion',
 };
 
 const TARGET_ALIASES = {
@@ -54,7 +73,7 @@ const TARGET_LABELS = {
     preset: /^(Preset|预设|預設)$/i,
     card: /^(Character card|角色卡)$/i,
     world: /^(World book|世界书|世界書)$/i,
-    sd: /^(Image Generation|图像生成|圖像生成)$/i,
+    sd: /^(Image Generation|图像生成|圖像生成|画室|畫室)$/i,
 };
 
 const SCOPE_PATTERNS = {
@@ -141,45 +160,127 @@ export async function clickWandMenuItem(page, itemSelector) {
 }
 
 /**
- * Open the unified Workbench window via the resident pill, wand menu item,
- * Alt+W shortcut, or CPA/CEA extension buttons.
+ * Switch Workbench between `'simple'` and `'advanced'` mode via the titlebar
+ * `.wb-mode-seg` toggle buttons.
  */
-export async function openWorkbench(page, { via = 'pill', timeoutMs = 15_000 } = {}) {
+export async function ensureWorkbenchUiMode(page, mode = 'advanced', { timeoutMs = 15_000 } = {}) {
+    const want = mode === 'simple' ? 'simple' : 'advanced';
     const win = workbenchWindow(page);
-    if (await win.isVisible().catch(() => false)) {
+    if (!(await win.isVisible().catch(() => false))) {
+        await openWorkbench(page, { timeoutMs });
+    }
+    const layer = workbenchLayer(page);
+    if ((await layer.getAttribute('data-ui-mode')) === want) {
         return win;
     }
-
-    if (via === 'wand') {
-        await clickWandMenuItem(page, '#luker_workbench_wand_item');
-    } else if (via === 'hotkey' || via === 'shortcut') {
-        await page.keyboard.press('Alt+w');
-    } else if (via === 'cpa-button') {
-        const btn = page.locator('#completion_preset_assistant_open').first();
-        await btn.scrollIntoViewIfNeeded();
-        await expect(btn).toBeVisible({ timeout: timeoutMs });
-        await btn.click();
-    } else if (via === 'cea-button') {
-        const btn = page.locator('#cea_open_editor_popup').first();
-        await btn.scrollIntoViewIfNeeded();
-        await expect(btn).toBeVisible({ timeout: timeoutMs });
-        await btn.click();
-    } else {
-        const pill = page.locator('.wbench > button.wb-pill').first();
-        if (via === 'pill' || await pill.isVisible().catch(() => false)) {
-            await pill.waitFor({ state: 'visible', timeout: timeoutMs });
-            await pill.click();
-        } else {
-            await clickWandMenuItem(page, '#luker_workbench_wand_item');
-        }
-    }
-
-    await win.waitFor({ state: 'visible', timeout: timeoutMs });
+    const modeBtns = win.locator('.wb-titlebar .wb-mode-seg .wb-mode-btn');
+    const targetBtn = want === 'simple' ? modeBtns.nth(0) : modeBtns.nth(1);
+    await targetBtn.waitFor({ state: 'visible', timeout: timeoutMs });
+    await targetBtn.click();
+    await expect(layer).toHaveAttribute('data-ui-mode', want, { timeout: timeoutMs });
     return win;
 }
 
 /**
- * Fold the Workbench window back to its corner pill.
+ * If Workbench is currently in focused chrome (left rail hidden), click the
+ * titlebar "Expand workbench" button so the full left rail becomes visible.
+ */
+export async function ensureWorkbenchExpandedChrome(page, { timeoutMs = 10_000 } = {}) {
+    const win = workbenchWindow(page);
+    const rail = win.locator('.wb-rail').first();
+    if (await rail.isVisible().catch(() => false)) {
+        return win;
+    }
+    await ensureWorkbenchUiMode(page, 'advanced', { timeoutMs });
+    if (await rail.isVisible().catch(() => false)) {
+        return win;
+    }
+    const expandBtn = win.locator('.wb-titlebar .wb-focused-acts button.wb-focused-btn').last();
+    if (await expandBtn.isVisible().catch(() => false)) {
+        await expandBtn.click();
+    }
+    await rail.waitFor({ state: 'visible', timeout: timeoutMs });
+    return win;
+}
+
+/**
+ * Open the unified Workbench window via the topbar icon (default entryMode),
+ * floating pill, wand menu item, Alt+W shortcut, or CPA/CEA toolbar buttons.
+ */
+export async function openWorkbench(page, { via = 'auto', mode = null, timeoutMs = 15_000 } = {}) {
+    const win = workbenchWindow(page);
+    if (await win.isVisible().catch(() => false)) {
+        if (mode === 'simple' || mode === 'advanced') {
+            await ensureWorkbenchUiMode(page, mode, { timeoutMs });
+        }
+        return win;
+    }
+
+    if (via === 'topbar') {
+        const topBtn = page.locator('#workbench_topbar_drawer').first();
+        await topBtn.waitFor({ state: 'visible', timeout: timeoutMs });
+        await topBtn.click();
+    } else if (via === 'pill') {
+        const pill = page.locator('.wbench > button.wb-pill').first();
+        await pill.waitFor({ state: 'visible', timeout: timeoutMs });
+        await pill.click();
+    } else if (via === 'wand') {
+        await clickWandMenuItem(page, '#luker_workbench_wand_item');
+    } else if (via === 'hotkey' || via === 'shortcut') {
+        await page.keyboard.press('Alt+w');
+    } else if (via === 'cpa-button') {
+        const btn = page.locator('#completion_preset_assistant_openai_button, #completion_preset_assistant_open').first();
+        await btn.scrollIntoViewIfNeeded();
+        await expect(btn).toBeVisible({ timeout: timeoutMs });
+        await btn.click();
+    } else if (via === 'cea-button') {
+        const btn = page.locator('#workbench_card_ai_btn, #cea_open_editor_popup').first();
+        await btn.scrollIntoViewIfNeeded();
+        await expect(btn).toBeVisible({ timeout: timeoutMs });
+        await btn.click();
+    } else {
+        const topBtn = page.locator('#workbench_topbar_drawer').first();
+        const pill = page.locator('.wbench > button.wb-pill').first();
+        if (await topBtn.isVisible().catch(() => false)) {
+            await topBtn.click();
+        } else if (await pill.isVisible().catch(() => false)) {
+            await pill.click();
+        } else {
+            // Wait briefly in case extension activation is finishing, then fall back to wand menu.
+            const quickEntry = page.locator('#workbench_topbar_drawer, .wbench > button.wb-pill').first();
+            const found = await quickEntry.waitFor({ state: 'visible', timeout: Math.min(3_000, timeoutMs) })
+                .then(() => true)
+                .catch(() => false);
+            if (found) {
+                await quickEntry.click();
+            } else {
+                await clickWandMenuItem(page, '#luker_workbench_wand_item');
+            }
+        }
+    }
+
+    await win.waitFor({ state: 'visible', timeout: timeoutMs });
+    if (mode === 'simple' || mode === 'advanced') {
+        await ensureWorkbenchUiMode(page, mode, { timeoutMs });
+    }
+    return win;
+}
+
+/**
+ * Switch Workbench's quick entry style (`'topbar'`, `'pill'`, `'menu'`) via Settings.
+ */
+export async function setWorkbenchEntryMode(page, entryMode, { timeoutMs = 15_000 } = {}) {
+    const win = await switchWorkbenchTab(page, 'settings', { timeoutMs });
+    const sel = win.locator('.wb-setrow select').filter({
+        has: page.locator(`option[value="${entryMode}"]`),
+    }).first();
+    await expect(sel).toBeVisible({ timeout: timeoutMs });
+    await sel.selectOption(entryMode);
+    await expect(sel).toHaveValue(entryMode);
+}
+
+/**
+ * Fold the Workbench window back to its collapsed state.
  */
 export async function closeWorkbench(page, { via = 'button', timeoutMs = 10_000 } = {}) {
     const win = workbenchWindow(page);
@@ -193,43 +294,218 @@ export async function closeWorkbench(page, { via = 'button', timeoutMs = 10_000 
 }
 
 /**
- * Click a left-rail tab inside Workbench (`home`, `ask`, `ai`, `hist`,
- * `settings`, `ws:memory`/`memory`, `ws:orch`/`orch`).
+ * Click a left-rail tab inside Workbench (`simple`, `home`, `ask`, `ai`, `hist`,
+ * `api`, `plugins`, `settings`, `ws:memory`/`memory`, `ws:orch`/`orch`, `ws:sd`/`sd`).
+ * Automatically switches Workbench to `'advanced'` mode (and expands focused chrome)
+ * when navigating to an advanced rail tab. For disabled extension workspaces
+ * (`ws:memory` / `ws:orch`), opens the workspace via its Extension settings link
+ * without changing its enabled state.
  */
 export async function switchWorkbenchTab(page, tabId, { timeoutMs = 15_000 } = {}) {
     const win = await openWorkbench(page, { timeoutMs });
     const key = String(tabId || '').trim().toLowerCase();
+    if (key === 'simple') {
+        await ensureWorkbenchUiMode(page, 'simple', { timeoutMs });
+        return win;
+    }
     const pattern = TAB_LABELS[key] || TAB_LABELS[tabId];
     if (!pattern) throw new Error(`unknown workbench tab: ${tabId}`);
+
+    await ensureWorkbenchUiMode(page, 'advanced', { timeoutMs });
+    await ensureWorkbenchExpandedChrome(page, { timeoutMs });
+
     const tab = win.locator('.wb-rail .wb-tab').filter({
         has: page.locator('.wb-tab-label', { hasText: pattern }),
     }).first();
-    await tab.waitFor({ state: 'visible', timeout: timeoutMs });
-    if ((await tab.getAttribute('aria-selected')) !== 'true') {
-        await tab.click();
+
+    const wsSettingsId = WORKSPACE_SETTINGS_IDS[key];
+    if (wsSettingsId && (await tab.count()) === 0) {
+        const card = await openExtensionSettingsCard(page, wsSettingsId, { timeoutMs });
+        const openLinkBtn = card.locator('.lss-links button').first();
+        await expect(openLinkBtn).toBeVisible({ timeout: timeoutMs });
+        await openLinkBtn.click();
+    } else {
+        await tab.waitFor({ state: 'visible', timeout: timeoutMs });
+        if ((await tab.getAttribute('aria-selected')) !== 'true') {
+            await tab.click();
+        }
+        await page.waitForFunction(
+            ({ source, flags }) => {
+                const tabs = Array.from(document.querySelectorAll('.wbench .wb-rail .wb-tab'));
+                const re = new RegExp(source, flags);
+                return tabs.some((el) => {
+                    const label = (el.querySelector('.wb-tab-label')?.textContent || el.textContent || '').trim();
+                    return re.test(label) && el.getAttribute('aria-selected') === 'true';
+                });
+            },
+            { source: pattern.source, flags: pattern.flags },
+            { timeout: timeoutMs },
+        );
     }
-    await page.waitForFunction(
-        ({ source, flags }) => {
-            const tabs = Array.from(document.querySelectorAll('.wbench .wb-rail .wb-tab'));
-            const re = new RegExp(source, flags);
-            return tabs.some((el) => {
-                const label = (el.querySelector('.wb-tab-label')?.textContent || el.textContent || '').trim();
-                return re.test(label) && el.getAttribute('aria-selected') === 'true';
-            });
-        },
-        { source: pattern.source, flags: pattern.flags },
-        { timeout: timeoutMs },
-    );
+
     if (key === 'ws:memory' || key === 'memory') {
         await win.locator('.mlens').first().waitFor({ state: 'visible', timeout: timeoutMs });
     } else if (key === 'ws:orch' || key === 'orch') {
         await win.locator('.olens').first().waitFor({ state: 'visible', timeout: timeoutMs });
+    } else if (key === 'ws:sd' || key === 'sd') {
+        await win.locator('.sdlens').first().waitFor({ state: 'visible', timeout: timeoutMs });
     }
     return win;
 }
 
 export async function selectWorkbenchTab(page, tabId, opts = {}) {
     return switchWorkbenchTab(page, tabId, opts);
+}
+
+/**
+ * Open Workbench -> Extensions (`plugins` tab) and expand the settings-schema
+ * card for `settingsId` (e.g. `'tts'`, `'stable-diffusion'`, `'search-tools'`,
+ * `'character-editor-assistant'`, `'completion-preset-assistant'`,
+ * `'memory-graph'`, `'orchestrator'`).
+ */
+export async function openExtensionSettingsCard(page, settingsId, { timeoutMs = 15_000 } = {}) {
+    const win = await switchWorkbenchTab(page, 'plugins', { timeoutMs });
+    const card = win.locator(`details.wb-ps-card[data-settings-id="${settingsId}"]`).first();
+    await card.waitFor({ state: 'visible', timeout: timeoutMs });
+    if ((await card.getAttribute('open')) === null) {
+        await card.locator('> summary.wb-ps-head').click();
+    }
+    await card.locator('.wb-ps-body .lss-root').first().waitFor({ state: 'visible', timeout: timeoutMs });
+    return card;
+}
+
+/**
+ * Ensure a collapsible `.lss-group[data-group-id="<groupId>"]` inside a
+ * Workbench settings-schema card is expanded.
+ */
+export async function ensureSettingsGroupOpen(card, groupId, { timeoutMs = 10_000 } = {}) {
+    const group = card.locator(`.lss-group[data-group-id="${groupId}"]`).first();
+    await group.waitFor({ state: 'visible', timeout: timeoutMs });
+    const isDetails = await group.evaluate((el) => el.tagName === 'DETAILS');
+    if (isDetails && (await group.getAttribute('open')) === null) {
+        await group.locator('> summary.lss-group-head').click();
+        await expect(group).toHaveAttribute('open', '', { timeout: timeoutMs });
+    }
+    return group;
+}
+
+/**
+ * Locate the master toggle switch (`button[role="switch"]`) inside a
+ * Workbench settings-schema card.
+ */
+export function getExtensionSettingMasterSwitch(card) {
+    return card.locator('.lss-master button[role="switch"]').first();
+}
+
+/**
+ * Set the master switch of a Workbench settings-schema card to `desired`.
+ */
+export async function setExtensionSettingMaster(card, desired) {
+    const sw = getExtensionSettingMasterSwitch(card);
+    await setToggleState(sw, desired);
+    return sw;
+}
+
+/**
+ * Locate `.lss-field[data-field-key="<fieldKey>"]` inside a settings-schema
+ * card, automatically expanding its enclosing collapsible group if needed.
+ */
+export async function getExtensionSettingField(card, fieldKey, { groupId = null, timeoutMs = 10_000 } = {}) {
+    if (groupId) {
+        await ensureSettingsGroupOpen(card, groupId, { timeoutMs });
+    }
+    const field = card.locator(`.lss-field[data-field-key="${fieldKey}"]`).first();
+    await field.waitFor({ state: 'attached', timeout: timeoutMs });
+    const collapsedGroups = field.locator('xpath=ancestor::details[contains(concat(" ", normalize-space(@class), " "), " lss-group ") and not(@open)]');
+    for (const grp of await collapsedGroups.all()) {
+        await grp.locator('> summary.lss-group-head').click();
+        await expect(grp).toHaveAttribute('open', '', { timeout: timeoutMs });
+    }
+    await field.waitFor({ state: 'visible', timeout: timeoutMs });
+    return field;
+}
+
+/**
+ * Drive a settings-schema field inside a Workbench extension settings card via
+ * genuine DOM events (switch click, selectOption, fill + Tab, or segment click).
+ */
+export async function setExtensionSettingField(card, fieldKey, value, { groupId = null, timeoutMs = 10_000 } = {}) {
+    const field = await getExtensionSettingField(card, fieldKey, { groupId, timeoutMs });
+    const cls = (await field.getAttribute('class')) || '';
+    if (/\blss-type-toggle\b/.test(cls)) {
+        const sw = field.locator('button[role="switch"]').first();
+        await setToggleState(sw, Boolean(value));
+        return sw;
+    }
+    if (/\blss-type-(select|preset-ref|connection-profile)\b/.test(cls)) {
+        const sel = field.locator('select').first();
+        await expect(sel).toBeVisible({ timeout: timeoutMs });
+        if (value && typeof value === 'object') {
+            await sel.selectOption(value);
+        } else {
+            await sel.selectOption(String(value ?? ''));
+        }
+        return sel;
+    }
+    if (/\blss-type-(number|slider)\b/.test(cls)) {
+        const num = field.locator('input[type="number"]').first();
+        await expect(num).toBeVisible({ timeout: timeoutMs });
+        await num.fill(String(value));
+        await num.press('Tab');
+        return num;
+    }
+    if (/\blss-type-(text|textarea)\b/.test(cls)) {
+        const input = field.locator('input, textarea').first();
+        await expect(input).toBeVisible({ timeout: timeoutMs });
+        await input.fill(String(value ?? ''));
+        await input.press('Tab');
+        return input;
+    }
+    if (/\blss-type-segment\b/.test(cls)) {
+        const btn = field.locator('.lw-seg-btn').filter({ hasText: value instanceof RegExp ? value : new RegExp(`^${String(value)}$`, 'i') }).first();
+        await expect(btn).toBeVisible({ timeout: timeoutMs });
+        if ((await btn.getAttribute('aria-pressed')) !== 'true') {
+            await btn.click();
+        }
+        return btn;
+    }
+    throw new Error(`Unsupported settings-schema field type for key "${fieldKey}": ${cls}`);
+}
+
+/**
+ * Click a footer link button (`.lss-links button`) inside a settings-schema card.
+ */
+export async function clickExtensionSettingLink(card, labelPattern, { timeoutMs = 10_000 } = {}) {
+    const btn = card.locator('.lss-links button').filter({ hasText: labelPattern }).first();
+    await btn.scrollIntoViewIfNeeded();
+    await expect(btn).toBeVisible({ timeout: timeoutMs });
+    await btn.click();
+    return btn;
+}
+
+/**
+ * Click an action button field inside a settings-schema card.
+ */
+export async function clickExtensionSettingButton(card, labelPattern, { groupId = null, timeoutMs = 10_000 } = {}) {
+    if (groupId) {
+        await ensureSettingsGroupOpen(card, groupId, { timeoutMs });
+    }
+    const btn = card.locator('.lss-type-button button, .lss-custom button').filter({ hasText: labelPattern }).first();
+    await btn.scrollIntoViewIfNeeded();
+    await expect(btn).toBeVisible({ timeout: timeoutMs });
+    await btn.click();
+    return btn;
+}
+
+/**
+ * Open CardApp Studio through Character Editor Assistant's Workbench settings card
+ * and fold Workbench so the Studio workspace is unobstructed.
+ */
+export async function openCardAppStudio(page, { timeoutMs = 20_000 } = {}) {
+    const ceaCard = await openExtensionSettingsCard(page, 'character-editor-assistant', { timeoutMs });
+    await clickExtensionSettingLink(ceaCard, /CardApp Studio/i, { timeoutMs });
+    await page.locator('[data-studio-input], [data-studio-code]').first().waitFor({ state: 'visible', timeout: timeoutMs });
+    await closeWorkbench(page);
 }
 
 /**
@@ -241,7 +517,14 @@ export async function selectIterateTarget(page, targetId, { timeoutMs = 15_000 }
     const pattern = TARGET_LABELS[normalized];
     if (!pattern) throw new Error(`unknown iterate target: ${targetId}`);
     const win = workbenchWindow(page);
-    const seg = win.locator('.wb-ws-seg .lw-seg-btn').filter({ hasText: pattern }).first();
+    let seg = win.locator('.wb-ws-seg .lw-seg-btn').filter({ hasText: pattern }).first();
+    const settingsId = ITERATE_TARGET_SETTINGS_IDS[normalized];
+    if (settingsId && (await seg.count()) === 0) {
+        const card = await openExtensionSettingsCard(page, settingsId, { timeoutMs });
+        await setExtensionSettingMaster(card, true);
+        await switchWorkbenchTab(page, 'ai', { timeoutMs });
+        seg = win.locator('.wb-ws-seg .lw-seg-btn').filter({ hasText: pattern }).first();
+    }
     await seg.waitFor({ state: 'visible', timeout: timeoutMs });
     if ((await seg.getAttribute('aria-pressed')) !== 'true') {
         await seg.click();
@@ -313,16 +596,12 @@ export async function openWorkbenchIterate(page, targetName, {
     newSession = false,
     includeLatestReply,
     autoApply,
-    via = 'pill',
+    via = 'auto',
     timeoutMs = 20_000,
 } = {}) {
     const target = normalizeWorkbenchTarget(targetName);
     const win = await openWorkbench(page, { via, timeoutMs });
-    if (via !== 'cpa-button' && via !== 'cea-button') {
-        await switchWorkbenchTab(page, 'ai', { timeoutMs });
-    } else {
-        await switchWorkbenchTab(page, 'ai', { timeoutMs });
-    }
+    await switchWorkbenchTab(page, 'ai', { timeoutMs });
     await selectIterateTarget(page, target, { timeoutMs });
     if (scope) {
         await selectIterateScope(page, scope, { timeoutMs });

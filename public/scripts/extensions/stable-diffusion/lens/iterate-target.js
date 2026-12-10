@@ -6,7 +6,7 @@ import {
     isLorebookReadTool,
     runLorebookReadTool,
 } from '../../../iteration-library/tools/lorebook-reads.js';
-import { SourceError } from '../../../workbench/model/errors.js';
+import { SourceError } from '../../../lens-shared/model/errors.js';
 import {
     clone,
     commitFields,
@@ -14,8 +14,8 @@ import {
     fieldPlan,
     same,
     saveSettingsChecked,
-} from '../../../workbench/model/patch.js';
-import { diffUnits } from '../../../workbench/model/units.js';
+} from '../../../lens-shared/model/patch.js';
+import { diffUnits } from '../../../lens-shared/model/units.js';
 import {
     CHARACTER_PROFILES_NAMESPACE,
     CHARACTER_PROFILES_VERSION,

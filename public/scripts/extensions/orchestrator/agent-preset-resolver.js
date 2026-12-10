@@ -2,31 +2,91 @@
 // Copyright (C) 2026 FunnyCups
 
 import {
+    BUILTIN_PRESET_IDS,
     BUILTIN_PRESET_REFS,
     CURRENT_PRESET_SENTINEL,
     isAnyBuiltinPresetRefSyntax,
     isBuiltinPresetRef,
     isCurrentPresetSentinel,
+    resolvePluginPresetRef,
 } from '../../lib/builtin-presets.js';
 
 /**
- * Pure card-first preset-name resolution helper for the orchestrator.
+ * 统一封装 `context.resolveTaskAi`（同时兼容未注入 helper 的纯单测环境）：
+ *   - `role === 'main'`：仅采用节点显式配置（或可选插件级覆写），留空沿用主聊天高智商模型与主预设；
+ *   - `role === 'auxiliary'`：按「节点显式 → 编排插件默认 → 额外回退 → 全局后台打杂模型/预设 → 内置干净虚拟预设」
+ *     逐层回退，避免非主笔任务留空时吞入主 RP 破限预设。
  *
- * Extracted so director-runtime / director-tools / agent-resolution can
- * share one implementation of "look up an explicit preset name against
- * the active card first, then fall back to a settings-configured
- * default". Prior to this module those three sites carried three
- * different copies (director's two copies did a raw string fallback
- * with NO card lookup, silently ignoring embedded presets — the
- * orchestrator's card-first binding rule was violated for director
- * agents).
+ * @param {object|null|undefined} ctx
+ * @param {object} [params]
+ * @returns {{apiPresetName: string, llmPresetName: string, connectionSource?: string, presetSource?: string}}
+ */
+export function resolveOrchestratorTaskAi(ctx, {
+    role = 'auxiliary',
+    mode = '',
+    ownConnection = '',
+    ownPreset = '',
+    pluginConnection = '',
+    pluginPreset = '',
+    fallbackConnection = '',
+    fallbackPreset = '',
+} = {}) {
+    const normalizedMode = String(mode || '').trim();
+    const defaultBuiltinId = normalizedMode === 'director'
+        ? BUILTIN_PRESET_IDS.agentDirector
+        : BUILTIN_PRESET_IDS.pluginOnly;
+    if (typeof ctx?.resolveTaskAi === 'function') {
+        return ctx.resolveTaskAi({
+            role,
+            ownConnection,
+            ownPreset,
+            pluginConnection,
+            pluginPreset,
+            fallbackConnection,
+            fallbackPreset,
+            defaultBuiltin: role === 'main'
+                ? (normalizedMode === 'director' ? BUILTIN_PRESET_IDS.agentDirector : undefined)
+                : defaultBuiltinId,
+        });
+    }
+    const ownConn = String(ownConnection || '').trim();
+    const ownPre = String(ownPreset || '').trim();
+    const plugConn = String(pluginConnection || '').trim();
+    const plugPre = String(pluginPreset || '').trim();
+    const fbConn = String(fallbackConnection || '').trim();
+    const fbPre = String(fallbackPreset || '').trim();
+    const normalizePre = (raw) => (isCurrentPresetSentinel(raw)
+        ? ''
+        : resolvePluginPresetRef(raw, { defaultBuiltin: defaultBuiltinId }));
+    if (role === 'main') {
+        const chosenPre = ownPre || plugPre;
+        return {
+            apiPresetName: ownConn || plugConn || '',
+            llmPresetName: chosenPre
+                ? normalizePre(chosenPre)
+                : (normalizedMode === 'director' ? BUILTIN_PRESET_REFS.agentDirector : ''),
+            connectionSource: ownConn ? 'own' : (plugConn ? 'plugin' : 'current'),
+            presetSource: ownPre ? 'own' : (plugPre ? 'plugin' : (normalizedMode === 'director' ? 'builtin' : 'current')),
+        };
+    }
+    const cm = ctx?.getExtensionApi?.('connection-manager')?.getState?.();
+    const auxConn = String(cm?.auxiliaryProfile || '').trim();
+    const auxPre = String(cm?.auxiliaryPreset || '').trim();
+    const chosenAuxPre = ownPre || plugPre || fbPre || auxPre;
+    return {
+        apiPresetName: ownConn || plugConn || fbConn || auxConn || '',
+        llmPresetName: chosenAuxPre ? normalizePre(chosenAuxPre) : getOrchestratorDefaultBuiltinRef(normalizedMode),
+        connectionSource: ownConn ? 'own' : (plugConn ? 'plugin' : (fbConn ? 'fallback' : (auxConn ? 'auxiliary' : 'current'))),
+        presetSource: ownPre ? 'own' : (plugPre ? 'plugin' : (fbPre ? 'fallback' : (auxPre ? 'auxiliary' : 'builtin'))),
+    };
+}
+
+/**
+ * 编排器纯函数：按「内置预设/哨兵 → 角色卡内嵌预设 → 本地全局预设」顺序解析预设名。
  *
- * The helper is intentionally kept free of `st-context.js` /
- * `/scripts/character/presets.js` imports so it stays Jest-clean.
- * Consumers inject `resolveByName` (normally
- * `Luker.getContext().character.presets.resolveByName`) and the target
- * `character` themselves; adapter/executor lift pattern per
- * feedback_adapter_executor_lift_pattern.
+ * 本模块保持零 `st-context.js` / DOM 依赖，便于 Jest 单测直接导入。
+ * 调用方自行注入 `resolveByName`（通常为 `Luker.getContext().character.presets.resolveByName`）
+ * 与目标 `character`。
  *
  * Return shape mirrors `resolveCharacterBoundPresetByName`:
  *   - Built-in ref (`luker:builtin:plugin-only` / `agent-director`)
@@ -44,19 +104,9 @@ import {
  *
  * @param {object} params
  * @param {string|null|undefined} params.explicitName
- *        Name pulled from the agent's own `apiPresetName` /
- *        `promptPresetName` field. Falsy values are treated as absent.
  * @param {string|null|undefined} params.fallbackName
- *        Name pulled from `settings.llmNodeApiPresetName` /
- *        `settings.llmNodePresetName`. Falsy values are treated as absent.
  * @param {object|null|undefined} params.character
- *        The active character object (proxy-wrapped
- *        `ctx.characters[ctx.characterId]`). When null the card branch is
- *        skipped and only the global branch of `resolveByName` can hit.
  * @param {(character: object, name: string) => ({origin: 'card'|'global', name: string, preset: object}|null)|null|undefined} params.resolveByName
- *        Card-first resolver, normally
- *        `ctx.character.presets.resolveByName`. Injected rather than
- *        imported so the module stays Jest-clean.
  * @returns {{name: string, preset: object|null, origin: 'card'|'global'|'builtin'|'current'|null} | null}
  */
 export function resolveCardFirstPresetName({

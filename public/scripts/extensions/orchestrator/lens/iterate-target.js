@@ -8,7 +8,7 @@
 //   - skill-author proposals + policy-binding / extraction helpers
 //   - custom-tool-author proposals + compile validation + dry-run
 //   - character-scope reset controls (reset_to_blank / reset_to_global)
-//   - unbounded tool-call execution driven by workbench/model/iterate.js
+//   - unbounded tool-call execution driven by the workbench extension iterate runner
 
 import { h, put } from '../../../lens-shared/util.js';
 import { formatPluginPresetDisplayName } from '../../../lens-shared/preset-selectors.js';
@@ -34,7 +34,7 @@ import {
     commitApprovedSkillProposal,
 } from '../../../iteration-library/tools/skill-iter-studio.js';
 import { skillAuthor, lorebookWrite, customToolAuthor } from '../../../iteration-library/proposal-bus/index.js';
-import { SourceError } from '../../../workbench/model/errors.js';
+import { SourceError } from '../../../lens-shared/model/errors.js';
 import {
     conflictsLeftAlone,
     fieldPlan,
@@ -42,7 +42,7 @@ import {
     requireApplied,
     reverseOps,
     saveSettingsChecked,
-} from '../../../workbench/model/patch.js';
+} from '../../../lens-shared/model/patch.js';
 import {
     CUSTOM_TOOL_ITER_STUDIO_TOOL_NAMES,
     isCustomToolIterStudioTool,

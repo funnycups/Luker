@@ -9,12 +9,13 @@ import { fileURLToPath } from 'node:url';
 import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../../public/scripts/lib/builtin-presets.js';
-import { registerWorkbenchLocaleData } from '../../public/scripts/workbench/locale-data.js';
-import { createSettingsPage } from '../../public/scripts/workbench/pages/settings.js';
+import { registerLensSharedLocaleData } from '../../public/scripts/lens-shared/locale-data.js';
+import { registerWorkbenchLocaleData } from '../../public/scripts/extensions/workbench/locale-data.js';
+import { createSettingsPage } from '../../public/scripts/extensions/workbench/pages/settings.js';
 import {
     buildWorkbenchAiSummary,
     buildWorkbenchQaSummary,
-} from '../../public/scripts/workbench/model/behavior-summary-models.js';
+} from '../../public/scripts/extensions/workbench/model/behavior-summary-models.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const CORE_LOCALES = {
@@ -92,6 +93,9 @@ function installLocale(locale) {
         'zh-cn': { ...CORE_LOCALES['zh-cn'] },
         'zh-tw': { ...CORE_LOCALES['zh-tw'] },
     };
+    registerLensSharedLocaleData((loc, data) => {
+        tables[loc] = { ...(tables[loc] || {}), ...data };
+    });
     registerWorkbenchLocaleData((loc, data) => {
         tables[loc] = { ...(tables[loc] || {}), ...data };
     });
@@ -99,6 +103,26 @@ function installLocale(locale) {
         getContext: () => ({
             getCurrentLocale: () => locale,
             translate: (text) => (locale === 'en' ? text : (tables[locale]?.[text] ?? text)),
+            createScopedI18n: (scopedTables) => {
+                const translate = (text, key = null) => {
+                    const cur = globalThis.Luker?.getContext?.()?.getCurrentLocale?.() || 'en';
+                    if (cur === 'en') return String(text ?? '');
+                    const lookupKey = key || text;
+                    const own = scopedTables?.[cur] && Object.hasOwn(scopedTables[cur], lookupKey) ? scopedTables[cur][lookupKey] : '';
+                    if (own) return own;
+                    return globalThis.Luker?.getContext?.()?.translate?.(text) ?? String(text ?? '');
+                };
+                const format = (template, ...values) => translate(template).replace(/\$\{(\d+)\}/g, (m, i) => (Number(i) < values.length ? String(values[Number(i)] ?? '') : m));
+                const t = (strings, ...values) => {
+                    const key = strings.reduce((r, s, i) => r + s + (values[i] !== undefined ? `\${${i}}` : ''), '');
+                    return translate(key).replace(/\$\{(\d+)\}/g, (_m, i) => String(values[Number(i)] ?? ''));
+                };
+                const has = (k) => {
+                    const cur = globalThis.Luker?.getContext?.()?.getCurrentLocale?.() || 'en';
+                    return Boolean(scopedTables?.[cur] && Object.hasOwn(scopedTables[cur], k) && scopedTables[cur][k]);
+                };
+                return Object.freeze({ t, translate, format, has });
+            },
         }),
     };
 }

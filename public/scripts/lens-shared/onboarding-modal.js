@@ -7,7 +7,7 @@
 import { h } from './util.js';
 import { button, iconButton, sharedIcon } from './ui.js';
 import { fitToViewport } from './viewport.js';
-import { loadPrefs } from '../workbench/prefs.js';
+import { loadPrefs } from './prefs.js';
 
 const TOKENS_CSS_ID = 'luker-lens-shared-tokens-css';
 const ONBOARDING_MODAL_CSS_ID = 'luker-lens-shared-onboarding-modal-css';

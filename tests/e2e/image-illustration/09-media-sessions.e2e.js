@@ -4,11 +4,16 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
-import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { awaitMainUI, closeAnyOpenTopSettingsDrawer, fillTopmostPopupAndAccept, openExtensionsDrawer, openInlineDrawer } from '../_lib/page.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
-import { selectWorkbenchTab } from '../_lib/ui-workbench.js';
+import {
+    closeWorkbench,
+    openExtensionSettingsCard,
+    selectWorkbenchTab,
+    setExtensionSettingField,
+    setExtensionSettingMaster,
+} from '../_lib/ui-workbench.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 const SAMPLE_PNG_PATH = resolve(REPO_ROOT, 'default/content/default_Seraphina.png');
@@ -89,21 +94,18 @@ async function configureConnectionAndComfy(page, { visualInspection = false } = 
     await page.locator('#sd_height_value').fill('256');
     await page.locator('#sd_height_value').dispatchEvent('input');
 
-    await openInlineDrawer(page, 'sd_illustration_container');
-    await page.locator('#sd_illustration_enabled').uncheck();
-    const connection = page.locator('#sd_illustration_exploration_api_preset');
-    if (!(await connection.isVisible())) {
-        await connection.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " inline-drawer ")][1]')
-            .locator('> .inline-drawer-toggle').click();
-    }
-    await connection.selectOption({ label: profileName });
-    await selectGroupedPresetOption(page, page.locator('#sd_illustration_exploration_llm_preset'), { label: completionPreset });
-    await page.locator('#sd_illustration_visual_inspection').setChecked(visualInspection);
+    await closeAnyOpenTopSettingsDrawer(page);
+
+    const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+    await setExtensionSettingMaster(sdCard, false);
+    await setExtensionSettingField(sdCard, 'preset.explorationLlm.apiPresetName', { label: profileName }, { groupId: 'profile-agent' });
+    await setExtensionSettingField(sdCard, 'preset.explorationLlm.llmPresetName', { label: completionPreset }, { groupId: 'profile-agent' });
+    await setExtensionSettingField(sdCard, 'preset.visualInspection', visualInspection, { groupId: 'profile-agent' });
     await expect.poll(() => {
         const settings = readIllustrationSettings();
         return settings.presets.find(preset => preset.id === settings.currentPresetId).explorationLlm;
     }).toEqual({ apiPresetName: profileName, llmPresetName: completionPreset });
-    await closeAnyOpenTopSettingsDrawer(page);
+    await closeWorkbench(page);
 }
 
 async function openBuilderDialog(page) {

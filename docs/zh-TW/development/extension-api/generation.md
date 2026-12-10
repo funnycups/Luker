@@ -310,6 +310,47 @@ type StreamChunk =
 
 直接 `await result` 也是合法的。在任何消費方掛接之前到達的增量會被丟棄（不為延遲消費快取），但內部累加器仍會構造出完整的終態 `result`。當你只想取得回應形態、不需要逐 token 渲染時使用此模式。
 
+### resolveTaskAi
+
+依 Luker 統一回退鏈路解析擴充套件 LLM 任務實際使用的連線設定檔（`apiPresetName`）與提示詞預設（`llmPresetName`），擴充套件無需直接讀取 `extensionSettings.connectionManager`。
+
+```ts
+context.resolveTaskAi(options?: {
+    role?: 'auxiliary' | 'main';     // 預設：'auxiliary'
+    ownConnection?: string;
+    ownPreset?: string;
+    pluginConnection?: string;
+    pluginPreset?: string;
+    fallbackConnection?: string;
+    fallbackPreset?: string;
+    defaultBuiltin?: string;
+}): {
+    apiPresetName: string;
+    llmPresetName: string;
+    connectionSource: 'own' | 'plugin' | 'fallback' | 'global' | 'main';
+    presetSource: 'own' | 'plugin' | 'fallback' | 'global' | 'builtin' | 'main';
+}
+```
+
+- **`role: 'auxiliary'`（預設）** —— 適用於背景輔助任務（記憶圖擷取、網路搜尋、AI 迭代等）：
+  - 連線依「單任務覆寫 `ownConnection` → 擴充套件預設 `pluginConnection` → 回退項 `fallbackConnection` → 全域背景輔助模型（`connectionManager.auxiliaryProfile`）→ 目前主對話連線（`''`，`connectionSource: 'main'`）」依序解析。
+  - 預設依「單任務覆寫 `ownPreset` → 擴充套件預設 `pluginPreset` → 回退項 `fallbackPreset` → 全域背景預設覆寫（`connectionManager.auxiliaryPreset`）→ 官方內建乾淨預設（`defaultBuiltin` 或 `plugin-only`）」依序解析，避免背景任務留空時誤用主對話 RP 預設。
+- **`role: 'main'`** —— 適用於主筆或導演任務：
+  - 連線依「`ownConnection` → `pluginConnection` → 目前主對話連線」解析，不繼承全域背景輔助模型。
+  - 預設依「`ownPreset` → `pluginPreset` → `defaultBuiltin`（若指定）或目前主對話預設（`''`）」解析。
+
+```js
+const ctx = Luker.getContext();
+const { apiPresetName, llmPresetName } = ctx.resolveTaskAi({
+    role: 'auxiliary',
+    ownConnection: settings.recallApiPresetName,
+    ownPreset: settings.recallPresetName,
+    pluginConnection: settings.defaultApiPresetName,
+    pluginPreset: settings.defaultPresetName,
+});
+const result = await ctx.generateTask({ apiPresetName, llmPresetName, taskMessages });
+```
+
 ### 後台活動保護
 
 `generateTask` 與 `generateTaskStream` 均接受 `activity` 選項，預設為 `true`：

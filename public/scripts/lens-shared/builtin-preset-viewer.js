@@ -8,8 +8,9 @@ import {
     getBuiltinPresetMeta,
 } from '../lib/builtin-presets.js';
 import { escapeHtml } from '../lib/html-escape.js';
-import { loadPrefs } from '../workbench/prefs.js';
+import { loadPrefs } from './prefs.js';
 import { h } from './util.js';
+import { getWorkbenchApi } from './workbench-api.js';
 
 const TOKENS_CSS_ID = 'luker-lens-shared-tokens-css';
 const VIEWER_CSS_ID = 'luker-lens-shared-builtin-preset-viewer-css';
@@ -333,7 +334,8 @@ export async function openBuiltinPresetViewer(refOrId, opts = {}) {
     }
 
     const context = opts?.context ?? defaultContext();
-    const workbench = opts?.workbench ?? context?.workbench;
+    // an explicitly passed Workbench API wins; otherwise the one the context publishes
+    const workbench = opts?.workbench ?? getWorkbenchApi(context);
     const fetchImpl = opts?.fetchImpl ?? globalThis.fetch;
     const translate = opts?.translate ?? context?.translate ?? null;
     const deriveMode = String(opts?.deriveMode || '').trim() || meta.defaultDeriveMode;
@@ -342,12 +344,20 @@ export async function openBuiltinPresetViewer(refOrId, opts = {}) {
 
     const presetDoc = await ensureBuiltinPresetLoaded(meta.ref, { fetchImpl });
     const model = extractPresetViewerModel(presetDoc);
-    const { Popup, POPUP_TYPE, POPUP_RESULT } = await import('../popup.js');
+    const fallbackCtx = defaultContext();
+    const liveCtx = context ?? fallbackCtx;
+    const Popup = opts?.Popup ?? liveCtx?.Popup ?? fallbackCtx?.Popup;
+    const POPUP_TYPE = opts?.POPUP_TYPE ?? liveCtx?.POPUP_TYPE ?? fallbackCtx?.POPUP_TYPE;
+    const POPUP_RESULT = opts?.POPUP_RESULT ?? liveCtx?.POPUP_RESULT ?? fallbackCtx?.POPUP_RESULT;
+    if (typeof Popup !== 'function' || !POPUP_TYPE || !POPUP_RESULT) {
+        throw new Error('Popup API is unavailable on Luker context.');
+    }
     ensureBuiltinPresetViewerStyles(globalThis.document);
 
     const contentEl = buildViewerContent(meta, model, { i18n, i18nFormat });
     let copying = false;
     let pendingActionError = null;
+    const hasWorkbench = typeof workbench?.open === 'function';
 
     const viewerPopup = new Popup(contentEl, POPUP_TYPE.TEXT, '', {
         large: true,
@@ -358,10 +368,12 @@ export async function openBuiltinPresetViewer(refOrId, opts = {}) {
         cancelButton: false,
         defaultResult: POPUP_RESULT.AFFIRMATIVE,
         customButtons: [
-            {
-                text: i18n('Open as reference in Preset Workbench'),
-                result: POPUP_RESULT.CUSTOM1,
-            },
+            ...(hasWorkbench
+                ? [{
+                    text: i18n('Open as reference in Preset Workbench'),
+                    result: POPUP_RESULT.CUSTOM1,
+                }]
+                : []),
             {
                 text: i18n('Copy to my presets (editable)'),
                 action: async () => {

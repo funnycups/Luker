@@ -4,6 +4,7 @@
  * the prompt and the generated image (or the failure reason).
  */
 import { createRunStore, createRunPanel } from '/scripts/run-panel/index.js';
+import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 
 export const IMAGE_ACTIVITY_MODE = 'image';
 
@@ -255,11 +256,11 @@ export function attachImageActivityDock(store, context = globalThis.Luker?.getCo
             };
         },
         onInspect: (runKey) => {
-            void context?.workbench?.open?.({ ws: 'sd', subview: 'run', runKey });
+            void getWorkbenchApi(context)?.open?.({ ws: 'sd', subview: 'run', runKey });
         },
         onDiagnose: (runKey) => {
             const draft = buildSdDiagnoseDraft(runKey, context);
-            void context?.workbench?.open?.({ page: 'ai', ws: 'sd', draft });
+            void getWorkbenchApi(context)?.open?.({ page: 'ai', ws: 'sd', draft });
         },
     });
     return true;

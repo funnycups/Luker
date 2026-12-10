@@ -13,6 +13,7 @@ import { createIllustrationPipeline } from '../public/scripts/extensions/stable-
 import { runIllustrationAgent } from '../public/scripts/extensions/stable-diffusion/illustration/agent.js';
 import { createSandboxProfileStore } from '../public/scripts/extensions/stable-diffusion/lens/simulation-sandbox.js';
 import { attachImageActivityDock } from '../public/scripts/extensions/stable-diffusion/activity.js';
+import { attachWorkbench } from './_wb-ctx.js';
 
 function createMemoryGlobalStateContext(extra = {}) {
     const namespaces = new Map();
@@ -1009,12 +1010,12 @@ describe('attachImageActivityDock shared Run Dock integration', () => {
         const attachDock = jest.fn();
         const openWorkbench = jest.fn();
         const fakeStore = { subscribe: jest.fn(), getCurrentRun: () => null };
-        const fakeContext = {
+        const fakeContext = attachWorkbench({
             chatId: 'chat_42',
             name2: 'Lyra',
             runPanel: { attachDock },
             workbench: { open: openWorkbench },
-        };
+        });
 
         attachImageActivityDock(fakeStore, fakeContext);
 

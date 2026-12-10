@@ -39,6 +39,7 @@ import {
     openPresetDerivation,
 } from './lens-shared/preset-examples.js';
 import { t, translate } from './i18n.js';
+import { getWorkbenchApi } from './lens-shared/workbench-api.js';
 
 function isAbortLikeError(error, signal) {
     if (signal?.aborted) return true;
@@ -424,6 +425,12 @@ function syncFormValues(form, context, powerUser, { skipElement = null } = {}) {
     if (form.promptTextarea && form.promptTextarea !== skipElement) {
         form.promptTextarea.value = getEffectiveImpersonationPrompt(settings);
     }
+    if (form.deriveButton) {
+        const wbAvailable = typeof getWorkbenchApi(context)?.open === 'function';
+        form.deriveButton.hidden = !wbAvailable;
+        form.deriveButton.disabled = !wbAvailable;
+        form.deriveButton.style.display = wbAvailable ? '' : 'none';
+    }
 }
 
 function syncAllMountedForms(context, powerUser, { skipElement = null } = {}) {
@@ -543,9 +550,11 @@ function bindImpersonateForm(form, { getContextFn, powerUser, saveSettingsDeboun
         form.deriveButton.addEventListener('click', async () => {
             try {
                 const liveContext = getContextFn();
+                const workbench = getWorkbenchApi(liveContext);
+                if (typeof workbench?.open !== 'function') return;
                 await openPresetDerivation('jailbreak-only', {
                     referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
-                    workbench: liveContext?.workbench,
+                    workbench,
                 });
             } catch (err) {
                 if (typeof globalThis.toastr !== 'undefined') {

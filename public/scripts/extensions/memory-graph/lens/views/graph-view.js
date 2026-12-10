@@ -306,9 +306,27 @@ export function createGraphView(app) {
 
             if (!sub.nodes.length) {
                 overlay.hidden = false;
-                put(clear(overlay), model.nodes.size
-                    ? emptyState('filter', i18n('No nodes match the current filters.'), '', isDefaultFilters(state.filters) ? null : button(i18n('Reset filters'), () => app.resetFilters(), { iconName: 'refresh' }))
-                    : emptyState('graph', i18n('This chat has no memory nodes yet.'), i18n('The memory graph extracts them automatically as the conversation goes on.')));
+                if (model.nodes.size) {
+                    put(clear(overlay), emptyState('filter', i18n('No nodes match the current filters.'), '', isDefaultFilters(state.filters) ? null : button(i18n('Reset filters'), () => app.resetFilters(), { iconName: 'refresh' })));
+                } else {
+                    // 空图谱时区分“未启用”与“已启用待提取”，直接提供一键开启/补抽/去设置引导按钮
+                    const enabled = app.isMemoryEnabled ? app.isMemoryEnabled() : true;
+                    const emptyActions = h('div', { class: 'ml-empty-actions' },
+                        !enabled
+                            ? button(i18n('Enable Memory Graph now'), () => app.enableMemory?.(), { iconName: 'check', className: 'ml-btn-primary' })
+                            : (app.canFillChat?.()
+                                ? button(i18n('Fill current chat'), () => { void app.fillCurrentChat?.(); }, { iconName: 'sparkle', className: 'ml-btn-primary' })
+                                : null),
+                        button(i18n('Open settings'), () => app.setState({ view: 'settings' }), { iconName: 'gear', className: 'ml-btn-ghost' }));
+                    put(clear(overlay), emptyState(
+                        'graph',
+                        !enabled ? i18n('Memory Graph is not enabled yet.') : i18n('This chat has no memory nodes yet.'),
+                        !enabled
+                            ? i18n('Enable it to automatically remember key characters, events, and plot threads.')
+                            : i18n('The memory graph extracts them automatically as the conversation goes on, or you can fill existing messages now.'),
+                        emptyActions,
+                    ));
+                }
                 if (cy) cy.elements().remove();
                 lastSignature = '';
                 if (token === renderToken) pendingLocateId = '';

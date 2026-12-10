@@ -5,7 +5,7 @@
  * Internal default configuration table for the Character Editor Assistant extension.
  */
 
-import { DEFAULT_CARD_SYSTEM_PROMPT as DEFAULT_EDITOR_ITERATION_SYSTEM_PROMPT } from '../../workbench/targets/card-prompts.js';
+import { DEFAULT_CARD_SYSTEM_PROMPT as DEFAULT_EDITOR_ITERATION_SYSTEM_PROMPT } from '../../lens-shared/targets/card-prompts.js';
 import { MODULE_NAME } from './constants.js';
 
 export { MODULE_NAME, DEFAULT_EDITOR_ITERATION_SYSTEM_PROMPT };

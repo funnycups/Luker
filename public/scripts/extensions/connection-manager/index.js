@@ -27,7 +27,7 @@ import { clampMaxRetries, formatRetryStatusWhitelist, parseRetryStatusWhitelist 
 import { clampRequestTimeout } from './request-timeout.js';
 import { normalizeNetworkProxyUrl } from './network-proxy.js';
 import { clampAutoContinueMaxAttempts } from './auto-continue-truncated.js';
-import { resolveChatSourceFromApiAlias } from './profile-resolver.js';
+import { resolveChatSourceFromApiAlias, getChatCompletionConnectionProfiles } from './profile-resolver.js';
 import {
     ALLOW_EMPTY,
     CC_COMMANDS,
@@ -42,8 +42,12 @@ import {
     deleteEmbeddingProfile,
     createRerankProfileStub,
     deleteRerankProfile,
+    listEmbeddingProfiles,
+    listRerankProfiles,
     mountInlineProfileEditor,
     renderProfileSelect,
+    EMBEDDING_MODE_NAME,
+    RERANK_MODE_NAME,
 } from './embed-rerank.js';
 import { createExternalFieldFocuser, mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
 import {
@@ -52,6 +56,7 @@ import {
     buildConnClaudeCacheSummary,
     buildConnGeminiCacheSummary,
 } from './behavior-summary-models.js';
+import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 
 const MODULE_NAME = 'connection-manager';
 const NONE = '<None>';
@@ -60,7 +65,54 @@ const EMPTY = '<Empty>';
 const DEFAULT_SETTINGS = {
     profiles: [],
     selectedProfile: null,
+    auxiliaryProfile: '',
+    auxiliaryPreset: '',
 };
+
+/**
+ * 序列化对外暴露的连接配置摘要（覆盖 cc / embed / rerank，绝不暴露明文 API Key、proxy-password 或 secret-id）。
+ * @param {ConnectionProfile | Record<string, any>} profile
+ * @param {typeof DEFAULT_SETTINGS} [settings]
+ */
+function serializePublicProfile(profile, settings = extension_settings.connectionManager) {
+    const selectedId = String(settings?.selectedProfile || '');
+    const auxiliaryName = String(settings?.auxiliaryProfile || '').trim();
+    const id = String(profile?.id || '');
+    const name = String(profile?.name || '').trim();
+    const mode = resolveProfileMode(profile);
+    const api = String(profile?.api || profile?.source || '').trim();
+    const source = String(profile?.source || profile?.api || '').trim();
+    const apiUrl = String(profile?.['api-url'] || profile?.['base-url'] || '').trim();
+    const model = String(profile?.model || '').trim();
+    const hasSecret = Boolean(
+        String(profile?.['secret-id'] || '').trim()
+        || String(profile?.['proxy-password'] || '').trim(),
+    );
+    const isChatMode = mode === 'cc' || mode === 'tc';
+    return {
+        id,
+        name,
+        mode,
+        api,
+        source,
+        apiUrl,
+        model,
+        hasSecret,
+        isMain: isChatMode && Boolean(id) && id === selectedId,
+        isAuxiliary: isChatMode && Boolean(name) && name === auxiliaryName,
+    };
+}
+
+/**
+ * 通知工作台刷新视图（用于顶栏插头与工作台连接状态双向实时同步）。
+ */
+function notifyWorkbench() {
+    try {
+        getWorkbenchApi(getContext())?.notify?.();
+    } catch {
+        // 静默忽略未挂载工作台时的通知异常
+    }
+}
 
 const FANCY_NAMES = {
     'gemini-enable-history-cache': 'Cache stable Gemini history',
@@ -518,11 +570,29 @@ async function deleteConnectionProfile(profileId = extension_settings.connection
         return false;
     }
 
+    const removedName = String(profile.name || '').trim();
+    const wasSelected = extension_settings.connectionManager.selectedProfile === selectedProfile;
+    const previousAuxiliary = extension_settings.connectionManager.auxiliaryProfile;
+    const clearedAuxiliary = Boolean(removedName)
+        && String(previousAuxiliary || '').trim() === removedName;
     extension_settings.connectionManager.profiles.splice(index, 1);
-    if (extension_settings.connectionManager.selectedProfile === selectedProfile) {
+    if (wasSelected) {
         extension_settings.connectionManager.selectedProfile = null;
     }
-    await saveSettings();
+    if (clearedAuxiliary) {
+        extension_settings.connectionManager.auxiliaryProfile = '';
+    }
+    const saved = await saveSettings();
+    if (!saved?.ok) {
+        extension_settings.connectionManager.profiles.splice(index, 0, profile);
+        if (wasSelected) {
+            extension_settings.connectionManager.selectedProfile = selectedProfile;
+        }
+        if (clearedAuxiliary) {
+            extension_settings.connectionManager.auxiliaryProfile = previousAuxiliary;
+        }
+        return false;
+    }
 
     await eventSource.emit(event_types.CONNECTION_PROFILE_DELETED, profile);
     return true;
@@ -550,6 +620,8 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
 
     const selectedId = extension_settings.connectionManager.selectedProfile;
     const wasSelected = removed.some((profile) => profile.id === selectedId);
+    const previousAuxiliary = String(extension_settings.connectionManager.auxiliaryProfile || '').trim();
+    const removedAuxiliary = Boolean(previousAuxiliary) && removed.some((profile) => String(profile.name || '').trim() === previousAuxiliary);
     const snapshots = structuredClone(removed);
 
     const removedEntries = [];
@@ -563,6 +635,9 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
     if (wasSelected) {
         extension_settings.connectionManager.selectedProfile = null;
     }
+    if (removedAuxiliary) {
+        extension_settings.connectionManager.auxiliaryProfile = '';
+    }
     const saved = await saveSettings();
     if (!saved.ok) {
         const profiles = extension_settings.connectionManager.profiles;
@@ -574,6 +649,9 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
         }
         if (wasSelected && extension_settings.connectionManager.selectedProfile === null) {
             extension_settings.connectionManager.selectedProfile = selectedId;
+        }
+        if (removedAuxiliary && !extension_settings.connectionManager.auxiliaryProfile) {
+            extension_settings.connectionManager.auxiliaryProfile = previousAuxiliary;
         }
         await refresh();
         return;
@@ -588,6 +666,9 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
             if (wasSelected) {
                 extension_settings.connectionManager.selectedProfile = selectedId;
             }
+            if (removedAuxiliary && !extension_settings.connectionManager.auxiliaryProfile) {
+                extension_settings.connectionManager.auxiliaryProfile = previousAuxiliary;
+            }
             await saveSettings();
             await refresh();
 
@@ -600,10 +681,18 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
                     // running the profile's commands. Without this the picker
                     // shows the restored profile while the live connection is
                     // still whatever the user picked in the meantime.
-                    await applyConnectionProfile(restored);
+                    try {
+                        await applyConnectionProfile(restored);
+                    } catch (error) {
+                        console.error('Failed to restore connection profile on undo', error);
+                    }
                 }
                 await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, restored?.name || NONE);
             }
+            if (removedAuxiliary) {
+                await eventSource.emit(event_types.SETTINGS_UPDATED);
+            }
+            notifyWorkbench();
         },
         onCommit: async () => {
             for (const profile of snapshots) {
@@ -616,6 +705,10 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
             if (wasSelected && !extension_settings.connectionManager.selectedProfile) {
                 await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, NONE);
             }
+            if (removedAuxiliary) {
+                await eventSource.emit(event_types.SETTINGS_UPDATED);
+            }
+            notifyWorkbench();
         },
     });
 }
@@ -678,66 +771,84 @@ async function applyConnectionProfile(profile) {
     const excluded = new Set(Array.isArray(profile.exclude) ? profile.exclude : []);
     const spinner = new ConnectionManagerSpinner();
     spinner.start();
+    const errors = [];
 
-    for (const command of commands) {
-        if (spinner.isAborted()) {
-            throw new Error('Profile application aborted');
-        }
-
-        if (excluded.has(command)) {
-            continue;
-        }
-
-        if (command === 'proxy' && (Object.hasOwn(profile, 'proxy-url') || Object.hasOwn(profile, 'proxy-password'))) {
-            applyProxyProfileEntry({
-                name: String(profile.proxy || ''),
-                url: String(profile['proxy-url'] || ''),
-                password: String(profile['proxy-password'] || ''),
-            });
-            continue;
-        }
-
-        if (command === 'base-url') {
-            const value = String(profile['base-url'] || '').trim();
-            oai_settings.base_url = value;
-            $('#openai_base_url').val(value);
-            $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
-            updateReverseProxyConflictWarning();
-            continue;
-        }
-
-        const step = resolveProfileCommandExecution(profile, command);
-        if (step.skip) {
-            continue;
-        }
-        const argument = step.argument;
-        try {
-            // The /api command upstream of us triggers #chat_completion_source.change,
-            // which fires an async /status fetch (populates the model dropdown) that
-            // completes independently of this loop's await chain. If we let /model
-            // run before that fetch settles, modelCallback sees a stale (or
-            // datalist-only) option list and — even without Fuse fuzzy fallback —
-            // has to append the model as a custom entry when it's actually a
-            // real, remote model id. Waiting here lets exact-match win and keeps
-            // custom-entry semantics reserved for genuinely unknown ids.
-            if (command === 'model' && mode === 'cc') {
-                try {
-                    await whenChatCompletionModelListReady();
-                } catch (waitError) {
-                    console.warn('Model list readiness wait failed; proceeding with /model', waitError);
-                }
-                if (spinner.isAborted()) {
-                    throw new Error('Profile application aborted');
-                }
+    try {
+        for (const command of commands) {
+            if (spinner.isAborted()) {
+                throw new Error('Profile application aborted');
             }
-            const args = getNamedArguments(step.forceEmpty ? { force: 'true' } : {});
-            await SlashCommandParser.commands[command].callback(args, argument);
-        } catch (error) {
-            console.error(`Failed to execute command: ${command} ${argument}`, error);
+
+            if (excluded.has(command)) {
+                continue;
+            }
+
+            if (command === 'proxy' && (Object.hasOwn(profile, 'proxy-url') || Object.hasOwn(profile, 'proxy-password'))) {
+                applyProxyProfileEntry({
+                    name: String(profile.proxy || ''),
+                    url: String(profile['proxy-url'] || ''),
+                    password: String(profile['proxy-password'] || ''),
+                });
+                continue;
+            }
+
+            if (command === 'base-url') {
+                const value = String(profile['base-url'] || '').trim();
+                oai_settings.base_url = value;
+                $('#openai_base_url').val(value);
+                $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
+                updateReverseProxyConflictWarning();
+                continue;
+            }
+
+            const step = resolveProfileCommandExecution(profile, command);
+            if (step.skip) {
+                continue;
+            }
+            const argument = step.argument;
+            try {
+                // The /api command upstream of us triggers #chat_completion_source.change,
+                // which fires an async /status fetch (populates the model dropdown) that
+                // completes independently of this loop's await chain. If we let /model
+                // run before that fetch settles, modelCallback sees a stale (or
+                // datalist-only) option list and — even without Fuse fuzzy fallback —
+                // has to append the model as a custom entry when it's actually a
+                // real, remote model id. Waiting here lets exact-match win and keeps
+                // custom-entry semantics reserved for genuinely unknown ids.
+                if (command === 'model' && mode === 'cc') {
+                    try {
+                        await whenChatCompletionModelListReady();
+                    } catch (waitError) {
+                        console.warn('Model list readiness wait failed; proceeding with /model', waitError);
+                    }
+                    if (spinner.isAborted()) {
+                        throw new Error('Profile application aborted');
+                    }
+                }
+                const cmdObj = SlashCommandParser.commands[command];
+                if (!cmdObj || typeof cmdObj.callback !== 'function') {
+                    throw new Error(`Missing slash command handler: ${command}`);
+                }
+                const args = getNamedArguments(step.forceEmpty ? { force: 'true' } : {});
+                await cmdObj.callback(args, argument);
+            } catch (error) {
+                if (spinner.isAborted()) {
+                    throw error;
+                }
+                console.error(`Failed to execute command: ${command} ${argument}`, error);
+                errors.push({ command, error });
+            }
         }
+    } finally {
+        spinner.stop();
     }
 
-    spinner.stop();
+    if (errors.length > 0) {
+        const failedList = errors.map((entry) => entry.command).join(', ');
+        const applyError = new Error(`Failed to apply connection profile commands: ${failedList}`);
+        applyError.errors = errors.map((entry) => entry.error);
+        throw applyError;
+    }
 }
 
 /**
@@ -1166,6 +1277,9 @@ export async function init() {
             extension_settings.connectionManager[key] = DEFAULT_SETTINGS[key];
         }
     }
+    // 规范化全局后台辅助模型与预设覆写为去首尾空格字符串
+    extension_settings.connectionManager.auxiliaryProfile = String(extension_settings.connectionManager.auxiliaryProfile || '').trim();
+    extension_settings.connectionManager.auxiliaryPreset = String(extension_settings.connectionManager.auxiliaryPreset || '').trim();
 
     // Luker: fully decouple connection profiles from chat-completion presets and regex presets.
     // Legacy profiles might still carry stale fields or invalid mode metadata.
@@ -1938,8 +2052,10 @@ export async function init() {
 
     [
         event_types.OAI_PRESET_CHANGED_AFTER,
+        event_types.PRESET_CHANGED,
         event_types.SETTINGS_UPDATED,
         event_types.CONNECTION_PROFILE_LOADED,
+        event_types.APP_READY,
     ].forEach((evt) => {
         if (!evt) return;
         eventSource.on(evt, () => {
@@ -1948,31 +2064,130 @@ export async function init() {
         });
     });
 
+    let mainSwitchSeq = 0;
+    let inFlightMainSwitches = 0;
+    let lastStableSelectedId = extension_settings.connectionManager.selectedProfile ?? null;
+
+    /**
+     * 共享主聊天连接切换逻辑（应用失败或找不到目标配置时自动回滚至最近一次稳定生效的 selectedProfile，并防止并发切换竞态误回滚）。
+     * @param {string} profileId
+     * @param {{ syncSelect?: boolean, throwOnError?: boolean }} [options]
+     * @returns {Promise<ConnectionProfile | null>}
+     */
+    async function applySelectedMainProfile(profileId, { syncSelect = false, throwOnError = false } = {}) {
+        const switchSeq = ++mainSwitchSeq;
+        if (inFlightMainSwitches === 0) {
+            lastStableSelectedId = extension_settings.connectionManager.selectedProfile ?? null;
+        }
+        const rollbackId = lastStableSelectedId;
+        const nextId = String(profileId || '').trim();
+
+        // 立即中断前序仍在等待中的切换任务，避免旧任务继续执行后续子命令
+        ConnectionManagerSpinner.abort();
+
+        inFlightMainSwitches++;
+        try {
+            // 选择 <None> 清空绑定
+            if (!nextId) {
+                extension_settings.connectionManager.selectedProfile = null;
+                lastStableSelectedId = null;
+                saveSettingsDebounced();
+                if (syncSelect) {
+                    renderConnectionProfiles(profiles);
+                }
+                await renderDetailsContent(detailsContent);
+                if (switchSeq !== mainSwitchSeq) {
+                    return null;
+                }
+                toggleProfileSpecificButtons();
+                await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, NONE);
+                notifyWorkbench();
+                return null;
+            }
+
+            const profile = extension_settings.connectionManager.profiles.find(p => p.id === nextId);
+
+            if (!profile) {
+                console.log(`Profile not found: ${nextId}`);
+                if (switchSeq === mainSwitchSeq) {
+                    const validRollbackId = rollbackId && extension_settings.connectionManager.profiles.some(p => p.id === rollbackId)
+                        ? rollbackId
+                        : null;
+                    extension_settings.connectionManager.selectedProfile = validRollbackId;
+                    lastStableSelectedId = validRollbackId;
+                    renderConnectionProfiles(profiles);
+                    await renderDetailsContent(detailsContent);
+                    if (switchSeq === mainSwitchSeq) {
+                        toggleProfileSpecificButtons();
+                        notifyWorkbench();
+                    }
+                }
+                if (throwOnError) {
+                    throw new Error(`Profile not found: ${nextId}`);
+                }
+                return null;
+            }
+
+            extension_settings.connectionManager.selectedProfile = nextId;
+            if (syncSelect) {
+                renderConnectionProfiles(profiles);
+            }
+            await renderDetailsContent(detailsContent);
+            if (switchSeq !== mainSwitchSeq) {
+                return null;
+            }
+            toggleProfileSpecificButtons();
+
+            try {
+                await applyConnectionProfile(profile);
+            } catch (error) {
+                if (switchSeq === mainSwitchSeq) {
+                    const validRollbackId = rollbackId && extension_settings.connectionManager.profiles.some(p => p.id === rollbackId)
+                        ? rollbackId
+                        : null;
+                    extension_settings.connectionManager.selectedProfile = validRollbackId;
+                    lastStableSelectedId = validRollbackId;
+                    saveSettingsDebounced();
+                    renderConnectionProfiles(profiles);
+                    applyCacheBlockVisibility();
+                    syncProfileEditorControls();
+                    await renderDetailsContent(detailsContent);
+                    if (switchSeq === mainSwitchSeq) {
+                        toggleProfileSpecificButtons();
+                        notifyWorkbench();
+                    }
+                }
+                if (throwOnError) {
+                    throw error;
+                }
+                if (switchSeq === mainSwitchSeq) {
+                    console.error(`Failed to apply connection profile "${profile.name}":`, error);
+                }
+                return null;
+            }
+
+            if (switchSeq !== mainSwitchSeq) {
+                return null;
+            }
+
+            lastStableSelectedId = nextId;
+            saveSettingsDebounced();
+            applyCacheBlockVisibility();
+            syncProfileEditorControls();
+            await renderDetailsContent(detailsContent);
+            if (switchSeq !== mainSwitchSeq) {
+                return null;
+            }
+            await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, profile.name);
+            notifyWorkbench();
+            return profile;
+        } finally {
+            inFlightMainSwitches--;
+        }
+    }
+
     $(profiles).on('change', async function () {
-        const profileId = String(profiles.value || '');
-        extension_settings.connectionManager.selectedProfile = profileId;
-        saveSettingsDebounced();
-        await renderDetailsContent(detailsContent);
-
-        toggleProfileSpecificButtons();
-
-        // None option selected
-        if (!profileId) {
-            await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, NONE);
-            return;
-        }
-
-        const profile = extension_settings.connectionManager.profiles.find(p => p.id === profileId);
-
-        if (!profile) {
-            console.log(`Profile not found: ${profileId}`);
-            return;
-        }
-
-        await applyConnectionProfile(profile);
-        applyCacheBlockVisibility();
-        syncProfileEditorControls();
-        await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, profile.name);
+        await applySelectedMainProfile(String(profiles.value || ''), { syncSelect: false });
     });
 
     const reloadButton = document.getElementById('reload_connection_profile');
@@ -1983,7 +2198,13 @@ export async function init() {
             console.log('No profile selected');
             return;
         }
-        await applyConnectionProfile(profile);
+        try {
+            await applyConnectionProfile(profile);
+        } catch (error) {
+            console.error('Failed to reload connection profile', error);
+            toastr.error('Failed to reload connection profile');
+            return;
+        }
         applyCacheBlockVisibility();
         syncProfileEditorControls();
         await renderDetailsContent(detailsContent);
@@ -2109,16 +2330,41 @@ export async function init() {
             await updateConnectionProfile(profile);
         }
 
-        const renamed = profile.name !== newName;
+        const previousName = profile.name;
+        const renamed = previousName !== newName;
+        const previousAuxiliary = extension_settings.connectionManager.auxiliaryProfile;
+        const previousNameTrimmed = String(previousName || '').trim();
+        const updatedAuxiliary = renamed
+            && Boolean(previousNameTrimmed)
+            && String(previousAuxiliary || '').trim() === previousNameTrimmed;
+        if (updatedAuxiliary) {
+            extension_settings.connectionManager.auxiliaryProfile = String(newName).trim();
+        }
         profile.name = newName;
         const saved = await saveSettings();
-        if (renamed && saved.ok) {
+        if (!saved?.ok) {
+            Object.keys(profile).forEach((key) => {
+                delete profile[key];
+            });
+            Object.assign(profile, oldProfile);
+            if (updatedAuxiliary) {
+                extension_settings.connectionManager.auxiliaryProfile = previousAuxiliary;
+            }
+            renderConnectionProfiles(profiles);
+            await renderDetailsContent(detailsContent);
+            toggleProfileSpecificButtons();
+            return;
+        }
+        if (renamed) {
             toastr.success('Connection profile renamed.');
         }
-        if (excludeListChanged && !saveChanges && saved.ok) {
+        if (excludeListChanged && !saveChanges) {
             toastr.info('Press "Update" to record them into the profile.', 'Included settings list updated');
         }
         await eventSource.emit(event_types.CONNECTION_PROFILE_UPDATED, oldProfile, profile);
+        if (updatedAuxiliary) {
+            await eventSource.emit(event_types.SETTINGS_UPDATED);
+        }
         renderConnectionProfiles(profiles);
         await renderDetailsContent(detailsContent);
         toggleProfileSpecificButtons();
@@ -2248,11 +2494,61 @@ export async function init() {
         eventSource.on(evt, () => {
             if (embedSelect) renderProfileSelect(embedSelect, 'embed', editingEmbedId);
             if (rerankSelect) renderProfileSelect(rerankSelect, 'rerank', editingRerankId);
+            notifyWorkbench();
         });
     });
 
     refreshEmbedSelect();
     refreshRerankSelect();
+
+    // ---- 面向工作台与扩展的只读状态查询与顶栏抽屉唤起公开 API ----
+    function getState() {
+        const cm = extension_settings.connectionManager || DEFAULT_SETTINGS;
+        const sortByName = (a, b) => String(a?.name || '').localeCompare(String(b?.name || ''));
+        return {
+            selectedProfileId: String(cm.selectedProfile || ''),
+            auxiliaryProfile: String(cm.auxiliaryProfile || '').trim(),
+            auxiliaryPreset: String(cm.auxiliaryPreset || '').trim(),
+            profiles: getChatCompletionConnectionProfiles()
+                .map((profile) => serializePublicProfile(profile, cm)),
+            embedProfiles: listEmbeddingProfiles()
+                .filter((p) => String(p?.name || '').trim())
+                .sort(sortByName)
+                .map((profile) => serializePublicProfile(profile, cm)),
+            rerankProfiles: listRerankProfiles()
+                .filter((p) => String(p?.name || '').trim())
+                .sort(sortByName)
+                .map((profile) => serializePublicProfile(profile, cm)),
+        };
+    }
+
+    /**
+     * 展开顶栏插头抽屉（#rm_api_block）并切到指定页签（默认 Chat 页签），供高级配置直达。
+     * @param {'chat' | 'embed' | 'rerank'} [mode='chat']
+     */
+    function openPlugDrawer(mode = 'chat') {
+        const panel = rmApiBlock || document.getElementById('rm_api_block');
+        const iconEl = document.getElementById('API-status-top');
+        const toggleEl = iconEl?.closest?.('.drawer-toggle') || iconEl;
+        if (!panel && !toggleEl) {
+            return false;
+        }
+        if (panel && !panel.classList.contains('openDrawer')) {
+            if (iconEl) {
+                iconEl.click();
+            } else if (toggleEl) {
+                toggleEl.click();
+            }
+        }
+        const targetTab = mode === EMBEDDING_MODE_NAME || mode === RERANK_MODE_NAME ? mode : 'chat';
+        setActiveMode(targetTab);
+        return true;
+    }
+
+    getContext()?.registerExtensionApi?.(MODULE_NAME, {
+        getState,
+        openPlugDrawer,
+    });
 
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({
         name: 'profile',
@@ -2292,9 +2588,13 @@ export async function init() {
                 return profile.name;
             }
 
+            const shouldAwait = !isFalseBoolean(String(args?.await));
+
             if (value === NONE) {
-                profiles.selectedIndex = 0;
-                profiles.dispatchEvent(new Event('change'));
+                const clearPromise = applySelectedMainProfile('', { syncSelect: true });
+                if (shouldAwait) {
+                    await clearPromise;
+                }
                 return NONE;
             }
 
@@ -2304,24 +2604,24 @@ export async function init() {
                 return '';
             }
 
-            const shouldAwait = !isFalseBoolean(String(args?.await));
-            const awaitPromise = new Promise((resolve) => eventSource.once(event_types.CONNECTION_PROFILE_LOADED, resolve));
-
-            profiles.selectedIndex = Array.from(profiles.options).findIndex(o => o.value === profile.id);
-            profiles.dispatchEvent(new Event('change'));
-
-            if (shouldAwait) {
-                await awaitPromise;
-
-                // We should also await the connection to be established
-                const parsedTimeout = parseInt(args?.timeout?.toString());
-                const timeout = !isNaN(parsedTimeout) ? Math.max(0, parsedTimeout) : 2000;
-                if (timeout > 0) {
-                    await waitUntilCondition(() => online_status !== 'no_connection', timeout, 100, { rejectOnTimeout: false });
-                }
+            const applyPromise = applySelectedMainProfile(profile.id, { syncSelect: true });
+            if (!shouldAwait) {
+                return profile.name;
             }
 
-            return profile.name;
+            const applied = await applyPromise;
+            if (!applied) {
+                return '';
+            }
+
+            // We should also await the connection to be established
+            const parsedTimeout = parseInt(args?.timeout?.toString());
+            const timeout = !isNaN(parsedTimeout) ? Math.max(0, parsedTimeout) : 2000;
+            if (timeout > 0) {
+                await waitUntilCondition(() => online_status !== 'no_connection', timeout, 100, { rejectOnTimeout: false });
+            }
+
+            return applied.name;
         },
     }));
 

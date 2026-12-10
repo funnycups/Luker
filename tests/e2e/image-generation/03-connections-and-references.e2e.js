@@ -12,6 +12,9 @@ import {
     awaitMainUI, openExtensionsDrawer, openInlineDrawer, closeAnyOpenTopSettingsDrawer,
     selectCharacterByName, sendMessageAndAwaitReply,
 } from '../_lib/page.js';
+import {
+    closeWorkbench, openExtensionSettingsCard, setExtensionSettingField, setExtensionSettingMaster,
+} from '../_lib/ui-workbench.js';
 import { ONE_PX_PNG_BASE64, startSdWebUiMock } from '../_lib/sdMock.js';
 import { startComfyMock } from '../_lib/comfyMock.js';
 
@@ -659,10 +662,11 @@ test.describe('connection binding, reference protocols, and illustration version
         await expect(page.locator('#sd_model option').first()).toBeAttached({ timeout: 15_000 });
         await expect(page.locator('#sd_img2img_enabled')).not.toBeChecked();
 
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await page.locator('#sd_illustration_enabled').check();
-        await page.locator('#sd_illustration_auto_generate').check();
         await closeAnyOpenTopSettingsDrawer(page);
+        const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        await setExtensionSettingMaster(sdCard, true);
+        await setExtensionSettingField(sdCard, 'autoGenerate', true);
+        await closeWorkbench(page);
 
         await sendMessageAndAwaitReply(page, 'Show both instruments.');
         await page.waitForFunction(() => {

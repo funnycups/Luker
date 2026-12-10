@@ -62,8 +62,8 @@
     flex: none; display: inline-grid; place-items: center;
     width: 30px; height: 30px; border-radius: 9px;
     font-size: 13px; font-weight: 650; line-height: 1;
-    color: var(--rp-tone); background: color-mix(in srgb, var(--rp-tone) 15%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rp-tone) 28%, transparent);
+    color: var(--rp-tone); background: color-mix(in srgb, var(--rp-tone) 15%, var(--lw-surface-2));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rp-tone) 28%, var(--lw-border));
 }
 .rpdock .rp-avatar.is-sm { width: 22px; height: 22px; border-radius: 7px; font-size: 11px; }
 
@@ -137,8 +137,8 @@
     transition: border-color var(--lw-dur), box-shadow var(--lw-dur);
 }
 .rpdock .rp-dock-agent::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--rp-tone); opacity: 0.8; }
-.rpdock .rp-dock-agent[data-status="running"] { border-color: color-mix(in srgb, var(--rp-running) 55%, transparent); box-shadow: 0 0 0 3px var(--rp-running-soft); }
-.rpdock .rp-dock-agent[data-status="failed"] { border-color: color-mix(in srgb, var(--lw-danger) 55%, transparent); }
+.rpdock .rp-dock-agent[data-status="running"] { border-color: color-mix(in srgb, var(--rp-running) 55%, var(--lw-border)); box-shadow: 0 0 0 3px var(--rp-running-soft); }
+.rpdock .rp-dock-agent[data-status="failed"] { border-color: color-mix(in srgb, var(--lw-danger) 55%, var(--lw-border)); }
 .rpdock .rp-dock-agent[data-status="pending"] { background: transparent; border-style: dashed; }
 .rpdock .rp-dock-agent[data-status="pending"]::before { opacity: 0.3; }
 .rpdock .rp-dock-agent-head {
@@ -334,6 +334,14 @@
 
 .rpdock .rp-dock-diag { display: flex; justify-content: center; padding: 4px 0 8px; }
 
+@media (max-width: 1000px) {
+    /* 移动端与窄屏首帧与 dock.js 的 DEFAULT_MOBILE_POS (bottom: 150) 对齐，避免与 wb-pill 重影 */
+    .rpdock.rp-dock-pill {
+        top: max(8px, calc(100vh - 150px - var(--rp-pill-h)));
+        top: max(8px, calc(100dvh - 150px - var(--rp-pill-h)));
+    }
+}
+
 @media (max-width: 640px) {
     .rpdock.rp-dock.is-compact[data-size="small"] .rp-dock-resize { display: none; }
     .rpdock.rp-dock.is-compact[data-size="small"] .rp-dock-head { padding: 6px 6px 6px 10px; }
@@ -347,7 +355,13 @@
     .rpdock.rp-dock .rp-dock-agent-head,
     .rpdock.rp-dock[data-size="small"] .rp-dock-agent-head { height: auto; min-height: 42px; }
     .rpdock.rp-dock-pill.is-compact,
-    .rpdock.rp-dock-pill { --rp-pill-h: 40px; height: 40px; }
+    .rpdock.rp-dock-pill {
+        --rp-pill-h: 40px;
+        height: 40px;
+        right: 12px;
+        top: max(8px, calc(100vh - 150px - var(--rp-pill-h)));
+        top: max(8px, calc(100dvh - 150px - var(--rp-pill-h)));
+    }
     .rpdock.rp-dock-pill .rp-dock-pill-main { padding: 0 12px 0 14px; }
     .rpdock.rp-dock-pill .rp-dock-pill-x { width: 36px; height: 36px; margin: 0 2px 0 -4px; }
 }

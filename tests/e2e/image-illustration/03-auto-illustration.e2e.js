@@ -3,9 +3,16 @@ import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import {
-    awaitMainUI, openExtensionsDrawer, openInlineDrawer, closeAnyOpenTopSettingsDrawer,
+    awaitMainUI,
     selectCharacterByName, sendMessageAndAwaitReply,
 } from '../_lib/page.js';
+import {
+    closeWorkbench,
+    openExtensionSettingsCard,
+    setExtensionSettingField,
+    setExtensionSettingMaster,
+    switchWorkbenchTab,
+} from '../_lib/ui-workbench.js';
 import { startSdWebUiMock } from '../_lib/sdMock.js';
 
 const MAIN_REPLY = '*Ash sets the brass spyglass on the chart and studies the reef.*';
@@ -102,13 +109,12 @@ test.describe('automatic illustration', () => {
         await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
         await configureSd(page);
 
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await page.locator('#sd_illustration_enabled').check();
-        await page.locator('#sd_illustration_auto_generate').check();
-        await expect(page.locator('#sd_illustration_auto_generate')).toBeChecked();
-        await page.locator('#sd_illustration_display_width').fill('50');
-        await closeAnyOpenTopSettingsDrawer(page);
+        const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        await setExtensionSettingMaster(sdCard, true);
+        const autoSw = await setExtensionSettingField(sdCard, 'autoGenerate', true);
+        await expect(autoSw).toHaveAttribute('aria-checked', 'true');
+        await setExtensionSettingField(sdCard, 'imageDisplayWidth', '50', { groupId: 'queue' });
+        await closeWorkbench(page);
 
         const before = sdMock.requests.length;
         sdMock.setTxt2imgDelayMs(1500);
@@ -213,12 +219,11 @@ test.describe('automatic illustration', () => {
         await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
         await configureSd(page);
 
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await page.locator('#sd_illustration_enabled').check();
-        await page.locator('#sd_illustration_auto_generate').check();
-        await expect(page.locator('#sd_illustration_auto_generate')).toBeChecked();
-        await closeAnyOpenTopSettingsDrawer(page);
+        const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        await setExtensionSettingMaster(sdCard, true);
+        const autoSw = await setExtensionSettingField(sdCard, 'autoGenerate', true);
+        await expect(autoSw).toHaveAttribute('aria-checked', 'true');
+        await closeWorkbench(page);
 
         const before = sdMock.requests.length;
         await sendMessageAndAwaitReply(page, 'Show me the void.');
@@ -238,12 +243,11 @@ test.describe('automatic illustration', () => {
         await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
         await configureSd(page);
 
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await page.locator('#sd_illustration_enabled').check();
-        await page.locator('#sd_illustration_auto_generate').check();
-        await expect(page.locator('#sd_illustration_auto_generate')).toBeChecked();
-        await closeAnyOpenTopSettingsDrawer(page);
+        const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        await setExtensionSettingMaster(sdCard, true);
+        const autoSw = await setExtensionSettingField(sdCard, 'autoGenerate', true);
+        await expect(autoSw).toHaveAttribute('aria-checked', 'true');
+        await closeWorkbench(page);
 
         let notifySecondStarted;
         const secondStarted = new Promise(resolve => { notifySecondStarted = resolve; });
@@ -283,9 +287,7 @@ test.describe('automatic illustration', () => {
             while (await visibleToasts.count() > 0) {
                 await visibleToasts.first().click();
             }
-            await page.locator('#extensionsMenuButton').click();
-            await page.locator('#luker_workbench_wand_item').click();
-            await page.locator('.wb-rail .wb-tab', { hasText: 'Image Generation' }).click();
+            await switchWorkbenchTab(page, 'ws:sd');
             while (await visibleToasts.count() > 0) {
                 await visibleToasts.first().click();
             }

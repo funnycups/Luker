@@ -5,15 +5,12 @@ import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
 import {
     awaitMainUI,
-    closeExtensionsDrawer,
-    openExtensionsDrawer,
-    openInlineDrawer,
     selectCharacterByName,
 } from '../_lib/page.js';
 import { accountWindow, openAdminPage, windowToast } from '../_lib/account-window.js';
 import { openOrchAddCustomToolPopup, openOrchestratorSkillManager, enableOrchestratorMode } from '../_lib/ui-orchestrator.js';
 import { openMemoryWorkspace } from '../_lib/ui-mg-varops.js';
-import { closeWorkbench } from '../_lib/ui-workbench.js';
+import { closeWorkbench, openCardAppStudio } from '../_lib/ui-workbench.js';
 import {
     expectCodeEditorReadOnly,
     readCodeEditorText,
@@ -370,13 +367,10 @@ test.describe('#146 — unified CodeMirror 6 platform editor across Luker surfac
 
         await awaitMainUI(page, server.baseURL);
         await selectCharacterByName(page, 'Seraphina');
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'character_editor_assistant_settings');
-        await page.locator('#cea_open_cardapp_studio').click();
+        await openCardAppStudio(page);
 
         const studioCode = page.locator('[data-studio-code]');
         await waitForCodeEditor(studioCode, { timeout: 20_000 });
-        await closeExtensionsDrawer(page);
 
         const longCode = `${Array.from({ length: 60 }, (_, i) => `// harbor line ${i + 1}`).join('\n')}\nexport function init(ctx) {\n  return ctx;\n}\n`;
         await replaceCodeEditorText(page, studioCode, longCode);

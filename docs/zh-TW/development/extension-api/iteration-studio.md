@@ -2,7 +2,7 @@
 
 `context.iterationLibrary` 為 AI 驅動的迭代式編輯介面提供共享基礎設施：LLM 工具呼叫 runner、訊息與 diff 渲染、全螢幕對比浮層、用於審閱修改提案的 ProposalBus，以及與具體外掛解耦的世界書、技能、預設和上下文檢索工具集。
 
-如需將可迭代編輯的目標直接接入 Luker 統一的**工作台 → AI 迭代**分頁，請透過 [`context.workbench.registerIterateTarget`](/zh-TW/development/extension-api/workbench#註冊-ai-迭代目標) 註冊 `IterateTarget`。外掛自行管理獨立彈窗或全螢幕開發環境如 CardApp Studio 時，直接呼叫 `context.iterationLibrary`。
+如需將可迭代編輯的目標直接接入 Luker 統一的**工作台 → AI 迭代**分頁，請透過 [`getExtensionApi('workbench').registerIterateTarget`](/zh-TW/development/extension-api/workbench#註冊-ai-迭代目標) 註冊 `IterateTarget`。外掛自行管理獨立彈窗或全螢幕開發環境如 CardApp Studio 時，直接呼叫 `context.iterationLibrary`。
 
 ## 接入方式
 
@@ -358,7 +358,7 @@ Layer 1 模組 `/scripts/iteration-library/proposal-bus/targets/lorebook-entry.j
 
 ## 參考消費方
 
-- **工作台迭代目標** —— `public/scripts/workbench/targets/`、`orchestrator/lens/iterate-target.js` 與 `memory-graph/lens/iterate-targets.js` 重用 `proposalBus`、`tools` 與 `runner` 輔助能力，同時由工作台統一託管視窗、目標切換和改動記錄。
+- **工作台迭代目標** —— `public/scripts/extensions/workbench/targets/`、`orchestrator/lens/iterate-target.js` 與 `memory-graph/lens/iterate-targets.js` 重用 `proposalBus`、`tools` 與 `runner` 輔助能力，同時由工作台統一託管視窗、目標切換和改動記錄。
 - **CardApp Studio** —— `public/scripts/extensions/character-editor-assistant/studio/` 自行管理獨立全螢幕開發環境，並呼叫 `iterationLibrary` 處理工具重試、世界書與檢索工具、差異渲染及 `edits-lib` 套用與復原。
 
 ## 相關頁面

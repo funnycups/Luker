@@ -482,6 +482,22 @@ const serialized = ctx.formatPromptPresetEnvelope(envelope);
 console.log(serialized);
 ```
 
+### getLastItemizedPromptParams
+
+```ts
+getLastItemizedPromptParams(): Promise<Record<string, any> | null>
+```
+
+返回当前会话最近一次生成的提示词明细统计（各区块 token 占比与提示词元数据，与 Luker 提示词明细查看器一致）；若尚未记录任何生成明细则返回 `null`。
+
+```js
+const ctx = Luker.getContext();
+const breakdown = await ctx.getLastItemizedPromptParams();
+if (breakdown) {
+    console.log('世界书 token 数：', breakdown.worldInfoStringTokens);
+}
+```
+
 ## 推理（Reasoning）
 
 推理辅助函数用于解析和渲染 reasoning 模型（Claude reasoning、DeepSeek-R1、o1 等）输出的 `<thinking>...</thinking>` 风格代码块。

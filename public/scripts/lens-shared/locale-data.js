@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Locale data for lens-shared helpers (util.js, image-attachments.js,
-// preset-examples.js, builtin-preset-viewer.js). Keys already provided by
-// public/locales/{zh-cn,zh-tw}.json or workbench/locale-data.js are
+// preset-examples.js, builtin-preset-viewer.js, targets/card-world.js). Keys already
+// provided by public/locales/{zh-cn,zh-tw}.json or the Workbench extension's locale data are
 // intentionally omitted to prevent duplicate conflicts.
 
 const ZH_CN = {
@@ -16,6 +16,8 @@ const ZH_CN = {
     'Remove image': '移除图片',
     'Only image files can be attached.': '仅支持附加图片文件。',
     '[Image]': '[图片]',
+    'Confirm delete': '确认删除',
+    'Re-apply': '重新套用',
     'Overwrite existing preset?': '覆盖已有预设？',
     'A preset named "${0}" already exists. Overwriting it will replace its current settings.': '名为「${0}」的预设已存在。覆盖后会替换它当前的设置。',
     'Built-in preset: plugin-only (read-only)': '内置预设：plugin-only（只读）',
@@ -43,6 +45,20 @@ const ZH_CN = {
     'Search presets...': '搜索预设…',
     'Clear search': '清除搜索',
     'No matching presets': '没有匹配的预设',
+    '${0} places were changed after this edit and were left alone — everything else was undone.': '${0} 处在这次改动后又被改过，已保留原样；其余都撤销了。',
+    'The saved data could not be read, so nothing was changed': '读不到已保存的内容，没有做任何修改',
+    '${0} changes conflict with edits made elsewhere, so nothing was saved. Reopen the chat.': '${0} 处改动和别处的修改冲突，什么都没保存。请重新打开这段对话。',
+    'Failed to save the settings': '设置保存失败',
+    '…… ${0} unchanged lines': '…… ${0} 行没变',
+    '${0} edited': '改 ${0} 处',
+    '${0} added': '新增 ${0}',
+    '${0} removed': '删除 ${0}',
+    'No character card selected': '未选择角色卡',
+    'Could not read "${0}", so nothing was changed': '读不到「${0}」，没有做任何修改',
+    'Could not save "${0}", so nothing was changed': '保存「${0}」失败，没有做任何修改',
+    'Explain': '说明',
+    'Use default': '使用默认',
+    'Open in Workbench': '在工作台中打开',
 };
 
 const ZH_TW = {
@@ -56,6 +72,8 @@ const ZH_TW = {
     'Remove image': '移除圖片',
     'Only image files can be attached.': '僅支援附加圖片檔案。',
     '[Image]': '[圖片]',
+    'Confirm delete': '確認刪除',
+    'Re-apply': '重新套用',
     'Overwrite existing preset?': '覆蓋現有預設？',
     'A preset named "${0}" already exists. Overwriting it will replace its current settings.': '名為「${0}」的預設已存在。覆蓋後會取代它目前的設定。',
     'Built-in preset: plugin-only (read-only)': '內建預設：plugin-only（唯讀）',
@@ -83,6 +101,20 @@ const ZH_TW = {
     'Search presets...': '搜尋預設…',
     'Clear search': '清除搜尋',
     'No matching presets': '沒有符合的預設',
+    '${0} places were changed after this edit and were left alone — everything else was undone.': '${0} 處在這次改動後又被改過，已保留原樣；其餘都復原了。',
+    'The saved data could not be read, so nothing was changed': '讀不到已儲存的內容，沒有做任何修改',
+    '${0} changes conflict with edits made elsewhere, so nothing was saved. Reopen the chat.': '${0} 處改動和別處的修改衝突，什麼都沒儲存。請重新開啟這段對話。',
+    'Failed to save the settings': '設定儲存失敗',
+    '…… ${0} unchanged lines': '…… ${0} 行沒變',
+    '${0} edited': '改 ${0} 處',
+    '${0} added': '新增 ${0}',
+    '${0} removed': '刪除 ${0}',
+    'No character card selected': '未選擇角色卡',
+    'Could not read "${0}", so nothing was changed': '讀不到「${0}」，沒有做任何修改',
+    'Could not save "${0}", so nothing was changed': '儲存「${0}」失敗，沒有做任何修改',
+    'Explain': '說明',
+    'Use default': '使用預設',
+    'Open in Workbench': '在工作台中開啟',
 };
 
 export function registerLensSharedLocaleData(addLocaleData) {

@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
+import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import {
     BUILTIN_PRESET_IDS,
     BUILTIN_PRESET_REFS,
@@ -64,17 +64,21 @@ class FakePopup {
 }
 
 let viewer;
+let prevLuker;
 
 beforeAll(async () => {
-    jest.unstable_mockModule('../public/scripts/popup.js', () => ({
-        Popup: FakePopup,
-        POPUP_TYPE: { TEXT: 1, CONFIRM: 2, INPUT: 3 },
-        POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null, CUSTOM1: 1001, CUSTOM2: 1002 },
-    }));
     viewer = await import('../public/scripts/lens-shared/builtin-preset-viewer.js');
 });
 
 beforeEach(() => {
+    prevLuker = globalThis.Luker;
+    globalThis.Luker = {
+        getContext: () => ({
+            Popup: FakePopup,
+            POPUP_TYPE: { TEXT: 1, CONFIRM: 2, INPUT: 3 },
+            POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null, CUSTOM1: 1001, CUSTOM2: 1002 },
+        }),
+    };
     clearBuiltinPresetCache();
     popupCalls = [];
     nextInputResult = 'plugin-only';
@@ -84,6 +88,14 @@ beforeEach(() => {
     FakePopup.show.confirm.mockClear();
     document.head.innerHTML = '';
     document.body.innerHTML = '';
+});
+
+afterEach(() => {
+    if (prevLuker === undefined) {
+        delete globalThis.Luker;
+    } else {
+        globalThis.Luker = prevLuker;
+    }
 });
 
 describe('builtin-preset-viewer pure model and copy name helpers', () => {

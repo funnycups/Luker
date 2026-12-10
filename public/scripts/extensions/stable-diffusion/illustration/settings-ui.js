@@ -1,26 +1,28 @@
-import { renderExtensionTemplateAsync } from '../../../extensions.js';
-import { t, translate } from '../../../i18n.js';
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// AI illustration settings as one declaration (lens-shared/settings-schema):
+// registered with the Workbench, or rendered natively in the Image Generation
+// drawer when the Workbench is unavailable. Covers every illustration setting
+// (switches, prompt presets, prompts, models, character profile agent, queue
+// limits) and declares the Simple-edition image tiers plus the Workbench
+// hooks (backup, feature preset packs, AI slots).
+
+import { translate } from '../../../i18n.js';
 import { callGenericPopup, POPUP_RESULT, POPUP_TYPE } from '../../../popup.js';
-import { clamp } from '../../../utils.js';
-import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../../lib/builtin-presets.js';
+import { BUILTIN_PRESET_REFS } from '../../../lib/builtin-presets.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../../lens-shared/preset-examples.js';
-import {
-    buildPluginGroupedPresetModel,
-    getOpenAIPresetNames,
-    renderPluginOpenAIPresetOptions,
-} from '../../../lens-shared/preset-selectors.js';
-import {
-    destroyGroupedPresetSelect,
-    enhanceGroupedPresetSelect,
-    isGroupedPresetSelectActive,
-    syncGroupedPresetSelect,
-} from '../../../lens-shared/grouped-preset-select.js';
-import { createExternalFieldFocuser, mountBehaviorSummary } from '../../../lens-shared/behavior-summary.js';
+import { getOpenAIPresetNames } from '../../../lens-shared/preset-selectors.js';
+import { createBehaviorSummary, createExternalFieldFocuser, summaryModelToLines } from '../../../lens-shared/behavior-summary.js';
+import { button as lensButton } from '../../../lens-shared/ui.js';
+import { createEmitter } from '../../../lens-shared/settings-schema/core.js';
+import { mountExtensionSettings } from '../../../lens-shared/settings-schema/index.js';
+import { openWorkspaceInPopup } from '../../../lens-shared/workspace-popup.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
+import { saveSettingsChecked } from '../../../lens-shared/model/patch.js';
 import { computeImageCapabilities } from '../capabilities.js';
-import {
-    buildIllustrationMainSummary,
-    buildIllustrationProfileAgentSummary,
-} from '../behavior-summary-models.js';
+import { buildIllustrationMainSummary, buildIllustrationProfileAgentSummary } from '../behavior-summary-models.js';
+import { getSdWorkspace } from '../lens/index.js';
+import { setSdSettingsStore } from '../settings-store.js';
 import { findCharacterImageConflict } from './task.js';
 import {
     ILLUSTRATION_NUMBER_RULES,
@@ -35,33 +37,100 @@ import { openLegacyCharacterDesignMigrationDialog } from './legacy-migration-dia
 import { DEFAULT_EXPLORATION_PROMPT } from '../exploration/prompts.js';
 
 const CONTAINER_ID = 'sd_illustration_container';
+const SETTINGS_ID = 'stable-diffusion';
+const T = (text, key = null) => () => translate(text, key);
 
-const ILLUSTRATION_MAIN_SUMMARY_FIELDS = Object.freeze({
-    enabled: { selector: '#sd_illustration_enabled', highlight: '.checkbox_label' },
-    autoGenerate: { selector: '#sd_illustration_auto_generate', highlight: '.checkbox_label' },
-    preset: { selector: '#sd_illustration_preset', highlight: '.sd_illustration_row' },
-    apiPresetName: { selector: '#sd_illustration_api_preset', highlight: '.sd_illustration_row' },
-    llmPresetName: { selector: '#sd_illustration_llm_preset', highlight: '.sd_illustration_row' },
-    contextMessageCount: { selector: '#sd_illustration_context_count', highlight: '.sd_illustration_row' },
-    maxConcurrentGenerations: { selector: '#sd_illustration_max_concurrent', highlight: '.sd_illustration_row' },
-    minGenerationInterval: { selector: '#sd_illustration_min_interval', highlight: '.sd_illustration_row' },
-    imageDisplayWidth: { selector: '#sd_illustration_display_width', highlight: '.sd_illustration_row' },
+const MAIN_SUMMARY_FIELD_MAP = Object.freeze({
+    enabled: '__master__',
+    autoGenerate: 'autoGenerate',
+    preset: 'currentPresetId',
+    apiPresetName: 'preset.llm.apiPresetName',
+    llmPresetName: 'preset.llm.llmPresetName',
+    contextMessageCount: 'contextMessageCount',
+    maxConcurrentGenerations: 'maxConcurrentGenerations',
+    minGenerationInterval: 'minGenerationInterval',
+    imageDisplayWidth: 'imageDisplayWidth',
 });
 
-const ILLUSTRATION_PROFILE_AGENT_SUMMARY_FIELDS = Object.freeze({
-    visualInspection: { selector: '#sd_illustration_visual_inspection', highlight: '.checkbox_label' },
-    explorationApiPreset: { selector: '#sd_illustration_exploration_api_preset', highlight: '.sd_illustration_row' },
-    explorationLlmPreset: { selector: '#sd_illustration_exploration_llm_preset', highlight: '.sd_illustration_row' },
+const PROFILE_SUMMARY_FIELD_MAP = Object.freeze({
+    visualInspection: 'preset.visualInspection',
+    explorationApiPreset: 'preset.explorationLlm.apiPresetName',
+    explorationLlmPreset: 'preset.explorationLlm.llmPresetName',
 });
 
-function currentPreset(settings) {
-    return getPresetById(settings, settings.currentPresetId);
+function resolveSchemaFieldTarget(schemaKey, scopeEl) {
+    if (!scopeEl || !schemaKey) return [];
+    if (schemaKey === '__master__') {
+        const nativeMaster = scopeEl.querySelector('.lns-master');
+        if (nativeMaster) {
+            const input = nativeMaster.querySelector('input[type="checkbox"]') || nativeMaster;
+            return [{ control: input, highlight: nativeMaster }];
+        }
+        const wbMaster = scopeEl.querySelector('.lss-master');
+        if (wbMaster) {
+            const control = wbMaster.querySelector('[role="switch"], button, input') || wbMaster;
+            return [{ control, highlight: wbMaster }];
+        }
+        return [];
+    }
+    const escaped = typeof globalThis.CSS?.escape === 'function'
+        ? globalThis.CSS.escape(schemaKey)
+        : schemaKey.replace(/["\\]/g, '\\$&');
+    const rows = scopeEl.querySelectorAll(`[data-field-key="${escaped}"]`);
+    return Array.from(rows).map((row) => {
+        const control = row.querySelector('input:not([type="hidden"]), select, textarea, [role="switch"], button, [tabindex]:not([tabindex="-1"])') || row;
+        const highlight = row.querySelector('.checkbox_label') || row;
+        return { control, highlight };
+    });
 }
 
-function escapeOption(value) {
-    return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const PRESET_PATHS = Object.freeze({
+    'preset.illustrationPrompt': ['illustrationPrompt'],
+    'preset.studioPrompt': ['studioPrompt'],
+    'preset.explorationPrompt': ['explorationPrompt'],
+    'preset.visualInspection': ['visualInspection'],
+    'preset.llm.apiPresetName': ['llm', 'apiPresetName'],
+    'preset.llm.llmPresetName': ['llm', 'llmPresetName'],
+    'preset.explorationLlm.apiPresetName': ['explorationLlm', 'apiPresetName'],
+    'preset.explorationLlm.llmPresetName': ['explorationLlm', 'llmPresetName'],
+});
+
+function clampRule(value, rule) {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return rule.fallback;
+    return Math.min(rule.max, Math.max(rule.min, Math.round(parsed)));
 }
 
+async function choosePromptStyle() {
+    const result = await callGenericPopup(
+        translate('Choose a default prompt style'),
+        POPUP_TYPE.TEXT,
+        '',
+        {
+            okButton: false,
+            cancelButton: true,
+            defaultResult: POPUP_RESULT.CUSTOM1,
+            customButtons: [
+                { text: translate('Tag style'), result: POPUP_RESULT.CUSTOM1 },
+                { text: translate('Natural language style'), result: POPUP_RESULT.CUSTOM2 },
+            ],
+        },
+    );
+    if (result === POPUP_RESULT.CUSTOM1) return 'tag';
+    if (result === POPUP_RESULT.CUSTOM2) return 'natural';
+    return null;
+}
+
+/**
+ * Mounts the AI illustration settings (Workbench registration or native UI).
+ * @param {{
+ *   settings: object,
+ *   saveSettings: () => void,
+ *   context: object,
+ *   onEnabledChange?: (enabled: boolean) => void,
+ *   getCapabilitiesSnapshot?: (() => object) | null,
+ * }} options
+ */
 export async function initSettingsUi({
     settings,
     saveSettings,
@@ -69,644 +138,547 @@ export async function initSettingsUi({
     onEnabledChange,
     getCapabilitiesSnapshot = null,
 }) {
-    if (document.getElementById(CONTAINER_ID)) {
-        return;
+    const emitter = createEmitter();
+    let busy = false;
+
+    const sdSettings = () => context?.extensionSettings?.sd || {};
+    const currentPreset = () => getPresetById(settings, settings.currentPresetId);
+    const reportError = (error) => globalThis.toastr?.error?.(String(error?.message || error), translate('Image Generation'));
+    const capabilities = () => {
+        if (typeof getCapabilitiesSnapshot === 'function') return getCapabilitiesSnapshot() || null;
+        const sd = context?.extensionSettings?.sd;
+        return sd && typeof sd === 'object' ? computeImageCapabilities(sd) : null;
+    };
+
+    // ---- store --------------------------------------------------------------
+
+    function readPath(path) {
+        if (path.startsWith('sd.')) return sdSettings()[path.slice(3)];
+        const presetPath = PRESET_PATHS[path];
+        if (presetPath) {
+            const preset = currentPreset();
+            if (!preset) return undefined;
+            const value = presetPath.reduce((obj, key) => (obj && typeof obj === 'object' ? obj[key] : undefined), preset);
+            if (path === 'preset.visualInspection') return Boolean(value);
+            return value ?? '';
+        }
+        return settings[path];
     }
 
-    const html = await renderExtensionTemplateAsync('stable-diffusion', 'illustration-settings');
-    $('#sd_container').append(html);
-
-    const containerEl = document.getElementById(CONTAINER_ID);
-    const presetSelect = $('#sd_illustration_preset');
-    const legacyDesignNotice = $('#sd_illustration_legacy_design_notice');
-    const reviewLegacyDesignBtn = $('#sd_illustration_review_legacy_design');
-    const promptField = $('#sd_illustration_prompt');
-    const studioField = $('#sd_illustration_studio_prompt');
-    const explorationField = $('#sd_illustration_exploration_prompt');
-    const visualInspectionCheck = $('#sd_illustration_visual_inspection');
-    const apiPresetSelect = $('#sd_illustration_api_preset');
-    const llmPresetSelect = $('#sd_illustration_llm_preset');
-    const expApiPresetSelect = $('#sd_illustration_exploration_api_preset');
-    const expLlmPresetSelect = $('#sd_illustration_exploration_llm_preset');
-    const presetButtons = $('#sd_illustration_preset_new, #sd_illustration_preset_rename, #sd_illustration_preset_delete');
-    const resetButtons = [
-        ['illustrationPrompt', $('#sd_illustration_prompt_reset')],
-        ['studioPrompt', $('#sd_illustration_studio_prompt_reset')],
-        ['explorationPrompt', $('#sd_illustration_exploration_prompt_reset')],
-    ];
-    let presetSavePending = false;
-    let mainSummary = null;
-    let profileAgentSummary = null;
-    const externalFieldFocuser = createExternalFieldFocuser();
-
-    const focusSdCharacterReferenceCheckbox = () => {
-        const target = document.getElementById('sd_character_reference_enabled');
-        if (!target) {
-            return false;
+    function writePath(path, raw) {
+        if (path.startsWith('sd.')) {
+            sdSettings()[path.slice(3)] = Boolean(raw);
+            saveSettings();
+            return;
         }
-        const wrapper = target.closest('.checkbox_label') || target;
-        return externalFieldFocuser.focus(target, { highlightEl: wrapper });
-    };
-
-    const resolveCapabilities = () => {
-        if (typeof getCapabilitiesSnapshot === 'function') {
-            return getCapabilitiesSnapshot() || null;
+        const presetPath = PRESET_PATHS[path];
+        if (presetPath) {
+            const preset = currentPreset();
+            if (!preset) return;
+            const [field, sub] = presetPath;
+            const patch = sub
+                ? { [field]: { ...(preset[field] || {}), [sub]: String(raw ?? '') } }
+                : { [field]: field === 'visualInspection' ? Boolean(raw) : String(raw ?? '') };
+            updatePreset(settings, preset.id, patch, Date.now());
+        } else if (path === 'enabled') {
+            settings.enabled = Boolean(raw);
+            onEnabledChange?.(settings.enabled);
+        } else if (path === 'autoGenerate') {
+            settings.autoGenerate = Boolean(raw);
+        } else if (path === 'currentPresetId') {
+            const id = String(raw || '');
+            if (!id || !getPresetById(settings, id)) return;
+            selectPreset(settings, id);
+        } else if (Object.hasOwn(ILLUSTRATION_NUMBER_RULES, path)) {
+            settings[path] = clampRule(raw, ILLUSTRATION_NUMBER_RULES[path]);
+        } else {
+            return;
         }
-        const sdSettings = context?.extensionSettings?.sd;
-        return sdSettings && typeof sdSettings === 'object'
-            ? computeImageCapabilities(sdSettings)
-            : null;
-    };
+        saveSettings();
+    }
 
-    const refreshSummaries = () => {
-        mainSummary?.refresh();
-        profileAgentSummary?.refresh();
-    };
+    const store = Object.freeze({
+        get: readPath,
+        set(path, value) {
+            writePath(path, value);
+            emitter.emit();
+        },
+        subscribe(listener) {
+            const off = emitter.subscribe(listener);
+            const types = context?.eventTypes || {};
+            const events = [
+                types.SETTINGS_UPDATED,
+                types.PRESET_CHANGED,
+                types.PRESET_RENAMED,
+                types.PRESET_DELETED,
+                types.OAI_PRESET_CHANGED_AFTER,
+                types.CONNECTION_PROFILE_CREATED,
+                types.CONNECTION_PROFILE_UPDATED,
+                types.CONNECTION_PROFILE_DELETED,
+            ].filter(Boolean);
+            for (const evt of events) context?.eventSource?.on?.(evt, listener);
+            const container = globalThis.document?.getElementById?.('sd_container');
+            const onExternalChange = (event) => {
+                const id = event?.target?.id;
+                if (id === 'sd_character_reference_enabled' || id === 'sd_character_reference_mode') {
+                    listener();
+                }
+            };
+            container?.addEventListener?.('sd:capabilities-updated', listener);
+            container?.addEventListener?.('input', onExternalChange);
+            container?.addEventListener?.('change', onExternalChange);
+            return () => {
+                off();
+                for (const evt of events) context?.eventSource?.removeListener?.(evt, listener);
+                container?.removeEventListener?.('sd:capabilities-updated', listener);
+                container?.removeEventListener?.('input', onExternalChange);
+                container?.removeEventListener?.('change', onExternalChange);
+            };
+        },
+    });
+    setSdSettingsStore(store);
 
-    const readMainSummaryState = (rootEl) => {
-        const preset = currentPreset(settings);
-        const capabilities = resolveCapabilities();
-        const readCheckbox = (selector, fallback) => {
-            const el = rootEl.querySelector(selector);
-            return el ? Boolean(el.checked) : Boolean(fallback);
-        };
-        const readValue = (selector, fallback) => {
-            const el = rootEl.querySelector(selector);
-            return el ? String(el.value ?? '') : String(fallback ?? '');
-        };
-        return {
-            enabled: readCheckbox('#sd_illustration_enabled', settings.enabled),
-            autoGenerate: readCheckbox('#sd_illustration_auto_generate', settings.autoGenerate),
-            hasPreset: Boolean(preset),
-            presetName: preset ? String(preset.name || '') : '',
-            apiPresetName: preset ? readValue('#sd_illustration_api_preset', preset.llm?.apiPresetName || '') : '',
-            llmPresetName: preset ? readValue('#sd_illustration_llm_preset', preset.llm?.llmPresetName || '') : '',
-            presets: getOpenAIPresetNames(context),
-            contextMessageCount: readValue('#sd_illustration_context_count', settings.contextMessageCount),
-            maxConcurrentGenerations: readValue('#sd_illustration_max_concurrent', settings.maxConcurrentGenerations),
-            minGenerationInterval: readValue('#sd_illustration_min_interval', settings.minGenerationInterval),
-            imageDisplayWidth: readValue('#sd_illustration_display_width', settings.imageDisplayWidth),
-            characterImageConflict: findCharacterImageConflict(capabilities),
-            translate,
-        };
-    };
+    // ---- preset actions -----------------------------------------------------
 
-    const readProfileAgentSummaryState = (rootEl) => {
-        const preset = currentPreset(settings);
-        const capabilities = resolveCapabilities();
-        const charRefEl = document.getElementById('sd_character_reference_enabled');
-        const characterReferenceEnabled = charRefEl
-            ? Boolean(charRefEl.checked)
-            : Boolean(capabilities?.characterReferenceEnabled ?? context?.extensionSettings?.sd?.character_reference_enabled);
-        const readCheckbox = (selector, fallback) => {
-            const el = rootEl.querySelector(selector);
-            return el ? Boolean(el.checked) : Boolean(fallback);
-        };
-        const readValue = (selector, fallback) => {
-            const el = rootEl.querySelector(selector);
-            return el ? String(el.value ?? '') : String(fallback ?? '');
-        };
-        return {
-            characterReferenceEnabled,
-            canActivateCharacterReference: Boolean(charRefEl),
-            visualInspection: preset ? readCheckbox('#sd_illustration_visual_inspection', preset.visualInspection) : false,
-            explorationApiPreset: preset ? readValue('#sd_illustration_exploration_api_preset', preset.explorationLlm?.apiPresetName || '') : '',
-            explorationLlmPreset: preset ? readValue('#sd_illustration_exploration_llm_preset', preset.explorationLlm?.llmPresetName || '') : '',
-            illustrationApiPreset: preset ? readValue('#sd_illustration_api_preset', preset.llm?.apiPresetName || '') : '',
-            illustrationLlmPreset: preset ? readValue('#sd_illustration_llm_preset', preset.llm?.llmPresetName || '') : '',
-            presets: getOpenAIPresetNames(context),
-            translate,
-        };
-    };
-
-    const refreshFields = () => {
-        const preset = currentPreset(settings);
-        const disabled = !preset || presetSavePending;
-        const hasPendingLegacy = Array.isArray(settings.pendingCharacterDesignPrompts)
-            && settings.pendingCharacterDesignPrompts.length > 0;
-        legacyDesignNotice.toggle(hasPendingLegacy);
-        reviewLegacyDesignBtn.prop('disabled', presetSavePending);
-        presetSelect.prop('disabled', presetSavePending);
-        presetButtons.prop('disabled', presetSavePending).attr('aria-disabled', String(presetSavePending));
-        for (const [, reset] of resetButtons) {
-            reset.prop('disabled', disabled);
-        }
-        promptField.prop('disabled', disabled);
-        studioField.prop('disabled', disabled);
-        explorationField.prop('disabled', disabled);
-        visualInspectionCheck.prop('disabled', disabled);
-        apiPresetSelect.prop('disabled', disabled);
-        llmPresetSelect.prop('disabled', disabled);
-        expApiPresetSelect.prop('disabled', disabled);
-        expLlmPresetSelect.prop('disabled', disabled);
-        promptField.val(preset?.illustrationPrompt || '');
-        studioField.val(preset?.studioPrompt || '');
-        explorationField.val(preset?.explorationPrompt || '');
-        visualInspectionCheck.prop('checked', Boolean(preset?.visualInspection));
-        apiPresetSelect.val(preset?.llm?.apiPresetName || '');
-        llmPresetSelect.val(preset?.llm?.llmPresetName || '');
-        expApiPresetSelect.val(preset?.explorationLlm?.apiPresetName || '');
-        expLlmPresetSelect.val(preset?.explorationLlm?.llmPresetName || '');
-        syncGroupedPresetSelect(llmPresetSelect[0]);
-        syncGroupedPresetSelect(expLlmPresetSelect[0]);
-        refreshSummaries();
-    };
-
-    const reportSaveError = error => toastr.error(String(error?.message || error), t`Image Generation`);
-    const savePresetUpdate = async (preset, patch) => {
-        if (presetSavePending) return;
-        const previous = { ...preset };
-        presetSavePending = true;
-        let applied;
+    async function runExclusive(task) {
+        if (busy) return;
+        busy = true;
+        emitter.emit();
         try {
-            updatePreset(settings, preset.id, patch);
-            applied = { ...preset };
-            refreshFields();
-            await context.workbench.saveSettingsChecked(context);
+            await task();
         } catch (error) {
-            if (applied) {
-                for (const key of new Set([...Object.keys(previous), ...Object.keys(applied)])) {
-                    if (previous[key] === applied[key] || preset[key] !== applied[key]) continue;
-                    if (Object.hasOwn(previous, key)) preset[key] = previous[key];
-                    else delete preset[key];
-                }
-            }
-            reportSaveError(error);
+            reportError(error);
         } finally {
-            presetSavePending = false;
-            refreshFields();
+            busy = false;
+            emitter.emit();
         }
-    };
-
-    const refreshPresetOptions = () => {
-        const options = settings.presets.map(preset => `<option value="${escapeOption(preset.id)}">${escapeOption(preset.name)}</option>`);
-        presetSelect.html(options.join('') || `<option value="">${escapeOption(t`No presets`)}</option>`);
-        presetSelect.val(settings.currentPresetId);
-        refreshFields();
-    };
-
-    const refreshConnectionOptions = () => {
-        const selected = currentPreset(settings)?.llm?.apiPresetName || '';
-        const expSelected = currentPreset(settings)?.explorationLlm?.apiPresetName || '';
-        const profiles = context.connectionProfiles?.list?.() || [];
-        const names = profiles.map(profile => profile.name);
-        const buildOpts = (sel, emptyLabel) => {
-            const opts = [`<option value="">${escapeOption(emptyLabel)}</option>`];
-            for (const name of names) {
-                opts.push(`<option value="${escapeOption(name)}">${escapeOption(name)}</option>`);
-            }
-            if (sel && !names.includes(sel)) {
-                opts.push(`<option value="${escapeOption(sel)}">${escapeOption(sel)} ${escapeOption(t`(missing)`)}</option>`);
-            }
-            return opts.join('');
-        };
-        apiPresetSelect.html(buildOpts(selected, t`(Current API config)`)).val(selected);
-        expApiPresetSelect.html(buildOpts(expSelected, t`(Inherit illustration connection)`)).val(expSelected);
-        refreshSummaries();
-    };
-
-    const refreshLlmPresetOptions = () => {
-        const selected = currentPreset(settings)?.llm?.llmPresetName || '';
-        const expSelected = currentPreset(settings)?.explorationLlm?.llmPresetName || '';
-        const llmEl = llmPresetSelect[0];
-        const expLlmEl = expLlmPresetSelect[0];
-        if (!isGroupedPresetSelectActive(llmEl)) {
-            llmPresetSelect.html(renderPluginOpenAIPresetOptions(context, selected, {
-                mode: 'root',
-                defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
-                missingLabel: translate('(missing)'),
-                translate,
-            })).val(selected);
-            if (typeof HTMLSelectElement !== 'undefined' && llmEl instanceof HTMLSelectElement) {
-                enhanceGroupedPresetSelect(llmEl, {
-                    resolveModel: (val) => buildPluginGroupedPresetModel(context, null, {
-                        selectedName: val,
-                        mode: 'root',
-                        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
-                        missingLabel: translate('(missing)'),
-                        translate,
-                    }),
-                    translate,
-                });
-            }
-        }
-        if (!isGroupedPresetSelectActive(expLlmEl)) {
-            expLlmPresetSelect.html(renderPluginOpenAIPresetOptions(context, expSelected, {
-                mode: 'inherit',
-                defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
-                inheritLabel: t`(Inherit illustration preset)`,
-                missingLabel: translate('(missing)'),
-                translate,
-            })).val(expSelected);
-            if (typeof HTMLSelectElement !== 'undefined' && expLlmEl instanceof HTMLSelectElement) {
-                enhanceGroupedPresetSelect(expLlmEl, {
-                    resolveModel: (val) => buildPluginGroupedPresetModel(context, null, {
-                        selectedName: val,
-                        mode: 'inherit',
-                        defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
-                        inheritLabel: t`(Inherit illustration preset)`,
-                        missingLabel: translate('(missing)'),
-                        translate,
-                    }),
-                    translate,
-                });
-            }
-        }
-        refreshSummaries();
-    };
-
-    $('#sd_illustration_enabled').prop('checked', settings.enabled).on('input', function () {
-        settings.enabled = !!$(this).prop('checked');
-        saveSettings();
-        onEnabledChange?.(settings.enabled);
-    });
-    $('#sd_illustration_auto_generate').prop('checked', settings.autoGenerate).on('input', function () {
-        settings.autoGenerate = !!$(this).prop('checked');
-        saveSettings();
-    });
-
-    presetSelect.on('change', function () {
-        const id = String($(this).val() || '');
-        if (!id || !getPresetById(settings, id)) {
-            return;
-        }
-        selectPreset(settings, id);
-        saveSettings();
-        refreshFields();
-        refreshConnectionOptions();
-        refreshLlmPresetOptions();
-    });
-
-    const choosePromptStyle = async () => {
-        const result = await callGenericPopup(
-            t`Choose a default prompt style`,
-            POPUP_TYPE.TEXT,
-            '',
-            {
-                okButton: false,
-                cancelButton: true,
-                defaultResult: POPUP_RESULT.CUSTOM1,
-                customButtons: [
-                    { text: t`Tag style`, result: POPUP_RESULT.CUSTOM1 },
-                    { text: t`Natural language style`, result: POPUP_RESULT.CUSTOM2 },
-                ],
-            },
-        );
-        if (result === POPUP_RESULT.CUSTOM1) return 'tag';
-        if (result === POPUP_RESULT.CUSTOM2) return 'natural';
-        return null;
-    };
-
-    for (const [field, reset] of resetButtons) {
-        reset.on('click', async () => {
-            if (presetSavePending) return;
-            const preset = currentPreset(settings);
-            if (!preset) {
-                return;
-            }
-            let value;
-            if (field === 'explorationPrompt') {
-                value = DEFAULT_EXPLORATION_PROMPT;
-            } else {
-                const style = await choosePromptStyle();
-                if (!style) {
-                    return;
-                }
-                const activePreset = currentPreset(settings);
-                if (!activePreset || activePreset.id !== preset.id) {
-                    return;
-                }
-                value = getDefaultPromptValues(style)[field];
-            }
-            await savePresetUpdate(preset, { [field]: value });
-        });
     }
-    $('#sd_illustration_iterate_ai').on('click', () => {
-        context.workbench.open({ page: 'ai', ws: 'sd' });
-    });
-    reviewLegacyDesignBtn.on('click', () => {
-        void openLegacyCharacterDesignMigrationDialog({
-            settings,
-            context,
-            onResolved: () => refreshFields(),
-        });
-    });
 
-    promptField.on('input', function () {
-        const preset = currentPreset(settings);
-        if (!preset) {
-            return;
-        }
-        updatePreset(settings, preset.id, { illustrationPrompt: String($(this).val() || '') }, Date.now());
-        saveSettings();
-    });
-
-    studioField.on('input', function () {
-        const preset = currentPreset(settings);
-        if (!preset) {
-            return;
-        }
-        updatePreset(settings, preset.id, { studioPrompt: String($(this).val() || '') }, Date.now());
-        saveSettings();
-    });
-
-    explorationField.on('input', function () {
-        const preset = currentPreset(settings);
-        if (!preset) {
-            return;
-        }
-        updatePreset(settings, preset.id, { explorationPrompt: String($(this).val() || '') }, Date.now());
-        saveSettings();
-    });
-
-    visualInspectionCheck.on('input', function () {
-        const preset = currentPreset(settings);
-        if (!preset) {
-            return;
-        }
-        updatePreset(settings, preset.id, { visualInspection: !!$(this).prop('checked') }, Date.now());
-        saveSettings();
-    });
-
-    expApiPresetSelect.on('change', function () {
-        const preset = currentPreset(settings);
-        if (!preset) {
-            return;
-        }
-        updatePreset(settings, preset.id, {
-            explorationLlm: {
-                apiPresetName: String($(this).val() || ''),
-                llmPresetName: preset.explorationLlm?.llmPresetName || '',
-            },
-        }, Date.now());
-        saveSettings();
-    });
-
-    expLlmPresetSelect.on('change', function () {
-        const preset = currentPreset(settings);
-        if (!preset) {
-            return;
-        }
-        updatePreset(settings, preset.id, {
-            explorationLlm: {
-                apiPresetName: preset.explorationLlm?.apiPresetName || '',
-                llmPresetName: String($(this).val() || ''),
-            },
-        }, Date.now());
-        saveSettings();
-    });
-
-    apiPresetSelect.on('change', function () {
-        const preset = currentPreset(settings);
-        if (!preset) {
-            return;
-        }
-        updatePreset(settings, preset.id, {
-            llm: { apiPresetName: String($(this).val() || ''), llmPresetName: preset.llm?.llmPresetName || '' },
-        }, Date.now());
-        saveSettings();
-    });
-
-    llmPresetSelect.on('change', function () {
-        const preset = currentPreset(settings);
-        if (!preset) {
-            return;
-        }
-        updatePreset(settings, preset.id, {
-            llm: { apiPresetName: preset.llm?.apiPresetName || '', llmPresetName: String($(this).val() || '') },
-        }, Date.now());
-        saveSettings();
-    });
-
-    $('#sd_illustration_view_builtin_preset').on('click', async () => {
-        try {
-            await openBuiltinPresetViewer(BUILTIN_PRESET_REFS.pluginOnly, {
-                deriveMode: 'jailbreak-only',
-                context,
-                onCopied: (savedName) => {
-                    const preset = currentPreset(settings);
-                    if (preset && !presetSavePending) {
-                        updatePreset(settings, preset.id, {
-                            llm: {
-                                apiPresetName: preset.llm?.apiPresetName || '',
-                                llmPresetName: savedName,
-                            },
-                        }, Date.now());
-                        saveSettings();
-                    }
-                    refreshLlmPresetOptions();
-                    refreshFields();
-                },
-            });
-        } catch (err) {
-            if (typeof toastr !== 'undefined') toastr.error(String(err?.message || err), t`Image Generation`);
-        }
-    });
-
-    $('#sd_illustration_derive_preset').on('click', async () => {
-        try {
-            await openPresetDerivation('jailbreak-only', {
-                referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
-                workbench: context?.workbench,
-            });
-        } catch (err) {
-            if (typeof toastr !== 'undefined') toastr.error(String(err?.message || err), t`Image Generation`);
-        }
-    });
-
-    $('#sd_illustration_preset_new').on('click', async () => {
-        if (presetSavePending) return;
-        const template = currentPreset(settings);
+    const newPreset = () => runExclusive(async () => {
+        const template = currentPreset();
         const needsStyle = !template
             || !String(template.illustrationPrompt || '').trim()
             || !String(template.studioPrompt || '').trim();
         const promptStyle = needsStyle ? await choosePromptStyle() : undefined;
-        if (needsStyle && !promptStyle) {
-            return;
-        }
-        if (presetSavePending) return;
-        const currentTemplate = currentPreset(settings);
-        if ((template?.id || '') !== (currentTemplate?.id || '')) {
-            return;
-        }
-        const name = currentTemplate
-            ? t`Copy of ${currentTemplate.name || t`Preset`}`
-            : (promptStyle === 'natural' ? t`Natural language style` : t`Tag style`);
+        if (needsStyle && !promptStyle) return;
+        if ((template?.id || '') !== (currentPreset()?.id || '')) return;
+        const name = template
+            ? translate('Copy of ${0}').replace('${0}', template.name || translate('Preset'))
+            : translate(promptStyle === 'natural' ? 'Natural language style' : 'Tag style');
         const previousId = settings.currentPresetId;
-        let preset;
-        presetSavePending = true;
+        const preset = addPresetFromCurrent(settings, { name, promptStyle, llm: template?.llm || {}, now: Date.now() });
+        selectPreset(settings, preset.id);
         try {
-            preset = addPresetFromCurrent(settings, {
-                name, promptStyle, llm: currentTemplate?.llm || {}, now: Date.now(),
-            });
-            selectPreset(settings, preset.id);
-            refreshPresetOptions();
-            await context.workbench.saveSettingsChecked(context);
+            await saveSettingsChecked(context);
         } catch (error) {
-            if (preset) {
-                const index = settings.presets.findIndex(candidate => candidate.id === preset.id);
-                if (index !== -1) settings.presets.splice(index, 1);
-                if (settings.currentPresetId === preset.id) settings.currentPresetId = previousId;
-            }
-            reportSaveError(error);
-        } finally {
-            presetSavePending = false;
-            refreshPresetOptions();
-            refreshConnectionOptions();
-            refreshLlmPresetOptions();
+            const index = settings.presets.findIndex(candidate => candidate.id === preset.id);
+            if (index !== -1) settings.presets.splice(index, 1);
+            if (settings.currentPresetId === preset.id) settings.currentPresetId = previousId;
+            throw error;
         }
     });
 
-    $('#sd_illustration_preset_rename').on('click', async () => {
-        if (presetSavePending) return;
-        const preset = currentPreset(settings);
+    const renamePreset = () => runExclusive(async () => {
+        const preset = currentPreset();
         if (!preset) {
-            toastr.warning(t`No preset selected.`, t`Image Generation`);
+            globalThis.toastr?.warning?.(translate('No preset selected.'), translate('Image Generation'));
             return;
         }
-        const name = await callGenericPopup(t`Preset name`, POPUP_TYPE.INPUT, preset.name);
-        if (!name || String(name) === preset.name) {
-            return;
-        }
+        const name = await callGenericPopup(translate('Preset name'), POPUP_TYPE.INPUT, preset.name);
+        if (!name || String(name) === preset.name) return;
         updatePreset(settings, preset.id, { name: String(name) }, Date.now());
         saveSettings();
-        refreshPresetOptions();
     });
 
-    $('#sd_illustration_preset_delete').on('click', async () => {
-        if (presetSavePending) return;
-        const preset = currentPreset(settings);
+    const removePreset = () => runExclusive(async () => {
+        const preset = currentPreset();
         if (!preset) {
-            toastr.warning(t`No preset selected.`, t`Image Generation`);
+            globalThis.toastr?.warning?.(translate('No preset selected.'), translate('Image Generation'));
             return;
         }
-        const confirmed = await callGenericPopup(
-            t`Delete this prompt preset?`,
-            POPUP_TYPE.CONFIRM,
-        );
-        if (!confirmed) {
-            return;
-        }
+        const confirmed = await callGenericPopup(translate('Delete this prompt preset?'), POPUP_TYPE.CONFIRM);
+        if (!confirmed) return;
         deletePreset(settings, preset.id);
         saveSettings();
-        refreshPresetOptions();
-        refreshConnectionOptions();
-        refreshLlmPresetOptions();
     });
 
-    const bindNumber = (selector, key) => {
-        const element = $(selector);
-        const rule = ILLUSTRATION_NUMBER_RULES[key];
-        element.val(settings[key]).on('input', function () {
-            const parsed = Number(this.value);
-            if (!Number.isFinite(parsed)) {
-                return;
+    const resetPrompt = (field) => runExclusive(async () => {
+        const preset = currentPreset();
+        if (!preset) return;
+        let value;
+        if (field === 'explorationPrompt') {
+            value = DEFAULT_EXPLORATION_PROMPT;
+        } else {
+            const style = await choosePromptStyle();
+            if (!style || currentPreset()?.id !== preset.id) return;
+            value = getDefaultPromptValues(style)[field];
+        }
+        const previous = preset[field];
+        const previousUpdatedAt = preset.updatedAt;
+        updatePreset(settings, preset.id, { [field]: value }, Date.now());
+        try {
+            await saveSettingsChecked(context);
+        } catch (error) {
+            preset[field] = previous;
+            preset.updatedAt = previousUpdatedAt;
+            throw error;
+        }
+    });
+
+    function presetActionsField() {
+        const actions = [
+            ['New', 'sd_illustration_preset_new', newPreset, () => false],
+            ['Rename', 'sd_illustration_preset_rename', renamePreset, () => !currentPreset()],
+            ['Delete', 'sd_illustration_preset_delete', removePreset, () => !currentPreset()],
+        ];
+        return {
+            type: 'custom',
+            mount(host, { renderer }) {
+                const row = document.createElement('div');
+                row.className = 'sd_illustration_button_row';
+                const buttons = actions.map(([fallback, key, run, isDisabled]) => {
+                    let node;
+                    if (renderer === 'workbench') {
+                        node = lensButton(translate(fallback, key), () => { void run(); }, { small: true });
+                    } else {
+                        node = document.createElement('div');
+                        node.className = 'menu_button menu_button_small';
+                        node.setAttribute('role', 'button');
+                        node.tabIndex = 0;
+                        node.textContent = translate(fallback, key);
+                        node.addEventListener('click', () => {
+                            if (!node.classList.contains('disabled')) void run();
+                        });
+                    }
+                    row.append(node);
+                    return { node, isDisabled };
+                });
+                host.append(row);
+                const update = () => {
+                    for (const { node, isDisabled } of buttons) {
+                        const disabled = busy || isDisabled();
+                        node.classList.toggle('disabled', disabled);
+                        if ('disabled' in node) node.disabled = disabled;
+                    }
+                };
+                update();
+                return { update, destroy: () => row.remove() };
+            },
+        };
+    }
+
+    // ---- live behavior summaries & "?" popup lines --------------------------
+
+    const externalFieldFocuser = createExternalFieldFocuser();
+    const focusSdCharacterReferenceCheckbox = (renderer) => {
+        if (typeof document === 'undefined') return false;
+        if (renderer === 'workbench') {
+            getWorkbenchApi(context)?.collapse?.();
+            const extDrawer = document.getElementById('rm_extensions_block');
+            if (extDrawer && extDrawer.classList.contains('closedDrawer')) {
+                const extToggle = document.querySelector('#extensions-settings-button > .drawer-toggle > .drawer-icon')
+                    || document.querySelector('#extensions-settings-button .drawer-toggle')
+                    || document.getElementById('extensions-settings-button');
+                extToggle?.click?.();
             }
-            settings[key] = clamp(Math.round(parsed), rule.min, rule.max);
-            saveSettings();
-        });
+        }
+        const target = document.getElementById('sd_character_reference_enabled');
+        if (!(target instanceof Element)) return false;
+        return externalFieldFocuser.focus(target, { highlightEl: target.closest('.checkbox_label') || target });
     };
 
-    bindNumber('#sd_illustration_context_count', 'contextMessageCount');
-    bindNumber('#sd_illustration_max_concurrent', 'maxConcurrentGenerations');
-    bindNumber('#sd_illustration_min_interval', 'minGenerationInterval');
-    bindNumber('#sd_illustration_display_width', 'imageDisplayWidth');
-
-    refreshPresetOptions();
-    refreshConnectionOptions();
-    refreshLlmPresetOptions();
-    refreshFields();
-
-    const summaryAbort = new AbortController();
-    const mainDrawerContent = containerEl?.querySelector('.inline-drawer-content');
-    if (containerEl && mainDrawerContent) {
-        mainSummary = mountBehaviorSummary({
-            id: 'sd-illustration-main',
-            root: containerEl,
-            anchor: mainDrawerContent,
-            position: 'prepend',
-            fields: ILLUSTRATION_MAIN_SUMMARY_FIELDS,
-            ariaLabel: translate('AI illustration behavior summary'),
-            readState: readMainSummaryState,
-            build: buildIllustrationMainSummary,
+    const presetNames = () => getOpenAIPresetNames(context);
+    const buildMainSummaryModel = () => {
+        const preset = currentPreset();
+        return buildIllustrationMainSummary({
+            enabled: settings.enabled,
+            autoGenerate: settings.autoGenerate,
+            hasPreset: Boolean(preset),
+            presetName: preset ? String(preset.name || '') : '',
+            apiPresetName: preset?.llm?.apiPresetName || '',
+            llmPresetName: preset?.llm?.llmPresetName || '',
+            presets: presetNames(),
+            contextMessageCount: settings.contextMessageCount,
+            maxConcurrentGenerations: settings.maxConcurrentGenerations,
+            minGenerationInterval: settings.minGenerationInterval,
+            imageDisplayWidth: settings.imageDisplayWidth,
+            characterImageConflict: findCharacterImageConflict(capabilities()),
+            translate,
         });
-    }
+    };
+    const buildProfileSummaryModel = ({ canJumpExternal = false } = {}) => {
+        const preset = currentPreset();
+        const caps = capabilities();
+        return buildIllustrationProfileAgentSummary({
+            characterReferenceEnabled: Boolean(caps?.characterReferenceEnabled ?? sdSettings().character_reference_enabled),
+            canActivateCharacterReference: Boolean(canJumpExternal && globalThis.document?.getElementById?.('sd_character_reference_enabled')),
+            visualInspection: Boolean(preset?.visualInspection),
+            explorationApiPreset: preset?.explorationLlm?.apiPresetName || '',
+            explorationLlmPreset: preset?.explorationLlm?.llmPresetName || '',
+            illustrationApiPreset: preset?.llm?.apiPresetName || '',
+            illustrationLlmPreset: preset?.llm?.llmPresetName || '',
+            presets: presetNames(),
+            translate,
+        });
+    };
+    const mainSummary = () => summaryModelToLines(buildMainSummaryModel()).join('\n\n');
+    const profileAgentSummary = () => summaryModelToLines(buildProfileSummaryModel()).join('\n\n');
 
-    const profileDrawerContent = containerEl?.querySelector('#sd_illustration_profile_agent_drawer > .inline-drawer-content')
-        || containerEl?.querySelector('#sd_illustration_visual_inspection')?.closest('.inline-drawer-content');
-    if (containerEl && profileDrawerContent) {
-        profileAgentSummary = mountBehaviorSummary({
-            id: 'sd-illustration-profile-agent',
-            root: containerEl,
-            anchor: profileDrawerContent,
-            position: 'prepend',
-            fields: ILLUSTRATION_PROFILE_AGENT_SUMMARY_FIELDS,
-            ariaLabel: translate('Character profile agent behavior summary'),
-            readState: readProfileAgentSummaryState,
-            build: buildIllustrationProfileAgentSummary,
-            onTokenActivate: (fields) => {
-                if (fields.includes('characterReferenceEnabled')) {
-                    return focusSdCharacterReferenceCheckbox();
-                }
-                return false;
+    function behaviorSummaryField({ id, ariaLabel, fieldMap, buildModel, onTokenActivate = null }) {
+        return {
+            type: 'custom',
+            mount(host, { renderer }) {
+                let boundScope = null;
+                const summary = createBehaviorSummary({
+                    id,
+                    ariaLabel: ariaLabel(),
+                    resolveField: (fieldKey, scopeEl) => {
+                        const mapped = Object.hasOwn(fieldMap, fieldKey) ? fieldMap[fieldKey] : fieldKey;
+                        return resolveSchemaFieldTarget(mapped, scopeEl);
+                    },
+                    onTokenActivate: onTokenActivate ? (fields) => onTokenActivate(fields, renderer) : null,
+                    build: () => buildModel({ canJumpExternal: true }),
+                });
+                host.append(summary.el);
+                const syncScope = () => {
+                    const nextScope = host.closest('[data-settings-id]') || host.parentElement;
+                    if (nextScope && nextScope !== boundScope) {
+                        boundScope = nextScope;
+                        summary.bindScope(nextScope);
+                    }
+                };
+                syncScope();
+                return {
+                    update() {
+                        syncScope();
+                        summary.update();
+                    },
+                    destroy() {
+                        boundScope = null;
+                        externalFieldFocuser.clear();
+                        summary.destroy();
+                        summary.el.remove();
+                    },
+                };
             },
-        });
+        };
     }
 
-    const sdContainerEl = document.getElementById('sd_container');
-    if (sdContainerEl) {
-        sdContainerEl.addEventListener('sd:capabilities-updated', () => {
-            refreshSummaries();
-        }, { signal: summaryAbort.signal });
-        for (const evtName of ['input', 'change']) {
-            sdContainerEl.addEventListener(evtName, (event) => {
-                const target = event.target;
-                if (!(target instanceof Element) || (containerEl && containerEl.contains(target))) {
-                    return;
-                }
-                if (
-                    target.id === 'sd_character_reference_enabled'
-                    || target.id === 'sd_character_reference_mode'
-                    || target.id === 'sd_source'
-                    || target.id === 'sd_model'
-                    || target.id === 'sd_comfy_type'
-                    || target.id === 'sd_comfy_workflow'
-                    || target.id === 'sd_style_references_enabled'
-                    || target.id === 'sd_generation_preset'
-                ) {
-                    refreshSummaries();
-                }
-            }, { signal: summaryAbort.signal });
-        }
-    }
+    // ---- declaration --------------------------------------------------------
 
-    if (containerEl) {
-        containerEl.addEventListener('click', (event) => {
-            if (event.target instanceof Element && event.target.closest('.inline-drawer-toggle')) {
-                refreshConnectionOptions();
-                refreshLlmPresetOptions();
-                refreshSummaries();
-            }
-        }, { signal: summaryAbort.signal });
-    }
+    const noPreset = () => busy || !currentPreset();
+    const hasWorkbench = () => Boolean(getWorkbenchApi(context));
+    const pendingLegacy = () => Array.isArray(settings.pendingCharacterDesignPrompts) && settings.pendingCharacterDesignPrompts.length > 0;
+    const openStudio = () => {
+        const workspace = getSdWorkspace();
+        if (workspace) openWorkspaceInPopup(workspace, { opts: { subview: 'studio' }, title: translate('Image Generation') });
+    };
 
-    const destroy = () => {
-        summaryAbort.abort();
-        externalFieldFocuser.clear();
-        destroyGroupedPresetSelect(llmPresetSelect[0]);
-        destroyGroupedPresetSelect(expLlmPresetSelect[0]);
-        mainSummary?.destroy();
-        profileAgentSummary?.destroy();
-        mainSummary = null;
-        profileAgentSummary = null;
+    const numberField = (key, fallback, i18nKey, step = 1) => ({
+        key,
+        type: 'number',
+        label: () => translate(fallback, i18nKey),
+        min: ILLUSTRATION_NUMBER_RULES[key].min,
+        max: ILLUSTRATION_NUMBER_RULES[key].max,
+        step,
+    });
+
+    const def = {
+        apiVersion: 1,
+        id: SETTINGS_ID,
+        extension: 'stable-diffusion',
+        title: () => translate('AI Illustration', 'sd_illustration_title'),
+        description: T('Generate story illustrations and manage image studio workflows'),
+        icon: 'image',
+        tone: 'sd',
+        order: 30,
+        workspace: 'sd',
+        store,
+        master: { key: 'enabled', label: () => translate('Enable AI illustration', 'sd_illustration_enabled') },
+        status: (s) => {
+            if (!s.enabled) return translate('Off');
+            const preset = currentPreset();
+            return [preset?.name || '', translate(s.autoGenerate ? 'Auto illustrate' : 'Manual draw')].filter(Boolean).join(' · ');
+        },
+        groups: [
+            {
+                id: 'basic',
+                title: T('Common'),
+                simple: true,
+                help: mainSummary,
+                fields: [
+                    behaviorSummaryField({
+                        id: 'sd-illustration-main',
+                        ariaLabel: () => translate('AI illustration behavior summary'),
+                        fieldMap: MAIN_SUMMARY_FIELD_MAP,
+                        buildModel: buildMainSummaryModel,
+                    }),
+                    { key: 'autoGenerate', type: 'toggle', label: () => translate('Illustrate assistant messages automatically', 'sd_illustration_auto_generate') },
+                    {
+                        key: 'currentPresetId',
+                        type: 'select',
+                        label: () => translate('Prompt preset', 'sd_illustration_preset'),
+                        options: () => (settings.presets.length
+                            ? settings.presets.map(preset => ({ value: preset.id, label: String(preset.name || preset.id) }))
+                            : [{ value: '', label: translate('No presets') }]),
+                        disabledWhen: () => busy,
+                    },
+                    presetActionsField(),
+                    {
+                        type: 'button',
+                        label: T('Review legacy prompts'),
+                        visibleWhen: pendingLegacy,
+                        describe: () => translate('Legacy character design prompts need review'),
+                        run: () => openLegacyCharacterDesignMigrationDialog({ settings, context, onResolved: () => emitter.emit() }),
+                    },
+                    {
+                        type: 'button',
+                        label: T('Iterate prompts with AI'),
+                        visibleWhen: hasWorkbench,
+                        run: () => getWorkbenchApi(context)?.open?.({ page: 'ai', ws: 'sd' }),
+                    },
+                ],
+            },
+            {
+                id: 'prompts',
+                title: T('Prompts'),
+                collapsed: true,
+                fields: [
+                    { key: 'preset.illustrationPrompt', type: 'textarea', rows: 8, label: () => translate('Message illustration prompt', 'sd_illustration_prompt'), disabledWhen: noPreset },
+                    { type: 'button', label: T('Reset to default'), disabledWhen: noPreset, run: () => resetPrompt('illustrationPrompt') },
+                    { key: 'preset.studioPrompt', type: 'textarea', rows: 5, label: T('Studio prompt'), disabledWhen: noPreset },
+                    { type: 'button', label: T('Reset to default'), disabledWhen: noPreset, run: () => resetPrompt('studioPrompt') },
+                ],
+            },
+            {
+                id: 'model',
+                title: T('Model'),
+                collapsed: true,
+                fields: [
+                    { key: 'preset.llm.apiPresetName', type: 'connection-profile', label: () => translate('Connection profile', 'sd_illustration_api_preset'), emptyLabel: T('(Current API config)'), disabledWhen: noPreset },
+                    { key: 'preset.llm.llmPresetName', type: 'preset-ref', label: () => translate('Completion preset', 'sd_illustration_llm_preset'), builtin: 'plugin-only', disabledWhen: noPreset },
+                    {
+                        type: 'button',
+                        label: T('View built-in plugin-only'),
+                        run: () => openBuiltinPresetViewer(BUILTIN_PRESET_REFS.pluginOnly, {
+                            deriveMode: 'jailbreak-only',
+                            context,
+                            onCopied: (savedName) => {
+                                if (currentPreset() && !busy) store.set('preset.llm.llmPresetName', savedName);
+                            },
+                        }),
+                    },
+                    {
+                        type: 'button',
+                        label: T('Derive from an existing preset'),
+                        visibleWhen: hasWorkbench,
+                        run: () => openPresetDerivation('jailbreak-only', {
+                            referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
+                            workbench: getWorkbenchApi(context),
+                        }),
+                    },
+                ],
+            },
+            {
+                id: 'profile-agent',
+                title: T('Character profile agent'),
+                collapsed: true,
+                help: profileAgentSummary,
+                fields: [
+                    behaviorSummaryField({
+                        id: 'sd-illustration-profile-agent',
+                        ariaLabel: () => translate('Character profile agent behavior summary'),
+                        fieldMap: PROFILE_SUMMARY_FIELD_MAP,
+                        buildModel: buildProfileSummaryModel,
+                        onTokenActivate: (fields, renderer) => {
+                            if (fields.includes('characterReferenceEnabled')) {
+                                return focusSdCharacterReferenceCheckbox(renderer);
+                            }
+                            return false;
+                        },
+                    }),
+                    {
+                        key: 'preset.visualInspection',
+                        type: 'toggle',
+                        label: () => translate('Allow the profile agent to visually inspect candidate reference images', 'sd_illustration_visual_inspection'),
+                        help: () => translate('Send previews of downloaded or generated candidate reference images to verify subject accuracy and visual clarity. Requires a vision-capable model for the profile agent.', 'sd_illustration_visual_inspection_title'),
+                        disabledWhen: noPreset,
+                    },
+                    { key: 'preset.explorationLlm.apiPresetName', type: 'connection-profile', label: T('Character profile agent connection'), emptyLabel: T('(Inherit illustration connection)'), disabledWhen: noPreset },
+                    { key: 'preset.explorationLlm.llmPresetName', type: 'preset-ref', label: T('Character profile agent completion preset'), builtin: 'plugin-only', inheritLabel: T('(Inherit illustration preset)'), disabledWhen: noPreset },
+                    { key: 'preset.explorationPrompt', type: 'textarea', rows: 5, label: T('Character profile agent prompt'), disabledWhen: noPreset },
+                    { type: 'button', label: T('Reset to default'), disabledWhen: noPreset, run: () => resetPrompt('explorationPrompt') },
+                ],
+            },
+            {
+                id: 'queue',
+                title: T('Generation queue'),
+                collapsed: true,
+                fields: [
+                    numberField('contextMessageCount', 'Context messages', 'sd_illustration_context_count'),
+                    numberField('maxConcurrentGenerations', 'Concurrent image generations', 'sd_illustration_max_concurrent'),
+                    numberField('minGenerationInterval', 'Minimum interval between requests, milliseconds', 'sd_illustration_min_interval', 100),
+                    numberField('imageDisplayWidth', 'Image display width, percent', 'sd_illustration_display_width'),
+                ],
+            },
+        ],
+        links: [
+            {
+                id: 'open-studio',
+                label: () => translate('Image Studio', 'sd_illustration_open_studio'),
+                icon: 'wand-magic-sparkles',
+                workspace: 'sd',
+                open: { subview: 'studio' },
+                run: openStudio,
+            },
+        ],
+        hooks: {
+            runPanelProducer: () => Boolean(settings.enabled),
+            aiSlots: [
+                {
+                    id: 'sdIllustration',
+                    label: () => translate('Image Generation · Prompt writer'),
+                    note: () => translate('Turns story scenes into drawing prompts — a cheap fast model is enough'),
+                    connection: { key: 'preset.llm.apiPresetName', kind: 'chat' },
+                    preset: { key: 'preset.llm.llmPresetName' },
+                },
+                {
+                    id: 'sdProfileAgent',
+                    label: () => translate('Image Generation · Character profile agent'),
+                    note: () => translate('Researches character looks and reference images — empty follows the prompt writer'),
+                    connection: { key: 'preset.explorationLlm.apiPresetName', kind: 'chat' },
+                    preset: { key: 'preset.explorationLlm.llmPresetName' },
+                },
+            ],
+            askSnapshot: () => {
+                const sd = sdSettings();
+                return {
+                    illustrationEnabled: Boolean(settings.enabled),
+                    autoGenerate: Boolean(settings.autoGenerate),
+                    interactiveMode: Boolean(sd.interactive_mode),
+                    functionTool: Boolean(sd.function_tool),
+                    source: String(sd.source || ''),
+                };
+            },
+        },
+    };
+
+    const mounted = mountExtensionSettings(def, { host: '#sd_container', id: CONTAINER_ID });
+    const refresh = () => {
+        emitter.emit();
+        mounted.refresh();
     };
 
     return {
-        refreshPresetOptions,
-        refreshConnectionOptions,
-        refreshLlmPresetOptions,
-        refreshFields,
-        refreshSummaries,
-        destroy,
+        mode: mounted.mode,
+        refreshPresetOptions: refresh,
+        refreshConnectionOptions: refresh,
+        refreshLlmPresetOptions: refresh,
+        refreshFields: refresh,
+        refreshSummaries: refresh,
+        destroy() {
+            mounted.destroy();
+            setSdSettingsStore(null);
+        },
     };
 }

@@ -6,6 +6,7 @@
 // across both surfaces never clobber each other via stale rollbacks.
 
 import { canonicalStringify } from './canonical-stringify.js';
+import { saveSettingsChecked } from '../../lens-shared/model/patch.js';
 
 const clone = (value) => (value == null ? value : JSON.parse(JSON.stringify(value)));
 
@@ -178,8 +179,8 @@ function enqueueGlobalPresetLifecycle(context, mode, operation, pending, lifecyc
 }
 
 export async function saveSettingsCheckedThroughContext(ctx) {
-    if (typeof ctx?.workbench?.saveSettingsChecked === 'function') {
-        await ctx.workbench.saveSettingsChecked(ctx);
+    if (typeof ctx?.saveSettings === 'function') {
+        await saveSettingsChecked(ctx);
         return;
     }
     if (typeof ctx?.saveSettings !== 'function') {

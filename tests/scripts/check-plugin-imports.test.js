@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import {
     LUKER_PLATFORM_DIRS,
+    LUKER_PLUGIN_DIRS,
     findPluginViolations,
     findReverseViolations,
 } from '../../scripts/check-plugin-imports.js';
@@ -29,14 +30,15 @@ describe('scripts/check-plugin-imports.js', () => {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     });
 
-    test('LUKER_PLATFORM_DIRS includes workbench, lens-shared, and run-panel', () => {
-        expect(LUKER_PLATFORM_DIRS.has('workbench')).toBe(true);
+    test('workbench is a plugin; LUKER_PLATFORM_DIRS includes lens-shared and run-panel', () => {
+        expect(LUKER_PLUGIN_DIRS.has('workbench')).toBe(true);
+        expect(LUKER_PLATFORM_DIRS.has('workbench')).toBe(false);
         expect(LUKER_PLATFORM_DIRS.has('lens-shared')).toBe(true);
         expect(LUKER_PLATFORM_DIRS.has('run-panel')).toBe(true);
     });
 
     test('allows plugins to import platform modules while flagging core and peer plugin imports', () => {
-        writeFile(tmpRoot, 'public/scripts/workbench/registry.js', 'export const ok = true;\n');
+        writeFile(tmpRoot, 'public/scripts/lens-shared/workbench-api.js', 'export const ok = true;\n');
         writeFile(tmpRoot, 'public/scripts/lens-shared/util.js', 'export const h = () => {};\n');
         writeFile(tmpRoot, 'public/scripts/run-panel/store.js', 'export const s = 1;\n');
         writeFile(tmpRoot, 'public/scripts/openai.js', 'export const x = 1;\n');
@@ -46,7 +48,7 @@ describe('scripts/check-plugin-imports.js', () => {
             tmpRoot,
             'public/scripts/extensions/orchestrator/main.js',
             [
-                'import { ok } from \'../../workbench/registry.js\';',
+                'import { ok } from \'../../lens-shared/workbench-api.js\';',
                 'import { h } from \'../../lens-shared/util.js\';',
                 'import { s } from \'/scripts/run-panel/store.js\';',
                 'import { x } from \'../../openai.js\';',
@@ -83,17 +85,7 @@ describe('scripts/check-plugin-imports.js', () => {
         ]);
     });
 
-    test('recursively flags any extension import from workbench, lens-shared, and run-panel', () => {
-        writeFile(
-            tmpRoot,
-            'public/scripts/workbench/model/bad.js',
-            [
-                'import { a } from \'../../extensions/connection-manager/profile-resolver.js\';',
-                'import { b } from \'/scripts/extensions/orchestrator/main.js\';',
-                'import { util } from \'../../lens-shared/util.js\';',
-                'import { ctx } from \'../../st-context.js\';',
-            ].join('\n'),
-        );
+    test('recursively flags any extension import from lens-shared and run-panel', () => {
         writeFile(
             tmpRoot,
             'public/scripts/lens-shared/nested/bad.js',
@@ -123,18 +115,6 @@ describe('scripts/check-plugin-imports.js', () => {
                 target: 'public/scripts/extensions/card-app/main.js',
             },
             {
-                file: 'public/scripts/workbench/model/bad.js',
-                line: 1,
-                spec: '../../extensions/connection-manager/profile-resolver.js',
-                target: 'public/scripts/extensions/connection-manager/profile-resolver.js',
-            },
-            {
-                file: 'public/scripts/workbench/model/bad.js',
-                line: 2,
-                spec: '/scripts/extensions/orchestrator/main.js',
-                target: 'public/scripts/extensions/orchestrator/main.js',
-            },
-            {
                 file: 'public/scripts/lens-shared/nested/bad.js',
                 line: 1,
                 spec: '../../extensions/shared.js',
@@ -155,8 +135,7 @@ describe('scripts/check-plugin-imports.js', () => {
         expect([...pluginViolations.entries()]).toEqual([]);
         const hits = findReverseViolations();
         const platformHits = hits.filter(h => (
-            h.file.startsWith('public/scripts/workbench/')
-            || h.file.startsWith('public/scripts/lens-shared/')
+            h.file.startsWith('public/scripts/lens-shared/')
             || h.file.startsWith('public/scripts/run-panel/')
         ));
         expect(platformHits).toEqual([]);

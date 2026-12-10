@@ -4,8 +4,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups
 
-import { buildReplaceDiffModel } from '../../public/scripts/workbench/model/card-replacement.js';
-import { renderReplacementOverview } from '../../public/scripts/workbench/targets/card-preview.js';
+import { buildReplaceDiffModel } from '../../public/scripts/extensions/workbench/model/card-replacement.js';
+import { renderReplacementOverview } from '../../public/scripts/extensions/workbench/targets/card-preview.js';
 
 function mkCard({ name, description, world = '', bookEntries = null }) {
     const character = {

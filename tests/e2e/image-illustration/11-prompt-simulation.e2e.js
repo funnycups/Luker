@@ -21,8 +21,11 @@ import {
     cancelSimulationReview,
     closeWorkbench,
     openChangeHistory,
+    openExtensionSettingsCard,
     openWorkbenchIterate,
     rerunSimulationReview,
+    setExtensionSettingField,
+    setExtensionSettingMaster,
     submitSimulationReview,
     switchWorkbenchTab,
     waitForSimulationReview,
@@ -146,18 +149,15 @@ async function configureConnectionAndComfy(page) {
     await expect(page.locator('#sd_character_reference_mode')).toBeVisible();
     await page.locator('#sd_character_reference_mode').selectOption('text_only');
 
-    await openInlineDrawer(page, 'sd_illustration_container');
-    await page.locator('#sd_illustration_enabled').uncheck();
-    await page.locator('#sd_illustration_api_preset').selectOption({ label: profileName });
-    await selectGroupedPresetOption(page, page.locator('#sd_illustration_llm_preset'), { label: completionPreset });
-    const expConn = page.locator('#sd_illustration_exploration_api_preset');
-    if (!(await expConn.isVisible())) {
-        await expConn.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " inline-drawer ")][1]')
-            .locator('> .inline-drawer-toggle').click();
-    }
-    await expConn.selectOption({ label: profileName });
-    await selectGroupedPresetOption(page, page.locator('#sd_illustration_exploration_llm_preset'), { label: completionPreset });
-    await page.locator('#sd_illustration_visual_inspection').uncheck();
+    await closeAnyOpenTopSettingsDrawer(page);
+
+    const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+    await setExtensionSettingMaster(sdCard, false);
+    await setExtensionSettingField(sdCard, 'preset.llm.apiPresetName', { label: profileName }, { groupId: 'model' });
+    await setExtensionSettingField(sdCard, 'preset.llm.llmPresetName', { label: completionPreset }, { groupId: 'model' });
+    await setExtensionSettingField(sdCard, 'preset.explorationLlm.apiPresetName', { label: profileName }, { groupId: 'profile-agent' });
+    await setExtensionSettingField(sdCard, 'preset.explorationLlm.llmPresetName', { label: completionPreset }, { groupId: 'profile-agent' });
+    await setExtensionSettingField(sdCard, 'preset.visualInspection', false, { groupId: 'profile-agent' });
 
     await expect.poll(() => {
         const sd = readSettingsJson().extension_settings.sd;
@@ -173,6 +173,7 @@ async function configureConnectionAndComfy(page) {
         explorationLlm: { apiPresetName: profileName, llmPresetName: completionPreset },
         characterRef: true,
     });
+    await closeWorkbench(page);
     await closeAnyOpenTopSettingsDrawer(page);
 
     // Point Workbench shared AI connection and generation preset to the test connection & Default preset via UI.

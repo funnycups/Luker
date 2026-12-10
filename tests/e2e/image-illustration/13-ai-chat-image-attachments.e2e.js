@@ -20,7 +20,11 @@ import {
 } from '../_lib/page.js';
 import { openCharacterList } from '../_lib/ui-character.js';
 import {
+    openCardAppStudio,
+    openExtensionSettingsCard,
     openWorkbenchIterate,
+    setExtensionSettingField,
+    setExtensionSettingMaster,
     switchWorkbenchTab,
     selectWorkbenchTab,
     closeWorkbench,
@@ -127,14 +131,11 @@ async function ensureSessionsDrawerOpen(win) {
     }
 }
 
-async function uncheckVisualInspection(page) {
-    const visualCheck = page.locator('#sd_illustration_visual_inspection');
-    if (!(await visualCheck.isVisible())) {
-        await visualCheck.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " inline-drawer ")][1]')
-            .locator('> .inline-drawer-toggle').click();
-    }
-    await visualCheck.uncheck();
-    await expect(visualCheck).not.toBeChecked();
+async function configureIllustrationWithoutVisualInspection(page) {
+    const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+    await setExtensionSettingMaster(sdCard, true);
+    const visualSw = await setExtensionSettingField(sdCard, 'preset.visualInspection', false, { groupId: 'profile-agent' });
+    await expect(visualSw).toHaveAttribute('aria-checked', 'false');
 }
 
 test.describe.serial('Unified AI chat image attachments', () => {
@@ -264,10 +265,8 @@ test.describe.serial('Unified AI chat image attachments', () => {
         await page.locator('#sd_auto_validate').click();
         await expect(page.locator('#sd_model option').first()).toBeAttached({ timeout: 15_000 });
 
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await page.locator('#sd_illustration_enabled').check();
-        await uncheckVisualInspection(page);
         await closeAnyOpenTopSettingsDrawer(page);
+        await configureIllustrationWithoutVisualInspection(page);
 
         const wb = await selectWorkbenchTab(page, 'sd');
         await wb.locator('[data-sd-nav="characters"]').click();
@@ -429,9 +428,7 @@ test.describe.serial('Unified AI chat image attachments', () => {
         await page.locator('#rm_print_characters_block .character_select').filter({ hasText: 'Seraphina' }).first().click();
         await expect(page.locator('#character_name_pole')).toHaveValue('Seraphina', { timeout: 15_000 });
 
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'character_editor_assistant_settings');
-        await page.locator('#cea_open_cardapp_studio').click();
+        await openCardAppStudio(page);
 
         const leftPanel = page.locator('#card-app-studio-left');
         await expect(leftPanel).toBeVisible({ timeout: 15_000 });

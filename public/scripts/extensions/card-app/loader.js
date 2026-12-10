@@ -2,10 +2,13 @@
  * CardApp Loader - handles CSS scoping, JS loading, container management.
  */
 import { escapeHtml } from '../../lib/html-escape.js';
+import { i18n } from './i18n.js';
+import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 
 const CONTAINER_ID = 'card-app-container';
 const SCOPED_STYLE_ID = 'card-app-scoped-style';
 const CONTAINER_SELECTOR = `#${CONTAINER_ID}`;
+const WORKBENCH_OPTION_ID = 'card-app-option-workbench';
 
 /**
  * Elements to hide when CardApp is active.
@@ -145,6 +148,69 @@ function findMatchingBrace(str, openPos) {
 }
 
 /**
+ * 在 CardApp 激活期间，向浮动 ☰ 按钮唤起的 #options 菜单注入「工作台」兜底入口，
+ * 补齐 CardApp 隐藏 #form_sheld 后无法点击魔杖菜单的盲区。
+ */
+function ensureCardAppWorkbenchOption() {
+    const optionsContent = document.querySelector('#options .options-content');
+    if (!optionsContent) {
+        return;
+    }
+
+    const wbAvailable = typeof getWorkbenchApi()?.open === 'function';
+    let item = document.getElementById(WORKBENCH_OPTION_ID);
+    if (!wbAvailable) {
+        if (item) {
+            item.hidden = true;
+            item.style.display = 'none';
+        }
+        return;
+    }
+
+    if (!item) {
+        item = document.createElement('a');
+        item.id = WORKBENCH_OPTION_ID;
+        item.tabIndex = 0;
+        item.setAttribute('role', 'button');
+
+        const icon = document.createElement('i');
+        icon.className = 'fa-lg fa-solid fa-table-columns';
+        const label = document.createElement('span');
+        label.textContent = i18n('Workbench');
+        item.append(icon, label);
+
+        const openWorkbench = (event) => {
+            event?.preventDefault?.();
+            const api = getWorkbenchApi();
+            if (typeof api?.open !== 'function') return;
+            // 先通过原生按钮收起 #options 弹层以保持菜单开关状态同步，再打开工作台
+            const optionsMenu = document.getElementById('options');
+            const optionsBtn = document.getElementById('options_button');
+            if (optionsMenu && optionsMenu.style.display !== 'none' && optionsBtn) {
+                optionsBtn.click();
+            }
+            api.open();
+        };
+
+        item.addEventListener('click', openWorkbench);
+        item.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                openWorkbench(event);
+            }
+        });
+        optionsContent.appendChild(item);
+        return;
+    }
+
+    item.hidden = false;
+    item.style.display = '';
+    const label = item.querySelector('span');
+    if (label) {
+        label.textContent = i18n('Workbench');
+    }
+}
+
+/**
  * Create the CardApp container and hide default chat UI.
  * @returns {HTMLElement} The container element
  */
@@ -173,12 +239,15 @@ export function createContainer() {
         document.body.appendChild(container);
     }
 
+    ensureCardAppWorkbenchOption();
+
     // Add a floating menu button so users can still access Luker's options menu
     const menuBtn = document.createElement('button');
     menuBtn.id = 'card-app-menu-btn';
     menuBtn.innerHTML = '☰';
     menuBtn.title = 'Menu';
     menuBtn.addEventListener('click', () => {
+        ensureCardAppWorkbenchOption();
         const optionsBtn = document.getElementById('options_button');
         if (optionsBtn) optionsBtn.click();
     });
@@ -191,6 +260,9 @@ export function createContainer() {
  * Remove the CardApp container and restore default chat UI.
  */
 export function destroyContainer() {
+    // Remove CardApp-injected workbench fallback option from #options menu
+    document.getElementById(WORKBENCH_OPTION_ID)?.remove();
+
     // Remove container
     const container = document.getElementById(CONTAINER_ID);
     if (container) {

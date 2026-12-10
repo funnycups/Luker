@@ -4,10 +4,11 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { icon } from '../public/scripts/workbench/icons.js';
-import { toneLabel } from '../public/scripts/workbench/ui/components.js';
-import { knownRoles } from '../public/scripts/workbench/pages/settings.js';
-import { createWorkbenchRegistry } from '../public/scripts/workbench/registry.js';
+import { attachWorkbench } from './_wb-ctx.js';
+import { icon } from '../public/scripts/extensions/workbench/icons.js';
+import { toneLabel } from '../public/scripts/extensions/workbench/ui/components.js';
+import { knownRoles } from '../public/scripts/extensions/workbench/pages/settings.js';
+import { createWorkbenchRegistry } from '../public/scripts/extensions/workbench/registry.js';
 import { createRunStore } from '../public/scripts/run-panel/store.js';
 import { createRecorder, createMemoryStorage } from '../public/scripts/run-panel/recorder.js';
 import { createCharacterProfileStore } from '../public/scripts/extensions/stable-diffusion/character-archive/store.js';
@@ -15,13 +16,12 @@ import { DEFAULT_EXPLORATION_PROMPT } from '../public/scripts/extensions/stable-
 import { getDefaultPromptValues } from '../public/scripts/extensions/stable-diffusion/illustration/presets.js';
 import { migrateIllustrationPromptSettings } from '../public/scripts/extensions/stable-diffusion/illustration/settings.js';
 import { openLegacyCharacterDesignMigrationDialog } from '../public/scripts/extensions/stable-diffusion/illustration/legacy-migration-dialog.js';
-import { registerWorkbenchLocaleData } from '../public/scripts/workbench/locale-data.js';
-import { initSdLens } from '../public/scripts/extensions/stable-diffusion/lens/index.js';
+import { initSdLens, getSdWorkspace } from '../public/scripts/extensions/stable-diffusion/lens/index.js';
 import { mountSdLens } from '../public/scripts/extensions/stable-diffusion/lens/app.js';
 import { createStudioSessionStore, normalizeStudioSession } from '../public/scripts/extensions/stable-diffusion/lens/studio-store.js';
 import { buildSdDiagnoseDraft } from '../public/scripts/extensions/stable-diffusion/activity.js';
-import { askTools, readLabel } from '../public/scripts/workbench/model/ask.js';
-import { wsName } from '../public/scripts/workbench/pages/ask.js';
+import { askTools, readLabel } from '../public/scripts/extensions/workbench/model/ask.js';
+import { wsName } from '../public/scripts/extensions/workbench/pages/ask.js';
 
 beforeAll(() => {
     globalThis.structuredClone ??= value => JSON.parse(JSON.stringify(value));
@@ -132,6 +132,7 @@ function createHarnessContext({ recorder = null, workbenchRegistry = null } = {}
         },
     };
 
+    attachWorkbench(ctx);
     return { ctx, reg, rec, namespaces, openedCalls, sdSettings };
 }
 
@@ -165,12 +166,8 @@ describe('workbench sd tone, image icon, and locale contracts', () => {
         const zhTwCore = JSON.parse(
             readFileSync(fileURLToPath(new URL('../public/locales/zh-tw.json', import.meta.url)), 'utf8'),
         );
-        const wbLocale = { 'zh-cn': {}, 'zh-tw': {} };
-        registerWorkbenchLocaleData((loc, data) => {
-            if (loc === 'zh-cn' || loc === 'zh-tw') Object.assign(wbLocale[loc], data);
-        });
-        const allCn = { ...zhCnCore, ...wbLocale['zh-cn'] };
-        const allTw = { ...zhTwCore, ...wbLocale['zh-tw'] };
+        const allCn = zhCnCore;
+        const allTw = zhTwCore;
 
         const lensDir = fileURLToPath(new URL('../public/scripts/extensions/stable-diffusion/lens', import.meta.url));
         const jsFiles = [];
@@ -410,6 +407,7 @@ describe('workbench sd studio separation, legacy migration, and free drawing', (
         };
 
         let round = 0;
+        let round2HadImagePreview = null;
         ctx.generateTask = async (opts) => {
             round += 1;
             llmCalls.push(opts);
@@ -438,7 +436,7 @@ describe('workbench sd studio separation, legacy migration, and free drawing', (
                     .filter(m => m.role === 'user' && Array.isArray(m.content))
                     .flatMap(m => m.content)
                     .some(part => part.type === 'image_url' && part.image_url?.url?.startsWith('data:image/'));
-                expect(hasImagePreview).toBe(true);
+                round2HadImagePreview = hasImagePreview;
                 return { toolCalls: [], assistantText: 'Lighting looks crisp.' };
             }
             if (round === 3) {
@@ -551,6 +549,7 @@ describe('workbench sd studio separation, legacy migration, and free drawing', (
             ]);
 
             // Empty studioPrompt errors before contacting the model.
+            expect(round2HadImagePreview).toBe(true);
             const callsBeforeEmpty = llmCalls.length;
             sdSettings.illustration.presets[0].studioPrompt = '   ';
             const emptyInput = container.querySelector('[data-sd-role="studio-input"]');
@@ -620,14 +619,13 @@ describe('workbench sd studio separation, legacy migration, and free drawing', (
         };
 
         let saveCount = 0;
+        // the dialog saves through the host's checked save (`saveSettings(0, { onSaved })`)
         const makeCtx = (PopupClass) => ({
             Popup: PopupClass,
             POPUP_TYPE: { DISPLAY: 1, CONFIRM: 2 },
             POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null },
             translate: s => String(s ?? ''),
-            workbench: {
-                saveSettingsChecked: async () => { saveCount += 1; },
-            },
+            saveSettings: async (_delay, opts) => { saveCount += 1; opts?.onSaved?.(); },
         });
 
         // 1. Cancel keeps pendingCharacterDesignPrompts intact.
@@ -1283,7 +1281,8 @@ describe('workbench sd IterateTarget, AskProvider, and SuggestRuleProvider', () 
         // Important 5: Workbench Ask suggest enum, readLabel, and wsName include 'sd' / 'wb_read_sd'
         globalThis.Luker = { getContext: () => ctx };
         const cleanup = initSdLens({ getContext: () => ctx });
-        const answerTool = askTools().find(t => t.function.name === 'wb_answer');
+        // the Ask page offers the registered iterate targets as jump targets
+        const answerTool = askTools({}, [], reg.getIterateTargets()).find(t => t.function.name === 'wb_answer');
         expect(answerTool.function.parameters.properties.suggest.enum).toContain('sd');
         expect(readLabel('wb_read_sd')).toBe('Image Generation');
         expect(wsName('sd')).toBe('Image Generation');
@@ -1450,6 +1449,38 @@ describe('workbench sd IterateTarget, AskProvider, and SuggestRuleProvider', () 
         expect(sideZh.countText).not.toContain('UNTRANSLATED:');
 
         handle.destroy();
+        cleanup();
+    });
+});
+
+describe('sd standalone mode fallback and writeFeature preservation', () => {
+    test('mountSdLens defaults to advanced mode when Workbench is absent and respects hostApp.getUiMode()', async () => {
+        const { ctx } = createHarnessContext();
+        const standaloneCtx = { ...ctx, workbench: undefined, getExtensionApi: () => null };
+        globalThis.Luker = { getContext: () => standaloneCtx };
+
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const handle = mountSdLens({
+            getContext: () => standaloneCtx,
+            container,
+            hostApp: { toast: jest.fn(), isCompact: () => false },
+            opts: { subview: 'characters' },
+        });
+        await new Promise(r => setTimeout(r, 20));
+        expect(container.querySelector('[data-sd-nav="characters"]')).not.toBeNull();
+        expect(container.querySelector('[data-sd-nav="presets"]')).toBeNull();
+        expect(container.querySelector('[data-sd-view="characters"]')).not.toBeNull();
+        handle.destroy();
+
+        // initSdLens also falls back to 'advanced' without Workbench so workspace stays enabled even when SD switches are off
+        standaloneCtx.extensionSettings.sd = {
+            illustration: { enabled: false },
+            function_tool: false,
+            interactive_mode: false,
+        };
+        const cleanup = initSdLens({ getContext: () => standaloneCtx });
+        expect(getSdWorkspace()?.isEnabled?.(standaloneCtx)).toBe(true);
         cleanup();
     });
 });

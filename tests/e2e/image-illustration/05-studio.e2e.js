@@ -7,6 +7,9 @@ import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '
 import {
     awaitMainUI, openExtensionsDrawer, openInlineDrawer, closeAnyOpenTopSettingsDrawer,
 } from '../_lib/page.js';
+import {
+    closeWorkbench, openExtensionSettingsCard, setExtensionSettingMaster,
+} from '../_lib/ui-workbench.js';
 import { startSdWebUiMock } from '../_lib/sdMock.js';
 
 let server, mock, sdMock;
@@ -61,10 +64,9 @@ test.describe('Workbench embedded image studio', () => {
 
         await awaitMainUI(page, server.baseURL);
         await configureSd(page);
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await page.locator('#sd_illustration_enabled').check();
-        await closeAnyOpenTopSettingsDrawer(page);
+        const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        await setExtensionSettingMaster(sdCard, true);
+        await closeWorkbench(page);
 
         await openStudio(page);
         const studioRoot = page.locator('.wbench .wb-win:not([hidden]) [data-sd-view="studio"]');

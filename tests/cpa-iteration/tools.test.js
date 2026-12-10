@@ -134,7 +134,7 @@ beforeAll(async () => {
         READ_TOOL_NAMES,
         normalizeToolCallToEdit,
         runCpaReadTool,
-    } = await import('../../public/scripts/workbench/targets/preset-tools.js'));
+    } = await import('../../public/scripts/extensions/workbench/targets/preset-tools.js'));
 });
 
 const call = (name, args) => ({ function: { name, arguments: JSON.stringify(args) } });
@@ -391,7 +391,7 @@ describe('CPA — runCpaSkillTool (proposal-mode passthrough)', () => {
     let runCpaSkillTool;
 
     beforeAll(async () => {
-        ({ runCpaSkillTool } = await import('../../public/scripts/workbench/targets/preset-tools.js'));
+        ({ runCpaSkillTool } = await import('../../public/scripts/extensions/workbench/targets/preset-tools.js'));
     });
 
     beforeEach(() => {

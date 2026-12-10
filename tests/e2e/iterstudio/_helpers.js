@@ -4,7 +4,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { sessionBodyNamespace } from '../../../public/scripts/workbench/model/sessions.js';
+import { sessionBodyNamespace } from '../../../public/scripts/extensions/workbench/model/sessions.js';
 
 export { normalizeIterStudioSettings } from '../preset/_helpers.js';
 export { sessionBodyNamespace };

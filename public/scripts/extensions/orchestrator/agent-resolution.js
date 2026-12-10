@@ -51,7 +51,7 @@ import {
 } from '../../lens-shared/preset-selectors.js';
 import { throwIfAborted } from './abort-utils.js';
 import { i18n } from './i18n.js';
-import { resolveCardFirstPresetName, resolveModeAwarePromptPreset } from './agent-preset-resolver.js';
+import { resolveCardFirstPresetName, resolveModeAwarePromptPreset, resolveOrchestratorTaskAi } from './agent-preset-resolver.js';
 import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../../lib/builtin-presets.js';
 import {
     hasEffectiveRuntimeWorldInfo,
@@ -243,41 +243,61 @@ export function readAgentPresetRouting(context, settings = extension_settings[MO
  *        e.g. Save To Character Override detection)
  * @returns {{name: string, preset: object|null, origin: 'card'|'global'|null} | null}
  */
-export function resolveOrchestrationAgentApiPresetName(settings, preset = null, characterOverride = null) {
+/**
+ * 解析编排节点使用的 API 连接配置名。
+ * 默认按 `role: 'auxiliary'` 接入 `context.resolveTaskAi`，留空时自动继承全局后台辅助模型；
+ * 若显式传入 `role: 'main'` 则保留主聊天模型。
+ *
+ * @param {object} settings 编排器设置
+ * @param {object|null} preset 节点配置
+ * @param {object|null} [characterOverride] 指定角色卡覆盖
+ * @param {{role?: 'auxiliary'|'main'}} [options]
+ * @returns {{name: string, preset: object|null, origin: 'builtin'|'card'|'global'|null} | null}
+ */
+export function resolveOrchestrationAgentApiPresetName(settings, preset = null, characterOverride = null, { role = 'auxiliary' } = {}) {
+    const ctx = getLukerContext();
     const character = getActiveCharacter(characterOverride);
-    const resolveByName = getLukerContext()?.character?.presets?.resolveByName;
+    const resolveByName = ctx?.character?.presets?.resolveByName;
+    const routed = resolveOrchestratorTaskAi(ctx, {
+        role,
+        ownConnection: getPresetApiPresetName(preset),
+        pluginConnection: sanitizeConnectionProfileName(settings?.llmNodeApiPresetName || ''),
+    });
     return resolveCardFirstPresetName({
-        explicitName: getPresetApiPresetName(preset),
-        fallbackName: sanitizeConnectionProfileName(settings?.llmNodeApiPresetName || ''),
+        explicitName: routed?.apiPresetName || '',
+        fallbackName: '',
         character,
         resolveByName,
     });
 }
 
 /**
- * Same as `resolveOrchestrationAgentApiPresetName` for chat-completion
- * prompt presets — card-first resolution rooted at
- * `settings.llmNodePresetName` when the agent field is empty, defaulting to
- * `luker:builtin:agent-director` (director mode) or `luker:builtin:plugin-only`.
+ * 解析编排节点使用的对话补全预设名（角色卡优先 + 模式感知内置预设回退）：
+ * 按「节点显式设置 → 编排全局默认 `llmNodePresetName` → 全局后台预设 `auxiliaryPreset` → 模式默认内置预设」解析；
+ * 其中 director 模式默认回退到 `luker:builtin:agent-director`，其他模式默认回退到 `luker:builtin:plugin-only`。
  *
  * @param {object} settings
  * @param {object|null} preset
  * @param {object|null} [characterOverride]
- * @param {{ mode?: string }} [options]
+ * @param {{ mode?: string, role?: 'auxiliary'|'main' }} [options]
  * @returns {{name: string, preset: object|null, origin: 'card'|'global'|'builtin'|'current'|null}}
  */
 export function resolveOrchestrationAgentPromptPresetName(
     settings,
     preset = null,
     characterOverride = null,
-    { mode = '' } = {},
+    { mode = '', role = 'auxiliary' } = {},
 ) {
+    const ctx = getLukerContext();
     const character = getActiveCharacter(characterOverride);
-    const resolveByName = getLukerContext()?.character?.presets?.resolveByName;
+    const resolveByName = ctx?.character?.presets?.resolveByName;
     const effectiveMode = String(mode || settings?.executionMode || '').trim();
+    const auxPreset = role === 'main'
+        ? ''
+        : sanitizePromptPresetName(ctx?.getExtensionApi?.('connection-manager')?.getState?.()?.auxiliaryPreset || '');
     return resolveModeAwarePromptPreset({
         explicitName: getPresetPromptPresetName(preset),
-        fallbackName: sanitizePromptPresetName(settings?.llmNodePresetName || ''),
+        fallbackName: sanitizePromptPresetName(settings?.llmNodePresetName || '') || auxPreset,
         mode: effectiveMode,
         character,
         resolveByName,

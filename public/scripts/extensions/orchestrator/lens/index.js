@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Orchestra Lens entry point:
-//   - registers the embedded 'orch' workspace, AskProvider, SuggestRuleProvider,
-//     and 'orch' IterateTarget with Workbench
-//   - attaches the orchestrator's RunStore to the shared Run Panel Dock
-//   - wand-menu item for toggling the shared Run Panel Dock
+// Orchestra Lens 入口：
+//   - 向工作台注册 `orch` 工作区、AskProvider、SuggestRuleProvider 与 `orch` 迭代目标
+//   - 全部挂载 `isEnabled` 与 `advancedOnly: true`，在奶人版未启用编排时完全隐身零占位
+//   - 将编排器 RunStore 挂载到共享运行面板 Dock（魔杖菜单入口已交由 run-panel 中立按需注册）
 
 import { sanitizeDirectorProfile } from '../defaults.js';
 import { readAgentPresetRouting } from '../agent-resolution.js';
@@ -47,61 +46,87 @@ import { buildFlow } from './model/profile.js';
 import { buildRunView } from './model/run.js';
 import { createOrchAskProvider, createOrchSuggestRuleProvider } from './providers.js';
 import { createLukerSource } from './source-luker.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 
-const DOCK_MENU_ID = 'orchestra_lens_dock_item';
 const getContext = () => Luker.getContext();
 
 let unregisters = [];
-
-function menuItem(id, iconClass, label, onActivate) {
-    const item = document.createElement('div');
-    item.id = id;
-    item.className = 'list-group-item flex-container flexGap5';
-    item.tabIndex = 0;
-    item.setAttribute('role', 'button');
-    const icon = document.createElement('div');
-    icon.className = `fa-solid ${iconClass} extensionsMenuExtensionButton`;
-    const text = document.createElement('span');
-    text.textContent = label;
-    item.append(icon, text);
-    item.addEventListener('click', () => onActivate());
-    item.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            onActivate();
-        }
-    });
-    return item;
-}
-
-function addMenuItems(ctx) {
-    if (typeof document === 'undefined') return;
-    const menu = document.getElementById('extensionsMenu');
-    if (!menu) return;
-    if (!document.getElementById(DOCK_MENU_ID)) {
-        menu.appendChild(menuItem(DOCK_MENU_ID, 'fa-list-check', i18n('Run panel'), () => toggleDock(ctx)));
-    }
-}
 
 export async function openRunDock(ctx = getContext()) {
     if (typeof ctx?.runPanel?.openRunDock === 'function') {
         await ctx.runPanel.openRunDock();
     } else {
-        await ctx?.workbench?.open?.({ ws: 'orch', subview: 'run' });
+        await getWorkbenchApi(ctx)?.open?.({ ws: 'orch', subview: 'run' });
     }
 }
 
-async function toggleDock(ctx = getContext()) {
-    if (typeof ctx?.runPanel?.toggleRunDock === 'function') {
-        await ctx.runPanel.toggleRunDock();
-    } else {
-        await ctx?.workbench?.open?.({ ws: 'orch', subview: 'run' });
-    }
+/**
+ * The Orchestration workspace (run inspector, presets, notes, settings).
+ * Registered with the Workbench when available; opened in a standalone
+ * overlay from the native settings drawer otherwise.
+ * @param {{ isEnabled?: () => boolean, advancedOnly?: boolean }} [visibilityGate]
+ */
+export function createOrchWorkspace(visibilityGate = { isEnabled: () => Boolean(getSettings()?.enabled), advancedOnly: true }) {
+    return {
+        id: 'orch',
+        get title() { return i18n('Orchestration'); },
+        icon: 'orch',
+        order: 20,
+        tone: 'orch',
+        flush: true,
+        ...visibilityGate,
+        mount(container, { app: hostApp, opts } = {}) {
+            let instance = null;
+            let pendingOpts = opts || null;
+            let destroyed = false;
+            const mounting = Promise.all([
+                import('./app.js'),
+                import('./source-luker.js'),
+            ]).then(([{ mountOrchestraLens }, { createLukerSource }]) => {
+                if (destroyed) return;
+                instance = mountOrchestraLens({
+                    source: createLukerSource({
+                        onError: (msg) => hostApp?.toast?.(msg, { error: true }),
+                    }),
+                    container,
+                    hostApp,
+                    opts: pendingOpts,
+                    embedded: true,
+                });
+            }).catch((err) => {
+                console.error('[orchestrator/lens] failed to mount workspace', err);
+                hostApp?.toast?.(String(err?.message || err), { error: true });
+            });
+            return {
+                show(showOpts) {
+                    if (instance) instance.show(showOpts);
+                    else if (showOpts) pendingOpts = showOpts;
+                    void mounting;
+                },
+                hide() {
+                    instance?.hide?.();
+                },
+                update(nextOpts) {
+                    if (instance) instance.update(nextOpts);
+                    else if (nextOpts) pendingOpts = nextOpts;
+                },
+                onEscape: () => instance?.onEscape?.() || false,
+                onSnapshot: () => instance?.onSnapshot?.(),
+                unsavedCount: () => Number(instance?.unsavedCount?.() || 0),
+                destroy() {
+                    destroyed = true;
+                    instance?.destroy?.();
+                    instance = null;
+                },
+            };
+        },
+    };
 }
 
 export function initOrchestraLens() {
     const ctx = getContext();
-    const { workbench, runPanel } = ctx || {};
+    const { runPanel } = ctx || {};
+    const workbench = getWorkbenchApi(ctx);
 
     for (const unreg of unregisters.splice(0)) unreg?.();
 
@@ -138,67 +163,20 @@ export function initOrchestraLens() {
     };
 
     if (workbench) {
+        // 编排归入高级版高自动化功能：仅当开启编排（或工作台处于高级模式且按需开启）时露出
+        const isEnabled = () => Boolean(getSettings()?.enabled);
+        const visibilityGate = { isEnabled, advancedOnly: true };
+        const askProvider = Object.assign(createOrchAskProvider(getContext, deps), visibilityGate);
+        const suggestProvider = Object.assign(createOrchSuggestRuleProvider(getContext, deps), visibilityGate);
+        const iterateTarget = Object.assign(createOrchIterateTarget(getContext, deps), visibilityGate);
+
         unregisters.push(
-            workbench.registerWorkspace({
-                id: 'orch',
-                get title() { return i18n('Orchestration'); },
-                icon: 'orch',
-                order: 20,
-                tone: 'orch',
-                flush: true,
-                mount(container, { app: hostApp, opts } = {}) {
-                    let instance = null;
-                    let pendingOpts = opts || null;
-                    let destroyed = false;
-                    const mounting = Promise.all([
-                        import('./app.js'),
-                        import('./source-luker.js'),
-                    ]).then(([{ mountOrchestraLens }, { createLukerSource }]) => {
-                        if (destroyed) return;
-                        instance = mountOrchestraLens({
-                            source: createLukerSource({
-                                onError: (msg) => hostApp?.toast?.(msg, { error: true }),
-                            }),
-                            container,
-                            hostApp,
-                            opts: pendingOpts,
-                            embedded: true,
-                        });
-                    }).catch((err) => {
-                        console.error('[orchestrator/lens] failed to mount workspace', err);
-                        hostApp?.toast?.(String(err?.message || err), { error: true });
-                    });
-                    return {
-                        show(showOpts) {
-                            if (instance) instance.show(showOpts);
-                            else if (showOpts) pendingOpts = showOpts;
-                            void mounting;
-                        },
-                        hide() {
-                            instance?.hide?.();
-                        },
-                        update(nextOpts) {
-                            if (instance) instance.update(nextOpts);
-                            else if (nextOpts) pendingOpts = nextOpts;
-                        },
-                        onEscape: () => instance?.onEscape?.() || false,
-                        onSnapshot: () => instance?.onSnapshot?.(),
-                        unsavedCount: () => Number(instance?.unsavedCount?.() || 0),
-                        destroy() {
-                            destroyed = true;
-                            instance?.destroy?.();
-                            instance = null;
-                        },
-                    };
-                },
-            }),
-            workbench.registerAskProvider(createOrchAskProvider(getContext, deps)),
-            workbench.registerSuggestRuleProvider(createOrchSuggestRuleProvider(getContext, deps)),
-            workbench.registerIterateTarget?.(createOrchIterateTarget(getContext, deps)),
+            workbench.registerWorkspace(createOrchWorkspace(visibilityGate)),
+            workbench.registerAskProvider(askProvider),
+            workbench.registerSuggestRuleProvider(suggestProvider),
+            workbench.registerIterateTarget?.(iterateTarget),
         );
     }
-
-    addMenuItems(ctx);
 
     if (runPanel?.attachDock) {
         const source = createLukerSource();
@@ -226,14 +204,14 @@ export function initOrchestraLens() {
                 || null;
             const view = raw ? buildRunView(raw, Object.keys(cachedFlow?.agents || {})) : null;
             const draft = buildDiagnoseDraft({ runKey, runView: view });
-            void getContext()?.workbench?.open?.({ page: 'ai', ws: 'orch', draft });
+            void getWorkbenchApi(getContext())?.open?.({ page: 'ai', ws: 'orch', draft });
         };
 
         runPanel.attachDock(source.runStore(), {
             source: 'orchestrator',
             getRunContext: () => source.runContext('orchestrator'),
             getFlow: () => cachedFlow,
-            onInspect: (runKey) => void getContext()?.workbench?.open?.({ ws: 'orch', subview: 'run', runKey }),
+            onInspect: (runKey) => void getWorkbenchApi(getContext())?.open?.({ ws: 'orch', subview: 'run', runKey }),
             onDiagnose: (runKey) => openDiagnose(runKey),
         });
     }

@@ -4,7 +4,7 @@ import {
     joinReasoningDetailsText,
     mergeReasoningDetails,
     pushReasoningDetails,
-} from '../public/scripts/util/reasoning-details.js';
+} from '../public/scripts/lib/reasoning-details.js';
 
 describe('mergeReasoningDetails: consecutive-run merging', () => {
     test('consecutive reasoning.text fragments concatenate text and fill metadata once', () => {

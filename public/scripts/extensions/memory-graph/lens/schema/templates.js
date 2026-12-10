@@ -5,7 +5,7 @@
 // relies on it. Built-in ids (character_sheet / location_state / thread)
 // reuse Luker's own default spec, so its tuned rules come along.
 
-import { i18n } from '../i18n.js';
+import { i18n, i18nFormat } from '../i18n.js';
 
 const col = (key, label, hint) => ({ key, label, hint });
 
@@ -120,6 +120,30 @@ export const TEMPLATES = [
     },
 ];
 
+// 根据题材模板自定义类型的名称与列定义生成清晰实用的结构化提取规范，避免留空导致模型随意乱填
+function buildTemplateExtractionInstructions(def) {
+    const typeName = String(def.label || def.id || '').trim();
+    const intro = String(def.intro || '').trim();
+    const requiredSet = new Set(Array.isArray(def.required) ? def.required : []);
+    const colLines = (Array.isArray(def.columns) ? def.columns : []).map((c) => {
+        const reqTag = requiredSet.has(c.key)
+            ? i18n('(required)')
+            : i18n('(optional — leave empty unless explicitly stated)');
+        const hint = String(c.hint || c.label || '').trim();
+        return i18nFormat('- ${0} (${1}) ${2}: ${3}', c.key, c.label || c.key, reqTag, hint);
+    });
+    const dedupRule = def.latest
+        ? i18n('Check existing nodes with the same name before writing: update matching fields in place instead of creating duplicate entries.')
+        : i18n('Add an entry only for key moments worth recalling later, and skip trivial everyday transitions.');
+    return [
+        i18nFormat('Write only when this turn introduces clear "${0}" facts or state changes — skip by default and do not guess or record fleeting emotions or small talk.', typeName),
+        intro ? i18nFormat('Scope: ${0}', intro) : '',
+        dedupRule,
+        i18n('Field rules:'),
+        ...colLines,
+    ].filter(Boolean).join('\n');
+}
+
 /** Converts a template's own type into a memory-graph spec. */
 function toSpec(def) {
     const keys = def.columns.map(c => c.key);
@@ -131,7 +155,7 @@ function toSpec(def) {
         embeddingColumns: keys.slice(),
         level: 'semantic',
         extractHint: def.intro,
-        extractionInstructions: '',
+        extractionInstructions: buildTemplateExtractionInstructions(def),
         extractEveryN: 1,
         keywords: def.keywords.slice(),
         columnHints: Object.fromEntries(def.columns.map(c => [c.key, c.hint])),

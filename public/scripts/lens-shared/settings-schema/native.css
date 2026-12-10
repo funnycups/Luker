@@ -1,0 +1,215 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ * Native settings renderer: compact rows on Luker's own theme variables so
+ * every theme (day and night) looks native. No glass effects.
+ */
+
+.lns-root .lns-header {
+    gap: 8px;
+}
+
+.lns-root .lns-title {
+    flex: 0 0 auto;
+}
+
+.lns-root .lns-status {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: calc(var(--mainFontSize, 1rem) * 0.85);
+    opacity: 0.65;
+    text-align: right;
+}
+
+.lns-root .lns-content > * + *,
+.lns-root .lns-group-collapsed > .lns-group-body > * + * {
+    margin-top: 6px;
+}
+
+.lns-root .lns-master {
+    font-weight: 600;
+}
+
+.lns-root .lns-group + .lns-group,
+.lns-root .lns-links {
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(127, 127, 127, 0.25));
+    padding-top: 6px;
+}
+
+.lns-root .lns-group-head,
+.lns-root .lns-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.lns-root .lns-group:not(.lns-group-collapsed) > .lns-group-head {
+    margin-bottom: 6px;
+}
+
+.lns-root .lns-group-title {
+    font-weight: 600;
+    flex: 0 0 auto;
+}
+
+.lns-root .lns-group:not(.lns-group-collapsed) > .lns-group-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.lns-root .lns-group-collapsed > .lns-group-body {
+    padding-top: 6px;
+}
+
+.lns-root .lns-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.lns-root .lns-field[hidden],
+.lns-root .lns-group[hidden] {
+    display: none !important;
+}
+
+.lns-root .lns-field.is-disabled {
+    opacity: 0.55;
+}
+
+.lns-root .lns-type-toggle,
+.lns-root .lns-field.lns-inline {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+}
+
+.lns-root .lns-inline > .lns-head {
+    flex: 1 1 auto;
+}
+
+.lns-root .lns-toggle {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+}
+
+.lns-root .lns-label {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.lns-root .lns-desc {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: calc(var(--mainFontSize, 1rem) * 0.82);
+    opacity: 0.6;
+    text-align: right;
+}
+
+.lns-root .lns-desc:empty {
+    display: none;
+}
+
+.lns-root .lns-help {
+    flex: 0 0 auto;
+    cursor: pointer;
+    opacity: 0.55;
+    margin-left: auto;
+}
+
+.lns-root .lns-desc:not(:empty) + .lns-help {
+    margin-left: 0;
+}
+
+.lns-root .lns-help:hover,
+.lns-root .lns-help:focus-visible {
+    opacity: 1;
+}
+
+.lns-root .lns-seg {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.lns-root .lns-seg-btn {
+    margin: 0;
+    padding: 3px 10px;
+    font-size: calc(var(--mainFontSize, 1rem) * 0.9);
+}
+
+.lns-root .lns-seg-btn.is-active {
+    border-color: var(--SmartThemeQuoteColor, currentColor);
+    box-shadow: inset 0 0 0 1px var(--SmartThemeQuoteColor, currentColor);
+    font-weight: 600;
+}
+
+.lns-root .lns-seg.is-disabled {
+    pointer-events: none;
+}
+
+.lns-root .lns-select,
+.lns-root .lns-text,
+.lns-root .lns-textarea {
+    width: 100%;
+    margin: 0;
+}
+
+.lns-root .lns-numrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 1 50%;
+    justify-content: flex-end;
+}
+
+.lns-root .lns-number {
+    width: 6.5em;
+    flex: 0 0 auto;
+    margin: 0;
+}
+
+.lns-root .lns-range {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.lns-root .lns-button-row .lns-button,
+.lns-root .lns-link {
+    margin: 0;
+}
+
+.lns-root .lns-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.lns-root-entry .lns-entry {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 0;
+    min-width: 0;
+}
+
+.lns-root-entry .lns-open-wb {
+    margin: 0;
+    flex: 0 0 auto;
+}
+
+.lns-help-pop {
+    text-align: left;
+}
+
+.lns-help-pop p {
+    margin: 0.4em 0;
+    line-height: 1.5;
+}

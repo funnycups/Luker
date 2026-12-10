@@ -1,41 +1,41 @@
 # Workbench API
 
-`context.workbench` exposes Luker's unified Workbench registry and navigation runtime. Extensions register embedded workspaces, AI iteration targets, Q&A read providers, and local suggestion rules without importing Workbench internals or touching each other.
+The Workbench is a built-in extension (`public/scripts/extensions/workbench/`, `loading_order: 0`). It publishes a public, frozen API (`apiVersion: 1`) with `registerExtensionApi('workbench', api)`. Extensions register settings screens, embedded workspaces, AI iteration targets, Q&A read providers and local suggestion rules through it, without importing Workbench internals or touching each other. Luker core does not expose a built-in workbench namespace; access it solely through the extension API registry.
 
 In-tree reference implementations:
 
-- `public/scripts/extensions/memory-graph/lens/index.js` — workspace (`'memory'`), Ask provider, SuggestRule provider, and `'memory'` / `'memory_graph'` iterate targets
-- `public/scripts/extensions/orchestrator/lens/index.js` — workspace (`'orch'`), Ask provider, SuggestRule provider, and `'orch'` iterate target
-- `public/scripts/extensions/stable-diffusion/lens/index.js` — workspace (`'sd'`), Ask provider, SuggestRule provider, and `'sd'` iterate target
-- `public/scripts/workbench/targets/{preset,card,world}.js` — built-in `'preset'`, `'card'`, and `'world'` iterate targets
+- `public/scripts/extensions/memory-graph/settings-def.js` and `orchestrator/settings-def.js` — full `registerSettings` declarations with `store`, `status`, `describe`
+- `public/scripts/extensions/memory-graph/lens/index.js` — workspace (`'memory'`), Ask provider, SuggestRule provider and iterate targets
+- `public/scripts/extensions/orchestrator/lens/index.js` — workspace (`'orch'`), Ask provider, SuggestRule provider and iterate target
+- `public/scripts/extensions/stable-diffusion/lens/index.js` — workspace (`'sd'`), Ask provider, SuggestRule provider and iterate target
+- `public/scripts/extensions/workbench/targets/{preset,card,world}.js` — built-in `'preset'`, `'card'`, `'world'` iterate targets
 
-## Three-layer API exposure
+## Getting the API
+
+The only way to reach the Workbench is the extension API registry. Do not import files from the Workbench folder.
 
 ```js
-// Layer 1 — direct ESM import (in-tree extensions)
-import {
-    registerWorkspace,
-    registerIterateTarget,
-    registerAskProvider,
-    registerSuggestRuleProvider,
-    open,
-} from '/scripts/workbench/registry.js';
-
-// Layer 2 — lukerContext property
-const { registerWorkspace, open } = lukerContext.workbench;
-
-// Layer 3 — Luker.getContext() (third-party extensions)
-const { registerWorkspace, registerIterateTarget, open } = Luker.getContext().workbench;
+const wb = Luker.getContext().getExtensionApi?.('workbench') ?? null;
+if (wb) {
+    wb.registerWorkspace({ id: 'my-ext', title: 'My Workspace', mount() { /* ... */ } });
+}
 ```
 
-All `register*` methods are order-independent and idempotent by `id` (re-registering the same `id` replaces the previous definition while keeping its slot order). Each returns an `unregister()` cleanup function scoped by a unique registration token.
+- `getExtensionApi('workbench')` returns `undefined`/`null` when the Workbench is not installed or is disabled. Always use optional chaining and keep a fallback (see [Fallback convention](#fallback-convention)).
+- The returned object is frozen. `wb.apiVersion` is `1`; `wb.settingsApiVersion` is the highest settings declaration version it understands. Members may be added in later versions, existing ones keep their behaviour.
+- The Workbench activates first (`loading_order: 0`), so its API exists by the time other extensions run `activate`.
+- Inside Luker's own extensions you can use `getWorkbenchApi(ctx, minApiVersion = 1)` from `public/scripts/lens-shared/workbench-api.js`; it returns `null` when the API is missing or older than `minApiVersion`.
+
+All `register*` methods are order-independent and idempotent by `id` (re-registering the same `id` replaces the previous definition while keeping its slot order), except `registerSettings`, which refuses a duplicate `id`. Workspace, iterate, Ask and SuggestRule registrations return an `unregister()` cleanup function.
 
 ## Opening and navigating
 
 ```ts
-workbench.open(opts?: {
-    page?: 'home' | 'ask' | 'ai' | 'hist' | 'settings' | `ws:${string}`;
+wb.open(opts?: {
+    page?: 'home' | 'ask' | 'ai' | 'hist' | 'plugins' | 'settings' | `ws:${string}`;
     ws?: string;       // workspace id (navigates to ws:<id>) or iterate target id when page === 'ai'
+    settings?: string; // extension settings declaration id to expand and scroll to on page: 'plugins'
+    chrome?: 'full' | 'focused'; // window chrome mode ('focused' hides the left rail for a workspace or AI view)
     subview?: string;  // workspace-specific view, e.g. 'run', 'graph', 'schema'
     runKey?: string;   // e.g. 'orchestrator:<runId>' when jumping to a specific run
     scope?: string;    // e.g. 'global' | 'character' | 'preset' | 'chat'
@@ -44,9 +44,11 @@ workbench.open(opts?: {
     onCancelWithoutApply?: () => void | Promise<void>;
     draft?: string;    // pre-filled prompt when opening page: 'ai'
 }): Promise<WorkbenchHandle | null>
+
+wb.collapse(): boolean
 ```
 
-Calls issued before Workbench mounts its UI are queued automatically and flushed once `setOpenHandler` runs at startup.
+Calls issued before Workbench mounts its UI are queued automatically and flushed once `setOpenHandler` runs at startup. `wb.collapse()` collapses the Workbench window when it is currently open and returns `true` if a collapse occurred (or `false` when already collapsed or unmounted).
 
 Use `scopeOwner` to bind an AI-page launch to a character. If that owner changes during initialization, Workbench stops the automatic request, reports the target change, and performs cancellation cleanup.
 
@@ -57,7 +59,7 @@ On the AI page, `waitForClose` waits for folding and cancellation cleanup. `onCa
 `registerWorkspace(def)` adds a left-rail tab below Workbench's built-in tabs.
 
 ```js
-const unregister = Luker.getContext().workbench.registerWorkspace({
+const unregister = wb.registerWorkspace({
     id: 'my-ext',
     title: 'My Workspace',
     icon: 'mark',        // Workbench icon name or DOM Node
@@ -120,7 +122,7 @@ Every `runEdit` handler operates on a cloned working copy (`live`) or stages non
 `registerAskProvider(def)` exposes a plugin's overview metrics, snapshot cards, and read-only tools to **Overview** and **Q&A**:
 
 ```js
-const unregister = Luker.getContext().workbench.registerAskProvider({
+const unregister = wb.registerAskProvider({
     id: 'my-ext',
     label: 'My Extension',
     tone: 'other',
@@ -175,7 +177,7 @@ Q&A tools in `tools` / `readers` must be strictly read-only.
 `registerSuggestRuleProvider(def)` contributes zero-AI local health checks shown on **Overview** and configurable under **Settings → Suggestions**:
 
 ```js
-const unregister = Luker.getContext().workbench.registerSuggestRuleProvider({
+const unregister = wb.registerSuggestRuleProvider({
     id: 'my-ext',
     tone: 'other',
     rules: [
@@ -210,11 +212,185 @@ Supported action shapes in `actions`:
 - `{ kind: 'setHorizon', label, value, primary? }` — updates the memory persistent-injection lookback horizon
 - `{ label, run: async (app) => { ... }, primary? }` — runs a custom async handler receiving the Workbench `app` handle
 
-## Inspection & subscriptions
+## Registering a settings screen
 
-- `workbench.getWorkspaces({ enabledOnly? })`
-- `workbench.getIterateTargets()`
-- `workbench.getAskProviders()`
-- `workbench.getSuggestRuleProviders()`
-- `workbench.subscribe(listener)` — fires whenever registrations change; returns `unsubscribe()`
-- `workbench.saveSettingsChecked(ctx)` — flushes settings and throws a typed error if saving fails
+`registerSettings(def)` puts one extension settings declaration into the Workbench **Extensions** (`page: 'plugins'`) settings page. One declaration, two renderers: the Workbench renders it with its own components, and `lens-shared/settings-schema/native.js` renders the same declaration in Luker's native extension drawer. Both share the same validation, state and visibility logic.
+
+```js
+const handle = wb.registerSettings({
+    apiVersion: 1,
+    id: 'my_ext',
+    title: 'My Extension',
+    store: { get, set, subscribe },
+    groups: [{ id: 'basic', title: 'Basics', fields: [{ key: 'enabled', type: 'toggle', label: 'Enable' }] }],
+});
+// handle: { id, unregister(), refresh(), open(opts?) }  or  null
+```
+
+`registerSettings` never throws. It returns `null` when:
+
+- the declaration is not an object, `apiVersion` is missing, not a positive integer, or higher than `wb.settingsApiVersion`;
+- `id`, `title`, `store.get`, `store.set` or `groups` are missing or malformed, a group or field id is duplicated, a field type is unknown, or a `hooks` block is invalid (the reasons are logged with `console.warn`);
+- the `id` is already registered by a different declaration object.
+
+The handle is `{ id, unregister(), refresh(), open(opts?) }`. `open()` opens the Workbench plugin page on this declaration.
+
+### Schema
+
+```js
+export const SETTINGS_DEF = {
+    apiVersion: 1,
+    id: 'my_ext',                 // /^[a-z0-9][a-z0-9_.-]{0,63}$/i, unique
+    extension: 'my-ext',          // optional: extension folder name
+    title: 'My Extension',        // string (i18n key) or () => string
+    description: 'One plain sentence.',
+    icon: 'mark',
+    order: 30,                    // ascending order in the Workbench list (default 100)
+    workspace: 'my-ext',          // optional: id of your registerWorkspace() workspace
+    store,                        // see "The store adapter"
+    master: { key: 'enabled', label: 'Enable My Extension' },
+    status: (state) => `Every ${state.interval} turns`,   // one-line live status
+    groups: [
+        {
+            id: 'basic',
+            title: 'Basics',
+            fields: [
+                { key: 'interval', type: 'number', label: 'Run every N turns', min: 1, max: 20,
+                  help: 'Shown in the ? popup.',
+                  describe: (state) => `Currently every ${state.interval} turn(s)` },
+                { key: 'mode', type: 'segment', label: 'Mode', simple: true,
+                  options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] },
+            ],
+        },
+        {
+            id: 'advanced',
+            title: 'Advanced',
+            collapsed: true,
+            fields: [
+                { key: 'presetRef', type: 'preset-ref', label: 'Background preset' },
+                { key: 'embeddingProfile', type: 'connection-profile', profileKind: 'embedding', label: 'Embedding model' },
+                { key: 'rerank', type: 'toggle', label: 'Rerank', visibleWhen: (s) => Boolean(s.embeddingProfile) },
+            ],
+        },
+    ],
+    links: [{ label: 'Open my workspace', workspace: 'my-ext' }],
+};
+```
+
+Field types: `toggle`, `segment`, `select`, `number`, `slider`, `text`, `textarea`, `preset-ref`, `connection-profile`, `button` and `custom`. `button` takes `run({ store, state })`; `custom` takes `mount(host, { store, state, renderer })` and may return an unmount function or `{ update(state), destroy() }`.
+
+Common field properties:
+
+| Property | Purpose |
+| --- | --- |
+| `key` | Dotted store path (not used by `button` / `custom`) |
+| `label` | Text: a string (passed through `translate`, so i18n keys work) or `() => string` |
+| `help` | Explanation shown in the `?` popup, never as small text under the control |
+| `describe(state)` | Live one-line description that changes with the settings (for example "Currently every 2 turns"). Shown on the label row and in the `?` popup, in both renderers. Groups accept `describe` too |
+| `visibleWhen(state)` / `disabledWhen(state)` | Conditional display / disabling |
+| `options` | Array or `(state) => array` of `{ value, label }` for `segment` / `select` |
+| `min`, `max`, `step`, `placeholder`, `rows` | Control parameters |
+| `profileKind` | `'chat'` (default), `'embedding'` or `'rerank'` for `connection-profile` |
+| `builtin`, `inheritLabel`, `allowEmpty`, `emptyLabel` | `preset-ref` options for plugin preset slots |
+| `parse(value)` | Normalizes the control value before `store.set` |
+
+`state` is a flat snapshot: every declared field key (and the master key) maps to its current value, and `state.get(path)` reads any other store path.
+
+`status(state)` (top level) is the one-line live status shown on the extension row in the native drawer and on the Workbench card, for example "Every 2 turns · Balanced". `master` is the on/off switch: either `{ key, label }` or `{ label, get(store), set(store, value) }`.
+
+`links` entries are `{ label, icon?, workspace?, open?, run? }`: the Workbench opens the workspace registered with `registerWorkspace`; the native renderer shows a button that calls `run` (or opens the Workbench workspace when available).
+
+`hooks` is an optional object for deeper Workbench integration: `wasConfiguredAtStartup()`, `runPanelProducer()`, `askSnapshot()`, `isActive(store)` (whether the feature runs at all when that is more than the master switch), and `aiSlots` (AI connection / preset slots). Unknown top-level properties are ignored.
+
+### The store adapter
+
+The data always belongs to the extension. The Workbench never writes `extension_settings` by path; every read and write goes through `store`:
+
+```ts
+store: {
+    get(path: string): any;
+    set(path: string, value: any): void | Promise<void>;   // persist + run side effects here
+    subscribe?(listener: () => void): () => void;           // call listener after any change; return unsubscribe
+}
+```
+
+`createObjectStore({ root, save?, write?, read? })` (exported from `lens-shared/settings-schema/core.js` and `index.js`) builds such a store over a plain settings object you own. `write(path, value, root)` can intercept a path to run your own side effects (return `true` when handled); `read(path, root)` can answer computed paths (return `undefined` to fall through). The returned store also has `emit()`.
+
+## Fallback convention
+
+The Workbench can be absent (not installed, disabled, older API, or it rejected the declaration). An extension must stay fully usable then:
+
+1. Reach the Workbench only through `getExtensionApi('workbench')?.…` and treat `null` / `undefined` / a `null` handle as "no Workbench".
+2. Keep the settings declaration in your own extension and render it natively when registration fails: `renderNativeSettings(def, host)`, or `mountExtensionSettings(def, { host })` which does the whole decision.
+3. When registration succeeds, the native drawer keeps a single "Open in Workbench" line instead of duplicating the settings.
+4. Never import files from the Workbench extension folder; always reach the Workbench through `getExtensionApi('workbench')`.
+5. Call `unregister()` / `destroy()` when your extension is torn down. Re-run your mount when the Workbench appears or disappears if you need to react to that at runtime.
+
+## Inspection, subscriptions and preferences
+
+- `wb.getWorkspaces({ enabledOnly? })`, `wb.getIterateTargets()`, `wb.getAskProviders()`, `wb.getSuggestRuleProviders()`
+- `wb.getSettingsDefs({ withHook? })` — registered settings declarations sorted by `order`; `wb.getSettingsDef(id)` — one declaration or `null`
+- `wb.collapse()` — collapses the Workbench window when open (returns `boolean`)
+- `wb.subscribe(listener)` — fires whenever registrations or settings change; returns `unsubscribe()`. `wb.notify()` asks the Workbench to re-read everything.
+- `wb.getUiMode()` / `wb.setUiMode(mode)` / `wb.onUiModeChange(fn)` — `'simple'` or `'advanced'`
+- `wb.getEntryMode()` / `wb.setEntryMode(mode)` — `'topbar'`, `'pill'` or `'menu'`
+- `wb.getAiAssignment(role)` — `{ connection, preset, defaultConnection, defaultPreset }` the user assigned to a Workbench role (`'memory'`, `'orch'`, `'sd'`, ...)
+
+## Complete example
+
+```js
+// public/scripts/extensions/my-ext/settings-def.js
+import { createObjectStore } from '../../lens-shared/settings-schema/index.js';
+
+const ctx = () => Luker.getContext();
+
+export const store = createObjectStore({
+    root: () => (ctx().extensionSettings.my_ext ??= { enabled: false, interval: 2 }),
+    save: () => ctx().saveSettingsDebounced(),
+});
+
+export const SETTINGS_DEF = {
+    apiVersion: 1,
+    id: 'my_ext',
+    extension: 'my-ext',
+    title: 'My Extension',
+    order: 30,
+    store,
+    master: { key: 'enabled', label: 'Enable My Extension' },
+    status: (s) => (s.enabled ? `Every ${s.interval} turn(s)` : 'Off'),
+    groups: [{
+        id: 'basic',
+        title: 'Basics',
+        fields: [
+            { key: 'interval', type: 'number', label: 'Run every N turns', min: 1, max: 20,
+              describe: (s) => `Currently every ${s.interval} turn(s)` },
+        ],
+    }],
+};
+```
+
+```js
+// public/scripts/extensions/my-ext/index.js
+import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
+import { SETTINGS_DEF } from './settings-def.js';
+
+let mounted = null;
+
+function mount() {
+    mounted?.destroy();
+    // Workbench present  -> registered there; the drawer keeps one "Open in Workbench" line.
+    // Workbench missing / disabled / rejected -> the full native settings UI is rendered here.
+    mounted = mountExtensionSettings(SETTINGS_DEF, { host: '#extensions_settings2', id: 'my_ext_settings' });
+}
+
+jQuery(mount);   // run once the settings container exists
+```
+
+The same declaration also works without the helper:
+
+```js
+import { renderNativeSettings } from '../../lens-shared/settings-schema/native.js';
+
+const handle = Luker.getContext().getExtensionApi?.('workbench')?.registerSettings?.(SETTINGS_DEF) ?? null;
+if (!handle) renderNativeSettings(SETTINGS_DEF, '#extensions_settings2');
+```

@@ -82,6 +82,35 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
         setState: (patch) => store.set(patch),
         model: () => model,
         isCompact: () => store.get().compact,
+        collapseHost() {
+            hostApp?.collapse?.();
+        },
+        isMemoryEnabled() {
+            try {
+                const read = source.settings?.read?.();
+                if (read && read.values && Object.prototype.hasOwnProperty.call(read.values, 'enabled')) {
+                    return Boolean(read.values.enabled);
+                }
+            } catch { /* ignore */ }
+            return true;
+        },
+        enableMemory() {
+            if (typeof source.settings?.set !== 'function') return;
+            source.settings.set('enabled', true);
+            views.settings?.invalidate?.();
+            showToast(i18n('Memory Graph enabled'));
+            renderAll();
+        },
+        async fillCurrentChat() {
+            if (typeof source.ops?.fill !== 'function') return;
+            try {
+                await source.ops.fill();
+                await load({ manual: true });
+            } catch (err) {
+                showToast(String(err?.message || err || i18n('Operation failed')), { error: true });
+            }
+        },
+        canFillChat: () => typeof source.ops?.fill === 'function',
         select(id) {
             const next = String(id || '');
             const patch = { selectedId: next };
@@ -249,13 +278,22 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
         const state = store.get();
         titleChat.textContent = model?.chatLabel ? model.chatLabel : '';
         titleChat.hidden = !model?.chatLabel;
-        put(clear(viewSwitch), segmented([
+        const viewTabs = [
             { value: 'graph', label: i18n('Graph'), icon: 'graph' },
             { value: 'timeline', label: i18n('Timeline'), icon: 'timeline' },
             { value: 'table', label: i18n('Data table'), icon: 'table' },
             { value: 'schema', label: i18n('Memory structure'), icon: 'blocks', dirty: Boolean(views.schema.isDirty?.()) },
             { value: 'settings', label: i18n('Settings'), icon: 'gear', dirty: Number(views.settings.dirtyCount?.() || 0) > 0 },
-        ], state.view, (value) => store.set({ view: value }), { ariaLabel: i18n('Display'), iconOnlyMobile: true }));
+        ];
+        put(clear(viewSwitch), segmented(
+            viewTabs,
+            state.view,
+            (value) => store.set(isFullView(value) ? { view: value, drawer: '' } : { view: value }),
+            {
+                ariaLabel: i18n('Display'),
+                iconOnlyMobile: true,
+            },
+        ));
         put(clear(topbarRight),
             h('button', { type: 'button', class: 'ml-searchbtn', onClick: () => palette.open(), 'aria-label': i18n('Search'), title: i18n('Search nodes, characters, events…') },
                 icon('search', { size: 15 }), h('span', { class: 'ml-searchbtn-text', text: i18n('Search nodes, characters, events…') }), kbd('Mod', 'K')),
@@ -297,13 +335,15 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
 
     function applyLayoutClasses() {
         const state = store.get();
+        const fullView = isFullView(state.view);
         if (!hostApp) root.dataset.theme = state.theme;
         root.classList.toggle('is-compact', state.compact);
         root.classList.toggle('is-touch', isTouch());
-        root.classList.toggle('sidebar-open', state.compact ? state.drawer === 'sidebar' : state.sidebarOpen);
-        root.classList.toggle('inspector-open', state.compact ? state.drawer === 'inspector' : state.inspectorOpen);
-        root.classList.toggle('drawer-open', state.compact && Boolean(state.drawer));
-        root.classList.toggle('is-full-view', isFullView(state.view));
+        root.classList.toggle('sidebar-open', !fullView && (state.compact ? state.drawer === 'sidebar' : state.sidebarOpen));
+        root.classList.toggle('inspector-open', !fullView && (state.compact ? state.drawer === 'inspector' : state.inspectorOpen));
+        root.classList.toggle('drawer-open', !fullView && state.compact && Boolean(state.drawer));
+        root.classList.toggle('is-full-view', fullView);
+        bottomNav.hidden = fullView;
         for (const wrap of stage.children) wrap.hidden = wrap.dataset.view !== state.view;
         renderState();
     }
@@ -331,8 +371,12 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
         stateLayer.hidden = false;
         clear(stateLayer);
         const code = state.error?.code;
-        put(stateLayer, emptyState('graph', i18n(ERROR_TEXT[code] || 'Failed to read'), code ? '' : String(state.error?.message || ''),
-            button(i18n('Refresh'), () => load({ manual: true }), { iconName: 'refresh' })));
+        const actions = h('div', { class: 'ml-empty-actions' },
+            button(i18n('Refresh'), () => load({ manual: true }), { iconName: 'refresh' }),
+            code === 'no-chat'
+                ? button(i18n('Open settings'), () => store.set({ view: 'settings' }), { iconName: 'gear', className: 'ml-btn-ghost' })
+                : null);
+        put(stateLayer, emptyState('graph', i18n(ERROR_TEXT[code] || 'Failed to read'), code ? '' : String(state.error?.message || ''), actions));
     }
 
     function renderAll() {
@@ -486,7 +530,9 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
             event.preventDefault();
             palette.open();
         } else if (['1', '2', '3', '4', '5'].includes(event.key)) {
-            store.set({ view: ['graph', 'timeline', 'table', 'schema', 'settings'][Number(event.key) - 1] });
+            const list = ['graph', 'timeline', 'table', 'schema', 'settings'];
+            const target = list[Number(event.key) - 1];
+            if (target) store.set(isFullView(target) ? { view: target, drawer: '' } : { view: target });
         } else if (event.key === '[') {
             toggleSidebar();
         } else if (event.key === ']') {
@@ -511,7 +557,7 @@ export function mountMemoryLens({ source, container, hostApp = null, opts = null
     function applyOpts(nextOpts) {
         if (!nextOpts || typeof nextOpts !== 'object') return;
         if (VALID_VIEWS.has(nextOpts.subview)) {
-            store.set({ view: nextOpts.subview });
+            store.set(isFullView(nextOpts.subview) ? { view: nextOpts.subview, drawer: '' } : { view: nextOpts.subview });
         }
         if (nextOpts.focusId) {
             app.select(nextOpts.focusId);

@@ -3,7 +3,17 @@ import { join } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { awaitMainUI, openExtensionsDrawer } from '../_lib/page.js';
-import { openMemoryWorkspace, openOrchWorkspace, openWorkbenchIterate, saveOrchDraftIfVisible, selectOrchPreset, setOrchMode } from '../_lib/ui-workbench.js';
+import {
+    getExtensionSettingField,
+    openExtensionSettingsCard,
+    openMemoryWorkspace,
+    openOrchWorkspace,
+    openWorkbenchIterate,
+    saveOrchDraftIfVisible,
+    selectOrchPreset,
+    setExtensionSettingField,
+    setOrchMode,
+} from '../_lib/ui-workbench.js';
 import { accountWindow, openAccountTab, windowConfirm } from '../_lib/account-window.js';
 import { read as readCharacterCard } from '../../../src/character-card-parser.js';
 
@@ -48,6 +58,14 @@ async function revealPrompt(page, selector) {
 const uiText = (page, text) => page.evaluate(key => globalThis.Luker.getContext().translate(key), text);
 
 async function locatePrompt(page, entry) {
+    if (entry.settingsCard) {
+        const card = await openExtensionSettingsCard(page, entry.settingsCard);
+        if (entry.enablePreRequest) {
+            await setExtensionSettingField(card, 'preRequestEnabled', true);
+        }
+        const row = await getExtensionSettingField(card, entry.key, { groupId: entry.groupId || null });
+        return row.locator('textarea').first();
+    }
     if (entry.workspace === 'orch') {
         if (entry.mode) await setOrchMode(page, entry.mode);
         const lens = await openOrchWorkspace(page, 'settings');
@@ -86,52 +104,53 @@ function readSettings() {
 for (const entry of [
     {
         name: 'character editor',
-        selector: '#cea_editor_system_prompt',
-        reset: '#cea_reset_editor_system_prompt',
+        settingsCard: 'character-editor-assistant',
+        groupId: 'prompts',
         plugin: 'character_editor_assistant',
         key: 'editorIterationSystemPrompt',
-        defaultSource: { path: '/scripts/workbench/targets/card-prompts.js', keys: ['DEFAULT_CARD_SYSTEM_PROMPT'] },
+        defaultSource: { path: '/scripts/lens-shared/targets/card-prompts.js', keys: ['DEFAULT_CARD_SYSTEM_PROMPT'] },
     },
     {
         name: 'CardApp Studio',
-        selector: '#cea_cardapp_studio_system_prompt',
-        reset: '#cea_reset_cardapp_studio_system_prompt',
+        settingsCard: 'character-editor-assistant',
+        groupId: 'prompts',
         plugin: 'character_editor_assistant',
         key: 'cardAppStudioSystemPrompt',
         defaultSource: { path: '/scripts/extensions/character-editor-assistant/studio/ai-chat.js', keys: ['DEFAULT_SYSTEM_PROMPT'] },
     },
     {
         name: 'search agent',
-        selector: '#search_tools_agent_system_prompt',
-        reset: '#search_tools_reset_agent_prompt',
-        confirmReset: true,
+        settingsCard: 'search-tools',
+        groupId: 'agent',
+        enablePreRequest: true,
+        confirmPopupReset: true,
         plugin: 'search_tools',
         key: 'agentSystemPrompt',
         defaultSource: { path: '/scripts/extensions/search-tools/main.js', keys: ['DEFAULT_SETTINGS', 'agentSystemPrompt'] },
     },
     {
         name: 'preset iteration',
-        selector: '#cpa_iter_base_system_prompt',
-        reset: '#cpa_reset_iter_base_system_prompt',
+        settingsCard: 'completion-preset-assistant',
+        groupId: 'prompts',
         plugin: 'completion_preset_assistant',
         key: 'iterBaseSystemPrompt',
-        defaultSource: { path: '/scripts/workbench/targets/preset-prompts.js', keys: ['buildBaseSystemPrompt'], call: true },
+        defaultSource: { path: '/scripts/lens-shared/targets/preset-prompts.js', keys: ['buildBaseSystemPrompt'], call: true },
     },
     {
         name: 'preset orchestrator mode',
-        selector: '#cpa_iter_mode_orchestrator_prompt',
-        reset: '#cpa_reset_iter_mode_orchestrator_prompt',
+        settingsCard: 'completion-preset-assistant',
+        groupId: 'prompts',
         plugin: 'completion_preset_assistant',
         key: 'iterModePromptOrchestratorOptimize',
-        defaultSource: { path: '/scripts/workbench/targets/preset-prompts.js', keys: ['buildOrchestratorOptimizeModeBlock'], call: true },
+        defaultSource: { path: '/scripts/lens-shared/targets/preset-prompts.js', keys: ['buildOrchestratorOptimizeModeBlock'], call: true },
     },
     {
         name: 'preset jailbreak mode',
-        selector: '#cpa_iter_mode_jailbreak_prompt',
-        reset: '#cpa_reset_iter_mode_jailbreak_prompt',
+        settingsCard: 'completion-preset-assistant',
+        groupId: 'prompts',
         plugin: 'completion_preset_assistant',
         key: 'iterModePromptJailbreakOnly',
-        defaultSource: { path: '/scripts/workbench/targets/preset-prompts.js', keys: ['buildJailbreakOnlyModeBlock'], call: true },
+        defaultSource: { path: '/scripts/lens-shared/targets/preset-prompts.js', keys: ['buildJailbreakOnlyModeBlock'], call: true },
     },
     {
         name: 'image caption',
@@ -207,16 +226,23 @@ for (const entry of [
         await expect.poll(() => readSettings().extension_settings[entry.plugin][entry.key]).toBe('');
 
         if (entry.confirmReset) page.once('dialog', dialog => dialog.accept());
-        const reset = entry.workspace === 'orch'
-            ? field.locator('..').locator('xpath=following-sibling::button[1]')
-            : entry.workspace === 'memory'
-                ? page.locator(`.mlens [data-field-key="${entry.key}"]`).getByRole('button', { name: await uiText(page, 'Reset to default'), exact: true })
-                : page.locator(entry.reset);
+        const reset = entry.settingsCard
+            ? field.locator('xpath=ancestor::*[@data-field-key][1]/following-sibling::*[contains(concat(" ", normalize-space(@class), " "), " lss-type-button ")][1]//button').first()
+            : entry.workspace === 'orch'
+                ? field.locator('..').locator('xpath=following-sibling::button[1]')
+                : entry.workspace === 'memory'
+                    ? page.locator(`.mlens [data-field-key="${entry.key}"]`).getByRole('button', { name: await uiText(page, 'Reset to default'), exact: true })
+                    : page.locator(entry.reset);
         await expect(reset).toBeVisible();
         await Promise.all([
             page.waitForResponse(isSettingsSave),
             (async () => {
                 await reset.click();
+                if (entry.confirmPopupReset) {
+                    const confirmOk = page.locator('dialog.popup[open] .popup-button-ok').last();
+                    await expect(confirmOk).toBeVisible({ timeout: 5_000 });
+                    await confirmOk.click();
+                }
                 await saveAdvancedIfNeeded(page, entry);
             })(),
         ]);
@@ -283,9 +309,9 @@ test('restoring legacy blank prompts initializes stored defaults and preserves c
     ]);
     await page.waitForFunction(() => document.getElementById('preloader') === null && !!window.Luker?.getContext
         && performance.getEntriesByName('[init] complete').length > 0, null, { timeout: 60_000 });
-    const expected = await page.evaluate(async () => (await import('/scripts/workbench/targets/card-prompts.js')).DEFAULT_CARD_SYSTEM_PROMPT);
-    await expect(await revealPrompt(page, '#cea_editor_system_prompt')).toHaveValue(expected);
-    await expect(await revealPrompt(page, '#cea_cardapp_studio_system_prompt')).toHaveValue(custom);
+    const expected = await page.evaluate(async () => (await import('/scripts/lens-shared/targets/card-prompts.js')).DEFAULT_CARD_SYSTEM_PROMPT);
+    await expect(await locatePrompt(page, { settingsCard: 'character-editor-assistant', groupId: 'prompts', key: 'editorIterationSystemPrompt' })).toHaveValue(expected);
+    await expect(await locatePrompt(page, { settingsCard: 'character-editor-assistant', groupId: 'prompts', key: 'cardAppStudioSystemPrompt' })).toHaveValue(custom);
     await expect.poll(() => {
         const settings = readSettings().extension_settings.character_editor_assistant;
         return {

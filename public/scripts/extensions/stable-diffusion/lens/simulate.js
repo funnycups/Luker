@@ -2,7 +2,7 @@
 
 import { requireStoredPrompt } from '../../../lib/prompt-values.js';
 import { buildSimulationToolResult } from '../../../iteration-library/simulation-review/feedback-builder.js';
-import { SourceError } from '../../../workbench/model/errors.js';
+import { SourceError } from '../../../lens-shared/model/errors.js';
 import { resolveExplorationLlm, runExplorationAgent } from '../exploration/agent.js';
 import { runCharacterBuilderTurn } from '../exploration/dialog-agent.js';
 import { createCharacterDraft, isStagedTempImagePath } from '../exploration/dialog-draft.js';

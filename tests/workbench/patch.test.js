@@ -3,15 +3,25 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { test, expect, beforeEach, jest } from '@jest/globals';
+import { test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 
-import { commitFields, fieldPlan, saveSettingsChecked } from '../../public/scripts/workbench/model/patch.js';
-import { approvalMatches, diffUnits } from '../../public/scripts/workbench/model/units.js';
-import { createHistory } from '../../public/scripts/workbench/model/history.js';
-import { buildBudget, budgetNote } from '../../public/scripts/workbench/model/budget.js';
-import { renderMarkdown } from '../../public/scripts/workbench/ui/markdown.js';
-import { changeList } from '../../public/scripts/workbench/ui/change-list.js';
+import { commitFields, fieldPlan, saveSettingsChecked } from '../../public/scripts/lens-shared/model/patch.js';
+import { approvalMatches, diffUnits } from '../../public/scripts/lens-shared/model/units.js';
+import { createHistory as rawCreateHistory } from '../../public/scripts/extensions/workbench/model/history.js';
+import { buildBudget, budgetNote } from '../../public/scripts/extensions/workbench/model/budget.js';
+import { renderMarkdown } from '../../public/scripts/extensions/workbench/ui/markdown.js';
+import { changeList } from '../../public/scripts/extensions/workbench/ui/change-list.js';
 import { createMemoryStorage } from '../../public/scripts/run-panel/recorder.js';
+
+const createdHistories = [];
+function createHistory(...args) {
+    const inst = rawCreateHistory(...args);
+    createdHistories.push(inst);
+    return inst;
+}
+afterEach(() => {
+    while (createdHistories.length) createdHistories.pop()?.destroy?.();
+});
 
 function itemUnits(list) {
     return new Map((list || []).map(item => [String(item.id), {

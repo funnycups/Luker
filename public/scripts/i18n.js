@@ -1,7 +1,6 @@
 import { buildScopedI18n } from './lib/scoped-i18n.js';
 import { registerLensSharedLocaleData } from './lens-shared/locale-data.js';
 import { registerRunPanelLocaleData } from './run-panel/locale-data.js';
-import { registerWorkbenchLocaleData } from './workbench/locale-data.js';
 
 const storageKey = 'language';
 const overrideLanguage = typeof localStorage !== 'undefined' ? localStorage.getItem(storageKey) : null;
@@ -380,7 +379,6 @@ export async function initLocales() {
     localeData = await getLocaleData(localeFile);
     registerLensSharedLocaleData(addLocaleData);
     registerRunPanelLocaleData(addLocaleData);
-    registerWorkbenchLocaleData(addLocaleData);
     document.documentElement.lang = localeFile;
     applyLocale();
     addLanguagesToDropdown();

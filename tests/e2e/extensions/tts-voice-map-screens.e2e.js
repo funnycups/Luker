@@ -14,9 +14,12 @@ import { startServer } from '../../harness/server.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import {
     awaitMainUI,
-    openExtensionsDrawer,
-    openInlineDrawer,
 } from '../_lib/page.js';
+import {
+    openExtensionSettingsCard,
+    setExtensionSettingField,
+    setExtensionSettingMaster,
+} from '../_lib/ui-workbench.js';
 import { takeDocScreenshot } from '../_lib/doc-screenshots.js';
 import { resolve } from 'node:path';
 
@@ -57,21 +60,18 @@ test('capture voice map doc screenshots', async ({ page }) => {
         mod.registerTtsProvider('Stub', StubTts);
     });
 
-    await openExtensionsDrawer(page);
-    await openInlineDrawer(page, 'tts_settings');
+    const ttsCard = await openExtensionSettingsCard(page, 'tts');
 
-    const providerSel = page.locator('#tts_provider');
-    await providerSel.waitFor({ state: 'attached', timeout: 10_000 });
-    await providerSel.selectOption('Stub');
+    await setExtensionSettingField(ttsCard, 'currentProvider', 'Stub');
     await page.waitForTimeout(500);
 
-    const enableCb = page.locator('#tts_enabled');
-    await enableCb.scrollIntoViewIfNeeded().catch(() => {});
-    await enableCb.check();
+    await setExtensionSettingMaster(ttsCard, true);
 
     // Open the voice-map management popup and seed a pre-configured NPC
     // through its REAL Add entry so the shot shows a tagged NPC row.
-    const manageBtn = page.locator('#tts_voicemap_manage');
+    const manageBtn = ttsCard.locator('.tts_provider_panel .tts_buttons button').filter({
+        hasText: /Manage voices|管理语音|管理語音/i,
+    }).first();
     await manageBtn.scrollIntoViewIfNeeded().catch(() => {});
     await manageBtn.click();
     const popupInput = page.locator('#tts_voicemap_popup #tts_voicemap_add_name');

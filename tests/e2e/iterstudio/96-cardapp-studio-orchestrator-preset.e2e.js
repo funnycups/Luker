@@ -16,7 +16,8 @@ import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, reloadAndAwait, selectCharacterByName, openExtensionsDrawer, openInlineDrawer, closeExtensionsDrawer } from '../_lib/page.js';
+import { awaitMainUI, reloadAndAwait, selectCharacterByName } from '../_lib/page.js';
+import { openCardAppStudio } from '../_lib/ui-workbench.js';
 import { normalizeIterStudioSettings } from './_helpers.js';
 import { writeCharacterPng } from '../groups/_helpers.js';
 
@@ -94,10 +95,7 @@ test.describe('#96 — CardApp Studio character_update_orchestrator saves the ca
             : { text: 'The lantern records are in the harbor watch file.' });
         await awaitMainUI(page, server.baseURL);
         await selectCharacterByName(page, NAME);
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'character_editor_assistant_settings');
-        await page.locator('#cea_open_cardapp_studio').click();
-        await closeExtensionsDrawer(page);
+        await openCardAppStudio(page);
         await page.locator('.card-app-studio-auto-apply').click();
         await expect(page.locator('[data-studio-toggle="auto-apply"]')).toBeChecked();
         await page.locator('[data-studio-input]').fill('Add a file for the tide house lantern records.');
@@ -119,12 +117,9 @@ test.describe('#96 — CardApp Studio character_update_orchestrator saves the ca
         await selectCharacterByName(page, NAME);
         expect((await readCardOrchestrator(page))?.activePresetIds?.loop).toBe('reef_watch');
 
-        await openExtensionsDrawer(page);
-        await openInlineDrawer(page, 'character_editor_assistant_settings');
-        await page.locator('#cea_open_cardapp_studio').click();
+        await openCardAppStudio(page);
         const input = page.locator('[data-studio-input]');
         await input.waitFor({ state: 'visible', timeout: 20_000 });
-        await closeExtensionsDrawer(page);
 
         await input.fill('Switch Maren to the tide log preset for her loop orchestration.');
         await page.locator('[data-studio-action="send"]').click();

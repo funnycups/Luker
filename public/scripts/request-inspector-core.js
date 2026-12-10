@@ -11,7 +11,7 @@ import {
     buildToolParamRows,
     countToolParams,
     normalizeRequestId,
-} from './request-inspector-tools.js';
+} from './lib/request-inspector-tools.js';
 import {
     extractMessageReasoning,
     renderReasoningItem,

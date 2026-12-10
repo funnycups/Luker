@@ -14,6 +14,9 @@ import {
     awaitMainUI, openExtensionsDrawer, openInlineDrawer, selectCharacterByName,
     closeAnyOpenTopSettingsDrawer, sendMessageAndAwaitReply,
 } from '../_lib/page.js';
+import {
+    closeWorkbench, openExtensionSettingsCard, setExtensionSettingField, setExtensionSettingMaster,
+} from '../_lib/ui-workbench.js';
 import { startSdWebUiMock } from '../_lib/sdMock.js';
 import { startComfyMock } from '../_lib/comfyMock.js';
 
@@ -283,9 +286,10 @@ test.describe('studio LoRAs', () => {
         await selectCharacterByName(page, 'Seraphina');
         await connectChatCompletion(page);
         await configureComfy(page);
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await page.locator('#sd_illustration_enabled').check();
         await closeAnyOpenTopSettingsDrawer(page);
+        const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        await setExtensionSettingMaster(sdCard, true);
+        await closeWorkbench(page);
 
         mock.scriptToolCall({
             name: 'generate_image',
@@ -420,10 +424,11 @@ test.describe('automatic illustration LoRAs', () => {
             return { text: '*Ash sets the brass spyglass on the chart and studies the reef.*' };
         });
 
-        await openInlineDrawer(page, 'sd_illustration_container');
-        await page.locator('#sd_illustration_enabled').check();
-        await page.locator('#sd_illustration_auto_generate').check();
         await closeAnyOpenTopSettingsDrawer(page);
+        const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+        await setExtensionSettingMaster(sdCard, true);
+        await setExtensionSettingField(sdCard, 'autoGenerate', true);
+        await closeWorkbench(page);
 
         const promptCount = comfy.requests.length;
         await sendMessageAndAwaitReply(page, 'Show me the chart.');

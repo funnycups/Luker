@@ -2,7 +2,8 @@ import { test, expect } from '../../harness/playwright.js';
 import { chmodSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { startServer } from '../../harness/server.js';
-import { awaitMainUI, openExtensionsDrawer } from '../_lib/page.js';
+import { awaitMainUI } from '../_lib/page.js';
+import { getExtensionSettingField, openExtensionSettingsCard } from '../_lib/ui-workbench.js';
 
 let server;
 
@@ -18,23 +19,16 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
 
 test('a failed settings write reports an error and allows saving the same edit again', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
-    await openExtensionsDrawer(page);
-    const field = page.locator('#cea_editor_system_prompt');
-    await expect(field).toBeAttached();
-    for (const drawer of await field.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " inline-drawer ")]').all()) {
-        if (!(await drawer.locator('> .inline-drawer-content').isVisible())) {
-            await drawer.locator('> .inline-drawer-toggle').click();
-        }
-    }
-    for (const details of await field.locator('xpath=ancestor::details').all()) {
-        if ((await details.getAttribute('open')) === null) await details.locator('> summary').click();
-    }
+    const ceaCard = await openExtensionSettingsCard(page, 'character-editor-assistant');
+    const fieldRow = await getExtensionSettingField(ceaCard, 'editorIterationSystemPrompt', { groupId: 'prompts' });
+    const field = fieldRow.locator('textarea').first();
     await expect(field).toBeVisible();
     const directory = join(server.dataRoot, 'default-user');
     const readPrompt = () => JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'))
         .extension_settings.character_editor_assistant.editorIterationSystemPrompt;
     const saved = 'Describe the supplied card content.\n';
     await field.fill(saved);
+    await field.press('Tab');
     await expect.poll(readPrompt).toBe(saved);
     const unsaved = '  Keep this requested edit.\n\n';
     const mode = statSync(directory).mode & 0o777;
@@ -44,7 +38,10 @@ test('a failed settings write reports an error and allows saving the same edit a
             page.waitForResponse(value => new URL(value.url()).pathname === '/api/settings/save'
                 && value.request().method() === 'POST'
                 && value.request().postDataJSON().extension_settings.character_editor_assistant.editorIterationSystemPrompt === unsaved),
-            field.fill(unsaved),
+            (async () => {
+                await field.fill(unsaved);
+                await field.press('Tab');
+            })(),
         ]);
         expect(response.status()).toBe(500);
         expect((await response.json()).details).toContain('EACCES');
@@ -55,6 +52,7 @@ test('a failed settings write reports an error and allows saving the same edit a
     } finally {
         chmodSync(directory, mode);
     }
-    await field.fill(unsaved);
+    await field.focus();
+    await field.press('Tab');
     await expect.poll(readPrompt).toBe(unsaved);
 });

@@ -868,4 +868,15 @@ describe('run-panel locale-data and boundary contracts', () => {
             expect(src).not.toMatch(/import\s*\(\s*['"][^'"]*extensions\//);
         }
     });
+
+    test('createDock reads shared theme from lens-shared/prefs.js', async () => {
+        const { savePrefs } = await import('../../public/scripts/lens-shared/prefs.js');
+
+        savePrefs({ theme: 'light' });
+        const recorder = createRecorder({ storage: accountLocalStorage() });
+        const dock = createDock({ recorder });
+        expect(document.querySelector('.rpdock')?.getAttribute('data-theme')).toBe('light');
+        dock.destroy();
+        recorder.detach();
+    });
 });

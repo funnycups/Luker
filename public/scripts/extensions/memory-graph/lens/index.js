@@ -35,15 +35,78 @@ import { i18n } from './i18n.js';
 import { createMemoryConfigTarget, createMemoryGraphTarget } from './iterate-targets.js';
 import { createMemoryAskProvider, createMemorySuggestRuleProvider } from './providers.js';
 import { startRecorder } from './token-stats.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 
 const getContext = () => Luker.getContext();
 
 let unregisters = [];
 let stopBackground = null;
 
+/**
+ * The Memory Graph workspace (graph, timeline, schema, filter and settings
+ * views). Registered with the Workbench when it is available; opened in a
+ * standalone overlay from the native settings drawer otherwise.
+ * @param {{ isEnabled?: () => boolean }} [options]
+ */
+export function createMemoryWorkspace({ isEnabled = () => Boolean(getSettings()?.enabled) } = {}) {
+    return {
+        id: 'memory',
+        get title() { return i18n('Memory graph'); },
+        icon: 'memory',
+        order: 10,
+        tone: 'memory',
+        flush: true,
+        isEnabled,
+        mount(container, { app: hostApp, opts } = {}) {
+            let instance = null;
+            let pendingOpts = opts || null;
+            let destroyed = false;
+            const mounting = Promise.all([
+                import('./app.js'),
+                import('./source-luker.js'),
+            ]).then(([{ mountMemoryLens }, { createLukerSource }]) => {
+                if (destroyed) return;
+                instance = mountMemoryLens({
+                    source: createLukerSource({
+                        onError: (msg) => hostApp?.toast?.(msg, { error: true }),
+                    }),
+                    container,
+                    hostApp,
+                    opts: pendingOpts,
+                });
+            }).catch((err) => {
+                console.error('[memory-graph/lens] failed to mount workspace', err);
+                hostApp?.toast?.(String(err?.message || err), { error: true });
+            });
+            return {
+                show(showOpts) {
+                    if (instance) instance.show(showOpts);
+                    else if (showOpts) pendingOpts = showOpts;
+                    void mounting;
+                },
+                hide() {
+                    instance?.hide?.();
+                },
+                update(nextOpts) {
+                    if (instance) instance.update(nextOpts);
+                    else if (nextOpts) pendingOpts = nextOpts;
+                },
+                onEscape: () => instance?.onEscape?.() || false,
+                onSnapshot: () => instance?.onSnapshot?.(),
+                unsavedCount: () => Number(instance?.unsavedCount?.() || 0),
+                destroy() {
+                    destroyed = true;
+                    instance?.destroy?.();
+                    instance = null;
+                },
+            };
+        },
+    };
+}
+
 export function initMemoryLens() {
     const ctx = getContext();
-    const { workbench } = ctx;
+    const workbench = getWorkbenchApi(ctx);
 
     for (const unreg of unregisters.splice(0)) unreg?.();
 
@@ -72,64 +135,25 @@ export function initMemoryLens() {
         syncGenerationVisibleHistoryRuntimeRegexScripts,
     };
 
+    // 按记忆图总开关状态向工作台暴露启用门控，未启用时不在完整侧栏与迭代列表中占位
+    const isMemoryEnabled = () => Boolean(getSettings()?.enabled);
+
     if (workbench) {
+        const askProvider = createMemoryAskProvider(getContext, deps);
+        const suggestProvider = createMemorySuggestRuleProvider(getContext, deps);
+        const configTarget = createMemoryConfigTarget(getContext, deps);
+        const graphTarget = createMemoryGraphTarget(getContext, deps);
+        // 直接挂载 isEnabled 属性，保留原对象上的 getter（如多语言动态 label）
+        askProvider.isEnabled = isMemoryEnabled;
+        suggestProvider.isEnabled = isMemoryEnabled;
+        configTarget.isEnabled = isMemoryEnabled;
+        graphTarget.isEnabled = isMemoryEnabled;
         unregisters.push(
-            workbench.registerWorkspace({
-                id: 'memory',
-                get title() { return i18n('Memory graph'); },
-                icon: 'memory',
-                order: 10,
-                tone: 'memory',
-                flush: true,
-                mount(container, { app: hostApp, opts } = {}) {
-                    let instance = null;
-                    let pendingOpts = opts || null;
-                    let destroyed = false;
-                    const mounting = Promise.all([
-                        import('./app.js'),
-                        import('./source-luker.js'),
-                    ]).then(([{ mountMemoryLens }, { createLukerSource }]) => {
-                        if (destroyed) return;
-                        instance = mountMemoryLens({
-                            source: createLukerSource({
-                                onError: (msg) => hostApp?.toast?.(msg, { error: true }),
-                            }),
-                            container,
-                            hostApp,
-                            opts: pendingOpts,
-                        });
-                    }).catch((err) => {
-                        console.error('[memory-graph/lens] failed to mount workspace', err);
-                        hostApp?.toast?.(String(err?.message || err), { error: true });
-                    });
-                    return {
-                        show(showOpts) {
-                            if (instance) instance.show(showOpts);
-                            else if (showOpts) pendingOpts = showOpts;
-                            void mounting;
-                        },
-                        hide() {
-                            instance?.hide?.();
-                        },
-                        update(nextOpts) {
-                            if (instance) instance.update(nextOpts);
-                            else if (nextOpts) pendingOpts = nextOpts;
-                        },
-                        onEscape: () => instance?.onEscape?.() || false,
-                        onSnapshot: () => instance?.onSnapshot?.(),
-                        unsavedCount: () => Number(instance?.unsavedCount?.() || 0),
-                        destroy() {
-                            destroyed = true;
-                            instance?.destroy?.();
-                            instance = null;
-                        },
-                    };
-                },
-            }),
-            workbench.registerAskProvider(createMemoryAskProvider(getContext, deps)),
-            workbench.registerSuggestRuleProvider(createMemorySuggestRuleProvider(getContext, deps)),
-            workbench.registerIterateTarget?.(createMemoryConfigTarget(getContext, deps)),
-            workbench.registerIterateTarget?.(createMemoryGraphTarget(getContext, deps)),
+            workbench.registerWorkspace(createMemoryWorkspace({ isEnabled: isMemoryEnabled })),
+            workbench.registerAskProvider(askProvider),
+            workbench.registerSuggestRuleProvider(suggestProvider),
+            workbench.registerIterateTarget?.(configTarget),
+            workbench.registerIterateTarget?.(graphTarget),
         );
     }
 

@@ -3,7 +3,6 @@ import path from 'node:path';
 import { describe, test, expect } from '@jest/globals';
 import { registerLocaleData } from '../../../public/scripts/extensions/memory-graph/i18n.js';
 import { registerLensSharedLocaleData } from '../../../public/scripts/lens-shared/locale-data.js';
-import { registerWorkbenchLocaleData } from '../../../public/scripts/workbench/locale-data.js';
 
 const ROOT = path.resolve(process.cwd(), '..');
 
@@ -44,19 +43,16 @@ describe('memory-graph unified i18n hygiene', () => {
         const zhCnCore = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/locales/zh-cn.json'), 'utf8'));
         const zhTwCore = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/locales/zh-tw.json'), 'utf8'));
         const lensShared = collectLocaleTables(registerLensSharedLocaleData);
-        const workbench = collectLocaleTables(registerWorkbenchLocaleData);
 
         const hasCn = k => (
             Object.hasOwn(mgTables['zh-cn'], k)
             || Object.hasOwn(zhCnCore, k)
             || Object.hasOwn(lensShared['zh-cn'], k)
-            || Object.hasOwn(workbench['zh-cn'], k)
         );
         const hasTw = k => (
             Object.hasOwn(mgTables['zh-tw'], k)
             || Object.hasOwn(zhTwCore, k)
             || Object.hasOwn(lensShared['zh-tw'], k)
-            || Object.hasOwn(workbench['zh-tw'], k)
         );
 
         const lensDir = path.join(ROOT, 'public/scripts/extensions/memory-graph/lens');

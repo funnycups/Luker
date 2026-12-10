@@ -5,6 +5,7 @@
 
 import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL, clearBuiltinPresetCache } from '../../public/scripts/lib/builtin-presets.js';
+import { attachWorkbench } from '../_wb-ctx.js';
 
 let popupInstances = [];
 let nextInputChoice = null;
@@ -49,7 +50,7 @@ beforeAll(async () => {
         POPUP_TYPE: { TEXT: 1, CONFIRM: 2, INPUT: 3 },
         POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null, CUSTOM1: 1001, CUSTOM2: 1002 },
     }));
-    ({ createSettingsPage } = await import('../../public/scripts/workbench/pages/settings.js'));
+    ({ createSettingsPage } = await import('../../public/scripts/extensions/workbench/pages/settings.js'));
 });
 
 beforeEach(() => {
@@ -141,10 +142,10 @@ describe('workbench settings page', () => {
     test('renders shared Default (Built-in plugin-only) + Follow active main preset, per-target overrides, and View/Derive actions', async () => {
         const workbenchOpen = jest.fn(async () => ({}));
         globalThis.Luker = {
-            getContext: () => ({
+            getContext: () => (attachWorkbench({
                 translate: (k) => String(k ?? ''),
                 workbench: { open: workbenchOpen },
-            }),
+            })),
         };
 
         const app = {
@@ -243,8 +244,12 @@ describe('workbench settings page', () => {
             }),
         }));
         globalThis.Luker = {
-            getContext: () => ({
+            getContext: () => attachWorkbench({
+                workbench: { open: jest.fn() },
                 translate: (k) => String(k ?? ''),
+                Popup: FakePopup,
+                POPUP_TYPE: { TEXT: 1, CONFIRM: 2, INPUT: 3 },
+                POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null, CUSTOM1: 1001, CUSTOM2: 1002 },
                 getPresetManager: () => ({
                     getAllPresets: () => [...userPresets],
                     savePreset,

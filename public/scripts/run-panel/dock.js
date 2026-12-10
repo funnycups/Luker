@@ -6,6 +6,7 @@
 
 import { h, clear, put, copyText, debounce } from '../lens-shared/util.js';
 import { accountLocalStorage, currentAccountHandle } from '../lens-shared/current-account.js';
+import { loadPrefs as loadSharedPrefs } from '../lens-shared/prefs.js';
 import { button, iconButton } from '../lens-shared/ui.js';
 import { icon } from './dock-icons.js';
 import { i18n, i18nFormat, listSeparator, agentName, agentRole, statusLabel, modeInfo, toneOf, agentAvatar } from './dock-i18n.js';
@@ -22,6 +23,8 @@ import {
 } from './dock-model.js';
 import { renderSections } from './dock-sections.js';
 import { createRecorder, serializeRunTrace } from './recorder.js';
+import { getWorkbenchApi } from '../lens-shared/workbench-api.js';
+import { getMountedSettingsDefs, subscribeMountedSettingsDefs } from '../lens-shared/settings-schema/index.js';
 
 const PREF_KEY = 'orchestraLens.dock.v1';
 const TOKENS_CSS_ID = 'luker-lens-shared-tokens-css';
@@ -231,15 +234,8 @@ function hostTheme() {
     return globalThis.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 }
 
-function detectTheme(prefStorage) {
-    const pref = (() => {
-        try {
-            const raw = prefStorage?.getItem?.('orchestraLens.prefs.v1');
-            return JSON.parse(raw || '{}')?.theme;
-        } catch {
-            return '';
-        }
-    })();
+function detectTheme() {
+    const pref = loadSharedPrefs()?.theme;
     if (pref === 'light' || pref === 'dark') return pref;
     return hostTheme();
 }
@@ -1236,10 +1232,148 @@ export function createDock({
 
 // ----- Platform singleton runtime --------------------------------------------
 
+const RUN_PANEL_MENU_ID = 'luker_run_panel_menu_item';
 const sourceConfigs = new Map();
 let singletonRecorder = null;
 let singletonDock = null;
 let domReadyBound = false;
+let menuWatchersBound = false;
+let subscribedWorkbenchApi = null;
+let unsubWorkbenchMenu = null;
+
+function ensureWorkbenchMenuSubscription(ctx = globalThis.Luker?.getContext?.()) {
+    const wb = getWorkbenchApi(ctx);
+    const subscribableWb = wb && typeof wb.subscribe === 'function' ? wb : null;
+    if (subscribedWorkbenchApi === subscribableWb) return;
+    if (typeof unsubWorkbenchMenu === 'function') {
+        try {
+            unsubWorkbenchMenu();
+        } catch {
+            /* ignore stale unsubscribe failure */
+        }
+    }
+    unsubWorkbenchMenu = null;
+    subscribedWorkbenchApi = subscribableWb;
+    if (subscribableWb) {
+        const off = subscribableWb.subscribe(() => syncRunPanelMenuItem());
+        unsubWorkbenchMenu = typeof off === 'function' ? off : null;
+    }
+}
+
+/**
+ * 判断是否存在已启用的运行面板生产者（通过扩展公开 `hooks.runPanelProducer`
+ * 或 `attachDock(..., { isEnabled })` 注册），或当前已有活动/可查看任务。
+ * 平台层不硬编码任何扩展的私有 `extensionSettings` 键名。
+ * @param {object | null} recorder
+ * @returns {boolean}
+ */
+function hasEnabledRunPanelProducer(recorder) {
+    const ctx = globalThis.Luker?.getContext?.();
+    const wbDefs = getWorkbenchApi(ctx)?.getSettingsDefs?.({ withHook: 'runPanelProducer' });
+    const mountedDefs = getMountedSettingsDefs({ withHook: 'runPanelProducer' });
+    const candidateDefs = new Set([
+        ...(Array.isArray(wbDefs) ? wbDefs : []),
+        ...(Array.isArray(mountedDefs) ? mountedDefs : []),
+    ]);
+    for (const def of candidateDefs) {
+        try {
+            if (def?.hooks?.runPanelProducer?.(def.store)) return true;
+        } catch {
+            /* 忽略单个扩展生产者钩子异常 */
+        }
+    }
+    for (const cfg of sourceConfigs.values()) {
+        if (typeof cfg?.isEnabled === 'function') {
+            try {
+                if (cfg.isEnabled()) return true;
+            } catch {
+                /* 忽略单个生产者判定异常 */
+            }
+        }
+    }
+    if (recorder) {
+        if (recorder.isRunning?.()) return true;
+        const currents = recorder.currents?.();
+        if (Array.isArray(currents) && currents.some(run => run && !run.quiet)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * 在魔杖菜单 #extensionsMenu 中中立按需注册/同步「运行面板」入口。
+ * 仅在存在已启用的生产者或已有活动任务时显示，避免平时常驻噪音。
+ */
+export function syncRunPanelMenuItem() {
+    ensureWorkbenchMenuSubscription();
+    if (typeof document === 'undefined') return false;
+    const menu = document.getElementById('extensionsMenu');
+    if (!menu) return false;
+
+    const visible = hasEnabledRunPanelProducer(singletonRecorder);
+    let item = document.getElementById(RUN_PANEL_MENU_ID);
+
+    if (!item) {
+        if (!visible) return false;
+        item = document.createElement('div');
+        item.id = RUN_PANEL_MENU_ID;
+        item.className = 'list-group-item flex-container flexGap5';
+        item.tabIndex = 0;
+        item.setAttribute('role', 'button');
+        const iconEl = document.createElement('div');
+        iconEl.className = 'fa-solid fa-list-check extensionsMenuExtensionButton';
+        const textEl = document.createElement('span');
+        textEl.textContent = i18n('Run panel');
+        item.append(iconEl, textEl);
+        const activate = () => { void toggleRunDock(); };
+        item.addEventListener('click', activate);
+        item.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                activate();
+            }
+        });
+        menu.appendChild(item);
+    } else {
+        const textEl = item.querySelector('span');
+        if (textEl) textEl.textContent = i18n('Run panel');
+    }
+
+    item.hidden = !visible;
+    item.style.display = visible ? '' : 'none';
+    return visible;
+}
+
+function bindRunPanelMenuWatchers() {
+    if (menuWatchersBound) return;
+    menuWatchersBound = true;
+
+    const recorder = getRunRecorder();
+    recorder?.subscribe?.(() => {
+        syncRunPanelMenuItem();
+    });
+
+    const ctx = globalThis.Luker?.getContext?.();
+    const eventSource = ctx?.eventSource;
+    const eventTypes = ctx?.eventTypes;
+    if (eventSource && typeof eventSource.on === 'function' && eventTypes) {
+        for (const evt of [eventTypes.SETTINGS_UPDATED, eventTypes.APP_READY, eventTypes.EXTENSION_SETTINGS_LOADED]) {
+            if (evt) eventSource.on(evt, () => syncRunPanelMenuItem());
+        }
+    }
+    ensureWorkbenchMenuSubscription(ctx);
+    subscribeMountedSettingsDefs(() => syncRunPanelMenuItem());
+
+    if (typeof document !== 'undefined') {
+        // 每次点击魔杖按钮打开菜单前即时重算一次显示态，防止漏掉未派发事件的开关改动
+        document.addEventListener('click', (event) => {
+            if (event.target?.closest?.('#extensionsMenuButton')) {
+                syncRunPanelMenuItem();
+            }
+        }, true);
+    }
+}
 
 export function getRunRecorder() {
     if (!singletonRecorder) {
@@ -1281,6 +1415,7 @@ export function attachDock(store, opts = {}) {
     const source = String(opts.source || 'orchestrator');
     sourceConfigs.set(source, {
         autoOpen: typeof opts.autoOpen === 'boolean' ? opts.autoOpen : undefined,
+        isEnabled: typeof opts.isEnabled === 'function' ? opts.isEnabled : null,
         getRunContext: typeof opts.getRunContext === 'function' ? opts.getRunContext : null,
         getFlow: typeof opts.getFlow === 'function' ? opts.getFlow : null,
         onInspect: typeof opts.onInspect === 'function' ? opts.onInspect : null,
@@ -1288,15 +1423,18 @@ export function attachDock(store, opts = {}) {
     });
     const recorder = getRunRecorder();
     recorder.attach(store, source);
+    bindRunPanelMenuWatchers();
     if (typeof document !== 'undefined') {
         ensureDockStyles(document);
         if (document.body) {
             ensureDock();
+            syncRunPanelMenuItem();
         } else if (!domReadyBound) {
             domReadyBound = true;
             document.addEventListener('DOMContentLoaded', () => {
                 domReadyBound = false;
                 ensureDock();
+                syncRunPanelMenuItem();
             }, { once: true });
         }
     }
