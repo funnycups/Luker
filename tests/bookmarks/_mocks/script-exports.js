@@ -86,6 +86,8 @@ export const SCRIPT_EXPORT_NAMES = Object.freeze([
   "doNavbarIconClick",
   "doNewChat",
   "duplicateCharacter",
+  "endChatTransition",
+  "ensureChatTransition",
   "ensureFullSettingsLoaded",
   "ensureMessageMediaIsArray",
   "ensureSwipes",

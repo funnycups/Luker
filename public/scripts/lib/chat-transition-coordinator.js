@@ -52,6 +52,13 @@ export function createChatTransitionCoordinator({
         bumpChatTransitionEpoch();
     }
 
+    function ensureChatTransition() {
+        if (!chatTransitionInProgress) {
+            beginChatTransition();
+        }
+        return chatTransitionEpoch;
+    }
+
     function endChatTransition(expectedEpoch = undefined) {
         if (expectedEpoch !== undefined && expectedEpoch !== chatTransitionEpoch) {
             return false;
@@ -159,6 +166,7 @@ export function createChatTransitionCoordinator({
         getChatTransitionEpoch,
         bumpChatTransitionEpoch,
         beginChatTransition,
+        ensureChatTransition,
         endChatTransition,
         isChatTransitionInProgress,
         beginSoloChatLoad,

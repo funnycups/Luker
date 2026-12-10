@@ -109,6 +109,8 @@ import {
     confirmChatSwitchGuard,
     getChatTransitionEpoch,
     bumpChatTransitionEpoch,
+    ensureChatTransition,
+    endChatTransition,
 } from '../script.js';
 import { createGroupGenerationController } from './lib/group-generation-controller.js';
 import { settleChatChanged } from './floor-state.js';
@@ -309,6 +311,9 @@ export async function getGroupChat(groupId, reload = false) {
     const group = groups.find((x) => x.id === groupId);
     if (!group) {
         console.warn('Group not found', groupId);
+        if (selected_group === groupId) {
+            endChatTransition();
+        }
         return;
     }
     if (selected_group !== groupId) return;
@@ -318,105 +323,122 @@ export async function getGroupChat(groupId, reload = false) {
     const ownsChat = () => loadSequence === groupChatLoadSequence
         && selected_group === groupId
         && groups.find(x => x.id === groupId)?.chat_id === chat_id;
+    const loadEpoch = ensureChatTransition();
+    let transitionEnded = false;
+    const finishTransition = () => {
+        if (!transitionEnded && ownsChat()) {
+            transitionEnded = true;
+            endChatTransition(loadEpoch);
+        }
+    };
     // A reload also revokes write authority until its read has been validated.
     updateChatMetadata({}, true);
-    await validateGroup(group);
-    if (!ownsChat()) return;
-    await unshallowGroupMembers(groupId);
-    if (!ownsChat()) return;
-
-    let data;
     try {
-        data = await loadGroupChat(chat_id);
-    } catch {
-        // The loader reports the target-specific error; keep acknowledged caches.
-        return;
-    }
-    if (!ownsChat()) return;
-    const rawMetadata = data?.[0]?.chat_metadata;
-    const metadata = (rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata))
-        ? rawMetadata
-        : {};
-    const freshChat = !metadata.tainted && !data.length;
-    const target = { is_group: true, id: chat_id };
+        await validateGroup(group);
+        if (!ownsChat()) return;
+        await unshallowGroupMembers(groupId);
+        if (!ownsChat()) return;
 
-    // Remove chat file header if present
-    if (Array.isArray(data) && data.length && Object.hasOwn(data[0], 'chat_metadata')) {
-        data.shift();
-    }
-    // Rendering adds swipe and media defaults to live messages. Patch guards
-    // must compare the server's loaded bytes, not those rendering defaults.
-    const loadedMessagesSnapshot = cloneAsJsonWire(data);
+        let data;
+        try {
+            data = await loadGroupChat(chat_id);
+        } catch {
+            // The loader reports the target-specific error; keep acknowledged caches.
+            return;
+        }
+        if (!ownsChat()) return;
+        const rawMetadata = data?.[0]?.chat_metadata;
+        const metadata = (rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata))
+            ? rawMetadata
+            : {};
+        const freshChat = !metadata.tainted && !data.length;
+        const target = { is_group: true, id: chat_id };
 
-    // Add integrity slug if missing
-    if (!metadata.integrity) {
-        metadata.integrity = uuidv4();
-    }
-    updateChatMetadata(metadata, true);
-    consumePendingForceOverwrite(target);
-    if (freshChat) {
-        invalidateChatWriteSnapshot(target);
-    } else {
-        seedChatMetadataSnapshot(target, metadata);
-        seedChatMessageSnapshot(target, loadedMessagesSnapshot);
-    }
+        // Remove chat file header if present
+        if (Array.isArray(data) && data.length && Object.hasOwn(data[0], 'chat_metadata')) {
+            data.shift();
+        }
+        // Rendering adds swipe and media defaults to live messages. Patch guards
+        // must compare the server's loaded bytes, not those rendering defaults.
+        const loadedMessagesSnapshot = cloneAsJsonWire(data);
 
-    await loadItemizedPrompts(chat_id);
-    if (!ownsChat()) return;
-    let initialized = false;
+        // Add integrity slug if missing
+        if (!metadata.integrity) {
+            metadata.integrity = uuidv4();
+        }
+        if (!freshChat) {
+            // Populate chat[] before restoring integrity so concurrent saves
+            // during post-load preset/prompt awaits never snapshot an empty chat.
+            chat.splice(0, chat.length, ...data);
+            chat.forEach(ensureMessageMediaIsArray);
+        }
+        updateChatMetadata(metadata, true);
+        consumePendingForceOverwrite(target);
+        if (freshChat) {
+            invalidateChatWriteSnapshot(target);
+        } else {
+            seedChatMetadataSnapshot(target, metadata);
+            seedChatMessageSnapshot(target, loadedMessagesSnapshot);
+        }
+        finishTransition();
 
-    // The display lane resolves preset-scoped regex rules while rendering, so a
-    // card-bound preset left over from a character chat has to be restored and
-    // any group-matched preset settled before this render. The CHAT_CHANGED
-    // handlers that also run these fire after printMessages.
-    await maybeApplyCharacterBoundPreset();
-    if (!ownsChat()) return;
-    await autoSelectPreset();
-    if (!ownsChat()) return;
+        await loadItemizedPrompts(chat_id);
+        if (!ownsChat()) return;
+        let initialized = false;
 
-    if (group && Array.isArray(group.members) && freshChat) {
-        chat.splice(0, chat.length);
-        chatElement.find('.mes').remove();
-        for (let member of group.members) {
-            const character = characters.find(x => x.avatar === member || getCharacterName(x) === member);
-            if (!character) {
-                continue;
+        // The display lane resolves preset-scoped regex rules while rendering, so a
+        // card-bound preset left over from a character chat has to be restored and
+        // any group-matched preset settled before this render. The CHAT_CHANGED
+        // handlers that also run these fire after printMessages.
+        await maybeApplyCharacterBoundPreset();
+        if (!ownsChat()) return;
+        await autoSelectPreset();
+        if (!ownsChat()) return;
+
+        if (group && Array.isArray(group.members) && freshChat) {
+            chat.splice(0, chat.length);
+            chatElement.find('.mes').remove();
+            for (let member of group.members) {
+                const character = characters.find(x => x.avatar === member || getCharacterName(x) === member);
+                if (!character) {
+                    continue;
+                }
+
+                const mes = await getFirstCharacterMessage(character);
+                if (!ownsChat()) return;
+
+                // No first message
+                if (!(mes?.mes)) {
+                    continue;
+                }
+
+                chat.push(mes);
+                await eventSource.emit(event_types.MESSAGE_RECEIVED, (chat.length - 1), 'first_message');
+                if (!ownsChat()) return;
+                addOneMessage(mes);
+                await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, (chat.length - 1), 'first_message');
+                if (!ownsChat()) return;
             }
-
-            const mes = await getFirstCharacterMessage(character);
+            initialized = await saveGroupChat(groupId, false);
             if (!ownsChat()) return;
-
-            // No first message
-            if (!(mes?.mes)) {
-                continue;
-            }
-
-            chat.push(mes);
-            await eventSource.emit(event_types.MESSAGE_RECEIVED, (chat.length - 1), 'first_message');
-            if (!ownsChat()) return;
-            addOneMessage(mes);
-            await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, (chat.length - 1), 'first_message');
+            // The writer owns the acknowledged payload snapshot and rotated token.
+        } else {
+            chatElement.find('.mes').remove();
+            await printMessages();
             if (!ownsChat()) return;
         }
-        initialized = await saveGroupChat(groupId, false);
-        if (!ownsChat()) return;
-        // The writer owns the acknowledged payload snapshot and rotated token.
-    } else {
-        chat.splice(0, chat.length, ...data);
-        chat.forEach(ensureMessageMediaIsArray);
-        chatElement.find('.mes').remove();
-        await printMessages();
-        if (!ownsChat()) return;
-    }
 
-    if (reload) {
-        select_group_chats(groupId, true);
-    }
+        if (reload) {
+            select_group_chats(groupId, true);
+        }
 
-    await settleChatChanged();
-    if (!ownsChat()) return;
-    await eventSource.emit(event_types.CHAT_CHANGED, getCurrentChatId());
-    if (initialized && ownsChat()) await eventSource.emit(event_types.GROUP_CHAT_CREATED);
+        await settleChatChanged();
+        if (!ownsChat()) return;
+        await eventSource.emit(event_types.CHAT_CHANGED, getCurrentChatId());
+        if (initialized && ownsChat()) await eventSource.emit(event_types.GROUP_CHAT_CREATED);
+    } finally {
+        finishTransition();
+    }
 }
 
 /**
@@ -1314,6 +1336,7 @@ const {
     sendSystemMessage: (...args) => sendSystemMessage(...args),
     getChatTransitionEpoch: (...args) => getChatTransitionEpoch(...args),
     bumpChatTransitionEpoch: (...args) => bumpChatTransitionEpoch(...args),
+    endChatTransition: (...args) => endChatTransition(...args),
     confirmChatSwitchGuard: (...args) => confirmChatSwitchGuard(...args),
     shouldBlockChatSwitchWhileSaving: (...args) => shouldBlockChatSwitchWhileSaving(...args),
     waitForChatSwitchAvailability: (...args) => waitForChatSwitchAvailability(...args),
@@ -2358,17 +2381,25 @@ export async function createNewGroupChat(groupId) {
     if (!ownsChat) return;
 
     bumpChatTransitionEpoch();
-    await clearChat({ clearData: true, isCurrent: ownsChat });
-    if (!ownsChat()) return;
-    const group = groups.find(x => x.id === groupId);
-    const newChatName = humanizedDateTime();
-    group.chats.push(newChatName);
-    group.chat_id = newChatName;
-    updateChatMetadata({}, true);
+    const clearEpoch = await clearChat({ clearData: true, isCurrent: ownsChat });
+    let enteredGetGroupChat = false;
+    try {
+        if (!ownsChat()) return;
+        const group = groups.find(x => x.id === groupId);
+        const newChatName = humanizedDateTime();
+        group.chats.push(newChatName);
+        group.chat_id = newChatName;
+        updateChatMetadata({}, true);
 
-    await editGroup(group.id, true, false);
-    if (!ownsChat(newChatName)) return;
-    await getGroupChat(group.id);
+        await editGroup(group.id, true, false);
+        if (!ownsChat(newChatName)) return;
+        enteredGetGroupChat = true;
+        await getGroupChat(group.id);
+    } finally {
+        if (!enteredGetGroupChat && clearEpoch !== null && clearEpoch !== undefined) {
+            endChatTransition(clearEpoch);
+        }
+    }
 }
 
 /**

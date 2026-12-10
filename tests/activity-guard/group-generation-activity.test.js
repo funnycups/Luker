@@ -51,6 +51,8 @@ describe('group generation controller activity lease, epoch fencing, and delete 
     let GenerateMock;
     let stopGenerationMock;
     let confirmChatSwitchGuardMock;
+    let endChatTransitionMock;
+    let editGroupMock;
     let sendMessageAsUserMock;
     let saveChatConditionalMock;
     let shouldAutoContinueMock;
@@ -90,6 +92,8 @@ describe('group generation controller activity lease, epoch fencing, and delete 
         GenerateMock = jest.fn(async () => Object.assign(new String('reply'), { messageChunk: 'reply' }));
         stopGenerationMock = jest.fn();
         confirmChatSwitchGuardMock = jest.fn(async () => true);
+        endChatTransitionMock = jest.fn();
+        editGroupMock = jest.fn(async () => {});
         sendMessageAsUserMock = jest.fn(async () => {});
         saveChatConditionalMock = jest.fn(async () => true);
         shouldAutoContinueMock = jest.fn(() => false);
@@ -154,6 +158,7 @@ describe('group generation controller activity lease, epoch fencing, and delete 
                 epoch += 1;
                 return epoch;
             },
+            endChatTransition: (...args) => endChatTransitionMock(...args),
             confirmChatSwitchGuard: (...args) => confirmChatSwitchGuardMock(...args),
             shouldBlockChatSwitchWhileSaving: () => false,
             waitForChatSwitchAvailability: async () => true,
@@ -180,12 +185,16 @@ describe('group generation controller activity lease, epoch fencing, and delete 
             activatePooledOrder: () => [],
             shuffle: (arr) => arr,
             resetSelectedGroup: () => { selectedGroup = null; },
-            clearChat: async () => {},
+            clearChat: async ({ clearData = false } = {}) => {
+                if (!clearData) return null;
+                epoch += 1;
+                return epoch;
+            },
             cancelTtsPlay: () => {},
             setEditedMessageId: () => {},
             updateChatMetadata: () => {},
             getGroupChat: async () => {},
-            editGroup: async () => {},
+            editGroup: (...args) => editGroupMock(...args),
             deleteGroup: (...args) => deleteGroupMock(...args),
             captureGroupChatEntryOwnership,
             confirmDialog: (...args) => popupConfirmMock(...args),
@@ -470,5 +479,12 @@ describe('group generation controller activity lease, epoch fencing, and delete 
         await controller.onDeleteGroupClick();
         expect(order).toEqual(['delete-confirm', 'switch-guard']);
         expect(deleteGroupMock).not.toHaveBeenCalled();
+    });
+
+    test('openGroupChat releases chat transition with the originating clearEpoch when editGroup fails', async () => {
+        editGroupMock.mockRejectedValueOnce(new Error('network failure'));
+        await expect(controller.openGroupChat('grp-1', 'grp-chat-2', { skipSwitchGuard: true })).rejects.toThrow('network failure');
+        expect(endChatTransitionMock).toHaveBeenCalledTimes(1);
+        expect(endChatTransitionMock).toHaveBeenCalledWith(epoch);
     });
 });

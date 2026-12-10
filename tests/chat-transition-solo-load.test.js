@@ -92,6 +92,25 @@ describe('chatTransitionCoordinator solo chat load guards', () => {
         expect(coordinator.endChatTransition(epochB)).toBe(true);
         expect(coordinator.isChatTransitionInProgress()).toBe(false);
     });
+
+    test('ensureChatTransition starts a transition when idle and preserves epoch when already active', () => {
+        const coordinator = makeCoordinator();
+        expect(coordinator.isChatTransitionInProgress()).toBe(false);
+
+        // Direct reload/load without prior clearChat enters transition once.
+        const firstEpoch = coordinator.ensureChatTransition();
+        expect(coordinator.isChatTransitionInProgress()).toBe(true);
+        expect(firstEpoch).toBe(1);
+
+        // Calling ensureChatTransition again (e.g. getChat after clearChat) must not bump epoch.
+        const sameEpoch = coordinator.ensureChatTransition();
+        expect(sameEpoch).toBe(firstEpoch);
+        expect(coordinator.isChatTransitionInProgress()).toBe(true);
+
+        // Ending the transition with the matching epoch restores idle state.
+        expect(coordinator.endChatTransition(firstEpoch)).toBe(true);
+        expect(coordinator.isChatTransitionInProgress()).toBe(false);
+    });
 });
 
 describe('loadSoloCharacterAndChat', () => {

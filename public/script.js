@@ -3305,30 +3305,55 @@ export async function deleteCharacterChatByName(characterId, fileName, options =
 }
 
 export async function replaceCurrentChat() {
-    await clearChat({ clearData: true });
+    const expectedChid = this_chid;
+    const replaceEpoch = await clearChat({ clearData: true });
+    let enteredGetChat = false;
 
-    const chatsResponse = await fetch('/api/characters/chats', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({ avatar_url: characters[this_chid].avatar }),
-    });
+    try {
+        if (replaceEpoch === null || getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid || !characters[this_chid]) {
+            return;
+        }
+        const chatsResponse = await fetch('/api/characters/chats', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({ avatar_url: characters[this_chid].avatar }),
+        });
 
-    if (chatsResponse.ok) {
-        const chats = Object.values(await chatsResponse.json());
-        chats.sort((a, b) => sortMoments(timestampToMoment(a.last_mes), timestampToMoment(b.last_mes)));
+        if (getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
+            return;
+        }
+        if (chatsResponse.ok) {
+            const chats = Object.values(await chatsResponse.json());
+            if (getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
+                return;
+            }
+            chats.sort((a, b) => sortMoments(timestampToMoment(a.last_mes), timestampToMoment(b.last_mes)));
 
-        if (chats.length && typeof chats[0] === 'object') {
-            // pick existing chat
-            characters[this_chid].chat = chats[0].file_name.replace(/\.jsonl$/i, '');
-            $('#selected_chat_pole').val(characters[this_chid].chat);
-            await updateRemoteChatName(this_chid, characters[this_chid].chat);
-            await getChat();
-        } else {
-            // start new chat
-            characters[this_chid].chat = `${name2} - ${humanizedDateTime()}`;
-            $('#selected_chat_pole').val(characters[this_chid].chat);
-            await updateRemoteChatName(this_chid, characters[this_chid].chat);
-            await getChat();
+            if (chats.length && typeof chats[0] === 'object') {
+                // pick existing chat
+                characters[this_chid].chat = chats[0].file_name.replace(/\.jsonl$/i, '');
+                $('#selected_chat_pole').val(characters[this_chid].chat);
+                await updateRemoteChatName(this_chid, characters[this_chid].chat);
+                if (getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
+                    return;
+                }
+                enteredGetChat = true;
+                await getChat();
+            } else {
+                // start new chat
+                characters[this_chid].chat = `${name2} - ${humanizedDateTime()}`;
+                $('#selected_chat_pole').val(characters[this_chid].chat);
+                await updateRemoteChatName(this_chid, characters[this_chid].chat);
+                if (getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
+                    return;
+                }
+                enteredGetChat = true;
+                await getChat();
+            }
+        }
+    } finally {
+        if (!enteredGetChat && replaceEpoch !== null) {
+            endChatTransition(replaceEpoch);
         }
     }
 }
@@ -3505,11 +3530,13 @@ export function cancelDebouncedChatSave() {
 export async function clearChat({ clearData = false, isCurrent = undefined } = {}) {
     if (isCurrent) {
         await saveItemizedPrompts(getCurrentChatId());
-        if (!isCurrent()) return;
+        if (!isCurrent()) return null;
     }
 
+    let clearEpoch = null;
     if (clearData) {
-        bumpChatTransitionEpoch();
+        beginChatTransition();
+        clearEpoch = getChatTransitionEpoch();
     }
 
     stopLukerGenerationRecovery();
@@ -3530,7 +3557,14 @@ export async function clearChat({ clearData = false, isCurrent = undefined } = {
     if (!isCurrent) await saveItemizedPrompts(getCurrentChatId());
     itemizedPrompts.length = 0;
 
-    if (clearData) chat.length = 0;
+    if (clearData && (!isCurrent || isCurrent()) && getChatTransitionEpoch() === clearEpoch) {
+        chat.length = 0;
+        // Revoke write authority in the same synchronous turn as clearing chat[]
+        // so concurrent saves during reload/switch never see an empty chat with
+        // a valid integrity token.
+        chat_metadata = {};
+    }
+    return clearEpoch;
 }
 
 export async function deleteLastMessage() {
@@ -15582,7 +15616,11 @@ function beginChatTransition() {
     chatTransitionCoordinator.beginChatTransition();
 }
 
-function endChatTransition(expectedEpoch = undefined) {
+export function ensureChatTransition() {
+    return chatTransitionCoordinator.ensureChatTransition();
+}
+
+export function endChatTransition(expectedEpoch = undefined) {
     return chatTransitionCoordinator.endChatTransition(expectedEpoch);
 }
 
@@ -15597,6 +15635,9 @@ export async function getChat() {
         endChatTransition();
         return;
     }
+    ensureChatTransition();
+    // Revoke write authority until the reloaded chat payload is validated.
+    chat_metadata = {};
     const expectedAvatar = String(initialCharacter.avatar || '');
     const initialChat = String(initialCharacter.chat || '');
     let expectedChat = null;
