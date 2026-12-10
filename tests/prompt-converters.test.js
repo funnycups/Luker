@@ -2273,3 +2273,127 @@ describe('Gemini native_parts fallback tool-call id mapping and opaque metadata 
         expect(allAssistantOnly[0].content[0].text.trim().length).toBeGreaterThan(0);
     });
 });
+
+describe('multimodal content preservation in prompt converters', () => {
+    const sampleImagePart = {
+        type: 'image_url',
+        image_url: { url: 'data:image/png;base64,AAAA', detail: 'auto' },
+    };
+
+    test('postProcessPrompt preserves image_url when a named message starts with an image block', () => {
+        const names = makeNames('Char', 'User');
+        for (const mode of Object.values(mod.PROMPT_PROCESSING_TYPE)) {
+            if (mode === mod.PROMPT_PROCESSING_TYPE.NONE) continue;
+            const messages = [
+                { role: 'system', content: 'sys' },
+                { role: 'assistant', content: 'hi' },
+                { role: 'user', name: 'User', content: [structuredClone(sampleImagePart)] },
+            ];
+            const out = mod.postProcessPrompt(messages, mode, names);
+            const allParts = out.flatMap(m => (Array.isArray(m.content) ? m.content : []));
+            expect(allParts).toContainEqual(sampleImagePart);
+        }
+    });
+
+    test('mergeMessages preserves multiple image_url parts in single-message mode without leading text', () => {
+        const names = makeNames('Char', 'User');
+        const secondImage = {
+            type: 'image_url',
+            image_url: { url: 'data:image/jpeg;base64,BBBB', detail: 'high' },
+        };
+        const out = mod.mergeMessages([
+            { role: 'assistant', content: 'Hello' },
+            { role: 'user', content: [structuredClone(sampleImagePart), structuredClone(secondImage)] },
+        ], names, { single: true });
+
+        expect(out).toHaveLength(1);
+        expect(Array.isArray(out[0].content)).toBe(true);
+        expect(out[0].content).toContainEqual(sampleImagePart);
+        expect(out[0].content).toContainEqual(secondImage);
+    });
+
+    test('convertCohereMessages handles named multimodal messages without throwing or dropping images', () => {
+        const names = makeNames('Char', 'User');
+        const result = mod.convertCohereMessages([
+            {
+                role: 'user',
+                name: 'User',
+                content: [{ type: 'text', text: 'Look at this' }, structuredClone(sampleImagePart)],
+            },
+            {
+                role: 'user',
+                name: 'User',
+                content: [structuredClone(sampleImagePart)],
+            },
+        ], names);
+
+        expect(result.chatHistory[0].content).toEqual([
+            { type: 'text', text: 'User: Look at this' },
+            sampleImagePart,
+        ]);
+        expect(result.chatHistory[1].content).toEqual([
+            { type: 'text', text: 'User:' },
+            sampleImagePart,
+        ]);
+        expect(result.chatHistory[0].name).toBeUndefined();
+        expect(result.chatHistory[1].name).toBeUndefined();
+    });
+
+    test('convertMistralMessages handles named multimodal messages and post-tool user merging safely', () => {
+        const names = makeNames('Char', 'User');
+        const result = mod.convertMistralMessages([
+            {
+                role: 'user',
+                name: 'User',
+                content: [{ type: 'text', text: 'First look' }, structuredClone(sampleImagePart)],
+            },
+            {
+                role: 'assistant',
+                content: '',
+                tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }],
+            },
+            {
+                role: 'tool',
+                tool_call_id: 'call_1',
+                content: '{"ok":true}',
+            },
+            {
+                role: 'user',
+                name: 'User',
+                content: [structuredClone(sampleImagePart)],
+            },
+        ], names);
+
+        expect(result[0].role).toBe('user');
+        expect(Array.isArray(result[0].content)).toBe(true);
+        expect(result[0].content.filter(p => p.type === 'image_url')).toHaveLength(2);
+        expect(JSON.stringify(result)).not.toContain('[object Object]');
+    });
+
+    test('convertXAIMessages handles named assistant multimodal messages without throwing or dropping images', () => {
+        const names = makeNames('Char', 'User');
+        const result = mod.convertXAIMessages([
+            {
+                role: 'assistant',
+                name: 'Char',
+                content: [{ type: 'text', text: 'Here is a picture' }, structuredClone(sampleImagePart)],
+            },
+            {
+                role: 'system',
+                name: 'example_user',
+                content: [structuredClone(sampleImagePart)],
+            },
+        ], names);
+
+        expect(result[0].content).toEqual([
+            { type: 'text', text: 'Char: Here is a picture' },
+            sampleImagePart,
+        ]);
+        expect(result[1].content).toEqual([
+            { type: 'text', text: 'User:' },
+            sampleImagePart,
+        ]);
+        expect(result[0].name).toBeUndefined();
+        expect(result[1].name).toBeUndefined();
+    });
+});

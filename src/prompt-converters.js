@@ -619,6 +619,77 @@ export function stripNonChatReplayFields(messages) {
 }
 
 /**
+ * Prepends a speaker name prefix to a message's content whether it is a plain
+ * string or an array of multimodal content parts.
+ * @param {object} message Message object to mutate in place
+ * @param {string} prefix Speaker name prefix (without trailing colon)
+ * @param {((text: string) => boolean)|null} [extraSkipCheck] Optional predicate to skip prefixing
+ * @returns {void}
+ */
+function prependNamePrefixToMessage(message, prefix, extraSkipCheck = null) {
+    if (!prefix) {
+        return;
+    }
+
+    const formattedPrefix = `${prefix}: `;
+    if (typeof message.content === 'string') {
+        if (!message.content.startsWith(formattedPrefix) && !extraSkipCheck?.(message.content)) {
+            message.content = `${formattedPrefix}${message.content}`;
+        }
+        return;
+    }
+
+    if (Array.isArray(message.content)) {
+        const firstTextPart = message.content.find(part => part && part.type === 'text' && typeof part.text === 'string');
+        if (firstTextPart) {
+            if (!firstTextPart.text.startsWith(formattedPrefix) && !extraSkipCheck?.(firstTextPart.text)) {
+                firstTextPart.text = `${formattedPrefix}${firstTextPart.text}`;
+            }
+        } else {
+            message.content.unshift({ type: 'text', text: `${prefix}:` });
+        }
+    }
+}
+
+/**
+ * Appends string or multimodal array content onto an existing message without
+ * stringifying array parts.
+ * @param {object} targetMessage Target message to mutate in place
+ * @param {string|object[]} appendedContent Content to append
+ * @returns {void}
+ */
+function appendContentToMessage(targetMessage, appendedContent) {
+    if (typeof targetMessage.content === 'string' && typeof appendedContent === 'string') {
+        targetMessage.content += '\n\n' + appendedContent;
+        return;
+    }
+
+    const toParts = (content) => {
+        if (Array.isArray(content)) {
+            return content;
+        }
+        if (typeof content === 'string' && content.length > 0) {
+            return [{ type: 'text', text: content }];
+        }
+        return [];
+    };
+
+    const targetParts = [...toParts(targetMessage.content)];
+    for (const part of toParts(appendedContent)) {
+        if (part?.type === 'text' && targetParts.length > 0 && targetParts[targetParts.length - 1]?.type === 'text') {
+            targetParts[targetParts.length - 1] = {
+                ...targetParts[targetParts.length - 1],
+                text: `${targetParts[targetParts.length - 1].text}\n\n${part.text}`,
+            };
+        } else {
+            targetParts.push(part);
+        }
+    }
+
+    targetMessage.content = targetParts;
+}
+
+/**
  * Convert a prompt from the ChatML objects to the format used by Cohere.
  * @param {object[]} messages Array of messages
  * @param {PromptNames} names Prompt names
@@ -646,17 +717,13 @@ export function convertCohereMessages(messages, names) {
         // No names support (who would've thought)
         if (msg.name) {
             if (msg.role == 'system' && msg.name == 'example_assistant') {
-                if (names.charName && !msg.content.startsWith(`${names.charName}: `) && !names.startsWithGroupName(msg.content)) {
-                    msg.content = `${names.charName}: ${msg.content}`;
-                }
+                prependNamePrefixToMessage(msg, names.charName, text => names.startsWithGroupName(text));
             }
             if (msg.role == 'system' && msg.name == 'example_user') {
-                if (names.userName && !msg.content.startsWith(`${names.userName}: `)) {
-                    msg.content = `${names.userName}: ${msg.content}`;
-                }
+                prependNamePrefixToMessage(msg, names.userName);
             }
-            if (msg.role !== 'system' && !msg.content.startsWith(`${msg.name}: `)) {
-                msg.content = `${msg.name}: ${msg.content}`;
+            if (msg.role !== 'system') {
+                prependNamePrefixToMessage(msg, msg.name);
             }
             delete msg.name;
         }
@@ -1192,21 +1259,17 @@ export function convertMistralMessages(messages, names) {
             msg.tool_call_id = sanitizeToolId(msg.tool_call_id);
         }
         if (msg.role === 'system' && msg.name === 'example_assistant') {
-            if (names.charName && !msg.content.startsWith(`${names.charName}: `) && !names.startsWithGroupName(msg.content)) {
-                msg.content = `${names.charName}: ${msg.content}`;
-            }
+            prependNamePrefixToMessage(msg, names.charName, text => names.startsWithGroupName(text));
             delete msg.name;
         }
 
         if (msg.role === 'system' && msg.name === 'example_user') {
-            if (names.userName && !msg.content.startsWith(`${names.userName}: `)) {
-                msg.content = `${names.userName}: ${msg.content}`;
-            }
+            prependNamePrefixToMessage(msg, names.userName);
             delete msg.name;
         }
 
-        if (msg.name && msg.role !== 'system' && !msg.content.startsWith(`${msg.name}: `)) {
-            msg.content = `${msg.name}: ${msg.content}`;
+        if (msg.name && msg.role !== 'system') {
+            prependNamePrefixToMessage(msg, msg.name);
             delete msg.name;
         }
     });
@@ -1223,7 +1286,7 @@ export function convertMistralMessages(messages, names) {
                 if (message.role === 'tool' && messages[i + 1].role === 'user') {
                     const lastUserMessage = messages.slice(0, i).findLastIndex(m => m.role === 'user' && m.content);
                     if (lastUserMessage !== -1) {
-                        messages[lastUserMessage].content += '\n\n' + messages[i + 1].content;
+                        appendContentToMessage(messages[lastUserMessage], messages[i + 1].content);
                         messages.splice(i + 1, 1);
                         rerun = true;
                     }
@@ -1259,19 +1322,10 @@ export function convertXAIMessages(messages, names) {
             return;
         }
 
-        const needsCharNamePrefix = [
-            { role: 'assistant', condition: names.charName && !msg.content.startsWith(`${names.charName}: `) && !names.startsWithGroupName(msg.content) },
-            { role: 'system', name: 'example_assistant', condition: names.charName && !msg.content.startsWith(`${names.charName}: `) && !names.startsWithGroupName(msg.content) },
-            { role: 'system', name: 'example_user', condition: names.userName && !msg.content.startsWith(`${names.userName}: `) },
-        ];
-
-        const matchingRule = needsCharNamePrefix.find(rule =>
-            msg.role === rule.role && (!rule.name || msg.name === rule.name) && rule.condition,
-        );
-
-        if (matchingRule) {
-            const prefix = msg.role === 'system' && msg.name === 'example_user' ? names.userName : names.charName;
-            msg.content = `${prefix}: ${msg.content}`;
+        if (msg.role === 'assistant' || (msg.role === 'system' && msg.name === 'example_assistant')) {
+            prependNamePrefixToMessage(msg, names.charName, text => names.startsWithGroupName(text));
+        } else if (msg.role === 'system' && msg.name === 'example_user') {
+            prependNamePrefixToMessage(msg, names.userName);
         }
 
         delete msg.name;
@@ -1297,6 +1351,17 @@ export function mergeMessages(messages, names, { strict = false, placeholders = 
     /** @type {Map<string,object>} */
     const contentTokens = new Map();
 
+    const prependPrefixKeepingTokens = (message, prefix) => {
+        const firstSegment = typeof message.content === 'string'
+            ? message.content.split('\n\n', 1)[0]
+            : '';
+        if (contentTokens.has(firstSegment)) {
+            message.content = `${prefix}:\n\n${message.content}`;
+        } else {
+            message.content = `${prefix}: ${message.content}`;
+        }
+    };
+
     // Remove names from the messages
     messages.forEach((message) => {
         if (!message.content) {
@@ -1320,17 +1385,17 @@ export function mergeMessages(messages, names, { strict = false, placeholders = 
         }
         if (message.role === 'system' && message.name === 'example_assistant') {
             if (names.charName && !message.content.startsWith(`${names.charName}: `) && !names.startsWithGroupName(message.content)) {
-                message.content = `${names.charName}: ${message.content}`;
+                prependPrefixKeepingTokens(message, names.charName);
             }
         }
         if (message.role === 'system' && message.name === 'example_user') {
             if (names.userName && !message.content.startsWith(`${names.userName}: `)) {
-                message.content = `${names.userName}: ${message.content}`;
+                prependPrefixKeepingTokens(message, names.userName);
             }
         }
         if (message.name && message.role !== 'system') {
             if (!message.content.startsWith(`${message.name}: `)) {
-                message.content = `${message.name}: ${message.content}`;
+                prependPrefixKeepingTokens(message, message.name);
             }
         }
         if (message.role === 'tool' && !tools) {
@@ -1339,12 +1404,12 @@ export function mergeMessages(messages, names, { strict = false, placeholders = 
         if (single) {
             if (message.role === 'assistant') {
                 if (names.charName && !message.content.startsWith(`${names.charName}: `) && !names.startsWithGroupName(message.content)) {
-                    message.content = `${names.charName}: ${message.content}`;
+                    prependPrefixKeepingTokens(message, names.charName);
                 }
             }
             if (message.role === 'user') {
                 if (names.userName && !message.content.startsWith(`${names.userName}: `)) {
-                    message.content = `${names.userName}: ${message.content}`;
+                    prependPrefixKeepingTokens(message, names.userName);
                 }
             }
 
