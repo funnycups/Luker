@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 
-# Print the changelog section for a release tag, without the heading itself.
+# Print the changelog section for a release tag, without its heading, followed by a Download Guide.
 # Usage: release-notes.sh <tag> [changelog-path]
 
 set -euo pipefail
@@ -48,3 +48,21 @@ if [[ -z "$body" ]]; then
 fi
 
 printf '%s\n' "$body"
+
+cat <<EOF
+
+## Download Guide
+
+### Mobile — Full vs Lite
+
+- **Full** (\`app-*-release.apk\` for Android, \`Luker-${version}-ios-unsigned.ipa\` for iOS): bundles the local Node.js backend so the app runs standalone on your device and can also connect to a remote Luker server.
+- **Lite** (\`Luker-${version}-android-lite.apk\` for Android, \`Luker-${version}-ios-lite-unsigned.ipa\` for iOS): strips the local backend for a much smaller package and connects **only** to an existing remote Luker server; uses a separate app ID so it can be installed alongside Full.
+
+### Android ABI Selection
+
+Choose \`app-arm64-v8a-release.apk\` for most modern phones, \`app-universal-release.apk\` if unsure, or \`Luker-${version}-android-lite.apk\` if you only connect to a remote server.
+
+### Desktop & HarmonyOS
+
+Pick the installer matching your OS and architecture for Desktop. HarmonyOS HAPs are built from source (see [HarmonyOS Guide](https://luker.cups.moe/guide/harmonyos), supporting both \`--flavor full\` and \`--flavor lite\`) because of toolchain distribution licensing.
+EOF
