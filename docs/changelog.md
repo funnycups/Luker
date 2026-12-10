@@ -23,6 +23,9 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Fixed chat reloads, metadata-only updates, and cross-turn generation state causing empty chat overwrites, premature generation acknowledgements, or redundant full saves.
+- Fixed streaming tool-call replies, retries, and server-persisted responses hanging or losing sync after mobile backgrounding, stalled handshakes, or transient disconnects.
+- Fixed World Info entry sizing and editor opening hanging indefinitely when triggered while the page is backgrounded.
 - Fixed temporary reference image previews, Character Archive profile saves, and temporary media session cleanup failing when configured with a relative data directory.
 - Fixed message code blocks with long lines or omitted language tags freezing rendering and spiking memory on iOS and Safari.
 - Hid JS Self-Profiling menu items in browsers that do not support the JS Self-Profiling API.
