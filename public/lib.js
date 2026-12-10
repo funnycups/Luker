@@ -30,6 +30,9 @@ import coreBundle, {
     gzip,
     sha256,
 } from './lib.core.bundle.js';
+import { installHljsAutoDetectGuard } from './scripts/lib/hljs-auto-detect.js';
+
+installHljsAutoDetectGuard(hljs);
 
 let optionalBundlePromise = null;
 
