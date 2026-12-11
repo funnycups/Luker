@@ -56,7 +56,7 @@ final class LukerDiagnosticsExporter {
         let trail = LukerDebugTrail.shared
         let persistedTrail = trail.readPersisted()
         entries.append(("debug-trail.txt", Data(persistedTrail.utf8)))
-        if let rotated = trail.rotatedFileURL(), let data = try? Data(contentsOf: rotated) {
+        if let data = trail.rotatedFileData() {
             entries.append(("debug-trail.old.log", data))
         }
 

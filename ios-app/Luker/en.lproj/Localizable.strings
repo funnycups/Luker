@@ -47,8 +47,6 @@
 "endpoint_failure_retry" = "Retry";
 "endpoint_failure_cancel" = "Cancel";
 
-"keepalive_task_title" = "Luker";
-"keepalive_task_subtitle" = "Generating a reply";
 "retry" = "Retry";
 "close" = "Close";
 "ok" = "OK";

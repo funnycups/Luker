@@ -47,8 +47,6 @@
 "endpoint_failure_retry" = "重试";
 "endpoint_failure_cancel" = "取消";
 
-"keepalive_task_title" = "Luker";
-"keepalive_task_subtitle" = "正在生成回复";
 "retry" = "重试";
 "close" = "关闭";
 "ok" = "好";

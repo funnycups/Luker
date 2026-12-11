@@ -30,5 +30,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         LukerNotificationManager.shared.refreshAuthorizationStatus()
+        LukerKeepAliveManager.shared.handleAppDidBecomeActive()
+        LukerLiveActivityController.shared.handleAppDidBecomeActive()
+        (window?.rootViewController as? ViewController)?.setWebBackgroundState(false)
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        (window?.rootViewController as? ViewController)?.setWebBackgroundState(true)
+        LukerKeepAliveManager.shared.handleAppDidEnterBackground()
     }
 }

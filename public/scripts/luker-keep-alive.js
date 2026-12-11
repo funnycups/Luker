@@ -13,6 +13,9 @@ let platform = 'unsupported';
 /** @type {KeepAliveMode} */
 let activeMode = 'off';
 let stateChangeCallback = null;
+let iosStatusActive = false;
+let originalWebAudioSessionType = null;
+let hasCapturedWebAudioSessionType = false;
 
 // PiP state
 let pipVideo = null;
@@ -59,6 +62,80 @@ function hasIOSKeepAliveBridge() {
         && typeof window.LukerIOS === 'object'
         && window.LukerIOS !== null
         && typeof window.LukerIOS.setGenerationActive === 'function';
+}
+
+export function hasIOSGenerationStatusBridge() {
+    return typeof window !== 'undefined'
+        && typeof window.LukerIOS === 'object'
+        && window.LukerIOS !== null
+        && typeof window.LukerIOS.updateGenerationStatus === 'function';
+}
+
+export function updateIOSGenerationStatus(payload) {
+    if (!hasIOSGenerationStatusBridge()) {
+        return false;
+    }
+    const status = payload && typeof payload.status === 'string' ? payload.status : '';
+    if (status && status !== 'idle') {
+        iosStatusActive = true;
+    } else if (status === 'idle') {
+        iosStatusActive = false;
+    }
+    try {
+        const pending = window.LukerIOS.updateGenerationStatus(payload);
+        if (pending && typeof pending.catch === 'function') {
+            pending.catch((error) => {
+                console.warn('[Luker] Failed to update iOS generation status', error);
+            });
+        }
+        return true;
+    } catch (error) {
+        console.warn('[Luker] Failed to update iOS generation status', error);
+        return false;
+    }
+}
+
+function getWebAudioSession() {
+    if (platform !== 'web' || typeof navigator === 'undefined') {
+        return null;
+    }
+    const session = navigator.audioSession;
+    if (!session || typeof session !== 'object') {
+        return null;
+    }
+    return session;
+}
+
+function setWebAudioSessionType(type) {
+    const session = getWebAudioSession();
+    if (!session) return;
+    try {
+        if (!hasCapturedWebAudioSessionType) {
+            originalWebAudioSessionType = typeof session.type === 'string' && session.type ? session.type : 'auto';
+            hasCapturedWebAudioSessionType = true;
+        }
+        if (session.type !== type) {
+            session.type = type;
+        }
+    } catch (error) {
+        console.warn('[Luker] Failed to update navigator.audioSession.type', error);
+    }
+}
+
+function restoreWebAudioSessionType() {
+    if (!hasCapturedWebAudioSessionType) return;
+    const session = getWebAudioSession();
+    const restoreTo = originalWebAudioSessionType ?? 'auto';
+    hasCapturedWebAudioSessionType = false;
+    originalWebAudioSessionType = null;
+    if (!session) return;
+    try {
+        if (session.type !== restoreTo) {
+            session.type = restoreTo;
+        }
+    } catch (error) {
+        console.warn('[Luker] Failed to restore navigator.audioSession.type', error);
+    }
 }
 
 // iOS Home Screen web apps report PiP as enabled, but WebKit never actually
@@ -149,6 +226,7 @@ function onLeavePip() {
         try { pipVideo.pause(); } catch (_) { /* noop */ }
     }
     if (activeMode !== 'pip') return;
+    restoreWebAudioSessionType();
     activeMode = 'off';
     notifyStateChange();
 }
@@ -242,6 +320,7 @@ async function enterPipOn(video) {
     if (!video.srcObject && video.readyState === HTMLMediaElement.HAVE_NOTHING) {
         video.load();
     }
+    setWebAudioSessionType('ambient');
     video.muted = false;
     const playPromise = video.play();
     if (typeof video.webkitSetPresentationMode === 'function'
@@ -270,6 +349,7 @@ async function exitPip() {
         if (pipVideo) {
             try { pipVideo.pause(); } catch (_) { /* noop */ }
         }
+        restoreWebAudioSessionType();
     }
 }
 
@@ -312,6 +392,7 @@ function detachAudioListeners() {
 
 async function enterAudio() {
     if (audioEl) return;
+    setWebAudioSessionType('playback');
     const Ctx = window.AudioContext || window.webkitAudioContext;
     audioCtx = new Ctx();
     audioGain = audioCtx.createGain();
@@ -372,6 +453,7 @@ async function exitAudio() {
         try { await audioCtx.close(); } catch (_) { /* noop */ }
         audioCtx = null;
     }
+    restoreWebAudioSessionType();
 }
 
 // ---------- Page lifecycle (re-arm after OS unsuspends) ----------
@@ -530,7 +612,14 @@ export async function setKeepAliveMode(desired) {
             console.warn('[Luker] Failed to release HarmonyOS background keep-alive', error);
         }
     }
-    if (activeMode === 'ios' && target !== 'ios') {
+    if ((activeMode === 'ios' || (platform === 'ios' && target === 'off' && iosStatusActive)) && target !== 'ios') {
+        updateIOSGenerationStatus({
+            status: 'idle',
+            characterName: '',
+            charCount: 0,
+            previewText: '',
+            startedAt: 0,
+        });
         try {
             window.LukerIOS.setGenerationActive(false);
         } catch (error) {
@@ -546,6 +635,7 @@ export async function setKeepAliveMode(desired) {
 
     if (target === 'off') {
         releasePipResources();
+        restoreWebAudioSessionType();
         activeMode = 'off';
         return 'off';
     }
@@ -611,6 +701,7 @@ export async function setKeepAliveMode(desired) {
         } catch (error) {
             console.warn('[Luker] Failed to enter PiP for keep-alive', error);
             detachPipListeners();
+            restoreWebAudioSessionType();
             activeMode = 'off';
             throw error;
         }

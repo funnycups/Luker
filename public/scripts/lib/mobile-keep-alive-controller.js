@@ -1,7 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 const SCOPED_KEEP_ALIVE_DEACTIVATE_GRACE_MS = 10000;
+const IOS_STREAM_THROTTLE_MS = 800;
 const PIP_REOPEN_SELECTOR = '#send_but, #mes_continue, #mes_impersonate, #option_regenerate, #option_continue, #option_impersonate, .swipe_right';
+
+/**
+ * Strips reasoning blocks, style/script blocks, remaining HTML, and light
+ * Markdown syntax so lock-screen and Dynamic Island previews stay readable.
+ * @param {unknown} rawText
+ * @returns {string}
+ */
+export function cleanGenerationPreviewText(rawText) {
+    return String(rawText ?? '')
+        .replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+        .replace(/<(?:think|thinking|reasoning)\b[^>]*>[\s\S]*$/i, ' ')
+        .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+        .replace(/<(?:style|script)\b[^>]*>[\s\S]*$/i, ' ')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/[*_`#>~]+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
 
 /**
  * Pure controller for mobile keep-alive modes, PiP feed status, and restore banner.
@@ -29,11 +50,13 @@ export function createMobileKeepAliveController({
     setPipPrimingEnabled,
     getPipViewStatus,
     updatePipView,
+    updateIOSGenerationStatus = () => false,
     hasActiveSource,
     hasKeepAliveHold,
     subscribeActivityGuard,
     syncMobileKeepAliveCheckbox,
     t,
+    now = () => Date.now(),
     getJQuery = () => globalThis.$,
     getDocument = () => globalThis.document,
     getToastr = () => globalThis.toastr,
@@ -41,6 +64,14 @@ export function createMobileKeepAliveController({
     let scopedKeepAliveDeactivateTimer = null;
     let pipReopenBanner = null;
     let pipGenerationStopped = false;
+    let iosGenerationStatus = 'idle';
+    let iosGenerationCharacterName = '';
+    let iosGenerationText = '';
+    let iosGenerationStartedAt = 0;
+    let iosReceivedReplyInTurn = false;
+    let iosGenerationStopped = false;
+    let iosStatusThrottleTimer = null;
+    let iosLastStatusPushAt = 0;
     let initialized = false;
 
     function getScopedKeepAliveMode() {
@@ -92,6 +123,80 @@ export function createMobileKeepAliveController({
             clearTimeout(scopedKeepAliveDeactivateTimer);
             scopedKeepAliveDeactivateTimer = null;
         }
+        clearIOSStatusThrottleTimer();
+    }
+
+    function isIOSLiveActivityEnabled() {
+        const power_user = getPowerUser();
+        return getKeepAlivePlatform() === 'ios' && !!power_user?.luker_mobile_keep_alive_ios_enabled;
+    }
+
+    function clearIOSStatusThrottleTimer() {
+        if (iosStatusThrottleTimer) {
+            clearTimeout(iosStatusThrottleTimer);
+            iosStatusThrottleTimer = null;
+        }
+    }
+
+    function resolveCurrentCharacterName() {
+        const this_chid = getThisChid();
+        const characters = getCharacters();
+        const character = this_chid !== undefined ? characters?.[this_chid] : null;
+        return String(character?.name || getName2() || '').trim();
+    }
+
+    function buildIOSStatusPayload(status, rawText = iosGenerationText, characterName = iosGenerationCharacterName) {
+        const cleaned = cleanGenerationPreviewText(rawText);
+        return {
+            status,
+            characterName: String(characterName || '').trim(),
+            charCount: cleaned.length,
+            previewText: cleaned,
+            startedAt: iosGenerationStartedAt > 0 ? iosGenerationStartedAt : 0,
+        };
+    }
+
+    function pushIOSGenerationStatusNow(payload) {
+        clearIOSStatusThrottleTimer();
+        iosLastStatusPushAt = now();
+        updateIOSGenerationStatus(payload);
+    }
+
+    function resetIOSLiveActivityState({ emitIdleIfActive = false } = {}) {
+        clearIOSStatusThrottleTimer();
+        const hadActiveState = iosGenerationStatus !== 'idle' || iosGenerationStartedAt > 0;
+        iosGenerationStatus = 'idle';
+        iosGenerationText = '';
+        iosGenerationStartedAt = 0;
+        iosGenerationStopped = false;
+        iosReceivedReplyInTurn = false;
+        iosLastStatusPushAt = 0;
+        if (emitIdleIfActive && hadActiveState && getKeepAlivePlatform() === 'ios') {
+            updateIOSGenerationStatus({
+                status: 'idle',
+                characterName: '',
+                charCount: 0,
+                previewText: '',
+                startedAt: 0,
+            });
+        }
+    }
+
+    function syncIOSGenerationStatus() {
+        if (!isIOSLiveActivityEnabled()) return;
+        const currentNow = now();
+        const elapsed = currentNow - iosLastStatusPushAt;
+        if (iosLastStatusPushAt <= 0 || elapsed < 0 || elapsed >= IOS_STREAM_THROTTLE_MS) {
+            pushIOSGenerationStatusNow(buildIOSStatusPayload('generating'));
+            return;
+        }
+        if (iosStatusThrottleTimer) return;
+        const waitMs = IOS_STREAM_THROTTLE_MS - elapsed;
+        iosStatusThrottleTimer = setTimeout(() => {
+            iosStatusThrottleTimer = null;
+            if (!isIOSLiveActivityEnabled() || iosGenerationStatus !== 'generating' || iosGenerationStopped) return;
+            pushIOSGenerationStatusNow(buildIOSStatusPayload('generating'));
+        }, waitMs);
     }
 
     function reopenPipFromGesture() {
@@ -185,6 +290,21 @@ export function createMobileKeepAliveController({
         if (!hasActiveSource('core:generation') && !hasActiveSource('core:group-generation') && !pipGenerationStopped && getPipViewStatus() === 'generating') {
             updatePipView({ status: 'done' });
         }
+        if (!isIOSLiveActivityEnabled()) {
+            resetIOSLiveActivityState();
+        } else if (!hasActiveSource('core:generation') && !hasActiveSource('core:group-generation') && iosGenerationStatus === 'generating') {
+            if (iosGenerationStopped) {
+                iosGenerationStatus = 'stopped';
+                pushIOSGenerationStatusNow(buildIOSStatusPayload('stopped'));
+            } else if (iosReceivedReplyInTurn) {
+                iosGenerationStatus = 'done';
+                pushIOSGenerationStatusNow(buildIOSStatusPayload('done'));
+            } else {
+                iosGenerationStatus = 'failed';
+                pushIOSGenerationStatusNow(buildIOSStatusPayload('failed'));
+            }
+            iosGenerationStartedAt = 0;
+        }
         syncPipReopenBanner();
     }
 
@@ -196,6 +316,12 @@ export function createMobileKeepAliveController({
             pipGenerationStopped = false;
             syncPipViewCharacter();
             updatePipView({ status: 'idle', text: '' });
+
+            iosGenerationCharacterName = resolveCurrentCharacterName();
+            resetIOSLiveActivityState();
+            if (isIOSLiveActivityEnabled()) {
+                pushIOSGenerationStatusNow(buildIOSStatusPayload('idle', '', iosGenerationCharacterName));
+            }
             syncPipReopenBanner();
         });
         eventSource.on(event_types.GENERATION_AFTER_COMMANDS, (type, _params, dryRun) => {
@@ -203,27 +329,88 @@ export function createMobileKeepAliveController({
             pipGenerationStopped = false;
             syncPipViewCharacter();
             updatePipView({ status: 'generating', text: '' });
+
+            if (!isIOSLiveActivityEnabled()) {
+                resetIOSLiveActivityState();
+            } else {
+                iosGenerationStopped = false;
+                iosReceivedReplyInTurn = false;
+                iosGenerationCharacterName = resolveCurrentCharacterName();
+                iosGenerationText = '';
+                iosGenerationStatus = 'generating';
+                if (iosGenerationStartedAt <= 0) {
+                    iosGenerationStartedAt = now();
+                }
+                pushIOSGenerationStatusNow(buildIOSStatusPayload('generating'));
+            }
             syncPipReopenBanner();
         });
         eventSource.on(event_types.STREAM_TOKEN_RECEIVED, (text) => {
-            if (pipGenerationStopped) return;
-            updatePipView({ status: 'generating', text: String(text || '') });
+            if (!pipGenerationStopped) {
+                updatePipView({ status: 'generating', text: String(text || '') });
+            }
+            if (!isIOSLiveActivityEnabled()) {
+                resetIOSLiveActivityState();
+                return;
+            }
+            if (iosGenerationStopped) return;
+            iosGenerationStatus = 'generating';
+            if (iosGenerationStartedAt <= 0) {
+                iosGenerationStartedAt = now();
+            }
+            iosGenerationText = String(text || '');
+            syncIOSGenerationStatus();
         });
         eventSource.on(event_types.MESSAGE_RECEIVED, (messageId) => {
-            if (pipGenerationStopped) return;
             const message = getChat()[messageId];
             if (!message || message.is_user) return;
-            updatePipView({ name: message.name || getName2() || '', status: 'done', text: String(message.mes || '') });
-            syncPipReopenBanner();
+            if (!pipGenerationStopped) {
+                updatePipView({ name: message.name || getName2() || '', status: 'done', text: String(message.mes || '') });
+                syncPipReopenBanner();
+            }
+            if (iosGenerationStopped) return;
+            if (!isIOSLiveActivityEnabled()) {
+                resetIOSLiveActivityState();
+                return;
+            }
+            iosReceivedReplyInTurn = true;
+            const characterName = message.name || resolveCurrentCharacterName();
+            iosGenerationCharacterName = characterName;
+            iosGenerationText = String(message.mes || '');
+            iosGenerationStatus = 'done';
+            pushIOSGenerationStatusNow(buildIOSStatusPayload('done', iosGenerationText, characterName));
+            iosGenerationStartedAt = 0;
         });
         eventSource.on(event_types.IMPERSONATE_READY, (text) => {
             pipGenerationStopped = false;
             updatePipView({ status: 'done', text: String(text || '') });
+
+            if (!isIOSLiveActivityEnabled()) {
+                resetIOSLiveActivityState();
+            } else {
+                iosGenerationStopped = false;
+                iosReceivedReplyInTurn = true;
+                const characterName = resolveCurrentCharacterName();
+                iosGenerationCharacterName = characterName;
+                iosGenerationText = String(text || '');
+                iosGenerationStatus = 'done';
+                pushIOSGenerationStatusNow(buildIOSStatusPayload('done', iosGenerationText, characterName));
+                iosGenerationStartedAt = 0;
+            }
             syncPipReopenBanner();
         });
         eventSource.on(event_types.GENERATION_STOPPED, () => {
             pipGenerationStopped = true;
             updatePipView({ status: 'stopped' });
+
+            iosGenerationStopped = true;
+            if (!isIOSLiveActivityEnabled()) {
+                resetIOSLiveActivityState();
+            } else {
+                iosGenerationStatus = 'stopped';
+                pushIOSGenerationStatusNow(buildIOSStatusPayload('stopped'));
+                iosGenerationStartedAt = 0;
+            }
             syncPipReopenBanner();
         });
     }
@@ -265,6 +452,9 @@ export function createMobileKeepAliveController({
         $row.toggle(supported);
         syncMobileKeepAliveCheckbox();
         syncPipReopenBanner();
+        if (!isIOSLiveActivityEnabled()) {
+            resetIOSLiveActivityState({ emitIdleIfActive: true });
+        }
 
         if (!supported) return;
 

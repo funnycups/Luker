@@ -13,12 +13,40 @@ protocol LukerBridgePresenter: AnyObject {
     func applySystemBarsColor(top: UIColor, bottom: UIColor)
 }
 
-/// Installs `window.LukerIOS` and the console capture hook into the WebView.
-///
-/// Both handlers are native-only surfaces: the bridge is the same shape the
-/// HarmonyOS shell exposes for generation-scoped keep-alive, and the console
-/// hook records messages even when the page itself is too broken to export
-/// anything.
+private final class WeakBridgeScriptMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
+    weak var target: LukerBridge?
+
+    init(target: LukerBridge) {
+        self.target = target
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        guard let target else {
+            replyHandler(nil, "bridge released")
+            return
+        }
+        target.handleBridgeScriptMessage(message, replyHandler: replyHandler)
+    }
+}
+
+private final class WeakConsoleScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: LukerBridge?
+
+    init(target: LukerBridge) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.handleConsoleScriptMessage(message)
+    }
+}
+
+/// Installs `window.LukerIOS`, the console capture hook, and minimal
+/// background WebAudio keep-alive hooks into the WebView.
 final class LukerBridge: NSObject {
     static let bridgeHandlerName = "lukerBridge"
     static let consoleHandlerName = "lukerConsole"
@@ -27,21 +55,74 @@ final class LukerBridge: NSObject {
 
     func install(into userContentController: WKUserContentController) {
         userContentController.addScriptMessageHandler(
-            self,
+            WeakBridgeScriptMessageHandler(target: self),
             contentWorld: .page,
             name: Self.bridgeHandlerName
         )
-        userContentController.add(self, name: Self.consoleHandlerName)
+        userContentController.add(
+            WeakConsoleScriptMessageHandler(target: self),
+            name: Self.consoleHandlerName
+        )
         userContentController.addUserScript(WKUserScript(
             source: Self.bridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         ))
         userContentController.addUserScript(WKUserScript(
+            source: Self.webKeepAliveScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+        userContentController.addUserScript(WKUserScript(
             source: Self.consoleScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         ))
+    }
+
+    func setWebBackgroundState(_ inBackground: Bool, in webView: WKWebView?) {
+        guard let webView else { return }
+        let flag = inBackground ? "true" : "false"
+        let js = """
+        (function() {
+            const root = document.documentElement;
+            if (root) {
+                root.classList.toggle('luker-ios-background', \(flag));
+            }
+            const ka = window.__lukerIOSWebKeepAlive;
+            if (ka) {
+                if (\(flag)) {
+                    if (typeof ka.onBackground === 'function') ka.onBackground();
+                } else {
+                    if (typeof ka.onForeground === 'function') ka.onForeground();
+                }
+            }
+        })();
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    // MARK: - Message entrypoints
+
+    fileprivate func handleBridgeScriptMessage(
+        _ message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        guard message.name == Self.bridgeHandlerName,
+              let body = message.body as? [String: Any] else {
+            replyHandler(nil, "invalid message")
+            return
+        }
+        handleBridge(body, reply: replyHandler)
+    }
+
+    fileprivate func handleConsoleScriptMessage(_ message: WKScriptMessage) {
+        guard message.name == Self.consoleHandlerName else { return }
+        let body = message.body as? [String: Any] ?? [:]
+        let level = body["level"] as? String ?? "LOG"
+        let text = body["text"] as? String ?? ""
+        let source = body["source"] as? String ?? ""
+        LukerDebugTrail.shared.append(category: "webconsole", text: "\(level) \(source) \(text)")
     }
 
     // MARK: - Bridge
@@ -55,6 +136,14 @@ final class LukerBridge: NSObject {
         switch method {
         case "setGenerationActive":
             LukerKeepAliveManager.shared.setGenerationActive(body["active"] as? Bool ?? false)
+            reply(nil, nil)
+
+        case "updateGenerationStatus":
+            LukerKeepAliveManager.shared.updateGenerationStatus(body)
+            reply(nil, nil)
+
+        case "reassertAudioMix":
+            LukerKeepAliveManager.shared.handleWebAudioStateChanged()
             reply(nil, nil)
 
         case "notifyMessageFinished":
@@ -106,6 +195,7 @@ final class LukerBridge: NSObject {
         case "pushDebugTrail":
             let category = body["category"] as? String ?? "web"
             let text = body["text"] as? String ?? ""
+            // Bounded to 8000 characters to match LukerDebugTrail's per-line diagnostics cap.
             LukerDebugTrail.shared.append(category: category, text: String(text.prefix(8000)))
             reply(nil, nil)
 
@@ -242,6 +332,22 @@ final class LukerBridge: NSObject {
             setGenerationActive(active) {
                 post({ method: 'setGenerationActive', active: !!active });
             },
+            updateGenerationStatus(payload) {
+                const data = payload && typeof payload === 'object' ? payload : {};
+                const rawCount = Number(data.charCount);
+                const rawStartedAt = Number(data.startedAt);
+                post({
+                    method: 'updateGenerationStatus',
+                    status: String(data.status == null ? 'idle' : data.status),
+                    characterName: String(data.characterName == null ? '' : data.characterName),
+                    charCount: Number.isFinite(rawCount) ? Math.max(0, Math.floor(rawCount)) : 0,
+                    previewText: String(data.previewText == null ? '' : data.previewText),
+                    startedAt: Number.isFinite(rawStartedAt) ? rawStartedAt : 0,
+                });
+            },
+            reassertAudioMix() {
+                post({ method: 'reassertAudioMix' });
+            },
             setSystemBarsColor(topColor, bottomColor) {
                 const top = String(topColor == null ? '' : topColor);
                 const bottom = bottomColor == null ? top : String(bottomColor);
@@ -295,25 +401,199 @@ final class LukerBridge: NSObject {
     })();
     """
 
+    private static let webKeepAliveScript = """
+    (function() {
+        if (window.__lukerIOSWebKeepAlive) return;
+        const STYLE_ID = 'luker-ios-background-style';
+        function ensureStyle() {
+            if (document.getElementById(STYLE_ID)) return;
+            const parent = document.head || document.documentElement;
+            if (!parent) return;
+            const style = document.createElement('style');
+            style.id = STYLE_ID;
+            style.textContent = [
+                'html.luker-ios-background *, html.luker-ios-background *::before, html.luker-ios-background *::after {',
+                '  animation-play-state: paused !important;',
+                '  transition-duration: 0s !important;',
+                '}',
+                'html.luker-ios-background * {',
+                '  backdrop-filter: none !important;',
+                '  -webkit-backdrop-filter: none !important;',
+                '}'
+            ].join('\\n');
+            parent.appendChild(style);
+        }
+        if (document.head || document.documentElement) {
+            ensureStyle();
+        } else {
+            document.addEventListener('DOMContentLoaded', ensureStyle, { once: true });
+        }
+
+        let active = false;
+        let inBackground = false;
+        let audioCtx = null;
+        let gainNode = null;
+        let sourceNode = null;
+
+        function notifyHostMix() {
+            try {
+                if (window.LukerIOS && typeof window.LukerIOS.reassertAudioMix === 'function') {
+                    window.LukerIOS.reassertAudioMix();
+                }
+            } catch (_) {}
+        }
+
+        function ensureAudioGraph() {
+            if (audioCtx) return audioCtx;
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (typeof Ctx !== 'function') return null;
+            try {
+                try {
+                    audioCtx = new Ctx({ sampleRate: 8000 });
+                } catch (_) {
+                    audioCtx = new Ctx();
+                }
+                gainNode = audioCtx.createGain();
+                gainNode.gain.value = 0;
+                if (typeof audioCtx.createConstantSource === 'function') {
+                    sourceNode = audioCtx.createConstantSource();
+                    sourceNode.offset.value = 0;
+                } else {
+                    sourceNode = audioCtx.createOscillator();
+                    sourceNode.frequency.value = 1;
+                }
+                sourceNode.connect(gainNode);
+                gainNode.connect(audioCtx.destination);
+                sourceNode.start();
+                audioCtx.onstatechange = function() {
+                    if (active && audioCtx && audioCtx.state === 'suspended') {
+                        audioCtx.resume().then(notifyHostMix).catch(function() {});
+                    }
+                };
+                return audioCtx;
+            } catch (_) {
+                return null;
+            }
+        }
+
+        function activateAudio() {
+            const ctx = ensureAudioGraph();
+            if (!ctx) return;
+            if (ctx.state === 'suspended') {
+                ctx.resume().then(notifyHostMix).catch(function() {});
+            } else {
+                notifyHostMix();
+            }
+        }
+
+        function suspendAudio() {
+            if (audioCtx && audioCtx.state === 'running') {
+                audioCtx.suspend().then(notifyHostMix).catch(function() {});
+            }
+        }
+
+        window.__lukerIOSWebKeepAlive = {
+            start() {
+                active = true;
+                activateAudio();
+            },
+            stop() {
+                active = false;
+                suspendAudio();
+            },
+            onBackground() {
+                inBackground = true;
+                ensureStyle();
+                if (active) {
+                    activateAudio();
+                }
+            },
+            onForeground() {
+                inBackground = false;
+                if (!active) {
+                    suspendAudio();
+                }
+            },
+            isActive() {
+                return active;
+            },
+            isInBackground() {
+                return inBackground;
+            }
+        };
+    })();
+    """
+
     private static let consoleScript = """
     (function() {
         if (window.__lukerConsoleInstalled) return;
         window.__lukerConsoleInstalled = true;
         const handler = window.webkit.messageHandlers.\(consoleHandlerName);
         if (!handler) return;
-        const describe = (value) => {
-            if (typeof value === 'string') return value;
+        // Bounded to match LukerDebugTrail's 8000-char line limit and prevent UI stalls on large objects.
+        const lineCharBound = 8000;
+        const depthBound = 3;
+        const collectionItemBound = 24;
+
+        const formatValue = (value, depth, seen) => {
+            if (value === null) return 'null';
+            const type = typeof value;
+            if (type === 'undefined') return 'undefined';
+            if (type === 'string') return value;
+            if (type === 'number' || type === 'boolean' || type === 'bigint') return String(value);
+            if (type === 'function') return '[Function ' + (value.name || 'anonymous') + ']';
+            if (type === 'symbol') return String(value);
             if (value instanceof Error) return value.stack || value.message || String(value);
+            if (depth >= depthBound) return '[Object]';
+            if (seen.has(value)) return '[Circular]';
+            seen.add(value);
             try {
-                return JSON.stringify(value);
+                if (Array.isArray(value)) {
+                    const limit = Math.min(value.length, collectionItemBound);
+                    const parts = [];
+                    for (let i = 0; i < limit; i++) {
+                        parts.push(formatValue(value[i], depth + 1, seen));
+                    }
+                    if (value.length > limit) parts.push('…(' + (value.length - limit) + ' more)');
+                    return '[' + parts.join(', ') + ']';
+                }
+                if (typeof Element !== 'undefined' && value instanceof Element) {
+                    return '<' + value.tagName.toLowerCase() + (value.id ? '#' + value.id : '') + '>';
+                }
+                const keys = Object.keys(value);
+                const limit = Math.min(keys.length, collectionItemBound);
+                const entries = [];
+                for (let i = 0; i < limit; i++) {
+                    const key = keys[i];
+                    entries.push(key + ': ' + formatValue(value[key], depth + 1, seen));
+                }
+                if (keys.length > limit) entries.push('…(' + (keys.length - limit) + ' more keys)');
+                return '{' + entries.join(', ') + '}';
             } catch (_) {
                 return String(value);
+            } finally {
+                seen.delete(value);
             }
         };
+
+        const describe = (value) => {
+            if (typeof value === 'string') {
+                return value.length > lineCharBound ? value.slice(0, lineCharBound) : value;
+            }
+            return formatValue(value, 0, new WeakSet());
+        };
+
         const post = (level, values) => {
             try {
-                let text = values.map(describe).join(' ');
-                if (text.length > 8000) text = text.slice(0, 8000) + '…[truncated]';
+                let text = '';
+                for (let i = 0; i < values.length; i++) {
+                    const part = describe(values[i]);
+                    text = i === 0 ? part : (text + ' ' + part);
+                    if (text.length > lineCharBound) {
+                        text = text.slice(0, lineCharBound) + '…[truncated]';
+                        break;
+                    }
+                }
                 handler.postMessage({ level, text, source: location.href });
             } catch (_) {
                 // A broken console must never break the page.
@@ -336,34 +616,4 @@ final class LukerBridge: NSObject {
         });
     })();
     """
-}
-
-// MARK: - WKScriptMessageHandlerWithReply
-
-extension LukerBridge: WKScriptMessageHandlerWithReply {
-    func userContentController(
-        _ userContentController: WKUserContentController,
-        didReceive message: WKScriptMessage,
-        replyHandler: @escaping (Any?, String?) -> Void
-    ) {
-        guard message.name == Self.bridgeHandlerName,
-              let body = message.body as? [String: Any] else {
-            replyHandler(nil, "invalid message")
-            return
-        }
-        handleBridge(body, reply: replyHandler)
-    }
-}
-
-// MARK: - Console handler
-
-extension LukerBridge: WKScriptMessageHandler {
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == Self.consoleHandlerName else { return }
-        let body = message.body as? [String: Any] ?? [:]
-        let level = body["level"] as? String ?? "LOG"
-        let text = body["text"] as? String ?? ""
-        let source = body["source"] as? String ?? ""
-        LukerDebugTrail.shared.append(category: "webconsole", text: "\(level) \(source) \(text)")
-    }
 }

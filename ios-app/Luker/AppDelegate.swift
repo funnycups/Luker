@@ -12,10 +12,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         LukerDiagnosticsCenter.shared.start()
         LukerNotificationManager.shared.configure()
         LukerMetricKitSubscriber.shared.start()
+        LukerLiveActivityController.shared.cleanupOrphanedActivities()
         #if DEBUG
         LukerDebugSmoke.runEarlyCrashTestIfRequested()
         #endif
         return true
+    }
+
+    func applicationWillTerminate(_ application: UIApplication) {
+        LukerKeepAliveManager.shared.forceResetForProcessTermination()
     }
 
     func application(

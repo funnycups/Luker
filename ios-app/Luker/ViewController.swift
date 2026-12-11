@@ -404,6 +404,9 @@ final class ViewController: UIViewController {
         guard webView == nil else { return }
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
+        if #available(iOS 17.0, *) {
+            configuration.preferences.inactiveSchedulingPolicy = .none
+        }
         bridge.presenter = self
         bridge.install(into: configuration.userContentController)
         let webView = WKWebView(frame: .zero, configuration: configuration)
@@ -433,7 +436,12 @@ final class ViewController: UIViewController {
             webView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
         ])
         self.webView = webView
+        LukerKeepAliveManager.shared.attachWebView(webView)
         webView.load(URLRequest(url: runtime.serverURL))
+    }
+
+    func setWebBackgroundState(_ inBackground: Bool) {
+        bridge.setWebBackgroundState(inBackground, in: webView)
     }
 
     func applySystemBarsColor(top: UIColor, bottom: UIColor) {
@@ -642,6 +650,7 @@ final class ViewController: UIViewController {
     }
 
     func applyEndpointChange() {
+        LukerKeepAliveManager.shared.forceResetForProcessTermination()
         let usesLocal = runtime.usesLocalRuntime
         setBootState(usesLocal ? .startingRuntime : .waitingForServer)
         if usesLocal {
@@ -975,6 +984,7 @@ extension ViewController: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        LukerKeepAliveManager.shared.forceResetForProcessTermination()
         let url = webView.url?.absoluteString
         let crash = LukerDiagnosticsCenter.shared.recordWebViewCrash(url: url, didCrash: false)
         let message = """

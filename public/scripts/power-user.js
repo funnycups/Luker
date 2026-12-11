@@ -62,6 +62,7 @@ import {
     releasePipKeepAlive,
     setKeepAliveMode,
     setPipPrimingEnabled,
+    updateIOSGenerationStatus,
 } from './luker-keep-alive.js';
 import { initAppEndpointControls } from './app-endpoint-controls.js';
 import { applyComposerDraftLayout, refreshComposerDraftLayout } from './composer-draft-layout.js';
@@ -1281,6 +1282,7 @@ const mobileKeepAliveController = createMobileKeepAliveController({
     setPipPrimingEnabled: (...args) => setPipPrimingEnabled(...args),
     getPipViewStatus: (...args) => getPipViewStatus(...args),
     updatePipView: (...args) => updatePipView(...args),
+    updateIOSGenerationStatus: (...args) => updateIOSGenerationStatus(...args),
     hasActiveSource: (...args) => hasActiveSource(...args),
     hasKeepAliveHold: (...args) => hasKeepAliveHold(...args),
     subscribeActivityGuard: (...args) => subscribeActivityGuard(...args),

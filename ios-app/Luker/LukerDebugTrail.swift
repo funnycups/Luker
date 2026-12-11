@@ -7,9 +7,8 @@ import Foundation
 /// live process, and an append-only file that survives process death.
 ///
 /// Mirrors android-app/app/src/main/java/com/luker/app/LukerDebugTrail.kt.
-/// The file sink matters more on iOS than on Android: a crash never runs
-/// cleanup, so the next launch's ring starts empty while the file still holds
-/// the tail of the run that died.
+/// File I/O runs asynchronously on a serial utility queue so WebView bridge calls
+/// never block on disk writes or log rotation.
 final class LukerDebugTrail {
     static let shared = LukerDebugTrail()
 
@@ -17,14 +16,16 @@ final class LukerDebugTrail {
     static let rotatedFileName = "debug-trail.old.log"
 
     private static let capacity = 2048
-    private static let maxLineCharacters = 1024
+    /// Aligns with `LukerBridge` console entry bounds and keeps diagnostics zip payloads compact.
+    private static let maxLineCharacters = 8000
     private static let truncationSuffix = "…[truncated]"
     private static let fileCapBytes: UInt64 = 1024 * 1024
 
-    private let lock = NSLock()
+    private let ringLock = NSLock()
     private var buffer = [String?](repeating: nil, count: LukerDebugTrail.capacity)
     private var writeIndex = 0
 
+    private let ioQueue = DispatchQueue(label: "com.luker.app.debug-trail.io", qos: .utility)
     private var directory: URL?
     private var handle: FileHandle?
     private var fileBytes: UInt64 = 0
@@ -33,27 +34,30 @@ final class LukerDebugTrail {
 
     /// Points the file sink at `directory`. Idempotent; called once at launch.
     func attach(directory: URL) {
-        lock.lock()
-        defer { lock.unlock() }
-        closeHandleLocked()
-        self.directory = directory
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let file = directory.appendingPathComponent(Self.fileName)
-        fileBytes = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.uint64Value ?? 0
+        ioQueue.sync {
+            closeHandleOnQueue()
+            self.directory = directory
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent(Self.fileName)
+            fileBytes = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.uint64Value ?? 0
+        }
     }
 
     func append(category: String, text: String) {
         let line = Self.buildLine(category: category, text: text)
-        lock.lock()
-        defer { lock.unlock() }
+        ringLock.lock()
         buffer[writeIndex % Self.capacity] = line
         writeIndex += 1
-        persistLocked(line)
+        ringLock.unlock()
+
+        ioQueue.async { [weak self] in
+            self?.persistOnQueue(line)
+        }
     }
 
     func dumpAll() -> String {
-        lock.lock()
-        defer { lock.unlock() }
+        ringLock.lock()
+        defer { ringLock.unlock() }
         guard writeIndex > 0 else { return "" }
         let start = max(0, writeIndex - Self.capacity)
         var lines: [String] = []
@@ -67,26 +71,30 @@ final class LukerDebugTrail {
     }
 
     func readPersisted() -> String {
-        guard let directory else { return "" }
-        let file = directory.appendingPathComponent(Self.fileName)
-        return (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        ioQueue.sync {
+            guard let directory else { return "" }
+            let file = directory.appendingPathComponent(Self.fileName)
+            return (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        }
     }
 
-    func rotatedFileURL() -> URL? {
-        guard let directory else { return nil }
-        let file = directory.appendingPathComponent(Self.rotatedFileName)
-        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+    func rotatedFileData() -> Data? {
+        ioQueue.sync {
+            guard let directory else { return nil }
+            let file = directory.appendingPathComponent(Self.rotatedFileName)
+            return try? Data(contentsOf: file)
+        }
     }
 
-    // MARK: - Persistence
+    // MARK: - Persistence (ioQueue only)
 
-    private func persistLocked(_ line: String) {
+    private func persistOnQueue(_ line: String) {
         guard let directory else { return }
         guard let data = (line + "\n").data(using: .utf8) else { return }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             if fileBytes + UInt64(data.count) > Self.fileCapBytes {
-                rotateLocked(directory: directory)
+                rotateOnQueue(directory: directory)
             }
             if handle == nil {
                 let file = directory.appendingPathComponent(Self.fileName)
@@ -102,12 +110,12 @@ final class LukerDebugTrail {
             fileBytes += UInt64(data.count)
         } catch {
             NSLog("[LukerDebugTrail] Failed to persist a line: %@", String(describing: error))
-            closeHandleLocked()
+            closeHandleOnQueue()
         }
     }
 
-    private func rotateLocked(directory: URL) {
-        closeHandleLocked()
+    private func rotateOnQueue(directory: URL) {
+        closeHandleOnQueue()
         let file = directory.appendingPathComponent(Self.fileName)
         let rotated = directory.appendingPathComponent(Self.rotatedFileName)
         do {
@@ -124,19 +132,26 @@ final class LukerDebugTrail {
         fileBytes = 0
     }
 
-    private func closeHandleLocked() {
+    private func closeHandleOnQueue() {
         try? handle?.close()
         handle = nil
     }
 
     private static func buildLine(category: String, text: String) -> String {
-        let safeCategory = category.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "uncategorized"
-            : category
+        let trimmedCategory = Self.escapeLineBreaks(category).trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeCategory = trimmedCategory.isEmpty ? "uncategorized" : trimmedCategory
+        let safeText = Self.escapeLineBreaks(text)
         let timestamp = Int(Date().timeIntervalSince1970 * 1000)
-        let raw = "\(timestamp) \(safeCategory) \(text)"
+        let raw = "\(timestamp) \(safeCategory) \(safeText)"
         guard raw.count > maxLineCharacters else { return raw }
         let keep = maxLineCharacters - truncationSuffix.count
         return String(raw.prefix(keep)) + truncationSuffix
+    }
+
+    private static func escapeLineBreaks(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "\r\n", with: "\\n")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\n")
     }
 }

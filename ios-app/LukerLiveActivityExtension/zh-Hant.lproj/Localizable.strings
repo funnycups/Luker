@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+   Copyright (C) 2026 FunnyCups (https://github.com/funnycups) */
+
+"live_activity_generating" = "正在生成回覆";
+"live_activity_generating_with_count" = "正在生成回覆 · %ld 字";
+"live_activity_done" = "已完成";
+"live_activity_done_with_count" = "已完成 · %ld 字";
+"live_activity_stopped" = "已停止";
+"live_activity_failed" = "生成失敗";

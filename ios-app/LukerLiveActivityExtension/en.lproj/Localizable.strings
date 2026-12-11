@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+   Copyright (C) 2026 FunnyCups (https://github.com/funnycups) */
+
+"live_activity_generating" = "Generating reply";
+"live_activity_generating_with_count" = "Generating reply · %ld chars";
+"live_activity_done" = "Completed";
+"live_activity_done_with_count" = "Completed · %ld chars";
+"live_activity_stopped" = "Stopped";
+"live_activity_failed" = "Generation failed";
