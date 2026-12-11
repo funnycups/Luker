@@ -12,7 +12,6 @@
 const KEYBOARD_MIN_SHRINK_PX = 40;
 const KEYBOARD_MAX_SHRINK_RATIO = 0.65;
 const MAJOR_RESIZE_WIDTH_DELTA = 100;
-const MAJOR_RESIZE_HEIGHT_DELTA = 150;
 const NON_KEYBOARD_INPUT_TYPES = new Set([
     'button',
     'checkbox',
@@ -93,10 +92,10 @@ function hasContainingBlockAncestor(root, win) {
 
 /**
  * @param {HTMLElement} root
- * @param {{ layout?: ((vw: number, vh: number) => ({ left: number, top: number, width: number, height: number } | false | null)) | null, vhVar?: string | null, resetAnimation?: boolean }} [options]
- * @returns {{ refresh: (opts?: { recalibrate?: boolean }) => void, destroy: () => void }}
+ * @param {{ layout?: ((vw: number, vh: number) => ({ left: number, top: number, width: number, height: number } | false | null)) | null, vhVar?: string | null, resetAnimation?: boolean, isActive?: (() => boolean) | null }} [options]
+ * @returns {{ refresh: (opts?: { recalibrate?: boolean, immediate?: boolean }) => void, destroy: () => void }}
  */
-export function fitToViewport(root, { layout = null, vhVar = '--lw-vh', resetAnimation = true } = {}) {
+export function fitToViewport(root, { layout = null, vhVar = '--lw-vh', resetAnimation = true, isActive = null } = {}) {
     const doc = root.ownerDocument || null;
     const win = doc?.defaultView || globalThis;
     const vv = win.visualViewport || null;
@@ -105,14 +104,35 @@ export function fitToViewport(root, { layout = null, vhVar = '--lw-vh', resetAni
     let lateTimer = 0;
     let destroyed = false;
 
-    // 缓存包含块原点偏移：仅在首次挂载、旋转或真实大尺寸变化时单次校准
+    // 缓存包含块原点偏移：仅在首次挂载、旋转或宽度显著变化时单次校准
     let calibrated = false;
     let needsCalibration = true;
     let originOffsetX = 0;
     let originOffsetY = 0;
     let lastCalibratedW = 0;
-    let lastCalibratedH = 0;
     let lastStableVh = 0;
+
+    function isVisible() {
+        if (destroyed || !root.isConnected || root.hidden) return false;
+        if (typeof isActive === 'function' && !isActive()) return false;
+        return true;
+    }
+
+    function cancelScheduledFrame() {
+        if (!frame) return;
+        if (typeof win.cancelAnimationFrame === 'function') {
+            win.cancelAnimationFrame(frame);
+        } else if (typeof globalThis.cancelAnimationFrame === 'function') {
+            globalThis.cancelAnimationFrame(frame);
+        }
+        frame = 0;
+    }
+
+    function clearLateTimer() {
+        if (!lateTimer) return;
+        clearTimeout(lateTimer);
+        lateTimer = 0;
+    }
 
     /**
      * 解析当前可视视口宽高与偏移，并对移动端软键盘动画野值做聚焦限定与区间滤波。
@@ -179,9 +199,9 @@ export function fitToViewport(root, { layout = null, vhVar = '--lw-vh', resetAni
 
     function apply() {
         frame = 0;
-        if (destroyed || !root.isConnected) return;
+        if (!isVisible()) return;
 
-        const { vw, vh, offsetLeft, offsetTop, layoutW, layoutH } = resolveViewportMetrics();
+        const { vw, vh, offsetLeft, offsetTop, layoutW } = resolveViewportMetrics();
         const box = layout?.(vw, vh) ?? { left: 0, top: 0, width: vw, height: vh };
         if (box === false) return;
 
@@ -214,7 +234,6 @@ export function fitToViewport(root, { layout = null, vhVar = '--lw-vh', resetAni
             calibrated = true;
             needsCalibration = false;
             lastCalibratedW = layoutW;
-            lastCalibratedH = layoutH;
         }
 
         const nextLeft = `${left - originOffsetX}px`;
@@ -243,7 +262,7 @@ export function fitToViewport(root, { layout = null, vhVar = '--lw-vh', resetAni
     }
 
     function schedule() {
-        if (destroyed || frame) return;
+        if (!isVisible() || frame) return;
         if (typeof win.requestAnimationFrame === 'function') {
             frame = win.requestAnimationFrame(apply);
         } else if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -255,12 +274,17 @@ export function fitToViewport(root, { layout = null, vhVar = '--lw-vh', resetAni
 
     function onWindowResize() {
         const nextW = Math.round(win.innerWidth || doc?.documentElement?.clientWidth || 0);
-        const nextH = Math.round(win.innerHeight || doc?.documentElement?.clientHeight || 0);
-        const activeEditable = isEditableElement(getDeepActiveElement(doc));
         const majorWidthChange = Math.abs(nextW - lastCalibratedW) > MAJOR_RESIZE_WIDTH_DELTA;
-        const majorHeightChange = !activeEditable && Math.abs(nextH - lastCalibratedH) > MAJOR_RESIZE_HEIGHT_DELTA;
 
-        if (majorWidthChange || majorHeightChange) {
+        if (!isVisible()) {
+            lastStableVh = 0;
+            if (calibrated && majorWidthChange) {
+                needsCalibration = true;
+            }
+            return;
+        }
+
+        if (majorWidthChange) {
             lastStableVh = 0;
             if (originOffsetX !== 0 || originOffsetY !== 0 || hasContainingBlockAncestor(root, win)) {
                 needsCalibration = true;
@@ -272,12 +296,13 @@ export function fitToViewport(root, { layout = null, vhVar = '--lw-vh', resetAni
     function onOrientation() {
         lastStableVh = 0;
         needsCalibration = true;
+        clearLateTimer();
+        if (!isVisible()) return;
         schedule();
-        clearTimeout(lateTimer);
         // iOS 旋转后短时间内仍可能上报旧尺寸，延迟补做一次校准
         lateTimer = setTimeout(() => {
             lateTimer = 0;
-            if (destroyed) return;
+            if (!isVisible()) return;
             lastStableVh = 0;
             needsCalibration = true;
             schedule();
@@ -289,7 +314,7 @@ export function fitToViewport(root, { layout = null, vhVar = '--lw-vh', resetAni
      * @param {FocusEvent} event
      */
     function onFocusChange(event) {
-        if (!vv) return;
+        if (!vv || !isVisible()) return;
         if (isEditableElement(/** @type {Element | null} */ (event.target))) {
             schedule();
         }
@@ -306,22 +331,22 @@ export function fitToViewport(root, { layout = null, vhVar = '--lw-vh', resetAni
     return {
         refresh(opts) {
             if (opts && opts.recalibrate) needsCalibration = true;
+            if (!isVisible()) {
+                cancelScheduledFrame();
+                clearLateTimer();
+                return;
+            }
+            if (opts && opts.immediate) {
+                cancelScheduledFrame();
+                apply();
+                return;
+            }
             schedule();
         },
         destroy() {
             destroyed = true;
-            if (frame) {
-                if (typeof win.cancelAnimationFrame === 'function') {
-                    win.cancelAnimationFrame(frame);
-                } else if (typeof globalThis.cancelAnimationFrame === 'function') {
-                    globalThis.cancelAnimationFrame(frame);
-                }
-                frame = 0;
-            }
-            if (lateTimer) {
-                clearTimeout(lateTimer);
-                lateTimer = 0;
-            }
+            cancelScheduledFrame();
+            clearLateTimer();
             win.removeEventListener('resize', onWindowResize);
             win.removeEventListener('orientationchange', onOrientation);
             vv?.removeEventListener('resize', schedule);

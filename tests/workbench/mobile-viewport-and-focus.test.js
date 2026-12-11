@@ -68,6 +68,121 @@ describe('workbench mobile viewport & preventScroll focus', () => {
         handle.destroy();
     });
 
+    test('fitToViewport skips hidden roots, avoids recalibration on keyboard dismiss, and calibrates once shown', async () => {
+        const origVV = globalThis.visualViewport;
+        const origGetCS = window.getComputedStyle;
+        const origInnerW = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+        const origInnerH = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+
+        const vvListeners = new Map();
+        const mockVV = {
+            width: 390,
+            height: 844,
+            offsetLeft: 0,
+            offsetTop: 0,
+            scale: 1,
+            addEventListener: (ev, fn) => {
+                if (!vvListeners.has(ev)) vvListeners.set(ev, new Set());
+                vvListeners.get(ev).add(fn);
+            },
+            removeEventListener: (ev, fn) => vvListeners.get(ev)?.delete(fn),
+            emit(ev) {
+                for (const fn of [...(vvListeners.get(ev) || [])]) fn();
+            },
+        };
+
+        const flushFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+        Object.defineProperty(globalThis, 'visualViewport', { value: mockVV, configurable: true });
+        Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+        Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true });
+        window.getComputedStyle = (el, ...rest) => {
+            const cs = origGetCS.call(window, el, ...rest);
+            if (el === document.documentElement) {
+                return new Proxy(cs, {
+                    get(target, prop) {
+                        if (prop === 'transform' || prop === 'webkitTransform') return 'matrix(1, 0, 0, 1, 0, 0)';
+                        const value = target[prop];
+                        return typeof value === 'function' ? value.bind(target) : value;
+                    },
+                });
+            }
+            return cs;
+        };
+
+        const root = document.createElement('div');
+        root.hidden = true;
+        document.body.appendChild(root);
+
+        let measureCount = 0;
+        const origGetBCR = root.getBoundingClientRect.bind(root);
+        root.getBoundingClientRect = () => {
+            measureCount++;
+            return { ...origGetBCR(), left: 0, top: 0, width: 0, height: 0 };
+        };
+
+        const handle = fitToViewport(root, { resetAnimation: false });
+        try {
+            // Hidden mount and viewport events must do zero calibration or inline style writes.
+            expect(measureCount).toBe(0);
+            expect(root.style.width).toBe('');
+            expect(root.style.height).toBe('');
+
+            Object.defineProperty(window, 'innerHeight', { value: 520, configurable: true });
+            mockVV.height = 520;
+            window.dispatchEvent(new Event('resize'));
+            mockVV.emit('resize');
+            mockVV.emit('scroll');
+            window.dispatchEvent(new Event('orientationchange'));
+            await flushFrame();
+
+            expect(measureCount).toBe(0);
+            expect(root.style.width).toBe('');
+            expect(root.style.height).toBe('');
+
+            // Showing the overlay refreshes immediately to the latest rotated/resized viewport.
+            Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+            Object.defineProperty(window, 'innerHeight', { value: 520, configurable: true });
+            mockVV.width = 390;
+            mockVV.height = 520;
+            root.hidden = false;
+            handle.refresh({ immediate: true });
+
+            expect(measureCount).toBe(1);
+            expect(root.style.width).toBe('390px');
+            expect(root.style.height).toBe('520px');
+
+            // Android keyboard dismiss: focus has already blurred (body active) and height grows by >150px at same width.
+            // Must update height smoothly without triggering a forced recalibration reflow.
+            Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true });
+            mockVV.height = 844;
+            window.dispatchEvent(new Event('resize'));
+            mockVV.emit('resize');
+            mockVV.emit('scroll');
+            await flushFrame();
+
+            expect(root.style.height).toBe('844px');
+            expect(measureCount).toBe(1);
+
+            // Real rotation / major width change recalibrates once and updates dimensions.
+            Object.defineProperty(window, 'innerWidth', { value: 844, configurable: true });
+            Object.defineProperty(window, 'innerHeight', { value: 390, configurable: true });
+            mockVV.width = 844;
+            mockVV.height = 390;
+            window.dispatchEvent(new Event('resize'));
+            await flushFrame();
+
+            expect(root.style.width).toBe('844px');
+            expect(root.style.height).toBe('390px');
+            expect(measureCount).toBe(2);
+        } finally {
+            handle.destroy();
+            window.getComputedStyle = origGetCS;
+            Object.defineProperty(globalThis, 'visualViewport', { value: origVV, configurable: true });
+            if (origInnerW) Object.defineProperty(window, 'innerWidth', origInnerW);
+            if (origInnerH) Object.defineProperty(window, 'innerHeight', origInnerH);
+        }
+    });
+
     test('createWindow.expand and focus pass preventScroll: true so sheet animation does not scroll documentElement', () => {
         Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
         Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true });
