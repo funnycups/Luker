@@ -268,18 +268,34 @@ export function createWindow({
         }
     }
 
-    function placePill() {
-        if (destroyed || pillDragging) return;
-        const size = pill.hidden
-            ? { width: 120, height: 42 }
-            : { width: pill.offsetWidth || 120, height: pill.offsetHeight || 42 };
+    let cachedPillSize = null;
+    let renderedMaximised = null;
+
+    function measurePillSize() {
+        if (pill.hidden || !pill.isConnected) {
+            return cachedPillSize || { width: 120, height: 42 };
+        }
+        const width = pill.offsetWidth || 120;
+        const height = pill.offsetHeight || 42;
+        cachedPillSize = { width, height };
+        return cachedPillSize;
+    }
+
+    function placePill({ measure = false } = {}) {
+        if (destroyed || pillDragging || pill.hidden) return;
+        const size = (measure || !cachedPillSize) ? measurePillSize() : cachedPillSize;
         if (!pillAnchor) {
             pillAnchor = normalizePillAnchor(pillRaw, vw, vh, compact, size);
         }
         const resolved = resolvePillCoords(pillAnchor, vw, vh, size);
         pillCoords = { x: resolved.x, y: resolved.y, side: resolved.side };
-        pill.dataset.side = resolved.side;
-        pill.style.transform = `translate3d(${resolved.x}px, ${resolved.y}px, 0)`;
+        if (pill.dataset.side !== resolved.side) {
+            pill.dataset.side = resolved.side;
+        }
+        const nextTransform = `translate3d(${resolved.x}px, ${resolved.y}px, 0)`;
+        if (pill.style.transform !== nextTransform) {
+            pill.style.transform = nextTransform;
+        }
     }
 
     function apply({ keepVisibleForExit = false } = {}) {
@@ -289,29 +305,42 @@ export function createWindow({
         if (prevCompact !== compact) {
             cancelActiveGestures();
         }
-        win.classList.toggle('is-max', maximised);
-        clear(maxBtn);
-        put(maxBtn, icon(maximised ? 'restore' : 'max'));
-        maxBtn.title = maxBtn.ariaLabel = maximised ? i18n('Restore size') : i18n('Maximize');
         if (!keepVisibleForExit) {
             win.hidden = collapsed;
             scrim.hidden = collapsed || !compact;
         }
+        const pillWasHidden = pill.hidden;
         pill.hidden = !collapsed || !pillVisible();
         if (pill.hidden) {
             wakePill();
-        } else {
+        } else if (pillWasHidden || (!idleTimer && !pill.classList.contains('is-idle'))) {
             scheduleIdleHide();
         }
-        const b = renderedBox();
-        Object.assign(win.style, {
-            left: `${b.left}px`,
-            top: `${b.top}px`,
-            width: `${b.width}px`,
-            height: `${b.height}px`,
-        });
-        syncLayoutClasses(b);
-        placePill();
+        if (!win.hidden) {
+            win.classList.toggle('is-max', maximised);
+            if (renderedMaximised !== maximised) {
+                renderedMaximised = maximised;
+                clear(maxBtn);
+                put(maxBtn, icon(maximised ? 'restore' : 'max'));
+                maxBtn.title = maxBtn.ariaLabel = maximised ? i18n('Restore size') : i18n('Maximize');
+            }
+            const b = renderedBox();
+            const nextLeft = `${b.left}px`;
+            const nextTop = `${b.top}px`;
+            const nextWidth = `${b.width}px`;
+            const nextHeight = `${b.height}px`;
+            if (win.style.left !== nextLeft) win.style.left = nextLeft;
+            if (win.style.top !== nextTop) win.style.top = nextTop;
+            if (win.style.width !== nextWidth) win.style.width = nextWidth;
+            if (win.style.height !== nextHeight) win.style.height = nextHeight;
+            syncLayoutClasses(b);
+        } else {
+            layer.classList.toggle('is-compact', compact);
+            layer.classList.toggle('is-sheet', compact);
+        }
+        if (!pill.hidden) {
+            placePill({ measure: pillWasHidden });
+        }
     }
 
     // ----- Pill: pure-GPU translate3d drag, elastic edge-snap & 3.2s idle half-hide -----
@@ -333,8 +362,7 @@ export function createWindow({
         pill.classList.remove('is-snapping');
 
         const pointerId = event.pointerId;
-        const pillW = pill.offsetWidth || 120;
-        const pillH = pill.offsetHeight || 42;
+        const { width: pillW, height: pillH } = measurePillSize();
         if (!pillAnchor) {
             pillAnchor = normalizePillAnchor(pillRaw, vw, vh, compact, { width: pillW, height: pillH });
             const resolved = resolvePillCoords(pillAnchor, vw, vh, { width: pillW, height: pillH });
@@ -786,10 +814,28 @@ export function createWindow({
         cancelCornerResize?.();
     }
 
+    const isSurfaceActive = () => !collapsed || pillVisible() || Boolean(winAnim);
+
     const onViewportChange = () => {
         if (destroyed) return;
+        const prevCompact = compact;
         syncViewportSize();
-        apply();
+        const nextCompact = isCompactWidth(vw);
+        if (nextCompact !== prevCompact) {
+            compact = nextCompact;
+            cancelActiveGestures();
+            if (isSurfaceActive()) {
+                apply();
+            } else {
+                layer.classList.toggle('is-compact', compact);
+                layer.classList.toggle('is-sheet', compact);
+            }
+            return;
+        }
+        if (!isSurfaceActive()) return;
+        if (!layer.isConnected) {
+            apply();
+        }
     };
     const compactMql = typeof globalThis.matchMedia === 'function'
         ? globalThis.matchMedia(COMPACT_QUERY)
@@ -806,6 +852,7 @@ export function createWindow({
     // The layer covers the visible viewport (iOS-safe); the window is
     // positioned inside it in px.
     const fit = fitToViewport(layer, {
+        isActive: isSurfaceActive,
         layout: (w, hgt) => {
             if (destroyed) return false;
             if (Number.isFinite(w) && w > 0) vw = w;
@@ -909,10 +956,12 @@ export function createWindow({
                     scrim.hidden = true;
                     winAnim = null;
                     scrimAnim = null;
+                    fit.refresh();
                 }
             });
         } else {
             apply();
+            fit.refresh();
         }
 
         if (!wasCollapsed) {
@@ -931,8 +980,9 @@ export function createWindow({
         const wasCollapsed = collapsed;
         collapsed = false;
         cancelAnimations();
+        syncViewportSize();
+        fit.refresh({ immediate: true });
         apply();
-        fit.refresh();
         if (wasCollapsed) runOpenAnimation();
         win.focus({ preventScroll: true });
         onExpand?.();
@@ -986,12 +1036,17 @@ export function createWindow({
         /** Pill content when collapsed (nodes). */
         setPill(...nodes) {
             if (destroyed) return;
+            cachedPillSize = null;
             clear(pill);
             put(pill, h('span', { class: 'wb-mark', 'aria-hidden': 'true' }, icon('mark', { size: 15 })), ...nodes);
-            if (pillRaf) globalThis.cancelAnimationFrame?.(pillRaf);
+            if (pillRaf) {
+                globalThis.cancelAnimationFrame?.(pillRaf);
+                pillRaf = 0;
+            }
+            if (pill.hidden) return;
             pillRaf = globalThis.requestAnimationFrame?.(() => {
                 pillRaf = 0;
-                if (!destroyed) placePill();
+                if (!destroyed && !pill.hidden) placePill({ measure: true });
             }) || 0;
         },
         setMaximised(next) {
@@ -1017,6 +1072,7 @@ export function createWindow({
             apply();
         },
         refresh() {
+            syncViewportSize();
             apply();
             fit.refresh();
         },
