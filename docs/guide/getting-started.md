@@ -6,7 +6,7 @@ Luker runs on your own computer or phone. Pick the method that fits you — you 
 
 ## Standalone App
 
-Run the complete Luker server and interface inside a single app. Opening it shows the full interface — there is no terminal and no browser address.
+Run the Luker interface inside a native app. Full editions bundle the local Luker server inside the app, while mobile platforms also provide a Lite edition for connecting to an existing remote server.
 
 | Platform | How to get it | Requirements |
 | --- | --- | --- |
@@ -16,6 +16,15 @@ Run the complete Luker server and interface inside a single app. Opening it show
 | HarmonyOS | [Build from source](/guide/harmonyos) | Node.js >= 24.0, DevEco Studio |
 
 iPhone and iPad install Luker as a self-signed app, outside the App Store.
+
+### Full and Lite on Mobile
+
+Android, iOS, and HarmonyOS each provide two editions:
+
+- **Full** — bundles the local Luker server so the app runs standalone on the device and can also connect to a remote Luker server.
+- **Lite** — omits the local server for a smaller package and connects exclusively to an existing remote Luker server. Lite uses a separate app identifier and can be installed alongside Full on the same device.
+
+Desktop apps always include the local server.
 
 ## Docker
 
@@ -170,7 +179,7 @@ http://localhost:8000
 ```
 
 ::: tip Standalone App Users
-The Desktop, Android, and HarmonyOS apps display the full interface when opened — there is no URL to visit in a separate browser.
+The Desktop app and the Full mobile editions open the full interface directly after launch. The Lite mobile editions prompt for a remote Luker server address on first launch.
 :::
 
 ### Configure API Connection

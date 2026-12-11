@@ -1,21 +1,28 @@
 # iOS
 
-Luker runs on iPhone and iPad through an app that you sign with your own Apple ID. The app bundles the backend and opens the same interface as the desktop version, without a separate server.
+Luker runs on iPhone and iPad through an app signed with your own Apple ID. Two editions are available: **Full** (`Luker`) bundles the local backend inside the app and can also connect to a remote server, while **Lite** (`Luker Lite`) is a compact remote client that connects exclusively to an existing remote Luker server.
 
 ## Why the app is not on the App Store
 
-Luker is licensed AGPL-3.0. The App Store terms conflict with the license's requirement that users can freely copy, modify, and redistribute the software ([legal barrier to application stores](https://en.wikipedia.org/wiki/GNU_General_Public_License#Legal_barrier_to_application_stores)), so Luker does not distribute the app through the App Store. The iOS build is published as an unsigned IPA. You sign it with your own Apple ID.
+Luker is licensed AGPL-3.0. The App Store terms conflict with the license's requirement that users can freely copy, modify, and redistribute the software ([legal barrier to application stores](https://en.wikipedia.org/wiki/GNU_General_Public_License#Legal_barrier_to_application_stores)), so Luker is distributed outside the App Store as an unsigned IPA that you sign with your own Apple ID.
 
 ## Requirements
 
-- iPhone or iPad with iOS 16 or later.
+- iPhone or iPad with iOS 16.2 or later.
 - A computer for the initial AltStore or SideStore setup.
 - An Apple ID. A free account works. A paid Apple Developer account extends the signing period from 7 days to 1 year.
-- The unsigned IPA from GitHub Releases.
+- An unsigned IPA from GitHub Releases.
 
 ## Download
 
-Download the latest iOS package from the [GitHub Releases page](https://github.com/funnycups/Luker/releases/latest). The file name ends with `-ios-unsigned.ipa`.
+Download the latest iOS package from the [GitHub Releases page](https://github.com/funnycups/Luker/releases/latest):
+
+| Edition | File name | Behavior |
+| --- | --- | --- |
+| Full (`Luker`) | `Luker-<version>-ios-unsigned.ipa` | Bundles the local server to run standalone on the device and supports switching to a remote server |
+| Lite (`Luker Lite`) | `Luker-<version>-ios-lite-unsigned.ipa` | Omits the local server for a smaller download and connects exclusively to an existing remote Luker server |
+
+Lite uses a separate app identifier and can be installed alongside Full on the same device.
 
 ## Install
 
@@ -24,33 +31,42 @@ Download the latest iOS package from the [GitHub Releases page](https://github.c
 3. Open the IPA in AltStore or SideStore, sign in with your Apple ID, and start signing.
 4. Open Settings > General > VPN & Device Management and trust the developer certificate.
 5. If iOS asks, open Settings > Privacy & Security > Developer Mode and turn it on, then restart the device.
-6. Open Luker.
+6. Open **Luker** or **Luker Lite**.
 
 ::: warning
-A free Apple ID signature expires after 7 days, and the device can keep at most 3 self-signed apps. Re-sign the app before it expires. A paid Apple Developer account keeps the signature for 1 year.
+A free Apple ID signature expires after 7 days and allows up to 3 self-signed apps on a device. Keeping the widget extension during installation enables Live Activities and uses 2 App IDs; removing the extension installs only the main app and uses 1 App ID. Re-sign the app before it expires. A paid Apple Developer account keeps signatures for 1 year.
 :::
 
-## First launch
+## First launch and server address
 
-Luker starts its local server and opens the interface. The first launch takes a little longer while the app prepares its local environment. Configure API connections and import character cards as you would on desktop.
+- **Full**: starts the local Luker server and opens the interface. The first launch takes longer while local files are prepared. Configure API connections and import character cards as on desktop.
+- **Lite**: opens a setup screen and prompts for your remote or LAN `http://` or `https://` Luker server URL on first launch. Subsequent launches connect directly to the saved server.
 
-The app runs on the device. After installation, you do not need a computer or a remote server.
+To switch servers or edit the saved server address at any time, open **User Settings** → **UI Theme** → **Server Address**, tap **Endpoint** in the top row of **User Settings**, long-press the app icon on the Home Screen, or press `Cmd+Shift+E` or `Cmd+,` on a hardware keyboard.
 
-## Background generation and notifications
+## iPad and multi-size displays
 
-Turn on **Background keep-alive** in User Settings to keep a generation running while Luker is in the background. iOS may suspend the app when it needs resources, so a generation is not guaranteed to finish.
+Luker supports both iPhone and iPad across all four orientations and iPad multitasking windows such as Split View and Slide Over. Floating panels automatically adjust to stay inside the active window when resizing or rotating.
 
-Turn on **Show a notification when message generation finishes while Luker is in the background** to receive a local notification when a reply finishes. The system asks for notification permission when you turn on the setting. Notifications are sent only while Luker is running.
+## Background generation, Live Activities, and notifications
 
-If startup fails or the app exits unexpectedly, Luker offers to export a diagnostics bundle. The bundle contains native logs, crash reports, the embedded service log, and the WebView console trail.
+Turn on **Background keep-alive on mobile** under **User Settings** → **UI Theme** to keep AI requests running while Luker is in the background:
+
+- Silent audio mixes alongside other audio playback to keep active requests running in the background, subject to iOS resource scheduling.
+- A Live Activity on the Lock Screen and Dynamic Island displays the character name, elapsed time, character count, and a live reply preview.
+- When generation finishes, stops, or fails, the Live Activity shows the final status briefly before closing automatically.
+
+Turn on **Generation Complete Notification** under **User Settings** → **Miscellaneous** to receive a local notification when a reply finishes while Luker is in the background, and use **Notification Detail** to choose **Status only** or **Include message content**. Enabling the setting requests notification permission, and notifications are delivered while the app remains running.
+
+If startup fails or the app exits unexpectedly, Luker offers to export a diagnostics bundle containing native logs, crash reports, performance metrics, the web console trail, and, for Full, the local service log.
 
 ## Limitations
 
-- Background generation is best effort. iOS may suspend the app when it needs resources.
+- Background execution remains subject to iOS system resource scheduling.
 - Updates come from GitHub Releases and are signed again. Use the same Apple ID and install over the existing app.
-- If you need to change the Apple ID used for signing, [back up your data](/features/user-settings-additions#backup-migration-and-storage), delete the old app, and install the new one.
+- To change the Apple ID used for signing, [back up your data](/features/user-settings-additions#backup-migration-and-storage) first, remove the old app, and install the new one.
 
-This refers to the Apple ID used to sign the app. The iCloud or App Store account signed in on the device does not affect updates.
+The Apple ID mentioned here is the account used to sign the app; the iCloud or App Store account signed in on the device is independent of updates.
 
 ## Use Luker in the browser
 

@@ -1,12 +1,21 @@
 # Android App
 
-Luker 提供 Android APK，可直接在手机上运行，不依赖云服务器或 Termux 等终端工具。App 内置完整的服务端与前端，打开即显示 Luker 界面。
+Luker 提供两个版本的 Android APK，采用独立应用标识，可在同一台设备上同时安装：
+
+- **Full 完整版**：内置本地 Luker 服务与前端界面，可在手机上独立运行，也支持连接远程 Luker 服务器。
+- **Lite 轻量版**：移除内置本地服务，安装包体积更小，专门用于连接已部署的远程 Luker 服务器。
 
 ## 下载方式
 
-前往 GitHub Releases 页面下载最新版 APK：
+前往 [GitHub Releases](https://github.com/funnycups/Luker/releases/latest) 页面下载最新版 APK：
 
-👉 [https://github.com/funnycups/Luker/releases/latest](https://github.com/funnycups/Luker/releases/latest)
+| 版本 | 文件名 | 说明 |
+| --- | --- | --- |
+| Full 完整版 | `app-arm64-v8a-release.apk` | 适用于绝大多数现代手机 |
+| Full 完整版 | `app-armeabi-v7a-release.apk` | 32 位 ARM 设备 |
+| Full 完整版 | `app-x86_64-release.apk` | x86_64 设备与模拟器 |
+| Full 完整版 | `app-universal-release.apk` | 包含全部架构的通用包 |
+| Lite 轻量版 | `Luker-<version>-android-lite.apk` | 仅连接远程服务器的单通用 APK |
 
 下载 `.apk` 文件后，在手机上打开并按照系统提示完成安装。
 
@@ -16,13 +25,12 @@ Luker 提供 Android APK，可直接在手机上运行，不依赖云服务器�
 
 ## 使用方式
 
-安装完成后，打开 Luker App：
+- **Full 完整版**：打开后自动启动内置 Luker 服务并加载完整界面，直接在设备上配置 API 连接、导入角色卡并开始对话。
+- **Lite 轻量版**：首次启动显示引导页面并弹出配置窗口，输入远程或局域网 `http://` 或 `https://` Luker 服务器地址后即可进入界面，后续启动直接连接已保存的服务器。
 
-1. App 会自动启动内置的 Luker 服务
-2. 界面加载完成后，你会看到与桌面版完全相同的 Luker 界面
-3. 配置 API 连接、导入角色卡、开始对话——所有操作与桌面版一致
+在两个版本中均可通过**用户设置** → **UI主题** → **服务器地址**、**用户设置**顶行的**端点**按钮或状态通知上的**端点**操作修改及切换服务器地址。
 
-你不需要手动输入任何地址或端口，App 会自动处理一切。
+在**用户设置** → **UI主题**中开启**移动端后台保活**后，切到后台时可维持本地与远程服务器连接的请求存活。
 
 ## 与桌面版的功能差异
 

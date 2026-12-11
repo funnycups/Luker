@@ -11,7 +11,7 @@ The top row adds three troubleshooting controls:
 - **Logs** — opens the log viewer. Select a source: **Server** (shown when you are allowed to read server logs) or **Frontend**. You can filter by time range and maximum entries, search, copy, clear, refresh manually, and leave auto-refresh enabled. Server logs are held in memory and are cleared when the server restarts.
 - **Inspector** — opens the [Request Inspector](/improvements/request-inspector): the lifecycle and token usage of every generation request, including image generation and embedding / rerank calls.
 - **Diagnostics** — opens a menu of troubleshooting actions:
-  - **Export Debug Logs** — downloads one bundled report for troubleshooting: `luker-debug-<timestamp>.json`, containing frontend logs, performance marks, device and viewport details, server logs, the [Request Inspector](/improvements/request-inspector) buffer, and runtime information. In the Android app, this entry invokes the app's native diagnostics export instead.
+  - **Export Debug Logs** — downloads one bundled report for troubleshooting: `luker-debug-<timestamp>.json`, containing frontend logs, performance marks, device and viewport details, server logs, the [Request Inspector](/improvements/request-inspector) buffer, and runtime information. In the Android and iOS apps, this entry invokes the app's native diagnostics export instead.
   - **Download Performance Profile** — saves a profile snapshot from the browser's JS Self-Profiling API. Shown in browsers that support the JS Self-Profiling API.
   - **Enable JS Self-Profiling (Experimental)** — shown in browsers that support the JS Self-Profiling API. Starts the browser's JS Self-Profiling API as early as possible and keeps sampling until you turn it off. While the switch stays on, sampling continues after a profile download.
   - **Frontend debug logs** — lets all console levels reach the browser console. Console output is written to the in-memory buffer regardless of this switch.
@@ -53,14 +53,23 @@ The **Account** button in the top row opens a popup with the following Luker add
 
 Two settings matter when generation leaves the foreground.
 
-- **Background keep-alive on mobile** (under **UI Theme**) — maintains AI requests when the app or the browser is in the background. On Android and HarmonyOS it is a single switch that asks the native layer to keep requests alive. In a mobile browser, enabling it opens a popup where you choose:
+- **Background keep-alive on mobile** under **UI Theme** — maintains AI requests when the app or browser is in the background:
 
-  - **Picture-in-Picture** — a small floating window stays on screen and shows the character, the generation status and the reply as it streams. It does not interrupt music. Tapping the window to return to Luker closes it; while a generation is running, **Restore Picture-in-Picture** reopens it. iPhone Home Screen web apps do not offer this option.
-  - **Audio** — a silent media session that engages only while an AI request or background task is running and disengages shortly after it finishes; other music or video apps are paused while it runs.
+  - **Android and HarmonyOS** — asks the native shell to keep AI requests active in the background for both local and remote server connections.
+  - **iOS** — keeps AI requests active in the background using silent audio that mixes alongside other audio playback. On iOS 16.2 and later, active generations also display a Live Activity on the Lock Screen and Dynamic Island showing the character name, elapsed time, character count, and a live preview, then show the completion, stopped, or failure status briefly before closing automatically.
+  - **Mobile browsers** — opens a popup where you choose between two modes:
+    - **Picture-in-Picture** — a small floating window stays on screen, shows the character, the generation status, and the streaming reply, and plays alongside other music playback. Tapping the window returns to Luker and closes it; while a generation is running, **Restore Picture-in-Picture** reopens it. Omitted on iPhone Home Screen web apps.
+    - **Audio** — a silent media session that engages while an AI request or background task is running and disengages shortly after it finishes; other music or video apps pause while it runs.
 
-  Both choices are remembered. On desktop the row is hidden entirely, because the issue does not arise there.
+  Both browser choices are remembered. On desktop the row is hidden.
 
-- **Generation Complete Notification** and **Notification Detail** (under **Miscellaneous**) — display system notifications while Luker is in the background. A progress notification appears when generation starts, then gives way to the result; a failed generation produces a failure notification as well. **Notification Detail** chooses between **Status only** and **Include message content**, so a notification can convey the reply content without switching back to the app. Notifications are suppressed when the page is focused.
+- **Generation Complete Notification** and **Notification Detail** under **Miscellaneous** — display system notifications while Luker is in the background. A progress notification appears when generation starts, then gives way to the result; a failed generation produces a failure notification as well. **Notification Detail** chooses between **Status only** and **Include message content**, so a notification can convey the reply content without switching back to the app. Notifications are suppressed when the page is focused.
+
+## Server address
+
+- **Server Address** under **UI Theme** and **Endpoint** in the top row appear in the **Android**, **HarmonyOS**, and **iOS** apps, and are hidden in browsers and the desktop app:
+  - **Full** — switches between the built-in local service and a custom remote `http://` or `https://` Luker server.
+  - **Lite** — enters, updates, or clears the saved remote Luker server address.
 
 ## External links
 

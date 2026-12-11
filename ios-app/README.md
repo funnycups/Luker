@@ -1,17 +1,20 @@
-# Luker iOS App (Backend-in-App)
+# Luker iOS App
 
-This directory contains an iOS shell app that runs the Luker backend locally on the device and opens it in a WKWebView. It mirrors the architecture of `android-app/`:
+This directory contains the native iOS shell (`iOS 16.2+`, `TARGETED_DEVICE_FAMILY: "1,2"`, `UIRequiresFullScreen: false`), built from `ios-app/project.yml` in two flavors:
 
-- **WebView UI**: loads `http://127.0.0.1:8000` (probes 8000..8049 when busy)
-- **Backend runtime**: Node.js Mobile (`NodeMobile.xcframework`, arm64 device, jitless)
-- **Endpoint**: local runtime by default; the reserved `luker://endpoint` deep link opens an editor that stores a remote http(s) base URL and skips the local Node process on the next launch
-- **App boot flow**:
-  1. copy the bundled `nodejs-project` tree to app-private storage (`Application Support/luker-runtime`)
-  2. start Node on a background thread with `bootstrap.js`
-  3. poll `POST /api/ping` until the local server answers
-  4. open the WKWebView
+- **`Luker` (`com.luker.app`, scheme `Luker`, `luker://`)** — Backend-in-App shell with `NodeMobile.xcframework`, staged `Resources/nodejs-project`, and `LukerLiveActivityExtension` (`com.luker.app.liveactivity`).
+  - **WebView UI**: loads `http://127.0.0.1:8000` (probes `8000..8049` when busy) by default; switching to a custom `http(s)://` endpoint stops the local runtime.
+  - **Backend runtime**: Node.js Mobile (`NodeMobile.xcframework`, arm64 device, jitless).
+  - **App boot flow**:
+    1. copy the bundled `nodejs-project` tree to app-private storage (`Application Support/luker-runtime`)
+    2. start Node on a background thread with `bootstrap.js`
+    3. poll `POST /api/ping` until the local server answers
+    4. open the `WKWebView`
+- **`LukerLite` (`com.luker.app.lite`, scheme `LukerLite`, `luker-lite://`)** — Lightweight remote-client shell (`-DLUKER_LITE`) with `NodeBridge.mm` compiled as no-ops, zero `NodeMobile.xcframework`, zero `nodejs-project` bundle, and `LukerLiveActivityLiteExtension` (`com.luker.app.lite.liveactivity`). Prompts for a remote `http(s)://` Luker server on first launch and skips all local runtime startup and loopback probes.
 
-The bootstrap script itself is shared with Android: the build copies `android-app/app/src/main/assets/nodejs-project/bootstrap.js` into the staged bundle, so the two shells stay behavior-identical.
+Both flavors expose `window.LukerIOS.getEndpoint()` (`{ baseUrl, usesLocalRuntime, isLiteBuild }`, returning `baseUrl: ""` on unconfigured Lite), `openEndpointSettings()`, and `setEndpoint()`. Endpoint configuration is accessible via **User Settings → UI Theme → Server Address**, the top-row **Endpoint** button in **User Settings**, Home Screen Quick Actions, `Cmd+Shift+E` / `Cmd+,`, and the `luker://endpoint` / `luker-lite://endpoint` deep links. Clearing a saved Lite endpoint stops the WebView (`about:blank`), releases keep-alive and Live Activity state, and returns to initial setup.
+
+The bootstrap script itself is shared with Android: full builds copy `android-app/app/src/full/assets/nodejs-project/bootstrap.js` into the staged bundle via `scripts/stage-mobile-runtime.mjs`, so both shells stay behavior-identical.
 
 ## Demo
 
@@ -21,31 +24,42 @@ The clip starts at first-run setup and ends on the main screen served by the in-
 
 ## Distribution model
 
-Both CI flavors produce an **unsigned** IPA. Apple's App Store terms conflict with the AGPL free-redistribution requirements, so the app is not published to the App Store, and the project never ships a signed IPA. Users sign it with their own Apple ID via AltStore/SideStore (free Apple IDs expire after 7 days; paid developer accounts last a year). See `docs/guide/ios.md` for the user-facing install guide.
+Both CI flavors produce an **unsigned** IPA. Apple's App Store terms conflict with the AGPL free-redistribution requirements, so the app is not published to the App Store, and the project never ships a signed IPA. Users sign it with their own Apple ID via AltStore/SideStore (free Apple IDs expire after 7 days; keeping the Live Activity widget extension consumes 2 App IDs; paid developer accounts last a year). See `docs/guide/ios.md` for the user-facing install guide.
 
 ## Local build
 
-Prerequisites: macOS with Xcode, `brew install xcodegen`.
+Prerequisites: macOS with Xcode and `brew install xcodegen` (Full builds also require Node.js 24+ and network/archive access for `nodejs-mobile-ios.zip`).
 
-From repository root:
+From repository root (`build-ios-ipa.sh` automatically runs `npm ci --omit=dev`, `fetch-nodejs-mobile.mjs`, `docker/build-lib.js`, and runtime staging for `full`/`both`, and skips them for `lite`):
+
+```bash
+# Build Full (default)
+bash ios-app/scripts/build-ios-ipa.sh debug --flavor full
+
+# Build Lite only (no Node.js / NodeMobile download required)
+bash ios-app/scripts/build-ios-ipa.sh debug --flavor lite
+
+# Build both release IPAs
+bash ios-app/scripts/build-ios-ipa.sh release --flavor both
+```
+
+Equivalent manual steps for Full (`LukerLite` needs only `xcodegen` + `xcodebuild -scheme LukerLite`):
 
 ```bash
 npm ci --omit=dev
-bash ios-app/scripts/build-ios-ipa.sh debug
-```
-
-Equivalent manual steps:
-
-```bash
 node ios-app/scripts/fetch-nodejs-mobile.mjs
 node docker/build-lib.js
+node scripts/stage-mobile-runtime.mjs --repo-root . --output-dir ios-app/Luker/Resources/nodejs-project --bootstrap android-app/app/src/full/assets/nodejs-project/bootstrap.js
 xcodegen generate --spec ios-app/project.yml
 xcodebuild -project ios-app/Luker.xcodeproj -scheme Luker -configuration Debug -sdk iphoneos -arch arm64 build
 ```
 
-The `Luker.xcodeproj` and `Luker/Info.plist` are generated by `xcodegen` from `project.yml` and are not committed; regenerate them after editing `project.yml` or adding sources.
+The `Luker.xcodeproj`, `Luker/Info.plist`, `Luker/Info-Lite.plist`, `LukerLiveActivityExtension/Info.plist`, and `LukerLiveActivityExtension/Info-Lite.plist` files are generated by `xcodegen` from `project.yml` and are not committed; regenerate them after editing `project.yml` or adding sources. Set `XCODE_VERSION` (e.g. `27.1`) if you need to select a specific installed Xcode; unset uses the active Xcode.
 
-Output: `ios-app/dist/Luker-<version>-ios-unsigned.ipa`
+Outputs under `ios-app/dist/`:
+
+- Full: `ios-app/dist/Luker-<version>-ios-unsigned.ipa`
+- Lite: `ios-app/dist/Luker-<version>-ios-lite-unsigned.ipa`
 
 Runtime fetch policy (mirrors the Android script):
 
@@ -63,24 +77,24 @@ Runtime fetch policy (mirrors the Android script):
 
 ## CI model
 
-Mirrors `android-apk.yml`:
+Mirrors `android-apk.yml` on `xcode-27` (with optional `vars.XCODE_VERSION` selection):
 
-- `push` on any branch: build unsigned debug IPA artifact.
-- `push` on any tag: validate tag against `package.json` version, build unsigned release IPA, publish to the GitHub Release for that tag.
-- `workflow_dispatch`: manual `debug` / `release` selection.
+- `push` on any branch: builds unsigned debug IPAs (`both` flavors).
+- `push` on any tag: validates tag against `package.json` version, builds both unsigned release IPAs, runs `.github/scripts/release-notes.sh`, and publishes both IPAs to the GitHub Release for that tag.
+- `workflow_dispatch`: supports manual `build_type` (`debug` / `release`) and `flavor` (`both` / `full` / `lite`), skipping the npm cache when `flavor == lite`.
 
 ## Data and update model
 
-- Runtime root: `Application Support/luker-runtime` (refreshed from the app bundle whenever the app build changes; `whitelist.txt` is carried across refreshes via `_runtime-persist`).
-- Data root: `Application Support/luker-data` — user chats, characters, server plugins (`plugins/`) and global third-party extensions (`extensions/third-party/`) live there and survive app updates.
+- Runtime root (Full): `Application Support/luker-runtime` (refreshed from the app bundle whenever the app build changes; `whitelist.txt` is carried across refreshes via `_runtime-persist`).
+- Data root (Full): `Application Support/luker-data` — user chats, characters, server plugins (`plugins/`) and global third-party extensions (`extensions/third-party/`) live there and survive app updates.
 - Server plugins reach the runtime root through the `_server-plugins` symlink, same as Android.
-- Updates arrive as a new IPA installed over the old one; app data persists because the data root is outside the refreshed runtime root.
+- Updates arrive as a new IPA installed over the old one with the same Apple ID; Full app data persists because the data root is outside the refreshed runtime root.
 
-## Platform limits (differences from Android)
+## Platform behavior and limits
 
-- iOS suspends the app in the background. Background generation uses a generation-scoped background task (`BGContinuedProcessingTask` on iOS 26+, `beginBackgroundTask` on older systems) and remains best effort; the system may end it at any time.
-- The embedded Node runtime is built jitless (no JIT, no WebAssembly on iOS); local inference, AVIF/WebP images and non-OpenAI exact tokenization are degraded — same as the HarmonyOS build.
-- Reply completion notifications are local notifications. There is no APNs, so nothing is delivered after the app is suspended or killed.
-- `luker://endpoint` opens the endpoint editor. No visible entry links to it yet.
-- The diagnostics bundle contains the native trail, crash reports, OSLog entries, the embedded service log and Node report artifacts.
-- The file picker declares the character-card, lorebook, preset, settings and JSONL extensions.
+- **Background keep-alive and Live Activity**: driven by the frontend `activity-guard.js` and `mobile-keep-alive-controller.js` state machine via `window.LukerIOS.setGenerationActive` and `updateGenerationStatus`, with no 12-minute timeout or stacked 22-second post-completion grace (only a 3-second fallback transition when connected to legacy servers without `updateGenerationStatus`). Native pairs a non-intrusive `.playback` + `[.mixWithOthers]` 30s 8 kHz silent PCM WAV loop (with audio interruption and route-change handling, leaving `MPNowPlayingInfoCenter` untouched), lightweight `WebContent` WebAudio keep-alive, `inactiveSchedulingPolicy = .none` (iOS 17+), and serialized `ActivityKit` Live Activities (`generating`, `done`, `stopped`, `failed`, auto-dismissing terminal banners after 3.5s). Background execution remains best effort under iOS resource scheduling.
+- **iPad and multi-size viewports**: supports all four orientations, non-fullscreen multitasking (`UIRequiresFullScreen: false`), disabled side bar on iOS 27.1+ (`preferredVerticalBarBehavior = .disabled` under `#if compiler(>=6.4)`), popover re-anchoring, safe-area bar coloring, and debounced `window.__lukerIOSViewportChanged()` notifications.
+- **Embedded Node runtime (Full)**: built jitless (no JIT, no WebAssembly on iOS); local inference, AVIF/WebP images, and non-OpenAI exact tokenization are degraded — same as the HarmonyOS build.
+- **Notifications**: reply completion notifications are local notifications; there is no APNs, so notifications only deliver while the app process remains active.
+- **Diagnostics bundle**: contains the native trail, crash reports, MetricKit diagnostics, OSLog entries, `startup-diagnostics.json`, and for Full builds, `bootstrap.log` and Node report/memory artifacts (Lite reports `mode=unconfigured` / `endpoint=<unconfigured>` without probing `127.0.0.1`).
+- **Document picker UTIs**: declares `.charx`, `.byaf`, `.lorebook`, `.settings`, `.preset`, and `.jsonl` extensions.

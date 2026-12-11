@@ -1,27 +1,31 @@
 ---
-description: Luker 提供了鸿蒙应用，让你直接在设备上运行完整的 Luker 服务与界面，无需依赖云服务器或终端工具。指南介绍从源码构建 HAP 并安装到设备的完整步骤。
+description: Luker 提供鸿蒙应用 Full 完整版与 Lite 轻量版两个变体。指南介绍从源码构建 HAP、设置包名、签名并安装到设备的完整步骤。
 ---
 
 # HarmonyOS App
 
 > **为什么必须自己构建？** 鸿蒙的开发者工具必须登录华为账号才能下载，且其许可禁止再分发。公开 CI 服务因此无法合法构建鸿蒙应用，没有可直接安装的 HAP 提供下载，只能从源码构建。签名与安装同样依赖这些工具，每一步都绕不开华为开发者账号。若鸿蒙生态允许，Luker 会直接发布现成的 HAP。
 
-Luker 提供了鸿蒙应用，让你直接在设备上运行完整的 Luker 服务与界面，无需依赖云服务器或终端工具。
+Luker 提供从源码构建的鸿蒙应用，包含两个使用独立包名、可在同一台设备上同时安装的版本：
 
-## 概述
-
-安装 HAP 后，打开应用即可直接显示完整的 Luker 界面，不需要另外使用浏览器访问地址。应用内置了完整的 Luker 服务端和前端，是一个独立运行的应用。
+- **Full 完整版**：内置本地 Luker 服务与界面，可在设备上独立运行，也支持连接远程 Luker 服务器。
+- **Lite 轻量版**：移除内置服务与前端打包资源，体积更小，构建时跳过 Node.js 依赖安装与运行时打包，专门用于连接已部署的远程 Luker 服务器。
 
 ## 从源码构建
 
 ### 前置条件
 
-- Node.js 24 或更高版本
+- Node.js 24 或更高版本，构建 Full 完整版或同时构建两个版本时需要
 - DevEco Studio，安装并登录一次，它提供鸿蒙工具链与 `hvigorw`
 
 ### 设置包名
 
-包名在 `harmony-app/AppScope/app.json5` 中配置，默认为 `com.luker.hmos`。鸿蒙应用的包名在 AppGallery 内必须全局唯一，且不能与其他 Android 应用重复，因此请在构建前换成你自己的包名。如果 AppGallery 提示名称已被占用，换一个并同步修改这个文件。
+两个版本分别配置包名：
+
+- **Full 完整版**默认包名为 `com.luker.hmos`，在 `harmony-app/AppScope/app.json5` 中配置。
+- **Lite 轻量版**默认包名为 `com.luker.hmos.lite`，在 `harmony-app/build-profile.json5` 的 `lite` product 条目中配置。
+
+鸿蒙应用的包名在 AppGallery 内必须全局唯一，且不能与其他 Android 应用重复，因此请在构建前换成你自己的包名。如果 AppGallery 提示名称已被占用，换一个并同步修改对应配置文件。
 
 包名至少包含三段，以点号分隔，每段只能使用字母、数字与下划线。以下保留字不能单独作为一段：`oh`、`ohos`、`harmony`、`harmonyos`、`openharmony`、`system`。例如 `com.yourname.luker` 可用，`com.yourname.harmony` 不可用。
 
@@ -32,7 +36,10 @@ APP ID 创建后包名不能修改，填写时必须与这里设置的包名一�
 ```bash
 git clone https://github.com/funnycups/Luker.git
 cd Luker
-bash harmony-app/scripts/build.sh
+bash harmony-app/scripts/build.sh --flavor full
+# 或构建 Lite 轻量版、同时构建两个版本：
+# bash harmony-app/scripts/build.sh --flavor lite
+# bash harmony-app/scripts/build.sh --flavor both
 ```
 
 ### Windows
@@ -40,16 +47,22 @@ bash harmony-app/scripts/build.sh
 ```powershell
 git clone https://github.com/funnycups/Luker.git
 cd Luker
-powershell -ExecutionPolicy Bypass -File harmony-app\scripts\build.ps1
+powershell -ExecutionPolicy Bypass -File harmony-app\scripts\build.ps1 -Flavor full
+# 或构建 Lite 轻量版、同时构建两个版本：
+# powershell -ExecutionPolicy Bypass -File harmony-app\scripts\build.ps1 -Flavor lite
+# powershell -ExecutionPolicy Bypass -File harmony-app\scripts\build.ps1 -Flavor both
 ```
 
-构建完成后，未签名的 HAP 位于 `harmony-app/entry/build/default/outputs/default/entry-default-unsigned.hap`。
+构建完成后，未签名的 HAP 输出在 `harmony-app/dist/` 目录下：
+
+- Full 完整版：`harmony-app/dist/Luker-<version>-harmonyos-full-unsigned.hap`
+- Lite 轻量版：`harmony-app/dist/Luker-<version>-harmonyos-lite-unsigned.hap`
 
 ## 签名与安装
 
 ### 1. 创建应用
 
-登录 [AppGallery Connect](https://developer.huawei.com/consumer/cn/service/josp/agc/index.html)，进入 **证书、App ID 和 Profile**，选择 **HarmonyOS**，创建应用。填写应用名称、`app.json5` 中设置的包名以及其余应用信息。
+登录 [AppGallery Connect](https://developer.huawei.com/consumer/cn/service/josp/agc/index.html)，进入 **证书、App ID 和 Profile**，选择 **HarmonyOS**，创建应用。填写应用名称、对应版本配置的包名以及其余应用信息；Full 完整版填写 `harmony-app/AppScope/app.json5` 中的包名，Lite 轻量版填写 `harmony-app/build-profile.json5` 中的包名。
 
 ### 2. 创建签名证书
 
@@ -72,7 +85,7 @@ java -jar hap-sign-tool.jar sign-app \
   -mode localSign \
   -appCertFile <证书>.cer \
   -profileFile <描述文件>.p7b \
-  -inFile entry-default-unsigned.hap \
+  -inFile harmony-app/dist/Luker-<version>-harmonyos-full-unsigned.hap \
   -keystoreFile <密钥库>.p12 \
   -outFile luker-signed.hap \
   -keyPwd <密钥密码> \
@@ -88,7 +101,7 @@ hdc install -r luker-signed.hap
 ```
 
 ::: tip
-也可以用 DevEco Studio 完成签名与安装：打开项目，在 **File** → **Project Structure** → **Signing Configs** 里配置自动签名，再在已连接的设备上运行应用。
+也可以用 DevEco Studio 完成签名与安装：打开项目，Full 完整版选择 `default` product、Lite 轻量版选择 `lite` product，在 **File** → **Project Structure** → **Signing Configs** 里配置自动签名，再在已连接的设备上运行应用。
 :::
 
 ::: warning
@@ -97,13 +110,12 @@ hdc install -r luker-signed.hap
 
 ## 使用方式
 
-安装完成后，打开 Luker 应用：
+- **Full 完整版**：打开后自动启动内置 Luker 服务并加载完整界面，直接在设备上配置 API 连接、导入角色卡并开始对话。
+- **Lite 轻量版**：首次启动显示引导页面并弹出配置窗口，输入远程或局域网 `http://` 或 `https://` Luker 服务器地址后即可进入界面，后续启动直接连接已保存的服务器。
 
-1. 应用会自动启动内置的 Luker 服务
-2. 界面加载完成后，你会看到与桌面版完全相同的 Luker 界面
-3. 配置 API 连接、导入角色卡、开始对话——所有操作与桌面版一致
+在两个版本中均可通过**用户设置** → **UI主题** → **服务器地址**、**用户设置**顶行的**端点**按钮或系统通知上的**端点**操作修改及切换服务器地址。
 
-你不需要手动输入任何地址或端口，应用会自动处理一切。
+在**用户设置** → **UI主题**中开启**移动端后台保活**后，切到后台时可维持本地与远程服务器连接的请求存活。
 
 ## 与桌面版的功能差异
 

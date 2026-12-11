@@ -1,21 +1,28 @@
 # iOS
 
-Luker 可以在 iPhone 与 iPad 上以自签名应用的方式运行。应用内置后端，打开后直接显示与桌面版相同的界面，不需要另外运行服务器。
+Luker 可以在 iPhone 与 iPad 上以自签名应用的方式运行，提供两个版本：**Full 完整版**内置本地后端，同时支持连接远程服务器；**Lite 轻量版**移除内置后端，专门用于连接已部署的远程 Luker 服务器。
 
 ## 为什么不在 App Store 上架
 
-Luker 以 AGPL-3.0 授权。App Store 的条款与该许可要求的自由复制、修改、再分发冲突，构成[应用商店的法律障碍](https://en.wikipedia.org/wiki/GNU_General_Public_License#Legal_barrier_to_application_stores)，因此 Luker 不通过 App Store 分发。iOS 安装包以未签名 IPA 发布，由你用自己的 Apple ID 签名。
+Luker 以 AGPL-3.0 授权。App Store 的条款与该许可要求的自由复制、修改、再分发冲突，构成[应用商店的法律障碍](https://en.wikipedia.org/wiki/GNU_General_Public_License#Legal_barrier_to_application_stores)，因此 Luker 在 App Store 之外以未签名 IPA 发布，由你使用自己的 Apple ID 签名。
 
 ## 准备
 
-- iPhone 或 iPad，iOS 16 或更高版本。
+- iPhone 或 iPad，iOS 16.2 或更高版本。
 - 一台电脑，用于首次安装 AltStore 或 SideStore。
-- 一个 Apple ID。免费账号即可。付费开发者账号可以把签名有效期从 7 天延长到 1 年。
+- 一个 Apple ID。免费账号即可，付费开发者账号可将签名有效期从 7 天延长到 1 年。
 - 从 GitHub Releases 下载的未签名 IPA。
 
 ## 下载
 
-从 [GitHub Releases](https://github.com/funnycups/Luker/releases/latest) 下载最新的 iOS 安装包，文件名以 `-ios-unsigned.ipa` 结尾。
+从 [GitHub Releases](https://github.com/funnycups/Luker/releases/latest) 下载最新的 iOS 安装包：
+
+| 版本 | 文件名 | 说明 |
+| --- | --- | --- |
+| Full 完整版 | `Luker-<version>-ios-unsigned.ipa` | 内置本地服务，可在设备上独立运行，也可切换到远程服务器 |
+| Lite 轻量版 | `Luker-<version>-ios-lite-unsigned.ipa` | 移除本地服务，安装包更小，专门连接已部署的远程 Luker 服务器 |
+
+Lite 使用独立的应用标识，可与完整版同时安装在同一台设备上。
 
 ## 安装
 
@@ -24,33 +31,42 @@ Luker 以 AGPL-3.0 授权。App Store 的条款与该许可要求的自由复制
 3. 在 AltStore 或 SideStore 中打开 IPA，登录 Apple ID，开始签名。
 4. 打开「设置」→「通用」→「VPN 与设备管理」，信任开发者证书。
 5. 如果 iOS 提示，打开「设置」→「隐私与安全性」→「开发者模式」，开启后重启设备。
-6. 打开 Luker。
+6. 打开 **Luker** 或 **Luker Lite**。
 
 ::: warning
-免费 Apple ID 的签名 7 天后过期，设备上最多同时保留 3 个自签名应用。到期前重新签名即可。付费开发者账号的签名为 1 年。
+免费 Apple ID 的签名有效期为 7 天，设备上最多同时保留 3 个自签名应用。安装时保留小组件扩展可启用实时活动，占用 2 个 App ID 配额；移除扩展则只安装主应用，占用 1 个 App ID。到期前重新签名即可，付费开发者账号的签名为 1 年。
 :::
 
-## 首次启动
+## 首次启动与服务器地址
 
-Luker 会启动本地服务器并打开界面。首次启动需要一点时间准备本地环境。API 连接、角色卡导入等操作与桌面版相同。
+- **Full 完整版**：启动本地 Luker 服务并打开界面，首次启动需要一点时间准备本地环境。API 连接与角色卡导入等操作与桌面版相同。
+- **Lite 轻量版**：首次启动显示引导页并弹出配置窗口，填入远程或局域网 `http://` 或 `https://` Luker 服务器地址后即可进入界面，后续启动直接连接已保存的服务器。
 
-应用在本机运行。安装完成后不需要电脑或远程服务器。
+需要切换服务器或修改已保存地址时，可打开**用户设置** → **UI主题** → **服务器地址**、点击**用户设置**顶行的**端点**按钮、长按主屏幕应用图标，或在外接键盘按下 `Cmd+Shift+E` 与 `Cmd+,`。
 
-## 后台生成与通知
+## iPad 与多尺寸屏幕
 
-在「用户设置」中开启「后台保活」后，生成会在 Luker 进入后台时继续运行。系统资源紧张时 iOS 可能暂停应用，因此不保证生成一定完成。
+Luker 同时支持 iPhone 与 iPad 的四个方向旋转，以及 iPad 分屏和侧拉等多任务窗口。调整窗口大小或旋转屏幕时，浮动面板会自动适配可见区域。
 
-开启「当 Luker 在后台时，消息生成完成后显示通知。」后，回复在后台完成时会发送本地通知。开启开关时系统会请求通知权限。仅在 Luker 运行时发送通知。
+## 后台生成、实时活动与通知
 
-启动失败或应用异常退出时，Luker 会提示导出诊断包。诊断包包含原生日志、崩溃报告、内置服务日志与网页控制台记录。
+在**用户设置** → **UI主题**中开启**移动端后台保活**后，进入后台期间可维持生成运行：
+
+- 后台使用静音音频与其他音频播放同时混音以维持请求存活，实际运行受 iOS 系统资源调度约束。
+- 生成期间，锁屏与灵动岛显示实时活动卡片，包含角色名称、耗时、字数与实时预览。
+- 生成完成、停止或失败时，实时活动短暂显示最终状态后自动收起。
+
+在**用户设置** → **杂项**中开启**回复完成通知**后，应用在后台完成回复时会发送本地通知，并可通过**通知内容**选择**仅状态**或**包含消息内容**。开启开关时系统会请求通知权限，应用保持运行时即可发送通知。
+
+启动失败或应用异常退出时，Luker 会提示导出诊断包，内含原生日志、崩溃报告、性能指标、网页控制台记录，Full 完整版还会附带本地服务日志。
 
 ## 限制
 
-- 后台生成是尽力而为。iOS 在资源紧张时可能暂停应用。
-- 更新从 GitHub Releases 下载并重新签名。建议使用同一个 Apple ID 签名并覆盖安装。
-- 如果需要更换签名用的 Apple ID，请先[备份数据](/zh-CN/features/user-settings-additions#备份、迁移与存储)，再卸载旧版应用并安装新版本。
+- 后台执行受 iOS 系统资源调度约束。
+- 更新从 GitHub Releases 下载并重新签名，使用同一个 Apple ID 签名并覆盖安装即可。
+- 如需更换签名用的 Apple ID，请先[备份数据](/zh-CN/features/user-settings-additions#备份、迁移与存储)，再卸载旧版应用并安装新版本。
 
-这里指的是给 App 签名用的 Apple ID；设备上登录的 iCloud 或 App Store 账号不影响更新。
+这里指的是给应用签名用的 Apple ID，设备上登录的 iCloud 或 App Store 账号与更新签名相互独立。
 
 ## 用浏览器访问 Luker
 

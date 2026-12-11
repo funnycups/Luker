@@ -16,6 +16,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Client Apps
 
+- Added iOS 16.2+ Lock Screen and Dynamic Island Live Activities showing character name, elapsed time, character count, live preview, and completion, stopped, or failure status during generation alongside silent background audio that mixes with other media playback.
+- Added iPad and multi-size window support to the iOS app across all four orientations, non-fullscreen multitasking windows, and hardware keyboard shortcuts for opening server settings.
+- Added Lite editions for Android, iOS, and HarmonyOS that omit the built-in local server to connect exclusively to remote Luker servers, including first-launch server setup, side-by-side installation with Full editions, and flavor-matched APK updates in the Update Center.
+- Added a Server Address button under User Settings → UI Theme across the Android, HarmonyOS, and iOS apps for configuring or switching the connected Luker server.
 - Fixed iOS status bar and bottom area colors falling out of sync when custom CSS imports external stylesheets or switches color schemes.
 - Added right-click context menus in the desktop app for copying and saving images, saving audio and video, copying media and link addresses, opening links in the browser, editing input fields, and copying selected text.
 - Unified memory snapshot and performance trace capture in the Android and HarmonyOS apps across both local and custom endpoints, switching HarmonyOS to native capture with full trace details.
@@ -23,6 +27,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Fixed floating Workbench and Run Panel windows and collapsed pills moving out of bounds across orientation changes and screen-width breakpoint transitions, cancelling active drag and resize gestures when the viewport crosses the mobile threshold.
+- Fixed mobile background keep-alive leaving the browser audio session modified on exit, leaving reasoning or style tags in reply previews, and reporting failed generations as completed.
 - Fixed version details and Update Channel controls overflowing the User Settings header on mobile and narrow screens.
 - Fixed chat reloads, metadata-only updates, and cross-turn generation state causing empty chat overwrites, premature generation acknowledgements, or redundant full saves.
 - Fixed streaming tool-call replies, retries, and server-persisted responses hanging or losing sync after mobile backgrounding, stalled handshakes, or transient disconnects.

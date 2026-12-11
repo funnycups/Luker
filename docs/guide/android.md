@@ -1,32 +1,36 @@
 # Android App
 
-Luker provides an Android APK version that lets you run Luker directly on your phone without relying on a cloud server or terminal tools like Termux.
+Luker provides Android APKs in two editions that use separate package identifiers and can be installed side by side:
 
-## Overview
-
-After installing the APK, opening the app displays the full Luker interface — no need to visit a URL in a separate browser. The app bundles the complete Luker server and frontend as a standalone application.
+- **Full** (`Luker`) — bundles the local Luker server and interface so the app runs standalone on your phone, and also supports connecting to a remote Luker server.
+- **Lite** (`Luker Lite`) — omits the built-in server for a smaller download and connects exclusively to an existing remote Luker server.
 
 ## Download
 
-Download the latest APK from the GitHub Releases page:
+Download the latest APK from the [GitHub Releases page](https://github.com/funnycups/Luker/releases/latest):
 
-👉 [https://github.com/funnycups/Luker/releases/latest](https://github.com/funnycups/Luker/releases/latest)
+| Edition | File name | Notes |
+| --- | --- | --- |
+| Full (`Luker`) | `app-arm64-v8a-release.apk` | Recommended for most modern phones |
+| Full (`Luker`) | `app-armeabi-v7a-release.apk` | 32-bit ARM devices |
+| Full (`Luker`) | `app-x86_64-release.apk` | x86_64 devices and emulators |
+| Full (`Luker`) | `app-universal-release.apk` | Universal package for all supported architectures |
+| Lite (`Luker Lite`) | `Luker-<version>-android-lite.apk` | Single universal APK for connecting to a remote server |
 
-Download the `.apk` file, then open it on your phone and follow the system prompts to complete installation.
+Open the downloaded `.apk` file on your phone and follow the system prompts to install.
 
 ::: tip
-On first install, Android may warn about "unknown sources." You'll need to allow installation from this source in your system settings.
+On first install, Android may warn about "unknown sources." Allow installation from this source in your system settings.
 :::
 
 ## Usage
 
-After installation, open the Luker app:
+- **Full**: automatically starts the built-in Luker server and loads the desktop-equivalent interface. Configure API connections, import character cards, and start chatting directly on the device.
+- **Lite**: displays a welcome screen on first launch and prompts for your remote or LAN `http://` or `https://` Luker server URL. Subsequent launches connect directly to the saved server.
 
-1. The app automatically starts the built-in Luker server
-2. Once the interface loads, you'll see the same Luker interface as the desktop version
-3. Configure API connections, import character cards, start chatting — all operations are identical to the desktop version
+To switch servers or edit the saved address on either edition, open **User Settings** → **UI Theme** → **Server Address**, tap **Endpoint** in the top row of **User Settings**, or use the notification's **Endpoint** action.
 
-You don't need to manually enter any address or port; the app handles everything automatically.
+Turn on **Background keep-alive on mobile** under **User Settings** → **UI Theme** to maintain active requests in the background for both local and remote server connections.
 
 ## Feature Differences from Desktop
 
