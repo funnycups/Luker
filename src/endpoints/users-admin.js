@@ -397,9 +397,19 @@ router.post('/update/apk-latest', requireAdminMiddleware, async (request, respon
         const abis = Array.isArray(request.body?.abis)
             ? request.body.abis.map(abi => String(abi || '').trim()).filter(Boolean)
             : [];
+        const rawFlavor = request.body?.flavor;
+        let flavor = 'full';
+        if (rawFlavor !== undefined && rawFlavor !== null && String(rawFlavor).trim() !== '') {
+            const normalizedFlavor = String(rawFlavor).trim().toLowerCase();
+            if (normalizedFlavor !== 'full' && normalizedFlavor !== 'lite') {
+                return response.status(400).json({ error: 'Invalid APK flavor. Expected full or lite.' });
+            }
+            flavor = normalizedFlavor;
+        }
         const release = await fetchLatestApkReleaseInfo({
             includePrerelease,
             abis,
+            flavor,
         });
         return response.json(release);
     } catch (error) {

@@ -205,7 +205,7 @@ prepare_full_runtime() {
   node "${REPO_ROOT}/scripts/stage-mobile-runtime.mjs" \
     --repo-root "${REPO_ROOT}" \
     --output-dir "${staging_dir}" \
-    --bootstrap "${REPO_ROOT}/android-app/app/src/main/assets/nodejs-project/bootstrap.js"
+    --bootstrap "${REPO_ROOT}/android-app/app/src/full/assets/nodejs-project/bootstrap.js"
 
   if [[ ! -d "${staging_dir}" ]]; then
     echo "Staged runtime tree not found at ${staging_dir}" >&2

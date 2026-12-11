@@ -7,24 +7,48 @@ object LukerEndpointConfig {
     private const val PREFS_NAME = "luker_endpoint_config"
     private const val KEY_CUSTOM_BASE_URL = "custom_base_url"
 
-    data class Selection(val customBaseUrl: String?) {
-        val usesDefaultLocalRuntime: Boolean
-            get() = customBaseUrl.isNullOrBlank()
+    data class Selection(
+        val customBaseUrl: String?,
+        val isLite: Boolean = BuildConfig.IS_LITE,
+    ) {
+        val hasConfiguredEndpoint: Boolean
+            get() = !customBaseUrl.isNullOrBlank()
 
-        fun resolveBaseUrl(): String = customBaseUrl ?: LukerRuntimeManager.SERVER_URL
+        val usesDefaultLocalRuntime: Boolean
+            get() = !isLite && !hasConfiguredEndpoint
+
+        val needsEndpointSetup: Boolean
+            get() = isLite && !hasConfiguredEndpoint
+
+        fun resolveBaseUrlOrNull(): String? {
+            if (hasConfiguredEndpoint) {
+                return customBaseUrl
+            }
+            return if (isLite) null else LukerRuntimeManager.SERVER_URL
+        }
+
+        fun resolveBaseUrl(): String = resolveBaseUrlOrNull() ?: ""
     }
 
-    fun load(context: Context): Selection {
+    fun load(context: Context, isLite: Boolean = BuildConfig.IS_LITE): Selection {
         val preferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val customBaseUrl = preferences.getString(KEY_CUSTOM_BASE_URL, null)?.trim()?.ifEmpty { null }
-        return Selection(customBaseUrl = customBaseUrl)
+        val customBaseUrl = normalizeCustomBaseUrl(preferences.getString(KEY_CUSTOM_BASE_URL, null))
+        return Selection(customBaseUrl = customBaseUrl, isLite = isLite)
     }
 
     fun saveCustom(context: Context, baseUrl: String) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_CUSTOM_BASE_URL, baseUrl)
-            .apply()
+        val normalized = normalizeCustomBaseUrl(baseUrl)
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        if (normalized == null) {
+            editor.remove(KEY_CUSTOM_BASE_URL)
+        } else {
+            editor.putString(KEY_CUSTOM_BASE_URL, normalized)
+        }
+        editor.apply()
+    }
+
+    fun clear(context: Context) {
+        resetToDefault(context)
     }
 
     fun resetToDefault(context: Context) {

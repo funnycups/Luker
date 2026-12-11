@@ -96,7 +96,20 @@ object LukerRuntimeManager {
     @JvmStatic
     external fun isNodeProcessRunning(): Boolean
 
+    fun isNodeRunningSafe(): Boolean {
+        if (BuildConfig.IS_LITE || !librariesLoaded.get()) {
+            return false
+        }
+        return runCatching { isNodeProcessRunning() }.getOrDefault(false)
+    }
+
     private fun ensureLibrariesLoaded(context: Context): StartResult {
+        if (BuildConfig.IS_LITE) {
+            return StartResult(
+                ok = false,
+                error = context.getString(R.string.lite_local_runtime_unavailable),
+            )
+        }
         if (librariesLoaded.get()) {
             return StartResult(ok = true)
         }
@@ -122,12 +135,18 @@ object LukerRuntimeManager {
 
     @JvmOverloads
     fun startIfNeeded(context: Context, onProgress: ((Long, Long) -> Unit)? = null): StartResult {
+        if (BuildConfig.IS_LITE) {
+            return StartResult(
+                ok = false,
+                error = context.getString(R.string.lite_local_runtime_unavailable),
+            )
+        }
         val libLoadResult = ensureLibrariesLoaded(context)
         if (!libLoadResult.ok) {
             return libLoadResult
         }
 
-        if (started.get() && !isNodeProcessRunning()) {
+        if (started.get() && !isNodeRunningSafe()) {
             Log.w(TAG, "Node process was marked started but is not running. Resetting start state.")
             started.set(false)
         }
@@ -627,6 +646,9 @@ object LukerRuntimeManager {
     }
 
     fun isServerReady(): Boolean {
+        if (BuildConfig.IS_LITE) {
+            return false
+        }
         return try {
             val url = URL("$SERVER_URL/api/ping")
             val connection = (url.openConnection() as HttpURLConnection).apply {
@@ -643,14 +665,14 @@ object LukerRuntimeManager {
             code in 200..499
         } catch (e: Exception) {
             pingFailures += 1
-            if (started.get() && !isNodeProcessRunning()) {
+            if (started.get() && !isNodeRunningSafe()) {
                 Log.w(TAG, "Node process is not running while server is unreachable. Resetting start state.")
                 started.set(false)
             }
             val now = System.currentTimeMillis()
             if (now - lastPingFailureLogMs >= PING_FAILURE_LOG_INTERVAL_MS) {
                 val detail = e.message ?: e.javaClass.simpleName
-                Log.w(TAG, "Server not ready after $pingFailures probes: $detail, nodeRunning=${isNodeProcessRunning()}")
+                Log.w(TAG, "Server not ready after $pingFailures probes: $detail, nodeRunning=${isNodeRunningSafe()}")
                 lastPingFailureLogMs = now
             }
             false
@@ -658,6 +680,15 @@ object LukerRuntimeManager {
     }
 
     fun collectDiagnostics(context: Context, maxTailChars: Int = 6000): String {
+        if (BuildConfig.IS_LITE) {
+            val selection = LukerEndpointConfig.load(context)
+            val endpoint = selection.resolveBaseUrlOrNull() ?: "<unconfigured>"
+            return buildString {
+                append("flavor=lite\n")
+                append("endpoint=").append(endpoint).append('\n')
+                append("localRuntime=disabled\n")
+            }
+        }
         val dir = runtimeDir ?: File(context.filesDir, RUNTIME_DIR_NAME)
         val dataRoot = dataRootDir ?: getPreferredDataRoot(context)
         val serverPluginsRoot = File(dataRoot, SERVER_PLUGINS_DIR_NAME)
@@ -667,13 +698,7 @@ object LukerRuntimeManager {
         val logFile = File(dir, BOOTSTRAP_LOG_FILE)
         val sb = StringBuilder()
         sb.append("started=").append(started.get())
-            .append(", nodeRunning=").append(
-                try {
-                    isNodeProcessRunning()
-                } catch (_: Throwable) {
-                    false
-                }
-            )
+            .append(", nodeRunning=").append(isNodeRunningSafe())
             .append(", runtimeDir=").append(dir.absolutePath)
             .append(", dataRoot=").append(dataRoot.absolutePath)
             .append(", serverPluginsRoot=").append(serverPluginsRoot.absolutePath)

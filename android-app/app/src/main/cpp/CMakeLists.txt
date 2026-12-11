@@ -2,37 +2,41 @@ cmake_minimum_required(VERSION 3.22.1)
 
 project("luker_android")
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+option(LUKER_LITE_BUILD "Build Luker Lite without embedded Node runtime" OFF)
 
-add_library(
-        native-lib
-        SHARED
-        native-lib.cpp)
+if(NOT LUKER_LITE_BUILD)
+    set(CMAKE_CXX_STANDARD 20)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_CXX_EXTENSIONS OFF)
 
-target_compile_features(native-lib PRIVATE cxx_std_20)
+    add_library(
+            native-lib
+            SHARED
+            native-lib.cpp)
 
-target_include_directories(
-        native-lib
-        PRIVATE
-        ${CMAKE_SOURCE_DIR}/../../../libnode/include/node)
+    target_compile_features(native-lib PRIVATE cxx_std_20)
 
-add_library(
-        node
-        SHARED
-        IMPORTED)
+    target_include_directories(
+            native-lib
+            PRIVATE
+            ${CMAKE_SOURCE_DIR}/../../../libnode/include/node)
 
-set_target_properties(
-        node
-        PROPERTIES
-        IMPORTED_LOCATION
-        ${CMAKE_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libnode.so)
+    add_library(
+            node
+            SHARED
+            IMPORTED)
 
-find_library(log-lib log)
+    set_target_properties(
+            node
+            PROPERTIES
+            IMPORTED_LOCATION
+            ${CMAKE_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libnode.so)
 
-target_link_libraries(
-        native-lib
-        c++_shared
-        node
-        ${log-lib})
+    find_library(log-lib log)
+
+    target_link_libraries(
+            native-lib
+            c++_shared
+            node
+            ${log-lib})
+endif()

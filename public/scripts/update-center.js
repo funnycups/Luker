@@ -68,6 +68,24 @@ function parseAndroidSupportedAbis(bridge) {
     }
 }
 
+function parseAndroidFlavor(bridge) {
+    if (!bridge || typeof bridge.getEndpoint !== 'function') {
+        return 'full';
+    }
+    try {
+        const raw = bridge.getEndpoint();
+        let parsed = raw;
+        if (typeof raw === 'string') {
+            const trimmed = raw.trim();
+            parsed = trimmed ? JSON.parse(trimmed) : null;
+        }
+        return parsed?.isLiteBuild === true ? 'lite' : 'full';
+    } catch (error) {
+        console.warn('[update-center] Failed to parse Android endpoint flavor:', error);
+        return 'full';
+    }
+}
+
 function formatDisplayDate(rawDate) {
     if (!rawDate) return '';
     const str = String(rawDate).trim();
@@ -185,7 +203,7 @@ export function ensureUpdateCenterStyles(doc = globalThis.document) {
  *   shell: 'web' | 'desktop' | 'android' | 'ios' | 'harmony',
  *   isLocalBackend: boolean,
  *   desktop?: { platform: string, arch: string, flavour: string },
- *   android?: { abis: string[] },
+ *   android?: { abis: string[], flavor: 'full' | 'lite' },
  * }}
  */
 export function detectUpdateClient(win = globalThis.window) {
@@ -212,6 +230,7 @@ export function detectUpdateClient(win = globalThis.window) {
             isLocalBackend,
             android: {
                 abis: parseAndroidSupportedAbis(androidBridge),
+                flavor: parseAndroidFlavor(androidBridge),
             },
         };
     }

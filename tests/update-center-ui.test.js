@@ -125,7 +125,7 @@ describe('detectUpdateClient & openExternalUpdateUrl', () => {
         })).toEqual({
             shell: 'android',
             isLocalBackend: true,
-            android: { abis: ['arm64-v8a', 'armeabi-v7a'] },
+            android: { abis: ['arm64-v8a', 'armeabi-v7a'], flavor: 'full' },
         });
 
         expect(detectUpdateClient({
@@ -134,7 +134,7 @@ describe('detectUpdateClient & openExternalUpdateUrl', () => {
         })).toEqual({
             shell: 'android',
             isLocalBackend: false,
-            android: { abis: ['arm64-v8a'] },
+            android: { abis: ['arm64-v8a'], flavor: 'full' },
         });
 
         expect(detectUpdateClient({

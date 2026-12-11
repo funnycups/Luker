@@ -1355,6 +1355,30 @@ export function selectDesktopAsset(assets, platform, arch, flavour = '') {
 }
 
 const ANDROID_ABI_TOKENS = ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'];
+const LITE_APK_TOKEN_RE = /(?:^|[-_.])lite(?=$|[-_.])/;
+
+/**
+ * Returns true when an APK filename marks a Lite remote-client build.
+ * @param {string} fileName
+ * @returns {boolean}
+ */
+export function isLiteApkAsset(fileName) {
+    return LITE_APK_TOKEN_RE.test(String(fileName || '').toLowerCase());
+}
+
+function normalizeApkFlavor(flavor) {
+    if (flavor === undefined || flavor === null) {
+        return 'full';
+    }
+    const normalized = String(flavor).trim().toLowerCase();
+    if (!normalized) {
+        return 'full';
+    }
+    if (normalized === 'full' || normalized === 'lite') {
+        return normalized;
+    }
+    return null;
+}
 
 /**
  * Classifies an APK asset filename by its target Android ABI, or `'universal'`
@@ -1374,15 +1398,24 @@ function classifyApkAbi(fileName) {
 }
 
 /**
- * Picks the APK release asset matching the device's preferred Android ABIs,
- * falling back to a universal APK when no ABI-specific asset matches.
+ * Picks the APK release asset matching the requested flavor and device ABIs,
+ * falling back to a universal APK of that same flavor when no ABI-specific
+ * asset matches.
  * @param {Array<{ name: string, url: string, size: number }>} assets
  * @param {string[]} [supportedAbis] Device ABIs ordered by preference (e.g. `Build.SUPPORTED_ABIS`).
+ * @param {{ flavor?: 'full' | 'lite' }} [options]
  * @returns {{ name: string, url: string, size: number } | null}
  */
-export function selectApkAsset(assets, supportedAbis = []) {
+export function selectApkAsset(assets, supportedAbis = [], { flavor = 'full' } = {}) {
+    const normalizedFlavor = normalizeApkFlavor(flavor);
+    if (!normalizedFlavor) {
+        return null;
+    }
+    const wantLite = normalizedFlavor === 'lite';
     const apkAssets = (Array.isArray(assets) ? assets : []).filter(asset =>
-        asset?.url && String(asset.name || '').toLowerCase().endsWith('.apk'));
+        asset?.url
+        && String(asset.name || '').toLowerCase().endsWith('.apk')
+        && isLiteApkAsset(asset.name) === wantLite);
     if (apkAssets.length === 0) {
         return null;
     }
@@ -1410,13 +1443,18 @@ export function selectApkAsset(assets, supportedAbis = []) {
     return universal ? universal.asset : classified[0].asset;
 }
 
-export async function fetchLatestApkReleaseInfo({ includePrerelease = false, abis = [] } = {}) {
+export async function fetchLatestApkReleaseInfo({ includePrerelease = false, abis = [], flavor = 'full' } = {}) {
+    const normalizedFlavor = normalizeApkFlavor(flavor);
+    if (!normalizedFlavor) {
+        throw new Error('Invalid APK flavor. Expected full or lite.');
+    }
+
     const release = await fetchLatestRelease({ includePrerelease });
     if (!release) {
         throw new Error('The repository has no published release.');
     }
 
-    const apkAsset = selectApkAsset(release.assets, abis);
+    const apkAsset = selectApkAsset(release.assets, abis, { flavor: normalizedFlavor });
 
     if (!apkAsset) {
         throw new Error('Latest release does not contain a compatible APK asset.');
@@ -1698,7 +1736,7 @@ function buildWorkflowAction(repoBaseUrl, shell) {
  * @param {{
  *   status: string,
  *   ring: 'release' | 'prerelease' | 'dev' | null,
- *   client?: { shell?: string, isLocalBackend?: boolean, desktop?: { platform?: string, arch?: string, flavour?: string }, android?: { abis?: string[] } } | null,
+ *   client?: { shell?: string, isLocalBackend?: boolean, desktop?: { platform?: string, arch?: string, flavour?: string }, android?: { abis?: string[], flavor?: 'full' | 'lite' } } | null,
  *   current?: { deploymentKind?: string, gitManageable?: boolean, defaultBranch?: string | null },
  *   target?: { version?: string | null, tagName?: string | null, htmlUrl?: string | null, compareUrl?: string | null } | null,
  *   releaseAssets?: Array<{ name: string, url: string, size: number }>,
@@ -1756,6 +1794,7 @@ export function resolveUpdateAction({
         const asset = selectApkAsset(
             Array.isArray(releaseAssets) ? releaseAssets : [],
             client?.android?.abis,
+            { flavor: client?.android?.flavor },
         );
         if (asset) {
             return {
@@ -2014,7 +2053,7 @@ async function evaluateBranchDevRingCheck({ current, effectiveShell, defaultBran
  * (`release`, `prerelease`, `dev`) and deployment targets.
  * @param {{
  *   ring?: 'release' | 'prerelease' | 'dev' | null,
- *   client?: { shell?: string, isLocalBackend?: boolean, desktop?: { platform?: string, arch?: string, flavour?: string }, android?: { abis?: string[] } } | null,
+ *   client?: { shell?: string, isLocalBackend?: boolean, desktop?: { platform?: string, arch?: string, flavour?: string }, android?: { abis?: string[], flavor?: 'full' | 'lite' } } | null,
  *   manual?: boolean,
  *   versionInfo?: any,
  *   updateCheckDisabled?: boolean,

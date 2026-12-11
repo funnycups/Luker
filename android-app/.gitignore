@@ -3,6 +3,7 @@
 local.properties
 release.keystore
 build/
+/dist/
 app/build/
 app/src/main/jniLibs/
 app/libnode/

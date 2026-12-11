@@ -1,3 +1,5 @@
+import com.android.build.api.variant.VariantOutputConfiguration
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -20,6 +22,16 @@ val targetNodeAbis = if (availableNodeAbis.isNotEmpty()) {
     listOf("arm64-v8a")
 }
 val packageJsonFile = File(projectRootDir, "package.json")
+
+val requestedTasks = gradle.startParameter.taskNames
+val requestedNonOptionTasks = requestedTasks
+    .filterNot { it.startsWith("-") }
+    .filterNot { it.substringAfterLast(':').equals("clean", ignoreCase = true) }
+val liteOnlyOverride = (findProperty("lukerBuildLiteOnly") as? String)?.equals("true", ignoreCase = true) == true
+val isLiteOnlyBuild = liteOnlyOverride || (
+    requestedNonOptionTasks.isNotEmpty() &&
+    requestedNonOptionTasks.all { it.contains("Lite", ignoreCase = true) }
+)
 
 fun parseAppVersionName(packageJson: File): String {
     val versionMatch = Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(packageJson.readText())
@@ -64,7 +76,7 @@ val prepareNodeProject by tasks.registering(Exec::class) {
     val tarFile = File(outAssetsDir, "runtime-bundle.tar")
     val tarSizeFile = File(outAssetsDir, "runtime-bundle-size.txt")
     val versionFile = File(outAssetsDir, "runtime-tree-version.txt")
-    val bootstrapFile = file("src/main/assets/nodejs-project/bootstrap.js")
+    val bootstrapFile = file("src/full/assets/nodejs-project/bootstrap.js")
 
     doFirst {
         outAssetsDir.deleteRecursively()
@@ -105,8 +117,12 @@ val prepareNodeProject by tasks.registering(Exec::class) {
 android {
     namespace = "com.luker.app"
     compileSdk = 34
-    
+
     ndkVersion = "29.0.14206865"
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     defaultConfig {
         applicationId = "com.luker.app"
@@ -115,19 +131,44 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
 
-        externalNativeBuild {
-            cmake {
-                arguments += listOf("-DANDROID_STL=c++_shared")
+        if (!isLiteOnlyBuild) {
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf("-DANDROID_STL=c++_shared")
+                }
+            }
+        }
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        create("full") {
+            dimension = "edition"
+            isDefault = true
+            buildConfigField("boolean", "IS_LITE", "false")
+        }
+        create("lite") {
+            dimension = "edition"
+            applicationIdSuffix = ".lite"
+            buildConfigField("boolean", "IS_LITE", "true")
+            if (!isLiteOnlyBuild) {
+                externalNativeBuild {
+                    cmake {
+                        arguments += listOf("-DLUKER_LITE_BUILD=ON")
+                    }
+                }
             }
         }
     }
 
     splits {
         abi {
-            isEnable = true
-            reset()
-            include(*targetNodeAbis.toTypedArray())
-            isUniversalApk = true
+            isEnable = !isLiteOnlyBuild
+            if (!isLiteOnlyBuild) {
+                reset()
+                include(*targetNodeAbis.toTypedArray())
+                isUniversalApk = true
+            }
         }
     }
 
@@ -193,14 +234,19 @@ android {
 
     sourceSets {
         getByName("main") {
+            jniLibs.setSrcDirs(emptyList<Any>())
+        }
+        getByName("full") {
             assets.srcDir(generatedNodeProjectDir)
             jniLibs.srcDir("src/main/jniLibs")
         }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
+    if (!isLiteOnlyBuild) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+            }
         }
     }
 
@@ -218,17 +264,32 @@ android {
     }
 }
 
+androidComponents {
+    onVariants(selector().withFlavor("edition" to "lite")) { variant ->
+        variant.packaging.jniLibs.excludes.add("**/*.so")
+        variant.outputs.forEach { output ->
+            if (output.outputType == VariantOutputConfiguration.OutputType.ONE_OF_MANY) {
+                output.enabled.set(false)
+            }
+        }
+    }
+}
+
 tasks.configureEach {
     val taskName = name
-        val requestedTasks = gradle.startParameter.taskNames
-        val isUnitTestOnlyRun = requestedTasks.isNotEmpty() &&
-            requestedTasks.all { it.contains("UnitTest", ignoreCase = true) || it == "test" }
-        val requiresPreparedNodeProject =
-            !isUnitTestOnlyRun && (
-                (taskName.startsWith("merge") && taskName.endsWith("Assets") && !taskName.contains("UnitTest")) ||
-                taskName.startsWith("lintVitalAnalyze") ||
-                taskName.endsWith("LintVitalReportModel")
-            )
+    val isUnitTestOnlyRun = requestedNonOptionTasks.isNotEmpty() &&
+        requestedNonOptionTasks.all {
+            it.contains("UnitTest", ignoreCase = true) ||
+            it.substringAfterLast(':').equals("test", ignoreCase = true)
+        }
+    val requiresPreparedNodeProject =
+        !isLiteOnlyBuild &&
+        !isUnitTestOnlyRun &&
+        taskName.contains("Full", ignoreCase = true) && (
+            (taskName.startsWith("merge") && taskName.endsWith("Assets") && !taskName.contains("UnitTest")) ||
+            taskName.startsWith("lintVitalAnalyze") ||
+            taskName.endsWith("LintVitalReportModel")
+        )
     if (requiresPreparedNodeProject) {
         dependsOn(prepareNodeProject)
     }

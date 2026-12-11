@@ -62,7 +62,7 @@ object LukerCdpCollector {
         if (!startedFlag.compareAndSet(false, true)) return
         try {
             allowedOrigin = LukerExternalLinkPolicy.originOf(
-                LukerEndpointConfig.load(context).resolveBaseUrl(),
+                LukerEndpointConfig.load(context).resolveBaseUrlOrNull(),
             )
             cdpDir = File(context.filesDir, CDP_DIR_NAME).also { it.mkdirs() }
             val w = LukerCdpWriter(cdpDir, rotateLock).also { it.start() }

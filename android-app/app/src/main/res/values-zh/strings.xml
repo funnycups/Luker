@@ -2,7 +2,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (C) 2026 FunnyCups (https://github.com/funnycups) -->
 <resources>
-    <string name="app_name">Luker</string>
     <string name="loading_runtime">正在启动本地 Luker 服务…</string>
     <string name="loading_runtime_progress">正在准备本地 Luker 服务…（%1$d%%）</string>
     <string name="loading_webview">服务已启动，正在载入界面…</string>
@@ -33,6 +32,9 @@
     <string name="runtime_notification_endpoint">端点</string>
     <string name="runtime_notification_reload">刷新页面</string>
     <string name="runtime_notification_exit">退出应用</string>
+    <string name="remote_keepalive_notification_channel_name">Luker 后台连接保活</string>
+    <string name="remote_keepalive_notification_channel_description">在后台保持与远程 Luker 服务器的连接活跃</string>
+    <string name="remote_keepalive_notification_text">正在后台保持远程服务器连接</string>
     <string name="loading_custom_endpoint">正在连接端点：%1$s</string>
     <string name="endpoint_status_notification_channel_name">Luker 自定义端点</string>
     <string name="endpoint_status_notification_channel_description">在未启动本地服务时保留端点配置入口</string>
@@ -49,6 +51,14 @@
     <string name="endpoint_invalid_url">请输入有效的 http(s) 端点</string>
     <string name="endpoint_saved">已切换到端点：%1$s</string>
     <string name="endpoint_reset_default_done">已恢复默认本地端点</string>
+    <string name="endpoint_lite_dialog_title">连接远程 Luker 服务器</string>
+    <string name="endpoint_lite_dialog_current_unconfigured">当前：未配置</string>
+    <string name="endpoint_lite_dialog_message">Luker 轻量版不包含内置后端，请输入远程或局域网 http(s):// 服务地址。</string>
+    <string name="endpoint_lite_dialog_clear">清除已保存地址</string>
+    <string name="endpoint_lite_cleared">已清除已保存地址</string>
+    <string name="endpoint_lite_setup_message">欢迎使用 Luker 轻量版。\n请先配置远程或局域网 Luker 服务器地址以开始使用。</string>
+    <string name="endpoint_configure_button">配置服务器地址</string>
+    <string name="lite_local_runtime_unavailable">Luker 轻量版不包含内置本地后端。</string>
     <string name="endpoint_failure_title">无法加载端点</string>
     <string name="endpoint_failure_message">无法连接到 %1$s。是否切换端点？</string>
     <string name="endpoint_failure_switch">切换端点</string>

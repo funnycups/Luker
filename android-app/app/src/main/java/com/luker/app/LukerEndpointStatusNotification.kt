@@ -16,7 +16,8 @@ object LukerEndpointStatusNotification {
     private const val NOTIFICATION_ID = 1003
 
     fun sync(context: Context, selection: LukerEndpointConfig.Selection = LukerEndpointConfig.load(context)) {
-        if (selection.usesDefaultLocalRuntime || !notificationsEnabled(context)) {
+        val baseUrl = if (selection.hasConfiguredEndpoint) selection.resolveBaseUrlOrNull() else null
+        if (baseUrl.isNullOrBlank() || !notificationsEnabled(context)) {
             clear(context)
             return
         }
@@ -45,7 +46,7 @@ object LukerEndpointStatusNotification {
 
         val endpointText = context.getString(
             R.string.endpoint_status_notification_text,
-            selection.resolveBaseUrl(),
+            baseUrl,
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)

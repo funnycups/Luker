@@ -108,7 +108,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var contentRoot: View
     private lateinit var webView: WebView
     private lateinit var loadingOverlay: View
+    private lateinit var loadingProgress: View
     private lateinit var loadingText: TextView
+    private lateinit var configureEndpointButton: Button
     private lateinit var fullscreenContainer: FrameLayout
     private var endpointDialog: AlertDialog? = null
     private var endpointFailureDialog: AlertDialog? = null
@@ -306,8 +308,11 @@ class MainActivity : AppCompatActivity() {
         contentRoot = findViewById(android.R.id.content)
         webView = findViewById(R.id.lukerWebView)
         loadingOverlay = findViewById(R.id.loadingOverlay)
+        loadingProgress = findViewById(R.id.loadingProgress)
         loadingText = findViewById(R.id.loadingText)
+        configureEndpointButton = findViewById(R.id.configureEndpointButton)
         fullscreenContainer = findViewById(R.id.fullscreenContainer)
+        configureEndpointButton.setOnClickListener { showEndpointDialog() }
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -534,6 +539,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request == null || error == null) return
+                if (LukerEndpointConfig.load(applicationContext).needsEndpointSetup) return
                 if (LukerEndpointFailureClassifier.shouldShowForNetworkError(
                         error.errorCode,
                         error.description?.toString(),
@@ -550,6 +556,7 @@ class MainActivity : AppCompatActivity() {
                 errorResponse: WebResourceResponse?,
             ) {
                 if (request == null || errorResponse == null) return
+                if (LukerEndpointConfig.load(applicationContext).needsEndpointSetup) return
                 if (LukerEndpointFailureClassifier.shouldShowForHttpStatus(
                         errorResponse.statusCode,
                         request.isForMainFrame,
@@ -561,6 +568,10 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 recentHttpAuthAttempts.clear()
+                if (LukerEndpointConfig.load(applicationContext).needsEndpointSetup) {
+                    view?.clearHistory()
+                    return
+                }
                 installBlobDownloadBridge()
                 loadingOverlay.visibility = View.GONE
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1209,6 +1220,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun getEndpoint(): String {
+            val selection = LukerEndpointConfig.load(applicationContext)
+            return JSONObject()
+                .put("baseUrl", selection.resolveBaseUrlOrNull() ?: JSONObject.NULL)
+                .put("usesLocalRuntime", selection.usesDefaultLocalRuntime)
+                .put("isLiteBuild", selection.isLite)
+                .toString()
+        }
+
+        @JavascriptInterface
         fun openEndpointSettings() {
             runOnUiThread { showEndpointDialog() }
         }
@@ -1216,6 +1237,10 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun reloadWebView() {
             runOnUiThread {
+                if (LukerEndpointConfig.load(applicationContext).needsEndpointSetup) {
+                    bootstrapConfiguredEndpoint()
+                    return@runOnUiThread
+                }
                 if (this@MainActivity::webView.isInitialized) {
                     webView.reload()
                 }
@@ -1261,11 +1286,27 @@ class MainActivity : AppCompatActivity() {
     private var lastAppliedNavigationBarColor: Int? = null
 
     private fun applyBackgroundKeepAlive(enabled: Boolean) {
-        if (backgroundKeepAliveEnabled == enabled) return
+        if (backgroundKeepAliveEnabled == enabled) {
+            syncRemoteKeepAliveService()
+            return
+        }
         backgroundKeepAliveEnabled = enabled
+        syncRemoteKeepAliveService()
         if (!this::webView.isInitialized) return
         if (!enabled) {
             webView.removeCallbacks(forceWebViewVisibleRunnable)
+        }
+    }
+
+    private fun syncRemoteKeepAliveService() {
+        val selection = LukerEndpointConfig.load(applicationContext)
+        if (selection.usesDefaultLocalRuntime) {
+            return
+        }
+        if (selection.hasConfiguredEndpoint && backgroundKeepAliveEnabled) {
+            LukerRuntimeForegroundService.start(applicationContext, remoteMode = true)
+        } else {
+            LukerRuntimeForegroundService.stop(applicationContext)
         }
     }
 
@@ -1831,10 +1872,16 @@ class MainActivity : AppCompatActivity() {
             return null
         }
 
+        val webUrl = if (this::webView.isInitialized) {
+            webView.url?.takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }
+        } else {
+            null
+        }
         val baseUrl = sequenceOf(
-            if (this::webView.isInitialized) webView.url else null,
-            LukerEndpointConfig.load(applicationContext).resolveBaseUrl(),
-            LukerRuntimeManager.SERVER_URL,
+            webUrl,
+            LukerEndpointConfig.load(applicationContext).resolveBaseUrlOrNull(),
         ).firstOrNull { !it.isNullOrBlank() } ?: return null
 
         val resolved = runCatching { java.net.URI(baseUrl).resolve(trimmedUrl).toString() }.getOrNull() ?: return null
@@ -2244,7 +2291,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        return LukerRuntimeManager.isSameOriginUrl(targetUri)
+        val fallbackOrigin = LukerEndpointConfig.load(applicationContext).resolveBaseUrlOrNull()
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val fallbackScheme = fallbackOrigin?.scheme?.lowercase()
+        val fallbackHost = fallbackOrigin?.host
+        if (fallbackOrigin != null && fallbackScheme != null && fallbackHost != null &&
+            (fallbackScheme == "http" || fallbackScheme == "https")
+        ) {
+            val fallbackPort = effectivePort(fallbackScheme, fallbackOrigin.port)
+            return fallbackScheme == targetScheme &&
+                fallbackHost.equals(targetHost, ignoreCase = true) &&
+                fallbackPort == targetPort
+        }
+
+        return false
     }
 
     private fun effectivePort(scheme: String, port: Int): Int {
@@ -2509,7 +2569,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resolveAppOrigin(): String =
-        LukerExternalLinkPolicy.originOf(LukerEndpointConfig.load(applicationContext).resolveBaseUrl())
+        LukerExternalLinkPolicy.originOf(LukerEndpointConfig.load(applicationContext).resolveBaseUrlOrNull())
 
     private fun openInSystemBrowser(url: String?) {
         if (url.isNullOrBlank()) {
@@ -2739,19 +2799,42 @@ class MainActivity : AppCompatActivity() {
         endpointFailureDialogShown = false
         pendingEndpointFailureUrl = null
         val selection = LukerEndpointConfig.load(applicationContext)
-        LukerCdpCollector.updateAllowedOrigin(resolveAppOrigin())
         val bootstrapToken = bootstrapSequence.incrementAndGet()
         runtimeFailureDialogShown = false
-        loadingOverlay.visibility = View.VISIBLE
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         LukerEndpointStatusNotification.sync(applicationContext, selection)
 
-        if (!selection.usesDefaultLocalRuntime) {
-            val baseUrl = selection.resolveBaseUrl()
+        if (selection.needsEndpointSetup) {
+            backgroundKeepAliveEnabled = false
+            webView.removeCallbacks(forceWebViewVisibleRunnable)
             LukerRuntimeForegroundService.stop(applicationContext)
+            LukerCdpCollector.updateAllowedOrigin("")
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            webView.stopLoading()
+            webView.loadUrl("about:blank")
+            webView.clearHistory()
+            loadingOverlay.visibility = View.VISIBLE
+            loadingProgress.visibility = View.GONE
+            loadingText.setText(R.string.endpoint_lite_setup_message)
+            configureEndpointButton.visibility = View.VISIBLE
+            return
+        }
+
+        LukerCdpCollector.updateAllowedOrigin(resolveAppOrigin())
+        loadingOverlay.visibility = View.VISIBLE
+        loadingProgress.visibility = View.VISIBLE
+        configureEndpointButton.visibility = View.GONE
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        if (!selection.usesDefaultLocalRuntime) {
+            val baseUrl = selection.resolveBaseUrlOrNull() ?: return
+            syncRemoteKeepAliveService()
             loadingText.text = getString(R.string.loading_custom_endpoint, baseUrl)
             webView.stopLoading()
             webView.loadUrl(baseUrl)
+            return
+        }
+
+        if (BuildConfig.IS_LITE) {
             return
         }
 
@@ -2846,7 +2929,7 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
-            if (!LukerRuntimeManager.isNodeProcessRunning()) {
+            if (!LukerRuntimeManager.isNodeRunningSafe()) {
                 val diagnostics = LukerRuntimeManager.collectDiagnostics(applicationContext)
                 Log.e(tag, "Node runtime stopped before server became ready.\n$diagnostics")
                 reportRuntimeFailure(getString(R.string.runtime_failure_reason_node_exited), diagnostics)
@@ -2873,7 +2956,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val selection = LukerEndpointConfig.load(applicationContext)
-        if (!selection.usesDefaultLocalRuntime) {
+        if (selection.needsEndpointSetup) {
             window.decorView.post { showEndpointDialog() }
         }
     }
@@ -2886,6 +2969,10 @@ class MainActivity : AppCompatActivity() {
             }
             ACTION_RELOAD_WEBVIEW -> {
                 intent.action = null
+                if (LukerEndpointConfig.load(applicationContext).needsEndpointSetup) {
+                    bootstrapConfiguredEndpoint()
+                    return
+                }
                 if (this::webView.isInitialized) {
                     webView.reload()
                 }
@@ -2908,14 +2995,25 @@ class MainActivity : AppCompatActivity() {
         val descriptionView = TextView(this).apply {
             text = buildString {
                 append(
-                    if (selection.usesDefaultLocalRuntime) {
-                        getString(R.string.endpoint_dialog_current_default)
-                    } else {
-                        getString(R.string.endpoint_dialog_current_custom, selection.resolveBaseUrl())
+                    when {
+                        selection.hasConfiguredEndpoint ->
+                            getString(R.string.endpoint_dialog_current_custom, selection.resolveBaseUrl())
+                        selection.isLite ->
+                            getString(R.string.endpoint_lite_dialog_current_unconfigured)
+                        else ->
+                            getString(R.string.endpoint_dialog_current_default)
                     },
                 )
                 append("\n\n")
-                append(getString(R.string.endpoint_dialog_message))
+                append(
+                    getString(
+                        if (selection.isLite) {
+                            R.string.endpoint_lite_dialog_message
+                        } else {
+                            R.string.endpoint_dialog_message
+                        },
+                    ),
+                )
             }
         }
         val inputView = EditText(this).apply {
@@ -2934,13 +3032,30 @@ class MainActivity : AppCompatActivity() {
             ),
         )
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(R.string.endpoint_dialog_title)
+        val builder = AlertDialog.Builder(this)
+            .setTitle(
+                if (selection.isLite) {
+                    R.string.endpoint_lite_dialog_title
+                } else {
+                    R.string.endpoint_dialog_title
+                },
+            )
             .setView(container)
             .setPositiveButton(R.string.endpoint_dialog_save, null)
-            .setNeutralButton(R.string.endpoint_dialog_reset_default, null)
             .setNegativeButton(R.string.endpoint_dialog_continue, null)
-            .create()
+
+        if (!selection.isLite || selection.hasConfiguredEndpoint) {
+            builder.setNeutralButton(
+                if (selection.isLite) {
+                    R.string.endpoint_lite_dialog_clear
+                } else {
+                    R.string.endpoint_dialog_reset_default
+                },
+                null,
+            )
+        }
+
+        val dialog = builder.create()
 
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -2950,6 +3065,7 @@ class MainActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
                 LukerEndpointConfig.saveCustom(applicationContext, normalizedEndpoint)
+                backgroundKeepAliveEnabled = false
                 Toast.makeText(
                     this,
                     getString(R.string.endpoint_saved, normalizedEndpoint),
@@ -2959,13 +3075,24 @@ class MainActivity : AppCompatActivity() {
                 dialog.dismiss()
                 bootstrapConfiguredEndpoint()
             }
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                LukerEndpointConfig.resetToDefault(applicationContext)
-                Toast.makeText(
-                    this,
-                    getString(R.string.endpoint_reset_default_done),
-                    Toast.LENGTH_SHORT,
-                ).show()
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+                if (selection.isLite) {
+                    LukerEndpointConfig.clear(applicationContext)
+                    backgroundKeepAliveEnabled = false
+                    Toast.makeText(
+                        this,
+                        getString(R.string.endpoint_lite_cleared),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    applyBackgroundKeepAlive(false)
+                    LukerEndpointConfig.resetToDefault(applicationContext)
+                    Toast.makeText(
+                        this,
+                        getString(R.string.endpoint_reset_default_done),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
                 pendingEndpointFailureUrl = null
                 dialog.dismiss()
                 bootstrapConfiguredEndpoint()
@@ -2994,7 +3121,8 @@ class MainActivity : AppCompatActivity() {
         if (isFinishing || isDestroyed) {
             return
         }
-        if (LukerEndpointConfig.load(applicationContext).usesDefaultLocalRuntime) {
+        val selection = LukerEndpointConfig.load(applicationContext)
+        if (!selection.hasConfiguredEndpoint) {
             return
         }
         if (endpointDialog?.isShowing == true) {
@@ -3074,8 +3202,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         return buildString {
+            val selection = LukerEndpointConfig.load(applicationContext)
+            append("flavor=").append(if (BuildConfig.IS_LITE) "lite" else "full").append('\n')
             append("reason=").append(reason).append('\n')
-            append("server=").append(LukerEndpointConfig.load(applicationContext).resolveBaseUrl()).append('\n')
+            append("server=").append(selection.resolveBaseUrlOrNull() ?: "<unconfigured>").append('\n')
             append("device=").append(android.os.Build.MANUFACTURER)
                 .append(' ')
                 .append(android.os.Build.MODEL)
@@ -3194,6 +3324,9 @@ class MainActivity : AppCompatActivity() {
             webView.removeCallbacks(forceWebViewVisibleRunnable)
         }
         backgroundKeepAliveEnabled = false
+        if (isFinishing && !LukerEndpointConfig.load(applicationContext).usesDefaultLocalRuntime) {
+            LukerRuntimeForegroundService.stop(applicationContext)
+        }
         endpointDialog?.dismiss()
         endpointDialog = null
         popupDialog?.dismiss()

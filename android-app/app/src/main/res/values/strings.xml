@@ -2,7 +2,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (C) 2026 FunnyCups (https://github.com/funnycups) -->
 <resources>
-    <string name="app_name">Luker</string>
     <string name="loading_runtime">Starting local Luker service...</string>
     <string name="loading_runtime_progress">Preparing local Luker service… (%1$d%%)</string>
     <string name="loading_webview">Service is ready. Loading interface...</string>
@@ -33,6 +32,9 @@
     <string name="runtime_notification_endpoint">Endpoint</string>
     <string name="runtime_notification_reload">Reload</string>
     <string name="runtime_notification_exit">Exit App</string>
+    <string name="remote_keepalive_notification_channel_name">Luker Background Connection</string>
+    <string name="remote_keepalive_notification_channel_description">Keep the connection to the remote Luker server active in the background</string>
+    <string name="remote_keepalive_notification_text">Keeping remote server connection active</string>
     <string name="loading_custom_endpoint">Connecting to endpoint: %1$s</string>
     <string name="endpoint_status_notification_channel_name">Luker Custom Endpoint</string>
     <string name="endpoint_status_notification_channel_description">Keep endpoint configuration entry available when the local service is not running</string>
@@ -49,6 +51,14 @@
     <string name="endpoint_invalid_url">Please enter a valid http(s) endpoint</string>
     <string name="endpoint_saved">Switched to endpoint: %1$s</string>
     <string name="endpoint_reset_default_done">Restored the default local endpoint</string>
+    <string name="endpoint_lite_dialog_title">Connect to Remote Luker Server</string>
+    <string name="endpoint_lite_dialog_current_unconfigured">Current: not configured</string>
+    <string name="endpoint_lite_dialog_message">Luker Lite is a lightweight remote client without an embedded local backend. Enter your remote or LAN http(s):// Luker server URL.</string>
+    <string name="endpoint_lite_dialog_clear">Clear Saved Endpoint</string>
+    <string name="endpoint_lite_cleared">Saved endpoint cleared</string>
+    <string name="endpoint_lite_setup_message">Welcome to Luker Lite.\nConfigure your remote or LAN Luker server URL to get started.</string>
+    <string name="endpoint_configure_button">Configure Server Endpoint</string>
+    <string name="lite_local_runtime_unavailable">Luker Lite does not include an embedded local backend.</string>
     <string name="endpoint_failure_title">Unable to Load Endpoint</string>
     <string name="endpoint_failure_message">Could not connect to %1$s. Switch endpoint?</string>
     <string name="endpoint_failure_switch">Switch Endpoint</string>

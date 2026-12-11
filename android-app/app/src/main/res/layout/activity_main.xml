@@ -20,6 +20,7 @@
         android:padding="24dp">
 
         <ProgressBar
+            android:id="@+id/loadingProgress"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content" />
 
@@ -28,9 +29,18 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
+            android:gravity="center"
             android:text="@string/loading_runtime"
             android:textColor="#FFFFFF"
             android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/configureEndpointButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="@string/endpoint_configure_button"
+            android:visibility="gone" />
     </LinearLayout>
 
     <FrameLayout

@@ -14,6 +14,15 @@ on:
         options:
           - debug
           - release
+      flavor:
+        description: App flavor to build (full, lite, or both)
+        required: false
+        default: both
+        type: choice
+        options:
+          - both
+          - full
+          - lite
   push:
     branches:
       - "**"
@@ -49,7 +58,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
-          cache: "npm"
+          cache: ${{ (github.event.inputs.flavor || 'both') != 'lite' && 'npm' || '' }}
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -65,7 +74,7 @@ jobs:
         run: echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android-app/release.keystore
 
       - name: Build debug APK
-        run: bash android-app/scripts/build-android-apk.sh debug
+        run: bash android-app/scripts/build-android-apk.sh debug --flavor "${{ github.event.inputs.flavor || 'both' }}"
         env:
           ANDROID_KEYSTORE_FILE: ${{ env.ANDROID_KEYSTORE_BASE64 != '' && format('{0}/android-app/release.keystore', github.workspace) || '' }}
 
@@ -73,7 +82,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: luker-android-debug-apk-${{ github.sha }}
-          path: android-app/app/build/outputs/apk/debug/*.apk
+          path: android-app/dist/*.apk
+          if-no-files-found: error
 
   build-release-apk:
     if: >
@@ -88,7 +98,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
-          cache: "npm"
+          cache: ${{ (github.event.inputs.flavor || 'both') != 'lite' && 'npm' || '' }}
 
       - name: Validate tag matches app version
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
@@ -120,7 +130,7 @@ jobs:
         run: echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android-app/release.keystore
 
       - name: Build signed release APK
-        run: bash android-app/scripts/build-android-apk.sh release
+        run: bash android-app/scripts/build-android-apk.sh release --flavor "${{ github.event.inputs.flavor || 'both' }}"
         env:
           ANDROID_KEYSTORE_FILE: ${{ github.workspace }}/android-app/release.keystore
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -131,14 +141,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: luker-android-release-apk-${{ github.sha }}
-          path: android-app/app/build/outputs/apk/release/*.apk
+          path: android-app/dist/*.apk
+          if-no-files-found: error
 
       - name: Extract release notes from changelog
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         run: bash .github/scripts/release-notes.sh "${GITHUB_REF_NAME}" > release-notes.md
 
-      - name: Publish release assets
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+      - name: Publish Full release assets
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && (github.event.inputs.flavor || 'both') != 'lite'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
@@ -146,4 +157,15 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           body_path: release-notes.md
           files: |
-            android-app/app/build/outputs/apk/release/*.apk
+            android-app/dist/app-*-release.apk
+
+      - name: Publish Lite release assets
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && (github.event.inputs.flavor || 'both') != 'full'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: release-notes.md
+          files: |
+            android-app/dist/Luker-*-android-lite.apk

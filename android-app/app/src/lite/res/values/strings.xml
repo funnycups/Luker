@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 FunnyCups (https://github.com/funnycups) -->
+<resources>
+    <string name="app_name">Luker Lite</string>
+    <string name="runtime_notification_title">Luker Lite</string>
+    <string name="message_notification_default_title">Luker Lite</string>
+    <string name="endpoint_status_notification_channel_name">Luker Lite Server Endpoint</string>
+    <string name="endpoint_status_notification_channel_description">Keep remote server endpoint entry available in notifications</string>
+    <string name="endpoint_status_notification_title">Luker Lite Server Endpoint</string>
+    <string name="endpoint_status_notification_text">Connected to: %1$s. Tap to edit or clear the endpoint.</string>
+    <string name="debug_export_share_subject">Luker Lite diagnostics bundle</string>
+</resources>

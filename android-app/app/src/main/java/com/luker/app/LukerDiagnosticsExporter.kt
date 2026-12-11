@@ -59,9 +59,11 @@ object LukerDiagnosticsExporter {
         ZipOutputStream(FileOutputStream(zipFile).buffered()).use { zip ->
             writeEntry(zip, "summary.txt", summary.toByteArray(Charsets.UTF_8))
 
-            val bootstrapLog = LukerRuntimeManager.bootstrapLogFile(context)
-            if (bootstrapLog.isFile) {
-                writeFileEntry(zip, "bootstrap.log", bootstrapLog, tail = MAX_BOOTSTRAP_LOG_BYTES)
+            if (!BuildConfig.IS_LITE) {
+                val bootstrapLog = LukerRuntimeManager.bootstrapLogFile(context)
+                if (bootstrapLog.isFile) {
+                    writeFileEntry(zip, "bootstrap.log", bootstrapLog, tail = MAX_BOOTSTRAP_LOG_BYTES)
+                }
             }
 
             for (file in collectCrashReportsFromFilesDir(context)) {
@@ -74,12 +76,14 @@ object LukerDiagnosticsExporter {
                 writeEntry(zip, "crashes/exit-history.txt", exitHistory.toByteArray(Charsets.UTF_8))
             }
 
-            for (file in LukerRuntimeManager.listNodeDiagnosticArtifacts(context)) {
-                writeFileEntry(zip, "node/${file.name}", file)
-            }
+            if (!BuildConfig.IS_LITE) {
+                for (file in LukerRuntimeManager.listNodeDiagnosticArtifacts(context)) {
+                    writeFileEntry(zip, "node/${file.name}", file)
+                }
 
-            fetchLocalNodeMemoryJson()?.let { memoryJson ->
-                writeEntry(zip, "node/memory.json", memoryJson)
+                fetchLocalNodeMemoryJson()?.let { memoryJson ->
+                    writeEntry(zip, "node/memory.json", memoryJson)
+                }
             }
 
             val trail = runCatching { LukerDebugTrail.readPersisted() }.getOrDefault("")
@@ -107,20 +111,22 @@ object LukerDiagnosticsExporter {
                 }
         }
 
+        val appLabel = if (BuildConfig.IS_LITE) "Luker Lite" else "Luker"
         val authority = context.packageName + FILE_PROVIDER_AUTHORITY_SUFFIX
         val shareUri = FileProvider.getUriForFile(context, authority, zipFile)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/zip"
             putExtra(Intent.EXTRA_STREAM, shareUri)
-            putExtra(Intent.EXTRA_SUBJECT, "Luker diagnostics ($timestamp)")
+            putExtra(Intent.EXTRA_SUBJECT, "$appLabel diagnostics ($timestamp)")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         return ExportResult(zip = zipFile, shareUri = shareUri, intent = intent)
     }
 
-    private fun buildSummary(context: Context): String {
+    internal fun buildSummary(context: Context): String {
+        val appLabel = if (BuildConfig.IS_LITE) "Luker Lite" else "Luker"
         val sb = StringBuilder()
-        sb.append("Luker diagnostics bundle\n")
+        sb.append("$appLabel diagnostics bundle\n")
         sb.append("generatedAt=").append(
             SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
         ).append('\n')
@@ -128,6 +134,16 @@ object LukerDiagnosticsExporter {
         sb.append("android=").append(Build.VERSION.RELEASE)
             .append(" (sdk=").append(Build.VERSION.SDK_INT).append(")\n")
         sb.append("package=").append(context.packageName).append('\n')
+        val selection = LukerEndpointConfig.load(context)
+        val flavor = if (BuildConfig.IS_LITE) "lite" else "full"
+        val endpointMode = when {
+            BuildConfig.IS_LITE -> if (selection.hasConfiguredEndpoint) "custom" else "unconfigured"
+            selection.usesDefaultLocalRuntime -> "local"
+            else -> "custom"
+        }
+        sb.append("flavor=").append(flavor).append('\n')
+        sb.append("endpointMode=").append(endpointMode).append('\n')
+        sb.append("endpoint=").append(selection.resolveBaseUrlOrNull() ?: "<unconfigured>").append('\n')
         runCatching {
             val pkg = context.packageManager.getPackageInfo(context.packageName, 0)
             sb.append("versionName=").append(pkg.versionName ?: "<unknown>")
@@ -203,6 +219,9 @@ object LukerDiagnosticsExporter {
     }
 
     private fun fetchLocalNodeMemoryJson(): ByteArray? {
+        if (BuildConfig.IS_LITE || !LukerRuntimeManager.isNodeRunningSafe()) {
+            return null
+        }
         return runCatching {
             val conn = (URL("${LukerRuntimeManager.SERVER_URL}/api/debug/capture/memory").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"

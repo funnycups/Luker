@@ -24,30 +24,46 @@ class LukerRuntimeForegroundService : Service() {
             exitProcess(0)
         }
 
-        ensureChannel()
+        val remoteMode = BuildConfig.IS_LITE || (intent?.getBooleanExtra(EXTRA_REMOTE_MODE, false) == true)
+        ensureChannel(remoteMode)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
-                buildNotification(),
+                buildNotification(remoteMode),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
             )
         } else {
-            startForeground(NOTIFICATION_ID, buildNotification())
+            startForeground(NOTIFICATION_ID, buildNotification(remoteMode))
         }
-        return START_STICKY
+        return if (remoteMode) START_NOT_STICKY else START_STICKY
     }
 
-    private fun ensureChannel() {
+    private fun ensureChannel(remoteMode: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             return
         }
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channelId = if (remoteMode) REMOTE_CHANNEL_ID else CHANNEL_ID
+        val channelName = getString(
+            if (remoteMode) {
+                R.string.remote_keepalive_notification_channel_name
+            } else {
+                R.string.runtime_notification_channel_name
+            },
+        )
+        val channelDescription = getString(
+            if (remoteMode) {
+                R.string.remote_keepalive_notification_channel_description
+            } else {
+                R.string.runtime_notification_channel_description
+            },
+        )
         val channel = NotificationChannel(
-            CHANNEL_ID,
-            getString(R.string.runtime_notification_channel_name),
+            channelId,
+            channelName,
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = getString(R.string.runtime_notification_channel_description)
+            description = channelDescription
             setShowBadge(false)
             enableVibration(false)
             enableLights(false)
@@ -56,7 +72,7 @@ class LukerRuntimeForegroundService : Service() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(remoteMode: Boolean): Notification {
         val contentIntent = PendingIntent.getActivity(
             this,
             0,
@@ -94,10 +110,19 @@ class LukerRuntimeForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val channelId = if (remoteMode) REMOTE_CHANNEL_ID else CHANNEL_ID
+        val contentText = getString(
+            if (remoteMode) {
+                R.string.remote_keepalive_notification_text
+            } else {
+                R.string.runtime_notification_text
+            },
+        )
+
+        return NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_notification_runtime)
             .setContentTitle(getString(R.string.runtime_notification_title))
-            .setContentText(getString(R.string.runtime_notification_text))
+            .setContentText(contentText)
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -123,11 +148,17 @@ class LukerRuntimeForegroundService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "luker_runtime"
+        private const val REMOTE_CHANNEL_ID = "luker_remote_keep_alive"
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_EXIT_APP = "com.luker.app.action.EXIT_APP"
+        private const val EXTRA_REMOTE_MODE = "com.luker.app.extra.REMOTE_MODE"
 
-        fun start(context: Context) {
-            val intent = Intent(context, LukerRuntimeForegroundService::class.java)
+        @JvmOverloads
+        fun start(context: Context, remoteMode: Boolean = false) {
+            val effectiveRemoteMode = remoteMode || BuildConfig.IS_LITE
+            val intent = Intent(context, LukerRuntimeForegroundService::class.java).apply {
+                putExtra(EXTRA_REMOTE_MODE, effectiveRemoteMode)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {

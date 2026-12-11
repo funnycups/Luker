@@ -2,7 +2,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (C) 2026 FunnyCups (https://github.com/funnycups) -->
 <resources>
-    <string name="app_name">Luker</string>
     <string name="loading_runtime">正在啟動本地 Luker 服務…</string>
     <string name="loading_runtime_progress">正在準備本地 Luker 服務…（%1$d%%）</string>
     <string name="loading_webview">服務已啟動，正在載入介面…</string>
@@ -33,6 +32,9 @@
     <string name="runtime_notification_endpoint">端點</string>
     <string name="runtime_notification_reload">重新整理頁面</string>
     <string name="runtime_notification_exit">退出應用程式</string>
+    <string name="remote_keepalive_notification_channel_name">Luker 背景連線保活</string>
+    <string name="remote_keepalive_notification_channel_description">在背景保持與遠端 Luker 伺服器的連線活躍</string>
+    <string name="remote_keepalive_notification_text">正在背景保持遠端伺服器連線</string>
     <string name="loading_custom_endpoint">正在連線到端點：%1$s</string>
     <string name="endpoint_status_notification_channel_name">Luker 自訂端點</string>
     <string name="endpoint_status_notification_channel_description">在未啟動本地服務時保留端點設定入口</string>
@@ -49,6 +51,14 @@
     <string name="endpoint_invalid_url">請輸入有效的 http(s) 端點</string>
     <string name="endpoint_saved">已切換到端點：%1$s</string>
     <string name="endpoint_reset_default_done">已恢復預設本地端點</string>
+    <string name="endpoint_lite_dialog_title">連線遠端 Luker 伺服器</string>
+    <string name="endpoint_lite_dialog_current_unconfigured">目前：未設定</string>
+    <string name="endpoint_lite_dialog_message">Luker 輕量版不包含內建後端，請輸入遠端或區域網路 http(s):// 服務位址。</string>
+    <string name="endpoint_lite_dialog_clear">清除已儲存位址</string>
+    <string name="endpoint_lite_cleared">已清除已儲存位址</string>
+    <string name="endpoint_lite_setup_message">歡迎使用 Luker 輕量版。\n請先設定遠端或區域網路 Luker 伺服器位址以開始使用。</string>
+    <string name="endpoint_configure_button">設定伺服器位址</string>
+    <string name="lite_local_runtime_unavailable">Luker 輕量版不包含內建本地後端。</string>
     <string name="endpoint_failure_title">無法載入端點</string>
     <string name="endpoint_failure_message">無法連線到 %1$s。是否切換端點？</string>
     <string name="endpoint_failure_switch">切換端點</string>
