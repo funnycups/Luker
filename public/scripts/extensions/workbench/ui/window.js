@@ -20,6 +20,7 @@ import {
     clampBox,
     maxBox,
     isCompactWidth,
+    COMPACT_QUERY,
     parseSavedBox,
     normalizePillAnchor,
     resolvePillCoords,
@@ -87,6 +88,21 @@ export function createWindow({
     let pillHoverOrFocus = false;
     let pillDragging = false;
     let suppressClickUntil = 0;
+    let destroyed = false;
+    let pillRaf = 0;
+
+    function syncViewportSize() {
+        const vv = globalThis.visualViewport;
+        const vvW = Number(vv?.width);
+        const vvH = Number(vv?.height);
+        const inW = Number(globalThis.innerWidth);
+        const inH = Number(globalThis.innerHeight);
+        const nextW = Math.round(Number.isFinite(vvW) && vvW > 0 ? vvW : (Number.isFinite(inW) && inW > 0 ? inW : vw));
+        const nextH = Math.round(Number.isFinite(vvH) && vvH > 0 ? vvH : (Number.isFinite(inH) && inH > 0 ? inH : vh));
+        if (nextW > 0) vw = nextW;
+        if (nextH > 0) vh = nextH;
+    }
+    syncViewportSize();
 
     const backLabel = h('span', { class: 'wb-back-label' });
     const backBtn = h('button', {
@@ -253,7 +269,7 @@ export function createWindow({
     }
 
     function placePill() {
-        if (pillDragging) return;
+        if (destroyed || pillDragging) return;
         const size = pill.hidden
             ? { width: 120, height: 42 }
             : { width: pill.offsetWidth || 120, height: pill.offsetHeight || 42 };
@@ -267,7 +283,12 @@ export function createWindow({
     }
 
     function apply({ keepVisibleForExit = false } = {}) {
+        if (destroyed) return;
+        const prevCompact = compact;
         compact = isCompactWidth(vw);
+        if (prevCompact !== compact) {
+            cancelActiveGestures();
+        }
         win.classList.toggle('is-max', maximised);
         clear(maxBtn);
         put(maxBtn, icon(maximised ? 'restore' : 'max'));
@@ -386,6 +407,8 @@ export function createWindow({
 
         const abort = () => {
             cleanup();
+            if (pill.hasPointerCapture?.(pointerId)) pill.releasePointerCapture?.(pointerId);
+            suppressClickUntil = 0;
             placePill();
             scheduleIdleHide();
         };
@@ -561,8 +584,10 @@ export function createWindow({
     }
 
     // ----- Mobile Bottom Sheet top grab handle: drag to resize or swipe down to dismiss -----
+    let cancelSheetResize = null;
     sheetHandle.addEventListener('pointerdown', (event) => {
         if (event.pointerType === 'mouse' && event.button !== 0) return;
+        cancelSheetResize?.();
         event.preventDefault();
         const pointerId = event.pointerId;
         const cur = renderedBox();
@@ -587,6 +612,13 @@ export function createWindow({
             syncLayoutClasses(mobileBox);
         };
 
+        const cleanup = () => {
+            sheetHandle.removeEventListener('pointermove', move);
+            sheetHandle.removeEventListener('pointerup', end);
+            sheetHandle.removeEventListener('pointercancel', end);
+            if (cancelSheetResize === abort) cancelSheetResize = null;
+        };
+
         const move = (e) => {
             if (e.pointerId !== pointerId) return;
             const dy = e.clientY - startY;
@@ -598,9 +630,7 @@ export function createWindow({
 
         const end = (e) => {
             if (e.pointerId !== pointerId) return;
-            sheetHandle.removeEventListener('pointermove', move);
-            sheetHandle.removeEventListener('pointerup', end);
-            sheetHandle.removeEventListener('pointercancel', end);
+            cleanup();
             flushResize();
             win.classList.remove('is-dragging');
             win.style.transform = '';
@@ -611,19 +641,32 @@ export function createWindow({
             }
         };
 
+        const abort = () => {
+            cleanup();
+            flushResize();
+            if (sheetHandle.hasPointerCapture?.(pointerId)) sheetHandle.releasePointerCapture?.(pointerId);
+            win.classList.remove('is-dragging');
+            win.style.transform = '';
+            if (moved) persist();
+        };
+
+        cancelSheetResize = abort;
         sheetHandle.addEventListener('pointermove', move);
         sheetHandle.addEventListener('pointerup', end);
         sheetHandle.addEventListener('pointercancel', end);
     });
 
     // ----- Bottom-edge vertical resize (rAF-batched, flushes synchronously on end) -----
+    let cancelBottomResize = null;
     bottomGrip.addEventListener('pointerdown', (event) => {
         if ((event.pointerType === 'mouse' && event.button !== 0) || maximised) return;
+        cancelBottomResize?.();
         event.preventDefault();
+        const pointerId = event.pointerId;
         const isMobile = compact;
         const cur = renderedBox();
         const start = { y: event.clientY, top: cur.top, height: cur.height };
-        bottomGrip.setPointerCapture?.(event.pointerId);
+        bottomGrip.setPointerCapture?.(pointerId);
         win.classList.add('is-dragging');
 
         const applyBottomResize = (clientY) => {
@@ -640,31 +683,49 @@ export function createWindow({
             }
         };
 
-        const move = (e) => {
-            const y = e.clientY;
-            scheduleResize(() => applyBottomResize(y));
-        };
-        const end = () => {
+        const cleanup = () => {
             bottomGrip.removeEventListener('pointermove', move);
             bottomGrip.removeEventListener('pointerup', end);
             bottomGrip.removeEventListener('pointercancel', end);
+            if (cancelBottomResize === abort) cancelBottomResize = null;
+        };
+
+        const move = (e) => {
+            if (e.pointerId !== pointerId) return;
+            const y = e.clientY;
+            scheduleResize(() => applyBottomResize(y));
+        };
+        const end = (e) => {
+            if (e.pointerId !== pointerId) return;
+            cleanup();
             flushResize();
             win.classList.remove('is-dragging');
             persist();
         };
+        const abort = () => {
+            cleanup();
+            flushResize();
+            if (bottomGrip.hasPointerCapture?.(pointerId)) bottomGrip.releasePointerCapture?.(pointerId);
+            win.classList.remove('is-dragging');
+            persist();
+        };
+        cancelBottomResize = abort;
         bottomGrip.addEventListener('pointermove', move);
         bottomGrip.addEventListener('pointerup', end);
         bottomGrip.addEventListener('pointercancel', end);
     });
 
     // ----- Resize (bottom-right grip, rAF-batched) -----
+    let cancelCornerResize = null;
     grip.addEventListener('pointerdown', (event) => {
         if ((event.pointerType === 'mouse' && event.button !== 0) || maximised) return;
+        cancelCornerResize?.();
         event.preventDefault();
+        const pointerId = event.pointerId;
         const isMobile = compact;
         const cur = renderedBox();
         const start = { x: event.clientX, y: event.clientY, left: cur.left, top: cur.top, width: cur.width, height: cur.height };
-        grip.setPointerCapture?.(event.pointerId);
+        grip.setPointerCapture?.(pointerId);
         win.classList.add('is-dragging');
 
         const applyCornerResize = (clientX, clientY) => {
@@ -684,31 +745,75 @@ export function createWindow({
             }
         };
 
+        const cleanup = () => {
+            grip.removeEventListener('pointermove', move);
+            grip.removeEventListener('pointerup', end);
+            grip.removeEventListener('pointercancel', end);
+            if (cancelCornerResize === abort) cancelCornerResize = null;
+        };
+
         const move = (e) => {
+            if (e.pointerId !== pointerId) return;
             const x = e.clientX;
             const y = e.clientY;
             scheduleResize(() => applyCornerResize(x, y));
         };
-        const end = () => {
-            grip.removeEventListener('pointermove', move);
-            grip.removeEventListener('pointerup', end);
-            grip.removeEventListener('pointercancel', end);
+        const end = (e) => {
+            if (e.pointerId !== pointerId) return;
+            cleanup();
             flushResize();
             win.classList.remove('is-dragging');
             persist();
         };
+        const abort = () => {
+            cleanup();
+            flushResize();
+            if (grip.hasPointerCapture?.(pointerId)) grip.releasePointerCapture?.(pointerId);
+            win.classList.remove('is-dragging');
+            persist();
+        };
+        cancelCornerResize = abort;
         grip.addEventListener('pointermove', move);
         grip.addEventListener('pointerup', end);
         grip.addEventListener('pointercancel', end);
     });
 
+    function cancelActiveGestures() {
+        cancelBarDrag?.();
+        cancelPillDrag?.();
+        cancelSheetResize?.();
+        cancelBottomResize?.();
+        cancelCornerResize?.();
+    }
+
+    const onViewportChange = () => {
+        if (destroyed) return;
+        syncViewportSize();
+        apply();
+    };
+    const compactMql = typeof globalThis.matchMedia === 'function'
+        ? globalThis.matchMedia(COMPACT_QUERY)
+        : null;
+    globalThis.addEventListener?.('resize', onViewportChange);
+    if (compactMql) {
+        if (typeof compactMql.addEventListener === 'function') {
+            compactMql.addEventListener('change', onViewportChange);
+        } else if (typeof compactMql.addListener === 'function') {
+            compactMql.addListener(onViewportChange);
+        }
+    }
+
     // The layer covers the visible viewport (iOS-safe); the window is
     // positioned inside it in px.
     const fit = fitToViewport(layer, {
         layout: (w, hgt) => {
-            vw = w;
-            vh = hgt;
-            queueMicrotask(() => apply());
+            if (destroyed) return false;
+            if (Number.isFinite(w) && w > 0) vw = w;
+            if (Number.isFinite(hgt) && hgt > 0) vh = hgt;
+            syncViewportSize();
+            queueMicrotask(() => {
+                if (!destroyed) apply();
+            });
             return null;
         },
     });
@@ -880,9 +985,14 @@ export function createWindow({
         },
         /** Pill content when collapsed (nodes). */
         setPill(...nodes) {
+            if (destroyed) return;
             clear(pill);
             put(pill, h('span', { class: 'wb-mark', 'aria-hidden': 'true' }, icon('mark', { size: 15 })), ...nodes);
-            globalThis.requestAnimationFrame?.(placePill);
+            if (pillRaf) globalThis.cancelAnimationFrame?.(pillRaf);
+            pillRaf = globalThis.requestAnimationFrame?.(() => {
+                pillRaf = 0;
+                if (!destroyed) placePill();
+            }) || 0;
         },
         setMaximised(next) {
             maximised = Boolean(next);
@@ -918,19 +1028,32 @@ export function createWindow({
         paintTheme,
         focus: () => win.focus({ preventScroll: true }),
         destroy() {
-            cancelBarDrag?.();
-            cancelPillDrag?.();
+            if (destroyed) return;
+            destroyed = true;
+            cancelActiveGestures();
             cancelAnimations();
             clearIdleTimer();
             if (snapTimer) {
                 clearTimeout(snapTimer);
                 snapTimer = 0;
             }
+            if (pillRaf) {
+                globalThis.cancelAnimationFrame?.(pillRaf);
+                pillRaf = 0;
+            }
             if (resizeRaf) {
                 globalThis.cancelAnimationFrame?.(resizeRaf);
                 resizeRaf = 0;
             }
             pendingResizeFn = null;
+            globalThis.removeEventListener?.('resize', onViewportChange);
+            if (compactMql) {
+                if (typeof compactMql.removeEventListener === 'function') {
+                    compactMql.removeEventListener('change', onViewportChange);
+                } else if (typeof compactMql.removeListener === 'function') {
+                    compactMql.removeListener(onViewportChange);
+                }
+            }
             layer.removeEventListener('keydown', shieldKeys);
             layer.removeEventListener('keyup', shieldKeys);
             layer.removeEventListener('keypress', shieldKeys);

@@ -74,10 +74,25 @@ final class LukerBridge: NSObject {
             forMainFrameOnly: true
         ))
         userContentController.addUserScript(WKUserScript(
+            source: Self.viewportSyncScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+        userContentController.addUserScript(WKUserScript(
             source: Self.consoleScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         ))
+    }
+
+    /// Dispatches a standard window resize event after multi-size viewport or
+    /// safe-area geometry changes settle without altering page CSS rules.
+    func notifyViewportGeometryChanged(in webView: WKWebView?) {
+        guard let webView else { return }
+        webView.evaluateJavaScript(
+            "window.__lukerIOSViewportChanged && window.__lukerIOSViewportChanged();",
+            completionHandler: nil
+        )
     }
 
     func setWebBackgroundState(_ inBackground: Bool, in webView: WKWebView?) {
@@ -520,6 +535,17 @@ final class LukerBridge: NSObject {
             isInBackground() {
                 return inBackground;
             }
+        };
+    })();
+    """
+
+    private static let viewportSyncScript = """
+    (function() {
+        if (window.__lukerIOSViewportChanged) return;
+        window.__lukerIOSViewportChanged = function() {
+            try {
+                window.dispatchEvent(new Event('resize'));
+            } catch (_) {}
         };
     })();
     """

@@ -8,6 +8,7 @@ export const MIN_H = 380;
 export const MIN_COMPACT_W = 280;
 export const MIN_COMPACT_H = 260;
 export const COMPACT_MAX_WIDTH = 640; // viewport width; at or below this the window uses compact sheet layout
+export const COMPACT_QUERY = `(max-width: ${COMPACT_MAX_WIDTH}px)`;
 export const PILL_EDGE_MARGIN = 8;
 
 const clamp01 = (n) => Math.min(1, Math.max(0, Number.isFinite(n) ? n : 1));
@@ -75,8 +76,18 @@ export function pillPos(vw, vh, compact) {
 
 /** Keeps a dragged pill on screen (offsets from the right / bottom edges). */
 export function clampPill(pos, vw, vh, size = { width: 200, height: 42 }) {
-    const right = Math.round(Math.min(Math.max(Number(pos?.right) || 0, 4), Math.max(4, vw - Math.min(size.width, vw) - 4)));
-    const bottom = Math.round(Math.min(Math.max(Number(pos?.bottom) || 0, 4), Math.max(4, vh - size.height - 4)));
+    const safeVw = Number.isFinite(Number(vw)) && Number(vw) > 0 ? Number(vw) : 0;
+    const safeVh = Number.isFinite(Number(vh)) && Number(vh) > 0 ? Number(vh) : 0;
+    const rawW = Number(size?.width);
+    const rawH = Number(size?.height);
+    const pillW = Number.isFinite(rawW) && rawW > 0 ? rawW : 200;
+    const pillH = Number.isFinite(rawH) && rawH > 0 ? rawH : 42;
+    const rawRight = Number(pos?.right);
+    const rawBottom = Number(pos?.bottom);
+    const safeRight = Number.isFinite(rawRight) ? rawRight : 0;
+    const safeBottom = Number.isFinite(rawBottom) ? rawBottom : 0;
+    const right = Math.round(Math.min(Math.max(safeRight, 4), Math.max(4, safeVw - Math.min(pillW, safeVw) - 4)));
+    const bottom = Math.round(Math.min(Math.max(safeBottom, 4), Math.max(4, safeVh - Math.min(pillH, safeVh) - 4)));
     return { right, bottom };
 }
 

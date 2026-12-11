@@ -61,6 +61,10 @@ final class ViewController: UIViewController {
     private var pendingCrashRetryCount = 0
     private var isExportingDiagnostics = false
     private var runtimePrepareTask: UIBackgroundTaskIdentifier = .invalid
+    private var isViewTransitioning = false
+    private var viewportSyncWorkItem: DispatchWorkItem?
+    private var lastSyncedViewportSignature = ""
+    private var needsReloadAfterBackgroundTermination = false
     #if DEBUG
     private var didHandleLaunchEndpointArgument = false
     #endif
@@ -108,14 +112,38 @@ final class ViewController: UIViewController {
             name: LukerDeepLinkRouter.openEndpointSettings,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppForegroundReloadIfNeeded),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppForegroundReloadIfNeeded),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
         configureConstraints()
         setBootState(.startingRuntime)
         startRuntime()
     }
 
+    deinit {
+        viewportSyncWorkItem?.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override var preferredStatusBarStyle: UIStatusBarStyle {
         statusBarStyle
     }
+
+    #if compiler(>=6.4)
+    @available(iOS 27.1, *)
+    override var preferredVerticalBarBehavior: UIVerticalBarBehavior {
+        .disabled
+    }
+    #endif
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -132,6 +160,68 @@ final class ViewController: UIViewController {
         // Do not wait for the WebView: a crash loop that never reaches the
         // home page must still show the previous run's report and export path.
         showPendingCrashIfNeeded()
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        isViewTransitioning = true
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            guard let self else { return }
+            self.reanchorPresentedPopover(for: size)
+            self.view.layoutIfNeeded()
+        }, completion: { [weak self] _ in
+            guard let self else { return }
+            self.isViewTransitioning = false
+            self.scheduleViewportGeometrySync(force: true)
+        })
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        guard !isViewTransitioning else { return }
+        scheduleViewportGeometrySync(force: false)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard !isViewTransitioning else { return }
+        scheduleViewportGeometrySync(force: false)
+    }
+
+    private func scheduleViewportGeometrySync(force: Bool) {
+        viewportSyncWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, let webView = self.webView, !webView.isHidden else { return }
+            let bounds = self.view.bounds.integral
+            let insets = self.view.safeAreaInsets
+            let sig = "\(Int(bounds.width))x\(Int(bounds.height))|\(Int(insets.top)),\(Int(insets.left)),\(Int(insets.bottom)),\(Int(insets.right))"
+            if !force, sig == self.lastSyncedViewportSignature {
+                return
+            }
+            self.lastSyncedViewportSignature = sig
+            self.bridge.notifyViewportGeometryChanged(in: webView)
+        }
+        viewportSyncWorkItem = item
+        // Coalesce consecutive Split View / fold-unfold layout passes before notifying WebKit.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: item)
+    }
+
+    private func reanchorPresentedPopover(for targetSize: CGSize) {
+        if let popover = presentedViewController?.popoverPresentationController,
+           popover.sourceView === view {
+            popover.sourceRect = CGRect(
+                x: targetSize.width * 0.5,
+                y: targetSize.height * 0.5,
+                width: 1,
+                height: 1
+            )
+        }
+    }
+
+    @objc private func handleAppForegroundReloadIfNeeded() {
+        guard needsReloadAfterBackgroundTermination else { return }
+        needsReloadAfterBackgroundTermination = false
+        loadCurrentEndpoint()
     }
 
     private func configureConstraints() {
@@ -159,13 +249,26 @@ final class ViewController: UIViewController {
         statusStack.addArrangedSubview(failureButtonsStack)
 
         view.addSubview(statusStack)
+        let preferredDiagWidth = diagnosticsTextView.widthAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.widthAnchor,
+            multiplier: 0.88
+        )
+        preferredDiagWidth.priority = .defaultHigh
+        let preferredDiagHeight = diagnosticsTextView.heightAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.heightAnchor,
+            multiplier: 0.42
+        )
+        preferredDiagHeight.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            statusStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            statusStack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            statusStack.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
-            view.trailingAnchor.constraint(greaterThanOrEqualTo: statusStack.trailingAnchor, constant: 24),
-            diagnosticsTextView.widthAnchor.constraint(lessThanOrEqualToConstant: 480),
-            diagnosticsTextView.heightAnchor.constraint(lessThanOrEqualToConstant: 320),
+            statusStack.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+            statusStack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
+            statusStack.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            view.safeAreaLayoutGuide.trailingAnchor.constraint(greaterThanOrEqualTo: statusStack.trailingAnchor, constant: 24),
+            statusLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
+            preferredDiagWidth,
+            preferredDiagHeight,
+            diagnosticsTextView.widthAnchor.constraint(lessThanOrEqualToConstant: 640),
+            diagnosticsTextView.heightAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.heightAnchor, multiplier: 0.5),
         ])
     }
 
@@ -441,6 +544,11 @@ final class ViewController: UIViewController {
     }
 
     func setWebBackgroundState(_ inBackground: Bool) {
+        if !inBackground, needsReloadAfterBackgroundTermination {
+            needsReloadAfterBackgroundTermination = false
+            loadCurrentEndpoint()
+            return
+        }
         bridge.setWebBackgroundState(inBackground, in: webView)
     }
 
@@ -987,6 +1095,18 @@ extension ViewController: WKNavigationDelegate {
         LukerKeepAliveManager.shared.forceResetForProcessTermination()
         let url = webView.url?.absoluteString
         let crash = LukerDiagnosticsCenter.shared.recordWebViewCrash(url: url, didCrash: false)
+
+        // Recover cleanly when iOS reclaims WebContent in the background or
+        // while a modal sheet is open instead of stranding an invisible alert.
+        if UIApplication.shared.applicationState != .active {
+            needsReloadAfterBackgroundTermination = true
+            return
+        }
+        guard presentedViewController == nil else {
+            loadCurrentEndpoint()
+            return
+        }
+
         let message = """
         \(NSLocalizedString("webview_crash_dialog_intro", comment: ""))
 
@@ -1001,13 +1121,15 @@ extension ViewController: WKNavigationDelegate {
             title: NSLocalizedString("diagnostics_export_bundle", comment: ""),
             style: .default
         ) { [weak self] _ in
-            self?.exportDiagnosticsBundle()
+            guard let self else { return }
+            self.loadCurrentEndpoint()
+            self.exportDiagnosticsBundle()
         })
         alert.addAction(UIAlertAction(
             title: NSLocalizedString("crash_dialog_close", comment: ""),
             style: .cancel
-        ) { _ in
-            webView.load(URLRequest(url: self.runtime.serverURL))
+        ) { [weak self] _ in
+            self?.loadCurrentEndpoint()
         })
         alert.preferredAction = alert.actions.first
         present(alert, animated: true)
@@ -1096,8 +1218,7 @@ extension ViewController: WKDownloadDelegate {
             title: NSLocalizedString("download_share", comment: ""),
             style: .default
         ) { [weak self] _ in
-            let share = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
-            self?.present(share, animated: true)
+            self?.presentShareSheet(for: fileURL)
         })
         alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .cancel))
         present(alert, animated: true)
