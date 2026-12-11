@@ -79,7 +79,10 @@ enum LukerDebugSmoke {
         (function() {
             return {
                 bridge: !!window.LukerIOS,
+                isLiteBuild: !!(window.LukerIOS && window.LukerIOS.isLiteBuild),
                 setGenerationActive: !!(window.LukerIOS && window.LukerIOS.setGenerationActive),
+                updateGenerationStatus: !!(window.LukerIOS && window.LukerIOS.updateGenerationStatus),
+                openEndpointSettings: !!(window.LukerIOS && window.LukerIOS.openEndpointSettings),
                 notifyMessageFinished: !!(window.LukerIOS && window.LukerIOS.notifyMessageFinished),
                 requestNotificationPermission: !!(window.LukerIOS && window.LukerIOS.requestNotificationPermission),
                 consoleHook: !!window.__lukerConsoleInstalled,
@@ -130,18 +133,36 @@ enum LukerDebugSmoke {
             }
         }
 
+        let originalLiteEndpoint = LukerBuildFlavor.isLite
+            ? LukerEndpointConfig.shared.selection.customBaseURL?.absoluteString
+            : nil
         webView.callAsyncJavaScript(
             """
             const results = [];
             for (const value of ['ftp://example.com', 'http://example.com/path', 'https://example.com:8443/', '']) {
                 results.push(await window.LukerIOS.setEndpoint(value));
             }
+            if (isLiteBuild) {
+                if (originalEndpoint) {
+                    results.push(await window.LukerIOS.setEndpoint(originalEndpoint));
+                }
+            }
             return results;
             """,
-            arguments: [:],
+            arguments: [
+                "isLiteBuild": LukerBuildFlavor.isLite,
+                "originalEndpoint": originalLiteEndpoint ?? "",
+            ],
             in: nil,
             in: .page
         ) { result in
+            if LukerBuildFlavor.isLite {
+                if let originalLiteEndpoint, !originalLiteEndpoint.isEmpty {
+                    _ = try? LukerEndpointConfig.shared.save(originalLiteEndpoint)
+                } else {
+                    LukerEndpointConfig.shared.reset()
+                }
+            }
             switch result {
             case .success(let value):
                 LukerDebugTrail.shared.append(category: "smoke", text: "setEndpoint sequence \(value)")

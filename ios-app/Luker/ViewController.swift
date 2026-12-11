@@ -6,6 +6,7 @@ import WebKit
 
 final class ViewController: UIViewController {
     private enum BootState {
+        case needsEndpointSetup
         case startingRuntime
         case waitingForServer
         case failed(reason: String)
@@ -15,6 +16,15 @@ final class ViewController: UIViewController {
 
     private static let serverReadyTimeout: TimeInterval = 90
     private static let serverReadyPollInterval: TimeInterval = 0.5
+    /// Matches the critical `body { background-color: rgb(36, 36, 37); }` in
+    /// `public/index.html` so top/bottom safe areas never flash bright white
+    /// before the web document reports its active theme palette.
+    private static let defaultWebCanvasColor = UIColor(
+        red: 36.0 / 255.0,
+        green: 36.0 / 255.0,
+        blue: 37.0 / 255.0,
+        alpha: 1.0
+    )
 
     private let runtime = LukerRuntimeManager.shared
     private let bridge = LukerBridge()
@@ -27,7 +37,13 @@ final class ViewController: UIViewController {
         view.backgroundColor = .systemBackground
         return view
     }()
+    private var isViewAppeared = false
+    private var didAutoPresentInitialLiteSetup = false
     private var currentBootState: BootState = .startingRuntime
+
+    private var isUnconfiguredLite: Bool {
+        LukerBuildFlavor.isLite && !LukerEndpointConfig.shared.selection.hasConfiguredRemoteEndpoint
+    }
     private var bootGeneration = 0
     private var navigationFailureAlertShown = false
     private var downloadShareViewController: UIViewController?
@@ -99,6 +115,14 @@ final class ViewController: UIViewController {
     }()
 
     private let failureButtonsStack = UIStackView()
+    private let setupEndpointButton: UIButton = {
+        var config = UIButton.Configuration.filled()
+        config.cornerStyle = .medium
+        config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20)
+        let button = UIButton(configuration: config)
+        button.isHidden = true
+        return button
+    }()
 
     // MARK: - Lifecycle
 
@@ -110,18 +134,6 @@ final class ViewController: UIViewController {
             self,
             selector: #selector(handleOpenEndpointSettingsNotification),
             name: LukerDeepLinkRouter.openEndpointSettings,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleAppForegroundReloadIfNeeded),
-            name: UIApplication.willEnterForegroundNotification,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleAppForegroundReloadIfNeeded),
-            name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
         configureConstraints()
@@ -145,8 +157,29 @@ final class ViewController: UIViewController {
     }
     #endif
 
+    override var keyCommands: [UIKeyCommand]? {
+        let title = NSLocalizedString(
+            LukerBuildFlavor.isLite ? "endpoint_lite_dialog_title" : "endpoint_dialog_title",
+            comment: ""
+        )
+        let cmdShiftE = UIKeyCommand(
+            title: title,
+            action: #selector(showEndpointSettings),
+            input: "e",
+            modifierFlags: [.command, .shift]
+        )
+        let cmdComma = UIKeyCommand(
+            title: title,
+            action: #selector(showEndpointSettings),
+            input: ",",
+            modifierFlags: [.command]
+        )
+        return [cmdShiftE, cmdComma]
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        isViewAppeared = true
         #if DEBUG
         if !didHandleLaunchEndpointArgument,
            ProcessInfo.processInfo.arguments.contains("-LukerOpenEndpoint") {
@@ -154,12 +187,21 @@ final class ViewController: UIViewController {
             presentEndpointSettings()
         }
         #endif
-        if LukerDeepLinkRouter.shared.consumePendingEndpointSettings() {
+        presentPendingEndpointSettingsIfReady()
+        if case .needsEndpointSetup = currentBootState,
+           !didAutoPresentInitialLiteSetup,
+           presentedViewController == nil {
+            didAutoPresentInitialLiteSetup = true
             presentEndpointSettings()
         }
         // Do not wait for the WebView: a crash loop that never reaches the
         // home page must still show the previous run's report and export path.
         showPendingCrashIfNeeded()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        isViewAppeared = false
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -218,10 +260,38 @@ final class ViewController: UIViewController {
         }
     }
 
-    @objc private func handleAppForegroundReloadIfNeeded() {
-        guard needsReloadAfterBackgroundTermination else { return }
-        needsReloadAfterBackgroundTermination = false
-        loadCurrentEndpoint()
+    func handleSceneWillEnterForeground() {
+        guard !isUnconfiguredLite else {
+            needsReloadAfterBackgroundTermination = false
+            return
+        }
+        if needsReloadAfterBackgroundTermination {
+            needsReloadAfterBackgroundTermination = false
+            loadCurrentEndpoint()
+        } else if let webView, !webView.isHidden {
+            bridge.setWebBackgroundState(false, in: webView)
+        }
+    }
+
+    func handleSceneDidBecomeActive() {
+        schedulePendingEndpointSettingsIfReady()
+        guard !isUnconfiguredLite else {
+            needsReloadAfterBackgroundTermination = false
+            return
+        }
+        if needsReloadAfterBackgroundTermination {
+            needsReloadAfterBackgroundTermination = false
+            loadCurrentEndpoint()
+            return
+        }
+        if let webView, !webView.isHidden {
+            bridge.setWebBackgroundState(false, in: webView)
+        }
+    }
+
+    func handleSceneDidEnterBackground() {
+        guard !isUnconfiguredLite, let webView, !webView.isHidden else { return }
+        bridge.setWebBackgroundState(true, in: webView)
     }
 
     private func configureConstraints() {
@@ -229,6 +299,10 @@ final class ViewController: UIViewController {
         statusStack.addArrangedSubview(statusLabel)
         statusStack.addArrangedSubview(diagnosticsTextView)
         diagnosticsTextView.isHidden = true
+
+        setupEndpointButton.setTitle(NSLocalizedString("endpoint_configure_button", comment: ""), for: .normal)
+        setupEndpointButton.addTarget(self, action: #selector(showEndpointSettings), for: .touchUpInside)
+        statusStack.addArrangedSubview(setupEndpointButton)
 
         failureButtonsStack.axis = .horizontal
         failureButtonsStack.spacing = 16
@@ -277,6 +351,15 @@ final class ViewController: UIViewController {
     private func startRuntime(armWatchdog: Bool = true) {
         bootGeneration += 1
         let generation = bootGeneration
+
+        if isUnconfiguredLite {
+            LukerDebugTrail.shared.append(
+                category: "native",
+                text: "lite build awaiting initial endpoint configuration"
+            )
+            setBootState(.needsEndpointSetup)
+            return
+        }
 
         if !runtime.usesLocalRuntime {
             LukerDebugTrail.shared.append(
@@ -404,23 +487,32 @@ final class ViewController: UIViewController {
     private func setBootState(_ state: BootState) {
         currentBootState = state
         switch state {
-        case .ready, .failed, .navigationFailed:
+        case .needsEndpointSetup, .ready, .failed, .navigationFailed:
             UIApplication.shared.isIdleTimerDisabled = false
             endRuntimePrepareTask()
         case .startingRuntime, .waitingForServer:
             break
         }
         if case .ready = state {
-            // Keep the last theme color until the new document reports its own.
+            applyDefaultWebCanvasColor()
         } else {
             resetSystemBarsAppearance()
         }
         switch state {
+        case .needsEndpointSetup:
+            spinner.stopAnimating()
+            statusLabel.text = NSLocalizedString("endpoint_lite_setup_message", comment: "")
+            diagnosticsTextView.isHidden = true
+            failureButtonsStack.isHidden = true
+            setupEndpointButton.isHidden = false
+            webView?.isHidden = true
+            statusStack.isHidden = false
         case .startingRuntime:
             spinner.startAnimating()
             statusLabel.text = NSLocalizedString("loading_runtime", comment: "")
             diagnosticsTextView.isHidden = true
             failureButtonsStack.isHidden = true
+            setupEndpointButton.isHidden = true
             webView?.isHidden = true
             statusStack.isHidden = false
         case .waitingForServer:
@@ -428,6 +520,7 @@ final class ViewController: UIViewController {
             statusLabel.text = NSLocalizedString("loading_webview", comment: "")
             diagnosticsTextView.isHidden = true
             failureButtonsStack.isHidden = true
+            setupEndpointButton.isHidden = true
             webView?.isHidden = true
             statusStack.isHidden = false
         case .failed(let reason):
@@ -439,6 +532,7 @@ final class ViewController: UIViewController {
             diagnosticsTextView.text = runtime.collectDiagnostics()
             diagnosticsTextView.isHidden = false
             failureButtonsStack.isHidden = false
+            setupEndpointButton.isHidden = true
             webView?.isHidden = true
             statusStack.isHidden = false
         case .navigationFailed(let reason, _):
@@ -450,10 +544,12 @@ final class ViewController: UIViewController {
             diagnosticsTextView.text = runtime.collectDiagnostics()
             diagnosticsTextView.isHidden = false
             failureButtonsStack.isHidden = false
+            setupEndpointButton.isHidden = true
             webView?.isHidden = true
             statusStack.isHidden = false
         case .ready:
             spinner.stopAnimating()
+            setupEndpointButton.isHidden = true
             statusStack.isHidden = true
             webView?.isHidden = false
             LukerDebugTrail.shared.append(category: "native", text: "interface ready")
@@ -486,6 +582,11 @@ final class ViewController: UIViewController {
     // MARK: - Web view
 
     private func loadCurrentEndpoint() {
+        guard !isUnconfiguredLite else {
+            clearWebViewForEndpointSetup()
+            setBootState(.needsEndpointSetup)
+            return
+        }
         statusStack.isHidden = true
         if let webView {
             webView.isHidden = false
@@ -496,6 +597,11 @@ final class ViewController: UIViewController {
     }
 
     func reloadWebView() {
+        guard !isUnconfiguredLite else {
+            clearWebViewForEndpointSetup()
+            setBootState(.needsEndpointSetup)
+            return
+        }
         if let webView {
             webView.reload()
         } else {
@@ -503,8 +609,17 @@ final class ViewController: UIViewController {
         }
     }
 
+    private func clearWebViewForEndpointSetup() {
+        needsReloadAfterBackgroundTermination = false
+        guard let webView else { return }
+        webView.stopLoading()
+        if webView.url?.absoluteString != "about:blank" {
+            webView.load(URLRequest(url: URL(string: "about:blank")!))
+        }
+    }
+
     private func installWebView() {
-        guard webView == nil else { return }
+        guard webView == nil, !isUnconfiguredLite else { return }
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
         if #available(iOS 17.0, *) {
@@ -523,8 +638,9 @@ final class ViewController: UIViewController {
         // model) so custom CSS themes and third-party overlays never overlap
         // the Dynamic Island or home indicator. Top/bottom safe areas are
         // painted to match the page's top and bottom bars.
-        view.backgroundColor = .systemBackground
-        bottomSafeAreaBackdrop.backgroundColor = .systemBackground
+        webView.underPageBackgroundColor = Self.defaultWebCanvasColor
+        view.backgroundColor = Self.defaultWebCanvasColor
+        bottomSafeAreaBackdrop.backgroundColor = Self.defaultWebCanvasColor
         view.addSubview(bottomSafeAreaBackdrop)
         view.addSubview(webView)
         NSLayoutConstraint.activate([
@@ -543,18 +659,18 @@ final class ViewController: UIViewController {
         webView.load(URLRequest(url: runtime.serverURL))
     }
 
-    func setWebBackgroundState(_ inBackground: Bool) {
-        if !inBackground, needsReloadAfterBackgroundTermination {
-            needsReloadAfterBackgroundTermination = false
-            loadCurrentEndpoint()
-            return
-        }
-        bridge.setWebBackgroundState(inBackground, in: webView)
+    private func applyDefaultWebCanvasColor() {
+        view.backgroundColor = Self.defaultWebCanvasColor
+        bottomSafeAreaBackdrop.backgroundColor = Self.defaultWebCanvasColor
+        webView?.underPageBackgroundColor = Self.defaultWebCanvasColor
+        statusBarStyle = .lightContent
+        setNeedsStatusBarAppearanceUpdate()
     }
 
     func applySystemBarsColor(top: UIColor, bottom: UIColor) {
         view.backgroundColor = top
         bottomSafeAreaBackdrop.backgroundColor = bottom
+        webView?.underPageBackgroundColor = bottom
         var red: CGFloat = 0
         var green: CGFloat = 0
         var blue: CGFloat = 0
@@ -571,6 +687,7 @@ final class ViewController: UIViewController {
     private func resetSystemBarsAppearance() {
         view.backgroundColor = .systemBackground
         bottomSafeAreaBackdrop.backgroundColor = .systemBackground
+        webView?.underPageBackgroundColor = .systemBackground
         statusBarStyle = .default
         setNeedsStatusBarAppearanceUpdate()
     }
@@ -606,6 +723,9 @@ final class ViewController: UIViewController {
 
     private func presentShareSheet(for url: URL) {
         let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        activity.completionWithItemsHandler = { [weak self] _, _, _, _ in
+            self?.schedulePendingEndpointSettingsIfReady()
+        }
         if let popover = activity.popoverPresentationController {
             popover.sourceView = view
             popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
@@ -649,7 +769,9 @@ final class ViewController: UIViewController {
         alert.addAction(UIAlertAction(
             title: NSLocalizedString("crash_dialog_close", comment: ""),
             style: .cancel
-        ))
+        ) { [weak self] _ in
+            self?.schedulePendingEndpointSettingsIfReady()
+        })
         alert.preferredAction = alert.actions.first
         present(alert, animated: true)
     }
@@ -660,7 +782,9 @@ final class ViewController: UIViewController {
             return
         }
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default))
+        alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { [weak self] _ in
+            self?.schedulePendingEndpointSettingsIfReady()
+        })
         present(alert, animated: true)
     }
 
@@ -707,18 +831,68 @@ final class ViewController: UIViewController {
         }
     }
 
-    // MARK: - Endpoint settings (reserved entry)
+    // MARK: - Endpoint settings
 
     @objc private func handleOpenEndpointSettingsNotification() {
+        presentPendingEndpointSettingsIfReady()
+    }
+
+    private func presentPendingEndpointSettingsIfReady() {
+        guard isViewAppeared, viewIfLoaded?.window != nil, presentedViewController == nil else {
+            return
+        }
+        guard LukerDeepLinkRouter.shared.consumePendingEndpointSettings() else {
+            return
+        }
         presentEndpointSettings()
     }
 
+    private func schedulePendingEndpointSettingsIfReady() {
+        guard LukerDeepLinkRouter.shared.pendingEndpointSettings else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let coordinator = self.presentedViewController?.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                    self?.presentPendingEndpointSettingsIfReady()
+                }
+                return
+            }
+            self.presentPendingEndpointSettingsIfReady()
+        }
+    }
+
     func presentEndpointSettings() {
-        guard presentedViewController == nil else { return }
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.presentEndpointSettings()
+            }
+            return
+        }
+        guard isViewAppeared, viewIfLoaded?.window != nil else {
+            LukerDeepLinkRouter.shared.markPendingEndpointSettings()
+            return
+        }
+        if let presented = presentedViewController {
+            LukerDeepLinkRouter.shared.markPendingEndpointSettings()
+            if presented.isBeingDismissed, let coordinator = presented.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                    self?.presentPendingEndpointSettingsIfReady()
+                }
+            }
+            return
+        }
+        _ = LukerDeepLinkRouter.shared.consumePendingEndpointSettings()
         let selection = LukerEndpointConfig.shared.selection
+        let isLite = LukerBuildFlavor.isLite
         let alert = UIAlertController(
-            title: NSLocalizedString("endpoint_dialog_title", comment: ""),
-            message: NSLocalizedString("endpoint_dialog_message", comment: ""),
+            title: NSLocalizedString(
+                isLite ? "endpoint_lite_dialog_title" : "endpoint_dialog_title",
+                comment: ""
+            ),
+            message: NSLocalizedString(
+                isLite ? "endpoint_lite_dialog_message" : "endpoint_dialog_message",
+                comment: ""
+            ),
             preferredStyle: .alert
         )
         alert.addTextField { field in
@@ -727,6 +901,7 @@ final class ViewController: UIViewController {
             field.keyboardType = .URL
             field.autocapitalizationType = .none
             field.autocorrectionType = .no
+            field.clearButtonMode = .whileEditing
         }
         alert.addAction(UIAlertAction(
             title: NSLocalizedString("endpoint_dialog_save", comment: ""),
@@ -743,25 +918,61 @@ final class ViewController: UIViewController {
                 )
             }
         })
-        alert.addAction(UIAlertAction(
-            title: NSLocalizedString("endpoint_dialog_reset", comment: ""),
-            style: .destructive
-        ) { [weak self] _ in
-            LukerEndpointConfig.shared.reset()
-            self?.applyEndpointChange()
-        })
+        if isLite {
+            if selection.hasConfiguredRemoteEndpoint {
+                alert.addAction(UIAlertAction(
+                    title: NSLocalizedString("endpoint_lite_dialog_clear", comment: ""),
+                    style: .destructive
+                ) { [weak self] _ in
+                    LukerEndpointConfig.shared.reset()
+                    self?.applyEndpointChange()
+                })
+            }
+        } else {
+            alert.addAction(UIAlertAction(
+                title: NSLocalizedString("endpoint_dialog_reset", comment: ""),
+                style: .destructive
+            ) { [weak self] _ in
+                LukerEndpointConfig.shared.reset()
+                self?.applyEndpointChange()
+            })
+        }
         alert.addAction(UIAlertAction(
             title: NSLocalizedString("cancel", comment: ""),
             style: .cancel
-        ))
+        ) { [weak self] _ in
+            self?.schedulePendingEndpointSettingsIfReady()
+            self?.showPendingCrashIfNeeded()
+        })
         present(alert, animated: true)
     }
 
+    private func refreshEndpointShortcutSubtitle() {
+        let bundleId = Bundle.main.bundleIdentifier
+            ?? (LukerBuildFlavor.isLite ? "com.luker.app.lite" : "com.luker.app")
+        let endpointShortcut = UIApplicationShortcutItem(
+            type: bundleId + LukerDeepLinkRouter.endpointShortcutTypeSuffix,
+            localizedTitle: NSLocalizedString("endpoint_shortcut_title", comment: ""),
+            localizedSubtitle: LukerEndpointConfig.shared.selection.customBaseURL?.host,
+            icon: UIApplicationShortcutIcon(systemImageName: "network")
+        )
+        UIApplication.shared.shortcutItems = [endpointShortcut]
+    }
+
     func applyEndpointChange() {
+        refreshEndpointShortcutSubtitle()
         LukerKeepAliveManager.shared.forceResetForProcessTermination()
+        if isUnconfiguredLite {
+            UIApplication.shared.isIdleTimerDisabled = false
+            endRuntimePrepareTask()
+            bootGeneration += 1
+            clearWebViewForEndpointSetup()
+            setBootState(.needsEndpointSetup)
+            return
+        }
         let usesLocal = runtime.usesLocalRuntime
-        setBootState(usesLocal ? .startingRuntime : .waitingForServer)
         if usesLocal {
+            setBootState(.startingRuntime)
             // The watchdog covers cold boots. An in-app switch must not arm it,
             // or a later relaunch within the window trips safe mode.
             startRuntime(armWatchdog: false)
@@ -772,11 +983,18 @@ final class ViewController: UIViewController {
         endRuntimePrepareTask()
         bootGeneration += 1
         let generation = bootGeneration
+        if LukerBuildFlavor.isLite || !runtime.isNodeRunning {
+            needsReloadAfterBackgroundTermination = false
+            setBootState(.ready)
+            return
+        }
+        setBootState(.waitingForServer)
         runtimeQueue.async { [weak self] in
             self?.runtime.stopIfNeeded()
             DispatchQueue.main.async { [weak self] in
                 guard let self, generation == self.bootGeneration else { return }
-                self.loadCurrentEndpoint()
+                self.needsReloadAfterBackgroundTermination = false
+                self.setBootState(.ready)
             }
         }
     }
@@ -911,6 +1129,7 @@ final class ViewController: UIViewController {
             )
             self.resolveQueuedHttpAuthChallenges(key: pending.key, credentials: credentials)
             self.presentNextHttpAuthDialog()
+            self.schedulePendingEndpointSettingsIfReady()
         })
         alert.addAction(UIAlertAction(
             title: NSLocalizedString("cancel", comment: ""),
@@ -924,6 +1143,7 @@ final class ViewController: UIViewController {
                 category: "native",
                 text: "http auth cancelled by the user host=\(pending.host) port=\(pending.port) realm=\(pending.realm)"
             )
+            self.schedulePendingEndpointSettingsIfReady()
         })
         present(alert, animated: true)
     }
@@ -960,6 +1180,14 @@ final class ViewController: UIViewController {
     private static let frameLoadInterruptedByPolicyChange = 102
 
     private func handleNavigationFailure(_ error: Error, url: URL?) {
+        if case .needsEndpointSetup = currentBootState {
+            return
+        }
+        guard !isUnconfiguredLite else {
+            clearWebViewForEndpointSetup()
+            setBootState(.needsEndpointSetup)
+            return
+        }
         let nsError = error as NSError
         if nsError.code == NSURLErrorCancelled {
             return
@@ -975,7 +1203,7 @@ final class ViewController: UIViewController {
     }
 
     private func presentNavigationFailureAlert(url: URL?) {
-        guard !runtime.usesLocalRuntime else { return }
+        guard !runtime.usesLocalRuntime, !isUnconfiguredLite else { return }
         guard !navigationFailureAlertShown else { return }
         guard presentedViewController == nil else { return }
         let alert = UIAlertController(
@@ -990,18 +1218,23 @@ final class ViewController: UIViewController {
             title: NSLocalizedString("endpoint_failure_switch", comment: ""),
             style: .default
         ) { [weak self] _ in
-            self?.presentEndpointSettings()
+            DispatchQueue.main.async { [weak self] in
+                self?.presentEndpointSettings()
+            }
         })
         alert.addAction(UIAlertAction(
             title: NSLocalizedString("endpoint_failure_retry", comment: ""),
             style: .default
         ) { [weak self] _ in
             self?.loadCurrentEndpoint()
+            self?.schedulePendingEndpointSettingsIfReady()
         })
         alert.addAction(UIAlertAction(
             title: NSLocalizedString("endpoint_failure_cancel", comment: ""),
             style: .cancel
-        ))
+        ) { [weak self] _ in
+            self?.schedulePendingEndpointSettingsIfReady()
+        })
         present(alert, animated: true) { [weak self] in
             self?.navigationFailureAlertShown = true
         }
@@ -1093,6 +1326,15 @@ extension ViewController: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         LukerKeepAliveManager.shared.forceResetForProcessTermination()
+        if case .needsEndpointSetup = currentBootState {
+            clearWebViewForEndpointSetup()
+            return
+        }
+        if isUnconfiguredLite {
+            clearWebViewForEndpointSetup()
+            setBootState(.needsEndpointSetup)
+            return
+        }
         let url = webView.url?.absoluteString
         let crash = LukerDiagnosticsCenter.shared.recordWebViewCrash(url: url, didCrash: false)
 
@@ -1130,6 +1372,7 @@ extension ViewController: WKNavigationDelegate {
             style: .cancel
         ) { [weak self] _ in
             self?.loadCurrentEndpoint()
+            self?.schedulePendingEndpointSettingsIfReady()
         })
         alert.preferredAction = alert.actions.first
         present(alert, animated: true)
@@ -1148,6 +1391,9 @@ extension ViewController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if case .needsEndpointSetup = currentBootState {
+            return
+        }
         navigationFailureAlertShown = false
         // A finished page proves the accepted credentials work; the next
         // navigation may reuse them without treating them as a failed attempt.
@@ -1157,6 +1403,7 @@ extension ViewController: WKNavigationDelegate {
             statusStack.isHidden = true
             webView.isHidden = false
             currentBootState = .ready
+            applyDefaultWebCanvasColor()
             showPendingCrashIfNeeded()
             if safeModeTripped {
                 showSafeModeBanner()
@@ -1220,7 +1467,9 @@ extension ViewController: WKDownloadDelegate {
         ) { [weak self] _ in
             self?.presentShareSheet(for: fileURL)
         })
-        alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .cancel))
+        alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .cancel) { [weak self] _ in
+            self?.schedulePendingEndpointSettingsIfReady()
+        })
         present(alert, animated: true)
     }
 
@@ -1231,7 +1480,9 @@ extension ViewController: WKDownloadDelegate {
             message: NSLocalizedString("download_failed", comment: ""),
             preferredStyle: .alert
         )
-        alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .cancel))
+        alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .cancel) { [weak self] _ in
+            self?.schedulePendingEndpointSettingsIfReady()
+        })
         present(alert, animated: true)
     }
 }
@@ -1248,8 +1499,9 @@ extension ViewController: WKUIDelegate {
         completionHandler: @escaping () -> Void
     ) {
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { _ in
+        alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { [weak self] _ in
             completionHandler()
+            self?.schedulePendingEndpointSettingsIfReady()
         })
         present(alert, animated: true)
     }
@@ -1261,11 +1513,13 @@ extension ViewController: WKUIDelegate {
         completionHandler: @escaping (Bool) -> Void
     ) {
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: NSLocalizedString("ok", comment: ""), style: .default) { _ in
+        alert.addAction(UIAlertAction(title: NSLocalizedString("ok", comment: ""), style: .default) { [weak self] _ in
             completionHandler(true)
+            self?.schedulePendingEndpointSettingsIfReady()
         })
-        alert.addAction(UIAlertAction(title: NSLocalizedString("cancel", comment: ""), style: .cancel) { _ in
+        alert.addAction(UIAlertAction(title: NSLocalizedString("cancel", comment: ""), style: .cancel) { [weak self] _ in
             completionHandler(false)
+            self?.schedulePendingEndpointSettingsIfReady()
         })
         present(alert, animated: true)
     }
@@ -1273,7 +1527,7 @@ extension ViewController: WKUIDelegate {
     func webView(
         _ webView: WKWebView,
         runJavaScriptTextInputPanelWithPrompt prompt: String,
-        defaultText defaultText: String?,
+        defaultText: String?,
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping (String?) -> Void
     ) {
@@ -1281,11 +1535,13 @@ extension ViewController: WKUIDelegate {
         alert.addTextField { textField in
             textField.text = defaultText
         }
-        alert.addAction(UIAlertAction(title: NSLocalizedString("ok", comment: ""), style: .default) { _ in
+        alert.addAction(UIAlertAction(title: NSLocalizedString("ok", comment: ""), style: .default) { [weak self] _ in
             completionHandler(alert.textFields?.first?.text)
+            self?.schedulePendingEndpointSettingsIfReady()
         })
-        alert.addAction(UIAlertAction(title: NSLocalizedString("cancel", comment: ""), style: .cancel) { _ in
+        alert.addAction(UIAlertAction(title: NSLocalizedString("cancel", comment: ""), style: .cancel) { [weak self] _ in
             completionHandler(nil)
+            self?.schedulePendingEndpointSettingsIfReady()
         })
         present(alert, animated: true)
     }

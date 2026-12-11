@@ -8850,5 +8850,8 @@
     "Chat completion preset": "對話補全預設",
     "xAI (Grok)": "xAI（Grok）",
     "Not present": "沒有",
-    "Last run": "上次執行"
+    "Last run": "上次執行",
+    "Server Address": "伺服器位址",
+    "Switch between the local service and a remote Luker server.": "在本機服務與遠端 Luker 伺服器之間切換。",
+    "Change the remote Luker server address.": "更換遠端 Luker 伺服器位址。"
 }

@@ -175,8 +175,9 @@ final class LukerBridge: NSObject {
         case "getEndpoint":
             let selection = LukerEndpointConfig.shared.selection
             reply([
-                "baseUrl": selection.baseURL.absoluteString,
+                "baseUrl": selection.reportedBaseURLString,
                 "usesLocalRuntime": selection.usesLocalRuntime,
+                "isLiteBuild": LukerBuildFlavor.isLite,
             ], nil)
 
         case "setEndpoint":
@@ -198,7 +199,13 @@ final class LukerBridge: NSObject {
             }
 
         case "openEndpointSettings":
-            LukerDeepLinkRouter.shared.handle(URL(string: "luker://endpoint")!)
+            DispatchQueue.main.async { [weak self] in
+                if let presenter = self?.presenter {
+                    presenter.presentEndpointSettings()
+                } else {
+                    LukerDeepLinkRouter.shared.requestEndpointSettings()
+                }
+            }
             reply(nil, nil)
 
         case "reloadWebView":
@@ -343,7 +350,9 @@ final class LukerBridge: NSObject {
         const handler = window.webkit.messageHandlers.\(bridgeHandlerName);
         if (!handler) return;
         const post = (payload) => handler.postMessage(payload);
+        const isLite = \(LukerBuildFlavor.isLite ? "true" : "false");
         window.LukerIOS = {
+            isLiteBuild: isLite,
             setGenerationActive(active) {
                 post({ method: 'setGenerationActive', active: !!active });
             },

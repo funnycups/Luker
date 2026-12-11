@@ -12,6 +12,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         options connectionOptions: UIScene.ConnectionOptions
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
+        installQuickActions()
+
         let window = UIWindow(windowScene: windowScene)
         window.rootViewController = ViewController()
         window.makeKeyAndVisible()
@@ -19,6 +21,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
         for context in connectionOptions.urlContexts {
             LukerDeepLinkRouter.shared.handle(context.url)
+        }
+        if let shortcutItem = connectionOptions.shortcutItem {
+            _ = handleShortcutItem(shortcutItem)
         }
     }
 
@@ -28,15 +33,47 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
 
+    func windowScene(
+        _ windowScene: UIWindowScene,
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        completionHandler(handleShortcutItem(shortcutItem))
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        (window?.rootViewController as? ViewController)?.handleSceneWillEnterForeground()
+    }
+
     func sceneDidBecomeActive(_ scene: UIScene) {
         LukerNotificationManager.shared.refreshAuthorizationStatus()
         LukerKeepAliveManager.shared.handleAppDidBecomeActive()
         LukerLiveActivityController.shared.handleAppDidBecomeActive()
-        (window?.rootViewController as? ViewController)?.setWebBackgroundState(false)
+        (window?.rootViewController as? ViewController)?.handleSceneDidBecomeActive()
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
-        (window?.rootViewController as? ViewController)?.setWebBackgroundState(true)
+        (window?.rootViewController as? ViewController)?.handleSceneDidEnterBackground()
         LukerKeepAliveManager.shared.handleAppDidEnterBackground()
+    }
+
+    private func installQuickActions() {
+        let bundleId = Bundle.main.bundleIdentifier
+            ?? (LukerBuildFlavor.isLite ? "com.luker.app.lite" : "com.luker.app")
+        let endpointShortcut = UIApplicationShortcutItem(
+            type: bundleId + LukerDeepLinkRouter.endpointShortcutTypeSuffix,
+            localizedTitle: NSLocalizedString("endpoint_shortcut_title", comment: ""),
+            localizedSubtitle: LukerEndpointConfig.shared.selection.customBaseURL?.host,
+            icon: UIApplicationShortcutIcon(systemImageName: "network")
+        )
+        UIApplication.shared.shortcutItems = [endpointShortcut]
+    }
+
+    private func handleShortcutItem(_ shortcutItem: UIApplicationShortcutItem) -> Bool {
+        if shortcutItem.type.hasSuffix(LukerDeepLinkRouter.endpointShortcutTypeSuffix) {
+            LukerDeepLinkRouter.shared.requestEndpointSettings()
+            return true
+        }
+        return false
     }
 }

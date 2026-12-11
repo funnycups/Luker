@@ -107,6 +107,13 @@ final class LukerRuntimeManager {
     // MARK: - Start
 
     func startIfNeeded(progress: ((Int, Int) -> Void)? = nil) -> StartResult {
+        if LukerBuildFlavor.isLite {
+            return StartResult(
+                ok: false,
+                error: NSLocalizedString("endpoint_lite_setup_message", comment: "")
+            )
+        }
+
         lock.lock()
         defer { lock.unlock() }
 
@@ -620,6 +627,9 @@ final class LukerRuntimeManager {
     /// Mirrors isServerReady(): a POST /api/ping with an empty body; any HTTP
     /// status in 200...499 means the server is accepting connections.
     func isServerReady() -> Bool {
+        if LukerBuildFlavor.isLite, !LukerEndpointConfig.shared.selection.hasConfiguredRemoteEndpoint {
+            return false
+        }
         var request = URLRequest(
             url: serverURL.appendingPathComponent("api/ping"),
             cachePolicy: .reloadIgnoringLocalCacheData,
@@ -697,12 +707,25 @@ final class LukerRuntimeManager {
     func collectDiagnostics(maxTailChars: Int = 6000) -> String {
         let manager = FileManager.default
         let logFile = bootstrapLogFile()
+        let selection = LukerEndpointConfig.shared.selection
+        let reportedURL = selection.reportedBaseURLString.isEmpty ? "<unconfigured>" : selection.reportedBaseURLString
+        let mode = LukerBuildFlavor.isLite
+            ? (selection.hasConfiguredRemoteEndpoint ? "custom" : "unconfigured")
+            : (selection.usesLocalRuntime ? "local" : "custom")
         var lines: [String] = []
-        lines.append("started=\(started), nodeRunning=\(luker_node_is_running())")
-        lines.append("runtimeDir=\(runtimeRoot.path)")
+        lines.append("flavor=\(LukerBuildFlavor.name), started=\(started), nodeRunning=\(luker_node_is_running())")
+        lines.append("serverURL=\(reportedURL)")
+        lines.append("endpointMode=\(mode)")
         lines.append("dataRoot=\(dataRoot.path)")
-        lines.append("serverURL=\(serverURL.absoluteString)")
-        lines.append("endpointMode=\(LukerEndpointConfig.shared.selection.usesLocalRuntime ? "local" : "custom")")
+        if LukerBuildFlavor.isLite {
+            if let capacity = try? applicationSupportRoot.resourceValues(
+                forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+            ).volumeAvailableCapacityForImportantUsage {
+                lines.append("freeDiskBytes=\(capacity)")
+            }
+            return lines.joined(separator: "\n")
+        }
+        lines.append("runtimeDir=\(runtimeRoot.path)")
         lines.append(
             "exists(runtimeDir)=\(manager.fileExists(atPath: runtimeRoot.path))"
                 + ", exists(dataRoot)=\(manager.fileExists(atPath: dataRoot.path))"

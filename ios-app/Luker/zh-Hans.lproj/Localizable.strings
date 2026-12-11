@@ -27,6 +27,12 @@
 
 "endpoint_dialog_title" = "配置服务端点";
 "endpoint_dialog_message" = "默认端点使用应用内置本地服务。保存自定义 http(s):// 端点后立即切换并停止本地服务；重置默认端点会重新启动本地服务。";
+"endpoint_lite_dialog_title" = "连接远程 Luker 服务器";
+"endpoint_lite_dialog_message" = "Luker 轻量版不包含内置后端，请输入远程或局域网 http(s):// 服务地址。";
+"endpoint_lite_dialog_clear" = "清除已保存地址";
+"endpoint_lite_setup_message" = "欢迎使用 Luker 轻量版。\n请先配置远程或局域网 Luker 服务器地址以开始使用。";
+"endpoint_configure_button" = "配置服务器地址";
+"endpoint_shortcut_title" = "服务器地址";
 "endpoint_dialog_hint" = "http://192.168.1.20:8000";
 "endpoint_dialog_save" = "保存";
 "endpoint_dialog_reset" = "重置默认端点";

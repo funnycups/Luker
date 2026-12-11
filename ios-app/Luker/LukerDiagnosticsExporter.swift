@@ -36,9 +36,11 @@ final class LukerDiagnosticsExporter {
         let summary = buildSummary(runtime: runtime)
         entries.append(("summary.txt", Data(summary.utf8)))
 
-        let bootstrap = runtime.bootstrapLogFile()
-        if let data = Self.tail(of: bootstrap, maxBytes: Self.bootstrapLogTailBytes) {
-            entries.append(("bootstrap.log", data))
+        if !LukerBuildFlavor.isLite {
+            let bootstrap = runtime.bootstrapLogFile()
+            if let data = Self.tail(of: bootstrap, maxBytes: Self.bootstrapLogTailBytes) {
+                entries.append(("bootstrap.log", data))
+            }
         }
 
         for file in crashFiles(in: root) {
@@ -64,14 +66,16 @@ final class LukerDiagnosticsExporter {
             entries.append((LukerStartupDiagnostics.fileName, Data(startupState.utf8)))
         }
 
-        for artifact in runtime.listNodeDiagnosticArtifacts() {
-            if let data = try? Data(contentsOf: artifact) {
-                entries.append(("node/\(artifact.lastPathComponent)", data))
+        if !LukerBuildFlavor.isLite {
+            for artifact in runtime.listNodeDiagnosticArtifacts() {
+                if let data = try? Data(contentsOf: artifact) {
+                    entries.append(("node/\(artifact.lastPathComponent)", data))
+                }
             }
-        }
 
-        if let nodeMemory = fetchLocalNodeMemoryData(runtime: runtime) {
-            entries.append(("node/memory.json", nodeMemory))
+            if let nodeMemory = fetchLocalNodeMemoryData(runtime: runtime) {
+                entries.append(("node/memory.json", nodeMemory))
+            }
         }
 
         let oslog = buildOSLogText()
@@ -91,7 +95,7 @@ final class LukerDiagnosticsExporter {
 
         lines.append("Luker iOS diagnostics bundle")
         lines.append("generatedAt=\(Self.readableStamp.string(from: Date()))")
-        lines.append("app=\(version) (\(build))")
+        lines.append("app=\(version) (\(build)) flavor=\(LukerBuildFlavor.name)")
         lines.append("bundle=\(bundle.bundleIdentifier ?? "<unknown>")")
         lines.append("ios=\(ui.systemName) \(ui.systemVersion)")
         lines.append("device=\(ui.deviceModel) (\(ui.vendorIdentifier))")
@@ -107,16 +111,28 @@ final class LukerDiagnosticsExporter {
         lines.append("")
         lines.append("--- endpoint ---")
         let endpoint = LukerEndpointConfig.shared.selection
-        lines.append("mode=\(endpoint.usesLocalRuntime ? "local" : "custom")")
-        lines.append("baseURL=\(endpoint.baseURL.absoluteString)")
-        lines.append("")
-        lines.append("--- safe mode ---")
-        let sentinel = runtime.dataRootURL.appendingPathComponent(".luker-safe-mode.json")
-        if let body = try? String(contentsOf: sentinel, encoding: .utf8) {
-            lines.append("sentinel=\(sentinel.path)")
-            lines.append(body)
+        let mode: String
+        let endpointValue: String
+        if LukerBuildFlavor.isLite {
+            mode = endpoint.hasConfiguredRemoteEndpoint ? "custom" : "unconfigured"
+            endpointValue = endpoint.reportedBaseURLString.isEmpty ? "<unconfigured>" : endpoint.reportedBaseURLString
         } else {
-            lines.append("sentinel=<absent>")
+            mode = endpoint.usesLocalRuntime ? "local" : "custom"
+            endpointValue = endpoint.baseURL.absoluteString
+        }
+        lines.append("mode=\(mode)")
+        lines.append("endpoint=\(endpointValue)")
+        lines.append("baseURL=\(endpointValue)")
+        if !LukerBuildFlavor.isLite {
+            lines.append("")
+            lines.append("--- safe mode ---")
+            let sentinel = runtime.dataRootURL.appendingPathComponent(".luker-safe-mode.json")
+            if let body = try? String(contentsOf: sentinel, encoding: .utf8) {
+                lines.append("sentinel=\(sentinel.path)")
+                lines.append(body)
+            } else {
+                lines.append("sentinel=<absent>")
+            }
         }
         appendFileListSection(
             title: "crash files",
