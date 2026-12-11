@@ -289,6 +289,14 @@
         margin-right: 0.6em;
     }
 
+    /* Keep <html> at viewport height while <body> is position: fixed so the
+       root transform/perspective containing block does not collapse fixed
+       overlays (inset: 0 / bottom-anchored) to 0px height. */
+    html {
+        height: 100%;
+        height: var(--doc-height);
+    }
+
     body {
         touch-action: none;
         overflow: hidden;
