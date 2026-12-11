@@ -94,6 +94,40 @@ test.describe('iPhone composer focus', () => {
         await page.keyboard.insertText('地图');
         await expect(input).toHaveValue('地图');
     });
+
+    test('tapping Quick Reply buttons while composer is focused keeps focus on iPhone WebKit', async ({ page }) => {
+        await openApp(page);
+        await page.waitForFunction(() => !!globalThis.quickReplyApi, { timeout: 10_000 });
+        await page.evaluate(async () => {
+            const api = globalThis.quickReplyApi;
+            api.settings.isEnabled = true;
+            if (!api.getSetByName('ios-qr-focus')) {
+                await api.createSet('ios-qr-focus', { disableSend: true, placeBeforeInput: false, injectInput: true });
+                api.createQuickReply('ios-qr-focus', 'ActionTag', {
+                    icon: '',
+                    showLabel: true,
+                    message: '（轻轻颔首）',
+                    title: 'Insert action tag',
+                });
+                api.addGlobalSet('ios-qr-focus', true);
+            }
+            await api.settings.save();
+        });
+
+        const input = page.locator('#send_textarea');
+        const qrBtn = page.locator('#qr--bar .qr--button', {
+            has: page.locator('.qr--button-label', { hasText: 'ActionTag' }),
+        }).first();
+        await qrBtn.waitFor({ state: 'visible', timeout: 10_000 });
+
+        await input.tap();
+        await expect(input).toBeFocused();
+        await page.keyboard.insertText('好吧');
+
+        await qrBtn.tap();
+        await expect(input).toHaveValue(/好吧\s+（轻轻颔首）/);
+        await expect(input).toBeFocused();
+    });
 });
 
 test('iOS retains native layout positioning when zooming', async ({ page }) => {

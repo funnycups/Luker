@@ -35,6 +35,7 @@ import {
     secret_state,
 } from './secrets.js';
 import { debounce, focusWithoutVirtualKeyboard, getStringHash, isValidUrl } from './utils.js';
+import { installMobileSendTextareaFocusGuard } from './mobile-send-textarea-focus.js';
 import { chat_completion_sources, oai_settings, POLLINATIONS_ENDPOINT } from './openai.js';
 import { getTokenCountAsync } from './tokenizers.js';
 import { textgen_types, textgenerationwebui_settings as textgen_settings, getTextGenServer } from './textgen-settings.js';
@@ -845,24 +846,10 @@ const chatBlock = document.getElementById('chat');
 const isFirefox = navigator.userAgent.toLowerCase().indexOf('firefox') > -1;
 const sendTextareaCssAutofit = CSS.supports('field-sizing', 'content');
 
-const sendTextareaFocusOverride = new WeakMap();
-
-function blockProgrammaticFocus(element) {
-    if (!(element instanceof HTMLElement) || !isMobile()) {
-        return;
-    }
-
-    if (sendTextareaFocusOverride.has(element)) {
-        return;
-    }
-
-    sendTextareaFocusOverride.set(element, element.focus);
-    element.focus = function () {};
-}
-
 if (sendTextArea instanceof HTMLTextAreaElement) {
-    // Suppress scripted focus before it happens so native tap and Tab navigation still work.
-    blockProgrammaticFocus(sendTextArea);
+    // Suppress unsolicited scripted focus on mobile so native tap, Tab
+    // navigation, and focus-preserving composer/QR taps still work.
+    installMobileSendTextareaFocusGuard(sendTextArea, { isMobile: isMobile() });
 }
 
 /**
