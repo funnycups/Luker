@@ -27,6 +27,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Fixed full-screen and bottom-anchored overlays collapsing or shifting off-screen on mobile and narrow viewports.
 - Fixed tapping Quick Reply or composer action buttons on mobile dismissing the software keyboard when the chat input is focused.
 - Fixed hidden Run Panel overlays, Workbench surfaces, and collapsed pills repeatedly recalculating viewport layout when dismissing the mobile software keyboard.
 - Fixed floating Workbench and Run Panel windows and collapsed pills moving out of bounds across orientation changes and screen-width breakpoint transitions, cancelling active drag and resize gestures when the viewport crosses the mobile threshold.
