@@ -833,6 +833,173 @@ describe('run-panel recorder & dock', () => {
             globalThis.innerHeight = origH;
         }
     });
+
+    test('closed dock and hidden scrim skip positioning on keyboard dismiss, update when shown, and cache pill metrics', async () => {
+        const origMatchMedia = globalThis.matchMedia;
+        const origVV = globalThis.visualViewport;
+        const origInnerW = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+        const origInnerH = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+
+        const vvListeners = new Map();
+        const mockVV = {
+            width: 390,
+            height: 844,
+            offsetLeft: 0,
+            offsetTop: 0,
+            scale: 1,
+            addEventListener: (ev, fn) => {
+                if (!vvListeners.has(ev)) vvListeners.set(ev, new Set());
+                vvListeners.get(ev).add(fn);
+            },
+            removeEventListener: (ev, fn) => vvListeners.get(ev)?.delete(fn),
+            emit(ev) {
+                for (const fn of [...(vvListeners.get(ev) || [])]) fn();
+            },
+        };
+        const flushFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+
+        globalThis.matchMedia = (q) => ({
+            matches: q === '(max-width: 640px)' ? window.innerWidth <= 640 : false,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+        });
+        Object.defineProperty(globalThis, 'visualViewport', { value: mockVV, configurable: true });
+        Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+        Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true });
+
+        const runStore = createRunStore();
+        const recorder = createRecorder({ storage: accountLocalStorage() });
+        recorder.attach(runStore, 'search');
+        const dock = createDock({ recorder, container: document.body });
+        const dockEl = document.querySelector('.rp-dock');
+        const scrimEl = document.querySelector('.rp-dock-scrim');
+        const pillEl = document.querySelector('.rp-dock-pill');
+
+        let scrimMeasures = 0;
+        const origScrimBCR = scrimEl.getBoundingClientRect.bind(scrimEl);
+        scrimEl.getBoundingClientRect = () => {
+            scrimMeasures++;
+            return { ...origScrimBCR(), left: 0, top: 0, width: 0, height: 0 };
+        };
+
+        let pillMeasures = 0;
+        const origPillBCR = pillEl.getBoundingClientRect.bind(pillEl);
+        pillEl.getBoundingClientRect = () => {
+            pillMeasures++;
+            return {
+                ...origPillBCR(),
+                left: window.innerWidth - 150,
+                right: window.innerWidth,
+                top: 0,
+                bottom: 34,
+                width: 150,
+                height: 34,
+            };
+        };
+
+        try {
+            // Closed dock + hidden scrim: mount and repeated keyboard resize/scroll events do zero layout work.
+            expect(scrimEl.hidden).toBe(true);
+            expect(scrimEl.style.width).toBe('');
+            expect(dockEl.style.cssText).toBe('');
+
+            Object.defineProperty(window, 'innerHeight', { value: 520, configurable: true });
+            mockVV.height = 520;
+            window.dispatchEvent(new Event('resize'));
+            mockVV.emit('resize');
+            mockVV.emit('scroll');
+            await flushFrame();
+
+            Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true });
+            mockVV.height = 844;
+            window.dispatchEvent(new Event('resize'));
+            mockVV.emit('resize');
+            mockVV.emit('scroll');
+            window.dispatchEvent(new Event('orientationchange'));
+            await flushFrame();
+
+            expect(scrimMeasures).toBe(0);
+            expect(pillMeasures).toBe(0);
+            expect(scrimEl.style.width).toBe('');
+            expect(dockEl.style.cssText).toBe('');
+
+            // Opening in large mode after hidden rotation immediately calibrates and sizes the scrim once.
+            Object.defineProperty(window, 'innerWidth', { value: 412, configurable: true });
+            Object.defineProperty(window, 'innerHeight', { value: 915, configurable: true });
+            mockVV.width = 412;
+            mockVV.height = 915;
+            dock.open();
+            dock.setSize('large');
+
+            expect(scrimEl.hidden).toBe(false);
+            expect(scrimMeasures).toBe(1);
+            expect(scrimEl.style.width).toBe('412px');
+            expect(scrimEl.style.height).toBe('915px');
+            expect(parseInt(dockEl.style.width, 10)).toBeGreaterThan(240);
+
+            // Keyboard dismiss while large scrim is visible updates height smoothly without extra forced recalibration.
+            Object.defineProperty(window, 'innerHeight', { value: 600, configurable: true });
+            mockVV.height = 600;
+            window.dispatchEvent(new Event('resize'));
+            mockVV.emit('resize');
+            mockVV.emit('scroll');
+            await flushFrame();
+
+            expect(scrimEl.style.height).toBe('600px');
+            expect(scrimMeasures).toBe(1);
+
+            // Collapse into visible pill: hidden dock & scrim stay untouched, and same-width keyboard resize / drag
+            // reuses cached pill metrics without forcing getBoundingClientRect() on every event.
+            Object.defineProperty(window, 'innerHeight', { value: 915, configurable: true });
+            mockVV.height = 915;
+            const runId = runStore.startRun({ mode: 'search' });
+            runStore.finishRun({ runId, status: 'committed', finalText: 'done' });
+            dock.setSize('small');
+            const collapseBtn = [...dockEl.querySelectorAll('.rp-dock-head button')].find(b => b.title === 'Collapse');
+            collapseBtn.click();
+
+            expect(pillEl.hidden).toBe(false);
+            expect(scrimEl.hidden).toBe(true);
+            const pillMeasuresAfterShow = pillMeasures;
+            const dockStyleWhenPill = dockEl.style.cssText;
+            const scrimMeasuresWhenPill = scrimMeasures;
+
+            Object.defineProperty(window, 'innerHeight', { value: 560, configurable: true });
+            mockVV.height = 560;
+            window.dispatchEvent(new Event('resize'));
+            mockVV.emit('resize');
+            mockVV.emit('scroll');
+            await flushFrame();
+
+            expect(pillEl.style.top).toBe(`${560 - 34 - 150}px`);
+            expect(pillMeasures).toBe(pillMeasuresAfterShow);
+            expect(scrimMeasures).toBe(scrimMeasuresWhenPill);
+            expect(dockEl.style.cssText).toBe(dockStyleWhenPill);
+
+            // Dragging the pill moves smoothly and persists mobilePillPos without extra getBoundingClientRect() per move.
+            const firePtr = (el, type, props = {}) => {
+                const ev = new Event(type, { bubbles: true, cancelable: true });
+                Object.assign(ev, { pointerId: 9, pointerType: 'touch', button: 0, clientX: 300, clientY: 400, ...props });
+                el.dispatchEvent(ev);
+            };
+            firePtr(pillEl, 'pointerdown', { clientX: 300, clientY: 400 });
+            const measuresAfterDown = pillMeasures;
+            firePtr(globalThis, 'pointermove', { clientX: 250, clientY: 360 });
+            firePtr(globalThis, 'pointermove', { clientX: 220, clientY: 330 });
+            firePtr(globalThis, 'pointerup', { clientX: 220, clientY: 330 });
+
+            expect(pillMeasures).toBe(measuresAfterDown);
+            const saved = JSON.parse(globalThis.localStorage.getItem('orchestraLens.dock.v1::alice'));
+            expect(saved.mobilePillPos).toBeDefined();
+        } finally {
+            dock.destroy();
+            recorder.detach();
+            globalThis.matchMedia = origMatchMedia;
+            Object.defineProperty(globalThis, 'visualViewport', { value: origVV, configurable: true });
+            if (origInnerW) Object.defineProperty(window, 'innerWidth', origInnerW);
+            if (origInnerH) Object.defineProperty(window, 'innerHeight', origInnerH);
+        }
+    });
 });
 
 describe('run-panel locale-data and boundary contracts', () => {

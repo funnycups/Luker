@@ -559,12 +559,14 @@ describe('workbench mobile viewport & preventScroll focus', () => {
 
             mockVV.height = 512; // 300px mobile keyboard opens
             for (const fn of vvListeners.get('resize') || []) fn();
+            await new Promise(resolve => requestAnimationFrame(resolve));
             expect(dockEl.style.bottom).toBe('450px');
             expect(parseInt(dockEl.style.bottom, 10) - 300 + parseInt(dockEl.style.maxHeight, 10)).toBeLessThanOrEqual(512);
 
             // Dragging upward to the extreme top edge must stay within the 12px top margin (no negative top overflow)
             mockVV.height = 420;
             for (const fn of vvListeners.get('resize') || []) fn();
+            await new Promise(resolve => requestAnimationFrame(resolve));
             const headEl = dockEl.querySelector('.rp-dock-head');
             const fireHead = (type, clientY) => {
                 const ev = new Event(type, { bubbles: true, cancelable: true });
