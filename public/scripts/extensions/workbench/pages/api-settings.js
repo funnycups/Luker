@@ -153,9 +153,11 @@ function createApiBridge(app) {
                 return { ok: false, error: String(err?.message || err || fallbackError) };
             }
         },
-        openPlugDrawer: (mode = 'chat') => {
+        openPlugDrawer: (mode = 'chat', profileId = '') => {
             const target = mode === 'embed' || mode === 'rerank' ? mode : 'chat';
-            if (typeof app?.openPlugDrawer === 'function') return app.openPlugDrawer(target);
+            if (typeof app?.openPlugDrawer === 'function') {
+                return profileId ? app.openPlugDrawer(target, profileId) : app.openPlugDrawer(target);
+            }
             if (typeof app?.openConnectionManager === 'function') return app.openConnectionManager();
             return false;
         },
@@ -184,6 +186,15 @@ export function createApiSettingsPage(app) {
     const quickAdd = createApiQuickAddForm(app, {
         hasChatProfiles: () => bridge.readApiState().profiles.length > 0,
         onCreated: () => {
+            if (!destroyed) paint();
+        },
+        onCancel: () => {
+            if (!destroyed) paintProfiles(bridge.readApiState());
+        },
+    });
+
+    const editForm = createApiQuickAddForm(app, {
+        onUpdated: () => {
             if (!destroyed) paint();
         },
         onCancel: () => {
@@ -524,10 +535,30 @@ export function createApiSettingsPage(app) {
             profile.hasSecret ? i18n('Key saved') : '',
         ].filter(Boolean);
 
-        const editBtn = button(i18n('Edit in Connection Manager'), () => {
-            bridge.openPlugDrawer(mode);
-        }, { small: true, ghost: true });
+        const isEditing = editForm.getEditingId() === profile.id;
+        const editBtn = button(
+            isEditing ? i18n('Close') : i18n('Edit'),
+            () => {
+                if (isEditing) {
+                    editForm.close();
+                } else {
+                    quickAdd.close();
+                    editForm.openEdit(profile, mode);
+                }
+                paintProfiles(bridge.readApiState());
+            },
+            { iconName: isEditing ? 'x' : 'edit', small: true, ghost: true },
+        );
         editBtn.dataset.apiEdit = profile.id;
+
+        const openCmBtn = button(
+            i18n('Connection Manager'),
+            () => {
+                bridge.openPlugDrawer(mode, profile.id);
+            },
+            { iconName: 'plug', small: true, ghost: true },
+        );
+        openCmBtn.dataset.apiOpenCm = profile.id;
 
         const delBtn = button(
             deletingId === profile.id ? i18n('Deleting…') : i18n('Delete'),
@@ -536,8 +567,8 @@ export function createApiSettingsPage(app) {
         );
         delBtn.dataset.apiDelete = profile.id;
 
-        return h('div', {
-            class: `wb-api-card ${profile.isMain || profile.isAuxiliary ? 'is-active' : ''}`.trim(),
+        const cardEl = h('div', {
+            class: `wb-api-card ${profile.isMain || profile.isAuxiliary ? 'is-active' : ''} ${isEditing ? 'is-editing' : ''}`.trim(),
             dataset: { profileId: profile.id, profileMode: mode },
         },
         h('div', { class: 'wb-api-card-main' },
@@ -546,9 +577,15 @@ export function createApiSettingsPage(app) {
                 h('div', { class: 'wb-api-card-badges' },
                     h('span', { class: `wb-api-mode-tag is-${mode === 'chat' ? 'cc' : mode}`, text: modeBadgeLabel(mode) }),
                     profile.isMain ? pillTag(i18n('Main chat'), 'ok') : null,
-                    profile.isAuxiliary ? pillTag(i18n('Global auxiliary'), 'ok') : null)),
+                    profile.isAuxiliary ? pillTag(i18n('Global auxiliary'), 'ok') : null,
+                    mode === 'chat' && profile.plainTextFunctionCalling ? pillTag(i18n('Plain-text FC'), '') : null)),
             metaParts.length ? h('div', { class: 'wb-api-card-meta', text: metaParts.join(' · ') }) : null),
-        h('div', { class: 'wb-api-card-acts' }, editBtn, delBtn));
+        h('div', { class: 'wb-api-card-acts' }, editBtn, openCmBtn, delBtn));
+
+        if (!isEditing) {
+            return cardEl;
+        }
+        return h('div', { class: 'wb-api-card-wrap is-editing' }, cardEl, editForm.el);
     }
 
     function paintProfiles(state) {
@@ -557,6 +594,10 @@ export function createApiSettingsPage(app) {
             ...state.embedProfiles.map(p => ({ profile: p, mode: 'embed' })),
             ...state.rerankProfiles.map(p => ({ profile: p, mode: 'rerank' })),
         ];
+        const editingId = editForm.getEditingId();
+        if (editingId && !allItems.some(item => item.profile.id === editingId)) {
+            editForm.close();
+        }
         const visibleItems = filterMode === 'all'
             ? allItems
             : allItems.filter(item => item.mode === filterMode);
@@ -591,6 +632,7 @@ export function createApiSettingsPage(app) {
                 if (quickAdd.isOpen()) {
                     quickAdd.close();
                 } else {
+                    editForm.close();
                     quickAdd.open(filterMode === 'all' ? 'chat' : filterMode);
                 }
                 paintProfiles(bridge.readApiState());
@@ -644,6 +686,7 @@ export function createApiSettingsPage(app) {
         },
         hide() {
             quickAdd.close();
+            editForm.close();
             featurePresets.hide?.();
         },
         onSnapshot() {
@@ -656,6 +699,11 @@ export function createApiSettingsPage(app) {
             if (el.isConnected) paint();
         },
         onEscape() {
+            if (editForm.isOpen()) {
+                editForm.close();
+                paintProfiles(bridge.readApiState());
+                return true;
+            }
             if (quickAdd.isOpen()) {
                 quickAdd.close();
                 paintProfiles(bridge.readApiState());
@@ -666,6 +714,7 @@ export function createApiSettingsPage(app) {
         destroy() {
             destroyed = true;
             quickAdd.destroy();
+            editForm.destroy();
             featurePresets.destroy();
         },
     };

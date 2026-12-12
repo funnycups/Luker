@@ -5,7 +5,7 @@
 
 import { i18n, i18nFormat } from '../i18n.js';
 import { h, put, clear } from '../../../lens-shared/util.js';
-import { button, link, segmented } from '../ui/components.js';
+import { button, link, pillTag, segmented } from '../ui/components.js';
 import { icon } from '../icons.js';
 
 const MODE_OPTIONS = [
@@ -152,6 +152,20 @@ export function validateDraftForProbe({ provider, apiUrl = '', apiKey = '' } = {
     return { ok: true };
 }
 
+function parseNonNegativeInt(raw) {
+    const n = Number(String(raw ?? '').trim());
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.floor(n);
+}
+
+function parsePositiveIntOrDefault(raw, fallback = 3) {
+    const str = String(raw ?? '').trim();
+    if (!str) return fallback;
+    const n = Number(str);
+    if (!Number.isFinite(n) || n < 1) return fallback;
+    return Math.round(n);
+}
+
 function defaultApiBridge(app) {
     const callRead = (name, ...args) => {
         if (typeof app?.[name] === 'function') return app[name](...args);
@@ -175,8 +189,11 @@ function defaultApiBridge(app) {
         listModelsForDraft: (spec, opts) => callRead('listModelsForDraft', spec, opts)
             ?? Promise.resolve({ ok: false, code: 'unavailable', message: 'Connection Manager is not available yet' }),
         createQuickApiProfile: (spec) => callWrite('createQuickApiProfile', spec),
-        openPlugDrawer: (mode) => {
-            if (typeof app?.openPlugDrawer === 'function') return app.openPlugDrawer(mode);
+        updateQuickApiProfile: (spec) => callWrite('updateQuickApiProfile', spec),
+        openPlugDrawer: (mode, profileId = '') => {
+            if (typeof app?.openPlugDrawer === 'function') {
+                return profileId ? app.openPlugDrawer(mode, profileId) : app.openPlugDrawer(mode);
+            }
             if (typeof app?.openConnectionManager === 'function') return app.openConnectionManager();
             return false;
         },
@@ -184,12 +201,13 @@ function defaultApiBridge(app) {
 }
 
 /**
- * Inline Quick-Add form controller for Chat, Embedding, and Rerank connections.
+ * Inline Quick-Add and inline-edit form controller for Chat, Embedding, and Rerank connections.
  *
  * @param {object} app
  * @param {{
  *   hasChatProfiles?: () => boolean,
  *   onCreated?: (profile: object, spec: object) => void,
+ *   onUpdated?: (profile: object, spec: object) => void,
  *   onCancel?: () => void,
  *   initialMode?: 'chat' | 'embed' | 'rerank',
  * }} [options]
@@ -197,6 +215,7 @@ function defaultApiBridge(app) {
 export function createApiQuickAddForm(app, {
     hasChatProfiles = () => false,
     onCreated = null,
+    onUpdated = null,
     onCancel = null,
     initialMode = 'chat',
 } = {}) {
@@ -204,6 +223,14 @@ export function createApiQuickAddForm(app, {
     const el = h('div', { class: 'wb-api-form-slot' });
 
     let openState = false;
+    let intent = 'create';
+    let editingId = '';
+    let editingOriginalName = '';
+    let editingProfileMode = 'cc';
+    let editingHasSecret = false;
+    let editingIsCatalog = true;
+    let editingRawSource = '';
+    let advancedOpen = false;
     let submitting = false;
     let fetchingModels = false;
     let probeController = null;
@@ -221,6 +248,13 @@ export function createApiQuickAddForm(app, {
         apiKey: '',
         model: '',
         assignAs: 'none',
+        plainTextFunctionCalling: false,
+        plainTextErrorRetry: false,
+        plainTextRetryMaxAttempts: '3',
+        rpmLimit: '',
+        maxRequestRetries: '',
+        requestTimeout: '',
+        networkProxy: '',
     };
 
     function catalogFor(mode) {
@@ -229,6 +263,9 @@ export function createApiQuickAddForm(app, {
     }
 
     function currentProvider(catalog = catalogFor(draft.mode)) {
+        if (intent === 'edit' && !editingIsCatalog) {
+            return null;
+        }
         return catalog.find(p => p.id === draft.provider) || catalog[0] || null;
     }
 
@@ -252,6 +289,14 @@ export function createApiQuickAddForm(app, {
         const safeMode = nextMode === 'embed' || nextMode === 'rerank' ? nextMode : 'chat';
         const catalog = catalogFor(safeMode);
         const first = catalog[0] || null;
+        intent = 'create';
+        editingId = '';
+        editingOriginalName = '';
+        editingProfileMode = safeMode === 'chat' ? 'cc' : safeMode;
+        editingHasSecret = false;
+        editingIsCatalog = true;
+        editingRawSource = '';
+        advancedOpen = false;
         draft.mode = safeMode;
         draft.provider = first?.id || '';
         draft.name = '';
@@ -259,10 +304,61 @@ export function createApiQuickAddForm(app, {
         draft.apiKey = '';
         draft.model = first?.defaultModel || '';
         draft.assignAs = safeMode === 'chat' ? (hasChatProfiles() ? 'auxiliary' : 'main') : 'none';
+        draft.plainTextFunctionCalling = false;
+        draft.plainTextErrorRetry = false;
+        draft.plainTextRetryMaxAttempts = '3';
+        draft.rpmLimit = '';
+        draft.maxRequestRetries = '';
+        draft.requestTimeout = '';
+        draft.networkProxy = '';
         formError = '';
     }
 
+    function loadEditDraft(profile, mode) {
+        resetModelProbeState();
+        const safeMode = mode === 'embed' || mode === 'rerank' ? mode : 'chat';
+        const catalog = catalogFor(safeMode);
+        const rawSource = String(profile?.api || profile?.source || '').trim();
+        const rawProfileMode = String(profile?.mode || (safeMode === 'chat' ? 'cc' : safeMode)).trim().toLowerCase();
+        const inCatalog = catalog.some(p => p.id === rawSource);
+
+        intent = 'edit';
+        editingId = String(profile?.id || '');
+        editingOriginalName = String(profile?.name || '').trim();
+        editingProfileMode = rawProfileMode || (safeMode === 'chat' ? 'cc' : safeMode);
+        editingHasSecret = Boolean(profile?.hasSecret);
+        editingRawSource = rawSource;
+        editingIsCatalog = safeMode === 'chat'
+            ? (editingProfileMode !== 'tc' && inCatalog)
+            : inCatalog;
+        advancedOpen = false;
+
+        draft.mode = safeMode;
+        draft.provider = editingIsCatalog ? rawSource : '';
+        draft.name = editingOriginalName;
+        draft.apiUrl = String(profile?.apiUrl || '').trim();
+        draft.apiKey = '';
+        draft.model = String(profile?.model || '').trim();
+        draft.assignAs = 'none';
+        draft.plainTextFunctionCalling = Boolean(profile?.plainTextFunctionCalling);
+        draft.plainTextErrorRetry = Boolean(profile?.plainTextErrorRetry);
+        draft.plainTextRetryMaxAttempts = String(parsePositiveIntOrDefault(profile?.plainTextRetryMaxAttempts, 3));
+        draft.rpmLimit = Number(profile?.rpmLimit) > 0 ? String(Math.floor(Number(profile.rpmLimit))) : '';
+        draft.maxRequestRetries = Number(profile?.maxRequestRetries) > 0 ? String(Math.floor(Number(profile.maxRequestRetries))) : '';
+        draft.requestTimeout = Number(profile?.requestTimeout) > 0 ? String(Number(profile.requestTimeout)) : '';
+        draft.networkProxy = String(profile?.networkProxy || '').trim();
+        formError = '';
+    }
+
+    function syncDetailsOpenState() {
+        const advDetails = el.querySelector('details[data-api-advanced="true"]');
+        if (advDetails) {
+            advancedOpen = Boolean(advDetails.open);
+        }
+    }
+
     function selectProvider(providerId) {
+        syncDetailsOpenState();
         const prevProvider = currentProvider();
         resetModelProbeState();
         draft.provider = String(providerId || '');
@@ -279,6 +375,7 @@ export function createApiQuickAddForm(app, {
 
     async function handleFetchModels() {
         if (submitting || fetchingModels) return;
+        syncDetailsOpenState();
         const provider = currentProvider();
         const check = validateDraftForProbe({
             mode: draft.mode,
@@ -334,10 +431,27 @@ export function createApiQuickAddForm(app, {
         }
     }
 
+    function buildChatAdvancedPayload() {
+        const isCc = intent === 'create' || editingProfileMode !== 'tc';
+        return {
+            ...(isCc ? {
+                plainTextFunctionCalling: Boolean(draft.plainTextFunctionCalling),
+                plainTextErrorRetry: Boolean(draft.plainTextErrorRetry),
+                plainTextRetryMaxAttempts: parsePositiveIntOrDefault(draft.plainTextRetryMaxAttempts, 3),
+            } : {}),
+            rpmLimit: parseNonNegativeInt(draft.rpmLimit),
+            maxRequestRetries: parseNonNegativeInt(draft.maxRequestRetries),
+            requestTimeout: parseNonNegativeInt(draft.requestTimeout),
+            ...(isCc ? { networkProxy: String(draft.networkProxy || '').trim() } : {}),
+        };
+    }
+
     async function handleSubmit() {
         if (submitting) return;
+        syncDetailsOpenState();
+        const isEdit = intent === 'edit';
         const provider = currentProvider();
-        if (!provider) {
+        if ((!isEdit || editingIsCatalog) && !provider) {
             formError = i18n('Please select a provider.');
             paint();
             return;
@@ -349,7 +463,7 @@ export function createApiQuickAddForm(app, {
             return;
         }
         const apiUrl = draft.apiUrl.trim();
-        if (provider.requiresUrl && !apiUrl) {
+        if ((!isEdit || editingIsCatalog) && provider?.requiresUrl && !apiUrl) {
             formError = translateProbeErrorCode('missing_url');
             paint();
             return;
@@ -359,29 +473,55 @@ export function createApiQuickAddForm(app, {
         formError = '';
         paint();
 
-        const spec = {
-            mode: draft.mode,
-            name,
-            source: provider.id,
-            ...(apiUrl ? { apiUrl } : {}),
-            ...(draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
-            ...(draft.model.trim() ? { model: draft.model.trim() } : {}),
-            assignAs: draft.mode === 'chat' ? draft.assignAs : 'none',
-        };
+        const apiKeyTrimmed = draft.apiKey.trim();
+        const modelTrimmed = draft.model.trim();
+        const fallbackError = isEdit
+            ? i18n('Failed to update API connection')
+            : i18n('Failed to save API connection');
+
+        const spec = isEdit
+            ? {
+                id: editingId,
+                mode: draft.mode,
+                name,
+                ...(editingIsCatalog && provider ? { source: provider.id, apiUrl } : {}),
+                ...(editingIsCatalog && apiKeyTrimmed ? { apiKey: apiKeyTrimmed } : {}),
+                model: modelTrimmed,
+                ...(draft.mode === 'chat' ? { advanced: buildChatAdvancedPayload() } : {}),
+            }
+            : {
+                mode: draft.mode,
+                name,
+                source: provider.id,
+                ...(apiUrl ? { apiUrl } : {}),
+                ...(apiKeyTrimmed ? { apiKey: apiKeyTrimmed } : {}),
+                ...(modelTrimmed ? { model: modelTrimmed } : {}),
+                assignAs: draft.mode === 'chat' ? draft.assignAs : 'none',
+                ...(draft.mode === 'chat' ? { advanced: buildChatAdvancedPayload() } : {}),
+            };
 
         try {
-            const res = await bridge.createQuickApiProfile(spec);
+            const res = isEdit
+                ? await bridge.updateQuickApiProfile(spec)
+                : await bridge.createQuickApiProfile(spec);
             if (destroyed) return;
             if (res?.ok) {
                 openState = false;
-                resetDraft(draft.mode);
-                app?.toast?.(i18nFormat('Added connection "${0}"', name));
-                onCreated?.(res.profile, spec);
+                const savedMode = draft.mode;
+                resetDraft(savedMode);
+                app?.toast?.(isEdit
+                    ? i18nFormat('Updated connection "${0}"', name)
+                    : i18nFormat('Added connection "${0}"', name));
+                if (isEdit) {
+                    onUpdated?.(res.profile, spec);
+                } else {
+                    onCreated?.(res.profile, spec);
+                }
                 paint();
                 return;
             }
-            const errMsg = String(res?.error || i18n('Failed to save API connection'));
-            if (res?.profile) {
+            const errMsg = String(res?.error || fallbackError);
+            if (!isEdit && res?.profile) {
                 openState = false;
                 resetDraft(draft.mode);
                 app?.toast?.(errMsg, { error: true });
@@ -393,7 +533,7 @@ export function createApiQuickAddForm(app, {
             app?.toast?.(errMsg, { error: true });
         } catch (err) {
             if (destroyed) return;
-            const errMsg = String(err?.message || err || i18n('Failed to save API connection'));
+            const errMsg = String(err?.message || err || fallbackError);
             formError = errMsg;
             app?.toast?.(errMsg, { error: true });
         } finally {
@@ -402,35 +542,198 @@ export function createApiQuickAddForm(app, {
         }
     }
 
+    function buildChatAdvancedSection() {
+        if (draft.mode !== 'chat') return null;
+        const isCc = intent === 'create' || editingProfileMode !== 'tc';
+        const hasConfigured = Boolean(
+            (isCc && draft.plainTextFunctionCalling)
+            || parseNonNegativeInt(draft.rpmLimit) > 0
+            || parseNonNegativeInt(draft.maxRequestRetries) > 0
+            || parseNonNegativeInt(draft.requestTimeout) > 0
+            || (isCc && String(draft.networkProxy || '').trim()),
+        );
+
+        const ptToggleEl = isCc
+            ? h('label', { class: 'wb-api-check' },
+                h('input', {
+                    type: 'checkbox',
+                    checked: Boolean(draft.plainTextFunctionCalling),
+                    disabled: submitting,
+                    dataset: { apiField: 'plainTextFunctionCalling' },
+                    onChange: (e) => {
+                        syncDetailsOpenState();
+                        draft.plainTextFunctionCalling = Boolean(e.target.checked);
+                        paint();
+                    },
+                }),
+                h('span', { text: i18n('Plain-text Function Calling') }))
+            : null;
+
+        const ptRetryEl = isCc && draft.plainTextFunctionCalling
+            ? h('label', { class: 'wb-api-check wb-api-check-sub' },
+                h('input', {
+                    type: 'checkbox',
+                    checked: Boolean(draft.plainTextErrorRetry),
+                    disabled: submitting,
+                    dataset: { apiField: 'plainTextErrorRetry' },
+                    onChange: (e) => {
+                        syncDetailsOpenState();
+                        draft.plainTextErrorRetry = Boolean(e.target.checked);
+                        paint();
+                    },
+                }),
+                h('span', { text: i18n('Retry malformed plain-text tool calls') }))
+            : null;
+
+        const ptAttemptsEl = isCc && draft.plainTextFunctionCalling && draft.plainTextErrorRetry
+            ? h('label', { class: 'wb-api-field wb-api-field-sub' },
+                h('span', { class: 'wb-api-label', text: i18n('Plain-text retry attempts') }),
+                h('input', {
+                    type: 'number',
+                    min: '1',
+                    step: '1',
+                    class: 'wb-api-input',
+                    value: draft.plainTextRetryMaxAttempts,
+                    disabled: submitting,
+                    dataset: { apiField: 'plainTextRetryMaxAttempts' },
+                    onInput: (e) => { draft.plainTextRetryMaxAttempts = e.target.value; },
+                }))
+            : null;
+
+        const rpmField = h('label', { class: 'wb-api-field' },
+            h('span', { class: 'wb-api-label', text: i18n('Requests per minute (0 = unlimited)') }),
+            h('input', {
+                type: 'number',
+                min: '0',
+                step: '1',
+                class: 'wb-api-input',
+                value: draft.rpmLimit,
+                placeholder: '0',
+                disabled: submitting,
+                dataset: { apiField: 'rpmLimit' },
+                onInput: (e) => { draft.rpmLimit = e.target.value; },
+            }));
+
+        const timeoutField = h('label', { class: 'wb-api-field' },
+            h('span', { class: 'wb-api-label', text: i18n('Request timeout (seconds, 0 = disabled)') }),
+            h('input', {
+                type: 'number',
+                min: '0',
+                step: '1',
+                class: 'wb-api-input',
+                value: draft.requestTimeout,
+                placeholder: '0',
+                disabled: submitting,
+                dataset: { apiField: 'requestTimeout' },
+                onInput: (e) => { draft.requestTimeout = e.target.value; },
+            }));
+
+        const retriesField = h('label', { class: 'wb-api-field' },
+            h('span', { class: 'wb-api-label', text: i18n('Max request retries') }),
+            h('input', {
+                type: 'number',
+                min: '0',
+                step: '1',
+                class: 'wb-api-input',
+                value: draft.maxRequestRetries,
+                placeholder: '0',
+                disabled: submitting,
+                dataset: { apiField: 'maxRequestRetries' },
+                onInput: (e) => { draft.maxRequestRetries = e.target.value; },
+            }));
+
+        const proxyField = isCc
+            ? h('label', { class: 'wb-api-field' },
+                h('span', { class: 'wb-api-label', text: i18n('Network Proxy') }),
+                h('input', {
+                    type: 'text',
+                    class: 'wb-api-input',
+                    value: draft.networkProxy,
+                    placeholder: 'http://127.0.0.1:7890',
+                    autocomplete: 'off',
+                    disabled: submitting,
+                    dataset: { apiField: 'networkProxy' },
+                    onInput: (e) => { draft.networkProxy = e.target.value; },
+                }))
+            : null;
+
+        return h('details', {
+            class: 'wb-api-adv-opt wb-api-field-full',
+            open: advancedOpen || null,
+            dataset: { apiAdvanced: 'true' },
+            onToggle: (e) => { advancedOpen = Boolean(e.target.open); },
+        },
+        h('summary', { class: 'wb-api-url-sum' },
+            icon('chevronRight', { size: 13, className: 'wb-api-aux-chev' }),
+            h('span', { text: i18n('Advanced options') }),
+            isCc && draft.plainTextFunctionCalling
+                ? pillTag(i18n('Plain-text FC'), 'ok')
+                : (hasConfigured ? pillTag(i18n('Configured'), '') : null)),
+        h('div', { class: 'wb-api-adv-body' },
+            ptToggleEl,
+            ptRetryEl,
+            ptAttemptsEl,
+            h('div', { class: 'wb-api-adv-grid' },
+                rpmField,
+                timeoutField,
+                retriesField,
+                proxyField)));
+    }
+
     function paint() {
         clear(el);
         if (!openState) return;
 
+        const isEdit = intent === 'edit';
         const catalog = catalogFor(draft.mode);
         const provider = currentProvider(catalog);
-        if (provider && draft.provider !== provider.id) {
+        if ((!isEdit || editingIsCatalog) && provider && draft.provider !== provider.id) {
             draft.provider = provider.id;
         }
 
-        const modeSeg = segmented(
-            MODE_OPTIONS.map(opt => ({ value: opt.value, label: opt.label(), disabled: submitting })),
-            draft.mode,
-            (nextMode) => {
-                if (submitting) return;
-                resetDraft(nextMode);
-                paint();
-            },
-            { ariaLabel: i18n('Connection type'), className: 'wb-api-mode-seg' },
-        );
+        const headerRowEl = isEdit
+            ? h('div', { class: 'wb-api-mode-row wb-api-edit-head' },
+                h('span', {
+                    class: 'wb-api-edit-title',
+                    text: i18nFormat('Editing "${0}"', editingOriginalName || draft.name || i18n('Unnamed connection')),
+                }),
+                link(
+                    i18n('Open Connection Manager'),
+                    () => bridge.openPlugDrawer(draft.mode, editingId),
+                    { iconName: 'plug' },
+                ))
+            : h('div', { class: 'wb-api-mode-row' },
+                segmented(
+                    MODE_OPTIONS.map(opt => ({ value: opt.value, label: opt.label(), disabled: submitting })),
+                    draft.mode,
+                    (nextMode) => {
+                        if (submitting) return;
+                        resetDraft(nextMode);
+                        paint();
+                    },
+                    { ariaLabel: i18n('Connection type'), className: 'wb-api-mode-seg' },
+                ),
+                link(i18n('More providers in Connection Manager'), () => bridge.openPlugDrawer(draft.mode), { iconName: 'plug' }));
 
-        const providerSelect = h('select', {
-            class: 'lw-select',
-            'aria-label': i18n('Provider'),
-            dataset: { apiField: 'provider' },
-            disabled: submitting,
-            onChange: (e) => selectProvider(e.target.value),
-        }, catalog.map(p => h('option', { value: p.id, text: p.label })));
-        if (provider) providerSelect.value = provider.id;
+        let providerFieldEl = null;
+        if (!isEdit || editingIsCatalog) {
+            const providerSelect = h('select', {
+                class: 'lw-select',
+                'aria-label': i18n('Provider'),
+                dataset: { apiField: 'provider' },
+                disabled: submitting,
+                onChange: (e) => selectProvider(e.target.value),
+            }, catalog.map(p => h('option', { value: p.id, text: p.label })));
+            if (provider) providerSelect.value = provider.id;
+            providerFieldEl = h('label', { class: 'wb-api-field' },
+                h('span', { class: 'wb-api-label', text: i18n('Provider') }),
+                providerSelect);
+        } else {
+            providerFieldEl = h('div', { class: 'wb-api-field' },
+                h('span', { class: 'wb-api-label', text: i18n('Provider') }),
+                h('div', { class: 'wb-api-readonly', text: editingRawSource || editingProfileMode }),
+                h('div', { class: 'wb-note', text: i18n('Provider and endpoint for this connection are managed in Connection Manager.') }));
+        }
 
         const nameInput = h('input', {
             type: 'text',
@@ -443,7 +746,7 @@ export function createApiQuickAddForm(app, {
             onInput: (e) => { draft.name = e.target.value; },
         });
 
-        const urlInput = provider?.supportsUrlOverride
+        const urlInput = (!isEdit || editingIsCatalog) && provider?.supportsUrlOverride
             ? h('input', {
                 type: 'url',
                 class: 'wb-api-input',
@@ -478,13 +781,16 @@ export function createApiQuickAddForm(app, {
                     : null));
         }
 
-        const showKeyField = Boolean(provider && (provider.requiresKey || provider.secretKey || provider.supportsUrlOverride));
+        const showKeyField = Boolean((!isEdit || editingIsCatalog) && provider && (provider.requiresKey || provider.secretKey || provider.supportsUrlOverride));
+        const keyPlaceholder = isEdit && editingHasSecret
+            ? i18n('Saved — leave blank to keep current key')
+            : (provider?.requiresKey ? i18n('Paste your API key') : i18n('Optional — leave blank if not needed'));
         const keyInput = showKeyField
             ? h('input', {
                 type: 'password',
                 class: 'wb-api-input',
                 value: draft.apiKey,
-                placeholder: provider?.requiresKey ? i18n('Paste your API key') : i18n('Optional — leave blank if not needed'),
+                placeholder: keyPlaceholder,
                 autocomplete: 'new-password',
                 dataset: { apiField: 'apiKey' },
                 disabled: submitting,
@@ -514,10 +820,11 @@ export function createApiQuickAddForm(app, {
 
         let fetchControlEl = null;
         let cancelFetchBtn = null;
-        if (provider && provider.supportsModelList !== false) {
+        if ((!isEdit || editingIsCatalog) && provider && provider.supportsModelList !== false) {
             if (fetchingModels) {
                 fetchControlEl = h('span', { class: 'wb-note', text: i18n('Fetching…') });
                 cancelFetchBtn = button(i18n('Cancel'), () => {
+                    syncDetailsOpenState();
                     abortModelProbe();
                     paint();
                 }, {
@@ -588,7 +895,7 @@ export function createApiQuickAddForm(app, {
             }
         }
 
-        const assignChoices = draft.mode === 'chat'
+        const assignChoices = !isEdit && draft.mode === 'chat'
             ? [
                 { value: 'main', label: i18n('Set as main chat') },
                 { value: 'auxiliary', label: i18n('Set as global auxiliary') },
@@ -610,6 +917,7 @@ export function createApiQuickAddForm(app, {
                                 checked: active,
                                 disabled: submitting,
                                 onChange: () => {
+                                    syncDetailsOpenState();
                                     draft.assignAs = opt.value;
                                     paint();
                                 },
@@ -618,13 +926,18 @@ export function createApiQuickAddForm(app, {
                     })))
             : null;
 
+        const advancedSectionEl = buildChatAdvancedSection();
+
         const cancelFormBtn = button(i18n('Cancel'), () => {
             close();
             onCancel?.();
         }, { ghost: true, small: true, disabled: submitting });
         cancelFormBtn.dataset.apiFormCancel = 'true';
 
-        const submitBtn = button(submitting ? i18n('Saving…') : i18n('Save connection'), () => { void handleSubmit(); }, {
+        const submitLabel = submitting
+            ? i18n('Saving…')
+            : (isEdit ? i18n('Save changes') : i18n('Save connection'));
+        const submitBtn = button(submitLabel, () => { void handleSubmit(); }, {
             primary: true,
             small: true,
             disabled: submitting,
@@ -644,19 +957,16 @@ export function createApiQuickAddForm(app, {
             : null;
 
         const formCard = h('form', {
-            class: 'wb-apiform',
+            class: `wb-apiform ${isEdit ? 'is-inline-edit' : ''}`.trim(),
+            ...(isEdit ? { dataset: { apiEditForm: editingId } } : {}),
             onSubmit: (e) => {
                 e.preventDefault();
                 void handleSubmit();
             },
         },
-        h('div', { class: 'wb-api-mode-row' },
-            modeSeg,
-            link(i18n('More providers in Connection Manager'), () => bridge.openPlugDrawer(draft.mode), { iconName: 'plug' })),
+        headerRowEl,
         h('div', { class: 'wb-api-form-grid' },
-            h('label', { class: 'wb-api-field' },
-                h('span', { class: 'wb-api-label', text: i18n('Provider') }),
-                providerSelect),
+            providerFieldEl,
             h('label', { class: 'wb-api-field' },
                 h('span', { class: 'wb-api-label' },
                     h('span', { text: i18n('Connection name') }),
@@ -669,6 +979,7 @@ export function createApiQuickAddForm(app, {
                 h('div', { class: 'wb-api-model-row' }, modelInput, fetchControlEl, cancelFetchBtn),
                 fetchErrEl,
                 modelPickerEl),
+            advancedSectionEl,
             assignRadiosEl),
         formErrEl,
         h('div', { class: 'wb-api-form-foot' }, cancelFormBtn, submitBtn));
@@ -682,10 +993,17 @@ export function createApiQuickAddForm(app, {
         paint();
     }
 
+    function openEdit(profile, mode = 'chat') {
+        openState = true;
+        loadEditDraft(profile, mode);
+        paint();
+    }
+
     function close() {
         abortModelProbe();
         if (!openState) return;
         openState = false;
+        editingId = '';
         formError = '';
         paint();
     }
@@ -698,9 +1016,11 @@ export function createApiQuickAddForm(app, {
     return {
         el,
         open,
+        openEdit,
         close,
         reset,
         isOpen: () => openState,
+        getEditingId: () => (openState && intent === 'edit' ? editingId : ''),
         destroy: () => {
             destroyed = true;
             abortModelProbe();

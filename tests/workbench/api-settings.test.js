@@ -17,10 +17,13 @@ import {
     selectMainApiProfile,
     setAuxiliaryApiConfig,
     createQuickApiProfile,
+    updateQuickApiProfile,
+    openPlugDrawer,
     listModelsForDraft,
     listOpenAIPresetNames,
     saveOpenAIPreset,
 } from '../../public/scripts/extensions/workbench/source-luker.js';
+import { ZH_CN as WB_ZH_CN, ZH_TW as WB_ZH_TW } from '../../public/scripts/extensions/workbench/i18n.js';
 import { BUILTIN_PRESET_REFS } from '../../public/scripts/lib/builtin-presets.js';
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -166,11 +169,46 @@ function makeHarness({
                 hasSecret: Boolean(spec.apiKey),
                 isMain: spec.assignAs === 'main',
                 isAuxiliary: spec.assignAs === 'auxiliary',
+                plainTextFunctionCalling: Boolean(spec.advanced?.plainTextFunctionCalling),
+                plainTextErrorRetry: Boolean(spec.advanced?.plainTextErrorRetry),
+                plainTextRetryMaxAttempts: Number(spec.advanced?.plainTextRetryMaxAttempts || 3),
+                rpmLimit: Number(spec.advanced?.rpmLimit || 0),
+                maxRequestRetries: Number(spec.advanced?.maxRequestRetries || 0),
+                requestTimeout: Number(spec.advanced?.requestTimeout || 0),
+                networkProxy: String(spec.advanced?.networkProxy || ''),
             };
             if (spec.mode === 'chat') state.profiles.push(created);
             else if (spec.mode === 'embed') state.embedProfiles.push(created);
             else state.rerankProfiles.push(created);
             return { ok: true, profile: created };
+        }),
+        updateQuickApiProfile: jest.fn(async (spec) => {
+            const listKey = spec.mode === 'embed' ? 'embedProfiles' : (spec.mode === 'rerank' ? 'rerankProfiles' : 'profiles');
+            const target = state[listKey].find(p => p.id === spec.id);
+            if (!target) return { ok: false, error: 'Profile not found' };
+            const previousName = target.name;
+            const renamed = previousName !== spec.name;
+            target.name = spec.name;
+            if (spec.source) {
+                target.api = spec.source;
+                target.source = spec.source;
+            }
+            if (Object.hasOwn(spec, 'apiUrl')) target.apiUrl = spec.apiUrl || '';
+            if (Object.hasOwn(spec, 'model')) target.model = spec.model || '';
+            if (spec.apiKey) target.hasSecret = true;
+            if (spec.advanced && spec.mode === 'chat') {
+                if (Object.hasOwn(spec.advanced, 'plainTextFunctionCalling')) target.plainTextFunctionCalling = Boolean(spec.advanced.plainTextFunctionCalling);
+                if (Object.hasOwn(spec.advanced, 'plainTextErrorRetry')) target.plainTextErrorRetry = Boolean(spec.advanced.plainTextErrorRetry);
+                if (Object.hasOwn(spec.advanced, 'plainTextRetryMaxAttempts')) target.plainTextRetryMaxAttempts = Number(spec.advanced.plainTextRetryMaxAttempts || 3);
+                if (Object.hasOwn(spec.advanced, 'rpmLimit')) target.rpmLimit = Number(spec.advanced.rpmLimit || 0);
+                if (Object.hasOwn(spec.advanced, 'maxRequestRetries')) target.maxRequestRetries = Number(spec.advanced.maxRequestRetries || 0);
+                if (Object.hasOwn(spec.advanced, 'requestTimeout')) target.requestTimeout = Number(spec.advanced.requestTimeout || 0);
+                if (Object.hasOwn(spec.advanced, 'networkProxy')) target.networkProxy = String(spec.advanced.networkProxy || '');
+            }
+            if (renamed && state.auxiliaryProfile === previousName) {
+                state.auxiliaryProfile = target.name;
+            }
+            return { ok: true, profile: { ...target }, previousName, renamed };
         }),
         deleteApiProfile: jest.fn(async ({ mode, id }) => {
             const listKey = mode === 'embed' ? 'embedProfiles' : (mode === 'rerank' ? 'rerankProfiles' : 'profiles');
@@ -788,5 +826,278 @@ describe('workbench API settings page & quick-add', () => {
         expect(wbConnSelect().value).toBe('Fast Aux');
 
         page.destroy();
+    });
+
+    test('Quick-Add exposes collapsed chat advanced options, gates retry fields dynamically, and submits advanced payload', async () => {
+        const { app } = makeHarness();
+        const page = createApiSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+
+        page.el.querySelector('[data-api-add-toggle="true"]').click();
+
+        const advDetails = () => page.el.querySelector('details[data-api-advanced="true"]');
+        expect(advDetails()).not.toBeNull();
+        expect(advDetails().open).toBe(false);
+
+        // Retry toggle and attempts input stay hidden until plain-text FC is checked
+        expect(page.el.querySelector('[data-api-field="plainTextErrorRetry"]')).toBeNull();
+        expect(page.el.querySelector('[data-api-field="plainTextRetryMaxAttempts"]')).toBeNull();
+
+        advDetails().open = true;
+        const ptCheckbox = () => page.el.querySelector('[data-api-field="plainTextFunctionCalling"]');
+        ptCheckbox().checked = true;
+        ptCheckbox().dispatchEvent(new Event('change', { bubbles: true }));
+
+        const retryCheckbox = () => page.el.querySelector('[data-api-field="plainTextErrorRetry"]');
+        expect(retryCheckbox()).not.toBeNull();
+        expect(page.el.querySelector('[data-api-field="plainTextRetryMaxAttempts"]')).toBeNull();
+
+        retryCheckbox().checked = true;
+        retryCheckbox().dispatchEvent(new Event('change', { bubbles: true }));
+        const attemptsInput = page.el.querySelector('[data-api-field="plainTextRetryMaxAttempts"]');
+        expect(attemptsInput).not.toBeNull();
+        attemptsInput.value = '5';
+        attemptsInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+        const rpmInput = page.el.querySelector('[data-api-field="rpmLimit"]');
+        rpmInput.value = '24';
+        rpmInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+        const timeoutInput = page.el.querySelector('[data-api-field="requestTimeout"]');
+        timeoutInput.value = '90';
+        timeoutInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+        const maxRetriesInput = page.el.querySelector('[data-api-field="maxRequestRetries"]');
+        maxRetriesInput.value = '2';
+        maxRetriesInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+        const proxyInput = page.el.querySelector('[data-api-field="networkProxy"]');
+        proxyInput.value = 'http://127.0.0.1:7890';
+        proxyInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+        const nameInput = page.el.querySelector('[data-api-field="name"]');
+        nameInput.value = 'PT Relay';
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+        page.el.querySelector('[data-api-form-submit="true"]').click();
+        await flush();
+
+        expect(app.createQuickApiProfile).toHaveBeenCalledWith(expect.objectContaining({
+            mode: 'chat',
+            name: 'PT Relay',
+            advanced: {
+                plainTextFunctionCalling: true,
+                plainTextErrorRetry: true,
+                plainTextRetryMaxAttempts: 5,
+                rpmLimit: 24,
+                maxRequestRetries: 2,
+                requestTimeout: 90,
+                networkProxy: 'http://127.0.0.1:7890',
+            },
+        }));
+
+        // Switching to Embed hides chat advanced options
+        page.el.querySelector('[data-api-add-toggle="true"]').click();
+        page.el.querySelector('.wb-api-mode-seg button:nth-child(2)').click();
+        expect(advDetails()).toBeNull();
+
+        page.destroy();
+    });
+
+    test('saved connection cards support inline editing with blank-key preservation, non-catalog safety, and targeted CM drawer handoff', async () => {
+        const { app } = makeHarness({
+            profiles: [
+                {
+                    id: 'chat-1',
+                    name: 'Main Claude',
+                    mode: 'cc',
+                    api: 'vertexai',
+                    source: 'vertexai',
+                    apiUrl: 'us-central1',
+                    model: 'gemini-2.5-pro',
+                    hasSecret: true,
+                    isMain: true,
+                    isAuxiliary: false,
+                    plainTextFunctionCalling: false,
+                    plainTextErrorRetry: false,
+                    plainTextRetryMaxAttempts: 3,
+                    rpmLimit: 0,
+                    maxRequestRetries: 0,
+                    requestTimeout: 0,
+                    networkProxy: '',
+                },
+                {
+                    id: 'chat-2',
+                    name: 'Fast Aux',
+                    mode: 'cc',
+                    api: 'openai',
+                    source: 'openai',
+                    apiUrl: 'https://relay.example.com/v1',
+                    model: 'gpt-4o-mini',
+                    hasSecret: true,
+                    isMain: false,
+                    isAuxiliary: true,
+                    plainTextFunctionCalling: false,
+                    plainTextErrorRetry: false,
+                    plainTextRetryMaxAttempts: 3,
+                    rpmLimit: 10,
+                    maxRequestRetries: 1,
+                    requestTimeout: 45,
+                    networkProxy: '',
+                },
+            ],
+        });
+        const page = createApiSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+
+        // Click inline Edit on Fast Aux (catalog cc profile)
+        page.el.querySelector('[data-api-edit="chat-2"]').click();
+        const editForm = () => page.el.querySelector('[data-api-edit-form="chat-2"]');
+        expect(editForm()).not.toBeNull();
+        expect(editForm().querySelector('[data-api-field="name"]').value).toBe('Fast Aux');
+        expect(editForm().querySelector('[data-api-field="apiKey"]').value).toBe('');
+        expect(editForm().querySelector('[data-api-field="model"]').value).toBe('gpt-4o-mini');
+
+        // Rename, update model, enable plain-text FC, leave apiKey blank
+        const nameInput = editForm().querySelector('[data-api-field="name"]');
+        nameInput.value = 'Fast Aux v2';
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+        const modelInput = editForm().querySelector('[data-api-field="model"]');
+        modelInput.value = 'gpt-5-mini';
+        modelInput.dispatchEvent(new Event('input', { bubbles: true }));
+        const ptToggle = editForm().querySelector('[data-api-field="plainTextFunctionCalling"]');
+        ptToggle.checked = true;
+        ptToggle.dispatchEvent(new Event('change', { bubbles: true }));
+
+        editForm().querySelector('[data-api-form-submit="true"]').click();
+        await flush();
+
+        expect(app.updateQuickApiProfile).toHaveBeenCalledWith(expect.objectContaining({
+            id: 'chat-2',
+            mode: 'chat',
+            name: 'Fast Aux v2',
+            source: 'openai',
+            apiUrl: 'https://relay.example.com/v1',
+            model: 'gpt-5-mini',
+            advanced: expect.objectContaining({
+                plainTextFunctionCalling: true,
+                rpmLimit: 10,
+                maxRequestRetries: 1,
+                requestTimeout: 45,
+            }),
+        }));
+        expect(app.updateQuickApiProfile.mock.calls[0][0].apiKey).toBeUndefined();
+        expect(page.el.querySelector('[data-api-edit-form="chat-2"]')).toBeNull();
+        expect(page.el.querySelector('[data-profile-id="chat-2"]').textContent).toContain('Fast Aux v2');
+        expect(page.el.querySelector('[data-profile-id="chat-2"] .wb-api-card-badges').textContent).toContain('Plain-text FC');
+
+        // Non-catalog chat profile (vertexai): provider select is absent, name and advanced edits still submit safely
+        page.el.querySelector('[data-api-edit="chat-1"]').click();
+        const vertexForm = page.el.querySelector('[data-api-edit-form="chat-1"]');
+        expect(vertexForm).not.toBeNull();
+        expect(vertexForm.querySelector('select[data-api-field="provider"]')).toBeNull();
+        const vName = vertexForm.querySelector('[data-api-field="name"]');
+        vName.value = 'Vertex Primary';
+        vName.dispatchEvent(new Event('input', { bubbles: true }));
+        vertexForm.querySelector('[data-api-form-submit="true"]').click();
+        await flush();
+        expect(app.updateQuickApiProfile).toHaveBeenLastCalledWith(expect.objectContaining({
+            id: 'chat-1',
+            mode: 'chat',
+            name: 'Vertex Primary',
+        }));
+
+        // Secondary "Open in Connection Manager" action targets embed profile id
+        const openCmEmbed = page.el.querySelector('[data-api-open-cm="emb-1"]');
+        expect(openCmEmbed).not.toBeNull();
+        openCmEmbed.click();
+        expect(app.openPlugDrawer).toHaveBeenCalledWith('embed', 'emb-1');
+
+        page.destroy();
+    });
+
+    test('source-luker updateQuickApiProfile propagates chat renames to aiSlots and workbench.ai and passes profileId to openPlugDrawer', async () => {
+        const reg = createWorkbenchRegistry();
+        const memoryStore = { extractApiPresetName: 'Fast Aux', embeddingProfileId: 'emb-1' };
+        reg.registerSettings({
+            apiVersion: 1,
+            id: 'memory',
+            title: 'Memory Graph',
+            store: {
+                get: (k) => memoryStore[k],
+                set: async (k, v) => { memoryStore[k] = v; },
+            },
+            groups: [{ id: 'g', title: 'G', fields: [] }],
+            hooks: {
+                aiSlots: [
+                    { id: 'memoryExtract', label: 'Extract', connection: { key: 'extractApiPresetName', kind: 'chat' } },
+                    { id: 'memoryEmbedding', label: 'Embed', connection: { key: 'embeddingProfileId', kind: 'embedding' } },
+                ],
+            },
+        });
+
+        const cmApi = {
+            updateQuickProfile: jest.fn(async () => ({
+                ok: true,
+                profile: { id: 'chat-2', name: 'Renamed Aux', mode: 'cc' },
+                previousName: 'Fast Aux',
+                renamed: true,
+            })),
+            openPlugDrawer: jest.fn(() => true),
+        };
+        const ctx = {
+            extensionSettings: {
+                workbench: {
+                    ai: {
+                        default: { connection: 'Fast Aux', preset: '' },
+                        targets: { ask: { connection: 'Fast Aux', preset: '' } },
+                    },
+                },
+            },
+            saveSettingsDebounced: jest.fn(),
+            getExtensionApi: (name) => (name === 'connection-manager' ? cmApi : null),
+        };
+
+        const res = await updateQuickApiProfile({ id: 'chat-2', mode: 'chat', name: 'Renamed Aux' }, ctx, reg);
+        expect(res.ok).toBe(true);
+        expect(memoryStore.extractApiPresetName).toBe('Renamed Aux');
+        expect(memoryStore.embeddingProfileId).toBe('emb-1');
+        expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('Renamed Aux');
+        expect(ctx.extensionSettings.workbench.ai.targets.ask.connection).toBe('Renamed Aux');
+
+        expect(openPlugDrawer('embed', 'emb-1', ctx)).toBe(true);
+        expect(cmApi.openPlugDrawer).toHaveBeenCalledWith('embed', 'emb-1');
+    });
+
+    test('workbench and core i18n cover all new inline-edit and advanced-option strings in both zh-CN and zh-TW', () => {
+        const zhCnCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-cn.json'), 'utf8'));
+        const zhTwCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-tw.json'), 'utf8'));
+        const requiredKeys = [
+            'Advanced options',
+            'Close',
+            'Configured',
+            'Connection Manager',
+            'Plain-text Function Calling',
+            'Plain-text FC',
+            'Retry malformed plain-text tool calls',
+            'Plain-text retry attempts',
+            'Requests per minute (0 = unlimited)',
+            'Max request retries',
+            'Request timeout (seconds, 0 = disabled)',
+            'Network Proxy',
+            'Edit',
+            'Save changes',
+            'Saved — leave blank to keep current key',
+            'Editing "${0}"',
+            'Updated connection "${0}"',
+            'Failed to update API connection',
+            'Provider and endpoint for this connection are managed in Connection Manager.',
+        ];
+        for (const key of requiredKeys) {
+            expect(WB_ZH_CN[key] || zhCnCore[key]).toBeTruthy();
+            expect(WB_ZH_TW[key] || zhTwCore[key]).toBeTruthy();
+        }
     });
 });
