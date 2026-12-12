@@ -1,0 +1,1215 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { createConnectionManagerWorkbenchApi } from '../../public/scripts/extensions/connection-manager/workbench-api.js';
+
+function createHarness(overrides = {}) {
+    const state = {
+        profiles: overrides.profiles ? structuredClone(overrides.profiles) : [],
+        selectedProfile: overrides.selectedProfile ?? null,
+        auxiliaryProfile: overrides.auxiliaryProfile ?? '',
+        auxiliaryPreset: overrides.auxiliaryPreset ?? '',
+    };
+
+    let saveSettingsResult = { ok: true };
+    let saveSettingsError = null;
+    const saveSettings = jest.fn(async () => {
+        if (saveSettingsError) {
+            throw saveSettingsError;
+        }
+        return saveSettingsResult;
+    });
+
+    let nextSecretIdx = 0;
+    const writeSecret = jest.fn(async (key, _value, _label, _opts) => {
+        nextSecretIdx += 1;
+        return `sec-${key}-${nextSecretIdx}`;
+    });
+
+    let nextUuidIdx = 0;
+    const uuidv4 = jest.fn(() => {
+        nextUuidIdx += 1;
+        return `uuid-${nextUuidIdx}`;
+    });
+
+    const emittedEvents = [];
+    const eventSource = {
+        emit: jest.fn(async (evt, ...args) => {
+            emittedEvents.push([evt, ...args]);
+        }),
+    };
+
+    const event_types = {
+        SETTINGS_UPDATED: 'settings_updated',
+        CONNECTION_PROFILE_CREATED: 'connection_profile_created',
+        CONNECTION_PROFILE_DELETED: 'connection_profile_deleted',
+        CONNECTION_PROFILE_LOADED: 'connection_profile_loaded',
+    };
+
+    const SECRET_KEYS = {
+        OPENAI: 'api_key_openai',
+        OPENAI_RESPONSES: 'api_key_openai_responses',
+        CLAUDE: 'api_key_claude',
+        OPENROUTER: 'api_key_openrouter',
+        AI21: 'api_key_ai21',
+        MAKERSUITE: 'api_key_makersuite',
+        MISTRALAI: 'api_key_mistralai',
+        CUSTOM: 'api_key_custom',
+        COHERE: 'api_key_cohere',
+        PERPLEXITY: 'api_key_perplexity',
+        GROQ: 'api_key_groq',
+        CHUTES: 'api_key_chutes',
+        ELECTRONHUB: 'api_key_electronhub',
+        NANOGPT: 'api_key_nanogpt',
+        DEEPSEEK: 'api_key_deepseek',
+        AIMLAPI: 'api_key_aimlapi',
+        XAI: 'api_key_xai',
+        POLLINATIONS: 'api_key_pollinations',
+        MOONSHOT: 'api_key_moonshot',
+        FIREWORKS: 'api_key_fireworks',
+        ZAI: 'api_key_zai',
+        SILICONFLOW: 'api_key_siliconflow',
+        MINIMAX: 'api_key_minimax',
+        TOGETHERAI: 'api_key_togetherai',
+        JINA: 'api_key_jina',
+        NOMICAI: 'api_key_nomicai',
+    };
+
+    const applySelectedMainProfile = jest.fn(async (profileId, { throwOnError = false } = {}) => {
+        const nextId = String(profileId || '').trim();
+        if (!nextId) {
+            state.selectedProfile = null;
+            return null;
+        }
+        const profile = state.profiles.find((p) => p && p.id === nextId);
+        if (!profile) {
+            if (throwOnError) {
+                throw new Error(`Profile not found: ${nextId}`);
+            }
+            return null;
+        }
+        state.selectedProfile = nextId;
+        return profile;
+    });
+
+    const deleteConnectionProfile = jest.fn(async (profileId, { skipConfirm = false } = {}) => {
+        if (!skipConfirm) {
+            throw new Error('Expected skipConfirm: true');
+        }
+        const idx = state.profiles.findIndex((p) => p && p.id === profileId);
+        if (idx === -1) return false;
+        const [removed] = state.profiles.splice(idx, 1);
+        const prevSelected = state.selectedProfile;
+        const prevAux = state.auxiliaryProfile;
+        if (state.selectedProfile === profileId) {
+            state.selectedProfile = null;
+        }
+        if (removed.name && state.auxiliaryProfile === removed.name) {
+            state.auxiliaryProfile = '';
+        }
+        let saved;
+        try {
+            saved = await saveSettings();
+        } catch {
+            saved = { ok: false };
+        }
+        if (!saved?.ok) {
+            state.profiles.splice(idx, 0, removed);
+            state.selectedProfile = prevSelected;
+            state.auxiliaryProfile = prevAux;
+            return false;
+        }
+        await eventSource.emit(event_types.CONNECTION_PROFILE_DELETED, removed);
+        return true;
+    });
+
+    const deleteEmbedOrRerank = (expectedMode) => jest.fn(async (profileId, { skipConfirm = false } = {}) => {
+        if (!skipConfirm) {
+            throw new Error('Expected skipConfirm: true');
+        }
+        const idx = state.profiles.findIndex((p) => p && p.id === profileId && p.mode === expectedMode);
+        if (idx === -1) return false;
+        const [removed] = state.profiles.splice(idx, 1);
+        let saved;
+        try {
+            saved = await saveSettings();
+        } catch {
+            saved = { ok: false };
+        }
+        if (!saved?.ok) {
+            state.profiles.splice(idx, 0, removed);
+            return false;
+        }
+        await eventSource.emit(event_types.CONNECTION_PROFILE_DELETED, removed);
+        return true;
+    });
+
+    const deleteEmbeddingProfile = deleteEmbedOrRerank('embed');
+    const deleteRerankProfile = deleteEmbedOrRerank('rerank');
+
+    const listEmbeddingModels = jest.fn(async () => []);
+    const fetchMock = jest.fn();
+    const getRequestHeaders = jest.fn(() => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'csrf-test' }));
+    const refreshProfiles = jest.fn();
+    const refreshEmbedSelect = jest.fn();
+    const refreshRerankSelect = jest.fn();
+    const notifyWorkbench = jest.fn();
+    const getWebLlmModels = jest.fn(() => [{ id: 'Snowflake-Arctic-Embed', name: 'Snowflake Arctic Embed' }]);
+
+    const api = createConnectionManagerWorkbenchApi({
+        getSettings: () => state,
+        saveSettings,
+        writeSecret,
+        SECRET_KEYS,
+        applySelectedMainProfile,
+        deleteConnectionProfile,
+        deleteEmbeddingProfile,
+        deleteRerankProfile,
+        listEmbeddingModels,
+        getWebLlmModels,
+        eventSource,
+        event_types,
+        uuidv4,
+        fetch: fetchMock,
+        getRequestHeaders,
+        refreshProfiles,
+        refreshEmbedSelect,
+        refreshRerankSelect,
+        notifyWorkbench,
+        ...overrides.deps,
+    });
+
+    return {
+        api,
+        state,
+        emittedEvents,
+        mocks: {
+            saveSettings,
+            writeSecret,
+            applySelectedMainProfile,
+            deleteConnectionProfile,
+            deleteEmbeddingProfile,
+            deleteRerankProfile,
+            listEmbeddingModels,
+            getWebLlmModels,
+            fetchMock,
+            getRequestHeaders,
+            refreshProfiles,
+            refreshEmbedSelect,
+            refreshRerankSelect,
+            notifyWorkbench,
+        },
+        setSaveResult(result) {
+            saveSettingsError = null;
+            saveSettingsResult = result;
+        },
+        setSaveError(error) {
+            saveSettingsError = error;
+        },
+    };
+}
+
+describe('connection-manager workbench API facade', () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+    });
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+    describe('getQuickProviderCatalog', () => {
+        test('chat catalog excludes multi-field/disabled providers and marks supportsModelList accurately', () => {
+            const { api } = createHarness();
+            const catalog = api.getQuickProviderCatalog('chat');
+            const byId = Object.fromEntries(catalog.map((p) => [p.id, p]));
+
+            for (const excluded of ['azure_openai', 'vertexai', 'workers_ai', 'cometapi']) {
+                expect(byId[excluded]).toBeUndefined();
+            }
+
+            const expectedSupported = [
+                'openai',
+                'openai_responses',
+                'claude',
+                'makersuite',
+                'deepseek',
+                'openrouter',
+                'xai',
+                'mistralai',
+                'groq',
+                'moonshot',
+                'cohere',
+                'siliconflow',
+                'chutes',
+                'electronhub',
+                'nanogpt',
+                'fireworks',
+                'aimlapi',
+                'pollinations',
+                'custom',
+            ];
+            for (const id of expectedSupported) {
+                expect(byId[id]).toBeDefined();
+                expect(byId[id].supportsModelList).toBe(true);
+                expect(typeof byId[id].label).toBe('string');
+                expect(byId[id].label.length).toBeGreaterThan(0);
+            }
+
+            for (const noModelListId of ['perplexity', 'ai21', 'zai', 'minimax']) {
+                expect(byId[noModelListId]).toBeDefined();
+                expect(byId[noModelListId].supportsModelList).toBe(false);
+            }
+
+            expect(byId.custom.requiresUrl).toBe(true);
+            expect(byId.custom.supportsUrlOverride).toBe(true);
+            expect(byId.custom.requiresKey).toBe(false);
+            expect(byId.openai.supportsUrlOverride).toBe(true);
+            expect(byId.openai.requiresUrl).toBe(false);
+            expect(byId.openai.secretKey).toBe('api_key_openai');
+            expect(byId.openai_responses.supportsUrlOverride).toBe(true);
+            expect(byId.openrouter.supportsUrlOverride).toBe(false);
+        });
+
+        test('embed catalog excludes workers_ai and vertexai and marks non-listing sources false', () => {
+            const { api } = createHarness();
+            const catalog = api.getQuickProviderCatalog('embed');
+            const byId = Object.fromEntries(catalog.map((p) => [p.id, p]));
+
+            expect(byId.workers_ai).toBeUndefined();
+            expect(byId.vertexai).toBeUndefined();
+
+            for (const noList of ['transformers', 'mistral', 'nomicai', 'koboldcpp']) {
+                expect(byId[noList]).toBeDefined();
+                expect(byId[noList].supportsModelList).toBe(false);
+            }
+            for (const withList of ['webllm', 'openai', 'cohere', 'jina', 'togetherai', 'openrouter', 'electronhub', 'chutes', 'nanogpt', 'siliconflow', 'palm', 'ollama', 'llamacpp', 'vllm']) {
+                expect(byId[withList]).toBeDefined();
+                expect(byId[withList].supportsModelList).toBe(true);
+            }
+            expect(byId.ollama.requiresUrl).toBe(true);
+            expect(byId.ollama.secretKey).toBeNull();
+            expect(byId.openai.supportsUrlOverride).toBe(true);
+            expect(byId.openai.requiresUrl).toBe(false);
+        });
+
+        test('rerank catalog covers cohere, jina, and custom with accurate capabilities', () => {
+            const { api } = createHarness();
+            const catalog = api.getQuickProviderCatalog('rerank');
+            const byId = Object.fromEntries(catalog.map((p) => [p.id, p]));
+
+            expect(catalog.map((p) => p.id)).toEqual(['cohere', 'jina', 'custom']);
+            expect(byId.cohere.supportsModelList).toBe(true);
+            expect(byId.cohere.secretKey).toBe('api_key_cohere');
+            expect(byId.jina.supportsModelList).toBe(true);
+            expect(byId.custom.requiresUrl).toBe(true);
+            expect(byId.custom.secretKey).toBeNull();
+            expect(byId.custom.supportsModelList).toBe(true);
+        });
+
+        test('unknown mode returns empty array', () => {
+            const { api } = createHarness();
+            expect(api.getQuickProviderCatalog('unknown')).toEqual([]);
+        });
+    });
+
+    describe('selectMainProfile', () => {
+        test('delegates to applySelectedMainProfile and persists via await saveSettings', async () => {
+            const h = createHarness({
+                profiles: [
+                    { id: 'p1', name: 'One', mode: 'cc', api: 'openai', model: 'gpt-5' },
+                    { id: 'p2', name: 'Two', mode: 'cc', api: 'claude', model: 'claude-sonnet-4-6' },
+                ],
+                selectedProfile: 'p1',
+            });
+
+            const res = await h.api.selectMainProfile('p2');
+            expect(res).toEqual({ ok: true });
+            expect(h.mocks.applySelectedMainProfile).toHaveBeenCalledWith('p2', { syncSelect: true, throwOnError: true });
+            expect(h.mocks.saveSettings).toHaveBeenCalledTimes(1);
+            expect(h.state.selectedProfile).toBe('p2');
+        });
+
+        test('rolls back selectedProfile when saveSettings returns { ok: false }', async () => {
+            const h = createHarness({
+                profiles: [
+                    { id: 'p1', name: 'One', mode: 'cc', api: 'openai', model: 'gpt-5' },
+                    { id: 'p2', name: 'Two', mode: 'cc', api: 'claude', model: 'claude-sonnet-4-6' },
+                ],
+                selectedProfile: 'p1',
+            });
+            h.setSaveResult({ ok: false });
+
+            const res = await h.api.selectMainProfile('p2');
+            expect(res.ok).toBe(false);
+            expect(h.state.selectedProfile).toBe('p1');
+        });
+
+        test('Final Fix #5: passes throwOnError: true on rollback applySelectedMainProfile and restores selectedProfile + refreshes on throw', async () => {
+            const h = createHarness({
+                profiles: [
+                    { id: 'p1', name: 'One', mode: 'cc', api: 'openai', model: 'gpt-5' },
+                    { id: 'p2', name: 'Two', mode: 'cc', api: 'claude', model: 'claude-sonnet-4-6' },
+                ],
+                selectedProfile: 'p1',
+            });
+            h.setSaveResult({ ok: false });
+            h.mocks.applySelectedMainProfile.mockImplementationOnce(async (profileId) => {
+                h.state.selectedProfile = profileId;
+                return h.state.profiles.find((p) => p.id === profileId);
+            });
+            h.mocks.applySelectedMainProfile.mockImplementationOnce(async (_profileId, opts = {}) => {
+                if (opts.throwOnError) {
+                    throw new Error('rollback apply failed');
+                }
+                return null;
+            });
+
+            const res = await h.api.selectMainProfile('p2');
+            expect(res.ok).toBe(false);
+            expect(h.mocks.applySelectedMainProfile).toHaveBeenNthCalledWith(2, 'p1', {
+                syncSelect: true,
+                throwOnError: true,
+            });
+            expect(h.state.selectedProfile).toBe('p1');
+            expect(h.mocks.refreshProfiles).toHaveBeenCalledTimes(1);
+        });
+
+        test('rejects selecting embed or rerank profile as main chat connection', async () => {
+            const h = createHarness({
+                profiles: [
+                    { id: 'e1', name: 'Embed One', mode: 'embed', source: 'openai', model: 'text-embedding-3-small' },
+                ],
+                selectedProfile: null,
+            });
+
+            const res = await h.api.selectMainProfile('e1');
+            expect(res.ok).toBe(false);
+            expect(h.mocks.applySelectedMainProfile).not.toHaveBeenCalled();
+            expect(h.mocks.saveSettings).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('setAuxiliaryConfig', () => {
+        test('saves via await saveSettings and emits SETTINGS_UPDATED on { ok: true }', async () => {
+            const h = createHarness({
+                auxiliaryProfile: 'Old Aux',
+                auxiliaryPreset: 'Old Preset',
+            });
+
+            const res = await h.api.setAuxiliaryConfig({
+                profileName: '  New Aux  ',
+                presetName: '  Clean Preset ',
+            });
+
+            expect(res).toEqual({ ok: true });
+            expect(h.state.auxiliaryProfile).toBe('New Aux');
+            expect(h.state.auxiliaryPreset).toBe('Clean Preset');
+            expect(h.mocks.saveSettings).toHaveBeenCalledTimes(1);
+            expect(h.emittedEvents).toEqual([['settings_updated']]);
+            expect(h.mocks.notifyWorkbench).toHaveBeenCalled();
+        });
+
+        test('rolls back both auxiliaryProfile and auxiliaryPreset when saveSettings returns { ok: false }', async () => {
+            const h = createHarness({
+                auxiliaryProfile: 'Original Aux',
+                auxiliaryPreset: 'Original Preset',
+            });
+            h.setSaveResult({ ok: false });
+
+            const res = await h.api.setAuxiliaryConfig({
+                profileName: 'Failed Aux',
+                presetName: 'Failed Preset',
+            });
+
+            expect(res.ok).toBe(false);
+            expect(h.state.auxiliaryProfile).toBe('Original Aux');
+            expect(h.state.auxiliaryPreset).toBe('Original Preset');
+            expect(h.emittedEvents).toEqual([]);
+        });
+
+        test('rolls back both auxiliaryProfile and auxiliaryPreset when saveSettings throws', async () => {
+            const h = createHarness({
+                auxiliaryProfile: 'Original Aux',
+                auxiliaryPreset: 'Original Preset',
+            });
+            h.setSaveError(new Error('disk full'));
+
+            const res = await h.api.setAuxiliaryConfig({
+                profileName: 'Broken Aux',
+                presetName: 'Broken Preset',
+            });
+
+            expect(res.ok).toBe(false);
+            expect(res.error).toContain('disk full');
+            expect(h.state.auxiliaryProfile).toBe('Original Aux');
+            expect(h.state.auxiliaryPreset).toBe('Original Preset');
+            expect(h.emittedEvents).toEqual([]);
+        });
+    });
+
+    describe('createQuickProfile — chat', () => {
+        test('creating chat profile with assignAs: auxiliary calls writeSecret with activate: false and sets auxiliaryProfile', async () => {
+            const h = createHarness({
+                profiles: [{ id: 'p-main', name: 'Main Chat', mode: 'cc', api: 'openai', model: 'gpt-5' }],
+                selectedProfile: 'p-main',
+                auxiliaryProfile: '',
+            });
+
+            const res = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'Aux DeepSeek',
+                source: 'deepseek',
+                apiUrl: 'https://proxy.example/deepseek',
+                apiKey: 'sk-aux-ds',
+                model: 'deepseek-chat',
+                assignAs: 'auxiliary',
+            });
+
+            expect(res.ok).toBe(true);
+            expect(h.mocks.writeSecret).toHaveBeenCalledWith(
+                'api_key_deepseek',
+                'sk-aux-ds',
+                'Aux DeepSeek',
+                { activate: false, allowEmpty: false },
+            );
+            expect(h.mocks.saveSettings).toHaveBeenCalledTimes(1);
+            expect(h.state.auxiliaryProfile).toBe('Aux DeepSeek');
+            expect(h.state.selectedProfile).toBe('p-main');
+
+            expect(res.profile).toEqual({
+                id: 'uuid-1',
+                mode: 'cc',
+                name: 'Aux DeepSeek',
+                api: 'deepseek',
+                model: 'deepseek-chat',
+                'base-url': 'https://proxy.example/deepseek',
+                'secret-id': 'sec-api_key_deepseek-1',
+                exclude: [],
+            });
+            expect(res.profile).not.toHaveProperty('proxy-password');
+            expect(h.state.profiles).toHaveLength(2);
+            expect(h.mocks.refreshProfiles).toHaveBeenCalled();
+            expect(h.emittedEvents.map(([e]) => e)).toEqual(['connection_profile_created', 'settings_updated']);
+        });
+
+        test('custom chat profile uses api-url and SECRET_KEYS.CUSTOM with activate: true when assignAs: main', async () => {
+            const h = createHarness();
+
+            const res = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'Local Proxy',
+                source: 'custom',
+                apiUrl: 'http://127.0.0.1:4000/v1',
+                apiKey: 'sk-local',
+                model: 'qwen-local',
+                assignAs: 'main',
+            });
+
+            expect(res.ok).toBe(true);
+            expect(h.mocks.writeSecret).toHaveBeenCalledWith(
+                'api_key_custom',
+                'sk-local',
+                'Local Proxy',
+                { activate: true, allowEmpty: false },
+            );
+            expect(res.profile['api-url']).toBe('http://127.0.0.1:4000/v1');
+            expect(res.profile['base-url']).toBeUndefined();
+            expect(res.profile['secret-id']).toBe('sec-api_key_custom-1');
+            expect(h.mocks.applySelectedMainProfile).toHaveBeenCalledWith('uuid-1', { syncSelect: true, throwOnError: true });
+            expect(h.state.selectedProfile).toBe('uuid-1');
+        });
+
+        test('openai_responses profile with apiUrl stores api-url rather than base-url', async () => {
+            const h = createHarness();
+
+            const res = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'Responses Mirror',
+                source: 'openai_responses',
+                apiUrl: 'https://resp.example/v1',
+                apiKey: 'sk-resp',
+                model: 'gpt-5',
+            });
+
+            expect(res.ok).toBe(true);
+            expect(res.profile['api-url']).toBe('https://resp.example/v1');
+            expect(res.profile['base-url']).toBeUndefined();
+            expect(res.profile['secret-id']).toBe('sec-api_key_openai_responses-1');
+        });
+
+        test('rolls back appended profile and auxiliaryProfile when saveSettings returns { ok: false }', async () => {
+            const h = createHarness({
+                profiles: [{ id: 'p1', name: 'Existing', mode: 'cc', api: 'openai' }],
+                auxiliaryProfile: 'Existing',
+            });
+            h.setSaveResult({ ok: false });
+
+            const res = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'Failing Aux',
+                source: 'openai',
+                apiKey: 'sk-fail',
+                model: 'gpt-5-mini',
+                assignAs: 'auxiliary',
+            });
+
+            expect(res.ok).toBe(false);
+            expect(h.state.profiles).toHaveLength(1);
+            expect(h.state.profiles[0].id).toBe('p1');
+            expect(h.state.auxiliaryProfile).toBe('Existing');
+            expect(h.emittedEvents).toEqual([]);
+        });
+
+        test('rejects duplicate names and missing required fields without mutating state', async () => {
+            const h = createHarness({
+                profiles: [{ id: 'p1', name: 'Taken Name', mode: 'cc', api: 'openai' }],
+            });
+
+            const dup = await h.api.createQuickProfile({ mode: 'chat', name: 'Taken Name', source: 'openai' });
+            expect(dup.ok).toBe(false);
+
+            const missingName = await h.api.createQuickProfile({ mode: 'chat', name: '  ', source: 'openai' });
+            expect(missingName.ok).toBe(false);
+
+            const missingCustomUrl = await h.api.createQuickProfile({ mode: 'chat', name: 'Custom', source: 'custom' });
+            expect(missingCustomUrl.ok).toBe(false);
+
+            const excludedSource = await h.api.createQuickProfile({ mode: 'chat', name: 'Vertex', source: 'vertexai' });
+            expect(excludedSource.ok).toBe(false);
+
+            const embeddedCreds = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'Bad URL',
+                source: 'custom',
+                apiUrl: 'https://user:pass@example.com/v1',
+            });
+            expect(embeddedCreds.ok).toBe(false);
+
+            expect(h.state.profiles).toHaveLength(1);
+            expect(h.mocks.writeSecret).not.toHaveBeenCalled();
+            expect(h.mocks.saveSettings).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('createQuickProfile — embed/rerank custom URL contract', () => {
+        test('with custom apiUrl + apiKey, stores key in proxy-password and does not call writeSecret or set secret-id', async () => {
+            const h = createHarness();
+
+            const embedRes = await h.api.createQuickProfile({
+                mode: 'embed',
+                name: 'Proxy Embed',
+                source: 'openai',
+                apiUrl: 'https://embed-proxy.example/v1',
+                apiKey: 'sk-embed-proxy',
+                model: 'text-embedding-3-small',
+            });
+
+            expect(embedRes.ok).toBe(true);
+            expect(h.mocks.writeSecret).not.toHaveBeenCalled();
+            expect(embedRes.profile).toEqual({
+                id: 'uuid-1',
+                mode: 'embed',
+                name: 'Proxy Embed',
+                source: 'openai',
+                model: 'text-embedding-3-small',
+                'api-url': 'https://embed-proxy.example/v1',
+                'proxy-password': 'sk-embed-proxy',
+            });
+            expect(embedRes.profile['secret-id']).toBeUndefined();
+
+            const rerankRes = await h.api.createQuickProfile({
+                mode: 'rerank',
+                name: 'Custom Rerank',
+                source: 'custom',
+                apiUrl: 'http://127.0.0.1:8080/rerank',
+                apiKey: 'rerank-secret',
+                model: 'bge-reranker-v2-m3',
+            });
+
+            expect(rerankRes.ok).toBe(true);
+            expect(h.mocks.writeSecret).not.toHaveBeenCalled();
+            expect(rerankRes.profile['api-url']).toBe('http://127.0.0.1:8080/rerank');
+            expect(rerankRes.profile['proxy-password']).toBe('rerank-secret');
+            expect(rerankRes.profile['secret-id']).toBeUndefined();
+            expect(h.mocks.refreshEmbedSelect).toHaveBeenCalledTimes(1);
+            expect(h.mocks.refreshRerankSelect).toHaveBeenCalledTimes(1);
+        });
+
+        test('on official cloud endpoint (no apiUrl) + apiKey, calls writeSecret with activate: false and sets secret-id', async () => {
+            const h = createHarness();
+
+            const res = await h.api.createQuickProfile({
+                mode: 'embed',
+                name: 'Official Cohere Embed',
+                source: 'cohere',
+                apiKey: 'cohere-key-123',
+                model: 'embed-multilingual-v3.0',
+            });
+
+            expect(res.ok).toBe(true);
+            expect(h.mocks.writeSecret).toHaveBeenCalledWith(
+                'api_key_cohere',
+                'cohere-key-123',
+                'Official Cohere Embed',
+                { activate: false, allowEmpty: false },
+            );
+            expect(res.profile).toEqual({
+                id: 'uuid-1',
+                mode: 'embed',
+                name: 'Official Cohere Embed',
+                source: 'cohere',
+                model: 'embed-multilingual-v3.0',
+                'secret-id': 'sec-api_key_cohere-1',
+            });
+            expect(res.profile['proxy-password']).toBeUndefined();
+        });
+
+        test('rolls back embed/rerank profile on !saved?.ok', async () => {
+            const h = createHarness();
+            h.setSaveResult({ ok: false });
+
+            const res = await h.api.createQuickProfile({
+                mode: 'rerank',
+                name: 'Cohere Rerank',
+                source: 'cohere',
+                apiKey: 'co-fail',
+                model: 'rerank-v3.5',
+            });
+
+            expect(res.ok).toBe(false);
+            expect(h.state.profiles).toEqual([]);
+            expect(h.mocks.refreshRerankSelect).not.toHaveBeenCalled();
+            expect(h.emittedEvents).toEqual([]);
+        });
+
+        test('rejects assignAs main/auxiliary on embed and rerank profiles', async () => {
+            const h = createHarness();
+
+            const res = await h.api.createQuickProfile({
+                mode: 'embed',
+                name: 'Bad Assign',
+                source: 'openai',
+                assignAs: 'auxiliary',
+            });
+
+            expect(res.ok).toBe(false);
+            expect(h.state.profiles).toEqual([]);
+            expect(h.mocks.saveSettings).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('deleteProfile', () => {
+        test('locates target by id at call time even after array order changes and returns deletedId + deletedName', async () => {
+            const h = createHarness({
+                profiles: [
+                    { id: 'c1', name: 'Chat One', mode: 'cc', api: 'openai' },
+                    { id: 'c2', name: 'Chat Two', mode: 'cc', api: 'claude' },
+                    { id: 'e1', name: 'Embed One', mode: 'embed', source: 'openai' },
+                    { id: 'r1', name: 'Rerank One', mode: 'rerank', source: 'cohere' },
+                ],
+                selectedProfile: 'c2',
+                auxiliaryProfile: 'Chat Two',
+            });
+
+            // Reorder profiles before deleting
+            h.state.profiles.reverse();
+
+            const chatDel = await h.api.deleteProfile({ mode: 'chat', id: 'c2' });
+            expect(chatDel).toEqual({ ok: true, deletedId: 'c2', deletedName: 'Chat Two' });
+            expect(h.mocks.deleteConnectionProfile).toHaveBeenCalledWith('c2', { skipConfirm: true });
+            expect(h.state.selectedProfile).toBeNull();
+            expect(h.state.auxiliaryProfile).toBe('');
+            expect(h.mocks.refreshProfiles).toHaveBeenCalled();
+            expect(h.emittedEvents).toContainEqual(['connection_profile_loaded', '<None>']);
+            expect(h.emittedEvents).toContainEqual(['settings_updated']);
+
+            const embedDel = await h.api.deleteProfile({ mode: 'embed', id: 'e1' });
+            expect(embedDel).toEqual({ ok: true, deletedId: 'e1', deletedName: 'Embed One' });
+            expect(h.mocks.deleteEmbeddingProfile).toHaveBeenCalledWith('e1', { skipConfirm: true });
+            expect(h.mocks.refreshEmbedSelect).toHaveBeenCalled();
+
+            const rerankDel = await h.api.deleteProfile({ mode: 'rerank', id: 'r1' });
+            expect(rerankDel).toEqual({ ok: true, deletedId: 'r1', deletedName: 'Rerank One' });
+            expect(h.mocks.deleteRerankProfile).toHaveBeenCalledWith('r1', { skipConfirm: true });
+            expect(h.mocks.refreshRerankSelect).toHaveBeenCalled();
+        });
+
+        test('preserves rollback semantics on save failure across chat/embed/rerank', async () => {
+            const h = createHarness({
+                profiles: [
+                    { id: 'c1', name: 'Chat Main', mode: 'cc', api: 'openai' },
+                    { id: 'e1', name: 'Embed One', mode: 'embed', source: 'openai' },
+                    { id: 'r1', name: 'Rerank One', mode: 'rerank', source: 'cohere' },
+                ],
+                selectedProfile: 'c1',
+                auxiliaryProfile: 'Chat Main',
+            });
+            h.setSaveResult({ ok: false });
+
+            const chatRes = await h.api.deleteProfile({ mode: 'chat', id: 'c1' });
+            expect(chatRes.ok).toBe(false);
+            expect(h.state.selectedProfile).toBe('c1');
+            expect(h.state.auxiliaryProfile).toBe('Chat Main');
+
+            const embedRes = await h.api.deleteProfile({ mode: 'embed', id: 'e1' });
+            expect(embedRes.ok).toBe(false);
+
+            const rerankRes = await h.api.deleteProfile({ mode: 'rerank', id: 'r1' });
+            expect(rerankRes.ok).toBe(false);
+
+            expect(h.state.profiles.map((p) => p.id)).toEqual(['c1', 'e1', 'r1']);
+            expect(h.emittedEvents).toEqual([]);
+        });
+
+        test('rejects mismatched mode or missing profile without calling deleters', async () => {
+            const h = createHarness({
+                profiles: [{ id: 'e1', name: 'Embed One', mode: 'embed', source: 'openai' }],
+            });
+
+            const wrongMode = await h.api.deleteProfile({ mode: 'chat', id: 'e1' });
+            expect(wrongMode.ok).toBe(false);
+            const missing = await h.api.deleteProfile({ mode: 'embed', id: 'missing-id' });
+            expect(missing.ok).toBe(false);
+
+            expect(h.mocks.deleteConnectionProfile).not.toHaveBeenCalled();
+            expect(h.mocks.deleteEmbeddingProfile).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('listModelsForDraft', () => {
+        test('chat posts to /api/backends/chat-completions/status with draft_probe and draft_api_key and normalizes models', async () => {
+            const h = createHarness();
+            h.mocks.fetchMock.mockResolvedValue({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    data: [
+                        { id: 'gpt-5', name: 'GPT-5' },
+                        { id: 'gpt-5-mini' },
+                        { id: 'gpt-5', name: 'Duplicate' },
+                    ],
+                }),
+            });
+
+            const controller = new AbortController();
+            const res = await h.api.listModelsForDraft({
+                mode: 'chat',
+                source: 'openai',
+                apiUrl: 'https://proxy.example/v1',
+                apiKey: 'sk-draft-1',
+            }, { signal: controller.signal });
+
+            expect(res).toEqual({
+                ok: true,
+                models: [
+                    { id: 'gpt-5', name: 'GPT-5' },
+                    { id: 'gpt-5-mini' },
+                ],
+            });
+            expect(h.mocks.fetchMock).toHaveBeenCalledWith(
+                '/api/backends/chat-completions/status',
+                expect.objectContaining({
+                    method: 'POST',
+                    signal: controller.signal,
+                    body: JSON.stringify({
+                        chat_completion_source: 'openai',
+                        draft_probe: true,
+                        draft_api_key: 'sk-draft-1',
+                        base_url: 'https://proxy.example/v1',
+                    }),
+                }),
+            );
+        });
+
+        test('chat sends custom_url for custom and responses_url for openai_responses', async () => {
+            const h = createHarness();
+            h.mocks.fetchMock.mockResolvedValue({
+                ok: true,
+                status: 200,
+                json: async () => ({ data: [{ id: 'm1' }] }),
+            });
+
+            await h.api.listModelsForDraft({
+                mode: 'chat',
+                source: 'custom',
+                apiUrl: 'http://127.0.0.1:4000/v1',
+            });
+            expect(JSON.parse(h.mocks.fetchMock.mock.calls[0][1].body)).toEqual({
+                chat_completion_source: 'custom',
+                draft_probe: true,
+                draft_no_auth: true,
+                custom_url: 'http://127.0.0.1:4000/v1',
+            });
+
+            await h.api.listModelsForDraft({
+                mode: 'chat',
+                source: 'openai_responses',
+                apiUrl: 'https://resp.example/v1',
+                apiKey: 'sk-r',
+            });
+            expect(JSON.parse(h.mocks.fetchMock.mock.calls[1][1].body)).toEqual({
+                chat_completion_source: 'openai_responses',
+                draft_probe: true,
+                draft_api_key: 'sk-r',
+                responses_url: 'https://resp.example/v1',
+            });
+        });
+
+        test('chat maps structured { error: true, code, status, message } without substring heuristics', async () => {
+            const h = createHarness();
+            h.mocks.fetchMock.mockResolvedValue({
+                ok: false,
+                status: 502,
+                statusText: 'Bad Gateway',
+                json: async () => ({
+                    error: true,
+                    code: 'auth_failed',
+                    status: 401,
+                    message: 'Totally opaque provider text without normal keywords.',
+                }),
+            });
+
+            const res = await h.api.listModelsForDraft({
+                mode: 'chat',
+                source: 'claude',
+                apiKey: 'sk-bad',
+            });
+
+            expect(res).toEqual({
+                ok: false,
+                code: 'auth_failed',
+                status: 401,
+                message: 'Totally opaque provider text without normal keywords.',
+            });
+        });
+
+        test('embed and rerank delegate to listEmbeddingModels with transient draft_probe and draft_api_key snapshot', async () => {
+            const h = createHarness();
+            h.mocks.listEmbeddingModels.mockResolvedValue([{ id: 'text-embedding-3-large' }]);
+
+            const controller = new AbortController();
+            const res = await h.api.listModelsForDraft({
+                mode: 'embed',
+                source: 'openai',
+                apiUrl: 'https://embed.example/v1',
+                apiKey: 'sk-embed-draft',
+            }, { signal: controller.signal });
+
+            expect(res).toEqual({
+                ok: true,
+                models: [{ id: 'text-embedding-3-large' }],
+            });
+            expect(h.mocks.listEmbeddingModels).toHaveBeenCalledWith({
+                profile: {
+                    mode: 'embed',
+                    source: 'openai',
+                    'api-url': 'https://embed.example/v1',
+                    draft_probe: true,
+                    draft_api_key: 'sk-embed-draft',
+                },
+                mode: 'embed',
+                signal: controller.signal,
+            });
+            expect(h.state.profiles).toEqual([]);
+
+            const err = Object.assign(new Error('Vector API 403: mismatch'), {
+                status: 403,
+                code: 'secret_url_mismatch',
+                detail: 'Saved embed secret cannot be sent to an unsaved custom URL.',
+            });
+            h.mocks.listEmbeddingModels.mockRejectedValueOnce(err);
+
+            const errRes = await h.api.listModelsForDraft({
+                mode: 'rerank',
+                source: 'cohere',
+                apiUrl: 'https://unsaved.example/v1',
+            });
+            expect(errRes).toEqual({
+                ok: false,
+                code: 'secret_url_mismatch',
+                status: 403,
+                message: 'Saved embed secret cannot be sent to an unsaved custom URL.',
+            });
+        });
+
+        test('embed webllm uses local catalog and reports webllm_unavailable when missing', async () => {
+            const h = createHarness();
+            const okRes = await h.api.listModelsForDraft({ mode: 'embed', source: 'webllm' });
+            expect(okRes).toEqual({
+                ok: true,
+                models: [{ id: 'Snowflake-Arctic-Embed', name: 'Snowflake Arctic Embed' }],
+            });
+
+            h.mocks.getWebLlmModels.mockImplementationOnce(() => {
+                throw new Error('WebLLM is not available.');
+            });
+            const errRes = await h.api.listModelsForDraft({ mode: 'embed', source: 'webllm' });
+            expect(errRes).toEqual({
+                ok: false,
+                code: 'webllm_unavailable',
+                message: 'WebLLM is not available.',
+            });
+        });
+
+        test('returns unsupported_source for providers without model listing and aborted on AbortSignal abort', async () => {
+            const h = createHarness();
+            const noList = await h.api.listModelsForDraft({ mode: 'chat', source: 'perplexity' });
+            expect(noList.ok).toBe(false);
+            expect(noList.code).toBe('unsupported_source');
+            expect(h.mocks.fetchMock).not.toHaveBeenCalled();
+
+            const controller = new AbortController();
+            h.mocks.fetchMock.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+                init.signal.addEventListener('abort', () => {
+                    reject(new DOMException('Aborted', 'AbortError'));
+                }, { once: true });
+            }));
+
+            const pending = h.api.listModelsForDraft({ mode: 'chat', source: 'openai', apiKey: 'sk-1' }, { signal: controller.signal });
+            controller.abort();
+            const aborted = await pending;
+            expect(aborted.ok).toBe(false);
+            expect(aborted.code).toBe('aborted');
+        });
+
+        test('legacy HTTP 200 { error: true } payload does not attach status 200', async () => {
+            const h = createHarness();
+            h.mocks.fetchMock.mockResolvedValue({
+                ok: true,
+                status: 200,
+                json: async () => ({ error: true, data: { data: [] } }),
+            });
+
+            const res = await h.api.listModelsForDraft({ mode: 'chat', source: 'openai', apiKey: 'sk-1' });
+            expect(res.ok).toBe(false);
+            expect(res.code).toBe('probe_failed');
+            expect(res.status).toBeUndefined();
+        });
+
+        test('distinguishes invalid_url from url_credentials_forbidden in listModelsForDraft', async () => {
+            const h = createHarness();
+
+            const missingScheme = await h.api.listModelsForDraft({
+                mode: 'chat',
+                source: 'custom',
+                apiUrl: '127.0.0.1:4000/v1',
+            });
+            expect(missingScheme.ok).toBe(false);
+            expect(missingScheme.code).toBe('invalid_url');
+
+            const wrongProtocol = await h.api.listModelsForDraft({
+                mode: 'chat',
+                source: 'custom',
+                apiUrl: 'ftp://example.com',
+            });
+            expect(wrongProtocol.ok).toBe(false);
+            expect(wrongProtocol.code).toBe('invalid_url');
+
+            const embeddedCreds = await h.api.listModelsForDraft({
+                mode: 'chat',
+                source: 'custom',
+                apiUrl: 'https://user:pass@example.com/v1',
+            });
+            expect(embeddedCreds.ok).toBe(false);
+            expect(embeddedCreds.code).toBe('url_credentials_forbidden');
+            expect(embeddedCreds.message).not.toBe(missingScheme.message);
+
+            const usernameOnly = await h.api.listModelsForDraft({
+                mode: 'embed',
+                source: 'ollama',
+                apiUrl: 'http://token@127.0.0.1:11434',
+            });
+            expect(usernameOnly.ok).toBe(false);
+            expect(usernameOnly.code).toBe('url_credentials_forbidden');
+
+            const quickBadUrl = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'Missing Scheme',
+                source: 'custom',
+                apiUrl: '127.0.0.1:4000/v1',
+            });
+            const quickCredUrl = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'With Creds',
+                source: 'custom',
+                apiUrl: 'https://user:pass@example.com/v1',
+            });
+            expect(quickBadUrl.ok).toBe(false);
+            expect(quickCredUrl.ok).toBe(false);
+            expect(quickBadUrl.error).not.toBe(quickCredUrl.error);
+
+            expect(h.mocks.fetchMock).not.toHaveBeenCalled();
+            expect(h.mocks.listEmbeddingModels).not.toHaveBeenCalled();
+        });
+
+        test('Final Fix #1: sends draft_no_auth: true for blank-key local/no-secret probes while preserving active-key reuse on official cloud endpoints', async () => {
+            const h = createHarness();
+            h.mocks.fetchMock.mockResolvedValue({
+                ok: true,
+                status: 200,
+                json: async () => ({ data: [{ id: 'm1' }] }),
+            });
+            h.mocks.listEmbeddingModels.mockResolvedValue([{ id: 'e1' }]);
+
+            for (const url of ['http://127.0.0.1:4000/v1', 'http://localhost:8080/v1', 'http://[::1]:8080/v1']) {
+                await h.api.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: url });
+                const sent = JSON.parse(h.mocks.fetchMock.mock.calls.at(-1)[1].body);
+                expect(sent).toEqual({
+                    chat_completion_source: 'openai',
+                    draft_probe: true,
+                    draft_no_auth: true,
+                    base_url: url,
+                });
+                expect(sent.draft_api_key).toBeUndefined();
+                expect(sent.secret_id).toBeUndefined();
+            }
+
+            // Cloud official endpoints with no apiUrl and no apiKey MUST omit draft_no_auth to reuse active saved key
+            for (const src of ['openai', 'claude', 'openai_responses']) {
+                await h.api.listModelsForDraft({ mode: 'chat', source: src });
+                const sent = JSON.parse(h.mocks.fetchMock.mock.calls.at(-1)[1].body);
+                expect(sent).toEqual({
+                    chat_completion_source: src,
+                    draft_probe: true,
+                });
+                expect(sent.draft_no_auth).toBeUndefined();
+            }
+
+            // Non-loopback custom URL on cloud provider with blank key also omits draft_no_auth (preserves 403 guard)
+            await h.api.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://unsaved.example/v1' });
+            expect(JSON.parse(h.mocks.fetchMock.mock.calls.at(-1)[1].body)).toEqual({
+                chat_completion_source: 'openai',
+                draft_probe: true,
+                base_url: 'https://unsaved.example/v1',
+            });
+
+            // Embed/rerank local or no-secret providers send draft_no_auth: true
+            await h.api.listModelsForDraft({ mode: 'embed', source: 'ollama', apiUrl: 'http://192.168.1.20:11434' });
+            expect(h.mocks.listEmbeddingModels.mock.calls.at(-1)[0].profile).toEqual({
+                mode: 'embed',
+                source: 'ollama',
+                'api-url': 'http://192.168.1.20:11434',
+                draft_probe: true,
+                draft_no_auth: true,
+            });
+
+            await h.api.listModelsForDraft({ mode: 'embed', source: 'vllm', apiUrl: 'http://localhost:8000' });
+            expect(h.mocks.listEmbeddingModels.mock.calls.at(-1)[0].profile).toEqual({
+                mode: 'embed',
+                source: 'vllm',
+                'api-url': 'http://localhost:8000',
+                draft_probe: true,
+                draft_no_auth: true,
+            });
+
+            await h.api.listModelsForDraft({ mode: 'rerank', source: 'custom', apiUrl: 'http://127.0.0.1:8080/rerank' });
+            expect(h.mocks.listEmbeddingModels.mock.calls.at(-1)[0].profile).toEqual({
+                mode: 'rerank',
+                source: 'custom',
+                'api-url': 'http://127.0.0.1:8080/rerank',
+                draft_probe: true,
+                draft_no_auth: true,
+            });
+
+            // Embed official endpoint omits draft_no_auth
+            await h.api.listModelsForDraft({ mode: 'embed', source: 'openai' });
+            expect(h.mocks.listEmbeddingModels.mock.calls.at(-1)[0].profile).toEqual({
+                mode: 'embed',
+                source: 'openai',
+                draft_probe: true,
+            });
+        });
+
+        test('Final Fix #4: maps HTTP 499 and post-header response.json() abort to aborted', async () => {
+            const h = createHarness();
+            h.mocks.fetchMock.mockResolvedValueOnce({
+                ok: false,
+                status: 499,
+                statusText: 'Client Closed Request',
+                json: async () => {
+                    throw new SyntaxError('Unexpected end of JSON input');
+                },
+            });
+
+            const res499 = await h.api.listModelsForDraft({ mode: 'chat', source: 'openai', apiKey: 'sk-1' });
+            expect(res499).toEqual({
+                ok: false,
+                code: 'aborted',
+                message: 'The operation was aborted.',
+            });
+
+            const controller = new AbortController();
+            h.mocks.fetchMock.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => {
+                    controller.abort();
+                    throw new DOMException('Aborted reading body', 'AbortError');
+                },
+            });
+            const postHeaderAbort = await h.api.listModelsForDraft(
+                { mode: 'chat', source: 'openai', apiKey: 'sk-1' },
+                { signal: controller.signal },
+            );
+            expect(postHeaderAbort).toEqual({
+                ok: false,
+                code: 'aborted',
+                message: 'The operation was aborted.',
+            });
+
+            const controller2 = new AbortController();
+            h.mocks.fetchMock.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => {
+                    controller2.abort();
+                    throw new SyntaxError('Unexpected end of JSON input');
+                },
+            });
+            const streamAbortedNonAbortErr = await h.api.listModelsForDraft(
+                { mode: 'chat', source: 'openai', apiKey: 'sk-1' },
+                { signal: controller2.signal },
+            );
+            expect(streamAbortedNonAbortErr).toEqual({
+                ok: false,
+                code: 'aborted',
+                message: 'The operation was aborted.',
+            });
+        });
+    });
+
+    describe('selectMainProfile clearing and writeSecret failure guard', () => {
+        test('selectMainProfile("") clears selection and rolls back if saveSettings throws', async () => {
+            const h = createHarness({
+                profiles: [{ id: 'p1', name: 'One', mode: 'cc', api: 'openai' }],
+                selectedProfile: 'p1',
+            });
+            h.setSaveError(new Error('storage offline'));
+
+            const failRes = await h.api.selectMainProfile('');
+            expect(failRes.ok).toBe(false);
+            expect(h.state.selectedProfile).toBe('p1');
+
+            h.setSaveResult({ ok: true });
+            const okRes = await h.api.selectMainProfile('');
+            expect(okRes).toEqual({ ok: true });
+            expect(h.state.selectedProfile).toBeNull();
+        });
+
+        test('createQuickProfile aborts cleanly without mutating profiles when writeSecret returns null', async () => {
+            const h = createHarness();
+            h.mocks.writeSecret.mockResolvedValueOnce(null);
+
+            const res = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'No Secret',
+                source: 'openai',
+                apiKey: 'sk-fail',
+            });
+
+            expect(res.ok).toBe(false);
+            expect(h.state.profiles).toEqual([]);
+            expect(h.mocks.saveSettings).not.toHaveBeenCalled();
+        });
+    });
+});

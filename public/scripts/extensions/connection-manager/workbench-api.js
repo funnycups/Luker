@@ -1,0 +1,1092 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
+
+import {
+    EMBED_MODE,
+    RERANK_MODE,
+    EMBEDDING_SOURCE_DEFS,
+    RERANK_SOURCE_DEFS,
+    compactProfile,
+} from './embed-rerank-core.js';
+
+const NONE_PROFILE_NAME = '<None>';
+
+const EXCLUDED_QUICK_SOURCES = new Set([
+    'azure_openai',
+    'vertexai',
+    'workers_ai',
+    'cometapi',
+]);
+
+const CHAT_NO_MODEL_LIST_SOURCES = new Set([
+    'perplexity',
+    'ai21',
+    'zai',
+    'minimax',
+]);
+
+const EMBED_NO_MODEL_LIST_SOURCES = new Set([
+    'transformers',
+    'mistral',
+    'nomicai',
+    'koboldcpp',
+]);
+
+const DEFAULT_SECRET_KEYS = Object.freeze({
+    OPENAI: 'api_key_openai',
+    OPENAI_RESPONSES: 'api_key_openai_responses',
+    CLAUDE: 'api_key_claude',
+    OPENROUTER: 'api_key_openrouter',
+    AI21: 'api_key_ai21',
+    MAKERSUITE: 'api_key_makersuite',
+    MISTRALAI: 'api_key_mistralai',
+    CUSTOM: 'api_key_custom',
+    COHERE: 'api_key_cohere',
+    PERPLEXITY: 'api_key_perplexity',
+    GROQ: 'api_key_groq',
+    CHUTES: 'api_key_chutes',
+    ELECTRONHUB: 'api_key_electronhub',
+    NANOGPT: 'api_key_nanogpt',
+    DEEPSEEK: 'api_key_deepseek',
+    AIMLAPI: 'api_key_aimlapi',
+    XAI: 'api_key_xai',
+    POLLINATIONS: 'api_key_pollinations',
+    MOONSHOT: 'api_key_moonshot',
+    FIREWORKS: 'api_key_fireworks',
+    ZAI: 'api_key_zai',
+    SILICONFLOW: 'api_key_siliconflow',
+    MINIMAX: 'api_key_minimax',
+    TOGETHERAI: 'api_key_togetherai',
+    JINA: 'api_key_jina',
+    NOMICAI: 'api_key_nomicai',
+});
+
+const CHAT_QUICK_PROVIDER_SPECS = [
+    {
+        id: 'openai',
+        label: 'OpenAI',
+        secretKeyName: 'OPENAI',
+        supportsUrlOverride: true,
+        requiresUrl: false,
+        defaultUrl: 'https://api.openai.com/v1',
+        requiresKey: true,
+        urlProfileField: 'base-url',
+        probeUrlField: 'base_url',
+    },
+    {
+        id: 'custom',
+        label: 'Custom (OpenAI-compatible)',
+        secretKeyName: 'CUSTOM',
+        supportsUrlOverride: true,
+        requiresUrl: true,
+        defaultUrl: '',
+        requiresKey: false,
+        urlProfileField: 'api-url',
+        probeUrlField: 'custom_url',
+    },
+    {
+        id: 'openai_responses',
+        label: 'OpenAI Responses',
+        secretKeyName: 'OPENAI_RESPONSES',
+        supportsUrlOverride: true,
+        requiresUrl: false,
+        defaultUrl: 'https://api.openai.com/v1',
+        requiresKey: false,
+        urlProfileField: 'api-url',
+        probeUrlField: 'responses_url',
+    },
+    {
+        id: 'claude',
+        label: 'Claude',
+        secretKeyName: 'CLAUDE',
+        supportsUrlOverride: true,
+        requiresUrl: false,
+        defaultUrl: 'https://api.anthropic.com/v1',
+        requiresKey: true,
+        urlProfileField: 'base-url',
+        probeUrlField: 'base_url',
+    },
+    {
+        id: 'makersuite',
+        label: 'Google AI Studio',
+        secretKeyName: 'MAKERSUITE',
+        supportsUrlOverride: true,
+        requiresUrl: false,
+        defaultUrl: 'https://generativelanguage.googleapis.com',
+        requiresKey: true,
+        urlProfileField: 'base-url',
+        probeUrlField: 'base_url',
+    },
+    {
+        id: 'deepseek',
+        label: 'DeepSeek',
+        secretKeyName: 'DEEPSEEK',
+        supportsUrlOverride: true,
+        requiresUrl: false,
+        defaultUrl: 'https://api.deepseek.com',
+        requiresKey: true,
+        urlProfileField: 'base-url',
+        probeUrlField: 'base_url',
+    },
+    {
+        id: 'openrouter',
+        label: 'OpenRouter',
+        secretKeyName: 'OPENROUTER',
+        supportsUrlOverride: false,
+        requiresUrl: false,
+        defaultUrl: 'https://openrouter.ai/api/v1',
+        requiresKey: true,
+        urlProfileField: '',
+        probeUrlField: '',
+    },
+    {
+        id: 'xai',
+        label: 'xAI (Grok)',
+        secretKeyName: 'XAI',
+        supportsUrlOverride: true,
+        requiresUrl: false,
+        defaultUrl: 'https://api.x.ai/v1',
+        requiresKey: true,
+        urlProfileField: 'base-url',
+        probeUrlField: 'base_url',
+    },
+    {
+        id: 'mistralai',
+        label: 'MistralAI',
+        secretKeyName: 'MISTRALAI',
+        supportsUrlOverride: true,
+        requiresUrl: false,
+        defaultUrl: 'https://api.mistral.ai/v1',
+        requiresKey: true,
+        urlProfileField: 'base-url',
+        probeUrlField: 'base_url',
+    },
+    {
+        id: 'groq',
+        label: 'Groq',
+        secretKeyName: 'GROQ',
+        supportsUrlOverride: false,
+        requiresUrl: false,
+        defaultUrl: 'https://api.groq.com/openai/v1',
+        requiresKey: true,
+        urlProfileField: '',
+        probeUrlField: '',
+    },
+    {
+        id: 'moonshot',
+        label: 'Moonshot AI',
+        secretKeyName: 'MOONSHOT',
+        supportsUrlOverride: true,
+        requiresUrl: false,
+        defaultUrl: 'https://api.moonshot.ai/v1',
+        requiresKey: true,
+        urlProfileField: 'base-url',
+        probeUrlField: 'base_url',
+    },
+    {
+        id: 'cohere',
+        label: 'Cohere',
+        secretKeyName: 'COHERE',
+        supportsUrlOverride: false,
+        requiresUrl: false,
+        defaultUrl: 'https://api.cohere.ai/v1',
+        requiresKey: true,
+        urlProfileField: '',
+        probeUrlField: '',
+    },
+    {
+        id: 'siliconflow',
+        label: 'SiliconFlow',
+        secretKeyName: 'SILICONFLOW',
+        supportsUrlOverride: false,
+        requiresUrl: false,
+        defaultUrl: 'https://api.siliconflow.com/v1',
+        requiresKey: true,
+        urlProfileField: '',
+        probeUrlField: '',
+    },
+    {
+        id: 'chutes',
+        label: 'Chutes',
+        secretKeyName: 'CHUTES',
+        supportsUrlOverride: false,
+        requiresUrl: false,
+        defaultUrl: 'https://llm.chutes.ai/v1',
+        requiresKey: true,
+        urlProfileField: '',
+        probeUrlField: '',
+    },
+    {
+        id: 'electronhub',
+        label: 'Electron Hub',
+        secretKeyName: 'ELECTRONHUB',
+        supportsUrlOverride: false,
+        requiresUrl: false,
+        defaultUrl: 'https://api.electronhub.ai/v1',
+        requiresKey: true,
+        urlProfileField: '',
+        probeUrlField: '',
+    },
+    {
+        id: 'nanogpt',
+        label: 'NanoGPT',
+        secretKeyName: 'NANOGPT',
+        supportsUrlOverride: false,
+        requiresUrl: false,
+        defaultUrl: 'https://nano-gpt.com/api/v1',
+        requiresKey: true,
+        urlProfileField: '',
+        probeUrlField: '',
+    },
+    {
+        id: 'fireworks',
+        label: 'Fireworks AI',
+        secretKeyName: 'FIREWORKS',
+        supportsUrlOverride: false,
+        requiresUrl: false,
+        defaultUrl: 'https://api.fireworks.ai/v1',
+        requiresKey: true,
+        urlProfileField: '',
+        probeUrlField: '',
+    },
+    {
+        id: 'aimlapi',
+        label: 'AI/ML API',
+        secretKeyName: 'AIMLAPI',
+        supportsUrlOverride: false,
+        requiresUrl: false,
+        defaultUrl: 'https://api.aimlapi.com/v1',
+        requiresKey: true,
+        urlProfileField: '',
+        probeUrlField: '',
+    },
+    {
+        id: 'pollinations',
+        label: 'Pollinations',
+        secretKeyName: 'POLLINATIONS',
+        supportsUrlOverride: false,
+        requiresUrl: false,
+        defaultUrl: 'https://gen.pollinations.ai/text',
+        requiresKey: false,
+        urlProfileField: '',
+        probeUrlField: '',
+    },
+    {
+        id: 'zai',
+        label: 'Z.AI (GLM)',
+        secretKeyName: 'ZAI',
+        supportsUrlOverride: true,
+        requiresUrl: false,
+        defaultUrl: 'https://api.z.ai/api/paas/v4',
+        requiresKey: true,
+        urlProfileField: 'base-url',
+        probeUrlField: 'base_url',
+    },
+    {
+        id: 'minimax',
+        label: 'MiniMax',
+        secretKeyName: 'MINIMAX',
+        supportsUrlOverride: false,
+        requiresUrl: false,
+        defaultUrl: 'https://api.minimax.io/v1',
+        requiresKey: true,
+        urlProfileField: '',
+        probeUrlField: '',
+    },
+    {
+        id: 'perplexity',
+        label: 'Perplexity',
+        secretKeyName: 'PERPLEXITY',
+        supportsUrlOverride: false,
+        requiresUrl: false,
+        defaultUrl: 'https://api.perplexity.ai',
+        requiresKey: true,
+        urlProfileField: '',
+        probeUrlField: '',
+    },
+    {
+        id: 'ai21',
+        label: 'AI21',
+        secretKeyName: 'AI21',
+        supportsUrlOverride: false,
+        requiresUrl: false,
+        defaultUrl: 'https://api.ai21.com/studio/v1',
+        requiresKey: true,
+        urlProfileField: '',
+        probeUrlField: '',
+    },
+];
+
+const EMBED_DEFAULT_URLS = {
+    openai: 'https://api.openai.com/v1',
+    cohere: 'https://api.cohere.com/v1',
+    jina: 'https://api.jina.ai/v1',
+    mistral: 'https://api.mistral.ai/v1',
+    nomicai: 'https://api-atlas.nomic.ai/v1',
+    togetherai: 'https://api.together.xyz/v1',
+    openrouter: 'https://openrouter.ai/api/v1',
+    electronhub: 'https://api.electronhub.ai/v1',
+    chutes: 'https://api.chutes.ai',
+    nanogpt: 'https://nano-gpt.com/api/v1',
+    siliconflow: 'https://api.siliconflow.com/v1',
+    palm: 'https://generativelanguage.googleapis.com',
+};
+
+const RERANK_DEFAULT_URLS = {
+    cohere: 'https://api.cohere.com/v1',
+    jina: 'https://api.jina.ai/v1',
+};
+
+function getWebLlmEmbeddingModelsDefault() {
+    if (typeof globalThis.Luker?.llm?.getEmbeddingModels !== 'function') {
+        throw new Error('WebLLM is not available.');
+    }
+    return globalThis.Luker.llm.getEmbeddingModels().map((model) => ({
+        id: String(model?.id || ''),
+        name: String(model?.toString?.() || model?.id || ''),
+    }));
+}
+
+function buildQuickCatalog(mode, secretKeys) {
+    if (mode === 'chat') {
+        return CHAT_QUICK_PROVIDER_SPECS
+            .filter((entry) => !EXCLUDED_QUICK_SOURCES.has(entry.id))
+            .map((entry) => ({
+                id: entry.id,
+                label: entry.label,
+                secretKey: secretKeys[entry.secretKeyName] || null,
+                supportsUrlOverride: entry.supportsUrlOverride,
+                requiresUrl: entry.requiresUrl,
+                defaultUrl: entry.defaultUrl,
+                requiresKey: entry.requiresKey,
+                supportsModelList: !CHAT_NO_MODEL_LIST_SOURCES.has(entry.id),
+                defaultModel: '',
+                needsModel: true,
+            }));
+    }
+
+    if (mode === EMBED_MODE || mode === RERANK_MODE) {
+        const defs = mode === EMBED_MODE ? EMBEDDING_SOURCE_DEFS : RERANK_SOURCE_DEFS;
+        const defaultUrls = mode === EMBED_MODE ? EMBED_DEFAULT_URLS : RERANK_DEFAULT_URLS;
+        return defs
+            .filter((def) => !EXCLUDED_QUICK_SOURCES.has(def.id))
+            .map((def) => ({
+                id: def.id,
+                label: def.label,
+                secretKey: def.secretKey ?? null,
+                supportsUrlOverride: Boolean(def.needsUrl || def.urlOptional),
+                requiresUrl: Boolean(def.needsUrl && !def.urlOptional),
+                defaultUrl: defaultUrls[def.id] || '',
+                requiresKey: Boolean(def.needsKey),
+                supportsModelList: mode === EMBED_MODE ? !EMBED_NO_MODEL_LIST_SOURCES.has(def.id) : true,
+                defaultModel: String(def.defaultModel || ''),
+                needsModel: Boolean(def.needsModel),
+            }));
+    }
+
+    return [];
+}
+
+function ensureConnectionManagerSettings(getSettings) {
+    const settings = getSettings?.();
+    if (!settings || typeof settings !== 'object') {
+        throw new Error('Connection Manager settings are unavailable.');
+    }
+    if (!Array.isArray(settings.profiles)) {
+        settings.profiles = [];
+    }
+    return settings;
+}
+
+function validateHttpUrlWithoutCredentials(rawUrl) {
+    let parsed;
+    try {
+        parsed = new URL(rawUrl);
+    } catch {
+        return {
+            ok: false,
+            code: 'invalid_url',
+            error: 'Server URL must be a valid HTTP or HTTPS URL.',
+        };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return {
+            ok: false,
+            code: 'invalid_url',
+            error: 'Server URL must use http or https.',
+        };
+    }
+    if (parsed.username || parsed.password) {
+        return {
+            ok: false,
+            code: 'url_credentials_forbidden',
+            error: 'Server URL must not contain embedded credentials.',
+        };
+    }
+    return { ok: true };
+}
+
+function isLoopbackUrl(rawUrl) {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) return false;
+    let hostname;
+    try {
+        hostname = new URL(trimmed).hostname;
+    } catch {
+        return false;
+    }
+    const bare = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!bare) return false;
+    if (bare === 'localhost' || bare.endsWith('.localhost') || bare === 'ip6-localhost' || bare === 'ip6-loopback') {
+        return true;
+    }
+    if (bare === '::1' || bare === '::' || bare === '0.0.0.0') return true;
+    return /^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(bare);
+}
+
+function resolveEntryMode(profile) {
+    const explicit = String(profile?.mode || '').trim().toLowerCase();
+    if (explicit === EMBED_MODE || explicit === RERANK_MODE || explicit === 'cc' || explicit === 'tc') {
+        return explicit;
+    }
+    return 'chat';
+}
+
+function profileMatchesMode(profile, mode) {
+    const entryMode = resolveEntryMode(profile);
+    if (mode === 'chat') {
+        return entryMode !== EMBED_MODE && entryMode !== RERANK_MODE;
+    }
+    return entryMode === mode;
+}
+
+async function trySaveSettings(saveSettings) {
+    try {
+        const saved = await saveSettings();
+        if (!saved?.ok) {
+            return { ok: false, error: 'Failed to save settings.' };
+        }
+        return { ok: true };
+    } catch (error) {
+        return { ok: false, error: String(error?.message || error || 'Failed to save settings.') };
+    }
+}
+
+async function emitEvent(eventSource, eventType, ...args) {
+    if (eventType && typeof eventSource?.emit === 'function') {
+        await eventSource.emit(eventType, ...args);
+    }
+}
+
+function normalizeModelList(rawItems) {
+    const seen = new Set();
+    const models = [];
+    for (const item of rawItems) {
+        if (!item) continue;
+        const id = typeof item === 'string'
+            ? item.trim()
+            : String(item.id || item.name || '').trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const name = typeof item === 'object' && typeof item.name === 'string'
+            ? item.name.trim()
+            : '';
+        models.push(name ? { id, name } : { id });
+    }
+    return models;
+}
+
+function extractChatProbeModels(payload) {
+    if (Array.isArray(payload)) {
+        return normalizeModelList(payload);
+    }
+    if (!payload || typeof payload !== 'object') {
+        return null;
+    }
+    if (Array.isArray(payload.data)) {
+        return normalizeModelList(payload.data);
+    }
+    if (Array.isArray(payload.models)) {
+        return normalizeModelList(payload.models);
+    }
+    return null;
+}
+
+async function writeProfileSecret(writeSecret, secretKey, apiKey, label, activate) {
+    try {
+        const written = await writeSecret(secretKey, apiKey, label, {
+            activate,
+            allowEmpty: false,
+        });
+        const secretId = String(written || '').trim();
+        if (!secretId) {
+            return { ok: false, error: 'Failed to save API key.' };
+        }
+        return { ok: true, secretId };
+    } catch (error) {
+        return { ok: false, error: String(error?.message || error || 'Failed to save API key.') };
+    }
+}
+
+function validateQuickProfileSpec(spec, cm, getQuickProviderCatalog) {
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+        return { ok: false, error: 'Profile specification is required.' };
+    }
+
+    const mode = String(spec.mode || '').trim();
+    if (mode !== 'chat' && mode !== EMBED_MODE && mode !== RERANK_MODE) {
+        return { ok: false, error: `Unsupported profile mode: ${mode || '(empty)'}.` };
+    }
+
+    const name = String(spec.name || '').trim();
+    if (!name || name === NONE_PROFILE_NAME) {
+        return { ok: false, error: 'Profile name is required.' };
+    }
+    if (cm.profiles.some((p) => p && String(p.name || '').trim() === name)) {
+        return { ok: false, error: 'A profile with this name already exists.' };
+    }
+
+    const source = String(spec.source || '').trim();
+    const provider = getQuickProviderCatalog(mode).find((p) => p.id === source);
+    if (!provider) {
+        return { ok: false, error: `Unsupported provider source: ${source || '(empty)'}.` };
+    }
+
+    const apiUrl = String(spec.apiUrl ?? '').trim();
+    if (provider.requiresUrl && !apiUrl) {
+        return { ok: false, error: `Server URL is required for ${provider.label}.` };
+    }
+    if (apiUrl && !provider.supportsUrlOverride) {
+        return { ok: false, error: `Custom URL is not supported for ${provider.label}.` };
+    }
+    if (apiUrl) {
+        const urlCheck = validateHttpUrlWithoutCredentials(apiUrl);
+        if (!urlCheck.ok) {
+            return { ok: false, error: urlCheck.error };
+        }
+    }
+
+    const apiKey = typeof spec.apiKey === 'string'
+        ? spec.apiKey.trim()
+        : String(spec.apiKey ?? '').trim();
+    const model = String(spec.model ?? '').trim();
+    const assignAs = String(spec.assignAs || 'none').trim() || 'none';
+    if (!['none', 'main', 'auxiliary'].includes(assignAs)) {
+        return { ok: false, error: `Invalid assignment target: ${assignAs}.` };
+    }
+    if (mode !== 'chat' && assignAs !== 'none') {
+        return { ok: false, error: 'Only chat profiles can be assigned as main or auxiliary.' };
+    }
+
+    return {
+        ok: true,
+        value: { mode, name, source, provider, apiUrl, apiKey, model, assignAs },
+    };
+}
+
+/**
+ * Create the thin Workbench-facing API facade for Connection Manager.
+ * All settings mutations persist via `await saveSettings()` with full rollback
+ * on `!saved?.ok` or thrown errors.
+ *
+ * @param {object} deps
+ */
+export function createConnectionManagerWorkbenchApi(deps = {}) {
+    const {
+        getSettings,
+        saveSettings,
+        writeSecret,
+        SECRET_KEYS = DEFAULT_SECRET_KEYS,
+        applySelectedMainProfile,
+        deleteConnectionProfile,
+        deleteEmbeddingProfile,
+        deleteRerankProfile,
+        listEmbeddingModels,
+        getWebLlmModels = getWebLlmEmbeddingModelsDefault,
+        eventSource,
+        event_types = {},
+        uuidv4,
+        fetch: fetchImpl = globalThis.fetch,
+        getRequestHeaders,
+        refreshProfiles,
+        refreshEmbedSelect,
+        refreshRerankSelect,
+        notifyWorkbench,
+    } = deps;
+
+    function getQuickProviderCatalog(mode) {
+        return buildQuickCatalog(String(mode || '').trim(), SECRET_KEYS);
+    }
+
+    async function selectMainProfile(profileId) {
+        let cm;
+        try {
+            cm = ensureConnectionManagerSettings(getSettings);
+        } catch (error) {
+            return { ok: false, error: String(error?.message || error) };
+        }
+
+        const nextId = String(profileId || '').trim();
+        if (nextId) {
+            const target = cm.profiles.find((p) => p && p.id === nextId);
+            if (!target) {
+                return { ok: false, error: `Profile not found: ${nextId}` };
+            }
+            const targetMode = resolveEntryMode(target);
+            if (targetMode === EMBED_MODE || targetMode === RERANK_MODE) {
+                return { ok: false, error: 'Embedding and rerank profiles cannot be selected as the main chat connection.' };
+            }
+        }
+
+        const prevSelectedId = cm.selectedProfile ?? null;
+
+        let applied;
+        try {
+            applied = await applySelectedMainProfile(nextId, { syncSelect: true, throwOnError: true });
+        } catch (error) {
+            return { ok: false, error: String(error?.message || error || 'Failed to apply connection profile.') };
+        }
+
+        // If a newer concurrent switch superseded this one, do not overwrite or save over it.
+        if (nextId && !applied) {
+            return { ok: false, error: 'Connection switch was superseded.' };
+        }
+        if (!nextId && (cm.selectedProfile ?? null) !== null) {
+            return { ok: false, error: 'Connection switch was superseded.' };
+        }
+
+        const saveOutcome = await trySaveSettings(saveSettings);
+        if (!saveOutcome.ok) {
+            if (prevSelectedId !== (cm.selectedProfile ?? null)) {
+                try {
+                    await applySelectedMainProfile(prevSelectedId || '', { syncSelect: true, throwOnError: true });
+                } catch {
+                    cm.selectedProfile = prevSelectedId;
+                    await refreshProfiles?.();
+                }
+            }
+            return saveOutcome;
+        }
+
+        return { ok: true };
+    }
+
+    async function setAuxiliaryConfig(config) {
+        if (!config || typeof config !== 'object' || Array.isArray(config)) {
+            return { ok: false, error: 'Auxiliary configuration must be an object.' };
+        }
+
+        let cm;
+        try {
+            cm = ensureConnectionManagerSettings(getSettings);
+        } catch (error) {
+            return { ok: false, error: String(error?.message || error) };
+        }
+
+        const prevProfile = cm.auxiliaryProfile;
+        const prevPreset = cm.auxiliaryPreset;
+
+        if (Object.hasOwn(config, 'profileName') && config.profileName !== undefined) {
+            cm.auxiliaryProfile = String(config.profileName ?? '').trim();
+        }
+        if (Object.hasOwn(config, 'presetName') && config.presetName !== undefined) {
+            cm.auxiliaryPreset = String(config.presetName ?? '').trim();
+        }
+
+        const saveOutcome = await trySaveSettings(saveSettings);
+        if (!saveOutcome.ok) {
+            cm.auxiliaryProfile = prevProfile;
+            cm.auxiliaryPreset = prevPreset;
+            return saveOutcome;
+        }
+
+        await emitEvent(eventSource, event_types.SETTINGS_UPDATED);
+        notifyWorkbench?.();
+        return { ok: true };
+    }
+
+    async function createQuickProfile(spec) {
+        let cm;
+        try {
+            cm = ensureConnectionManagerSettings(getSettings);
+        } catch (error) {
+            return { ok: false, error: String(error?.message || error) };
+        }
+
+        const validated = validateQuickProfileSpec(spec, cm, getQuickProviderCatalog);
+        if (!validated.ok) {
+            return validated;
+        }
+        const { mode, name, source, provider, apiUrl, apiKey, model, assignAs } = validated.value;
+
+        const id = typeof uuidv4 === 'function' ? String(uuidv4()) : '';
+        if (!id) {
+            return { ok: false, error: 'Unable to generate profile ID.' };
+        }
+
+        if (mode === 'chat') {
+            const chatSpec = CHAT_QUICK_PROVIDER_SPECS.find((entry) => entry.id === source);
+            let secretId = '';
+            if (apiKey && provider.secretKey) {
+                const secretRes = await writeProfileSecret(writeSecret, provider.secretKey, apiKey, name, assignAs === 'main');
+                if (!secretRes.ok) {
+                    return { ok: false, error: secretRes.error };
+                }
+                secretId = secretRes.secretId;
+            }
+
+            const profile = {
+                id,
+                mode: 'cc',
+                name,
+                api: source,
+                ...(model ? { model } : {}),
+                ...(apiUrl && chatSpec?.urlProfileField ? { [chatSpec.urlProfileField]: apiUrl } : {}),
+                ...(secretId ? { 'secret-id': secretId } : {}),
+                exclude: [],
+            };
+
+            const prevAuxiliary = cm.auxiliaryProfile;
+            cm.profiles.push(profile);
+            if (assignAs === 'auxiliary') {
+                cm.auxiliaryProfile = name;
+            }
+
+            const saveOutcome = await trySaveSettings(saveSettings);
+            if (!saveOutcome.ok) {
+                const idx = cm.profiles.findIndex((p) => p && p.id === id);
+                if (idx !== -1) {
+                    cm.profiles.splice(idx, 1);
+                }
+                if (assignAs === 'auxiliary') {
+                    cm.auxiliaryProfile = prevAuxiliary;
+                }
+                return saveOutcome;
+            }
+
+            await refreshProfiles?.();
+            await emitEvent(eventSource, event_types.CONNECTION_PROFILE_CREATED, profile);
+            if (assignAs === 'auxiliary') {
+                await emitEvent(eventSource, event_types.SETTINGS_UPDATED);
+            }
+            if (assignAs === 'main') {
+                const mainResult = await selectMainProfile(id);
+                if (!mainResult.ok) {
+                    notifyWorkbench?.();
+                    return {
+                        ok: false,
+                        profile,
+                        error: mainResult.error || 'Failed to activate created profile.',
+                    };
+                }
+            }
+
+            notifyWorkbench?.();
+            return { ok: true, profile };
+        }
+
+        // Embed / Rerank contract: custom URL stores key in `proxy-password` (never
+        // writes a Secret Store entry or binds `secret-id`); official cloud endpoint
+        // writes a non-active secret via `{ activate: false }` and binds `secret-id`.
+        let secretId = '';
+        if (!apiUrl && apiKey && provider.secretKey) {
+            const secretRes = await writeProfileSecret(writeSecret, provider.secretKey, apiKey, name, false);
+            if (!secretRes.ok) {
+                return { ok: false, error: secretRes.error };
+            }
+            secretId = secretRes.secretId;
+        }
+
+        const profile = compactProfile({
+            id,
+            mode,
+            name,
+            source,
+            ...(model ? { model } : {}),
+            ...(apiUrl ? { 'api-url': apiUrl } : {}),
+            ...(apiUrl && apiKey ? { 'proxy-password': apiKey } : {}),
+            ...(secretId ? { 'secret-id': secretId } : {}),
+        }, mode);
+
+        cm.profiles.push(profile);
+        const saveOutcome = await trySaveSettings(saveSettings);
+        if (!saveOutcome.ok) {
+            const idx = cm.profiles.findIndex((p) => p && p.id === id);
+            if (idx !== -1) {
+                cm.profiles.splice(idx, 1);
+            }
+            return saveOutcome;
+        }
+
+        if (mode === EMBED_MODE) {
+            refreshEmbedSelect?.();
+        } else {
+            refreshRerankSelect?.();
+        }
+        await emitEvent(eventSource, event_types.CONNECTION_PROFILE_CREATED, profile);
+        await emitEvent(eventSource, event_types.SETTINGS_UPDATED);
+        notifyWorkbench?.();
+        return { ok: true, profile };
+    }
+
+    async function deleteProfile(args) {
+        let cm;
+        try {
+            cm = ensureConnectionManagerSettings(getSettings);
+        } catch (error) {
+            return { ok: false, error: String(error?.message || error) };
+        }
+
+        const mode = String(args?.mode || '').trim();
+        const targetId = String(args?.id || '').trim();
+        if (!['chat', EMBED_MODE, RERANK_MODE].includes(mode) || !targetId) {
+            return { ok: false, error: 'Valid profile mode and id are required.' };
+        }
+
+        const target = cm.profiles.find((p) => p && p.id === targetId && profileMatchesMode(p, mode));
+        if (!target) {
+            return { ok: false, error: `Profile not found: ${targetId}` };
+        }
+
+        const deletedId = String(target.id);
+        const deletedName = String(target.name || '').trim();
+        const wasSelected = mode === 'chat' && cm.selectedProfile === deletedId;
+        const wasAuxiliary = mode === 'chat'
+            && Boolean(deletedName)
+            && String(cm.auxiliaryProfile || '').trim() === deletedName;
+
+        let deleted = false;
+        try {
+            if (mode === 'chat') {
+                deleted = await deleteConnectionProfile(deletedId, { skipConfirm: true });
+            } else if (mode === EMBED_MODE) {
+                deleted = await deleteEmbeddingProfile(deletedId, { skipConfirm: true });
+            } else {
+                deleted = await deleteRerankProfile(deletedId, { skipConfirm: true });
+            }
+        } catch (error) {
+            return { ok: false, error: String(error?.message || error || 'Failed to delete profile.') };
+        }
+
+        if (!deleted) {
+            return { ok: false, error: 'Failed to delete profile.' };
+        }
+
+        if (mode === 'chat') {
+            await refreshProfiles?.();
+            if (wasSelected) {
+                await emitEvent(eventSource, event_types.CONNECTION_PROFILE_LOADED, NONE_PROFILE_NAME);
+            }
+            if (wasAuxiliary) {
+                await emitEvent(eventSource, event_types.SETTINGS_UPDATED);
+            }
+        } else if (mode === EMBED_MODE) {
+            refreshEmbedSelect?.();
+            await emitEvent(eventSource, event_types.SETTINGS_UPDATED);
+        } else {
+            refreshRerankSelect?.();
+            await emitEvent(eventSource, event_types.SETTINGS_UPDATED);
+        }
+
+        notifyWorkbench?.();
+        return { ok: true, deletedId, deletedName };
+    }
+
+    async function listModelsForDraft(spec, options = {}) {
+        const signal = options?.signal;
+        if (signal?.aborted) {
+            return { ok: false, code: 'aborted', message: 'The operation was aborted.' };
+        }
+
+        const mode = String(spec?.mode || '').trim();
+        const source = String(spec?.source || '').trim();
+        const catalog = getQuickProviderCatalog(mode);
+        const provider = catalog.find((p) => p.id === source);
+        if (!provider) {
+            return { ok: false, code: 'unsupported_source', message: `Unsupported provider source: ${source || '(empty)'}.` };
+        }
+        if (!provider.supportsModelList) {
+            return { ok: false, code: 'unsupported_source', message: `Model listing is not supported for ${provider.label}.` };
+        }
+
+        const apiUrl = String(spec?.apiUrl ?? '').trim();
+        const apiKey = typeof spec?.apiKey === 'string'
+            ? spec.apiKey.trim()
+            : String(spec?.apiKey ?? '').trim();
+
+        if (provider.requiresUrl && !apiUrl) {
+            return { ok: false, code: 'invalid_request', message: `Server URL is required for ${provider.label}.` };
+        }
+        if (apiUrl && !provider.supportsUrlOverride) {
+            return { ok: false, code: 'invalid_request', message: `Custom URL is not supported for ${provider.label}.` };
+        }
+        if (apiUrl) {
+            const urlCheck = validateHttpUrlWithoutCredentials(apiUrl);
+            if (!urlCheck.ok) {
+                return { ok: false, code: urlCheck.code, message: urlCheck.error };
+            }
+        }
+
+        const isOfficialCloudDefault = !apiUrl && Boolean(provider.secretKey) && Boolean(provider.defaultUrl);
+        const draftNoAuth = !apiKey && !isOfficialCloudDefault && (
+            !provider.secretKey
+            || isLoopbackUrl(apiUrl)
+            || Boolean(provider.requiresUrl)
+            || !provider.requiresKey
+        );
+
+        if (mode === 'chat') {
+            const chatSpec = CHAT_QUICK_PROVIDER_SPECS.find((entry) => entry.id === source);
+            const payload = {
+                chat_completion_source: source,
+                draft_probe: true,
+                ...(apiKey
+                    ? { draft_api_key: apiKey }
+                    : (draftNoAuth ? { draft_no_auth: true } : {})),
+                ...(apiUrl && chatSpec?.probeUrlField ? { [chatSpec.probeUrlField]: apiUrl } : {}),
+            };
+
+            const headers = typeof getRequestHeaders === 'function'
+                ? getRequestHeaders()
+                : { 'Content-Type': 'application/json' };
+
+            let response;
+            try {
+                response = await fetchImpl('/api/backends/chat-completions/status', {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify(payload),
+                    cache: 'no-cache',
+                    ...(signal ? { signal } : {}),
+                });
+            } catch (error) {
+                if (signal?.aborted || error?.name === 'AbortError' || error?.code === 'ABORT_ERR') {
+                    return { ok: false, code: 'aborted', message: String(error?.message || 'The operation was aborted.') };
+                }
+                return {
+                    ok: false,
+                    code: 'connection_failed',
+                    message: String(error?.message || error || 'Failed to connect to model endpoint.'),
+                };
+            }
+
+            if (response.status === 499 || signal?.aborted) {
+                return { ok: false, code: 'aborted', message: 'The operation was aborted.' };
+            }
+
+            let data = null;
+            let jsonError = false;
+            try {
+                data = await response.json();
+            } catch (error) {
+                if (response.status === 499 || signal?.aborted || error?.name === 'AbortError' || error?.code === 'ABORT_ERR') {
+                    return { ok: false, code: 'aborted', message: 'The operation was aborted.' };
+                }
+                jsonError = true;
+            }
+            if (signal?.aborted) {
+                return { ok: false, code: 'aborted', message: 'The operation was aborted.' };
+            }
+
+            if (!response.ok || data?.error === true) {
+                const status = typeof data?.status === 'number'
+                    ? data.status
+                    : (Number.isFinite(response.status) && response.status >= 400 ? response.status : undefined);
+                const code = typeof data?.code === 'string' && data.code
+                    ? data.code
+                    : (response.status >= 400 ? `http_${response.status}` : 'probe_failed');
+                const message = typeof data?.message === 'string' && data.message
+                    ? data.message
+                    : (typeof data?.error === 'string' && data.error
+                        ? data.error
+                        : (response.statusText || 'Failed to fetch model list.'));
+                return {
+                    ok: false,
+                    code,
+                    ...(status !== undefined ? { status } : {}),
+                    message,
+                };
+            }
+
+            if (jsonError) {
+                return {
+                    ok: false,
+                    code: 'invalid_json',
+                    status: response.status,
+                    message: 'Invalid JSON response from model endpoint.',
+                };
+            }
+
+            const models = extractChatProbeModels(data);
+            if (!models) {
+                return {
+                    ok: false,
+                    code: 'invalid_json',
+                    status: response.status,
+                    message: 'Model endpoint returned an unrecognized response.',
+                };
+            }
+            return { ok: true, models };
+        }
+
+        if (mode === EMBED_MODE && source === 'webllm') {
+            try {
+                const rawModels = getWebLlmModels();
+                return { ok: true, models: normalizeModelList(Array.isArray(rawModels) ? rawModels : []) };
+            } catch (error) {
+                return {
+                    ok: false,
+                    code: 'webllm_unavailable',
+                    message: String(error?.message || error || 'WebLLM is not available.'),
+                };
+            }
+        }
+
+        const draftSnapshot = {
+            mode,
+            source,
+            ...(apiUrl ? { 'api-url': apiUrl } : {}),
+            draft_probe: true,
+            ...(apiKey
+                ? { draft_api_key: apiKey }
+                : (draftNoAuth ? { draft_no_auth: true } : {})),
+        };
+
+        try {
+            const rawModels = await listEmbeddingModels({
+                profile: draftSnapshot,
+                mode,
+                ...(signal ? { signal } : {}),
+            });
+            return { ok: true, models: normalizeModelList(Array.isArray(rawModels) ? rawModels : []) };
+        } catch (error) {
+            if (signal?.aborted || error?.name === 'AbortError') {
+                return { ok: false, code: 'aborted', message: String(error?.message || 'The operation was aborted.') };
+            }
+            const status = typeof error?.upstreamStatus === 'number'
+                ? error.upstreamStatus
+                : (typeof error?.status === 'number' ? error.status : undefined);
+            const code = typeof error?.code === 'string' && error.code
+                ? error.code
+                : (status !== undefined ? `http_${status}` : 'probe_failed');
+            const message = typeof error?.detail === 'string' && error.detail
+                ? error.detail
+                : String(error?.message || error || 'Failed to fetch model list.');
+            return {
+                ok: false,
+                code,
+                ...(status !== undefined ? { status } : {}),
+                message,
+            };
+        }
+    }
+
+    return {
+        getQuickProviderCatalog,
+        selectMainProfile,
+        setAuxiliaryConfig,
+        createQuickProfile,
+        deleteProfile,
+        listModelsForDraft,
+    };
+}

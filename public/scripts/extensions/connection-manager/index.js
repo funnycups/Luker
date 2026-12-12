@@ -1,7 +1,8 @@
 import { DOMPurify, Fuse } from '../../../lib.js';
 
-import { activateSendButtons, CONNECT_API_MAP, deactivateSendButtons, event_types, eventSource, main_api, online_status, saveSettings, saveSettingsDebounced } from '../../../script.js';
+import { activateSendButtons, CONNECT_API_MAP, deactivateSendButtons, event_types, eventSource, getRequestHeaders, main_api, online_status, saveSettings, saveSettingsDebounced } from '../../../script.js';
 import { extension_settings, getContext, renderExtensionTemplateAsync } from '../../extensions.js';
+import { EmbeddingService } from '../../embedding-service.js';
 import { callGenericPopup, Popup, POPUP_RESULT, POPUP_TYPE } from '../../popup.js';
 import { SlashCommand } from '../../slash-commands/SlashCommand.js';
 import { SlashCommandAbortController } from '../../slash-commands/SlashCommandAbortController.js';
@@ -57,6 +58,7 @@ import {
     buildConnGeminiCacheSummary,
 } from './behavior-summary-models.js';
 import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
+import { createConnectionManagerWorkbenchApi } from './workbench-api.js';
 
 const MODULE_NAME = 'connection-manager';
 const NONE = '<None>';
@@ -548,9 +550,11 @@ async function createConnectionProfile(forceName = null) {
 
 /**
  * Deletes the selected connection profile.
+ * @param {string | null} [profileId]
+ * @param {{ skipConfirm?: boolean }} [options]
  * @returns {Promise<boolean>}
  */
-async function deleteConnectionProfile(profileId = extension_settings.connectionManager.selectedProfile) {
+async function deleteConnectionProfile(profileId = extension_settings.connectionManager.selectedProfile, { skipConfirm = false } = {}) {
     const selectedProfile = String(profileId || '');
     if (!selectedProfile) {
         return false;
@@ -563,7 +567,9 @@ async function deleteConnectionProfile(profileId = extension_settings.connection
     }
 
     const name = profile.name;
-    const confirm = await Popup.show.confirm(t`Are you sure you want to delete the selected profile?`, name);
+    const confirm = skipConfirm === true
+        ? true
+        : await Popup.show.confirm(t`Are you sure you want to delete the selected profile?`, name);
 
     const index = extension_settings.connectionManager.profiles.indexOf(profile);
     if (!confirm || index === -1) {
@@ -582,7 +588,12 @@ async function deleteConnectionProfile(profileId = extension_settings.connection
     if (clearedAuxiliary) {
         extension_settings.connectionManager.auxiliaryProfile = '';
     }
-    const saved = await saveSettings();
+    let saved;
+    try {
+        saved = await saveSettings();
+    } catch {
+        saved = { ok: false };
+    }
     if (!saved?.ok) {
         extension_settings.connectionManager.profiles.splice(index, 0, profile);
         if (wasSelected) {
@@ -2545,9 +2556,35 @@ export async function init() {
         return true;
     }
 
+    const workbenchApi = createConnectionManagerWorkbenchApi({
+        getSettings: () => extension_settings.connectionManager,
+        saveSettings,
+        writeSecret,
+        SECRET_KEYS,
+        applySelectedMainProfile,
+        deleteConnectionProfile,
+        deleteEmbeddingProfile,
+        deleteRerankProfile,
+        listEmbeddingModels: (options) => EmbeddingService.listModels(options),
+        eventSource,
+        event_types,
+        uuidv4,
+        fetch: (...args) => globalThis.fetch(...args),
+        getRequestHeaders,
+        refreshProfiles: async () => {
+            renderConnectionProfiles(profiles);
+            await renderDetailsContent(detailsContent);
+            toggleProfileSpecificButtons();
+        },
+        refreshEmbedSelect,
+        refreshRerankSelect,
+        notifyWorkbench,
+    });
+
     getContext()?.registerExtensionApi?.(MODULE_NAME, {
         getState,
         openPlugDrawer,
+        ...workbenchApi,
     });
 
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({

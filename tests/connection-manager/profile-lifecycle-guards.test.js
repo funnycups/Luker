@@ -80,6 +80,7 @@ jest.unstable_mockModule('../../public/script.js', () => ({
             emittedEvents.push([evt, ...args]);
         }),
     },
+    getRequestHeaders: jest.fn(() => ({ 'Content-Type': 'application/json' })),
     main_api: 'openai',
     online_status: 'connected',
     saveSettings: jest.fn(async () => saveSettingsResult),
@@ -270,6 +271,7 @@ globalThis.toastr = {
     warning: jest.fn(),
 };
 
+const { Popup } = await import('../../public/scripts/popup.js');
 const { init } = await import('../../public/scripts/extensions/connection-manager/index.js');
 
 describe('connection-manager extension API surface and rollback guards', () => {
@@ -332,9 +334,18 @@ describe('connection-manager extension API surface and rollback guards', () => {
         await init();
     });
 
-    test('registers getState and openPlugDrawer on connection-manager extension API', () => {
+    test('registers full workbench connection API surface on connection-manager extension API', () => {
         expect(registeredExtensionApi).toBeTruthy();
-        expect(Object.keys(registeredExtensionApi).sort()).toEqual(['getState', 'openPlugDrawer']);
+        expect(Object.keys(registeredExtensionApi).sort()).toEqual([
+            'createQuickProfile',
+            'deleteProfile',
+            'getQuickProviderCatalog',
+            'getState',
+            'listModelsForDraft',
+            'openPlugDrawer',
+            'selectMainProfile',
+            'setAuxiliaryConfig',
+        ]);
         const state = registeredExtensionApi.getState();
         expect(state.selectedProfileId).toBe('prof-aux');
         expect(state.auxiliaryProfile).toBe('Aux Worker');
@@ -462,5 +473,30 @@ describe('connection-manager extension API surface and rollback guards', () => {
 
         expect(extension_settings.connectionManager.selectedProfile).toBe('prof-main');
         consoleErrorSpy.mockRestore();
+    });
+
+    test('registered deleteProfile skips internal confirm and rolls back chat profile deletion on saveSettings failure', async () => {
+        Popup.show.confirm.mockClear();
+        saveSettingsResult = { ok: false };
+        emittedEvents.length = 0;
+
+        const failed = await registeredExtensionApi.deleteProfile({ mode: 'chat', id: 'prof-aux' });
+        expect(failed.ok).toBe(false);
+        expect(Popup.show.confirm).not.toHaveBeenCalled();
+        expect(extension_settings.connectionManager.profiles.some((p) => p.id === 'prof-aux')).toBe(true);
+        expect(extension_settings.connectionManager.selectedProfile).toBe('prof-aux');
+        expect(extension_settings.connectionManager.auxiliaryProfile).toBe('Aux Worker');
+        expect(emittedEvents.some(([evt]) => evt === 'connection_profile_deleted')).toBe(false);
+
+        saveSettingsResult = { ok: true };
+        const deleted = await registeredExtensionApi.deleteProfile({ mode: 'chat', id: 'prof-aux' });
+        expect(deleted).toEqual({ ok: true, deletedId: 'prof-aux', deletedName: 'Aux Worker' });
+        expect(Popup.show.confirm).not.toHaveBeenCalled();
+        expect(extension_settings.connectionManager.profiles.some((p) => p.id === 'prof-aux')).toBe(false);
+        expect(extension_settings.connectionManager.selectedProfile).toBeNull();
+        expect(extension_settings.connectionManager.auxiliaryProfile).toBe('');
+        expect(emittedEvents.some(([evt]) => evt === 'connection_profile_deleted')).toBe(true);
+        expect(emittedEvents.some(([evt]) => evt === 'connection_profile_loaded')).toBe(true);
+        expect(emittedEvents.some(([evt]) => evt === 'settings_updated')).toBe(true);
     });
 });
