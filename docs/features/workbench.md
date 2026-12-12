@@ -85,12 +85,21 @@ Embeds the Image Generation workspace directly inside Workbench:
 - **Character Archive** — global library of plain-text character descriptions and labeled reference images, with **AI Profile Builder** and **Refine with AI** conversational authoring alongside manual editing.
 - **Run Traces** — live and recent illustration and exploration run traces with round timelines, prompts, JSON export, and one-click AI diagnosis.
 
+### API & Presets
+
+Manage your main chat connection, global background auxiliary model, saved connection profiles, and clean feature presets in real-time sync with Connection Manager.
+
+- **Quick assignment** — set the **Main chat connection** or switch to **Unbound (use current manual connection)**, choose the **Global auxiliary model** or **Follow current main chat model**, and select the **Global auxiliary feature preset** across official built-in defaults, **Follow active main preset**, or any saved preset. Expand **Per-feature overrides** to assign models and presets individually for registered extension AI slots and **Workbench AI**.
+- **Saved connections** — filter saved profiles across **All**, **Chat**, **Embedding**, and **Rerank**, jump to the full drawer with **Open Connection Manager** or **Edit in Connection Manager**, or remove a profile with **Delete** while clearing references in extension and Workbench slots. Click **Add connection** to create a **Chat**, **Embedding**, or **Rerank** profile inline, probe available models via **Fetch models** with **Cancel** support and **Filter models…** search, and—for chat connections—choose **Set as main chat**, **Set as global auxiliary**, or **Save without assigning** under **Assign after saving**.
+- **Feature presets** — click **View** to open **Built-in plugin-only** or **Built-in agent-director** in the read-only viewer, or click **Import to preset library** to save an editable copy. Click **Upload local .json** to import a JSON preset file up to 2 MiB, or click **Import from link** to fetch a direct `.json` URL or GitHub file link; connection credentials are stripped automatically, and imported presets appear immediately in your preset library.
+
 ### Settings
 
 Configure one shared **AI connection** and **Generation preset** for Q&A and every AI iteration target, or set a target individually.
 
 ![Workbench Settings](/images/workbench/05-settings.png)
 
+- **Global auxiliary model source** — displays the active background model and preset, with **Manage in API Settings** jumping directly to **API & Presets**.
 - **Shared** — the connection profile and generation preset used by targets that follow shared settings. **Generation preset** defaults to **Default (Built-in plugin-only)**, with options for **Follow active main preset** or a user preset.
 - **Set individually** — settings rows for Q&A and each AI iteration target. **Follow plugin setting** uses the iteration AI configured in the plugin, **Follow shared settings** uses the shared block, **Built-in · plugin-only** pins the read-only built-in preset directly, and **Follow active main preset** routes to the active main preset. The **Current source** column resolves each value through target, plugin, shared settings, and the built-in `plugin-only` preset.
 - **Built-in preset actions** — **View built-in plugin-only** opens a read-only viewer displaying full sampling parameters and prompt entries, offering **Copy to my presets (editable)** to save a copy to your library and **Open as reference in Preset Workbench** to inspect it as a reference. **Derive from an existing preset** opens the preset workspace with **Jailbreak-only** and **Built-in · plugin-only** preselected.

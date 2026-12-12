@@ -32,7 +32,7 @@ if (wb) {
 
 ```ts
 wb.open(opts?: {
-    page?: 'home' | 'ask' | 'ai' | 'hist' | 'plugins' | 'settings' | `ws:${string}`;
+    page?: 'home' | 'ask' | 'ai' | 'hist' | 'api' | 'plugins' | 'settings' | `ws:${string}`;
     ws?: string;       // 工作區 id（導航至 ws:<id>），或在 page === 'ai' 時指定迭代目標 id
     settings?: string; // 開啟 page: 'plugins' 時自動展開並捲動定位的擴充套件設定宣告 id
     chrome?: 'full' | 'focused'; // 視窗外觀模式（'focused' 在單一工作區或 AI 檢視下隱藏左側欄）
@@ -302,6 +302,28 @@ export const SETTINGS_DEF = {
 
 `hooks` 是可選的深度整合物件：`wasConfiguredAtStartup()`、`runPanelProducer()`、`askSnapshot()`、`isActive(store)`（功能實際是否運作中，當它不只取決於總開關時宣告）以及 `aiSlots`（AI 連線 / 預設槽）。未知的頂層屬性會被忽略。
 
+`hooks.aiSlots` 用於宣告在 `page: 'api'` 對應的 **API 與預設**頁面「**依功能個別指定**」區顯示的依功能 AI 連線與預設欄位：
+
+```ts
+hooks: {
+    aiSlots?: Array<{
+        id: string;                             // /^[a-z][a-zA-Z0-9_-]{0,47}$/，在目前宣告內唯一
+        label: string | (() => string);
+        note?: string | (() => string);
+        connection?: {
+            key: string;                        // 對話類傳設定檔名稱，嵌入或重排類傳設定檔 ID 的 store 路徑
+            kind?: 'chat' | 'embedding' | 'rerank'; // 預設：'chat'
+        };
+        preset?: {
+            key: string;                        // 預設名稱或內建參照的 store 路徑
+            builtinDefault?: 'plugin-only' | 'agent-director'; // 預設：'plugin-only'
+        };
+    }>;
+}
+```
+
+每個欄位均須提供 `id`、`label`，以及 `connection` 或 `preset` 至少其一。工作台透過宣告自帶的 `store` 讀寫各欄位，並在工作台刪除所參照的連線設定檔時自動清空對應的 `connection` 值。
+
 ### store 轉接器
 
 資料始終歸擴充套件所有。工作台不會按路徑直接寫入 `extension_settings`，所有讀寫均透過 `store` 進行：
@@ -335,6 +357,50 @@ store: {
 - `wb.getUiMode()` / `wb.setUiMode(mode)` / `wb.onUiModeChange(fn)` — `'simple'` 或 `'advanced'`
 - `wb.getEntryMode()` / `wb.setEntryMode(mode)` — `'topbar'`、`'pill'` 或 `'menu'`
 - `wb.getAiAssignment(role)` — 使用者為工作台角色（`'memory'`、`'orch'`、`'sd'` 等）指定的 `{ connection, preset, defaultConnection, defaultPreset }`
+
+## 連線管理員介面
+
+連線管理員擴充套件透過 `registerExtensionApi('connection-manager', api)` 發佈公開介面，供工作台與其他擴充套件在不匯入內部檔案的前提下讀取與管理連線設定檔：
+
+```ts
+const cm = Luker.getContext().getExtensionApi?.('connection-manager') ?? null;
+
+cm.getState(): {
+    selectedProfileId: string;
+    auxiliaryProfile: string;
+    auxiliaryPreset: string;
+    profiles: PublicProfile[];
+    embedProfiles: PublicProfile[];
+    rerankProfiles: PublicProfile[];
+}
+// PublicProfile: { id, name, mode, api, source, apiUrl, model, hasSecret, isMain, isAuxiliary }
+
+cm.openPlugDrawer(mode?: 'chat' | 'embed' | 'rerank'): boolean
+cm.getQuickProviderCatalog(mode: 'chat' | 'embed' | 'rerank'): QuickProviderSpec[]
+cm.selectMainProfile(profileId: string): Promise<{ ok: boolean; error?: string }>
+cm.setAuxiliaryConfig(config: { profileName?: string; presetName?: string }): Promise<{ ok: boolean; error?: string }>
+cm.createQuickProfile(spec: {
+    mode: 'chat' | 'embed' | 'rerank';
+    name: string;
+    source: string;
+    apiUrl?: string;
+    apiKey?: string;
+    model?: string;
+    assignAs?: 'none' | 'main' | 'auxiliary';
+}): Promise<{ ok: boolean; profile?: object; error?: string }>
+cm.deleteProfile(args: { mode: 'chat' | 'embed' | 'rerank'; id: string }): Promise<{ ok: boolean; deletedId?: string; deletedName?: string; error?: string }>
+cm.listModelsForDraft(
+    spec: { mode: 'chat' | 'embed' | 'rerank'; source: string; apiUrl?: string; apiKey?: string },
+    options?: { signal?: AbortSignal },
+): Promise<{ ok: true; models: Array<{ id: string; name?: string }> } | { ok: false; code: string; status?: number; message: string }>
+```
+
+- `getState()` 回傳去識別化後的連線設定檔摘要，省略明文 API 金鑰與金鑰識別碼。
+- `openPlugDrawer(mode)` 開啟頂欄連線管理員抽屜並切換至 `'chat'`、`'embed'` 或 `'rerank'` 分頁，抽屜元素不可用時回傳 `false`。
+- `getQuickProviderCatalog(mode)` 回傳支援快速新增的提供商能力描述陣列，包含 `id`、`label`、`secretKey`、`supportsUrlOverride`、`requiresUrl`、`defaultUrl`、`requiresKey`、`supportsModelList`、`defaultModel` 與 `needsModel`。
+- `selectMainProfile(profileId)`、`setAuxiliaryConfig(config)` 與 `createQuickProfile(spec)` 均透過 `saveSettings()` 持久化，並在儲存失敗時復原記憶體變更。`createQuickProfile` 寫入金鑰儲存區時除 `assignAs === 'main'` 外均寫入非啟用金鑰；使用自訂網址的嵌入與重排設定檔直接將憑證儲存在設定檔物件內而不更動啟用金鑰。
+- `deleteProfile({ mode, id })` 直接刪除已儲存的設定檔且不顯示確認彈窗，並觸發設定檔與設定更新事件。
+- `listModelsForDraft(spec, { signal })` 為未儲存草稿探測可用模型清單並支援透過 `AbortSignal` 中止，全過程不寫入金鑰且不修改目前生效設定。
 
 ## 完整範例
 

@@ -32,7 +32,7 @@ if (wb) {
 
 ```ts
 wb.open(opts?: {
-    page?: 'home' | 'ask' | 'ai' | 'hist' | 'plugins' | 'settings' | `ws:${string}`;
+    page?: 'home' | 'ask' | 'ai' | 'hist' | 'api' | 'plugins' | 'settings' | `ws:${string}`;
     ws?: string;       // 工作区 id（导航到 ws:<id>），或在 page === 'ai' 时指定迭代目标 id
     settings?: string; // 打开 page: 'plugins' 时自动展开并滚动定位的扩展设置声明 id
     chrome?: 'full' | 'focused'; // 窗口外观模式（'focused' 在单个工作区或 AI 视图下隐藏左侧栏）
@@ -302,6 +302,28 @@ export const SETTINGS_DEF = {
 
 `hooks` 是可选的深度集成对象：`wasConfiguredAtStartup()`、`runPanelProducer()`、`askSnapshot()`、`isActive(store)`（功能实际是否在运行，当它不止取决于总开关时声明）以及 `aiSlots`（AI 连接 / 预设槽）。未知的顶层属性会被忽略。
 
+`hooks.aiSlots` 用于声明在 `page: 'api'` 对应的 **API 与预设**页面「**按功能分别指定**」区展示的分功能 AI 连接与预设槽位：
+
+```ts
+hooks: {
+    aiSlots?: Array<{
+        id: string;                             // /^[a-z][a-zA-Z0-9_-]{0,47}$/，在当前声明内唯一
+        label: string | (() => string);
+        note?: string | (() => string);
+        connection?: {
+            key: string;                        // 对话类传配置名称，嵌入或重排类传配置 ID 的 store 路径
+            kind?: 'chat' | 'embedding' | 'rerank'; // 默认：'chat'
+        };
+        preset?: {
+            key: string;                        // 预设名称或内置引用的 store 路径
+            builtinDefault?: 'plugin-only' | 'agent-director'; // 默认：'plugin-only'
+        };
+    }>;
+}
+```
+
+每个槽位均须提供 `id`、`label`，以及 `connection` 或 `preset` 至少其一。工作台通过声明自带的 `store` 读写各槽位，并在工作台删除所引用的连接配置时自动清空对应的 `connection` 值。
+
 ### store 适配器
 
 数据始终归扩展所有。工作台不会按路径直接写 `extension_settings`，所有读写都经过 `store`：
@@ -335,6 +357,50 @@ store: {
 - `wb.getUiMode()` / `wb.setUiMode(mode)` / `wb.onUiModeChange(fn)` — `'simple'` 或 `'advanced'`
 - `wb.getEntryMode()` / `wb.setEntryMode(mode)` — `'topbar'`、`'pill'` 或 `'menu'`
 - `wb.getAiAssignment(role)` — 用户给工作台角色（`'memory'`、`'orch'`、`'sd'` 等）指定的 `{ connection, preset, defaultConnection, defaultPreset }`
+
+## 连接管理器接口
+
+连接管理器扩展通过 `registerExtensionApi('connection-manager', api)` 发布公开接口，供工作台与其他扩展在不导入内部文件的前提下读取与管理连接配置：
+
+```ts
+const cm = Luker.getContext().getExtensionApi?.('connection-manager') ?? null;
+
+cm.getState(): {
+    selectedProfileId: string;
+    auxiliaryProfile: string;
+    auxiliaryPreset: string;
+    profiles: PublicProfile[];
+    embedProfiles: PublicProfile[];
+    rerankProfiles: PublicProfile[];
+}
+// PublicProfile: { id, name, mode, api, source, apiUrl, model, hasSecret, isMain, isAuxiliary }
+
+cm.openPlugDrawer(mode?: 'chat' | 'embed' | 'rerank'): boolean
+cm.getQuickProviderCatalog(mode: 'chat' | 'embed' | 'rerank'): QuickProviderSpec[]
+cm.selectMainProfile(profileId: string): Promise<{ ok: boolean; error?: string }>
+cm.setAuxiliaryConfig(config: { profileName?: string; presetName?: string }): Promise<{ ok: boolean; error?: string }>
+cm.createQuickProfile(spec: {
+    mode: 'chat' | 'embed' | 'rerank';
+    name: string;
+    source: string;
+    apiUrl?: string;
+    apiKey?: string;
+    model?: string;
+    assignAs?: 'none' | 'main' | 'auxiliary';
+}): Promise<{ ok: boolean; profile?: object; error?: string }>
+cm.deleteProfile(args: { mode: 'chat' | 'embed' | 'rerank'; id: string }): Promise<{ ok: boolean; deletedId?: string; deletedName?: string; error?: string }>
+cm.listModelsForDraft(
+    spec: { mode: 'chat' | 'embed' | 'rerank'; source: string; apiUrl?: string; apiKey?: string },
+    options?: { signal?: AbortSignal },
+): Promise<{ ok: true; models: Array<{ id: string; name?: string }> } | { ok: false; code: string; status?: number; message: string }>
+```
+
+- `getState()` 返回脱敏后的连接配置摘要，省略明文 API 密钥与密钥标识符。
+- `openPlugDrawer(mode)` 打开顶栏连接管理器抽屉并切换到 `'chat'`、`'embed'` 或 `'rerank'` 页签，抽屉元素不可用时返回 `false`。
+- `getQuickProviderCatalog(mode)` 返回支持快速新建的提供商能力描述数组，包含 `id`、`label`、`secretKey`、`supportsUrlOverride`、`requiresUrl`、`defaultUrl`、`requiresKey`、`supportsModelList`、`defaultModel` 与 `needsModel`。
+- `selectMainProfile(profileId)`、`setAuxiliaryConfig(config)` 与 `createQuickProfile(spec)` 均通过 `saveSettings()` 持久化，并在保存失败时回滚内存变更。`createQuickProfile` 写入密钥存储时除 `assignAs === 'main'` 外均写入非激活密钥；使用自定义地址的嵌入与重排配置直接将凭据保存在配置项内而不改动激活密钥。
+- `deleteProfile({ mode, id })` 直接删除已保存的配置且不弹出确认框，并触发配置与设置更新事件。
+- `listModelsForDraft(spec, { signal })` 为未保存草稿探测可用模型列表并支持通过 `AbortSignal` 中止，全过程不写入密钥且不修改当前生效配置。
 
 ## 完整示例
 

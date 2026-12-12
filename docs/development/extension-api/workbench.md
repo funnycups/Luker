@@ -32,7 +32,7 @@ All `register*` methods are order-independent and idempotent by `id` (re-registe
 
 ```ts
 wb.open(opts?: {
-    page?: 'home' | 'ask' | 'ai' | 'hist' | 'plugins' | 'settings' | `ws:${string}`;
+    page?: 'home' | 'ask' | 'ai' | 'hist' | 'api' | 'plugins' | 'settings' | `ws:${string}`;
     ws?: string;       // workspace id (navigates to ws:<id>) or iterate target id when page === 'ai'
     settings?: string; // extension settings declaration id to expand and scroll to on page: 'plugins'
     chrome?: 'full' | 'focused'; // window chrome mode ('focused' hides the left rail for a workspace or AI view)
@@ -302,6 +302,28 @@ Common field properties:
 
 `hooks` is an optional object for deeper Workbench integration: `wasConfiguredAtStartup()`, `runPanelProducer()`, `askSnapshot()`, `isActive(store)` (whether the feature runs at all when that is more than the master switch), and `aiSlots` (AI connection / preset slots). Unknown top-level properties are ignored.
 
+`hooks.aiSlots` declares per-feature AI connection and preset slots rendered under **Per-feature overrides** on the **API & Presets** page (`page: 'api'`):
+
+```ts
+hooks: {
+    aiSlots?: Array<{
+        id: string;                             // /^[a-z][a-zA-Z0-9_-]{0,47}$/, unique in this declaration
+        label: string | (() => string);
+        note?: string | (() => string);
+        connection?: {
+            key: string;                        // store path for profile name (chat) or id (embedding / rerank)
+            kind?: 'chat' | 'embedding' | 'rerank'; // default: 'chat'
+        };
+        preset?: {
+            key: string;                        // store path for preset name or built-in ref
+            builtinDefault?: 'plugin-only' | 'agent-director'; // default: 'plugin-only'
+        };
+    }>;
+}
+```
+
+Each slot must specify `id`, `label`, and at least one of `connection` or `preset`. Workbench reads and writes each field through the declaration's `store` and clears matching `connection` values when a referenced connection profile is deleted from Workbench.
+
 ### The store adapter
 
 The data always belongs to the extension. The Workbench never writes `extension_settings` by path; every read and write goes through `store`:
@@ -335,6 +357,50 @@ The Workbench can be absent (not installed, disabled, older API, or it rejected 
 - `wb.getUiMode()` / `wb.setUiMode(mode)` / `wb.onUiModeChange(fn)` — `'simple'` or `'advanced'`
 - `wb.getEntryMode()` / `wb.setEntryMode(mode)` — `'topbar'`, `'pill'` or `'menu'`
 - `wb.getAiAssignment(role)` — `{ connection, preset, defaultConnection, defaultPreset }` the user assigned to a Workbench role (`'memory'`, `'orch'`, `'sd'`, ...)
+
+## Connection Manager API
+
+The Connection Manager extension publishes a public extension API via `registerExtensionApi('connection-manager', api)` that Workbench and other extensions can consume without importing its internals:
+
+```ts
+const cm = Luker.getContext().getExtensionApi?.('connection-manager') ?? null;
+
+cm.getState(): {
+    selectedProfileId: string;
+    auxiliaryProfile: string;
+    auxiliaryPreset: string;
+    profiles: PublicProfile[];
+    embedProfiles: PublicProfile[];
+    rerankProfiles: PublicProfile[];
+}
+// PublicProfile: { id, name, mode, api, source, apiUrl, model, hasSecret, isMain, isAuxiliary }
+
+cm.openPlugDrawer(mode?: 'chat' | 'embed' | 'rerank'): boolean
+cm.getQuickProviderCatalog(mode: 'chat' | 'embed' | 'rerank'): QuickProviderSpec[]
+cm.selectMainProfile(profileId: string): Promise<{ ok: boolean; error?: string }>
+cm.setAuxiliaryConfig(config: { profileName?: string; presetName?: string }): Promise<{ ok: boolean; error?: string }>
+cm.createQuickProfile(spec: {
+    mode: 'chat' | 'embed' | 'rerank';
+    name: string;
+    source: string;
+    apiUrl?: string;
+    apiKey?: string;
+    model?: string;
+    assignAs?: 'none' | 'main' | 'auxiliary';
+}): Promise<{ ok: boolean; profile?: object; error?: string }>
+cm.deleteProfile(args: { mode: 'chat' | 'embed' | 'rerank'; id: string }): Promise<{ ok: boolean; deletedId?: string; deletedName?: string; error?: string }>
+cm.listModelsForDraft(
+    spec: { mode: 'chat' | 'embed' | 'rerank'; source: string; apiUrl?: string; apiKey?: string },
+    options?: { signal?: AbortSignal },
+): Promise<{ ok: true; models: Array<{ id: string; name?: string }> } | { ok: false; code: string; status?: number; message: string }>
+```
+
+- `getState()` returns sanitized profile summaries without exposing plaintext API keys or secret identifiers.
+- `openPlugDrawer(mode)` opens the top-bar Connection Manager drawer on the requested tab (`'chat'`, `'embed'`, or `'rerank'`) and returns `false` if the drawer DOM is unavailable.
+- `getQuickProviderCatalog(mode)` returns quick-add provider descriptors (`id`, `label`, `secretKey`, `supportsUrlOverride`, `requiresUrl`, `defaultUrl`, `requiresKey`, `supportsModelList`, `defaultModel`, `needsModel`).
+- `selectMainProfile(profileId)`, `setAuxiliaryConfig(config)`, and `createQuickProfile(spec)` persist through `saveSettings()` and roll back in-memory mutations if saving fails. When `createQuickProfile` stores an API key in the secret store, it writes non-active secrets unless `assignAs === 'main'`; custom-URL Embedding and Rerank profiles store credentials on the profile directly without touching active secrets.
+- `deleteProfile({ mode, id })` removes a saved profile without prompting and emits profile and settings update events.
+- `listModelsForDraft(spec, { signal })` probes available models for an unsaved draft with `AbortSignal` cancellation without writing secrets or changing active settings.
 
 ## Complete example
 
