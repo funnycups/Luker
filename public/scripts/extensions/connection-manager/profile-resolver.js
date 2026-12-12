@@ -1,6 +1,7 @@
 import { CONNECT_API_MAP } from '../../../script.js';
 import { extension_settings } from '../../extensions.js';
 import { chat_completion_sources, proxies } from '../../openai.js';
+import { resolveChatProfileKnobs } from './profile-normalization.js';
 
 let _chatModelSettingBySource;
 function getChatModelSettingBySource() {
@@ -133,48 +134,6 @@ function resolveRequestApiFromProfile(defaultApi, profile) {
     return defaultApi;
 }
 
-function parseProfileBoolean(value) {
-    if (typeof value === 'boolean') {
-        return value;
-    }
-    const normalized = String(value ?? '').trim().toLowerCase();
-    if (!normalized) {
-        return null;
-    }
-    if (['true', '1', 'yes', 'on'].includes(normalized)) {
-        return true;
-    }
-    if (['false', '0', 'no', 'off'].includes(normalized)) {
-        return false;
-    }
-    return null;
-}
-
-function parseProfileInteger(value) {
-    const numeric = Number(value);
-    if (!Number.isFinite(numeric)) {
-        return null;
-    }
-
-    return Math.max(1, Math.round(numeric));
-}
-
-function parseProfileStringList(value) {
-    if (Array.isArray(value)) {
-        return value.map(item => String(item));
-    }
-    const raw = String(value ?? '').trim();
-    if (!raw) {
-        return [];
-    }
-    try {
-        const parsed = JSON.parse(raw);
-        return Array.isArray(parsed) ? parsed.map(item => String(item)) : null;
-    } catch {
-        return null;
-    }
-}
-
 function buildApiSettingsOverrideFromProfile(profile, fallbackSource = '') {
     if (!profile) {
         return null;
@@ -206,121 +165,31 @@ function buildApiSettingsOverrideFromProfile(profile, fallbackSource = '') {
         }
     }
 
-    // Always overwrite cross-source connection fields so a sibling source's
-    // main-API value can't leak into this profile's request. Without this,
-    // getSettingsForRequest's structuredClone(oai_settings) would carry the
-    // main API's base_url / reverse_proxy into the override-merged settings —
-    // e.g. a Claude main API with `https://proxy/v1` would bleed into a
-    // plugin-side Gemini recall and produce `/v1/v1beta/models/...:generateContent`.
+    // Always overwrite per-profile connection and behavior fields with explicit
+    // values (falling back to canonical defaults from CC_PROFILE_DEFAULTS) so
+    // getSettingsForRequest's structuredClone(oai_settings) never leaks the
+    // active main connection's switches into an isolated profile request.
     overrides.base_url = String(profile['base-url'] || '');
 
-    const promptPostProcessing = String(profile['prompt-post-processing'] || '').trim();
-    if (promptPostProcessing) {
-        overrides.custom_prompt_post_processing = promptPostProcessing;
-    }
-
-    if (Object.hasOwn(profile, 'function-calling-plain-text')) {
-        const plainTextFunctionCalling = parseProfileBoolean(profile['function-calling-plain-text']);
-        if (plainTextFunctionCalling !== null) {
-            overrides.function_calling_plain_text = plainTextFunctionCalling;
-        }
-    }
-
-    if (Object.hasOwn(profile, 'function-calling-plain-text-error-retry')) {
-        const plainTextFunctionCallingErrorRetry = parseProfileBoolean(profile['function-calling-plain-text-error-retry']);
-        if (plainTextFunctionCallingErrorRetry !== null) {
-            overrides.function_calling_plain_text_error_retry = plainTextFunctionCallingErrorRetry;
-        }
-    }
-
-    if (Object.hasOwn(profile, 'function-calling-plain-text-error-retry-max-attempts')) {
-        const plainTextFunctionCallingErrorRetryMaxAttempts = parseProfileInteger(profile['function-calling-plain-text-error-retry-max-attempts']);
-        if (plainTextFunctionCallingErrorRetryMaxAttempts !== null) {
-            overrides.function_calling_plain_text_error_retry_max_attempts = plainTextFunctionCallingErrorRetryMaxAttempts;
-        }
-    }
-
-    if (Object.hasOwn(profile, 'claude-enable-system-prompt-cache')) {
-        const value = parseProfileBoolean(profile['claude-enable-system-prompt-cache']);
-        if (value !== null) {
-            overrides.claude_enable_system_prompt_cache = value;
-        }
-    }
-
-    if (Object.hasOwn(profile, 'claude-extended-ttl')) {
-        const value = parseProfileBoolean(profile['claude-extended-ttl']);
-        if (value !== null) {
-            overrides.claude_extended_ttl = value;
-        }
-    }
-
-    if (Object.hasOwn(profile, 'claude-caching-at-depth')) {
-        const numeric = Number(profile['claude-caching-at-depth']);
-        if (Number.isInteger(numeric)) {
-            overrides.claude_caching_at_depth = numeric < 0 ? -1 : numeric;
-        }
-    }
-
-    if (Object.hasOwn(profile, 'gemini-enable-system-prompt-cache')) {
-        const value = parseProfileBoolean(profile['gemini-enable-system-prompt-cache']);
-        if (value !== null) {
-            overrides.gemini_enable_system_prompt_cache = value;
-        }
-    }
-
-    if (Object.hasOwn(profile, 'gemini-enable-history-cache')) {
-        const value = parseProfileBoolean(profile['gemini-enable-history-cache']);
-        if (value !== null) overrides.gemini_enable_history_cache = value;
-    }
-    if (Object.hasOwn(profile, 'gemini-cache-keep-recent-turns')) {
-        const turns = Number(profile['gemini-cache-keep-recent-turns']);
-        if (!Number.isInteger(turns) || turns < 1) {
-            throw new Error('Gemini history cache: uncached turns must be a positive integer.');
-        }
-        overrides.gemini_cache_keep_recent_turns = turns;
-    }
-
-    if (Object.hasOwn(profile, 'openrouter-providers')) {
-        const parsed = parseProfileStringList(profile['openrouter-providers']);
-        if (parsed !== null) {
-            overrides.openrouter_providers = parsed;
-        }
-    }
-
-    if (Object.hasOwn(profile, 'openrouter-quantizations')) {
-        const parsed = parseProfileStringList(profile['openrouter-quantizations']);
-        if (parsed !== null) {
-            overrides.openrouter_quantizations = parsed;
-        }
-    }
-
-    if (Object.hasOwn(profile, 'openrouter-allow-fallbacks')) {
-        const value = parseProfileBoolean(profile['openrouter-allow-fallbacks']);
-        if (value !== null) {
-            overrides.openrouter_allow_fallbacks = value;
-        }
-    }
-
-    if (Object.hasOwn(profile, 'openrouter-use-fallback')) {
-        const value = parseProfileBoolean(profile['openrouter-use-fallback']);
-        if (value !== null) {
-            overrides.openrouter_use_fallback = value;
-        }
-    }
-
-    if (Object.hasOwn(profile, 'openrouter-middleout')) {
-        const raw = String(profile['openrouter-middleout'] ?? '').trim().toLowerCase();
-        if (['auto', 'on', 'off'].includes(raw)) {
-            overrides.openrouter_middleout = raw;
-        }
-    }
-
-    // Same anti-bleed rationale as base_url and proxy: always write these
-    // (possibly to empty string) so the main API's additional parameters
-    // cannot carry over into an isolated profile request that omitted them.
-    overrides.custom_include_body = String(profile['custom-include-body'] ?? '');
-    overrides.custom_exclude_body = String(profile['custom-exclude-body'] ?? '');
-    overrides.custom_include_headers = String(profile['custom-include-headers'] ?? '');
+    const knobs = resolveChatProfileKnobs(profile);
+    overrides.custom_prompt_post_processing = knobs.customPromptPostProcessing;
+    overrides.function_calling_plain_text = knobs.plainTextFunctionCalling;
+    overrides.function_calling_plain_text_error_retry = knobs.plainTextFunctionCallingErrorRetry;
+    overrides.function_calling_plain_text_error_retry_max_attempts = knobs.plainTextFunctionCallingErrorRetryMaxAttempts;
+    overrides.claude_enable_system_prompt_cache = knobs.claudeEnableSystemPromptCache;
+    overrides.claude_extended_ttl = knobs.claudeExtendedTtl;
+    overrides.claude_caching_at_depth = knobs.claudeCachingAtDepth;
+    overrides.gemini_enable_system_prompt_cache = knobs.geminiEnableSystemPromptCache;
+    overrides.gemini_enable_history_cache = knobs.geminiEnableHistoryCache;
+    overrides.gemini_cache_keep_recent_turns = knobs.geminiCacheKeepRecentTurns;
+    overrides.openrouter_providers = knobs.openrouterProviders;
+    overrides.openrouter_quantizations = knobs.openrouterQuantizations;
+    overrides.openrouter_allow_fallbacks = knobs.openrouterAllowFallbacks;
+    overrides.openrouter_use_fallback = knobs.openrouterUseFallback;
+    overrides.openrouter_middleout = knobs.openrouterMiddleout;
+    overrides.custom_include_body = knobs.customIncludeBody;
+    overrides.custom_exclude_body = knobs.customExcludeBody;
+    overrides.custom_include_headers = knobs.customIncludeHeaders;
 
     const secretId = String(profile['secret-id'] || '').trim();
     if (secretId) {
@@ -335,9 +204,6 @@ function buildApiSettingsOverrideFromProfile(profile, fallbackSource = '') {
         overrides.reverse_proxy = String(proxyPreset.url || '');
         overrides.proxy_password = String(proxyPreset.password || '');
     } else {
-        // Same anti-bleed rationale as base_url above: always write these
-        // (possibly to empty string) so the main API's proxy doesn't carry
-        // over when this profile didn't pick a proxy preset.
         overrides.reverse_proxy = String(profile['proxy-url'] || '');
         overrides.proxy_password = String(profile['proxy-password'] || '');
     }

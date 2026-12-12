@@ -3,6 +3,7 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { jest, describe, test, expect, beforeEach } from '@jest/globals';
+import { CC_COMMANDS } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
 import { readFileSync } from 'node:fs';
 
 const settingsHtml = readFileSync(
@@ -286,15 +287,7 @@ describe('connection-manager extension API surface and rollback guards', () => {
         for (const key of Object.keys(slashCommands)) {
             delete slashCommands[key];
         }
-        for (const cmd of [
-            'api',
-            'api-url',
-            'custom-models',
-            'model',
-            'custom-include-body',
-            'custom-exclude-body',
-            'custom-include-headers',
-        ]) {
+        for (const cmd of new Set(CC_COMMANDS)) {
             slashCommands[cmd] = { callback: jest.fn(async () => '') };
         }
 
@@ -307,7 +300,6 @@ describe('connection-manager extension API surface and rollback guards', () => {
                     mode: 'cc',
                     api: 'openai',
                     model: 'gpt-5',
-                    exclude: [],
                 },
                 {
                     id: 'prof-aux',
@@ -315,7 +307,6 @@ describe('connection-manager extension API surface and rollback guards', () => {
                     mode: 'cc',
                     api: 'openai',
                     model: 'gpt-5-mini',
-                    exclude: [],
                 },
                 {
                     id: 'prof-third',
@@ -323,7 +314,6 @@ describe('connection-manager extension API surface and rollback guards', () => {
                     mode: 'cc',
                     api: 'openai',
                     model: 'gpt-4.1',
-                    exclude: [],
                 },
             ],
             selectedProfile: 'prof-aux',

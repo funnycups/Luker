@@ -9,52 +9,7 @@ import { createThumbnail, isValidUrl } from '../utils.js';
 import { acquire as acquireRequestSlot } from './connection-manager/request-throttler.js';
 import { getProfileRequestTimeoutMs } from './connection-manager/request-timeout.js';
 import { getProfileNetworkProxy } from './connection-manager/network-proxy.js';
-
-function parseProfileBoolean(value) {
-    if (typeof value === 'boolean') {
-        return value;
-    }
-
-    const normalized = String(value ?? '').trim().toLowerCase();
-    if (!normalized) {
-        return null;
-    }
-
-    if (['true', '1', 'yes', 'on'].includes(normalized)) {
-        return true;
-    }
-
-    if (['false', '0', 'no', 'off'].includes(normalized)) {
-        return false;
-    }
-
-    return null;
-}
-
-function parseProfileInteger(value) {
-    const numeric = Number(value);
-    if (!Number.isFinite(numeric)) {
-        return null;
-    }
-
-    return Math.min(Math.max(Math.round(numeric), 1), 10);
-}
-
-function parseProfileStringList(value) {
-    if (Array.isArray(value)) {
-        return value.map(item => String(item));
-    }
-    const raw = String(value ?? '').trim();
-    if (!raw) {
-        return [];
-    }
-    try {
-        const parsed = JSON.parse(raw);
-        return Array.isArray(parsed) ? parsed.map(item => String(item)) : null;
-    } catch {
-        return null;
-    }
-}
+import { resolveChatProfileKnobs } from './connection-manager/profile-normalization.js';
 
 /**
  * Generates a caption for an image using a multimodal model.
@@ -498,28 +453,7 @@ export class ConnectionManagerRequestService {
                     }
 
                     const proxyPreset = proxies.find((p) => p.name === profile.proxy);
-                    const plainTextFunctionCalling = parseProfileBoolean(profile['function-calling-plain-text']);
-                    const plainTextFunctionCallingErrorRetry = parseProfileBoolean(profile['function-calling-plain-text-error-retry']);
-                    const plainTextFunctionCallingErrorRetryMaxAttempts = parseProfileInteger(profile['function-calling-plain-text-error-retry-max-attempts']);
-                    const claudeEnableSystemPromptCache = parseProfileBoolean(profile['claude-enable-system-prompt-cache']);
-                    const claudeExtendedTtl = parseProfileBoolean(profile['claude-extended-ttl']);
-                    const claudeCachingAtDepthRaw = Number(profile['claude-caching-at-depth']);
-                    const claudeCachingAtDepth = Number.isInteger(claudeCachingAtDepthRaw)
-                        ? (claudeCachingAtDepthRaw < 0 ? -1 : claudeCachingAtDepthRaw)
-                        : null;
-                    const geminiEnableSystemPromptCache = parseProfileBoolean(profile['gemini-enable-system-prompt-cache']);
-                    const openrouterProviders = Object.hasOwn(profile, 'openrouter-providers')
-                        ? parseProfileStringList(profile['openrouter-providers'])
-                        : null;
-                    const openrouterQuantizations = Object.hasOwn(profile, 'openrouter-quantizations')
-                        ? parseProfileStringList(profile['openrouter-quantizations'])
-                        : null;
-                    const openrouterAllowFallbacks = parseProfileBoolean(profile['openrouter-allow-fallbacks']);
-                    const openrouterUseFallback = parseProfileBoolean(profile['openrouter-use-fallback']);
-                    const openrouterMiddleoutRaw = String(profile['openrouter-middleout'] ?? '').trim().toLowerCase();
-                    const openrouterMiddleout = ['auto', 'on', 'off'].includes(openrouterMiddleoutRaw)
-                        ? openrouterMiddleoutRaw
-                        : null;
+                    const knobs = resolveChatProfileKnobs(profile);
 
                     const messages = Array.isArray(prompt) ? prompt : [{ role: 'user', content: prompt }];
                     return await context.ChatCompletionService.processRequest({
@@ -529,7 +463,7 @@ export class ConnectionManagerRequestService {
                         model: profile.model,
                         chat_completion_source: selectedApiMap.source,
                         secret_id: profile['secret-id'],
-                        base_url: profile['base-url'],
+                        base_url: String(profile['base-url'] || ''),
                         custom_url: profile['api-url'],
                         vertexai_region: profile['api-url'],
                         zai_endpoint: profile['api-url'],
@@ -537,22 +471,27 @@ export class ConnectionManagerRequestService {
                         minimax_endpoint: profile['api-url'],
                         responses_url: profile['api-url'],
                         pollinations_endpoint: profile['api-url'],
-                        reverse_proxy: proxyPreset?.url,
-                        proxy_password: proxyPreset?.password,
+                        reverse_proxy: proxyPreset ? String(proxyPreset.url || '') : String(profile['proxy-url'] || ''),
+                        proxy_password: proxyPreset ? String(proxyPreset.password || '') : String(profile['proxy-password'] || ''),
                         network_proxy: getProfileNetworkProxy(profile) || undefined,
-                        custom_prompt_post_processing: profile['prompt-post-processing'],
-                        ...(plainTextFunctionCalling !== null ? { function_calling_plain_text: plainTextFunctionCalling } : {}),
-                        ...(plainTextFunctionCallingErrorRetry !== null ? { function_calling_plain_text_error_retry: plainTextFunctionCallingErrorRetry } : {}),
-                        ...(plainTextFunctionCallingErrorRetryMaxAttempts !== null ? { function_calling_plain_text_error_retry_max_attempts: plainTextFunctionCallingErrorRetryMaxAttempts } : {}),
-                        ...(claudeEnableSystemPromptCache !== null ? { claude_enable_system_prompt_cache: claudeEnableSystemPromptCache } : {}),
-                        ...(claudeExtendedTtl !== null ? { claude_extended_ttl: claudeExtendedTtl } : {}),
-                        ...(claudeCachingAtDepth !== null ? { claude_caching_at_depth: claudeCachingAtDepth } : {}),
-                        ...(geminiEnableSystemPromptCache !== null ? { gemini_enable_system_prompt_cache: geminiEnableSystemPromptCache } : {}),
-                        ...(openrouterProviders !== null ? { provider: openrouterProviders } : {}),
-                        ...(openrouterQuantizations !== null ? { quantizations: openrouterQuantizations } : {}),
-                        ...(openrouterAllowFallbacks !== null ? { allow_fallbacks: openrouterAllowFallbacks } : {}),
-                        ...(openrouterUseFallback !== null ? { use_fallback: openrouterUseFallback } : {}),
-                        ...(openrouterMiddleout !== null ? { middleout: openrouterMiddleout } : {}),
+                        custom_prompt_post_processing: knobs.customPromptPostProcessing,
+                        function_calling_plain_text: knobs.plainTextFunctionCalling,
+                        function_calling_plain_text_error_retry: knobs.plainTextFunctionCallingErrorRetry,
+                        function_calling_plain_text_error_retry_max_attempts: knobs.plainTextFunctionCallingErrorRetryMaxAttempts,
+                        claude_enable_system_prompt_cache: knobs.claudeEnableSystemPromptCache,
+                        claude_extended_ttl: knobs.claudeExtendedTtl,
+                        claude_caching_at_depth: knobs.claudeCachingAtDepth,
+                        gemini_enable_system_prompt_cache: knobs.geminiEnableSystemPromptCache,
+                        gemini_enable_history_cache: knobs.geminiEnableHistoryCache,
+                        gemini_cache_keep_recent_turns: knobs.geminiCacheKeepRecentTurns,
+                        provider: knobs.openrouterProviders,
+                        quantizations: knobs.openrouterQuantizations,
+                        allow_fallbacks: knobs.openrouterAllowFallbacks,
+                        use_fallback: knobs.openrouterUseFallback,
+                        middleout: knobs.openrouterMiddleout,
+                        custom_include_body: knobs.customIncludeBody,
+                        custom_exclude_body: knobs.customExcludeBody,
+                        custom_include_headers: knobs.customIncludeHeaders,
                         ...overridePayload,
                         ...requestTimeoutFields,
                     }, {

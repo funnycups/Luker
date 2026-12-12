@@ -127,15 +127,185 @@ export function resolveProfileMode(profile, { connectApiMap = {}, mainApi = '' }
     return mainApi === 'openai' ? 'cc' : 'tc';
 }
 
-// Per-profile cc fields whose absence on legacy profiles must be backfilled to
-// their empty defaults so switching profiles clears stale values left by the
-// previous profile rather than skipping the command.
-export const CC_LEGACY_BACKFILL_DEFAULTS = Object.freeze({
+// Canonical per-profile cc defaults shared across normalization, profile
+// creation, and isolated request resolution so switching profiles or invoking
+// background requests never inherits stale values from active oai_settings.
+export const CC_PROFILE_DEFAULTS = Object.freeze({
+    'prompt-post-processing': 'none',
+    'function-calling-plain-text': 'false',
+    'function-calling-plain-text-error-retry': 'false',
+    'function-calling-plain-text-error-retry-max-attempts': '3',
+    'claude-enable-system-prompt-cache': 'false',
+    'claude-extended-ttl': 'false',
+    'claude-caching-at-depth': '-1',
+    'gemini-enable-system-prompt-cache': 'false',
+    'gemini-enable-history-cache': 'false',
+    'gemini-cache-keep-recent-turns': '2',
+    'openrouter-providers': '[]',
+    'openrouter-quantizations': '[]',
+    'openrouter-allow-fallbacks': 'true',
+    'openrouter-use-fallback': 'false',
+    'openrouter-middleout': 'on',
     'custom-models': '[]',
     'custom-include-body': '',
     'custom-exclude-body': '',
     'custom-include-headers': '',
 });
+
+/**
+ * Parse a profile boolean field stored as boolean or string ('true'/'false').
+ * Returns null when empty or unrecognized.
+ * @param {unknown} value
+ * @returns {boolean | null}
+ */
+export function parseProfileBoolean(value) {
+    if (typeof value === 'boolean') {
+        return value;
+    }
+    const normalized = String(value ?? '').trim().toLowerCase();
+    if (!normalized) {
+        return null;
+    }
+    if (['true', '1', 'yes', 'on'].includes(normalized)) {
+        return true;
+    }
+    if (['false', '0', 'no', 'off'].includes(normalized)) {
+        return false;
+    }
+    return null;
+}
+
+/**
+ * Parse a positive integer profile knob (>= 1) without an arbitrary upper cap.
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+export function parseProfilePositiveInteger(value) {
+    if (value === undefined || value === null || String(value).trim() === '') {
+        return null;
+    }
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) {
+        return null;
+    }
+    return Math.max(1, Math.round(numeric));
+}
+
+/**
+ * Clamp plain-text function-calling retry attempts to a positive integer (default 3).
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function clampPlainTextRetryAttempts(value) {
+    return parseProfilePositiveInteger(value) ?? 3;
+}
+
+/**
+ * Clamp RPM limit to a non-negative integer (0 = unlimited).
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function clampRpmLimit(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) {
+        return 0;
+    }
+    return Math.floor(n);
+}
+
+/**
+ * Parse a JSON-encoded or array string list stored on a profile.
+ * @param {unknown} value
+ * @returns {string[] | null}
+ */
+export function parseProfileStringList(value) {
+    if (Array.isArray(value)) {
+        return value.map(item => String(item));
+    }
+    const raw = String(value ?? '').trim();
+    if (!raw) {
+        return [];
+    }
+    try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed.map(item => String(item)) : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Resolve all per-profile cc knobs into strongly typed values with canonical
+ * defaults from CC_PROFILE_DEFAULTS so isolated request builders never let
+ * global oai_settings bleed into another profile.
+ * @param {Record<string, any>} profile
+ */
+export function resolveChatProfileKnobs(profile) {
+    const source = profile && typeof profile === 'object' ? profile : {};
+
+    const rawPostProcessing = String(source['prompt-post-processing'] ?? '').trim().toLowerCase();
+    const customPromptPostProcessing = !rawPostProcessing || rawPostProcessing === 'none'
+        ? ''
+        : rawPostProcessing;
+
+    const plainTextFunctionCalling = parseProfileBoolean(source['function-calling-plain-text']) ?? false;
+    const plainTextFunctionCallingErrorRetry = parseProfileBoolean(source['function-calling-plain-text-error-retry']) ?? false;
+    const plainTextFunctionCallingErrorRetryMaxAttempts = clampPlainTextRetryAttempts(
+        source['function-calling-plain-text-error-retry-max-attempts'],
+    );
+
+    const claudeEnableSystemPromptCache = parseProfileBoolean(source['claude-enable-system-prompt-cache']) ?? false;
+    const claudeExtendedTtl = parseProfileBoolean(source['claude-extended-ttl']) ?? false;
+    const rawDepth = source['claude-caching-at-depth'];
+    const parsedDepth = (rawDepth !== undefined && rawDepth !== null && String(rawDepth).trim() !== '')
+        ? Number(rawDepth)
+        : NaN;
+    const claudeCachingAtDepth = Number.isInteger(parsedDepth)
+        ? (parsedDepth < 0 ? -1 : parsedDepth)
+        : -1;
+
+    const geminiEnableSystemPromptCache = parseProfileBoolean(source['gemini-enable-system-prompt-cache']) ?? false;
+    const geminiEnableHistoryCache = parseProfileBoolean(source['gemini-enable-history-cache']) ?? false;
+    let geminiCacheKeepRecentTurns = 2;
+    if (Object.hasOwn(source, 'gemini-cache-keep-recent-turns')
+        && source['gemini-cache-keep-recent-turns'] !== undefined
+        && source['gemini-cache-keep-recent-turns'] !== null
+        && String(source['gemini-cache-keep-recent-turns']).trim() !== '') {
+        const turns = Number(source['gemini-cache-keep-recent-turns']);
+        if (!Number.isInteger(turns) || turns < 1) {
+            throw new Error('Gemini history cache: uncached turns must be a positive integer.');
+        }
+        geminiCacheKeepRecentTurns = turns;
+    }
+
+    const openrouterProviders = parseProfileStringList(source['openrouter-providers']) ?? [];
+    const openrouterQuantizations = parseProfileStringList(source['openrouter-quantizations']) ?? [];
+    const openrouterAllowFallbacks = parseProfileBoolean(source['openrouter-allow-fallbacks']) ?? true;
+    const openrouterUseFallback = parseProfileBoolean(source['openrouter-use-fallback']) ?? false;
+    const rawMiddleout = String(source['openrouter-middleout'] ?? '').trim().toLowerCase();
+    const openrouterMiddleout = ['auto', 'on', 'off'].includes(rawMiddleout) ? rawMiddleout : 'on';
+
+    return {
+        customPromptPostProcessing,
+        plainTextFunctionCalling,
+        plainTextFunctionCallingErrorRetry,
+        plainTextFunctionCallingErrorRetryMaxAttempts,
+        claudeEnableSystemPromptCache,
+        claudeExtendedTtl,
+        claudeCachingAtDepth,
+        geminiEnableSystemPromptCache,
+        geminiEnableHistoryCache,
+        geminiCacheKeepRecentTurns,
+        openrouterProviders,
+        openrouterQuantizations,
+        openrouterAllowFallbacks,
+        openrouterUseFallback,
+        openrouterMiddleout,
+        customIncludeBody: String(source['custom-include-body'] ?? ''),
+        customExcludeBody: String(source['custom-exclude-body'] ?? ''),
+        customIncludeHeaders: String(source['custom-include-headers'] ?? ''),
+    };
+}
 
 /**
  * Normalize a persisted connection profile in place.
@@ -157,28 +327,17 @@ export function normalizeConnectionProfile(profile, context = {}) {
 
     const activeCommands = new Set(getCommandsForMode(nextMode));
 
-    if (!Array.isArray(profile.exclude)) {
-        if (profile.exclude !== undefined) {
-            profile.exclude = [];
-            mutated = true;
-        }
-    } else {
-        const nextExclude = profile.exclude.filter(command => activeCommands.has(command));
-        if (nextExclude.length !== profile.exclude.length) {
-            profile.exclude = nextExclude;
-            mutated = true;
-        }
+    if (Object.hasOwn(profile, 'exclude')) {
+        delete profile.exclude;
+        mutated = true;
     }
 
-    const excluded = new Set(Array.isArray(profile.exclude) ? profile.exclude : []);
-
-    // Legacy cc profiles built before per-profile custom-models and additional
-    // parameter tracking lack these keys. Without backfilling them (when not
-    // explicitly excluded), applyConnectionProfile skips missing keys and
-    // leaves the previous profile's values active in oai_settings.
+    // Backfill missing per-profile cc fields to their canonical defaults so
+    // switching profiles resets oai_settings instead of retaining stale state
+    // from whichever profile was previously active.
     if (nextMode === 'cc') {
-        for (const [field, defaultValue] of Object.entries(CC_LEGACY_BACKFILL_DEFAULTS)) {
-            if (!excluded.has(field) && (profile[field] === undefined || profile[field] === null)) {
+        for (const [field, defaultValue] of Object.entries(CC_PROFILE_DEFAULTS)) {
+            if (profile[field] === undefined || profile[field] === null) {
                 profile[field] = defaultValue;
                 mutated = true;
             }
@@ -223,9 +382,6 @@ export function normalizeConnectionProfile(profile, context = {}) {
  * @returns {{ skip: true } | { skip: false, argument: any, forceEmpty: boolean }}
  */
 export function resolveProfileCommandExecution(profile, command) {
-    if (Array.isArray(profile?.exclude) && profile.exclude.includes(command)) {
-        return { skip: true };
-    }
     const argument = profile?.[command];
     const allowEmpty = ALLOW_EMPTY.includes(command);
     if (!argument && !(allowEmpty && argument === '')) {
