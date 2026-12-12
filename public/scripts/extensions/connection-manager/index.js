@@ -95,6 +95,7 @@ function serializePublicProfile(profile, settings = extension_settings.connectio
         || String(profile?.['proxy-password'] || '').trim(),
     );
     const isChatMode = mode === 'cc' || mode === 'tc';
+    const isCc = mode === 'cc';
     return {
         id,
         name,
@@ -106,6 +107,13 @@ function serializePublicProfile(profile, settings = extension_settings.connectio
         hasSecret,
         isMain: isChatMode && Boolean(id) && id === selectedId,
         isAuxiliary: isChatMode && Boolean(name) && name === auxiliaryName,
+        plainTextFunctionCalling: isCc ? (parseProfileBoolean(profile?.['function-calling-plain-text']) ?? false) : false,
+        plainTextErrorRetry: isCc ? (parseProfileBoolean(profile?.['function-calling-plain-text-error-retry']) ?? false) : false,
+        plainTextRetryMaxAttempts: isCc ? clampPlainTextRetryAttempts(profile?.['function-calling-plain-text-error-retry-max-attempts']) : 3,
+        rpmLimit: isChatMode ? clampRpmLimit(profile?.['rpm-limit']) : 0,
+        maxRequestRetries: isChatMode ? clampMaxRetries(profile?.['max-request-retries']) : 0,
+        requestTimeout: isChatMode ? clampRequestTimeout(profile?.['request-timeout']) : 0,
+        networkProxy: isCc ? String(profile?.['network-proxy'] || '').trim() : '',
     };
 }
 
@@ -2383,9 +2391,11 @@ export async function init() {
 
     /**
      * 展开顶栏插头抽屉（#rm_api_block）并切到指定页签（默认 Chat 页签），供高级配置直达。
+     * 对于 embed / rerank 页签，如提供 profileId 则自动定位到对应配置以便直接编辑。
      * @param {'chat' | 'embed' | 'rerank'} [mode='chat']
+     * @param {string} [profileId='']
      */
-    function openPlugDrawer(mode = 'chat') {
+    function openPlugDrawer(mode = 'chat', profileId = '') {
         const panel = rmApiBlock || document.getElementById('rm_api_block');
         const iconEl = document.getElementById('API-status-top');
         const toggleEl = iconEl?.closest?.('.drawer-toggle') || iconEl;
@@ -2401,6 +2411,18 @@ export async function init() {
         }
         const targetTab = mode === EMBEDDING_MODE_NAME || mode === RERANK_MODE_NAME ? mode : 'chat';
         setActiveMode(targetTab);
+        const targetId = String(profileId || '').trim();
+        if (targetId && targetTab === EMBEDDING_MODE_NAME) {
+            if (listEmbeddingProfiles().some((p) => p && p.id === targetId)) {
+                editingEmbedId = targetId;
+                refreshEmbedSelect();
+            }
+        } else if (targetId && targetTab === RERANK_MODE_NAME) {
+            if (listRerankProfiles().some((p) => p && p.id === targetId)) {
+                editingRerankId = targetId;
+                refreshRerankSelect();
+            }
+        }
         return true;
     }
 

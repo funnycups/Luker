@@ -331,9 +331,9 @@ export function mountWorkbench({
             win.collapse();
             return activeSource.openConnectionManagerDrawer?.() ?? false;
         },
-        openPlugDrawer: (mode = 'chat') => {
+        openPlugDrawer: (mode = 'chat', profileId = '') => {
             win.collapse();
-            return activeSource.openPlugDrawer?.(mode) ?? activeSource.openConnectionManagerDrawer?.(mode) ?? false;
+            return activeSource.openPlugDrawer?.(mode, profileId) ?? activeSource.openConnectionManagerDrawer?.(mode) ?? false;
         },
         readApiState: () => activeSource.readApiState?.() ?? {
             available: false,
@@ -371,6 +371,12 @@ export function mountWorkbench({
                 return { ok: false, error: i18n('Connection Manager is not available yet') };
             }
             return activeSource.createQuickApiProfile(spec);
+        }),
+        updateQuickApiProfile: (spec) => runExclusiveApiWrite(async () => {
+            if (typeof activeSource.updateQuickApiProfile !== 'function') {
+                return { ok: false, error: i18n('Connection Manager is not available yet') };
+            }
+            return activeSource.updateQuickApiProfile(spec);
         }),
         deleteApiProfile: (target) => runExclusiveApiWrite(async () => {
             if (typeof activeSource.deleteApiProfile !== 'function') {

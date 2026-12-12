@@ -8,6 +8,15 @@ import {
     RERANK_SOURCE_DEFS,
     compactProfile,
 } from './embed-rerank-core.js';
+import {
+    CC_PROFILE_DEFAULTS,
+    clampMaxRetries,
+    clampPlainTextRetryAttempts,
+    clampRequestTimeout,
+    clampRpmLimit,
+    normalizeNetworkProxyUrl,
+    parseProfileBoolean,
+} from './profile-normalization.js';
 
 const NONE_PROFILE_NAME = '<None>';
 
@@ -528,6 +537,108 @@ async function writeProfileSecret(writeSecret, secretKey, apiKey, label, activat
     }
 }
 
+function parseChatAdvancedSpec(rawAdvanced, { isChatCompletion = true } = {}) {
+    if (rawAdvanced === undefined || rawAdvanced === null) {
+        return { ok: true, value: null };
+    }
+    if (typeof rawAdvanced !== 'object' || Array.isArray(rawAdvanced)) {
+        return { ok: false, error: 'Advanced options must be an object.' };
+    }
+
+    const parsed = {};
+    if (isChatCompletion) {
+        if (Object.hasOwn(rawAdvanced, 'plainTextFunctionCalling')) {
+            const val = parseProfileBoolean(rawAdvanced.plainTextFunctionCalling);
+            parsed.plainTextFunctionCalling = val ?? Boolean(rawAdvanced.plainTextFunctionCalling);
+        }
+        if (Object.hasOwn(rawAdvanced, 'plainTextErrorRetry')) {
+            const val = parseProfileBoolean(rawAdvanced.plainTextErrorRetry);
+            parsed.plainTextErrorRetry = val ?? Boolean(rawAdvanced.plainTextErrorRetry);
+        }
+        if (Object.hasOwn(rawAdvanced, 'plainTextRetryMaxAttempts')) {
+            parsed.plainTextRetryMaxAttempts = clampPlainTextRetryAttempts(rawAdvanced.plainTextRetryMaxAttempts);
+        }
+        if (Object.hasOwn(rawAdvanced, 'networkProxy')) {
+            try {
+                parsed.networkProxy = normalizeNetworkProxyUrl(rawAdvanced.networkProxy);
+            } catch (error) {
+                const detail = String(error?.message || '');
+                return {
+                    ok: false,
+                    error: detail.startsWith('Unsupported proxy protocol')
+                        ? 'Unsupported network proxy protocol. Use HTTP, HTTPS, SOCKS, or PAC.'
+                        : 'Invalid network proxy URL.',
+                };
+            }
+        }
+    }
+
+    if (Object.hasOwn(rawAdvanced, 'rpmLimit')) {
+        parsed.rpmLimit = clampRpmLimit(rawAdvanced.rpmLimit);
+    }
+    if (Object.hasOwn(rawAdvanced, 'maxRequestRetries')) {
+        parsed.maxRequestRetries = clampMaxRetries(rawAdvanced.maxRequestRetries);
+    }
+    if (Object.hasOwn(rawAdvanced, 'requestTimeout')) {
+        parsed.requestTimeout = clampRequestTimeout(rawAdvanced.requestTimeout);
+    }
+
+    return { ok: true, value: parsed };
+}
+
+function applyChatAdvancedOptions(profile, parsed, { isChatCompletion = true } = {}) {
+    if (!parsed || typeof parsed !== 'object') {
+        return;
+    }
+    if (isChatCompletion) {
+        if (Object.hasOwn(parsed, 'plainTextFunctionCalling')) {
+            profile['function-calling-plain-text'] = parsed.plainTextFunctionCalling ? 'true' : 'false';
+        }
+        if (Object.hasOwn(parsed, 'plainTextErrorRetry')) {
+            profile['function-calling-plain-text-error-retry'] = parsed.plainTextErrorRetry ? 'true' : 'false';
+        }
+        if (Object.hasOwn(parsed, 'plainTextRetryMaxAttempts')) {
+            profile['function-calling-plain-text-error-retry-max-attempts'] = String(parsed.plainTextRetryMaxAttempts);
+        }
+        if (Object.hasOwn(parsed, 'networkProxy')) {
+            if (parsed.networkProxy) {
+                profile['network-proxy'] = parsed.networkProxy;
+            } else {
+                delete profile['network-proxy'];
+            }
+        }
+    }
+
+    if (Object.hasOwn(parsed, 'rpmLimit')) {
+        if (parsed.rpmLimit > 0) {
+            profile['rpm-limit'] = parsed.rpmLimit;
+        } else {
+            delete profile['rpm-limit'];
+        }
+    }
+    if (Object.hasOwn(parsed, 'maxRequestRetries')) {
+        if (parsed.maxRequestRetries > 0) {
+            profile['max-request-retries'] = parsed.maxRequestRetries;
+        } else {
+            delete profile['max-request-retries'];
+        }
+    }
+    if (Object.hasOwn(parsed, 'requestTimeout')) {
+        if (parsed.requestTimeout > 0) {
+            profile['request-timeout'] = parsed.requestTimeout;
+        } else {
+            delete profile['request-timeout'];
+        }
+    }
+}
+
+function restoreObjectInPlace(target, snapshot) {
+    for (const key of Object.keys(target)) {
+        delete target[key];
+    }
+    Object.assign(target, snapshot);
+}
+
 function validateQuickProfileSpec(spec, cm, getQuickProviderCatalog) {
     if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
         return { ok: false, error: 'Profile specification is required.' };
@@ -578,9 +689,16 @@ function validateQuickProfileSpec(spec, cm, getQuickProviderCatalog) {
         return { ok: false, error: 'Only chat profiles can be assigned as main or auxiliary.' };
     }
 
+    const advancedCheck = mode === 'chat'
+        ? parseChatAdvancedSpec(spec.advanced, { isChatCompletion: true })
+        : { ok: true, value: null };
+    if (!advancedCheck.ok) {
+        return advancedCheck;
+    }
+
     return {
         ok: true,
-        value: { mode, name, source, provider, apiUrl, apiKey, model, assignAs },
+        value: { mode, name, source, provider, apiUrl, apiKey, model, assignAs, advanced: advancedCheck.value },
     };
 }
 
@@ -717,7 +835,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         if (!validated.ok) {
             return validated;
         }
-        const { mode, name, source, provider, apiUrl, apiKey, model, assignAs } = validated.value;
+        const { mode, name, source, provider, apiUrl, apiKey, model, assignAs, advanced } = validated.value;
 
         const id = typeof uuidv4 === 'function' ? String(uuidv4()) : '';
         if (!id) {
@@ -736,6 +854,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
             }
 
             const profile = {
+                ...CC_PROFILE_DEFAULTS,
                 id,
                 mode: 'cc',
                 name,
@@ -743,8 +862,8 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 ...(model ? { model } : {}),
                 ...(apiUrl && chatSpec?.urlProfileField ? { [chatSpec.urlProfileField]: apiUrl } : {}),
                 ...(secretId ? { 'secret-id': secretId } : {}),
-                exclude: [],
             };
+            applyChatAdvancedOptions(profile, advanced, { isChatCompletion: true });
 
             const prevAuxiliary = cm.auxiliaryProfile;
             cm.profiles.push(profile);
@@ -827,6 +946,262 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         await emitEvent(eventSource, event_types.SETTINGS_UPDATED);
         notifyWorkbench?.();
         return { ok: true, profile };
+    }
+
+    async function updateQuickProfile(spec) {
+        let cm;
+        try {
+            cm = ensureConnectionManagerSettings(getSettings);
+        } catch (error) {
+            return { ok: false, error: String(error?.message || error) };
+        }
+
+        if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+            return { ok: false, error: 'Profile specification is required.' };
+        }
+
+        const mode = String(spec.mode || '').trim();
+        const targetId = String(spec.id || '').trim();
+        if (!['chat', EMBED_MODE, RERANK_MODE].includes(mode) || !targetId) {
+            return { ok: false, error: 'Valid profile mode and id are required.' };
+        }
+
+        const target = cm.profiles.find((p) => p && p.id === targetId && profileMatchesMode(p, mode));
+        if (!target) {
+            return { ok: false, error: `Profile not found: ${targetId}` };
+        }
+
+        const name = String(spec.name ?? '').trim();
+        if (!name || name === NONE_PROFILE_NAME) {
+            return { ok: false, error: 'Profile name is required.' };
+        }
+        if (cm.profiles.some((p) => p && p.id !== target.id && String(p.name || '').trim() === name)) {
+            return { ok: false, error: 'A profile with this name already exists.' };
+        }
+
+        const previousName = String(target.name || '').trim();
+        const renamed = previousName !== name;
+        const oldProfile = structuredClone(target);
+        const prevAuxiliary = cm.auxiliaryProfile;
+
+        if (mode === 'chat') {
+            const entryMode = resolveEntryMode(target);
+            const isChatCompletion = entryMode !== 'tc';
+            const catalog = getQuickProviderCatalog('chat');
+            const existingSource = String(target.api || '').trim();
+            const existingProvider = catalog.find((p) => p.id === existingSource) || null;
+            const requestedSource = String(spec.source ?? existingSource).trim();
+            const requestedProvider = catalog.find((p) => p.id === requestedSource) || null;
+            const isCatalogEditable = isChatCompletion && Boolean(requestedProvider);
+
+            const advancedCheck = parseChatAdvancedSpec(spec.advanced, { isChatCompletion });
+            if (!advancedCheck.ok) {
+                return advancedCheck;
+            }
+
+            const model = Object.hasOwn(spec, 'model') ? String(spec.model ?? '').trim() : String(target.model || '').trim();
+
+            if (isCatalogEditable) {
+                const chatSpec = CHAT_QUICK_PROVIDER_SPECS.find((entry) => entry.id === requestedProvider.id);
+                const apiUrl = Object.hasOwn(spec, 'apiUrl')
+                    ? String(spec.apiUrl ?? '').trim()
+                    : String(target['api-url'] || target['base-url'] || '').trim();
+                if (requestedProvider.requiresUrl && !apiUrl) {
+                    return { ok: false, error: `Server URL is required for ${requestedProvider.label}.` };
+                }
+                if (apiUrl && !requestedProvider.supportsUrlOverride) {
+                    return { ok: false, error: `Custom URL is not supported for ${requestedProvider.label}.` };
+                }
+                if (apiUrl) {
+                    const urlCheck = validateHttpUrlWithoutCredentials(apiUrl);
+                    if (!urlCheck.ok) {
+                        return { ok: false, error: urlCheck.error };
+                    }
+                }
+
+                const apiKey = typeof spec.apiKey === 'string'
+                    ? spec.apiKey.trim()
+                    : String(spec.apiKey ?? '').trim();
+                const isMain = cm.selectedProfile === target.id;
+                let nextSecretId = '';
+                if (apiKey && requestedProvider.secretKey) {
+                    const secretRes = await writeProfileSecret(writeSecret, requestedProvider.secretKey, apiKey, name, isMain);
+                    if (!secretRes.ok) {
+                        return { ok: false, error: secretRes.error };
+                    }
+                    nextSecretId = secretRes.secretId;
+                } else if (
+                    existingProvider?.secretKey
+                    && existingProvider.secretKey === requestedProvider.secretKey
+                    && String(target['secret-id'] || '').trim()
+                ) {
+                    nextSecretId = String(target['secret-id']).trim();
+                }
+
+                for (const [k, v] of Object.entries(CC_PROFILE_DEFAULTS)) {
+                    if (target[k] === undefined || target[k] === null) {
+                        target[k] = v;
+                    }
+                }
+                delete target.exclude;
+                target.mode = 'cc';
+                target.name = name;
+                target.api = requestedProvider.id;
+
+                if (model) {
+                    target.model = model;
+                } else {
+                    delete target.model;
+                }
+
+                delete target['api-url'];
+                delete target['base-url'];
+                if (apiUrl && chatSpec?.urlProfileField) {
+                    target[chatSpec.urlProfileField] = apiUrl;
+                }
+
+                if (nextSecretId) {
+                    target['secret-id'] = nextSecretId;
+                } else {
+                    delete target['secret-id'];
+                }
+                applyChatAdvancedOptions(target, advancedCheck.value, { isChatCompletion: true });
+            } else {
+                // Non-catalog chat source (e.g. vertexai, azure_openai) or tc profile:
+                // safely update name, optional model, and compatible advanced knobs without
+                // disturbing provider-specific endpoint or credential fields.
+                if (isChatCompletion) {
+                    for (const [k, v] of Object.entries(CC_PROFILE_DEFAULTS)) {
+                        if (target[k] === undefined || target[k] === null) {
+                            target[k] = v;
+                        }
+                    }
+                }
+                delete target.exclude;
+                target.name = name;
+                if (Object.hasOwn(spec, 'model')) {
+                    if (model) {
+                        target.model = model;
+                    } else {
+                        delete target.model;
+                    }
+                }
+                applyChatAdvancedOptions(target, advancedCheck.value, { isChatCompletion });
+            }
+
+            const updatedAuxiliary = renamed
+                && Boolean(previousName)
+                && String(prevAuxiliary || '').trim() === previousName;
+            if (updatedAuxiliary) {
+                cm.auxiliaryProfile = name;
+            }
+
+            const saveOutcome = await trySaveSettings(saveSettings);
+            if (!saveOutcome.ok) {
+                restoreObjectInPlace(target, oldProfile);
+                if (updatedAuxiliary) {
+                    cm.auxiliaryProfile = prevAuxiliary;
+                }
+                return saveOutcome;
+            }
+
+            await refreshProfiles?.();
+            await emitEvent(eventSource, event_types.CONNECTION_PROFILE_UPDATED, oldProfile, target);
+            if (updatedAuxiliary) {
+                await emitEvent(eventSource, event_types.SETTINGS_UPDATED);
+            }
+            if (cm.selectedProfile === target.id && typeof applySelectedMainProfile === 'function') {
+                try {
+                    await applySelectedMainProfile(target.id, { syncSelect: true, throwOnError: false });
+                } catch (error) {
+                    console.warn('[connection-manager] Failed to re-apply updated main profile:', error);
+                }
+            }
+            notifyWorkbench?.();
+            return { ok: true, profile: target, previousName, renamed };
+        }
+
+        // Embed / Rerank profile update
+        const catalog = getQuickProviderCatalog(mode);
+        const existingSource = String(target.source || '').trim();
+        const existingProvider = catalog.find((p) => p.id === existingSource) || null;
+        const source = String(spec.source ?? existingSource).trim();
+        const provider = catalog.find((p) => p.id === source);
+        if (!provider) {
+            return { ok: false, error: `Unsupported provider source: ${source || '(empty)'}.` };
+        }
+
+        const apiUrl = Object.hasOwn(spec, 'apiUrl')
+            ? String(spec.apiUrl ?? '').trim()
+            : String(target['api-url'] || '').trim();
+        if (provider.requiresUrl && !apiUrl) {
+            return { ok: false, error: `Server URL is required for ${provider.label}.` };
+        }
+        if (apiUrl && !provider.supportsUrlOverride) {
+            return { ok: false, error: `Custom URL is not supported for ${provider.label}.` };
+        }
+        if (apiUrl) {
+            const urlCheck = validateHttpUrlWithoutCredentials(apiUrl);
+            if (!urlCheck.ok) {
+                return { ok: false, error: urlCheck.error };
+            }
+        }
+
+        const apiKey = typeof spec.apiKey === 'string'
+            ? spec.apiKey.trim()
+            : String(spec.apiKey ?? '').trim();
+        const model = Object.hasOwn(spec, 'model')
+            ? String(spec.model ?? '').trim()
+            : String(target.model || '').trim();
+
+        let nextSecretId = '';
+        let nextProxyPassword = '';
+        if (apiUrl) {
+            nextProxyPassword = apiKey || String(target['proxy-password'] || '').trim();
+        } else if (apiKey && provider.secretKey) {
+            const secretRes = await writeProfileSecret(writeSecret, provider.secretKey, apiKey, name, false);
+            if (!secretRes.ok) {
+                return { ok: false, error: secretRes.error };
+            }
+            nextSecretId = secretRes.secretId;
+        } else if (
+            existingProvider?.secretKey
+            && existingProvider.secretKey === provider.secretKey
+            && String(target['secret-id'] || '').trim()
+        ) {
+            nextSecretId = String(target['secret-id']).trim();
+        }
+
+        const merged = {
+            ...target,
+            id: target.id,
+            mode,
+            name,
+            source,
+            model,
+            'api-url': apiUrl,
+            'proxy-password': nextProxyPassword,
+            'secret-id': nextSecretId,
+        };
+        delete merged.exclude;
+        const compacted = compactProfile(merged, mode);
+        restoreObjectInPlace(target, compacted);
+
+        const saveOutcome = await trySaveSettings(saveSettings);
+        if (!saveOutcome.ok) {
+            restoreObjectInPlace(target, oldProfile);
+            return saveOutcome;
+        }
+
+        if (mode === EMBED_MODE) {
+            refreshEmbedSelect?.();
+        } else {
+            refreshRerankSelect?.();
+        }
+        await emitEvent(eventSource, event_types.CONNECTION_PROFILE_UPDATED, oldProfile, target);
+        await emitEvent(eventSource, event_types.SETTINGS_UPDATED);
+        notifyWorkbench?.();
+        return { ok: true, profile: target, previousName, renamed };
     }
 
     async function deleteProfile(args) {
@@ -1086,6 +1461,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         selectMainProfile,
         setAuxiliaryConfig,
         createQuickProfile,
+        updateQuickProfile,
         deleteProfile,
         listModelsForDraft,
     };

@@ -22,6 +22,7 @@ import { defaultRegistry } from './registry.js';
 import {
     applyModule,
     clearAiSlotsReferencing,
+    renameAiSlotsReferencing,
     describeModules,
     hasRunPanelProducer,
     listAiSlots,
@@ -1847,6 +1848,57 @@ export async function createQuickApiProfile(spec, ctx = getContext(), registry =
     }
 }
 
+function renameWorkbenchAiReferencing(ctx, oldName, newName) {
+    const prev = String(oldName || '').trim();
+    const next = String(newName || '').trim();
+    if (!prev || !next || prev === next) return 0;
+    const wbAi = ctx?.extensionSettings?.workbench?.ai;
+    if (!wbAi || typeof wbAi !== 'object' || Array.isArray(wbAi)) return 0;
+    let updated = 0;
+    const renameBag = (bag) => {
+        if (!bag || typeof bag !== 'object' || Array.isArray(bag)) return;
+        for (const [k, slotObj] of Object.entries(bag)) {
+            if (!slotObj || typeof slotObj !== 'object' || Array.isArray(slotObj)) continue;
+            const conn = String(slotObj.connection || '').trim();
+            if (conn === prev) {
+                slotObj.connection = next;
+                updated++;
+            }
+            if (k === 'targets') renameBag(slotObj);
+        }
+    };
+    renameBag(wbAi);
+    return updated;
+}
+
+/** 通过 Connection Manager 原地更新连接配置，并在改名时同步引用该名称的 AI 槽位。 */
+export async function updateQuickApiProfile(spec, ctx = getContext(), registry = defaultRegistry) {
+    const api = getConnectionManagerApi(ctx);
+    if (typeof api?.updateQuickProfile !== 'function') {
+        return { ok: false, error: i18n('Connection Manager is not available yet') };
+    }
+    try {
+        const res = await api.updateQuickProfile(spec);
+        const outcome = normalizeApiWriteOutcome(res, i18n('Failed to update API connection'));
+        if (!outcome.ok) return outcome;
+
+        let wbRenamed = 0;
+        const nextName = String(outcome.profile?.name || spec?.name || '').trim();
+        if (outcome.renamed && outcome.previousName && nextName && outcome.previousName !== nextName) {
+            await renameAiSlotsReferencing(outcome.previousName, nextName, registry);
+            wbRenamed = renameWorkbenchAiReferencing(ctx, outcome.previousName, nextName);
+        }
+        if (wbRenamed > 0) {
+            persistAndNotify(ctx, registry);
+        } else {
+            registry?.notify?.();
+        }
+        return outcome;
+    } catch (err) {
+        return { ok: false, error: String(err?.message || err || i18n('Failed to update API connection')) };
+    }
+}
+
 function clearWorkbenchAiReferencing(ctx, needles) {
     const wbAi = ctx?.extensionSettings?.workbench?.ai;
     if (!wbAi || typeof wbAi !== 'object' || Array.isArray(wbAi)) return 0;
@@ -1940,19 +1992,27 @@ export async function listModelsForDraft(spec, opts = {}, ctx = getContext()) {
     }
 }
 
-/** 展开顶栏「插头（API 连接）」高级抽屉面板。 */
-export function openPlugDrawer(mode = 'chat', ctx = getContext()) {
+/** 展开顶栏「插头（API 连接）」高级抽屉面板（embed/rerank 可选定位具体配置 ID）。 */
+export function openPlugDrawer(mode = 'chat', profileId = '', ctx = getContext()) {
     let resolvedMode = mode;
+    let resolvedProfileId = profileId;
     let resolvedCtx = ctx;
     if (mode && typeof mode === 'object') {
         resolvedCtx = mode;
         resolvedMode = 'chat';
+        resolvedProfileId = '';
+    } else if (profileId && typeof profileId === 'object') {
+        resolvedCtx = profileId;
+        resolvedProfileId = '';
     }
     const targetMode = resolvedMode === 'embed' || resolvedMode === 'rerank' ? resolvedMode : 'chat';
+    const targetProfileId = String(resolvedProfileId || '').trim();
     const api = getConnectionManagerApi(resolvedCtx);
     if (typeof api?.openPlugDrawer === 'function') {
         try {
-            const opened = api.openPlugDrawer(targetMode);
+            const opened = targetProfileId
+                ? api.openPlugDrawer(targetMode, targetProfileId)
+                : api.openPlugDrawer(targetMode);
             if (opened !== false) return true;
         } catch (err) {
             console.warn('[workbench] connection-manager openPlugDrawer failed:', err);
@@ -1988,12 +2048,13 @@ export function createLukerSource(registry = defaultRegistry) {
         toggleQuickFeature: (id, enabled) => toggleQuickFeature(id, enabled, getContext(), registry),
         hasEnabledRunPanelProducer: () => hasEnabledRunPanelProducer(registry),
         openConnectionManagerDrawer: (mode) => openConnectionManagerDrawer(mode),
-        openPlugDrawer: (mode) => openPlugDrawer(mode),
+        openPlugDrawer: (mode, profileId) => openPlugDrawer(mode, profileId),
         readApiState: () => readApiState(),
         getQuickProviderCatalog: (mode) => getQuickProviderCatalog(mode),
         selectMainApiProfile: (id) => selectMainApiProfile(id, getContext(), registry),
         setAuxiliaryApiConfig: (cfg) => setAuxiliaryApiConfig(cfg, getContext(), registry),
         createQuickApiProfile: (spec) => createQuickApiProfile(spec, getContext(), registry),
+        updateQuickApiProfile: (spec) => updateQuickApiProfile(spec, getContext(), registry),
         deleteApiProfile: (target) => deleteApiProfile(target, getContext(), registry),
         listModelsForDraft: (spec, opts) => listModelsForDraft(spec, opts),
         listOpenAIPresetNames: () => listOpenAIPresetNames(),

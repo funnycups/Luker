@@ -7,19 +7,9 @@
 // max-retries.js (exact name first, then the selected profile).
 
 import { resolveProfile } from './max-retries.js';
+import { clampRequestTimeout } from './profile-normalization.js';
 
-/**
- * Coerce arbitrary input into a positive number of seconds.
- * Non-numeric / NaN / <= 0 -> 0 (disabled). No upper bound: the only
- * constraint is the user's own patience.
- * @param {unknown} value
- * @returns {number} seconds, 0 when disabled
- */
-export function clampRequestTimeout(value) {
-    const n = Number(value);
-    if (!Number.isFinite(n) || n <= 0) return 0;
-    return n;
-}
+export { clampRequestTimeout };
 
 /**
  * Milliseconds for an already-resolved profile object.

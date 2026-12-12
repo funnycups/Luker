@@ -349,11 +349,23 @@ describe('connection-manager extension API surface and rollback guards', () => {
             'openPlugDrawer',
             'selectMainProfile',
             'setAuxiliaryConfig',
+            'updateQuickProfile',
         ]);
         const state = registeredExtensionApi.getState();
         expect(state.selectedProfileId).toBe('prof-aux');
         expect(state.auxiliaryProfile).toBe('Aux Worker');
         expect(state.profiles.map((p) => p.name)).toEqual(['Aux Worker', 'Main Profile', 'Third Profile']);
+        expect(state.profiles[0]).toMatchObject({
+            plainTextFunctionCalling: false,
+            plainTextErrorRetry: false,
+            plainTextRetryMaxAttempts: 3,
+            rpmLimit: 0,
+            maxRequestRetries: 0,
+            requestTimeout: 0,
+            networkProxy: '',
+        });
+        expect(state.profiles[0]).not.toHaveProperty('secret-id');
+        expect(state.profiles[0]).not.toHaveProperty('proxy-password');
     });
 
     test('rolls back profile.name and auxiliaryProfile when saveSettings fails on rename', async () => {

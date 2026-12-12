@@ -214,6 +214,68 @@ export function clampRpmLimit(value) {
 }
 
 /**
+ * Coerce arbitrary input into a non-negative integer retry count (0 = disabled).
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function clampMaxRetries(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.floor(n);
+}
+
+/**
+ * Coerce arbitrary input into a positive number of seconds (0 = disabled).
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function clampRequestTimeout(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return n;
+}
+
+const SUPPORTED_PROXY_PROTOCOLS = new Set([
+    'http:',
+    'https:',
+    'socks:',
+    'socks4:',
+    'socks4a:',
+    'socks5:',
+    'socks5h:',
+    'pac+data:',
+    'pac+file:',
+    'pac+ftp:',
+    'pac+http:',
+    'pac+https:',
+]);
+
+/**
+ * Trim and validate a network proxy URL. Empty input means "use global proxy".
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function normalizeNetworkProxyUrl(value) {
+    const raw = String(value ?? '').trim();
+    if (!raw) {
+        return '';
+    }
+
+    let parsed;
+    try {
+        parsed = new URL(raw);
+    } catch {
+        throw new Error(`Invalid proxy URL: ${raw}`);
+    }
+
+    if (!SUPPORTED_PROXY_PROTOCOLS.has(parsed.protocol)) {
+        throw new Error(`Unsupported proxy protocol: ${parsed.protocol}`);
+    }
+
+    return raw;
+}
+
+/**
  * Parse a JSON-encoded or array string list stored on a profile.
  * @param {unknown} value
  * @returns {string[] | null}

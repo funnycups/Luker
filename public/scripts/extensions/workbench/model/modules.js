@@ -494,6 +494,23 @@ export async function clearAiSlotsReferencing(profileIdsOrNames, registry = null
     return cleared;
 }
 
+export async function renameAiSlotsReferencing(oldName, newName, registry = null) {
+    const prev = String(oldName || '').trim();
+    const next = String(newName || '').trim();
+    if (!prev || !next || prev === next) return 0;
+    let updated = 0;
+    for (const slot of listAiSlots(registry)) {
+        const kind = slot.connection?.kind || 'chat';
+        if (kind !== 'chat') continue;
+        const cur = String(slot.connection?.value || '').trim();
+        if (cur === prev) {
+            await writeAiSlot(slot.id, 'connection', next, registry);
+            updated++;
+        }
+    }
+    return updated;
+}
+
 // ---------------------------------------------------------------------------
 // Core setting written by the Simple edition
 // ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { CC_PROFILE_DEFAULTS } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
 import { createConnectionManagerWorkbenchApi } from '../../public/scripts/extensions/connection-manager/workbench-api.js';
 
 function createHarness(overrides = {}) {
@@ -41,6 +42,7 @@ function createHarness(overrides = {}) {
     const event_types = {
         SETTINGS_UPDATED: 'settings_updated',
         CONNECTION_PROFILE_CREATED: 'connection_profile_created',
+        CONNECTION_PROFILE_UPDATED: 'connection_profile_updated',
         CONNECTION_PROFILE_DELETED: 'connection_profile_deleted',
         CONNECTION_PROFILE_LOADED: 'connection_profile_loaded',
     };
@@ -477,6 +479,7 @@ describe('connection-manager workbench API facade', () => {
             expect(h.state.selectedProfile).toBe('p-main');
 
             expect(res.profile).toEqual({
+                ...CC_PROFILE_DEFAULTS,
                 id: 'uuid-1',
                 mode: 'cc',
                 name: 'Aux DeepSeek',
@@ -484,12 +487,65 @@ describe('connection-manager workbench API facade', () => {
                 model: 'deepseek-chat',
                 'base-url': 'https://proxy.example/deepseek',
                 'secret-id': 'sec-api_key_deepseek-1',
-                exclude: [],
             });
+            expect(Object.hasOwn(res.profile, 'exclude')).toBe(false);
             expect(res.profile).not.toHaveProperty('proxy-password');
             expect(h.state.profiles).toHaveLength(2);
             expect(h.mocks.refreshProfiles).toHaveBeenCalled();
             expect(h.emittedEvents.map(([e]) => e)).toEqual(['connection_profile_created', 'settings_updated']);
+        });
+
+        test('applies validated chat advanced options on creation and rejects invalid networkProxy without mutating state', async () => {
+            const h = createHarness();
+
+            const invalid = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'Bad Proxy',
+                source: 'openai',
+                apiKey: 'sk-never-written',
+                model: 'gpt-5',
+                advanced: {
+                    networkProxy: 'ftp://127.0.0.1:7890',
+                },
+            });
+            expect(invalid.ok).toBe(false);
+            expect(h.mocks.writeSecret).not.toHaveBeenCalled();
+            expect(h.state.profiles).toHaveLength(0);
+
+            const created = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'Relay PlainText',
+                source: 'custom',
+                apiUrl: 'https://relay.example/v1',
+                apiKey: 'sk-pt',
+                model: 'deepseek-r1',
+                advanced: {
+                    plainTextFunctionCalling: true,
+                    plainTextErrorRetry: true,
+                    plainTextRetryMaxAttempts: 5,
+                    rpmLimit: 30,
+                    maxRequestRetries: 2,
+                    requestTimeout: 90,
+                    networkProxy: 'http://127.0.0.1:7890',
+                },
+            });
+            expect(created.ok).toBe(true);
+            expect(created.profile).toMatchObject({
+                ...CC_PROFILE_DEFAULTS,
+                id: 'uuid-1',
+                mode: 'cc',
+                name: 'Relay PlainText',
+                api: 'custom',
+                'api-url': 'https://relay.example/v1',
+                model: 'deepseek-r1',
+                'function-calling-plain-text': 'true',
+                'function-calling-plain-text-error-retry': 'true',
+                'function-calling-plain-text-error-retry-max-attempts': '5',
+                'rpm-limit': 30,
+                'max-request-retries': 2,
+                'request-timeout': 90,
+                'network-proxy': 'http://127.0.0.1:7890',
+            });
         });
 
         test('custom chat profile uses api-url and SECRET_KEYS.CUSTOM with activate: true when assignAs: main', async () => {
@@ -695,6 +751,239 @@ describe('connection-manager workbench API facade', () => {
             expect(res.ok).toBe(false);
             expect(h.state.profiles).toEqual([]);
             expect(h.mocks.saveSettings).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('updateQuickProfile', () => {
+        test('updates chat profile fields, preserves existing secret when apiKey is blank, propagates rename to auxiliaryProfile, and re-applies main profile when active', async () => {
+            const h = createHarness({
+                profiles: [
+                    {
+                        ...CC_PROFILE_DEFAULTS,
+                        id: 'p-1',
+                        mode: 'cc',
+                        name: 'Old Name',
+                        api: 'openai',
+                        model: 'gpt-4o-mini',
+                        'base-url': 'https://old.example/v1',
+                        'secret-id': 'sec-existing',
+                    },
+                ],
+                selectedProfile: 'p-1',
+                auxiliaryProfile: 'Old Name',
+            });
+
+            const res = await h.api.updateQuickProfile({
+                id: 'p-1',
+                mode: 'chat',
+                name: 'New Name',
+                source: 'openai',
+                apiUrl: 'https://new.example/v1',
+                apiKey: '',
+                model: 'gpt-5-mini',
+                advanced: {
+                    plainTextFunctionCalling: true,
+                    plainTextErrorRetry: true,
+                    plainTextRetryMaxAttempts: 4,
+                    rpmLimit: 20,
+                    maxRequestRetries: 3,
+                    requestTimeout: 60,
+                    networkProxy: 'http://127.0.0.1:7890',
+                },
+            });
+
+            expect(res.ok).toBe(true);
+            expect(res.renamed).toBe(true);
+            expect(res.previousName).toBe('Old Name');
+            expect(h.mocks.writeSecret).not.toHaveBeenCalled();
+            expect(h.state.auxiliaryProfile).toBe('New Name');
+            expect(h.state.profiles[0]).toMatchObject({
+                id: 'p-1',
+                name: 'New Name',
+                api: 'openai',
+                'base-url': 'https://new.example/v1',
+                'secret-id': 'sec-existing',
+                model: 'gpt-5-mini',
+                'function-calling-plain-text': 'true',
+                'function-calling-plain-text-error-retry': 'true',
+                'function-calling-plain-text-error-retry-max-attempts': '4',
+                'rpm-limit': 20,
+                'max-request-retries': 3,
+                'request-timeout': 60,
+                'network-proxy': 'http://127.0.0.1:7890',
+            });
+            expect(h.mocks.applySelectedMainProfile).toHaveBeenCalledWith('p-1', { syncSelect: true, throwOnError: false });
+            expect(h.emittedEvents.map(([e]) => e)).toContain('connection_profile_updated');
+            expect(h.emittedEvents.map(([e]) => e)).toContain('settings_updated');
+        });
+
+        test('switches chat provider URL field cleanly, writes new secret when apiKey is supplied, and clears disabled reliability knobs', async () => {
+            const h = createHarness({
+                profiles: [
+                    {
+                        ...CC_PROFILE_DEFAULTS,
+                        id: 'p-switch',
+                        mode: 'cc',
+                        name: 'Relay',
+                        api: 'custom',
+                        'api-url': 'https://old-custom.example/v1',
+                        'secret-id': 'sec-old-custom',
+                        'rpm-limit': 15,
+                        'network-proxy': 'http://127.0.0.1:7890',
+                    },
+                ],
+            });
+
+            const res = await h.api.updateQuickProfile({
+                id: 'p-switch',
+                mode: 'chat',
+                name: 'Relay',
+                source: 'deepseek',
+                apiUrl: 'https://proxy.example/deepseek',
+                apiKey: 'sk-new-ds',
+                model: 'deepseek-chat',
+                advanced: {
+                    plainTextFunctionCalling: false,
+                    rpmLimit: 0,
+                    maxRequestRetries: 0,
+                    requestTimeout: 0,
+                    networkProxy: '',
+                },
+            });
+
+            expect(res.ok).toBe(true);
+            expect(h.mocks.writeSecret).toHaveBeenCalledWith(
+                'api_key_deepseek',
+                'sk-new-ds',
+                'Relay',
+                { activate: false, allowEmpty: false },
+            );
+            expect(res.profile['api-url']).toBeUndefined();
+            expect(res.profile['base-url']).toBe('https://proxy.example/deepseek');
+            expect(res.profile['secret-id']).toBe('sec-api_key_deepseek-1');
+            expect(res.profile['rpm-limit']).toBeUndefined();
+            expect(res.profile['network-proxy']).toBeUndefined();
+        });
+
+        test('allows editing non-catalog chat profile name and advanced options without corrupting its provider fields', async () => {
+            const h = createHarness({
+                profiles: [
+                    {
+                        ...CC_PROFILE_DEFAULTS,
+                        id: 'p-vertex',
+                        mode: 'cc',
+                        name: 'Vertex Prod',
+                        api: 'vertexai',
+                        'api-url': 'us-central1',
+                        model: 'gemini-2.5-pro',
+                    },
+                ],
+            });
+
+            const res = await h.api.updateQuickProfile({
+                id: 'p-vertex',
+                mode: 'chat',
+                name: 'Vertex Primary',
+                model: 'gemini-2.5-flash',
+                advanced: {
+                    plainTextFunctionCalling: true,
+                    requestTimeout: 120,
+                },
+            });
+
+            expect(res.ok).toBe(true);
+            expect(res.profile).toMatchObject({
+                id: 'p-vertex',
+                mode: 'cc',
+                name: 'Vertex Primary',
+                api: 'vertexai',
+                'api-url': 'us-central1',
+                model: 'gemini-2.5-flash',
+                'function-calling-plain-text': 'true',
+                'request-timeout': 120,
+            });
+        });
+
+        test('rolls back profile and auxiliaryProfile completely when saveSettings fails on updateQuickProfile', async () => {
+            const h = createHarness({
+                profiles: [
+                    {
+                        ...CC_PROFILE_DEFAULTS,
+                        id: 'p-rb',
+                        mode: 'cc',
+                        name: 'Stable Name',
+                        api: 'openai',
+                        model: 'gpt-4o',
+                    },
+                ],
+                auxiliaryProfile: 'Stable Name',
+            });
+            h.setSaveResult({ ok: false });
+
+            const res = await h.api.updateQuickProfile({
+                id: 'p-rb',
+                mode: 'chat',
+                name: 'Changed Name',
+                source: 'openai',
+                model: 'gpt-5',
+            });
+
+            expect(res.ok).toBe(false);
+            expect(h.state.profiles[0].name).toBe('Stable Name');
+            expect(h.state.profiles[0].model).toBe('gpt-4o');
+            expect(h.state.auxiliaryProfile).toBe('Stable Name');
+            expect(h.emittedEvents).toEqual([]);
+        });
+
+        test('updates embed and rerank profiles while preserving blank-key credentials and respecting custom-URL proxy-password contract', async () => {
+            const h = createHarness({
+                profiles: [
+                    {
+                        id: 'e-1',
+                        mode: 'embed',
+                        name: 'Proxy Embed',
+                        source: 'openai',
+                        'api-url': 'https://embed.example/v1',
+                        'proxy-password': 'sk-keep-me',
+                        model: 'text-embedding-3-small',
+                    },
+                    {
+                        id: 'r-1',
+                        mode: 'rerank',
+                        name: 'Cloud Rerank',
+                        source: 'cohere',
+                        'secret-id': 'sec-cohere-old',
+                        model: 'rerank-v3.5',
+                    },
+                ],
+            });
+
+            const embedRes = await h.api.updateQuickProfile({
+                id: 'e-1',
+                mode: 'embed',
+                name: 'Proxy Embed v2',
+                source: 'openai',
+                apiUrl: 'https://embed2.example/v1',
+                apiKey: '',
+                model: 'text-embedding-3-large',
+            });
+            expect(embedRes.ok).toBe(true);
+            expect(embedRes.profile['proxy-password']).toBe('sk-keep-me');
+            expect(embedRes.profile['secret-id']).toBeUndefined();
+            expect(h.mocks.writeSecret).not.toHaveBeenCalled();
+
+            const rerankRes = await h.api.updateQuickProfile({
+                id: 'r-1',
+                mode: 'rerank',
+                name: 'Cloud Rerank',
+                source: 'cohere',
+                apiUrl: '',
+                apiKey: 'sk-cohere-new',
+                model: 'rerank-v3.5',
+            });
+            expect(rerankRes.ok).toBe(true);
+            expect(rerankRes.profile['secret-id']).toBe('sec-api_key_cohere-1');
+            expect(rerankRes.profile['proxy-password']).toBeUndefined();
         });
     });
 
