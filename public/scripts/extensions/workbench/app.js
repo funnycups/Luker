@@ -17,8 +17,10 @@ import { createHomePage } from './pages/home.js';
 import { createAskPage } from './pages/ask.js';
 import { createIteratePage } from './pages/iterate.js';
 import { createHistoryPage } from './pages/history.js';
+import { createApiSettingsPage } from './pages/api-settings.js';
 import { createSettingsPage } from './pages/settings.js';
 import { createPluginSettingsPage } from './pages/plugin-settings.js';
+import { listAiSlots, writeAiSlot } from './model/modules.js';
 
 const WORKBENCH_CSS_ID = 'luker-workbench-style-css';
 
@@ -29,6 +31,7 @@ const CORE_PAGES = [
     { id: 'hist', label: () => i18n('Change history'), iconName: 'history' },
 ];
 
+const API_PAGE = { id: 'api', label: () => i18n('API & Presets'), fullLabel: () => i18n('API & Feature Presets'), iconName: 'plug' };
 const FOOTER_PAGE = { id: 'settings', label: () => i18n('Settings'), iconName: 'gear' };
 const PLUGINS_PAGE = { id: 'plugins', label: () => i18n('Extensions'), fullLabel: () => i18n('Extension settings'), iconName: 'list' };
 
@@ -56,6 +59,7 @@ const DEFAULT_PAGE_FACTORIES = {
     ask: createAskPage,
     ai: createIteratePage,
     hist: createHistoryPage,
+    api: createApiSettingsPage,
     settings: createSettingsPage,
     plugins: createPluginSettingsPage,
 };
@@ -82,7 +86,7 @@ export function mountWorkbench({
     const activeSource = source || createLukerSource(registry);
     const prefs = loadPrefs();
     let theme = prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : detectTheme();
-    const isKnownCore = (id) => id === PLUGINS_PAGE.id || CORE_PAGES.some(p => p.id === id) || id === FOOTER_PAGE.id;
+    const isKnownCore = (id) => id === API_PAGE.id || id === PLUGINS_PAGE.id || CORE_PAGES.some(p => p.id === id) || id === FOOTER_PAGE.id;
     let lastAdvancedTab = prefs.page && isKnownCore(prefs.page) ? prefs.page : 'home';
     let activeTab = lastAdvancedTab;
     let snapshot = null;
@@ -147,7 +151,13 @@ export function mountWorkbench({
     function closeFloatingDialogs() {
         const doc = container?.ownerDocument || globalThis.document;
         if (!doc?.querySelectorAll) return;
-        for (const dlg of doc.querySelectorAll('dialog.wb-help-dialog, dialog.lw-pp-dialog')) {
+        for (const dlg of doc.querySelectorAll('dialog.wb-help-dialog, dialog.lw-pp-dialog, dialog.wb-fp-url-dialog')) {
+            if (typeof dlg.__wbCancelImport === 'function') {
+                try {
+                    dlg.__wbCancelImport();
+                    continue;
+                } catch { /* ignore */ }
+            }
             try {
                 if (typeof dlg.close === 'function' && dlg.open) dlg.close();
             } catch { /* ignore */ }
@@ -252,6 +262,14 @@ export function mountWorkbench({
         return run.value;
     }
 
+    async function runExclusiveApiWrite(fn) {
+        const run = await app.runExclusiveWrite(fn);
+        if (run.busy) {
+            return { ok: false, busy: true, error: i18n('Another change is in progress — please wait a moment') };
+        }
+        return run.value;
+    }
+
     const app = {
         source: activeSource,
         registry,
@@ -313,10 +331,82 @@ export function mountWorkbench({
             win.collapse();
             return activeSource.openConnectionManagerDrawer?.() ?? false;
         },
-        openPlugDrawer: () => {
+        openPlugDrawer: (mode = 'chat') => {
             win.collapse();
-            return activeSource.openPlugDrawer?.() ?? activeSource.openConnectionManagerDrawer?.() ?? false;
+            return activeSource.openPlugDrawer?.(mode) ?? activeSource.openConnectionManagerDrawer?.(mode) ?? false;
         },
+        readApiState: () => activeSource.readApiState?.() ?? {
+            available: false,
+            selectedProfileId: '',
+            auxiliaryProfile: '',
+            auxiliaryPreset: '',
+            profiles: [],
+            embedProfiles: [],
+            rerankProfiles: [],
+        },
+        getQuickProviderCatalog: (mode) => activeSource.getQuickProviderCatalog?.(mode) ?? [],
+        listModelsForDraft: (spec, opts) => activeSource.listModelsForDraft?.(spec, opts)
+            ?? Promise.resolve({ ok: false, code: 'unavailable', message: 'Connection Manager is not available yet' }),
+        listOpenAIPresetNames: () => activeSource.listOpenAIPresetNames?.() ?? [],
+        saveOpenAIPreset: (name, preset, opts) => runExclusiveApiWrite(async () => {
+            if (typeof activeSource.saveOpenAIPreset !== 'function') {
+                throw new Error(i18n('OpenAI preset manager is unavailable.'));
+            }
+            return activeSource.saveOpenAIPreset(name, preset, { ...(opts && typeof opts === 'object' ? opts : {}), select: false });
+        }),
+        selectMainApiProfile: (id) => runExclusiveApiWrite(async () => {
+            if (typeof activeSource.selectMainApiProfile !== 'function') {
+                return { ok: false, error: i18n('Connection Manager is not available yet') };
+            }
+            return activeSource.selectMainApiProfile(id);
+        }),
+        setAuxiliaryApiConfig: (cfg) => runExclusiveApiWrite(async () => {
+            if (typeof activeSource.setAuxiliaryApiConfig !== 'function') {
+                return { ok: false, error: i18n('Connection Manager is not available yet') };
+            }
+            return activeSource.setAuxiliaryApiConfig(cfg);
+        }),
+        createQuickApiProfile: (spec) => runExclusiveApiWrite(async () => {
+            if (typeof activeSource.createQuickApiProfile !== 'function') {
+                return { ok: false, error: i18n('Connection Manager is not available yet') };
+            }
+            return activeSource.createQuickApiProfile(spec);
+        }),
+        deleteApiProfile: (target) => runExclusiveApiWrite(async () => {
+            if (typeof activeSource.deleteApiProfile !== 'function') {
+                return { ok: false, error: i18n('Connection Manager is not available yet') };
+            }
+            return activeSource.deleteApiProfile(target);
+        }),
+        listAiSlots: () => activeSource.listAiSlots?.() ?? listAiSlots(registry),
+        writeAiSlot: (slotId, part, val) => runExclusiveApiWrite(async () => {
+            if (typeof activeSource.writeAiSlot === 'function') {
+                return activeSource.writeAiSlot(slotId, part, val);
+            }
+            return writeAiSlot(slotId, part, val, registry);
+        }),
+        updateWorkbenchDefaultAi: (patch = {}) => runExclusiveApiWrite(async () => {
+            const next = JSON.parse(JSON.stringify(settings || {}));
+            next.ai = next.ai && typeof next.ai === 'object' ? next.ai : {};
+            next.ai.default = next.ai.default && typeof next.ai.default === 'object' ? next.ai.default : {};
+            if (Object.hasOwn(patch, 'connection') && patch.connection !== undefined) {
+                next.ai.default.connection = String(patch.connection || '').trim();
+            }
+            if (Object.hasOwn(patch, 'preset') && patch.preset !== undefined) {
+                next.ai.default.preset = String(patch.preset || '').trim();
+            }
+            const wrote = activeSource.writeSettings ? await activeSource.writeSettings(next) : true;
+            if (wrote === false || wrote?.ok === false) {
+                return { ok: false, error: String(wrote?.error || i18n('Failed to save Workbench AI setting')) };
+            }
+            settings = next;
+            computeSuggestions();
+            paintRail();
+            syncTitlebar();
+            win.refresh();
+            return { ok: true };
+        }),
+        hasPage: (id) => Boolean(corePages[id]),
         workspaces: (opts = {}) => registry.getWorkspaces({ enabledOnly: true, ...opts }),
         iterateTargets: (opts = {}) => registry.getIterateTargets({ enabledOnly: true, ...opts }),
         askProviders: (opts = {}) => registry.getAskProviders({ enabledOnly: true, ...opts }),
@@ -406,6 +496,7 @@ export function mountWorkbench({
         ask: buildCorePage(CORE_PAGES[1]),
         ai: buildCorePage(CORE_PAGES[2]),
         hist: buildCorePage(CORE_PAGES[3]),
+        api: buildCorePage(API_PAGE),
         settings: buildCorePage(FOOTER_PAGE),
         plugins: buildCorePage(PLUGINS_PAGE),
     };
@@ -495,7 +586,7 @@ export function mountWorkbench({
             win.setFocusedActions(mode === 'simple' ? null : [expandBtn]);
             return;
         }
-        const coreDef = [...CORE_PAGES, PLUGINS_PAGE, FOOTER_PAGE].find(p => p.id === activeTab);
+        const coreDef = [...CORE_PAGES, API_PAGE, PLUGINS_PAGE, FOOTER_PAGE].find(p => p.id === activeTab);
         win.setTitle(coreDef ? (coreDef.fullLabel ? coreDef.fullLabel() : coreDef.label()) : i18n('Workbench'));
         win.setFocusedActions(mode === 'simple' ? null : [expandBtn]);
     }
@@ -561,6 +652,7 @@ export function mountWorkbench({
             activeTab,
             String(aiPending),
             ...CORE_PAGES.map(p => `${p.id}\0${p.label()}`),
+            `${API_PAGE.id}\0${API_PAGE.label()}`,
             `${PLUGINS_PAGE.id}\0${PLUGINS_PAGE.label()}`,
             `${FOOTER_PAGE.id}\0${FOOTER_PAGE.label()}`,
             ...enabledWorkspaces.map((ws) => {
@@ -578,7 +670,7 @@ export function mountWorkbench({
                 role: 'tab',
                 class: 'wb-tab',
                 'aria-selected': String(activeTab === def.id),
-                title: def.fullLabel ? def.fullLabel() : null,
+                title: def.fullLabel ? def.fullLabel() : def.label(),
                 onClick: () => app.go(def.id),
             },
             icon(def.iconName),
@@ -609,7 +701,7 @@ export function mountWorkbench({
                 enabledWorkspaces.length ? h('div', { class: 'wb-rail-sep', 'aria-hidden': 'true' }) : null,
                 enabledWorkspaces.length ? h('div', { class: 'wb-rail-sec', text: i18n('Enabled features') }) : null,
                 enabledWorkspaces.map(wsTab),
-                h('div', { class: 'wb-rail-foot' }, railMoreFeatures(quickFeatures), coreTab(PLUGINS_PAGE), coreTab(FOOTER_PAGE)),
+                h('div', { class: 'wb-rail-foot' }, railMoreFeatures(quickFeatures), coreTab(API_PAGE), coreTab(PLUGINS_PAGE), coreTab(FOOTER_PAGE)),
             );
             rail.scrollLeft = prevRailScrollLeft;
             lastRailSignature = railSignature;

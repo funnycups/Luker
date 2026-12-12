@@ -21,12 +21,15 @@ import { runRules } from './model/suggest.js';
 import { defaultRegistry } from './registry.js';
 import {
     applyModule,
+    clearAiSlotsReferencing,
     describeModules,
     hasRunPanelProducer,
+    listAiSlots,
     listFeatureSwitches,
     moduleAlerts,
     setFunctionCalling as setCoreFunctionCalling,
     toggleFeatureSwitch,
+    writeAiSlot,
 } from './model/modules.js';
 
 function persistAndNotify(ctx, registry = defaultRegistry) {
@@ -143,7 +146,7 @@ export function readSettings(ctx = getContext()) {
 }
 
 export function writeSettings(next, ctx = getContext()) {
-    if (!ctx?.extensionSettings) return;
+    if (!ctx?.extensionSettings) return false;
     const copy = clone(next) || {};
     copy.uiMode = copy.uiMode === 'simple' ? 'simple' : 'advanced';
     if (ENTRY_MODES.has(copy.entryMode)) {
@@ -158,6 +161,7 @@ export function writeSettings(next, ctx = getContext()) {
     }
     ctx.extensionSettings[SETTINGS_KEY] = copy;
     ctx.saveSettingsDebounced?.();
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -327,6 +331,31 @@ export function subscribe(onChange) {
 // AI connections (shared by Ask and AI iteration)
 // ---------------------------------------------------------------------------
 
+export function listOpenAIPresetNames(ctx = getContext()) {
+    const refs = ctx?.presets?.list?.('openai');
+    if (Array.isArray(refs) && refs.length) {
+        return [...new Set(refs.map(r => String(r?.name || r || '').trim()).filter(Boolean))];
+    }
+    const names = ctx?.getPresetManager?.('openai')?.getAllPresets?.();
+    return Array.isArray(names) ? [...new Set(names.map(n => String(n || '').trim()).filter(Boolean))] : [];
+}
+
+export async function saveOpenAIPreset(name, preset, opts = {}, ctx = getContext()) {
+    const cleanName = String(name || '').trim();
+    if (!cleanName) {
+        throw new Error(i18n('Preset name cannot be empty.'));
+    }
+    if (!preset || typeof preset !== 'object' || Array.isArray(preset)) {
+        throw new Error(i18n('Preset must be a JSON object.'));
+    }
+    const manager = ctx?.getPresetManager?.('openai');
+    if (!manager || typeof manager.savePreset !== 'function') {
+        throw new Error(i18n('OpenAI preset manager is unavailable.'));
+    }
+    await manager.savePreset(cleanName, preset, { ...(opts && typeof opts === 'object' ? opts : {}), select: false });
+    return { saved: true, name: cleanName };
+}
+
 export async function listAiChoices(registry = defaultRegistry) {
     const ctx = getContext();
     const errors = {};
@@ -342,13 +371,7 @@ export async function listAiChoices(registry = defaultRegistry) {
     }
 
     try {
-        const refs = ctx?.presets?.list?.('openai');
-        if (Array.isArray(refs) && refs.length) {
-            presets = [...new Set(refs.map(r => String(r?.name || r || '').trim()).filter(Boolean))];
-        } else {
-            const names = ctx?.getPresetManager?.('openai')?.getAllPresets?.();
-            presets = Array.isArray(names) ? [...new Set(names.map(n => String(n || '').trim()).filter(Boolean))] : [];
-        }
+        presets = listOpenAIPresetNames(ctx);
     } catch (err) {
         errors.presets = String(err?.message || err);
         presets = [];
@@ -1668,17 +1691,18 @@ export function hasEnabledRunPanelProducer(registry = defaultRegistry) {
     return hasRunPanelProducer(registry);
 }
 
-/** 打开原版 Luker 顶栏的连接配置抽屉（API Connections）并切回 Chat 页签。 */
-export function openConnectionManagerDrawer() {
+/** 打开原版 Luker 顶栏的连接配置抽屉（API Connections）并切到指定页签。 */
+export function openConnectionManagerDrawer(mode = 'chat') {
     if (typeof document === 'undefined') return false;
     const panel = document.getElementById('rm_api_block');
     const iconEl = document.getElementById('API-status-top');
     if (iconEl && (!panel || !panel.classList.contains('openDrawer'))) {
         iconEl.click();
     }
-    const chatTab = document.querySelector('#rm_api_block .connection_profile_mode_tab[data-mode="chat"]');
-    if (chatTab && !chatTab.classList.contains('active')) {
-        chatTab.click();
+    const targetMode = mode === 'embed' || mode === 'rerank' ? mode : 'chat';
+    const modeTab = document.querySelector(`#rm_api_block .connection_profile_mode_tab[data-mode="${targetMode}"]`);
+    if (modeTab && !modeTab.classList.contains('active')) {
+        modeTab.click();
     }
     const target = document.getElementById('connection_profiles_settings')
         || document.getElementById('connection_profiles');
@@ -1713,18 +1737,228 @@ function getConnectionManagerApi(ctx = getContext()) {
     return api && typeof api === 'object' ? api : null;
 }
 
-/** 展开顶栏「插头（API 连接）」高级抽屉面板。 */
-export function openPlugDrawer(ctx = getContext()) {
+function normalizeApiMode(mode) {
+    const raw = String(mode || '').trim().toLowerCase();
+    if (raw === 'cc' || raw === 'tc') return 'chat';
+    return raw;
+}
+
+function normalizeApiWriteOutcome(res, fallbackError) {
+    if (res && typeof res === 'object' && 'ok' in res) {
+        if (res.ok) return { ...res, ok: true };
+        return { ...res, ok: false, error: String(res.error || fallbackError) };
+    }
+    if (res === true) return { ok: true };
+    return { ok: false, error: fallbackError };
+}
+
+/** 读取连接管理器快照（对话 / 向量嵌入 / 重排三类配置，不含明文密钥）。 */
+export function readApiState(ctx = getContext()) {
     const api = getConnectionManagerApi(ctx);
+    if (typeof api?.getState === 'function') {
+        try {
+            const raw = api.getState() || {};
+            return {
+                available: true,
+                selectedProfileId: String(raw.selectedProfileId || ''),
+                auxiliaryProfile: String(raw.auxiliaryProfile || ''),
+                auxiliaryPreset: String(raw.auxiliaryPreset || ''),
+                profiles: Array.isArray(raw.profiles) ? raw.profiles : [],
+                embedProfiles: Array.isArray(raw.embedProfiles) ? raw.embedProfiles : [],
+                rerankProfiles: Array.isArray(raw.rerankProfiles) ? raw.rerankProfiles : [],
+            };
+        } catch (err) {
+            console.warn('[workbench] connection-manager getState failed:', err);
+        }
+    }
+    return {
+        available: false,
+        selectedProfileId: '',
+        auxiliaryProfile: '',
+        auxiliaryPreset: '',
+        profiles: [],
+        embedProfiles: [],
+        rerankProfiles: [],
+    };
+}
+
+/** 读取快速新建支持的提供商能力目录。 */
+export function getQuickProviderCatalog(mode, ctx = getContext()) {
+    const api = getConnectionManagerApi(ctx);
+    if (typeof api?.getQuickProviderCatalog !== 'function') return [];
+    const list = api.getQuickProviderCatalog(String(mode || '').trim());
+    return Array.isArray(list) ? list : [];
+}
+
+/** 切换主聊天连接配置并通知工作台注册表刷新。 */
+export async function selectMainApiProfile(id, ctx = getContext(), registry = defaultRegistry) {
+    const api = getConnectionManagerApi(ctx);
+    if (typeof api?.selectMainProfile !== 'function') {
+        return { ok: false, error: i18n('Connection Manager is not available yet') };
+    }
+    try {
+        const res = await api.selectMainProfile(String(id ?? ''));
+        const outcome = normalizeApiWriteOutcome(res, i18n('Failed to switch main chat connection'));
+        if (outcome.ok) registry?.notify?.();
+        return outcome;
+    } catch (err) {
+        return { ok: false, error: String(err?.message || err || i18n('Failed to switch main chat connection')) };
+    }
+}
+
+/** 更新全局后台辅助模型或预设覆写并同步工作台。 */
+export async function setAuxiliaryApiConfig(cfg = {}, ctx = getContext(), registry = defaultRegistry) {
+    const api = getConnectionManagerApi(ctx);
+    if (typeof api?.setAuxiliaryConfig !== 'function') {
+        return { ok: false, error: i18n('Connection Manager is not available yet') };
+    }
+    const payload = {};
+    if (cfg && typeof cfg === 'object') {
+        if (Object.hasOwn(cfg, 'profileName') && cfg.profileName !== undefined) {
+            payload.profileName = String(cfg.profileName ?? '');
+        }
+        if (Object.hasOwn(cfg, 'presetName') && cfg.presetName !== undefined) {
+            payload.presetName = String(cfg.presetName ?? '');
+        }
+    }
+    try {
+        const res = await api.setAuxiliaryConfig(payload);
+        const outcome = normalizeApiWriteOutcome(res, i18n('Failed to update global auxiliary config'));
+        if (outcome.ok) registry?.notify?.();
+        return outcome;
+    } catch (err) {
+        return { ok: false, error: String(err?.message || err || i18n('Failed to update global auxiliary config')) };
+    }
+}
+
+/** 通过 Connection Manager 快速创建连接配置。 */
+export async function createQuickApiProfile(spec, ctx = getContext(), registry = defaultRegistry) {
+    const api = getConnectionManagerApi(ctx);
+    if (typeof api?.createQuickProfile !== 'function') {
+        return { ok: false, error: i18n('Connection Manager is not available yet') };
+    }
+    try {
+        const res = await api.createQuickProfile(spec);
+        const outcome = normalizeApiWriteOutcome(res, i18n('Failed to save API connection'));
+        if (outcome.ok || outcome.profile) registry?.notify?.();
+        return outcome;
+    } catch (err) {
+        return { ok: false, error: String(err?.message || err || i18n('Failed to save API connection')) };
+    }
+}
+
+function clearWorkbenchAiReferencing(ctx, needles) {
+    const wbAi = ctx?.extensionSettings?.workbench?.ai;
+    if (!wbAi || typeof wbAi !== 'object' || Array.isArray(wbAi)) return 0;
+    let cleared = 0;
+    const clearBag = (bag) => {
+        if (!bag || typeof bag !== 'object' || Array.isArray(bag)) return;
+        for (const [k, slotObj] of Object.entries(bag)) {
+            if (!slotObj || typeof slotObj !== 'object' || Array.isArray(slotObj)) continue;
+            const conn = String(slotObj.connection || '').trim();
+            if (conn && needles.has(conn)) {
+                slotObj.connection = '';
+                cleared++;
+            }
+            if (k === 'targets') clearBag(slotObj);
+        }
+    };
+    clearBag(wbAi);
+    return cleared;
+}
+
+/** 删除指定连接配置并清理引用该配置的扩展 AI 槽位与工作台槽位（同时匹配 ID 与名称）。 */
+export async function deleteApiProfile(target, ctx = getContext(), registry = defaultRegistry) {
+    const api = getConnectionManagerApi(ctx);
+    if (typeof api?.deleteProfile !== 'function') {
+        return { ok: false, error: i18n('Connection Manager is not available yet') };
+    }
+    const mode = normalizeApiMode(target?.mode);
+    const id = String(target?.id || '').trim();
+    const needles = new Set([id].filter(Boolean));
+    try {
+        const st = api.getState?.() || {};
+        const allProfiles = [
+            ...(Array.isArray(st.profiles) ? st.profiles : []),
+            ...(Array.isArray(st.embedProfiles) ? st.embedProfiles : []),
+            ...(Array.isArray(st.rerankProfiles) ? st.rerankProfiles : []),
+        ];
+        for (const p of allProfiles) {
+            const pid = String(p?.id || '').trim();
+            const pname = String(p?.name || '').trim();
+            if (id && (pid === id || pname === id)) {
+                if (pid) needles.add(pid);
+                if (pname) needles.add(pname);
+            }
+        }
+    } catch (err) {
+        console.warn('[workbench] failed to read state before delete:', err);
+    }
+
+    try {
+        const res = await api.deleteProfile({ mode, id });
+        const outcome = normalizeApiWriteOutcome(res, i18n('Failed to delete API connection'));
+        if (!outcome.ok) return outcome;
+        if (outcome.deletedId) needles.add(String(outcome.deletedId).trim());
+        if (outcome.deletedName) needles.add(String(outcome.deletedName).trim());
+
+        await clearAiSlotsReferencing([...needles], registry);
+        const wbCleared = clearWorkbenchAiReferencing(ctx, needles);
+        if (wbCleared > 0) {
+            persistAndNotify(ctx, registry);
+        } else {
+            registry?.notify?.();
+        }
+        return outcome;
+    } catch (err) {
+        return { ok: false, error: String(err?.message || err || i18n('Failed to delete API connection')) };
+    }
+}
+
+/** 探测未保存连接草稿的可用模型列表（支持 AbortSignal）。 */
+export async function listModelsForDraft(spec, opts = {}, ctx = getContext()) {
+    if (opts?.signal?.aborted) {
+        return { ok: false, code: 'aborted', message: 'The operation was aborted.' };
+    }
+    const api = getConnectionManagerApi(ctx);
+    if (typeof api?.listModelsForDraft !== 'function') {
+        return { ok: false, code: 'unavailable', message: i18n('Connection Manager is not available yet') };
+    }
+    try {
+        const res = await api.listModelsForDraft(spec, opts);
+        if (res && typeof res === 'object') return res;
+        return { ok: false, code: 'probe_failed', message: 'Failed to fetch model list.' };
+    } catch (err) {
+        if (opts?.signal?.aborted || err?.name === 'AbortError') {
+            return { ok: false, code: 'aborted', message: String(err?.message || 'The operation was aborted.') };
+        }
+        return {
+            ok: false,
+            code: typeof err?.code === 'string' && err.code ? err.code : 'connection_failed',
+            message: String(err?.message || err || 'Failed to fetch model list.'),
+        };
+    }
+}
+
+/** 展开顶栏「插头（API 连接）」高级抽屉面板。 */
+export function openPlugDrawer(mode = 'chat', ctx = getContext()) {
+    let resolvedMode = mode;
+    let resolvedCtx = ctx;
+    if (mode && typeof mode === 'object') {
+        resolvedCtx = mode;
+        resolvedMode = 'chat';
+    }
+    const targetMode = resolvedMode === 'embed' || resolvedMode === 'rerank' ? resolvedMode : 'chat';
+    const api = getConnectionManagerApi(resolvedCtx);
     if (typeof api?.openPlugDrawer === 'function') {
         try {
-            const opened = api.openPlugDrawer();
+            const opened = api.openPlugDrawer(targetMode);
             if (opened !== false) return true;
         } catch (err) {
             console.warn('[workbench] connection-manager openPlugDrawer failed:', err);
         }
     }
-    return openConnectionManagerDrawer();
+    return openConnectionManagerDrawer(targetMode);
 }
 
 /** Creates the source object wired into `mountWorkbench()` by default. */
@@ -1753,8 +1987,23 @@ export function createLukerSource(registry = defaultRegistry) {
         listQuickFeatures: () => listQuickFeatures(registry),
         toggleQuickFeature: (id, enabled) => toggleQuickFeature(id, enabled, getContext(), registry),
         hasEnabledRunPanelProducer: () => hasEnabledRunPanelProducer(registry),
-        openConnectionManagerDrawer: () => openConnectionManagerDrawer(),
-        openPlugDrawer: () => openPlugDrawer(),
+        openConnectionManagerDrawer: (mode) => openConnectionManagerDrawer(mode),
+        openPlugDrawer: (mode) => openPlugDrawer(mode),
+        readApiState: () => readApiState(),
+        getQuickProviderCatalog: (mode) => getQuickProviderCatalog(mode),
+        selectMainApiProfile: (id) => selectMainApiProfile(id, getContext(), registry),
+        setAuxiliaryApiConfig: (cfg) => setAuxiliaryApiConfig(cfg, getContext(), registry),
+        createQuickApiProfile: (spec) => createQuickApiProfile(spec, getContext(), registry),
+        deleteApiProfile: (target) => deleteApiProfile(target, getContext(), registry),
+        listModelsForDraft: (spec, opts) => listModelsForDraft(spec, opts),
+        listOpenAIPresetNames: () => listOpenAIPresetNames(),
+        saveOpenAIPreset: (name, preset, opts) => saveOpenAIPreset(name, preset, opts),
+        listAiSlots: () => listAiSlots(registry),
+        writeAiSlot: async (slotId, part, value) => {
+            const ok = await writeAiSlot(slotId, part, value, registry);
+            if (ok) persistAndNotify(getContext(), registry);
+            return ok;
+        },
         describeModules: () => describeModules(registry),
         applyModuleTier: async (id, tierId) => {
             const ctx = getContext();

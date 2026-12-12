@@ -406,14 +406,18 @@ export function createSettingsPage(app) {
         const presetText = auxPreset
             ? i18nFormat('Auxiliary preset override: ${0}', auxPreset)
             : i18n('Built-in clean tool template (zero setup)');
+        const hasApiPage = typeof app.hasPage === 'function' ? app.hasPage('api') : typeof app.go === 'function';
         return h('div', { class: 'wb-aux-card' },
             h('div', { class: 'wb-aux-card-body' },
                 h('div', { class: 'wb-aux-card-title', text: i18n('Global auxiliary model source') }),
                 h('div', { class: 'wb-aux-card-meta', text: `${connText} · ${presetText}` })),
-            typeof app.openConnectionManager === 'function'
+            hasApiPage && typeof app.go === 'function'
                 ? h('div', { class: 'wb-aux-card-acts' },
-                    button(i18n('Open Connection Manager'), () => app.openConnectionManager(), { iconName: 'plug', className: 'is-sm' }))
-                : null);
+                    button(i18n('Manage in API Settings'), () => app.go('api'), { iconName: 'plug', className: 'is-sm' }))
+                : (typeof app.openConnectionManager === 'function'
+                    ? h('div', { class: 'wb-aux-card-acts' },
+                        button(i18n('Open Connection Manager'), () => app.openConnectionManager(), { iconName: 'plug', className: 'is-sm' }))
+                    : null));
     }
 
     function aiSection() {

@@ -349,7 +349,7 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         const captured = captureModules({}, { registry: capReg, core: false });
         expect(captured['big_mod:blob']).toEqual({ exists: true, value: hugeText });
 
-        // Settings page: Open Connection Manager, no Interface mode row, Restore N ignored repaints immediately
+        // Settings page: routes auxiliaryCard to API Settings when 'api' page exists, falls back to Open Connection Manager otherwise, no Interface mode row, Restore N ignored repaints immediately
         let currentSettings = { ai: { default: {} }, ask: { sources: {} }, rules: {}, dismissed: { r1: true, r2: true } };
         const openCm = jest.fn();
         const go = jest.fn();
@@ -359,6 +359,7 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
             toast: jest.fn(),
             go,
             openConnectionManager: openCm,
+            hasPage: (id) => id === 'api',
             iterateTargets: () => [],
             suggestRuleProviders: () => [],
             source: {
@@ -372,12 +373,20 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         await flush();
 
         expect(settingsPage.el.textContent).not.toContain('Interface mode');
-        expect(settingsPage.el.textContent).not.toContain('Manage in API Settings');
-        const cmBtn = [...settingsPage.el.querySelectorAll('.wb-aux-card button')].find(b => b.textContent.includes('Open Connection Manager'));
+        const apiBtn = [...settingsPage.el.querySelectorAll('.wb-aux-card button')].find(b => b.textContent.includes('Manage in API Settings'));
+        expect(apiBtn).toBeDefined();
+        apiBtn.click();
+        expect(go).toHaveBeenCalledWith('api');
+        expect(openCm).not.toHaveBeenCalled();
+
+        const fallbackSettingsPage = createSettingsPage({ ...settingsApp, hasPage: () => false });
+        fallbackSettingsPage.show();
+        await flush();
+        const cmBtn = [...fallbackSettingsPage.el.querySelectorAll('.wb-aux-card button')].find(b => b.textContent.includes('Open Connection Manager'));
         expect(cmBtn).toBeDefined();
         cmBtn.click();
         expect(openCm).toHaveBeenCalledTimes(1);
-        expect(go).not.toHaveBeenCalled();
+        fallbackSettingsPage.destroy();
 
         const restoreBtn = [...settingsPage.el.querySelectorAll('#wb-rules button')].find(b => b.textContent.includes('Restore 2 ignored'));
         expect(restoreBtn).toBeDefined();
