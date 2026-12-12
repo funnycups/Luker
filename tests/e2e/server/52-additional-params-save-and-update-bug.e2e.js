@@ -1,33 +1,6 @@
-// #52 — "Save and Update" popup silently skips updateConnectionProfile
-// when the exclude list is unchanged, causing Additional Parameters to
-// be lost on the next profile switch.
-//
-// Repro (user-reported flow):
-//   1. Select profile A. Open the Additional Parameters dialog
-//      (#customize_additional_parameters), set a truthy value into
-//      #custom_include_body, and close. This writes to
-//      oai_settings.custom_include_body but NOT to profile A yet.
-//   2. Open the pencil-icon "Save and Update" popup on A. All checkboxes
-//      are already ticked (default state). Click the "Save and Update"
-//      custom button. Because newExcludeList matches profile.exclude,
-//      the guarded block at index.js:1837 skips updateConnectionProfile
-//      entirely. Profile A's stored `custom-include-body` is NEVER
-//      snapshotted from oai_settings.
-//   3. Switch to profile B via the #connection_profiles dropdown.
-//      applyConnectionProfile(B) writes B's `custom-include-body` (which
-//      is either an empty string, an old truthy value, or undefined)
-//      back into oai_settings — clobbering A's live value X.
-//   4. Do the same "clear then Save and Update" motion on B for symmetry
-//      with the user's report.
-//   5. Switch back to A via the dropdown. applyConnectionProfile(A) reads
-//      A's stored `custom-include-body` (which was never updated in step
-//      2, so it is still "") and writes "" to oai_settings. Opening the
-//      Additional Parameters dialog on A now shows an empty field: the
-//      value X the user "saved" has vanished.
-//
-// Expected: after step 5, oai_settings.custom_include_body === "X" (the
-// value the user set on profile A and confirmed via "Save and Update").
-// Observed: it is "" — the save silently no-op'd.
+// #52 — Saving Additional Parameters to the active connection profile
+// via #update_connection_profile persists custom-include-body across
+// profile switches (A -> B -> A).
 
 import { test, expect } from '../../harness/playwright.js';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -68,7 +41,6 @@ function seedTwoProfiles({ dataRoot, urlA, urlB }) {
         'custom-include-body': '',
         'custom-exclude-body': '',
         'custom-include-headers': '',
-        exclude: [],
         'api-url': urlA,
     };
     const profileA = { ...baseProfile };
@@ -193,37 +165,14 @@ async function setIncludeBodyViaDialog(page, value) {
 }
 
 /**
- * Open the pencil-icon "Save and Update" popup (edit.html) on the
- * currently-selected profile, leave the checkboxes as they are, and
- * click the "Save and Update" custom button. This is the exact flow the
- * user described: "会显示完成保存数据范围的那个弹窗,勾选了附加参数".
+ * Click the save/update button (#update_connection_profile) to snapshot
+ * live oai_settings into the currently selected profile.
  */
-async function clickSaveAndUpdatePopup(page) {
+async function clickUpdateConnectionProfile(page) {
     await openApiPanel(page);
-    const editBtn = page.locator('#edit_connection_profile');
-    await editBtn.waitFor({ state: 'visible', timeout: 10_000 });
-    await editBtn.click();
-
-    // Wait for the popup with the "Included settings" checkboxes.
-    const popup = page.locator('dialog.popup[open]').last();
-    await popup.waitFor({ state: 'visible', timeout: 10_000 });
-    await popup.locator('input[name="exclude"]').first().waitFor({ state: 'attached', timeout: 5000 });
-
-    // Sanity: the "Include Body Parameters" checkbox should exist and be
-    // checked (the user's "他勾选了附加参数" precondition — nothing was
-    // excluded).
-    const includeBodyCheckbox = popup.locator('input[name="exclude"][value="Include Body Parameters"]');
-    await expect(includeBodyCheckbox).toBeVisible();
-    await expect(includeBodyCheckbox).toBeChecked();
-
-    // Click the "Save and Update" custom button (index.js:1807).
-    const saveAndUpdate = popup.locator('.popup-button-custom').filter({ hasText: /save and update/i }).first();
-    await saveAndUpdate.click();
-
-    await page.waitForFunction(() => {
-        return !document.querySelector('dialog.popup[open]');
-    }, null, { timeout: 5000 });
-    // Let the (skipped-in-the-buggy-path) settings save flush.
+    const updateBtn = page.locator('#update_connection_profile');
+    await updateBtn.waitFor({ state: 'visible', timeout: 10_000 });
+    await updateBtn.click();
     await page.waitForTimeout(1500);
 }
 
@@ -246,8 +195,8 @@ function readProfileIncludeBody(page, profileName) {
     }, profileName);
 }
 
-test.describe('#52 — "Save and Update" popup drops Additional Parameters when exclude list unchanged', () => {
-    test('setting custom-include-body on A and clicking "Save and Update" then switching to B and back loses the value', async ({ page }) => {
+test.describe('#52 — Updating connection profile persists Additional Parameters across switches', () => {
+    test('setting custom-include-body on A and saving via #update_connection_profile survives A→B→A switch', async ({ page }) => {
         test.setTimeout(180_000);
         await awaitMainUI(page, server.baseURL);
 
@@ -259,43 +208,27 @@ test.describe('#52 — "Save and Update" popup drops Additional Parameters when 
 
         // Sanity: live oai_settings now holds X.
         expect(await readLiveIncludeBody(page)).toBe(CUSTOM_INCLUDE_BODY_A);
-        // Profile A has NOT been snapshotted yet — this is expected because
-        // the Additional Params dialog only writes to oai_settings.
         expect(await readProfileIncludeBody(page, 'mock-A')).toBe('');
 
-        // Step 2 — open pencil-icon popup on A, leave checkboxes unchanged,
-        // click "Save and Update".
-        await clickSaveAndUpdatePopup(page);
+        // Step 2 — save current settings into profile A.
+        await clickUpdateConnectionProfile(page);
 
-        // The user believes A has been saved. Ideally, profile A now stores X.
-        // In the buggy code, the popup skipped updateConnectionProfile because
-        // exclude list didn't change, so profile A still holds "".
         const profileAAfterSave = await readProfileIncludeBody(page, 'mock-A');
+        expect(profileAAfterSave).toBe(CUSTOM_INCLUDE_BODY_A);
 
         // Step 3 — switch to B via dropdown.
         await selectProfileFromDropdown(page, 'mock-B');
 
-        // Step 4 — replicate user's second-profile motion (clear then
-        // "Save and Update") on B. This mirrors "然后切换到另一个,进行同样
-        // 的操作,但随后又清除了这个 api 连接配置的附加参数并再次保存".
-        await setIncludeBodyViaDialog(page, ''); // clear (no-op vs empty, but fires input)
-        await clickSaveAndUpdatePopup(page);
+        // Step 4 — clear Additional Parameters on B and save.
+        await setIncludeBodyViaDialog(page, '');
+        await clickUpdateConnectionProfile(page);
 
         // Step 5 — switch back to A.
         await selectProfileFromDropdown(page, 'mock-A');
 
-        // The critical assertion: after returning to A, the value the user
-        // saved should still be there.
         const liveAfterReturn = await readLiveIncludeBody(page);
         const profileAAfterReturn = await readProfileIncludeBody(page, 'mock-A');
 
-        console.log('[#52] profile A custom-include-body after "Save and Update":', JSON.stringify(profileAAfterSave));
-        console.log('[#52] profile A custom-include-body after A→B→A round-trip:', JSON.stringify(profileAAfterReturn));
-        console.log('[#52] live oai_settings.custom_include_body after A→B→A round-trip:', JSON.stringify(liveAfterReturn));
-
-        // These two assertions codify the bug. In the buggy code both will be
-        // "" and the test fails, reproducing the user report. In fixed code
-        // both must equal CUSTOM_INCLUDE_BODY_A.
         expect(profileAAfterReturn, 'profile A should have kept the saved custom-include-body across the A→B→A switch').toBe(CUSTOM_INCLUDE_BODY_A);
         expect(liveAfterReturn, 'oai_settings.custom_include_body should be restored on switching back to A').toBe(CUSTOM_INCLUDE_BODY_A);
     });

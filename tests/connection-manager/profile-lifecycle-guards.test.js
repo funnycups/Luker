@@ -10,6 +10,18 @@ const settingsHtml = readFileSync(
     new URL('../../public/scripts/extensions/connection-manager/settings.html', import.meta.url),
     'utf8',
 );
+const profileHtml = readFileSync(
+    new URL('../../public/scripts/extensions/connection-manager/profile.html', import.meta.url),
+    'utf8',
+);
+const editHtml = readFileSync(
+    new URL('../../public/scripts/extensions/connection-manager/edit.html', import.meta.url),
+    'utf8',
+);
+const viewHtml = readFileSync(
+    new URL('../../public/scripts/extensions/connection-manager/view.html', import.meta.url),
+    'utf8',
+);
 
 const eventListeners = new Map();
 const emittedEvents = [];
@@ -191,7 +203,7 @@ jest.unstable_mockModule('../../public/scripts/secrets.js', () => ({
 jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
     applyProxyProfileEntry: jest.fn(),
     chat_completion_sources: { OPENAI: 'openai', CUSTOM: 'custom', CLAUDE: 'claude', OPENROUTER: 'openrouter' },
-    getCurrentProxyProfileEntry: () => null,
+    getCurrentProxyProfileEntry: () => ({ name: '', url: '', password: '' }),
     oai_settings: { chat_completion_source: 'openai', reverse_proxy: '', base_url: '', proxy_password: '' },
     proxies: [],
     updateReverseProxyConflictWarning: jest.fn(),
@@ -272,7 +284,9 @@ globalThis.toastr = {
     warning: jest.fn(),
 };
 
-const { Popup } = await import('../../public/scripts/popup.js');
+const { callGenericPopup, Popup } = await import('../../public/scripts/popup.js');
+const { renderExtensionTemplateAsync } = await import('../../public/scripts/extensions.js');
+const { saveSettings } = await import('../../public/script.js');
 const { init } = await import('../../public/scripts/extensions/connection-manager/index.js');
 
 describe('connection-manager extension API surface and rollback guards', () => {
@@ -488,5 +502,51 @@ describe('connection-manager extension API surface and rollback guards', () => {
         expect(emittedEvents.some(([evt]) => evt === 'connection_profile_deleted')).toBe(true);
         expect(emittedEvents.some(([evt]) => evt === 'connection_profile_loaded')).toBe(true);
         expect(emittedEvents.some(([evt]) => evt === 'settings_updated')).toBe(true);
+    });
+
+    test('profile templates and toolbar tooltips contain no field-exclusion checkboxes or omitted-settings UI', () => {
+        expect(profileHtml).not.toMatch(/type=["']checkbox["']/i);
+        expect(profileHtml).not.toMatch(/name=["']exclude["']/i);
+        expect(editHtml).not.toMatch(/type=["']checkbox["']/i);
+        expect(editHtml).not.toMatch(/name=["']exclude["']/i);
+        expect(viewHtml).not.toMatch(/Omitted Settings/i);
+
+        expect(document.getElementById('update_connection_profile').title).toBe('Save current settings to this profile');
+        expect(document.getElementById('edit_connection_profile').title).toBe('Rename connection profile');
+        expect(document.getElementById('reload_connection_profile').title).toBe('Restore saved settings from this profile');
+    });
+
+    test('create dialog creates a full normalized cc profile without exclude property', async () => {
+        slashCommands.api.callback = jest.fn(async () => 'openai');
+        slashCommands.model.callback = jest.fn(async () => 'gpt-5-mini');
+        popupInputResult = 'Fresh Profile';
+        saveSettingsResult = { ok: true };
+        renderExtensionTemplateAsync.mockClear();
+
+        document.getElementById('create_connection_profile').click();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        const created = extension_settings.connectionManager.profiles.find((p) => p.name === 'Fresh Profile');
+        expect(created).toBeTruthy();
+        expect(Object.hasOwn(created, 'exclude')).toBe(false);
+        expect(created['function-calling-plain-text']).toBe('false');
+        expect(created['prompt-post-processing']).toBe('none');
+    });
+
+    test('rename dialog is pure rename with no Save and Update button and no-ops when name is unchanged', async () => {
+        callGenericPopup.mockClear();
+        saveSettings.mockClear();
+        emittedEvents.length = 0;
+        popupInputResult = 'Aux Worker';
+
+        document.getElementById('edit_connection_profile').click();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        expect(callGenericPopup).toHaveBeenCalledTimes(1);
+        const [, , defaultVal, popupOpts] = callGenericPopup.mock.calls[0];
+        expect(defaultVal).toBe('Aux Worker');
+        expect(popupOpts?.customButtons).toBeUndefined();
+        expect(saveSettings).not.toHaveBeenCalled();
+        expect(emittedEvents).toEqual([]);
     });
 });
