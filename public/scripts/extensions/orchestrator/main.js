@@ -74,6 +74,7 @@ import {
     normalizeCapsuleInjectPosition,
 } from './capsule-injection.js';
 import { DIRECTOR_PURE_PRESET_BODY } from './pure-preset-body.js';
+import { createChatChangeGuard } from './chat-change-guard.js';
 import {
     clearCurrentRun,
     finishRun,
@@ -304,6 +305,7 @@ const directorContentCache = createContentPayloadCache();
 const DIRECTOR_TAKEOVER_GEN_TYPES = new Set(['normal', 'regenerate', 'swipe', 'continue']);
 let orchInFlight = false;
 let activeOrchRunAbortController = null;
+const chatChangeGuard = createChatChangeGuard();
 
 export function ensureSettings() {
     if (!extension_settings[MODULE_NAME] || typeof extension_settings[MODULE_NAME] !== 'object') {
@@ -984,6 +986,7 @@ async function onWorldInfoFinalized(payload) {
         return;
     }
     orchInFlight = true;
+    chatChangeGuard.noteRunStarted(context);
     const pluginAbortController = new AbortController();
     activeOrchRunAbortController = pluginAbortController;
     const linkedAbort = linkAbortSignals(payload?.signal, pluginAbortController.signal);
@@ -1199,6 +1202,7 @@ async function onWorldInfoFinalized(payload) {
             activeOrchRunAbortController = null;
         }
         orchInFlight = false;
+        chatChangeGuard.noteRunFinished();
     }
 }
 
@@ -2714,6 +2718,7 @@ async function runDirectorSimulationLoop(context, session, simulationMessages, a
     // block. The IIFE's later `finishRun` call is guarded by try/catch and
     // stays a no-op / idempotent overwrite.
     let directorRunId;
+    chatChangeGuard.noteRunStarted(context);
     directorRunId = startRun({
         mode: 'director',
         chatKey: getChatKey(context),
@@ -2821,6 +2826,7 @@ async function runDirectorSimulationLoop(context, session, simulationMessages, a
     }
     void latestReasoning;
     try { linkedSimAbort.cleanup(); } catch (_) { /* best-effort */ }
+    chatChangeGuard.noteRunFinished();
     try {
         finishRun({
             runId: directorRunId,
@@ -4092,6 +4098,7 @@ jQuery(() => {
     ensureSettings();
     syncDrawerEnabledCheckbox();
     saveSettingsDebounced();
+    chatChangeGuard.evaluateChatChange(context);
     if (context.eventTypes?.SETTINGS_UPDATED) {
         context.eventSource.on(context.eventTypes.SETTINGS_UPDATED, syncDrawerEnabledCheckbox);
     }
@@ -4354,6 +4361,7 @@ jQuery(() => {
                 // run only refreshes the elapsed number and re-hides the
                 // already-hidden stop button).
                 let directorRunId;
+                chatChangeGuard.noteRunStarted(context);
                 directorRunId = startRun({
                     mode: 'director',
                     chatKey: getChatKey(context),
@@ -4434,7 +4442,16 @@ jQuery(() => {
                         } catch (_) { /* toast is best-effort */ }
                     },
                 });
+                const handleComplete = eventData?.takeoverHandle?.complete;
+                if (handleComplete && typeof handleComplete.finally === 'function') {
+                    void handleComplete.finally(() => {
+                        chatChangeGuard.noteRunFinished();
+                    });
+                } else {
+                    chatChangeGuard.noteRunFinished();
+                }
             } catch (err) {
+                chatChangeGuard.noteRunFinished();
                 console.warn(`[${MODULE_NAME}] GENERATE_TAKEOVER_DISPATCH handler failed:`, err);
             }
         });
@@ -4445,8 +4462,19 @@ jQuery(() => {
     if (context.eventTypes.MESSAGE_EDITED) {
         context.eventSource.on(context.eventTypes.MESSAGE_EDITED, onMessageEdited);
     }
-    context.eventSource.on(context.eventTypes.CHAT_CHANGED, () => {
+    context.eventSource.on(context.eventTypes.CHAT_CHANGED, (emittedChatId) => {
         const liveContext = getContext();
+        const decision = chatChangeGuard.evaluateChatChange(liveContext, emittedChatId);
+        if (decision.isSameChat) {
+            // Same-chat reload / display re-render broadcast: keep any active
+            // run, snapshot cache, and capsule intact.
+            syncCharacterEditorWithActiveAvatar(liveContext);
+            const run = getCurrentRun();
+            if (!orchInFlight && (!run || run.status !== 'running')) {
+                void loadOrchestratorChatState(liveContext);
+            }
+            return;
+        }
         abortActiveOrchestratorRun();
         syncCharacterEditorWithActiveAvatar(liveContext);
         maybePromptCardOrchestratorToast(liveContext);

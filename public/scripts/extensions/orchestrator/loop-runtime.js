@@ -55,6 +55,7 @@ import {
 } from './run-state/store.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { renderOpenNotesBlock, readOpenNotes } from './open-notes-injection.js';
+import { getChatKey } from './snapshot-cache.js';
 
 // Skill-resolution helpers are loaded lazily so the transitive import chain
 // (skill-resolution → skillsApi → script.js → lib.js) stays out of module
@@ -219,9 +220,10 @@ function makeInMemoryTrace(context, payload, extra) {
     // the same shape so the runner keeps producing it locally. Run-panel
     // state lives in run-state/store.js and is written alongside.
     const startedAt = new Date().toISOString();
+    const resolvedChatKey = getChatKey(context) || String(context?.chatId || context?.chat_id || '');
     const trace = {
         runId: `orch_runtime_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
-        chatKey: '',
+        chatKey: resolvedChatKey,
         status: 'running',
         startedAt,
         updatedAt: startedAt,
@@ -853,7 +855,7 @@ export async function runLoopOrchestration(context, payload, profile, deps = {})
     // `payload.__lukerSimulate` marks iter-studio dry-runs; the panel
     // skips auto-open + pill for those so the iter-studio popup + the
     // simulation review popup are the only surfaces the user sees.
-    const chatKey = String(context?.chatId || context?.chat_id || '');
+    const chatKey = String(trace.chatKey || getChatKey(context) || context?.chatId || context?.chat_id || '');
     const runId = startRun({
         mode: 'loop',
         chatKey,
