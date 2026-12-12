@@ -27,6 +27,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Fixed floor-bound state writes such as Memory Graph updates failing validation when switched replies or deleted messages left higher-floor entries at the log tail.
 - Fixed full-screen and bottom-anchored overlays collapsing or shifting off-screen on mobile and narrow viewports.
 - Fixed tapping Quick Reply or composer action buttons on mobile dismissing the software keyboard when the chat input is focused.
 - Fixed hidden Run Panel overlays, Workbench surfaces, and collapsed pills repeatedly recalculating viewport layout when dismissing the mobile software keyboard.
