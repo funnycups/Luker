@@ -4229,7 +4229,11 @@ async function extractNodesWithLLM(context, store, settings, schema, messageBatc
         if (reminderText) tailParts.push(reminderText);
         const roundMessages = [
             { role: 'system', content: extractSystemPrompt },
-            { role: 'system', content: extractInputHead },
+            // Keep the opening XML input envelope out of leading system
+            // messages so plain-text tool protocol injection lands before
+            // <extract_input> instead of splitting <dialogue_batch>, while
+            // opting the synthetic wrapper out of USER_INPUT plugin regex.
+            { role: 'user', content: extractInputHead, applyPluginRegex: false },
             ...roleSplitChatMessages,
             { role: 'user', content: tailParts.join('\n\n') },
         ];
@@ -6394,7 +6398,7 @@ async function runQueryRewrite(context, settings, queryBundle, opts = {}) {
         const args = await requestMgFunctionCall(context, settings, {
             taskMessages: [
                 { role: 'system', content: systemPrompt },
-                { role: 'system', content: rewriteInputHead },
+                { role: 'user', content: rewriteInputHead, applyPluginRegex: false },
                 ...roleSplitChatMessages,
                 { role: 'user', content: rewriteInputTail },
             ],
@@ -6849,7 +6853,7 @@ async function chooseRecallRoute(context, settings, recallState) {
         const parsed = await runFunctionCallTask(context, settings, {
             taskMessages: [
                 { role: 'system', content: routeSystemPrompt },
-                { role: 'system', content: routeInputHead },
+                { role: 'user', content: routeInputHead, applyPluginRegex: false },
                 ...roleSplitChatMessages,
                 { role: 'user', content: routeInputTail },
             ],
@@ -7057,7 +7061,7 @@ async function chooseFocusNodes(context, settings, recallState) {
         const parsed = await runFunctionCallTask(context, settings, {
             taskMessages: [
                 { role: 'system', content: finalizeSystemPrompt },
-                { role: 'system', content: finalizeInputHead },
+                { role: 'user', content: finalizeInputHead, applyPluginRegex: false },
                 ...roleSplitChatMessages,
                 { role: 'user', content: finalizeInputTail },
             ],
