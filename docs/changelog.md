@@ -89,6 +89,14 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added inline connection creation with type filtering, cancellable draft model list probing, and connection deletion with automatic cleanup of referencing extension and Workbench slots.
 - Added the Feature Presets library to Workbench for viewing and copying built-in presets, uploading local JSON preset files, and importing presets from remote URLs or GitHub file links with connection credentials stripped.
 
+### Multi-Agent Orchestrator
+
+- Fixed director mode switching the active global preset during prompt assembly and fixed same-chat refreshes aborting active orchestration runs.
+
+### Extension API
+
+- Added per-generation read-only Chat Completion preset overrides via `llmPresetName` and `llmPresetOverride` on `Generate`, `generateQuietPrompt`, `sendOpenAIRequest`, and `GENERATION_AFTER_COMMANDS` parameters.
+
 ## v2.10.0 (2026-12-01)
 
 ### Documentation

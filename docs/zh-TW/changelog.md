@@ -89,6 +89,14 @@
 - 新增了工作台內嵌新增連線表單，支援依連線類型篩選、可中止的草稿模型清單探測，以及刪除連線時自動清理擴充套件與工作台對該連線的參照。
 - 新增了工作台功能預設庫，支援檢視並複製內建預設 plugin-only 與 agent-director、上傳本機 JSON 預設檔案，以及從遠端網址或 GitHub 檔案連結匯入預設並自動剝離連線憑證。
 
+### 多 agent 編排
+
+- 修復了 director 模式在組裝提示詞時臨時切換目前全域預設以及同一聊天重新整理中止進行中編排執行的問題。
+
+### 擴充功能 API
+
+- 為 `Generate`、`generateQuietPrompt`、`sendOpenAIRequest` 與 `GENERATION_AFTER_COMMANDS` 參數新增了單次唯讀聊天補全預設覆寫 `llmPresetName` 與 `llmPresetOverride`。
+
 ## v2.10.0 (2026-12-01)
 
 ### 文件
