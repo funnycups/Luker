@@ -93,6 +93,10 @@
 
 - 修复了 director 模式在组装提示词时临时切换当前全局预设以及同一聊天刷新中止进行中编排运行的问题。
 
+### 记忆图
+
+- 修复了开启纯文本函数调用时，记忆图提取与召回请求将工具定义插入对话数据块内部的问题。
+
 ### 扩展 API
 
 - 为 `Generate`、`generateQuietPrompt`、`sendOpenAIRequest` 与 `GENERATION_AFTER_COMMANDS` 参数新增了单次只读聊天补全预设覆盖 `llmPresetName` 与 `llmPresetOverride`。

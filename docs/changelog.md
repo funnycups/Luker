@@ -93,6 +93,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed director mode switching the active global preset during prompt assembly and fixed same-chat refreshes aborting active orchestration runs.
 
+### Memory Graph
+
+- Fixed plain-text function calling injecting tool definitions inside the dialogue input block during Memory Graph extraction and recall.
+
 ### Extension API
 
 - Added per-generation read-only Chat Completion preset overrides via `llmPresetName` and `llmPresetOverride` on `Generate`, `generateQuietPrompt`, `sendOpenAIRequest`, and `GENERATION_AFTER_COMMANDS` parameters.

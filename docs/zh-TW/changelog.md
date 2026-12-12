@@ -93,6 +93,10 @@
 
 - 修復了 director 模式在組裝提示詞時臨時切換目前全域預設以及同一聊天重新整理中止進行中編排執行的問題。
 
+### 記憶圖
+
+- 修復了啟用純文字函式呼叫時，記憶圖提取與召回請求將工具定義插入對話資料區塊內部的問題。
+
 ### 擴充功能 API
 
 - 為 `Generate`、`generateQuietPrompt`、`sendOpenAIRequest` 與 `GENERATION_AFTER_COMMANDS` 參數新增了單次唯讀聊天補全預設覆寫 `llmPresetName` 與 `llmPresetOverride`。
