@@ -17,6 +17,8 @@ import {
     buildSwipeMapFromChat,
     shouldKeepCommit,
     computeTargetState,
+    getActiveLogTailFloor,
+    pruneInactiveCommitsAboveFloor,
     truncateCommits,
     removeSwipeFromCommits,
     inferCommitTargetFromChat,
@@ -371,6 +373,58 @@ describe('resolveCommitTarget', () => {
         expect(resolveCommitTarget(sparse, { floor: 0 })).toEqual({ floor: 0, swipeId: 0 });
         expect(resolveCommitTarget(sparse, { floor: 1 })).toEqual({ floor: 1, swipeId: 0 });
         expect(resolveCommitTarget(sparse, { floor: 2 })).toEqual({ floor: 2, swipeId: 0 });
+    });
+});
+
+describe('getActiveLogTailFloor', () => {
+    const mk = (floor, swipeId = 0) => ({ floor, swipeId, patches: [{ op: 'add', path: `/f${floor}`, value: 1 }] });
+
+    test('returns -1 for empty or non-array commits', () => {
+        expect(getActiveLogTailFloor([], { 0: 0 })).toBe(-1);
+        expect(getActiveLogTailFloor(null, { 0: 0 })).toBe(-1);
+    });
+
+    test('ignores inactive-swipe and out-of-range commits', () => {
+        const commits = [mk(0, 0), mk(2, 0), mk(4, 0), mk(7, 0)];
+        const swipeMap = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 1 };
+        expect(getActiveLogTailFloor(commits, swipeMap)).toBe(2);
+    });
+
+    test('returns -1 when every commit is inactive under swipeMap', () => {
+        const commits = [mk(2, 0), mk(4, 0)];
+        const swipeMap = { 0: 0, 1: 0, 2: 1, 3: 0, 4: 1 };
+        expect(getActiveLogTailFloor(commits, swipeMap)).toBe(-1);
+    });
+});
+
+describe('pruneInactiveCommitsAboveFloor', () => {
+    const mk = (floor, swipeId = 0) => ({ floor, swipeId, patches: [{ op: 'add', path: `/f${floor}`, value: 1 }] });
+
+    test('drops inactive-swipe and out-of-range commits strictly above floor while keeping same-floor sibling swipes', () => {
+        const c0 = mk(0, 0);
+        const c2s0 = mk(2, 0);
+        const c2s1 = mk(2, 1);
+        const c4s0 = mk(4, 0);
+        const c9 = mk(9, 0);
+        const swipeMap = { 0: 0, 1: 0, 2: 1, 3: 0, 4: 1 };
+        expect(pruneInactiveCommitsAboveFloor([c0, c2s0, c2s1, c4s0, c9], 2, swipeMap))
+            .toEqual([c0, c2s0, c2s1]);
+    });
+
+    test('never drops active commits above floor', () => {
+        const c0 = mk(0, 0);
+        const c4Active = mk(4, 0);
+        const c6Inactive = mk(6, 0);
+        const swipeMap = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 1 };
+        expect(pruneInactiveCommitsAboveFloor([c0, c4Active, c6Inactive], 2, swipeMap))
+            .toEqual([c0, c4Active]);
+    });
+
+    test('returns shallow copy on invalid floor and empty array on non-array input', () => {
+        const c0 = mk(0, 0);
+        expect(pruneInactiveCommitsAboveFloor([c0], -1, { 0: 0 })).toEqual([c0]);
+        expect(pruneInactiveCommitsAboveFloor([c0], NaN, { 0: 0 })).toEqual([c0]);
+        expect(pruneInactiveCommitsAboveFloor(null, 0, {})).toEqual([]);
     });
 });
 

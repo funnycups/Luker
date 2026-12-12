@@ -31,6 +31,8 @@ import {
     buildSwipeMapFromChat,
     computeTargetState,
     shouldKeepCommit,
+    getActiveLogTailFloor,
+    pruneInactiveCommitsAboveFloor,
     truncateCommits,
     removeSwipeFromCommits,
     inferCommitTargetFromChat,
@@ -372,23 +374,13 @@ export function createFloorStateWithDeps(options, deps) {
      * own retry semantics; commit log lives in its own namespace so this
      * does not contend with business writes.
      *
-     * Enforces the log-append-order monotonicity invariant: a commit whose
-     * floor is below the most recent commit's floor is clamped UP to that
-     * floor before being appended. Truncate-by-floor on MESSAGE_DELETED only
-     * preserves a valid replay chain when floors never go backwards in append
-     * order — a single out-of-order commit lets `truncateCommits` drop a
-     * mid-log slice and leave later commits dangling, which then crashes
-     * replay inside fast-json-patch. Clamping up preserves the user's data
-     * (the commit still lands; only its anchor is adjusted to the safest
-     * value that maintains the invariant) and keeps the commit visible until
-     * the chat shrinks past the prior commit's floor, which matches how a
-     * user thinks about "stuff I just did sticks around until I delete the
-     * thing that triggered it."
-     *
-     * The clamp branch is unreachable when the caller is fs.patch — the
-     * public API now rejects monotonicity violations up front (Task 3.3) —
-     * but the clamp is kept as a defensive recovery for direct internal
-     * callers that bypass the public API.
+     * Enforces active-timeline floor monotonicity against the live chat's
+     * swipeMap: refuses any commit whose floor sits below an active commit
+     * (including one written concurrently before this updateChatState turn),
+     * and prunes unreachable commits strictly above `commit.floor` (floors
+     * beyond `chat.length` or inactive swipes on higher floors) so the stored
+     * log remains strictly monotonic in append order while keeping sibling
+     * swipes on `commit.floor` intact.
      *
      * @returns {Promise<{ok: true} | {ok: false, reason: string, hint: string}>}
      */
@@ -399,21 +391,32 @@ export function createFloorStateWithDeps(options, deps) {
                 'commit failed isValidCommit (malformed shape)',
             );
         }
+        let monotonicityViolation = null;
         const result = await runtime.updateChatState(logNamespace, (current) => {
+            monotonicityViolation = null;
             const next = normalizeLog(current);
-            let toAppend = commit;
-            if (next.commits.length > 0) {
-                const lastFloor = next.commits[next.commits.length - 1].floor;
-                if (commit.floor < lastFloor) {
-                    console.warn(
-                        `[floor-state:${namespace}] commit floor ${commit.floor} below log tail ${lastFloor}; clamping up to preserve monotonicity`,
-                    );
-                    toAppend = { ...commit, floor: lastFloor };
-                }
+            const liveSwipeMap = buildSwipeMapFromChat(runtime.getChat());
+            const activeTailFloor = getActiveLogTailFloor(next.commits, liveSwipeMap);
+            if (activeTailFloor > commit.floor) {
+                monotonicityViolation = makeStateError(
+                    STATE_ERROR_REASONS.VALIDATION_COMMIT,
+                    `override floor=${commit.floor} below log tail=${activeTailFloor}, would violate monotonicity`,
+                );
+                return current;
             }
-            next.commits.push(toAppend);
+            const pruned = pruneInactiveCommitsAboveFloor(next.commits, commit.floor, liveSwipeMap);
+            if (pruned.length < next.commits.length) {
+                console.info(
+                    `[floor-state:${namespace}] pruned ${next.commits.length - pruned.length} inactive commit(s) above floor ${commit.floor} before append`,
+                );
+                next.commits = pruned;
+            }
+            next.commits.push(commit);
             return next;
         });
+        if (monotonicityViolation) {
+            return monotonicityViolation;
+        }
         if (!result || result.ok === false) {
             const hint = logWriteFailedHint(namespace, result?.hint);
             console.warn(`[floor-state:${namespace}] appendCommit failed`, result);
@@ -613,15 +616,15 @@ export function createFloorStateWithDeps(options, deps) {
      * the log tail written by an earlier queued op.
      */
     async function patchImpl(operations, options) {
+        const chat = runtime.getChat();
         const hasOverride = options !== null && options !== undefined
             && typeof options === 'object'
             && options.floor !== undefined && options.floor !== null;
         const target = hasOverride
-            ? resolveCommitTarget(runtime.getChat(), options)
-            : inferCommitTargetFromChat(runtime.getChat());
+            ? resolveCommitTarget(chat, options)
+            : inferCommitTargetFromChat(chat);
         if (!target) {
             if (hasOverride) {
-                const chat = runtime.getChat();
                 const len = Array.isArray(chat) ? chat.length : 0;
                 return makeStateError(STATE_ERROR_REASONS.VALIDATION_COMMIT,
                     `override floor=${options?.floor} out of range (chat.length=${len})`);
@@ -629,16 +632,17 @@ export function createFloorStateWithDeps(options, deps) {
             return makeStateOk({ updated: false });
         }
 
-        // Monotonicity check at the public API surface: refuse override that would
-        // violate the append-order invariant rather than silently clamping.
+        // Monotonicity check against the active replay timeline: refuse an
+        // override below the highest surviving commit on the live chat, while
+        // letting `appendCommit` prune unreachable commits (inactive swipes or
+        // out-of-range floors) strictly above `target.floor`.
         if (hasOverride) {
             const log = await readLog();
-            if (log.commits.length > 0) {
-                const lastFloor = log.commits[log.commits.length - 1].floor;
-                if (target.floor < lastFloor) {
-                    return makeStateError(STATE_ERROR_REASONS.VALIDATION_COMMIT,
-                        `override floor=${target.floor} below log tail=${lastFloor}, would violate monotonicity`);
-                }
+            const swipeMap = buildSwipeMapFromChat(chat);
+            const activeTailFloor = getActiveLogTailFloor(log.commits, swipeMap);
+            if (activeTailFloor > target.floor) {
+                return makeStateError(STATE_ERROR_REASONS.VALIDATION_COMMIT,
+                    `override floor=${target.floor} below log tail=${activeTailFloor}, would violate monotonicity`);
             }
         }
 

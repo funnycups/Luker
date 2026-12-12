@@ -125,6 +125,51 @@ export function computeTargetState(commits, swipeMap) {
 }
 
 /**
+ * Return the highest floor among commits that are active under `swipeMap`,
+ * or `-1` when no commit survives `shouldKeepCommit`.
+ *
+ * Used by write-side monotonicity checks so unreachable commits (floors
+ * beyond `chat.length` or inactive swipes on higher floors) cannot deadlock
+ * writes on the live timeline.
+ *
+ * @param {object[]} commits
+ * @param {Object<number, number>} swipeMap
+ * @returns {number}
+ */
+export function getActiveLogTailFloor(commits, swipeMap) {
+    if (!Array.isArray(commits) || commits.length === 0) return -1;
+    let tail = -1;
+    for (const commit of commits) {
+        if (!shouldKeepCommit(commit, swipeMap)) continue;
+        if (commit.floor > tail) tail = commit.floor;
+    }
+    return tail;
+}
+
+/**
+ * Drop commits strictly above `floor` that are inactive under `swipeMap`
+ * (either `commit.floor >= chat.length` or `commit.swipeId !== activeSwipe`),
+ * while preserving every commit at `commit.floor <= floor` (including sibling
+ * swipes on `floor`) and any active commit above `floor`.
+ *
+ * Called before appending a new commit at `floor` once active-timeline
+ * monotonicity (`getActiveLogTailFloor(commits, swipeMap) <= floor`) has been
+ * verified, keeping the persisted log strictly floor-monotonic and preventing
+ * stale higher-floor swipes from replaying ahead of the new commit if that
+ * swipe is ever revisited.
+ *
+ * @param {object[]} commits
+ * @param {number} floor
+ * @param {Object<number, number>} swipeMap
+ * @returns {object[]}
+ */
+export function pruneInactiveCommitsAboveFloor(commits, floor, swipeMap) {
+    if (!Array.isArray(commits)) return [];
+    if (!Number.isInteger(floor) || floor < 0) return commits.slice();
+    return commits.filter((c) => c.floor <= floor || shouldKeepCommit(c, swipeMap));
+}
+
+/**
  * Truncate commits whose floor is at or beyond `fromFloor`.
  * Used when deleting, inserting, cloning, or moving messages invalidates
  * floor indices from `fromFloor` onward (for tail deletes, `fromFloor` equals
