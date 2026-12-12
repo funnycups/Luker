@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import { randomBytes } from 'node:crypto';
 import { S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { startRustfsContainer } from '../../e2e/_lib/s3-container.js';
+import { settleCleanup } from '../../e2e/_lib/container-lifecycle.js';
 import { startS3Proxy } from '../../e2e/_lib/s3-proxy.js';
 import { createS3Client } from '../../../src/sync/backends/s3/client.js';
 import { startDnsFixture } from '../_lib/network-fixtures.js';
@@ -28,8 +29,12 @@ beforeAll(async () => {
     settings = { ...credentials, endpoint: proxy.endpoint, bucket, region: storage.region, prefix: '', forcePathStyle: true };
 }, 240_000);
 afterAll(async () => {
-    await Promise.all(clients.map(value => value.close()));
-    await proxy?.close(); admin?.destroy(); await storage?.stop();
+    await settleCleanup([
+        ...clients.splice(0).map(value => () => value.close()),
+        () => proxy?.close(),
+        () => admin?.destroy(),
+        () => storage?.stop(),
+    ], 's3-stream-lifecycle afterAll cleanup failed');
 });
 
 test('source I/O failure event aborts a held real SDK upload without waiting for gate release', async () => {

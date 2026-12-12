@@ -2,6 +2,7 @@ import { beforeAll, afterAll, afterEach, expect, test } from '@jest/globals';
 import { randomBytes } from 'node:crypto';
 import { S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { startRustfsContainer } from '../../e2e/_lib/s3-container.js';
+import { settleCleanup } from '../../e2e/_lib/container-lifecycle.js';
 import { startS3Proxy } from '../../e2e/_lib/s3-proxy.js';
 import { startLanDevice, pair } from '../_lib/lan-devices.js';
 import { readRegistry, patchS3BackendEntry } from '../../../src/sync/state.js';
@@ -34,7 +35,13 @@ beforeAll(async () => {
     base = { accessKeyId: storage.accessKeyId, secretAccessKey: storage.secretAccessKey, endpoint: proxy.endpoint, bucket, region: storage.region, forcePathStyle: true };
 }, 240_000);
 afterEach(async () => { for (const d of devices.splice(0)) { const registry = await readRegistry({ userRoot: d.userRoot }); for (const id of Object.keys(registry.backends)) await syncService.removeBackend(d.owner, id); await d.close(); } });
-afterAll(async () => { await proxy?.close(); admin?.destroy(); await storage?.stop(); });
+afterAll(async () => {
+    await settleCleanup([
+        () => proxy?.close(),
+        () => admin?.destroy(),
+        () => storage?.stop(),
+    ], 's3-setup-routes afterAll cleanup failed');
+});
 const phrase = 'route private phrase';
 async function device() { const d = await startLanDevice(); devices.push(d); return d; }
 const input = () => ({ label: 'Encrypted hub', categories: ['worlds'], passphrase: phrase, s3: { ...base, prefix: randomBytes(16).toString('hex') } });

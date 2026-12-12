@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import git from 'isomorphic-git';
 import { S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { startRustfsContainer } from '../../e2e/_lib/s3-container.js';
+import { settleCleanup } from '../../e2e/_lib/container-lifecycle.js';
 import { startS3Proxy } from '../../e2e/_lib/s3-proxy.js';
 import { createS3Client } from '../../../src/sync/backends/s3/client.js';
 import { encryptObject } from '../../../src/sync/backends/s3/crypto.js';
@@ -26,7 +27,14 @@ beforeAll(async () => {
     settings = { ...credentials, endpoint: proxy.endpoint, bucket, region: storage.region, prefix: '', forcePathStyle: true };
     transport = createS3Client({ owner: { getCurrentProfile: async () => ({ enabled: true, admin: true }) }, settings });
 }, 240_000);
-afterAll(async () => { await transport?.close(); await proxy?.close(); admin?.destroy(); await storage?.stop(); });
+afterAll(async () => {
+    await settleCleanup([
+        () => transport?.close(),
+        () => proxy?.close(),
+        () => admin?.destroy(),
+        () => storage?.stop(),
+    ], 's3-pack-recovery afterAll cleanup failed');
+});
 
 async function publish(pack) {
     const name = randomBytes(16).toString('hex'), relativeKey = `packs/${name}`;

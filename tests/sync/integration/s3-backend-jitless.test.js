@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { S3Client, CreateBucketCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { startRustfsContainer } from '../../e2e/_lib/s3-container.js';
+import { settleCleanup } from '../../e2e/_lib/container-lifecycle.js';
 import { startS3Proxy } from '../../e2e/_lib/s3-proxy.js';
 import { deriveKey } from '../../../src/sync/backends/s3/crypto.js';
 
@@ -35,10 +36,12 @@ beforeAll(async () => {
 }, 240_000);
 
 afterAll(async () => {
-    await proxy?.close();
-    admin?.destroy();
-    await storage?.stop();
-    if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+    await settleCleanup([
+        () => proxy?.close(),
+        () => admin?.destroy(),
+        () => storage?.stop(),
+        () => { if (scratch) fs.rmSync(scratch, { recursive: true, force: true }); },
+    ], 's3-backend-jitless afterAll cleanup failed');
 });
 
 async function runChild(execArgv) {

@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { startRustfsContainer } from '../../e2e/_lib/s3-container.js';
+import { settleCleanup } from '../../e2e/_lib/container-lifecycle.js';
 import { startS3Proxy } from '../../e2e/_lib/s3-proxy.js';
 import { createS3Client, probeConditionalWrites } from '../../../src/sync/backends/s3/client.js';
 import { encryptObject } from '../../../src/sync/backends/s3/crypto.js';
@@ -31,10 +32,12 @@ beforeAll(async () => {
     settings = { ...credentials, endpoint: proxy.endpoint, bucket, region: storage.region, prefix: 'namespace', forcePathStyle: true };
 }, 240_000);
 afterAll(async () => {
-    await Promise.all(transports.map(client => client.close()));
-    await proxy?.close();
-    admin?.destroy();
-    await storage?.stop();
+    await settleCleanup([
+        ...transports.splice(0).map(client => () => client.close()),
+        () => proxy?.close(),
+        () => admin?.destroy(),
+        () => storage?.stop(),
+    ], 's3-client afterAll cleanup failed');
 });
 
 test.each(['buffer', 'stream'])('real %s PUT uses exact encrypted Content-Length without aws-chunked', async kind => {

@@ -39,12 +39,11 @@ const SEED_WORLD_DATA = {
     },
 };
 
-let pgContainer;
 let A, B;
 
 test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
-    pgContainer = await startPostgresContainer({ databases: [A_DB, B_DB] });
+    const pgContainer = await startPostgresContainer({ scope, databases: [A_DB, B_DB] });
 
     A = await startServer({ scope,
         batchKey: 'sync',
@@ -56,12 +55,6 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
         scenarioId: 'pg-B',
         extraConfig: { storage: { mode: 'postgres', postgres: { url: pgContainer.urlFor(B_DB) } } },
     });
-});
-
-test.afterAll(async () => {
-
-
-    if (pgContainer) await pgContainer.stop();
 });
 
 async function saveWorld(page, name, data) {

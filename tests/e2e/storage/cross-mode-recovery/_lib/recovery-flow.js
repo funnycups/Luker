@@ -51,31 +51,35 @@ export async function runCrossModeRecoveryFlow({ scope, page, sourceMode, destMo
     fs.mkdirSync(tempDir, { recursive: true });
 
     // Step 1: optional testcontainers for db sourceMode/destMode.
+    // Acquire DB containers on `scope` before starting any Luker server so
+    // scope teardown disposes servers first and containers last (LIFO),
+    // including when a later startup step throws before entering `try`.
     const containers = [];
     let sourceDbConfig = null;
     let destDbConfig = null;
     if (sourceMode === 'mysql') {
-        const c = await startMysqlContainer({ databases: ['luker'] });
+        const c = await startMysqlContainer({ scope, databases: ['luker'] });
         containers.push(c);
         sourceDbConfig = { mysql: { url: c.urlFor('luker') } };
     } else if (sourceMode === 'postgres') {
-        const c = await startPostgresContainer({ databases: ['luker'] });
+        const c = await startPostgresContainer({ scope, databases: ['luker'] });
         containers.push(c);
         sourceDbConfig = { postgres: { url: c.urlFor('luker') } };
     }
     if (destMode === 'mysql') {
-        const c = await startMysqlContainer({ databases: ['luker'] });
+        const c = await startMysqlContainer({ scope, databases: ['luker'] });
         containers.push(c);
         destDbConfig = { mysql: { url: c.urlFor('luker') } };
     } else if (destMode === 'postgres') {
-        const c = await startPostgresContainer({ databases: ['luker'] });
+        const c = await startPostgresContainer({ scope, databases: ['luker'] });
         containers.push(c);
         destDbConfig = { postgres: { url: c.urlFor('luker') } };
     }
 
     // Step 2: start server in sourceMode, seed character data, send a chat.
-    const mock = await startMockLLM({ scriptedReplies: [SEED_REPLY] });
+    let mock;
     try {
+        mock = await startMockLLM({ scriptedReplies: [SEED_REPLY] });
         const sourceExtraConfig = { storage: { mode: sourceMode } };
         if (sourceDbConfig?.mysql) sourceExtraConfig.storage.mysql = { url: sourceDbConfig.mysql.url };
         if (sourceDbConfig?.postgres) sourceExtraConfig.storage.postgres = { url: sourceDbConfig.postgres.url };
@@ -190,9 +194,6 @@ export async function runCrossModeRecoveryFlow({ scope, page, sourceMode, destMo
         }
     } finally {
         await mock?.stop();
-        for (const c of containers) {
-            try { await c.stop(); } catch { /* ignore */ }
-        }
     }
 }
 

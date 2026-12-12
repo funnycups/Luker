@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import git from 'isomorphic-git';
 import { S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { startRustfsContainer } from '../../e2e/_lib/s3-container.js';
+import { settleCleanup } from '../../e2e/_lib/container-lifecycle.js';
 import { startS3Proxy } from '../../e2e/_lib/s3-proxy.js';
 import { makeDevice, readAllReachable } from '../_lib/devices.js';
 import { S3Backend } from '../../../src/sync/backends/s3/backend.js';
@@ -35,7 +36,13 @@ beforeAll(async () => {
     base = { accessKeyId: storage.accessKeyId, secretAccessKey: storage.secretAccessKey, endpoint: proxy.endpoint, bucket, region: storage.region, forcePathStyle: true };
 }, 240_000);
 afterEach(async () => { for (const d of devices.splice(0)) { await syncService.removeBackend(d.owner, d.id); d.cleanup(); } });
-afterAll(async () => { await proxy?.close(); admin?.destroy(); await storage?.stop(); });
+afterAll(async () => {
+    await settleCleanup([
+        () => proxy?.close(),
+        () => admin?.destroy(),
+        () => storage?.stop(),
+    ], 's3-backend afterAll cleanup failed');
+});
 async function device(s3) {
     const d = makeDevice({ categories: ['worlds'] }); devices.push(d);
     d.owner = { ...d.ctx, getCurrentProfile: async () => ({ enabled: true, admin: true }) };

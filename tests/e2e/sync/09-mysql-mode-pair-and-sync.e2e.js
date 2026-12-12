@@ -49,7 +49,6 @@ const SEED_WORLD_DATA = {
     },
 };
 
-let mysqlContainer;
 let A, B;
 
 test.beforeAll(async ({ workerResources }, testInfo) => {
@@ -57,7 +56,7 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
     // One container, two isolated databases. Splitting at the DB layer
     // (not at the schema layer) keeps the test honest: A's connection
     // pool only ever sees A's tables; same for B.
-    mysqlContainer = await startMysqlContainer({ databases: [A_DB, B_DB] });
+    const mysqlContainer = await startMysqlContainer({ scope, databases: [A_DB, B_DB] });
 
     A = await startServer({ scope,
         batchKey: 'sync',
@@ -69,12 +68,6 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
         scenarioId: 'mysql-B',
         extraConfig: { storage: { mode: 'mysql', mysql: { url: mysqlContainer.urlFor(B_DB) } } },
     });
-});
-
-test.afterAll(async () => {
-
-
-    if (mysqlContainer) await mysqlContainer.stop();
 });
 
 /**

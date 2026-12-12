@@ -58,14 +58,13 @@ const SEED_WORLD_DATA = {
     },
 };
 
-let mysqlContainer;
 let A, B;
 
 test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
     // Only B needs the container. A runs entirely on sqlite (file-backed,
     // no external dependency) once it migrates via the admin UI.
-    mysqlContainer = await startMysqlContainer({ databases: [B_DB] });
+    const mysqlContainer = await startMysqlContainer({ scope, databases: [B_DB] });
 
     A = await startServer({ scope,
         batchKey: 'sync',
@@ -77,12 +76,6 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
         extraConfig: { storage: { mode: 'mysql', mysql: { url: mysqlContainer.urlFor(B_DB) } } },
     });
     markOnboarded({ dataRoot: A.dataRoot });
-});
-
-test.afterAll(async () => {
-
-
-    if (mysqlContainer) await mysqlContainer.stop();
 });
 
 /**

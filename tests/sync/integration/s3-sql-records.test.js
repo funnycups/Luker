@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import git from 'isomorphic-git';
 import { S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { startRustfsContainer } from '../../e2e/_lib/s3-container.js';
+import { settleCleanup } from '../../e2e/_lib/container-lifecycle.js';
 import { CONTRACT_HARNESSES } from '../_lib/required-engines.js';
 import { startLanDevice } from '../_lib/lan-devices.js';
 import { syncService } from '../../../src/sync/sync-service.js';
@@ -21,7 +22,12 @@ beforeAll(async () => {
         credentials: { accessKeyId: storage.accessKeyId, secretAccessKey: storage.secretAccessKey } });
 }, 240_000);
 afterEach(async () => { for (const d of devices.splice(0)) { await d.close(); await d.h.cleanup(); } });
-afterAll(async () => { sdk?.destroy(); await storage?.stop(); });
+afterAll(async () => {
+    await settleCleanup([
+        () => sdk?.destroy(),
+        () => storage?.stop(),
+    ], 's3-sql-records afterAll cleanup failed');
+});
 
 async function device(make, settings) {
     const h = await make();

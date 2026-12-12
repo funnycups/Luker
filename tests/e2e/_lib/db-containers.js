@@ -17,8 +17,20 @@
 import { GenericContainer, Wait } from 'testcontainers';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
+import { manageContainerLifecycle } from './container-lifecycle.js';
 
 const ROOT_PASSWORD = 'luker-test-root';
+
+function validateDatabaseNames(caller, databases) {
+    if (!Array.isArray(databases) || databases.length === 0) {
+        throw new TypeError(`${caller}: databases must be a non-empty array`);
+    }
+    for (const db of databases) {
+        if (typeof db !== 'string' || !/^[A-Za-z0-9_]+$/.test(db)) {
+            throw new Error(`${caller}: unsafe database name "${db}"`);
+        }
+    }
+}
 
 /**
  * @typedef {object} DbContainerHandle
@@ -34,6 +46,7 @@ const ROOT_PASSWORD = 'luker-test-root';
  *   boot. The first one is used in the returned `url`.
  * @property {number} [startupTimeoutMs]  Override the default startup
  *   wait (mysql cold-starts are slower on first pull).
+ * @property {object} [scope]  Optional managed ResourceScope for LIFO disposal.
  */
 
 /**
@@ -42,57 +55,57 @@ const ROOT_PASSWORD = 'luker-test-root';
  * @param {DbContainerOpts} opts
  * @returns {Promise<DbContainerHandle & { urlFor: (db: string) => string }>}
  */
-export async function startMysqlContainer({ databases = ['luker'], startupTimeoutMs = 180_000 } = {}) {
-    if (!Array.isArray(databases) || databases.length === 0) {
-        throw new TypeError('startMysqlContainer: databases must be a non-empty array');
-    }
+export async function startMysqlContainer({ databases = ['luker'], startupTimeoutMs = 180_000, scope } = {}) {
+    validateDatabaseNames('startMysqlContainer', databases);
     const primaryDb = databases[0];
-    const container = await new GenericContainer('mysql:8.0')
-        .withEnvironment({
-            MYSQL_ROOT_PASSWORD: ROOT_PASSWORD,
-            MYSQL_DATABASE: primaryDb,
-        })
-        .withExposedPorts(3306)
-        // The mysql:8.0 entrypoint logs the "ready for connections" line
-        // twice — first when init scripts run, then on the second listen.
-        // Anchor on the second occurrence so the pool is ready before any
-        // test query.
-        .withWaitStrategy(Wait.forLogMessage(/ready for connections.*port: 3306/, 2))
-        .withStartupTimeout(startupTimeoutMs)
-        .start();
-    const host = container.getHost();
-    const port = container.getMappedPort(3306);
-    const urlFor = (db) => `mysql://root:${encodeURIComponent(ROOT_PASSWORD)}@${host}:${port}/${encodeURIComponent(db)}`;
-    // Create the remaining databases (the first one is created by the
-    // MYSQL_DATABASE env var). We open a transient root pool against the
-    // server (no db scoped) for the CREATE DATABASE statements.
-    if (databases.length > 1) {
-        const adminPool = mysql.createPool({
-            uri: `mysql://root:${encodeURIComponent(ROOT_PASSWORD)}@${host}:${port}/`,
-            connectionLimit: 2,
-        });
-        try {
-            for (const db of databases.slice(1)) {
-                // Identifier escaping: mysql allows `IF NOT EXISTS` and
-                // backtick-quoted db names. The names come from the caller
-                // (test code), not user input, so a basic identifier-safe
-                // check is enough; reject anything outside [A-Za-z0-9_].
-                if (!/^[A-Za-z0-9_]+$/.test(db)) {
-                    throw new Error(`startMysqlContainer: unsafe database name "${db}"`);
+    return manageContainerLifecycle({
+        scope,
+        label: 'mysql:8.0 container',
+        start: () => new GenericContainer('mysql:8.0')
+            .withEnvironment({
+                MYSQL_ROOT_PASSWORD: ROOT_PASSWORD,
+                MYSQL_DATABASE: primaryDb,
+            })
+            .withExposedPorts(3306)
+            // Cover the image's VOLUME /var/lib/mysql with tmpfs so Docker
+            // never allocates an anonymous disk volume for ephemeral tests.
+            .withTmpFs({ '/var/lib/mysql': 'rw' })
+            // The mysql:8.0 entrypoint logs the "ready for connections" line
+            // twice — first when init scripts run, then on the second listen.
+            // Anchor on the second occurrence so the pool is ready before any
+            // test query.
+            .withWaitStrategy(Wait.forLogMessage(/ready for connections.*port: 3306/, 2))
+            .withStartupTimeout(startupTimeoutMs)
+            .start(),
+        init: async (container, stop) => {
+            const host = container.getHost();
+            const port = container.getMappedPort(3306);
+            const urlFor = (db) => `mysql://root:${encodeURIComponent(ROOT_PASSWORD)}@${host}:${port}/${encodeURIComponent(db)}`;
+            // Create the remaining databases (the first one is created by the
+            // MYSQL_DATABASE env var). We open a transient root pool against the
+            // server (no db scoped) for the CREATE DATABASE statements.
+            if (databases.length > 1) {
+                const adminPool = mysql.createPool({
+                    uri: `mysql://root:${encodeURIComponent(ROOT_PASSWORD)}@${host}:${port}/`,
+                    connectionLimit: 2,
+                });
+                try {
+                    for (const db of databases.slice(1)) {
+                        await adminPool.query(`CREATE DATABASE IF NOT EXISTS \`${db}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin`);
+                    }
+                } finally {
+                    await adminPool.end();
                 }
-                await adminPool.query(`CREATE DATABASE IF NOT EXISTS \`${db}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin`);
             }
-        } finally {
-            await adminPool.end();
-        }
-    }
-    return {
-        url: urlFor(primaryDb),
-        urlFor,
-        host,
-        port,
-        async stop() { await container.stop({ remove: true, removeVolumes: true }); },
-    };
+            return {
+                url: urlFor(primaryDb),
+                urlFor,
+                host,
+                port,
+                stop,
+            };
+        },
+    });
 }
 
 /**
@@ -101,53 +114,57 @@ export async function startMysqlContainer({ databases = ['luker'], startupTimeou
  * @param {DbContainerOpts} opts
  * @returns {Promise<DbContainerHandle & { urlFor: (db: string) => string }>}
  */
-export async function startPostgresContainer({ databases = ['luker'], startupTimeoutMs = 120_000 } = {}) {
-    if (!Array.isArray(databases) || databases.length === 0) {
-        throw new TypeError('startPostgresContainer: databases must be a non-empty array');
-    }
+export async function startPostgresContainer({ databases = ['luker'], startupTimeoutMs = 120_000, scope } = {}) {
+    validateDatabaseNames('startPostgresContainer', databases);
     const primaryDb = databases[0];
-    const container = await new GenericContainer('postgres:16')
-        .withEnvironment({
-            POSTGRES_PASSWORD: ROOT_PASSWORD,
-            POSTGRES_DB: primaryDb,
-        })
-        .withExposedPorts(5432)
-        // The postgres image prints "database system is ready to accept
-        // connections" twice (initdb then the actual server bind); anchor
-        // on the second so the pool query in `urlFor` doesn't race the
-        // first-boot init.
-        .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
-        .withStartupTimeout(startupTimeoutMs)
-        .start();
-    const host = container.getHost();
-    const port = container.getMappedPort(5432);
-    const urlFor = (db) => `postgresql://postgres:${encodeURIComponent(ROOT_PASSWORD)}@${host}:${port}/${encodeURIComponent(db)}`;
-    if (databases.length > 1) {
-        const adminClient = new pg.Client({ connectionString: urlFor(primaryDb) });
-        await adminClient.connect();
-        try {
-            for (const db of databases.slice(1)) {
-                if (!/^[A-Za-z0-9_]+$/.test(db)) {
-                    throw new Error(`startPostgresContainer: unsafe database name "${db}"`);
-                }
-                // CREATE DATABASE is non-transactional; emit it raw and
-                // swallow "already exists" so the helper is idempotent
-                // across test re-runs on a reused container.
+    return manageContainerLifecycle({
+        scope,
+        label: 'postgres:16 container',
+        start: () => new GenericContainer('postgres:16')
+            .withEnvironment({
+                POSTGRES_PASSWORD: ROOT_PASSWORD,
+                POSTGRES_DB: primaryDb,
+            })
+            .withExposedPorts(5432)
+            // Cover the image's VOLUME /var/lib/postgresql/data with tmpfs so
+            // Docker never allocates an anonymous disk volume for ephemeral tests.
+            .withTmpFs({ '/var/lib/postgresql/data': 'rw' })
+            // The postgres image prints "database system is ready to accept
+            // connections" twice (initdb then the actual server bind); anchor
+            // on the second so the pool query in `urlFor` doesn't race the
+            // first-boot init.
+            .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
+            .withStartupTimeout(startupTimeoutMs)
+            .start(),
+        init: async (container, stop) => {
+            const host = container.getHost();
+            const port = container.getMappedPort(5432);
+            const urlFor = (db) => `postgresql://postgres:${encodeURIComponent(ROOT_PASSWORD)}@${host}:${port}/${encodeURIComponent(db)}`;
+            if (databases.length > 1) {
+                const adminClient = new pg.Client({ connectionString: urlFor(primaryDb) });
+                await adminClient.connect();
                 try {
-                    await adminClient.query(`CREATE DATABASE "${db}"`);
-                } catch (err) {
-                    if (!/already exists/i.test(String(err?.message || ''))) throw err;
+                    for (const db of databases.slice(1)) {
+                        // CREATE DATABASE is non-transactional; emit it raw and
+                        // swallow "already exists" so the helper is idempotent
+                        // across test re-runs on a reused container.
+                        try {
+                            await adminClient.query(`CREATE DATABASE "${db}"`);
+                        } catch (err) {
+                            if (!/already exists/i.test(String(err?.message || ''))) throw err;
+                        }
+                    }
+                } finally {
+                    await adminClient.end();
                 }
             }
-        } finally {
-            await adminClient.end();
-        }
-    }
-    return {
-        url: urlFor(primaryDb),
-        urlFor,
-        host,
-        port,
-        async stop() { await container.stop({ remove: true, removeVolumes: true }); },
-    };
+            return {
+                url: urlFor(primaryDb),
+                urlFor,
+                host,
+                port,
+                stop,
+            };
+        },
+    });
 }

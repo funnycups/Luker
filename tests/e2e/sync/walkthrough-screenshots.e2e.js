@@ -99,7 +99,7 @@ async function journey(browser, resources, testInfo, name, body) {
             return { server, page, context, label };
         },
         async storage() {
-            const provider = await startRustfsContainer();
+            const provider = await startRustfsContainer({ scope: resources });
             storage.push(provider);
             const sdk = new S3Client({ endpoint: provider.endpoint, region: provider.region, forcePathStyle: true,
                 credentials: { accessKeyId: provider.accessKeyId, secretAccessKey: provider.secretAccessKey }, maxAttempts: 1 });

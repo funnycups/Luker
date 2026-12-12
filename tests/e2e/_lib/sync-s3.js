@@ -5,6 +5,7 @@ import path from 'node:path';
 import { expect } from '@playwright/test';
 import { S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { startRustfsContainer } from './s3-container.js';
+import { settleCleanup } from './container-lifecycle.js';
 import { startS3Proxy } from './s3-proxy.js';
 import { startServer } from '../../harness/server.js';
 import { backendCard, openLanSyncPanel, setSyncSchedule, userRootOf } from './sync.js';
@@ -70,14 +71,20 @@ export function s3Fixture(test) {
     let storage, scope;
     const contexts = [], proxies = [], clients = [];
 
+    test.beforeAll(async ({ workerResources }, testInfo) => {
+        const fileScope = await workerResources.scenario(testInfo.file);
+        storage = await startRustfsContainer({ scope: fileScope });
+    });
+
     test.beforeEach(({ resources }) => { scope = resources; });
-    test.beforeAll(async () => { storage = await startRustfsContainer(); });
 
     test.afterEach(async () => {
-        for (const context of contexts.splice(0)) await context.close();
-        for (const proxy of proxies.splice(0)) await proxy.close();
-        for (const client of clients.splice(0)) client.destroy();
         scope = null;
+        await settleCleanup([
+            ...contexts.splice(0).map(context => () => context.close()),
+            ...proxies.splice(0).map(proxy => () => proxy.close()),
+            ...clients.splice(0).map(client => () => client.destroy()),
+        ], 'S3 fixture afterEach cleanup failed');
     });
 
     test.afterAll(async () => { await storage?.stop(); });

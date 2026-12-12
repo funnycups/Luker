@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { startRustfsContainer } from '../../e2e/_lib/s3-container.js';
+import { settleCleanup } from '../../e2e/_lib/container-lifecycle.js';
 import { startS3Proxy } from '../../e2e/_lib/s3-proxy.js';
 import { prepareS3Backend, prepareS3Unlock } from '../../../src/sync/backends/s3/setup.js';
 import { createS3Client } from '../../../src/sync/backends/s3/client.js';
@@ -44,7 +45,13 @@ beforeAll(async () => {
     base = { accessKeyId: storage.accessKeyId, secretAccessKey: storage.secretAccessKey, endpoint: proxy.endpoint, bucket, region: storage.region, forcePathStyle: true };
 }, 240_000);
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
-afterAll(async () => { await proxy?.close(); admin?.destroy(); await storage?.stop(); });
+afterAll(async () => {
+    await settleCleanup([
+        () => proxy?.close(),
+        () => admin?.destroy(),
+        () => storage?.stop(),
+    ], 's3-setup-preparation afterAll cleanup failed');
+});
 
 test('Add probes real conditional writes then initializes canonical keyinfo without persisting phrase', async () => {
     const o = owner(), submitted = input();

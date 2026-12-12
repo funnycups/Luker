@@ -6,6 +6,7 @@ import path from 'node:path';
 import git from 'isomorphic-git';
 import { S3Client, CreateBucketCommand, GetObjectCommand, DeleteObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { startRustfsContainer } from '../_lib/s3-container.js';
+import { settleCleanup } from '../_lib/container-lifecycle.js';
 import { startS3Proxy } from '../_lib/s3-proxy.js';
 import { awaitMainUI, reloadAndAwait } from '../_lib/page.js';
 import { createWorldBook, selectWorldBook, addWorldEntry } from '../_lib/ui-worldinfo.js';
@@ -20,27 +21,23 @@ import {
 import { accountWindow, answerWindowConfirm, formError, openUserSettingsDrawer, pageHead, windowConfirm, windowToast } from '../_lib/account-window.js';
 
 let fileScope;
-
-test.beforeAll(async ({ workerResources }, testInfo) => {
-    fileScope = await workerResources.scenario(testInfo.file);
-});
-
 let storage;
 let servers = [];
 let contexts = [];
 let proxies = [];
 
-test.beforeAll(async () => { storage = await startRustfsContainer(); });
-
-test.afterEach(async () => {
-    for (const context of contexts) await context.close();
-    contexts = [];
-    servers = [];
-    for (const proxy of proxies) await proxy.close();
-    proxies = [];
+test.beforeAll(async ({ workerResources }, testInfo) => {
+    fileScope = await workerResources.scenario(testInfo.file);
+    storage = await startRustfsContainer({ scope: fileScope });
 });
 
-test.afterAll(async () => { await storage?.stop(); });
+test.afterEach(async () => {
+    servers = [];
+    await settleCleanup([
+        ...contexts.splice(0).map(context => () => context.close()),
+        ...proxies.splice(0).map(proxy => () => proxy.close()),
+    ], 'Unified sync panel afterEach cleanup failed');
+});
 
 async function device(browser, name, extraEnv = {}) {
     const server = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: `unified-${name}-${randomBytes(4).toString('hex')}`, extraEnv });

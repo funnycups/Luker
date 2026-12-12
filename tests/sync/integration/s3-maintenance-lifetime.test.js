@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import git from 'isomorphic-git';
 import { S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { startRustfsContainer } from '../../e2e/_lib/s3-container.js';
+import { settleCleanup } from '../../e2e/_lib/container-lifecycle.js';
 import { startS3Proxy } from '../../e2e/_lib/s3-proxy.js';
 import { startLanDevice } from '../_lib/lan-devices.js';
 import { until } from '../_lib/until.js';
@@ -58,7 +59,14 @@ afterEach(async () => {
     for (const gate of gates.splice(0)) gate.release();
     for (const d of devices.splice(0)) await d.close();
 });
-afterAll(async () => { await proxy?.close(); await replacementProxy?.close(); admin?.destroy(); await storage?.stop(); });
+afterAll(async () => {
+    await settleCleanup([
+        () => proxy?.close(),
+        () => replacementProxy?.close(),
+        () => admin?.destroy(),
+        () => storage?.stop(),
+    ], 's3-maintenance-lifetime afterAll cleanup failed');
+});
 
 test.each(['GET', 'PUT'])('category acknowledgement drains an admitted %s and subsequent drives never apply the disabled selection', async method => {
     const source = await device(); source.write('worlds/remote.json', 'initial'); expect(await source.run()).toMatchObject({ ok: true });
