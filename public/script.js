@@ -127,6 +127,7 @@ import {
     setOpenAIMessageExamples,
     setOpenAIMessages,
     setupChatCompletionPromptManager,
+    prepareOpenAIPresetSettings,
     prepareOpenAIMessages,
     sendOpenAIRequest,
     isLastOpenAIReplyPersistedByServer,
@@ -6064,7 +6065,7 @@ export function getStoppingStrings(isImpersonate, isContinue, api = main_api) {
  * @param {GenerateQuietPromptParams} params Parameters for the quiet prompt generation
  * @returns {Promise<string>} Generated text. If using structured output, will contain a serialized JSON object.
  */
-export async function generateQuietPrompt({ quietPrompt = '', quietToLoud = false, skipWIAN = false, quietImage = null, quietName = null, responseLength = null, forceChId = null, jsonSchema = null, removeReasoning = true, trimToSentence = false } = {}) {
+export async function generateQuietPrompt({ quietPrompt = '', quietToLoud = false, skipWIAN = false, quietImage = null, quietName = null, responseLength = null, forceChId = null, jsonSchema = null, removeReasoning = true, trimToSentence = false, llmPresetName = '', llmPresetOverride = null } = {}) {
     if (arguments.length > 0 && typeof arguments[0] !== 'object') {
         console.trace('generateQuietPrompt called with positional arguments. Please use an object instead.');
         [quietPrompt, quietToLoud, skipWIAN, quietImage, quietName, responseLength, forceChId, jsonSchema] = arguments;
@@ -6083,6 +6084,8 @@ export async function generateQuietPrompt({ quietPrompt = '', quietToLoud = fals
             quietName: quietName ?? null,
             force_chid: forceChId ?? null,
             jsonSchema: jsonSchema ?? null,
+            ...(llmPresetName ? { llmPresetName } : {}),
+            ...(llmPresetOverride && typeof llmPresetOverride === 'object' ? { llmPresetOverride } : {}),
         };
         if (responseLengthCustomized) {
             TempResponseLength.save(main_api, responseLength);
@@ -6606,11 +6609,12 @@ export function parseMesExamples(examplesStr, isInstruct, { substitute = substit
     return splitExamples;
 }
 
-export function isStreamingEnabled() {
+export function isStreamingEnabled(openAiSettings = oai_settings) {
+    const activeOai = openAiSettings || oai_settings;
     return (
         (main_api == 'openai' &&
-            oai_settings.stream_openai &&
-            !(oai_settings.chat_completion_source == chat_completion_sources.OPENAI && ['o1-2024-12-17', 'o1'].includes(oai_settings.openai_model))
+            activeOai.stream_openai &&
+            !(activeOai.chat_completion_source == chat_completion_sources.OPENAI && ['o1-2024-12-17', 'o1'].includes(activeOai.openai_model))
         )
         || (main_api == 'kobold' && kai_settings.streaming_kobold && kai_flags.can_use_streaming)
         || (main_api == 'novel' && nai_settings.streaming_novel)
@@ -7706,6 +7710,8 @@ function removeLastMessage() {
  * @property {string} [quietName] Name to use for the quiet prompt (defaults to "System:")
  * @property {number} [depth] Recursion depth for the generation. Used to prevent infinite loops in tool calls.
  * @property {JsonSchema} [jsonSchema] JSON schema to use for the structured generation. Usually requires a special instruction.
+ * @property {string} [llmPresetName] Optional per-generation Chat Completion preset name (or built-in ref) applied read-only without mutating global settings.
+ * @property {object | null} [llmPresetOverride] Optional per-generation inline Chat Completion preset body applied read-only without mutating global settings.
  */
 
 function normalizeGenerationTrigger(type) {
@@ -7899,7 +7905,7 @@ export async function Generate(type, options = {}, dryRun = false) {
     return await generateInternal(type, options, dryRun);
 }
 
-async function generateInternal(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0 } = {}, dryRun = false) {
+async function generateInternal(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0, llmPresetName = '', llmPresetOverride = null } = {}, dryRun = false) {
     console.log('Generate entered');
     const genEpoch = getChatTransitionEpoch();
     // A quiet generation started while another generation is in flight
@@ -7922,7 +7928,18 @@ async function generateInternal(type, { automatic_trigger, force_name2, quiet_pr
     }
     generation_started = initialOwnership.generationStarted;
     setActiveWorldInfoPromptSnapshot();
-    const generationEventParams = { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage };
+    const generationEventParams = {
+        automatic_trigger,
+        force_name2,
+        quiet_prompt,
+        quietToLoud,
+        skipWIAN,
+        force_chid,
+        signal,
+        quietImage,
+        llmPresetName,
+        llmPresetOverride,
+    };
 
     // Prevent generation from shallow characters
     await unshallowCharacter(this_chid);
@@ -8020,6 +8037,30 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
     if (isStaleEpoch()) {
         return Promise.resolve();
     }
+
+    const effectiveLlmPresetName = typeof generationEventParams.llmPresetName === 'string'
+        ? generationEventParams.llmPresetName
+        : '';
+    const effectiveLlmPresetOverride = generationEventParams.llmPresetOverride
+        && typeof generationEventParams.llmPresetOverride === 'object'
+        && !Array.isArray(generationEventParams.llmPresetOverride)
+        ? generationEventParams.llmPresetOverride
+        : null;
+    const openAiPromptPreset = main_api === 'openai' && (effectiveLlmPresetOverride || effectiveLlmPresetName)
+        ? await prepareOpenAIPresetSettings({
+            llmPresetName: effectiveLlmPresetName,
+            llmPresetOverride: effectiveLlmPresetOverride,
+            signal: generationAbortController?.signal,
+        })
+        : { settings: oai_settings, hasOverride: false, presetName: '' };
+    if (isStaleEpoch()) {
+        return Promise.resolve();
+    }
+    const effectiveOaiSettings = openAiPromptPreset.settings;
+    const presetForwardOptions = {
+        ...(effectiveLlmPresetName ? { llmPresetName: effectiveLlmPresetName } : {}),
+        ...(effectiveLlmPresetOverride ? { llmPresetOverride: effectiveLlmPresetOverride } : {}),
+    };
 
     // Compatibility bridge for scripts that rewrite #send_textarea during GENERATION_AFTER_COMMANDS.
     // v1.4.0 snapshots textarea early to protect IME input; if a listener intentionally rewrites the
@@ -8144,7 +8185,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
     if (selected_group && !is_group_generating) {
         if (!dryRun) {
             // Returns the promise that generateGroupWrapper returns; resolves when generation is done
-            return await generateGroupWrapper(false, type, { quiet_prompt, force_chid, signal: generationAbortController.signal, quietImage, jsonSchema });
+            return await generateGroupWrapper(false, type, { quiet_prompt, force_chid, signal: generationAbortController.signal, quietImage, jsonSchema, ...presetForwardOptions });
         }
 
         const characterIndexMap = new Map(characters.map((char, index) => [char.avatar, index]));
@@ -8270,9 +8311,9 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         } else {
             await sendMessageAsUser(textareaText, messageBias);
         }
-    } else if (textareaText == '' && !automatic_trigger && !dryRun && [undefined, 'normal'].includes(type) && main_api == 'openai' && oai_settings.send_if_empty.trim().length > 0 && !depth) {
+    } else if (textareaText == '' && !automatic_trigger && !dryRun && [undefined, 'normal'].includes(type) && main_api == 'openai' && effectiveOaiSettings.send_if_empty.trim().length > 0 && !depth) {
         // Use send_if_empty if set and the user message is empty. Only when sending messages normally
-        await sendMessageAsUser(oai_settings.send_if_empty.trim(), messageBias);
+        await sendMessageAsUser(effectiveOaiSettings.send_if_empty.trim(), messageBias);
     }
 
     let {
@@ -8944,7 +8985,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
     let oaiMessageExamples = [];
 
     if (main_api === 'openai') {
-        oaiMessages = setOpenAIMessages(coreChat);
+        oaiMessages = setOpenAIMessages(coreChat, { settings: effectiveOaiSettings });
         oaiMessageExamples = setOpenAIMessageExamples(mesExamplesArray);
     }
 
@@ -9090,8 +9131,8 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
         // Coping mechanism for OAI spacing (skip on Claude pause_turn continuation
         // so server-tool turns with empty initial text do not gain a stray prefix).
         if (main_api === 'openai' && !isPauseTurnContinue && !cyclePrompt.endsWith(' ')) {
-            cyclePrompt += oai_settings.continue_postfix;
-            continue_mag += oai_settings.continue_postfix;
+            cyclePrompt += effectiveOaiSettings.continue_postfix;
+            continue_mag += effectiveOaiSettings.continue_postfix;
         }
     }
 
@@ -9409,6 +9450,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                     jailbreakPromptOverride: jailbreak,
                     messages: oaiMessages,
                     messageExamples: oaiMessageExamples,
+                    presetSettings: openAiPromptPreset.hasOverride ? effectiveOaiSettings : null,
                 }, dryRun);
             } catch (error) {
                 if (!dryRun && !isStaleEpoch()) {
@@ -9495,7 +9537,9 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             instruction: main_api !== 'openai' && power_user.sysprompt.enabled ? substituteParams(power_user.prefer_character_prompt && system ? system : power_user.sysprompt.content) : '',
             userPersona: (power_user.persona_description_position == persona_description_positions.IN_PROMPT ? (persona || '') : ''),
             tokenizer: getFriendlyTokenizerName(main_api).tokenizerName || '',
-            presetName: getPresetManager()?.getSelectedPresetName() || '',
+            presetName: (openAiPromptPreset.hasOverride && openAiPromptPreset.presetName)
+                ? openAiPromptPreset.presetName
+                : (getPresetManager()?.getSelectedPresetName() || ''),
             messagesCount: main_api !== 'openai' ? mesSend.length : oaiMessages.length,
             examplesCount: main_api !== 'openai' ? (pinExmString ? mesExamplesArray.length : count_exm_add) : oaiMessageExamples.length,
         };
@@ -9597,7 +9641,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
             }
         }
 
-        if (isStreamingEnabled() && type !== 'quiet') {
+        if (isStreamingEnabled(effectiveOaiSettings) && type !== 'quiet') {
             continue_mag = promptReasoning.removePrefix(continue_mag);
             const streamProcessor = new StreamingProcessor(type, force_name2, generation_started, continue_mag, promptReasoning);
             streamingProcessor = streamProcessor;
@@ -9612,7 +9656,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                     streamProcessor.firstMessageText = '';
                 }
 
-                streamProcessor.generator = await sendStreamingRequest(type, generate_data, { jsonSchema });
+                streamProcessor.generator = await sendStreamingRequest(type, generate_data, { jsonSchema, ...presetForwardOptions });
                 if (isStaleEpoch() || streamProcessor.isStaleEpoch()) {
                     return Object.defineProperties(new String(''), {
                         'messageChunk': { value: '' },
@@ -9707,7 +9751,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                                 'fromStream': { value: true },
                             });
                         }
-                        return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth }, dryRun);
+                        return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth, ...presetForwardOptions }, dryRun);
                     }
                 }
 
@@ -9764,7 +9808,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                                 'fromStream': { value: true },
                             });
                         }
-                        return Generate('continue', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth: depth + 1 }, dryRun);
+                        return Generate('continue', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth: depth + 1, ...presetForwardOptions }, dryRun);
                     }
                     await streamProcessor.onFinishStreaming(streamProcessor.messageId, getMessage);
                     clearStreamingProcessorIfOwned();
@@ -9786,7 +9830,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                 clearStreamingProcessorIfOwned();
             }
         } else {
-            return await sendGenerationRequest(type, generate_data, { jsonSchema }, generationAbortController.signal);
+            return await sendGenerationRequest(type, generate_data, { jsonSchema, ...presetForwardOptions }, generationAbortController.signal);
         }
     }
 
@@ -9948,7 +9992,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                     }
                     return;
                 }
-                return Generate('continue', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth: depth + 1 }, dryRun);
+                return Generate('continue', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth: depth + 1, ...presetForwardOptions }, dryRun);
             }
         }
 
@@ -9978,7 +10022,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
                 if (isStaleEpoch()) {
                     return;
                 }
-                return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth }, dryRun);
+                return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth, ...presetForwardOptions }, dryRun);
             }
         }
 
@@ -10779,6 +10823,7 @@ function setInContextMessages(msgInContextCount, type) {
  * @typedef {object} AdditionalRequestOptions
  * @property {JsonSchema} [jsonSchema]
  * @property {string} [llmPresetName]
+ * @property {object | null} [llmPresetOverride]
  * @property {string} [apiPresetName] Connection profile name; resolved internally to the corresponding connection settings override.
  * @property {object} [apiSettingsOverride]
  */

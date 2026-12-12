@@ -564,6 +564,31 @@ class PromptManager {
 
 
     /**
+     * Create an ephemeral, DOM-free PromptManager bound to an isolated
+     * serviceSettings snapshot for a single prompt assembly pass.
+     * Never registers DOM/event listeners, never renders, and never persists.
+     *
+     * @param {object} serviceSettings Isolated settings snapshot
+     * @param {object} [options]
+     * @param {import('./openai.js').TokenHandler | null} [options.tokenHandler] Dedicated token handler so global UI counts remain untouched
+     * @returns {PromptManager}
+     */
+    createEphemeralForSettings(serviceSettings, { tokenHandler = null } = {}) {
+        const scoped = new PromptManager();
+        scoped.configuration = {
+            ...this.configuration,
+            ...(this.configuration?.promptOrder ? { promptOrder: { ...this.configuration.promptOrder } } : {}),
+            ...(this.configuration?.defaultPrompts ? { defaultPrompts: { ...this.configuration.defaultPrompts } } : {}),
+            ...(Array.isArray(this.configuration?.toggleDisabled) ? { toggleDisabled: [...this.configuration.toggleDisabled] } : {}),
+        };
+        scoped.tokenHandler = tokenHandler || new TokenHandler(() => { throw new Error('Token handler not set'); });
+        scoped.serviceSettings = serviceSettings;
+        scoped.activeCharacter = this.activeCharacter;
+        scoped.sanitizeServiceSettings();
+        return scoped;
+    }
+
+    /**
      * Initializes the PromptManager with provided configuration and service settings.
      *
      * Sets up various handlers for user interactions, event listeners and initial rendering of prompts.

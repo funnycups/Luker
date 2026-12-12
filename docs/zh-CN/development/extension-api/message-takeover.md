@@ -79,6 +79,25 @@ type DispatchEventData = {
 
 `isStreamingEnabled` 是用户**会话级**的偏好，来自 `isStreamingEnabled()`（即决定主 LLM 路径走 `sendStreamingRequest` 还是 `sendOpenAIRequest` 的那同一个 flag）。插件自行驱动 LLM 调用时，如果需要决定"是否实时渲染 token"，应尊重这个值——开了就走 `generateTaskStream`，关了就走 `generateTask`。底层传输（SSE / 一次性 POST）由 `generateTask` 根据命名预设的 `stream_openai` 单独决定，跟这个信号独立。
 
+### 单次只读预设覆盖
+
+如果接管插件需要消费内核组装好的 `eventData.generateData.prompt`，但希望排除用户当前激活预设中的提示词条目与排序，可以在 `GENERATION_AFTER_COMMANDS` 回调中为 `params` 设置 `llmPresetOverride` 或 `llmPresetName`：
+
+```js
+context.eventSource.on(context.eventTypes.GENERATION_AFTER_COMMANDS, (type, params, dryRun) => {
+    if (dryRun || !params || typeof params !== 'object') return;
+    if (!shouldTakeoverType(type)) return;
+    params.llmPresetOverride = MY_CLEAN_PRESET_BODY; // 或 params.llmPresetName = 'luker:builtin:agent-director'
+});
+```
+
+核心 `Generate()` 仅在当前回合使用隔离的只读设置副本与临时无头 `PromptManager` 完成消息组装：
+
+- 全局 `oai_settings`、`#settings_preset_openai` 选中项以及界面中的 `PromptManager` 保持原样，用户当前预设的未保存编辑不受影响。
+- 不触发 `OAI_PRESET_CHANGED_BEFORE`、`OAI_PRESET_CHANGED_AFTER`、`PRESET_CHANGED` 事件，也不执行设置写盘。
+- 预设体中的连接与模型字段会被忽略，当前激活连接保持不变。
+- 同时传入 `llmPresetOverride` 与 `llmPresetName` 时，`llmPresetOverride` 优先。
+
 ## 三种终态
 
 句柄会进入三种终态之一，每种触发不同的内核清理 pipeline。选对终态很关键 —— 内核对每种终态跑的下游工作不同，选错了（比如用户点停止时调 `commit()`）会和下一回合产生 race condition。

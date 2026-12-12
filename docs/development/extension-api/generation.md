@@ -547,6 +547,7 @@ The first argument `'quiet'` means this is a background request that won't appea
 | Parameter | Purpose |
 |-----------|---------|
 | `llmPresetName` | Load a chat completion preset to override **generation parameters** (temperature, top_p, frequency_penalty, max_tokens, etc.). Accepts a user preset name, a built-in ref (`context.presets.builtins.REFS.*`), or `context.presets.builtins.CURRENT_PRESET_SENTINEL`. Does not affect connection fields. |
+| `llmPresetOverride` | Inline chat completion preset body object applied read-only for this request. Takes precedence over `llmPresetName`; connection fields are ignored. |
 | `apiPresetName` | Connection profile name. Resolved internally. If both this and `apiSettingsOverride` are provided, the explicit override wins. |
 | `apiSettingsOverride` | Directly override connection settings with an object (typically from `connectionProfiles.resolve`). Takes precedence over `apiPresetName`. |
 | `requestScope` | Set to `'extension_internal'` to skip main chat CHAT_COMPLETION hooks. |
@@ -613,6 +614,8 @@ generateQuietPrompt(params: {
     jsonSchema?: object | null,
     removeReasoning?: boolean,
     trimToSentence?: boolean,
+    llmPresetName?: string,
+    llmPresetOverride?: object | null,
 }): Promise<string>
 ```
 
@@ -630,6 +633,10 @@ Runs a "quiet" generation that reuses the live chat context (history, persona, w
 | `jsonSchema` | Structured-output schema; result becomes serialized JSON |
 | `removeReasoning` | Strip reasoning block per current template |
 | `trimToSentence` | Clip to last full sentence |
+| `llmPresetName` | Per-call read-only Chat Completion preset name or built-in ref applied to prompt assembly and dispatch without changing global settings |
+| `llmPresetOverride` | Per-call inline Chat Completion preset body applied read-only without changing global settings; takes precedence over `llmPresetName` |
+
+`context.generate(type, options, dryRun)` accepts the same `llmPresetName` and `llmPresetOverride` fields on `options`, and `GENERATION_AFTER_COMMANDS` listeners can assign them on the `params` object for the current turn. Both paths leave global `oai_settings`, `#settings_preset_openai`, and preset-change events untouched.
 
 ### generateRaw vs generateQuietPrompt
 

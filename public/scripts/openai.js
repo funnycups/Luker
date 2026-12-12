@@ -180,6 +180,12 @@ import {
 } from './character/presets.js';
 import { getContext } from './st-context.js';
 import { shapeChatMessagePayload } from './chat-message-shape.js';
+import {
+    applyConnectionFieldsToSettingsSnapshot,
+    applyPresetFieldsToSettingsSnapshot,
+    buildScopedOpenAISettings,
+    normalizeGenerationPresetOverrideOptions,
+} from './lib/openai-prompt-override.js';
 
 export {
     openai_messages_count,
@@ -188,6 +194,7 @@ export {
     setOpenAIMessages,
     setOpenAIMessageExamples,
     setupChatCompletionPromptManager,
+    prepareOpenAIPresetSettings,
     sendOpenAIRequest,
     isLastOpenAIReplyPersistedByServer,
     getLastOpenAIGenerationId,
@@ -725,12 +732,27 @@ const connectionProfileOnlyPresetKeys = new Set([
     'custom_include_headers',
 ]);
 
-const settingsKeyToPresetKey = Object.entries(settingsToUpdate).reduce((acc, [presetKey, [, settingsKey]]) => {
-    if (!acc[settingsKey]) {
-        acc[settingsKey] = presetKey;
+async function ensureOpenAIPresetReady(llmPresetName, { signal } = {}) {
+    const requestedName = isCurrentPresetSentinel(llmPresetName)
+        ? ''
+        : String(llmPresetName || '').trim();
+    if (!requestedName) {
+        return '';
     }
-    return acc;
-}, {});
+    if (isAnyBuiltinPresetRefSyntax(requestedName)) {
+        await ensureBuiltinPresetLoaded(requestedName, { signal });
+        return requestedName;
+    }
+    const canonicalName = resolveExistingOpenAIPresetName(requestedName);
+    if (canonicalName) {
+        const presetIndex = openai_setting_names?.[canonicalName];
+        const presetBody = Number.isInteger(presetIndex) ? peekPresetSlot(openai_settings, presetIndex) : null;
+        if (!presetBody || typeof presetBody !== 'object') {
+            await ensureOpenAIPresetHydrated(canonicalName, { signal });
+        }
+    }
+    return requestedName;
+}
 
 function getOpenAIPresetByName(presetName) {
     if (isCurrentPresetSentinel(presetName)) {
@@ -758,53 +780,56 @@ function getOpenAIPresetByName(presetName) {
     return presetSource;
 }
 
-function applyOpenAIPresetToSettings(settings, presetSource, {
-    includeConnectionFields = false,
-    includeGenerationFields = true,
-} = {}) {
-    if (!presetSource || typeof presetSource !== 'object') {
-        return;
-    }
-
-    for (const [presetKey, value] of Object.entries(presetSource)) {
-        if (isConnectionProfileOnlyPresetField(presetKey)) {
-            continue;
-        }
-        const settingToUpdate = settingsToUpdate[presetKey];
-        if (!settingToUpdate) {
-            continue;
-        }
-        const isConnection = isOpenAIConnectionPresetField(presetKey);
-        if (isConnection && !includeConnectionFields) {
-            continue;
-        }
-        if (!isConnection && !includeGenerationFields) {
-            continue;
-        }
-        const [, settingsKey] = settingToUpdate;
-        settings[settingsKey] = structuredClone(value);
-    }
-}
-
-function applyOpenAIConnectionSettingsOverride(settings, overrides) {
-    if (!overrides || typeof overrides !== 'object') {
-        return;
-    }
-
-    for (const [rawKey, rawValue] of Object.entries(overrides)) {
-        const presetKey = settingsToUpdate[rawKey]
-            ? rawKey
-            : settingsKeyToPresetKey[rawKey];
-        if (!presetKey || !isOpenAIConnectionPresetField(presetKey)) {
-            continue;
-        }
-        const [, settingsKey] = settingsToUpdate[presetKey];
-        settings[settingsKey] = structuredClone(rawValue);
-    }
-}
-
 function isConnectionProfileOnlyPresetField(presetKey) {
     return connectionProfileOnlyPresetKeys.has(String(presetKey || '').trim());
+}
+
+/**
+ * Prepare an isolated read-only OpenAI settings snapshot for a single prompt
+ * assembly / generation pass without mutating global `oai_settings`, UI state,
+ * or emitting preset change events.
+ *
+ * @param {object} [options]
+ * @param {string} [options.llmPresetName] Named or built-in preset reference
+ * @param {object|null} [options.llmPresetOverride] Inline preset body (takes precedence over `llmPresetName`)
+ * @param {AbortSignal} [options.signal] Optional abort signal for lazy preset hydration
+ * @returns {Promise<{ settings: object, hasOverride: boolean, presetName: string }>}
+ */
+async function prepareOpenAIPresetSettings({
+    llmPresetName = '',
+    llmPresetOverride = null,
+    signal = undefined,
+} = {}) {
+    const normalized = normalizeGenerationPresetOverrideOptions({ llmPresetName, llmPresetOverride });
+    if (!normalized.hasOverride) {
+        return { settings: oai_settings, hasOverride: false, presetName: '' };
+    }
+
+    if (normalized.llmPresetOverride) {
+        const scoped = buildScopedOpenAISettings({
+            baseSettings: oai_settings,
+            llmPresetOverride: normalized.llmPresetOverride,
+            migratePreset: migrateChatCompletionSettings,
+        });
+        return {
+            settings: scoped.settings,
+            hasOverride: scoped.hasOverride,
+            presetName: '',
+        };
+    }
+
+    const requestedName = await ensureOpenAIPresetReady(normalized.llmPresetName, { signal });
+    const resolvedNamedPreset = getOpenAIPresetByName(requestedName);
+    const scoped = buildScopedOpenAISettings({
+        baseSettings: oai_settings,
+        resolvedNamedPreset,
+        migratePreset: migrateChatCompletionSettings,
+    });
+    return {
+        settings: scoped.settings,
+        hasOverride: scoped.hasOverride,
+        presetName: scoped.hasOverride ? requestedName : '',
+    };
 }
 
 /**
@@ -812,31 +837,47 @@ function isConnectionProfileOnlyPresetField(presetKey) {
  * a connection profile resolved from `apiPresetName`, and a direct `apiSettingsOverride`
  * on top of the live `oai_settings`. Both `apiPresetName` and `apiSettingsOverride`
  * are connection-side; if both are passed, `apiSettingsOverride` wins (applied last).
+ * When `llmPresetOverride` is passed, it takes precedence over `llmPresetName`.
  *
  * @param {object} [options]
  * @param {string} [options.llmPresetName] Chat completion preset name — generation parameters only.
+ * @param {object|null} [options.llmPresetOverride] Inline chat completion preset body — generation parameters only.
  * @param {string} [options.apiPresetName] Connection profile name. Resolved internally via `resolveChatCompletionRequestProfile`; the resulting connection-field override is applied to the request.
  * @param {object|null} [options.apiSettingsOverride] Connection fields override, typically pre-resolved from `connectionProfiles.resolve(...).apiSettingsOverride`. Takes precedence over `apiPresetName` when both are provided.
  * @returns {object} The merged settings used to build a single request.
  */
-function getSettingsForRequest({ llmPresetName = '', apiPresetName = '', apiSettingsOverride = null } = {}) {
+function getSettingsForRequest({ llmPresetName = '', llmPresetOverride = null, apiPresetName = '', apiSettingsOverride = null } = {}) {
     const settings = structuredClone(oai_settings);
+    const normalized = normalizeGenerationPresetOverrideOptions({ llmPresetName, llmPresetOverride });
 
-    const llmPreset = getOpenAIPresetByName(llmPresetName);
-    applyOpenAIPresetToSettings(settings, llmPreset, {
-        includeConnectionFields: false,
-        includeGenerationFields: true,
-    });
+    if (normalized.llmPresetOverride) {
+        const presetClone = structuredClone(normalized.llmPresetOverride);
+        migrateChatCompletionSettings(presetClone);
+        applyPresetFieldsToSettingsSnapshot(settings, presetClone, {
+            includeConnectionFields: false,
+            includeGenerationFields: true,
+        });
+    } else if (normalized.llmPresetName) {
+        const llmPreset = getOpenAIPresetByName(normalized.llmPresetName);
+        if (llmPreset) {
+            const presetClone = structuredClone(llmPreset);
+            migrateChatCompletionSettings(presetClone);
+            applyPresetFieldsToSettingsSnapshot(settings, presetClone, {
+                includeConnectionFields: false,
+                includeGenerationFields: true,
+            });
+        }
+    }
 
     if (apiPresetName) {
         const resolved = resolveChatCompletionRequestProfile({
             profileName: apiPresetName,
             defaultSource: settings.chat_completion_source,
         });
-        applyOpenAIConnectionSettingsOverride(settings, resolved?.apiSettingsOverride);
+        applyConnectionFieldsToSettingsSnapshot(settings, resolved?.apiSettingsOverride);
     }
 
-    applyOpenAIConnectionSettingsOverride(settings, apiSettingsOverride);
+    applyConnectionFieldsToSettingsSnapshot(settings, apiSettingsOverride);
     return settings;
 }
 
@@ -1016,15 +1057,17 @@ async function validateReverseProxy() {
 /**
  * Formats chat messages into chat completion messages.
  * @param {ChatMessage[]} chat - Array containing all messages.
+ * @param {object} [options]
+ * @param {object} [options.settings=oai_settings] Scoped OpenAI settings snapshot to read formatting flags from.
  * @returns {object[]} - Array containing all messages formatted for chat completion.
  */
-function setOpenAIMessages(chat) {
+function setOpenAIMessages(chat, { settings = oai_settings } = {}) {
     let j = 0;
     // clean openai msgs
     const messages = [];
     // Get current API and model for thought signature validation
-    const currentApi = oai_settings.chat_completion_source;
-    const currentModel = getChatCompletionModel();
+    const currentApi = settings.chat_completion_source;
+    const currentModel = getChatCompletionModel(settings);
 
     for (let i = chat.length - 1; i >= 0; i--) {
         let role = chat[j].is_user ? 'user' : 'assistant';
@@ -1044,7 +1087,7 @@ function setOpenAIMessages(chat) {
 
         // for groups or sendas command - prepend a character's name
         const contentBeforeNamePrefix = content;
-        switch (oai_settings.names_behavior) {
+        switch (settings.names_behavior) {
             case character_names_behavior.NONE:
                 break;
             case character_names_behavior.DEFAULT:
@@ -1435,7 +1478,7 @@ async function populationInjectionPrompts(prompts, messages) {
  * @param type
  * @param cyclePrompt
  */
-async function populateChatHistory(messages, prompts, chatCompletion, type = null, cyclePrompt = null, pauseTurnResume = false, dryRun = false) {
+async function populateChatHistory(messages, prompts, chatCompletion, type = null, cyclePrompt = null, pauseTurnResume = false, dryRun = false, { settings = oai_settings, pm = promptManager } = {}) {
     if (!prompts.has('chatHistory')) {
         return;
     }
@@ -1443,7 +1486,7 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
     chatCompletion.add(new MessageCollection('chatHistory'), prompts.index('chatHistory'));
 
     // Reserve budget for new chat message
-    const newChat = selected_group ? oai_settings.new_group_chat_prompt : oai_settings.new_chat_prompt;
+    const newChat = selected_group ? settings.new_group_chat_prompt : settings.new_chat_prompt;
     const newChatMessage = await Message.createAsync('system', substituteParams(newChat), 'newMainChat');
     chatCompletion.reserveBudget(newChatMessage);
 
@@ -1459,14 +1502,14 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
     const lastNonInjectedMessage = messages.findLast(x => !x.injected);
     const isClaudePauseTurnResume = Boolean(pauseTurnResume)
         || (type === 'continue'
-            && oai_settings.chat_completion_source === chat_completion_sources.CLAUDE
+            && settings.chat_completion_source === chat_completion_sources.CLAUDE
             && isClaudePauseTurnMessage(lastNonInjectedMessage));
     let continueMessageCollection = null;
-    if (type === 'continue' && cyclePrompt && !oai_settings.continue_prefill && !isClaudePauseTurnResume) {
+    if (type === 'continue' && cyclePrompt && !settings.continue_prefill && !isClaudePauseTurnResume) {
         const promptObject = {
             identifier: 'continueNudge',
             role: 'system',
-            content: substituteParamsExtended(oai_settings.continue_nudge_prompt, { lastChatMessage: String(cyclePrompt).trim() }),
+            content: substituteParamsExtended(settings.continue_nudge_prompt, { lastChatMessage: String(cyclePrompt).trim() }),
             system_prompt: true,
         };
         continueMessageCollection = new MessageCollection('continueNudge');
@@ -1474,7 +1517,7 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
         if (continueMessageIndex >= 0) {
             const continueMessage = messages.splice(continueMessageIndex, 1)[0];
             const prompt = new Prompt(continueMessage);
-            const chatMessage = await Message.fromPromptAsync(promptManager.preparePrompt(prompt));
+            const chatMessage = await Message.fromPromptAsync(pm.preparePrompt(prompt));
             if (typeof continueMessage.reasoning === 'string' && continueMessage.reasoning.length > 0) {
                 chatMessage.reasoning = continueMessage.reasoning;
             }
@@ -1496,26 +1539,26 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
             continueMessageCollection.add(chatMessage);
         }
         const continueNudgePrompt = new Prompt(promptObject);
-        const preparedNudgePrompt = promptManager.preparePrompt(continueNudgePrompt);
+        const preparedNudgePrompt = pm.preparePrompt(continueNudgePrompt);
         const continueNudgeMessage = await Message.fromPromptAsync(preparedNudgePrompt);
         continueMessageCollection.add(continueNudgeMessage);
         chatCompletion.reserveBudget(continueMessageCollection);
     }
 
     const lastChatPrompt = messages[messages.length - 1];
-    const message = await Message.createAsync('user', oai_settings.send_if_empty, 'emptyUserMessageReplacement');
-    if (!isClaudePauseTurnResume && lastChatPrompt && lastChatPrompt.role === 'assistant' && oai_settings.send_if_empty && chatCompletion.canAfford(message)) {
+    const message = await Message.createAsync('user', settings.send_if_empty, 'emptyUserMessageReplacement');
+    if (!isClaudePauseTurnResume && lastChatPrompt && lastChatPrompt.role === 'assistant' && settings.send_if_empty && chatCompletion.canAfford(message)) {
         chatCompletion.insert(message, 'chatHistory');
     }
 
-    const imageInlining = isImageInliningSupported();
-    const videoInlining = isVideoInliningSupported();
-    const audioInlining = isAudioInliningSupported();
+    const imageInlining = isImageInliningSupported(settings);
+    const videoInlining = isVideoInliningSupported(settings);
+    const audioInlining = isAudioInliningSupported(settings);
     const canUseTools = ToolManager.isToolCallingSupported();
-    const includeSignature = isReasoningSignatureSupported();
-    const isToolReasoningProvider = interleaved_reasoning_providers.includes(oai_settings.chat_completion_source);
+    const includeSignature = isReasoningSignatureSupported(settings);
+    const isToolReasoningProvider = interleaved_reasoning_providers.includes(settings.chat_completion_source);
     const toolReasoningMode = isToolReasoningProvider
-        ? getEffectiveToolReasoningMode()
+        ? getEffectiveToolReasoningMode(settings)
         : tool_reasoning_modes.DISABLED;
     const includeToolReasoning = toolReasoningMode !== tool_reasoning_modes.DISABLED;
     const lastUserIdx = messages.findLastIndex(x => x.role === 'user');
@@ -1529,9 +1572,9 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
         const chatPrompt = chatPool[index];
         const prompt = new Prompt(chatPrompt);
         prompt.identifier = `chatHistory-${messages.length - index}`;
-        const preparedPrompt = promptManager.preparePrompt(prompt);
-        const messageName = promptManager.serviceSettings.names_behavior === character_names_behavior.COMPLETION && prompt.name
-            ? (promptManager.isValidName(prompt.name) ? prompt.name : promptManager.sanitizeName(prompt.name))
+        const preparedPrompt = pm.preparePrompt(prompt);
+        const messageName = pm.serviceSettings.names_behavior === character_names_behavior.COMPLETION && prompt.name
+            ? (pm.isValidName(prompt.name) ? prompt.name : pm.sanitizeName(prompt.name))
             : undefined;
         const invocations = canUseTools && Array.isArray(chatPrompt.invocations)
             ? chatPrompt.invocations
@@ -1614,13 +1657,13 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
             let attached = false;
             if (media.type === MEDIA_TYPE.IMAGE) {
                 if (imageInlining) {
-                    attached = await chatMessage.addImage(media.url, { dryRun });
+                    attached = await chatMessage.addImage(media.url, { dryRun, inlineImageQuality: settings.inline_image_quality });
                 } else if (isLatestUserMessage) {
                     skippedLatestUserMedia = true;
                 }
             } else if (media.type === MEDIA_TYPE.VIDEO) {
                 if (videoInlining) {
-                    attached = await chatMessage.addVideo(media.url, { dryRun });
+                    attached = await chatMessage.addVideo(media.url, { dryRun, inlineImageQuality: settings.inline_image_quality });
                 } else if (isLatestUserMessage) {
                     skippedLatestUserMedia = true;
                 }
@@ -1670,7 +1713,7 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
         }
 
         if (isLatestUserMessage && skippedLatestUserMedia && !dryRun) {
-            const warning = !oai_settings.media_inlining
+            const warning = !settings.media_inlining
                 ? t`Attached media was not sent because "Send inline media" is disabled in the current preset.`
                 : t`Attached media was not sent because the current model or API source does not support inline media for this attachment type.`;
             toastr.warning(warning, '', { preventDuplicates: true });
@@ -1778,14 +1821,14 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
  * @param {ChatCompletion} chatCompletion - An instance of ChatCompletion class that will be populated with the prompts.
  * @param {Object[]} messageExamples - Array containing all message examples.
  */
-async function populateDialogueExamples(prompts, chatCompletion, messageExamples) {
+async function populateDialogueExamples(prompts, chatCompletion, messageExamples, { settings = oai_settings } = {}) {
     if (!prompts.has('dialogueExamples')) {
         return;
     }
 
     chatCompletion.add(new MessageCollection('dialogueExamples'), prompts.index('dialogueExamples'));
     if (Array.isArray(messageExamples) && messageExamples.length) {
-        const newExampleChat = await Message.createAsync('system', substituteParams(oai_settings.new_example_chat_prompt), 'newChat');
+        const newExampleChat = await Message.createAsync('system', substituteParams(settings.new_example_chat_prompt), 'newChat');
         for (const dialogue of [...messageExamples]) {
             const dialogueIndex = messageExamples.indexOf(dialogue);
             const chatMessages = await Message.createManyAsync(dialogue.map((prompt, promptIndex) => ({
@@ -1858,21 +1901,21 @@ export function getPromptRole(role) {
  * @param {object[]} options.messageExamples - Array containing all message examples.
  * @returns {Promise<void>}
  */
-async function populateChatCompletion(prompts, chatCompletion, { bias, quietPrompt, quietImage, type, cyclePrompt, worldInfoBeforeEntries, worldInfoAfterEntries, messages, messageExamples, dryRun = false }) {
+async function populateChatCompletion(prompts, chatCompletion, { bias, quietPrompt, quietImage, type, cyclePrompt, worldInfoBeforeEntries, worldInfoAfterEntries, messages, messageExamples, dryRun = false, settings = oai_settings, pm = promptManager }) {
     // Helper function for preparing a prompt, that already exists within the prompt collection, for completion
     const addToChatCompletion = async (source, target = null) => {
         // We need the prompts array to determine a position for the source.
         if (false === prompts.has(source)) return;
 
-        if (promptManager.isPromptDisabledForActiveCharacter(source) && source !== 'main') {
-            promptManager.log(`Skipping prompt ${source} because it is disabled`);
+        if (pm.isPromptDisabledForActiveCharacter(source) && source !== 'main') {
+            pm.log(`Skipping prompt ${source} because it is disabled`);
             return;
         }
 
         const prompt = prompts.get(source);
 
         if (!isPromptInjectionPosition(prompt, INJECTION_POSITION.RELATIVE)) {
-            promptManager.log(`Skipping prompt ${source} because it is not a relative prompt`);
+            pm.log(`Skipping prompt ${source} because it is not a relative prompt`);
             return;
         }
 
@@ -1881,6 +1924,7 @@ async function populateChatCompletion(prompts, chatCompletion, { bias, quietProm
         if (source === 'worldInfoBefore' || source === 'worldInfoAfter') {
             const messageContents = getWorldInfoMessageContents(
                 source === 'worldInfoBefore' ? worldInfoBeforeEntries : worldInfoAfterEntries,
+                { wiFormat: settings.wi_format },
             );
 
             if (messageContents.length === 0) {
@@ -1923,8 +1967,8 @@ async function populateChatCompletion(prompts, chatCompletion, { bias, quietProm
     const quietPromptEntry = getRelativePromptById(prompts, 'quietPrompt');
     const quietPromptMessage = quietPromptEntry ? await Message.fromPromptAsync(quietPromptEntry) : null;
     if (quietPromptMessage && quietPromptMessage.content) {
-        if (isImageInliningSupported() && quietImage) {
-            await quietPromptMessage.addImage(quietImage, { dryRun });
+        if (isImageInliningSupported(settings) && quietImage) {
+            await quietPromptMessage.addImage(quietImage, { dryRun, inlineImageQuality: settings.inline_image_quality });
         }
 
         controlPrompts.add(quietPromptMessage);
@@ -2017,14 +2061,14 @@ async function populateChatCompletion(prompts, chatCompletion, { bias, quietProm
     // control prompt so depth-0 injections and post-history prompts preserve Round 1's exact prefix
     // without flipping or following the paused assistant content blocks.
     const isClaudePauseTurnResume = type === 'continue'
-        && oai_settings.chat_completion_source === chat_completion_sources.CLAUDE
+        && settings.chat_completion_source === chat_completion_sources.CLAUDE
         && isClaudePauseTurnMessage(messages[0]);
     if (isClaudePauseTurnResume) {
         const pausedMessage = messages.shift();
-        const namesInCompletion = oai_settings.names_behavior === character_names_behavior.COMPLETION;
+        const namesInCompletion = settings.names_behavior === character_names_behavior.COMPLETION;
         const pauseTurnMessage = await Message.createAsync(pausedMessage.role, pausedMessage.content ?? '', 'claudePauseTurn');
         if (pausedMessage.name && namesInCompletion) {
-            await pauseTurnMessage.setName(promptManager.sanitizeName(pausedMessage.name));
+            await pauseTurnMessage.setName(pm.sanitizeName(pausedMessage.name));
         }
         if (typeof pausedMessage.reasoning === 'string' && pausedMessage.reasoning.length > 0) {
             pauseTurnMessage.reasoning = pausedMessage.reasoning;
@@ -2046,15 +2090,15 @@ async function populateChatCompletion(prompts, chatCompletion, { bias, quietProm
         }
         controlPrompts.add(pauseTurnMessage);
         chatCompletion.reserveBudget(pauseTurnMessage);
-    } else if (type === 'continue' && oai_settings.continue_prefill && messages.length) {
+    } else if (type === 'continue' && settings.continue_prefill && messages.length) {
         const chatMessage = messages.shift();
         const isAssistantRole = chatMessage.role === 'assistant';
-        const supportsAssistantPrefill = oai_settings.chat_completion_source === chat_completion_sources.CLAUDE;
-        const namesInCompletion = oai_settings.names_behavior === character_names_behavior.COMPLETION;
-        const assistantPrefill = isAssistantRole && supportsAssistantPrefill ? substituteParams(oai_settings.assistant_prefill) : '';
+        const supportsAssistantPrefill = settings.chat_completion_source === chat_completion_sources.CLAUDE;
+        const namesInCompletion = settings.names_behavior === character_names_behavior.COMPLETION;
+        const assistantPrefill = isAssistantRole && supportsAssistantPrefill ? substituteParams(settings.assistant_prefill) : '';
         const messageContent = [assistantPrefill, chatMessage.content].filter(x => x).join('\n\n');
         const continueMessage = await Message.createAsync(chatMessage.role, messageContent, 'continuePrefill');
-        chatMessage.name && namesInCompletion && await continueMessage.setName(promptManager.sanitizeName(chatMessage.name));
+        chatMessage.name && namesInCompletion && await continueMessage.setName(pm.sanitizeName(chatMessage.name));
         controlPrompts.add(continueMessage);
         chatCompletion.reserveBudget(continueMessage);
     }
@@ -2064,11 +2108,11 @@ async function populateChatCompletion(prompts, chatCompletion, { bias, quietProm
 
     // Decide whether dialogue examples should always be added
     if (power_user.pin_examples) {
-        await populateDialogueExamples(prompts, chatCompletion, messageExamples);
-        await populateChatHistory(messages, prompts, chatCompletion, type, cyclePrompt, isClaudePauseTurnResume, dryRun);
+        await populateDialogueExamples(prompts, chatCompletion, messageExamples, { settings });
+        await populateChatHistory(messages, prompts, chatCompletion, type, cyclePrompt, isClaudePauseTurnResume, dryRun, { settings, pm });
     } else {
-        await populateChatHistory(messages, prompts, chatCompletion, type, cyclePrompt, isClaudePauseTurnResume, dryRun);
-        await populateDialogueExamples(prompts, chatCompletion, messageExamples);
+        await populateChatHistory(messages, prompts, chatCompletion, type, cyclePrompt, isClaudePauseTurnResume, dryRun, { settings, pm });
+        await populateDialogueExamples(prompts, chatCompletion, messageExamples, { settings });
     }
 
     chatCompletion.freeBudget(controlPrompts);
@@ -2091,10 +2135,10 @@ async function populateChatCompletion(prompts, chatCompletion, { bias, quietProm
  * @param {string} options.type - The type of generation that triggered the prompt
  * @returns {Promise<Object>} prompts - The prepared and merged system and user-defined prompts.
  */
-async function preparePromptsForChatCompletion({ scenario, charPersonality, name2, charDescription, quietPrompt, bias, extensionPrompts, systemPromptOverride, jailbreakPromptOverride, type }) {
-    const scenarioText = scenario && oai_settings.scenario_format ? substituteParams(oai_settings.scenario_format) : (scenario || '');
-    const charPersonalityText = charPersonality && oai_settings.personality_format ? substituteParams(oai_settings.personality_format) : (charPersonality || '');
-    const groupNudge = substituteParams(oai_settings.group_nudge_prompt);
+async function preparePromptsForChatCompletion({ scenario, charPersonality, name2, charDescription, quietPrompt, bias, extensionPrompts, systemPromptOverride, jailbreakPromptOverride, type, settings = oai_settings, pm = promptManager }) {
+    const scenarioText = scenario && settings.scenario_format ? substituteParams(settings.scenario_format) : (scenario || '');
+    const charPersonalityText = charPersonality && settings.personality_format ? substituteParams(settings.personality_format) : (charPersonality || '');
+    const groupNudge = substituteParams(settings.group_nudge_prompt);
 
     // Create entries for system prompts
     const systemPrompts = [
@@ -2182,7 +2226,7 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
     }
 
     // This is the prompt order defined by the user
-    const prompts = promptManager.getPromptCollection(type);
+    const prompts = pm.getPromptCollection(type);
 
     // Merge system prompts with prompt manager prompts
     systemPrompts.forEach(prompt => {
@@ -2191,7 +2235,7 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
         // Apply system prompt overrides (position/depth/order/role/attach_*) from the prompt manager
         applyPromptManagerOverrides(prompt, collectionPrompt);
 
-        const newPrompt = promptManager.preparePrompt(prompt);
+        const newPrompt = pm.preparePrompt(prompt);
         const markerIndex = prompts.index(prompt.identifier);
 
         if (-1 !== markerIndex) prompts.collection[markerIndex] = newPrompt;
@@ -2200,21 +2244,21 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
 
     // Apply character-specific main prompt
     const systemPrompt = prompts.get('main') ?? null;
-    const isSystemPromptDisabled = promptManager.isPromptDisabledForActiveCharacter('main');
+    const isSystemPromptDisabled = pm.isPromptDisabledForActiveCharacter('main');
     if (systemPromptOverride && systemPrompt && systemPrompt.forbid_overrides !== true && !isSystemPromptDisabled) {
         const mainOriginalContent = systemPrompt.content;
         systemPrompt.content = systemPromptOverride;
-        const mainReplacement = promptManager.preparePrompt(systemPrompt, mainOriginalContent);
+        const mainReplacement = pm.preparePrompt(systemPrompt, mainOriginalContent);
         prompts.override(mainReplacement, prompts.index('main'));
     }
 
     // Apply character-specific jailbreak
     const jailbreakPrompt = prompts.get('jailbreak') ?? null;
-    const isJailbreakPromptDisabled = promptManager.isPromptDisabledForActiveCharacter('jailbreak');
+    const isJailbreakPromptDisabled = pm.isPromptDisabledForActiveCharacter('jailbreak');
     if (jailbreakPromptOverride && jailbreakPrompt && jailbreakPrompt.forbid_overrides !== true && !isJailbreakPromptDisabled) {
         const jbOriginalContent = jailbreakPrompt.content;
         jailbreakPrompt.content = jailbreakPromptOverride;
-        const jbReplacement = promptManager.preparePrompt(jailbreakPrompt, jbOriginalContent);
+        const jbReplacement = pm.preparePrompt(jailbreakPrompt, jbOriginalContent);
         prompts.override(jbReplacement, prompts.index('jailbreak'));
     }
 
@@ -2303,16 +2347,36 @@ export async function prepareOpenAIMessages({
     jailbreakPromptOverride,
     messages,
     messageExamples,
+    llmPresetName = '',
+    llmPresetOverride = null,
+    presetSettings = null,
 }, dryRun) {
     // Without a character selected, there is no way to accurately calculate tokens
     if (!promptManager.activeCharacter && dryRun) return [null, false];
 
+    let effectiveSettings = oai_settings;
+    let isIsolatedOverride = false;
+    if (presetSettings && typeof presetSettings === 'object' && presetSettings !== oai_settings) {
+        effectiveSettings = presetSettings;
+        isIsolatedOverride = true;
+    } else if (normalizeGenerationPresetOverrideOptions({ llmPresetName, llmPresetOverride }).hasOverride) {
+        const prepared = await prepareOpenAIPresetSettings({ llmPresetName, llmPresetOverride });
+        effectiveSettings = prepared.settings;
+        isIsolatedOverride = prepared.hasOverride;
+    }
+
+    const activePromptManager = isIsolatedOverride
+        ? promptManager.createEphemeralForSettings(effectiveSettings, {
+            tokenHandler: new TokenHandler(countTokensOpenAIAsync, countTokensOpenAIItemsAsync),
+        })
+        : promptManager;
+
     const chatCompletion = new ChatCompletion();
     if (power_user.console_log_prompts) chatCompletion.enableLogging();
 
-    const userSettings = promptManager.serviceSettings;
+    const userSettings = activePromptManager.serviceSettings;
     chatCompletion.setTokenBudget(userSettings.openai_max_context, userSettings.openai_max_tokens);
-    promptManager.error = null;
+    activePromptManager.error = null;
     let promptError = null;
 
     try {
@@ -2328,6 +2392,8 @@ export async function prepareOpenAIMessages({
             systemPromptOverride,
             jailbreakPromptOverride,
             type,
+            settings: effectiveSettings,
+            pm: activePromptManager,
         });
 
         // Fill the chat completion with as much context as the budget allows
@@ -2342,20 +2408,22 @@ export async function prepareOpenAIMessages({
             messages,
             messageExamples,
             dryRun,
+            settings: effectiveSettings,
+            pm: activePromptManager,
         });
     } catch (error) {
         if (error instanceof TokenBudgetExceededError) {
             toastr.error(t`Mandatory prompts exceed the context size.`);
             chatCompletion.log('Mandatory prompts exceed the context size.');
-            promptManager.error = t`Not enough free tokens for mandatory prompts. Raise your token limit or disable custom prompts.`;
+            activePromptManager.error = t`Not enough free tokens for mandatory prompts. Raise your token limit or disable custom prompts.`;
         } else if (error instanceof InvalidCharacterNameError) {
             toastr.warning(t`An error occurred while counting tokens: Invalid character name`);
             chatCompletion.log('Invalid character name');
-            promptManager.error = t`The name of at least one character contained whitespaces or special characters. Please check your user and character name.`;
+            activePromptManager.error = t`The name of at least one character contained whitespaces or special characters. Please check your user and character name.`;
         } else {
             const detail = formatPromptPreparationError(error);
             toastr.error(detail, t`Failed to prepare prompts`, { preventDuplicates: true });
-            promptManager.error = detail;
+            activePromptManager.error = detail;
             console.error('Unexpected error while preparing prompts', error);
             chatCompletion.log('----- Unexpected error while preparing prompts -----');
             chatCompletion.log(error);
@@ -2367,14 +2435,14 @@ export async function prepareOpenAIMessages({
         }
     } finally {
         // Pass chat completion to prompt manager for inspection
-        promptManager.setChatCompletion(chatCompletion);
+        activePromptManager.setChatCompletion(chatCompletion);
 
-        if (oai_settings.squash_system_messages && dryRun == false && !promptError) {
+        if (effectiveSettings.squash_system_messages && dryRun == false && !promptError) {
             await chatCompletion.squashSystemMessages();
         }
 
-        // All information is up-to-date, render.
-        if (false === dryRun) promptManager.render(false);
+        // All information is up-to-date, render (skip UI render for isolated overrides).
+        if (false === dryRun && !isIsolatedOverride) activePromptManager.render(false);
     }
 
     if (promptError) {
@@ -2388,7 +2456,7 @@ export async function prepareOpenAIMessages({
 
     openai_messages_count = chat.filter(x => !x?.tool_calls && ['user', 'assistant', 'tool'].includes(x?.role)).length || 0;
 
-    return [chat, promptManager.tokenHandler.counts];
+    return [chat, activePromptManager.tokenHandler.counts];
 }
 
 /**
@@ -4432,6 +4500,7 @@ async function sendOpenAIRequest(type, messages, signal, {
     replaceTools = false,
     responseLength = null,
     llmPresetName = '',
+    llmPresetOverride = null,
     apiPresetName = '',
     apiSettingsOverride = null,
     requestScope = 'chat',
@@ -4480,25 +4549,17 @@ async function sendOpenAIRequest(type, messages, signal, {
         }
     }
 
-    const requestedLlmPresetName = isCurrentPresetSentinel(llmPresetName)
+    const normalizedPreset = normalizeGenerationPresetOverrideOptions({ llmPresetName, llmPresetOverride });
+    const requestedLlmPresetName = normalizedPreset.llmPresetOverride
         ? ''
-        : String(llmPresetName || '').trim();
-    if (requestedLlmPresetName) {
-        if (isAnyBuiltinPresetRefSyntax(requestedLlmPresetName)) {
-            await ensureBuiltinPresetLoaded(requestedLlmPresetName, { signal });
-        } else {
-            const canonicalLlmPresetName = resolveExistingOpenAIPresetName(requestedLlmPresetName);
-            if (canonicalLlmPresetName) {
-                const presetIndex = openai_setting_names?.[canonicalLlmPresetName];
-                const presetBody = Number.isInteger(presetIndex) ? peekPresetSlot(openai_settings, presetIndex) : null;
-                if (!presetBody || typeof presetBody !== 'object') {
-                    await ensureOpenAIPresetHydrated(canonicalLlmPresetName, { signal });
-                }
-            }
-        }
-    }
+        : await ensureOpenAIPresetReady(normalizedPreset.llmPresetName, { signal });
 
-    const requestSettings = getSettingsForRequest({ llmPresetName: requestedLlmPresetName, apiPresetName, apiSettingsOverride });
+    const requestSettings = getSettingsForRequest({
+        llmPresetName: requestedLlmPresetName,
+        llmPresetOverride: normalizedPreset.llmPresetOverride,
+        apiPresetName,
+        apiSettingsOverride,
+    });
     const resolvedFunctionCallMode = resolveFunctionCallMode({
         requestedMode: functionCallMode,
         plainTextEnabled: Boolean(requestSettings?.function_calling_plain_text),
@@ -5565,7 +5626,7 @@ class Message {
      * @param {boolean} [options.dryRun=false] Suppress error toasts during dry-run token counting.
      * @returns {Promise<boolean>} True if the image was attached to the message.
      */
-    async addImage(image, { dryRun = false } = {}) {
+    async addImage(image, { dryRun = false, inlineImageQuality = null } = {}) {
         const isDataUrl = isDataURL(image);
         const rawImageUrl = isDataUrl ? '' : String(image || '');
         if (!isDataUrl) {
@@ -5602,7 +5663,7 @@ class Message {
         }
 
         this.content = this.ensureContentIsArray();
-        const quality = oai_settings.inline_image_quality || default_settings.inline_image_quality;
+        const quality = inlineImageQuality || oai_settings.inline_image_quality || default_settings.inline_image_quality;
         this.content.push({ type: 'image_url', image_url: { 'url': image, 'detail': quality } });
 
         try {
@@ -5620,9 +5681,10 @@ class Message {
      * @param {string} video Video URL or Data URL.
      * @param {object} [options]
      * @param {boolean} [options.dryRun=false] Suppress error toasts during dry-run token counting.
+     * @param {string|null} [options.inlineImageQuality=null] Optional per-call media detail override.
      * @returns {Promise<boolean>} True if the video was attached to the message.
      */
-    async addVideo(video, { dryRun = false } = {}) {
+    async addVideo(video, { dryRun = false, inlineImageQuality = null } = {}) {
         const isDataUrl = isDataURL(video);
         const rawVideoUrl = isDataUrl ? '' : String(video || '');
         if (!isDataUrl) {
@@ -5646,7 +5708,7 @@ class Message {
 
         this.content = this.ensureContentIsArray();
         // Note: No compression for videos (unlike images)
-        const quality = oai_settings.inline_image_quality || default_settings.inline_image_quality;
+        const quality = inlineImageQuality || oai_settings.inline_image_quality || default_settings.inline_image_quality;
         this.content.push({ type: 'video_url', video_url: { 'url': video, 'detail': quality } });
 
         try {
@@ -9415,34 +9477,36 @@ async function onCustomizeParametersClick() {
  * Check if the model supports image inlining
  * @returns {boolean} True if the model supports image inlining
  */
-export function isImageInliningSupported() {
+export function isImageInliningSupported(settings = oai_settings) {
     return isImageInliningAllowed({
         mainApi: main_api,
-        settings: oai_settings,
+        settings,
         modelList: model_list,
     });
 }
 
 /**
  * Check if the model supports video inlining
+ * @param {ChatCompletionSettings} [settings=oai_settings]
  * @returns {boolean} True if the model supports video inlining
  */
-export function isVideoInliningSupported() {
+export function isVideoInliningSupported(settings = oai_settings) {
     return isVideoInliningAllowed({
         mainApi: main_api,
-        settings: oai_settings,
+        settings,
         modelList: model_list,
     });
 }
 
 /**
  * Check if the model supports audio inlining
+ * @param {ChatCompletionSettings} [settings=oai_settings]
  * @returns {boolean} True if the model supports audio inlining
  */
-export function isAudioInliningSupported() {
+export function isAudioInliningSupported(settings = oai_settings) {
     return isAudioInliningAllowed({
         mainApi: main_api,
-        settings: oai_settings,
+        settings,
         modelList: model_list,
     });
 }

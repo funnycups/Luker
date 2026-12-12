@@ -547,6 +547,7 @@ const result = await sendOpenAIRequest('quiet', messages, signal, {
 | 參數 | 用途 |
 |------|------|
 | `llmPresetName` | 載入 chat completion preset 來覆寫**生成參數**（溫度、top_p、frequency_penalty、max_tokens 等）。支援使用者預設名稱、內建預設參照（`context.presets.builtins.REFS.*`）或 `context.presets.builtins.CURRENT_PRESET_SENTINEL`。不影響連線欄位。 |
+| `llmPresetOverride` | 僅本次請求生效的內聯聊天補全預設物件，以唯讀方式覆寫生成參數並略過連線欄位；優先序高於 `llmPresetName`。 |
 | `apiPresetName` | 連線設定名稱。內部解析。如果同時傳了 `apiSettingsOverride`，以顯式 override 為準。 |
 | `apiSettingsOverride` | 直接用物件覆寫連線設定（通常來自 `connectionProfiles.resolve`）。優先序高於 `apiPresetName`。 |
 | `requestScope` | 設為 `'extension_internal'` 可跳過主聊天的 CHAT_COMPLETION 鉤子。 |
@@ -613,6 +614,8 @@ generateQuietPrompt(params: {
     jsonSchema?: object | null,
     removeReasoning?: boolean,
     trimToSentence?: boolean,
+    llmPresetName?: string,
+    llmPresetOverride?: object | null,
 }): Promise<string>
 ```
 
@@ -630,6 +633,10 @@ generateQuietPrompt(params: {
 | `jsonSchema` | 結構化輸出 schema；結果會變成序列化 JSON |
 | `removeReasoning` | 依當前範本剝除推理區塊 |
 | `trimToSentence` | 截到最後一個完整句子 |
+| `llmPresetName` | 僅本次呼叫生效的唯讀聊天補全預設名稱或內建參照，用於提示詞組裝與請求發送，不修改全域設定 |
+| `llmPresetOverride` | 僅本次呼叫生效的內聯唯讀聊天補全預設物件，優先序高於 `llmPresetName`，不修改全域設定 |
+
+`context.generate(type, options, dryRun)` 同樣支援在 `options` 中傳入 `llmPresetName` 與 `llmPresetOverride`，`GENERATION_AFTER_COMMANDS` 監聽器亦可在 `params` 上為目前回合指定這兩個欄位。兩種方式均不修改全域 `oai_settings`、不操作 `#settings_preset_openai`，也不觸發預設變更事件。
 
 ### generateRaw vs generateQuietPrompt
 

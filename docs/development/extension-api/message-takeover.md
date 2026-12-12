@@ -80,6 +80,25 @@ If no subscriber claims, the normal LLM dispatch proceeds. If multiple subscribe
 
 `isStreamingEnabled` is the user's *session-level* preference, sourced from `isStreamingEnabled()` (the same flag that gates the main LLM path between `sendStreamingRequest` and `sendOpenAIRequest`). Plugins driving their own LLM calls should honor it when they need to decide whether to render tokens live — pick `generateTaskStream` when streaming is on, `generateTask` when it's off. Transport selection (SSE vs one-shot POST) is handled separately by `generateTask` based on the named preset's `stream_openai` flag and is independent of this signal.
 
+### Per-generation read-only preset override
+
+When a takeover plugin consumes the kernel-assembled `eventData.generateData.prompt` and needs a clean Chat Completion prompt layout without the user's active RP preset prompts, attach `llmPresetOverride` or `llmPresetName` to the `params` object inside `GENERATION_AFTER_COMMANDS`:
+
+```js
+context.eventSource.on(context.eventTypes.GENERATION_AFTER_COMMANDS, (type, params, dryRun) => {
+    if (dryRun || !params || typeof params !== 'object') return;
+    if (!shouldTakeoverType(type)) return;
+    params.llmPresetOverride = MY_CLEAN_PRESET_BODY; // or params.llmPresetName = 'luker:builtin:agent-director'
+});
+```
+
+Core `Generate()` resolves the override into an isolated settings clone and an ephemeral `PromptManager` for that turn only:
+
+- Global `oai_settings`, `#settings_preset_openai`, and the UI `PromptManager` remain untouched, including any unsaved edits in the user's active preset.
+- No `OAI_PRESET_CHANGED_BEFORE`, `OAI_PRESET_CHANGED_AFTER`, or `PRESET_CHANGED` events are emitted, and no settings write to disk occurs.
+- Connection fields inside an override body are stripped; the active connection profile stays in control.
+- When both `llmPresetOverride` and `llmPresetName` are set, `llmPresetOverride` takes precedence.
+
 ## Three terminal states
 
 A handle reaches one of three terminal states; each triggers a different kernel cleanup path. Picking the right one matters because the kernel runs different downstream work for each — and using the wrong one (e.g. `commit()` on a user-stop) opens up race conditions with the next turn.

@@ -56,7 +56,7 @@ export function hasUnsavedOpenAIPresetChanges(presetName, options, deps) {
     // Explicit `options.selectValue` wins so callers that already know the
     // ghost-value they care about (typically because they captured it before
     // the DOM mutated) do not race the dropdown. Fallback path reads the
-    // dropdown so third-party callers (director-preset-swap, ext scripts via
+    // dropdown so external callers (for example extension scripts via
     // ctx.openai.hasUnsavedChanges) get origin-aware behaviour automatically.
     const selectValueRaw = (options && typeof options.selectValue === 'string')
         ? options.selectValue
