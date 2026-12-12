@@ -1,5 +1,6 @@
 import fetch from 'node-fetch';
 import { redactError } from '../../util/redact.js';
+import { discardResponseBody, isAbortError, readJsonWithByteLimit } from './model-list-probe-utils.js';
 
 const GOOGLE_MODELS_PAGE_SIZE = 1000;
 
@@ -32,11 +33,19 @@ export class GoogleModelsResponseError extends Error {
  *
  * @param {string | URL} modelsUrl Google AI Studio models endpoint
  * @param {typeof fetch} [fetchImpl] Fetch implementation
- * @param {object} [options] Filter options
+ * @param {object} [options] Filter and probe options
  * @param {string[]} [options.supportedMethods] Generation methods a model must support
+ * @param {AbortSignal} [options.signal] Optional abort signal
+ * @param {'follow'|'error'|'manual'} [options.redirect] Optional redirect mode
+ * @param {{ remaining: number }} [options.byteBudget] Optional cumulative byte budget
  * @returns {Promise<object[]>} Models that support the requested generation methods
  */
-export async function fetchGoogleModels(modelsUrl, fetchImpl = fetch, { supportedMethods = ['generateContent'] } = {}) {
+export async function fetchGoogleModels(modelsUrl, fetchImpl = fetch, {
+    supportedMethods = ['generateContent'],
+    signal,
+    redirect,
+    byteBudget,
+} = {}) {
     const requestUrl = new URL(modelsUrl);
     requestUrl.searchParams.set('pageSize', String(GOOGLE_MODELS_PAGE_SIZE));
     requestUrl.searchParams.delete('pageToken');
@@ -49,20 +58,34 @@ export async function fetchGoogleModels(modelsUrl, fetchImpl = fetch, { supporte
         let response;
 
         try {
-            response = await fetchImpl(requestUrl.toString());
+            /** @type {Record<string, any>} */
+            const fetchOptions = {};
+            if (signal) fetchOptions.signal = signal;
+            if (redirect) fetchOptions.redirect = redirect;
+            response = Object.keys(fetchOptions).length > 0
+                ? await fetchImpl(requestUrl.toString(), fetchOptions)
+                : await fetchImpl(requestUrl.toString());
         } catch (cause) {
+            if (signal?.aborted || isAbortError(cause)) {
+                throw cause;
+            }
             throw new GoogleModelsResponseError(`Failed to fetch Google AI Studio models page ${pageNumber}.`, { cause: redactError(cause) });
         }
 
         if (!response.ok) {
+            discardResponseBody(response);
             throw new GoogleModelsHttpError(response.status, response.statusText);
         }
 
         let data;
-        try {
-            data = await response.json();
-        } catch (cause) {
-            throw new GoogleModelsResponseError(`Failed to parse Google AI Studio models page ${pageNumber}.`, { cause });
+        if (byteBudget) {
+            data = await readJsonWithByteLimit(response, byteBudget, signal);
+        } else {
+            try {
+                data = await response.json();
+            } catch (cause) {
+                throw new GoogleModelsResponseError(`Failed to parse Google AI Studio models page ${pageNumber}.`, { cause });
+            }
         }
 
         if (!data || !Array.isArray(data.models)) {

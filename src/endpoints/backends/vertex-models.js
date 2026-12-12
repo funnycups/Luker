@@ -2,6 +2,7 @@ import fetch from 'node-fetch';
 import { redactError } from '../../util/redact.js';
 
 import { getVertexApiHost } from '../vertex-host.js';
+import { discardResponseBody, isAbortError, readJsonWithByteLimit } from './model-list-probe-utils.js';
 
 /**
  * Vertex AI exposes publisher models through Model Garden's
@@ -93,9 +94,18 @@ function extractModelId(model) {
  * @param {object} [options] Options
  * @param {Record<string, string>} [options.headers] Extra request headers
  * @param {typeof fetch} [options.fetchImpl] Fetch implementation
+ * @param {AbortSignal} [options.signal] Optional abort signal
+ * @param {'follow'|'error'|'manual'} [options.redirect] Optional redirect mode
+ * @param {{ remaining: number }} [options.byteBudget] Optional cumulative byte budget
  * @returns {Promise<object[]>} Models in `{ id }` shape
  */
-export async function fetchVertexModels(modelsUrl, { headers = {}, fetchImpl = fetch } = {}) {
+export async function fetchVertexModels(modelsUrl, {
+    headers = {},
+    fetchImpl = fetch,
+    signal,
+    redirect,
+    byteBudget,
+} = {}) {
     const requestUrl = new URL(modelsUrl);
     requestUrl.searchParams.delete('pageToken');
 
@@ -107,20 +117,32 @@ export async function fetchVertexModels(modelsUrl, { headers = {}, fetchImpl = f
         let response;
 
         try {
-            response = await fetchImpl(requestUrl.toString(), { method: 'GET', headers });
+            /** @type {Record<string, any>} */
+            const fetchOptions = { method: 'GET', headers };
+            if (signal) fetchOptions.signal = signal;
+            if (redirect) fetchOptions.redirect = redirect;
+            response = await fetchImpl(requestUrl.toString(), fetchOptions);
         } catch (cause) {
+            if (signal?.aborted || isAbortError(cause)) {
+                throw cause;
+            }
             throw new VertexModelsResponseError(`Failed to fetch Vertex AI models page ${pageNumber}.`, { cause: redactError(cause) });
         }
 
         if (!response.ok) {
+            discardResponseBody(response);
             throw new VertexModelsHttpError(response.status, response.statusText);
         }
 
         let data;
-        try {
-            data = await response.json();
-        } catch (cause) {
-            throw new VertexModelsResponseError(`Failed to parse Vertex AI models page ${pageNumber}.`, { cause });
+        if (byteBudget) {
+            data = await readJsonWithByteLimit(response, byteBudget, signal);
+        } else {
+            try {
+                data = await response.json();
+            } catch (cause) {
+                throw new VertexModelsResponseError(`Failed to parse Vertex AI models page ${pageNumber}.`, { cause });
+            }
         }
 
         if (!data || !Array.isArray(data.publisherModels)) {

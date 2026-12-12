@@ -1,6 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 
+const VERTEX_REGION_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+
+/**
+ * Validates and trims a Vertex AI location string. Empty/unset returns `''`
+ * (which resolves to the global Vertex AI host).
+ *
+ * @param {unknown} region Vertex AI location
+ * @returns {string} Trimmed valid region, or `''` when unset
+ */
+export function normalizeVertexRegion(region) {
+    if (region === undefined || region === null) {
+        return '';
+    }
+    if (typeof region !== 'string') {
+        throw new Error('Invalid Vertex AI region.');
+    }
+    const trimmed = region.trim();
+    if (!trimmed) {
+        return '';
+    }
+    if (!VERTEX_REGION_RE.test(trimmed)) {
+        throw new Error('Invalid Vertex AI region.');
+    }
+    return trimmed;
+}
+
 /**
  * Vertex AI API hostnames by location.
  *
@@ -15,7 +41,7 @@
  * @returns {string} Host without a trailing slash
  */
 export function getVertexApiHost(region) {
-    const trimmed = String(region || '').trim();
+    const trimmed = normalizeVertexRegion(region);
 
     if (!trimmed || trimmed === 'global') {
         return 'https://aiplatform.googleapis.com';

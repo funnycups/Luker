@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+
+jest.unstable_mockModule('../../public/script.js', () => ({
+    getRequestHeaders: jest.fn(() => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'test' })),
+}));
+
+jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
+    extension_settings: { connectionManager: { profiles: [] } },
+}));
+
+const { EmbeddingService } = await import('../../public/scripts/embedding-service.js');
+
+describe('EmbeddingService.listModels draft probe forwarding', () => {
+    let prevFetch;
+    let fetchCalls;
+
+    beforeEach(() => {
+        prevFetch = globalThis.fetch;
+        fetchCalls = [];
+    });
+
+    afterEach(() => {
+        globalThis.fetch = prevFetch;
+        jest.restoreAllMocks();
+    });
+
+    test('forwards draft_probe and draft_api_key without setTimeout wall-clock kill switch', async () => {
+        const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+        globalThis.fetch = jest.fn(async (url, init) => {
+            fetchCalls.push({ url, init });
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                json: async () => [{ id: 'embed-draft-1' }],
+            };
+        });
+
+        const controller = new AbortController();
+        const models = await EmbeddingService.listModels({
+            profile: {
+                source: 'openai',
+                'api-url': 'http://127.0.0.1:9999/v1',
+                draft_probe: true,
+                draft_api_key: 'sk-draft-embed',
+            },
+            mode: 'embed',
+            signal: controller.signal,
+        });
+
+        expect(models).toEqual([{ id: 'embed-draft-1' }]);
+        expect(fetchCalls).toHaveLength(1);
+        expect(fetchCalls[0].url).toBe('/api/vector/models');
+        expect(JSON.parse(fetchCalls[0].init.body)).toEqual({
+            source: 'openai',
+            reverse_proxy: 'http://127.0.0.1:9999/v1',
+            mode: 'embed',
+            draft_probe: true,
+            draft_api_key: 'sk-draft-embed',
+        });
+        expect(fetchCalls[0].init.signal).toBeDefined();
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+    });
+
+    test('forwards draft_probe when profile.draft_probe is true without draft_api_key and preserves structured ProbeError metadata', async () => {
+        globalThis.fetch = jest.fn(async (url, init) => {
+            fetchCalls.push({ url, init });
+            return {
+                ok: false,
+                status: 403,
+                statusText: 'Forbidden',
+                text: async () => JSON.stringify({
+                    error: true,
+                    code: 'secret_url_mismatch',
+                    message: 'Saved secret cannot be sent to an unsaved custom URL.',
+                }),
+            };
+        });
+
+        let caught;
+        try {
+            await EmbeddingService.listModels({
+                profile: {
+                    source: 'custom',
+                    'api-url': 'http://127.0.0.1:9999/v1/rerank',
+                    draft_probe: true,
+                },
+                mode: 'rerank',
+            });
+        } catch (err) {
+            caught = err;
+        }
+
+        expect(caught).toBeInstanceOf(Error);
+        expect(caught.status).toBe(403);
+        expect(caught.code).toBe('secret_url_mismatch');
+        expect(caught.detail).toBe('Saved secret cannot be sent to an unsaved custom URL.');
+        expect(JSON.parse(fetchCalls[0].init.body)).toEqual({
+            source: 'custom',
+            reverse_proxy: 'http://127.0.0.1:9999/v1/rerank',
+            apiUrl: 'http://127.0.0.1:9999/v1/rerank',
+            mode: 'rerank',
+            draft_probe: true,
+        });
+    });
+
+    test('aborting caller signal aborts draft probe immediately', async () => {
+        const controller = new AbortController();
+        globalThis.fetch = jest.fn((_url, init) => new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => {
+                reject(new DOMException('Aborted', 'AbortError'));
+            }, { once: true });
+        }));
+
+        const promise = EmbeddingService.listModels({
+            profile: {
+                source: 'openai',
+                draft_probe: true,
+                draft_api_key: 'sk-test',
+            },
+            mode: 'embed',
+            signal: controller.signal,
+        });
+
+        controller.abort();
+        await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
+    test('forwards draft_no_auth: true when present on draft profile', async () => {
+        globalThis.fetch = jest.fn(async (url, init) => {
+            fetchCalls.push({ url, init });
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                json: async () => [{ id: 'mxbai-embed-large' }],
+            };
+        });
+
+        const models = await EmbeddingService.listModels({
+            profile: {
+                source: 'ollama',
+                'api-url': 'http://127.0.0.1:11434',
+                draft_probe: true,
+                draft_no_auth: true,
+            },
+            mode: 'embed',
+        });
+
+        expect(models).toEqual([{ id: 'mxbai-embed-large' }]);
+        expect(JSON.parse(fetchCalls[0].init.body)).toEqual({
+            source: 'ollama',
+            reverse_proxy: 'http://127.0.0.1:11434',
+            apiUrl: 'http://127.0.0.1:11434',
+            mode: 'embed',
+            draft_probe: true,
+            draft_no_auth: true,
+        });
+    });
+});

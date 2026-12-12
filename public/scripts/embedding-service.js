@@ -77,8 +77,9 @@ function abortWithTimeout(externalSignal, timeoutMs = VECTOR_REQUEST_TIMEOUT_MS)
     return { signal: controller.signal, dispose: () => clearTimeout(timeout) };
 }
 
-async function vectorFetch(url, body, signal) {
-    const { signal: fetchSignal, dispose } = abortWithTimeout(signal);
+async function vectorFetch(url, body, signal, { noTimeout = false } = {}) {
+    const timeoutGuard = noTimeout ? null : abortWithTimeout(signal);
+    const fetchSignal = timeoutGuard ? timeoutGuard.signal : signal;
     try {
         const response = await fetch(url, {
             method: 'POST',
@@ -95,10 +96,16 @@ async function vectorFetch(url, body, signal) {
         if (!response.ok) {
             const text = await response.text().catch(() => response.statusText);
             let detail = text;
+            let parsedError = null;
             try {
                 const parsed = JSON.parse(text);
-                if (parsed && typeof parsed.error === 'string' && parsed.error) {
-                    detail = parsed.error;
+                if (parsed && typeof parsed === 'object') {
+                    parsedError = parsed;
+                    if (typeof parsed.error === 'string' && parsed.error) {
+                        detail = parsed.error;
+                    } else if (parsed.error === true && typeof parsed.message === 'string' && parsed.message) {
+                        detail = parsed.message;
+                    }
                 }
             } catch {
                 // Non-JSON error bodies are surfaced verbatim.
@@ -106,6 +113,18 @@ async function vectorFetch(url, body, signal) {
             const err = new Error(`Vector API ${response.status}: ${detail}`);
             // @ts-ignore — annotate for callers that want to react to 4xx vs 5xx.
             err.status = response.status;
+            if (parsedError && typeof parsedError.code === 'string' && parsedError.code) {
+                // @ts-ignore — propagate structured backend probe error code.
+                err.code = parsedError.code;
+            }
+            if (parsedError && typeof parsedError.status === 'number') {
+                // @ts-ignore — propagate upstream HTTP status reported by backend probe errors.
+                err.upstreamStatus = parsedError.status;
+            }
+            if (parsedError && typeof parsedError.message === 'string' && parsedError.message) {
+                // @ts-ignore — expose clean backend message without status prefix.
+                err.detail = parsedError.message;
+            }
             throw err;
         }
         const contentType = response.headers.get('content-type') || '';
@@ -117,7 +136,7 @@ async function vectorFetch(url, body, signal) {
         }
         return null;
     } finally {
-        dispose();
+        timeoutGuard?.dispose();
     }
 }
 
@@ -336,10 +355,22 @@ export const EmbeddingService = {
         const body = mode === 'rerank'
             ? buildRequestBodyFromRerankProfile(resolved)
             : buildRequestBodyFromEmbedProfile(resolved);
+        const draftApiKey = typeof resolved.draft_api_key === 'string' ? resolved.draft_api_key.trim() : '';
+        const draftNoAuth = resolved.draft_no_auth === true;
+        const isDraftProbe = resolved.draft_probe === true || Boolean(draftApiKey);
+        if (isDraftProbe) {
+            body.draft_probe = true;
+            if (draftApiKey) {
+                body.draft_api_key = draftApiKey;
+            }
+        }
+        if (draftNoAuth) {
+            body.draft_no_auth = true;
+        }
         const response = await vectorFetch('/api/vector/models', {
             ...body,
             mode: mode === 'rerank' ? 'rerank' : 'embed',
-        }, signal);
+        }, signal, { noTimeout: isDraftProbe });
         return Array.isArray(response) ? response : [];
     },
 
