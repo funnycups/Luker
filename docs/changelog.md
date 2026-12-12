@@ -10,6 +10,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Connections & Models
 
+- Simplified Connection Profile creation and rename dialogs by removing per-field exclusion checkboxes, clarified toolbar button tooltips, and enforced explicit per-profile defaults across switches and isolated requests for plain-text function calling, prompt caching, OpenRouter routing, and prompt post-processing.
+- Added collapsible advanced options for plain-text function calling, rate limiting, retries, timeouts, and network proxies plus inline connection editing on the Workbench API & Feature Presets page.
 - Fixed attached media being silently dropped across compatible channels, custom proxies, special-character file paths, and multimodal prompt merging, and added warnings when attachments are skipped or fail to load.
 - Fixed AI Studio requests combining web search with function calling failing on Gemini 3 and Gemini 4 models.
 - Fixed legacy connection profiles retaining stale Additional Parameters on profile switches and isolated profile requests inheriting Additional Parameters from the active API connection.
