@@ -1,41 +1,17 @@
 /**
- * Bundled "pure" Chat Completion preset for director-mode orchestrator agents.
+ * Bundled "pure" Chat Completion preset body for director-mode prompt composition.
  *
- * Why this exists: in director mode the orchestrator's main agent and
- * sub-agents call the LLM through ST's chat-completion path. Per the
- * director docs ("Recommended preset settings"), the preset they use
- * should NOT be the user's main RP preset — character-card / persona /
- * worldbook placeholders pollute the agent's prompt and burn tokens
- * re-reading content already visible elsewhere. Each director agent has
- * a `promptPresetName` field the user can set explicitly; when they
- * leave it blank, we want to fall back to a known-clean preset instead
- * of inheriting whatever they happen to have selected for chat. This
- * file is that bundled fallback.
+ * Why this exists: in director mode the orchestrator captures the assembled
+ * `<story_context>` messages array produced by ST's `Generate()` ->
+ * `prepareOpenAIMessages()` pipeline so the lead writer sees character card,
+ * persona, world info, depth injections, and chat history without the user's
+ * active RP preset prompts (NSFW prompt, jailbreak, custom `prompt_order`, etc.).
  *
- * The body is mirrored byte-for-byte from
- * `data/default-user/OpenAI Settings/pure-preset.json` (which lives
- * under `data/` and therefore is NOT shipped with the plugin — that
- * file is per-user state, not bundled assets). Mirroring it here makes
- * the synthetic preset available the moment the orchestrator activates,
- * with no dependency on what the user happens to have on disk.
- *
- * Naming follows the synthetic-preset registry convention
- * `<owner>:<id>` introduced in `public/scripts/openai.js` —
- * `orchestrator` is the plugin id, `director-pure` is the role this
- * preset plays. The constant is exported separately from the body so
- * the resolver fallback in director-runtime.js / director-tools.js can
- * reference it without pulling the whole preset object into the test
- * graph.
- *
- * Registration happens once at plugin load in `main.js` via
- * `getContext().presets.registerSynthetic(NAME, BODY)`. Synthetic
- * presets take precedence over user-saved presets of the same name
- * (openai.js:getOpenAIPresetByName), and the registry is page-session
- * lived — there is no `unregisterSynthetic` call paired with this one
- * because the orchestrator plugin has no deactivate hook.
+ * Passed directly to `Generate()` as a per-generation read-only
+ * `llmPresetOverride` (via `GENERATION_AFTER_COMMANDS` or dry-run options) so
+ * global `oai_settings`, `#settings_preset_openai`, preset-change events, and
+ * user preset files on disk are never mutated.
  */
-
-export const DIRECTOR_PURE_PRESET_NAME = 'orchestrator:director-pure';
 
 const PURE_PRESET_JSON = String.raw`{
     "temperature": 1,

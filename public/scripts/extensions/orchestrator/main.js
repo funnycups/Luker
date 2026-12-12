@@ -73,11 +73,7 @@ import {
     migrateLegacyCapsuleInjectPosition,
     normalizeCapsuleInjectPosition,
 } from './capsule-injection.js';
-import {
-    ensureDirectorPureSyntheticPreset,
-    applyDirectorPresetSwap,
-    restoreDirectorPresetSwap,
-} from './director-preset-swap.js';
+import { DIRECTOR_PURE_PRESET_BODY } from './pure-preset-body.js';
 import {
     clearCurrentRun,
     finishRun,
@@ -2622,21 +2618,17 @@ async function runDirectorSimulationLoop(context, session, simulationMessages, a
     // Falls back to the raw simulationMessages slice if capture fails.
     const lastUserMsg = simulationMessages.slice().reverse().find(m => m.role === 'user' || m.is_user);
     const quietPromptText = String(lastUserMsg?.content || lastUserMsg?.mes || '');
-    // Swap to the pure preset around the capture, restore in finally. The
-    // GENERATION_AFTER_COMMANDS listener bails on dryRun, so without
-    // this the captured prompt array would carry the user's preset
-    // NSFW prompt, jailbreak, prompt_order and custom prompts.
-    let capturedPromptPayload = null;
-    try {
-        await applyDirectorPresetSwap(context);
-        capturedPromptPayload = await captureDryRunPayload(
-            context,
-            context?.eventTypes?.CHAT_COMPLETION_PROMPT_READY ?? 'chat_completion_prompt_ready',
-            { quietPrompt: quietPromptText },
-        );
-    } finally {
-        try { restoreDirectorPresetSwap(context); } catch (_) { /* best-effort */ }
-    }
+    // Pass the bundled pure preset body as a read-only per-generation override
+    // so the captured prompt array omits user preset prompts/jailbreaks without
+    // mutating global oai_settings or firing preset-change events.
+    const capturedPromptPayload = await captureDryRunPayload(
+        context,
+        context?.eventTypes?.CHAT_COMPLETION_PROMPT_READY ?? 'chat_completion_prompt_ready',
+        {
+            quietPrompt: quietPromptText,
+            llmPresetOverride: DIRECTOR_PURE_PRESET_BODY,
+        },
+    );
     const capturedPromptArray = Array.isArray(capturedPromptPayload)
         ? capturedPromptPayload
         : (Array.isArray(capturedPromptPayload?.chat) ? capturedPromptPayload.chat : null);
@@ -4100,7 +4092,6 @@ jQuery(() => {
     ensureSettings();
     syncDrawerEnabledCheckbox();
     saveSettingsDebounced();
-    ensureDirectorPureSyntheticPreset(context);
     if (context.eventTypes?.SETTINGS_UPDATED) {
         context.eventSource.on(context.eventTypes.SETTINGS_UPDATED, syncDrawerEnabledCheckbox);
     }
@@ -4191,41 +4182,23 @@ jQuery(() => {
     if (context.eventTypes.GENERATION_WORLD_INFO_FINALIZED) {
         context.eventSource.on(context.eventTypes.GENERATION_WORLD_INFO_FINALIZED, onWorldInfoFinalized);
     }
-    // Pre-composition hook for director-mode synthetic preset swap.
-    // Fires at script.js:7146 (await emit), so an async handler that
-    // shows a user-confirm popup is awaited end-to-end before compose
-    // runs. Applies only for the four generation types director takes
-    // over — quiet / impersonate / dryRun must not be touched.
-    //
-    // The swap routes through a registered synthetic preset
-    // (`orchestrator:director-pure`), not in-place key replacement on
-    // oai_settings. If the apply throws (user cancelled at the
-    // unsaved-changes prompt), the throw bubbles out of `await emit`
-    // and stops Generate.
+    // Pre-composition hook for director-mode read-only preset override.
+    // Attaches DIRECTOR_PURE_PRESET_BODY to `params.llmPresetOverride` so core
+    // `Generate()` -> `prepareOpenAIMessages()` composes the `<story_context>`
+    // array against a local isolated settings snapshot without mutating global
+    // `oai_settings`, touching `#settings_preset_openai`, writing settings to
+    // disk, or emitting `PRESET_CHANGED` / `OAI_PRESET_CHANGED_*`.
+    // Applies only to the four generation types director takes over — quiet /
+    // impersonate / dryRun are left untouched.
     if (context.eventTypes.GENERATION_AFTER_COMMANDS) {
-        context.eventSource.on(context.eventTypes.GENERATION_AFTER_COMMANDS, async (type, _params, dryRun) => {
+        context.eventSource.on(context.eventTypes.GENERATION_AFTER_COMMANDS, (type, params, dryRun) => {
             if (dryRun) return;
+            if (!params || typeof params !== 'object') return;
             if (!extension_settings[MODULE_NAME]?.enabled) return;
             if (!DIRECTOR_TAKEOVER_GEN_TYPES.has(String(type || ''))) return;
             const profile = getEffectiveProfile(getContext());
             if (!profile || String(profile.mode || '') !== ORCH_EXECUTION_MODE_DIRECTOR) return;
-            await applyDirectorPresetSwap(getContext());
-        });
-    }
-    // Safety-net restores. Primary restore happens at the top of the
-    // GENERATE_TAKEOVER_DISPATCH handler below; these catch any path
-    // where Generate ends or aborts without reaching the takeover
-    // dispatch (network failure mid-compose, user abort before
-    // composition completes, slash-command bail-out, etc.). The
-    // restore function is idempotent so duplicate fires are safe.
-    if (context.eventTypes.GENERATION_ENDED) {
-        context.eventSource.on(context.eventTypes.GENERATION_ENDED, () => {
-            try { restoreDirectorPresetSwap(getContext()); } catch (_) { /* best-effort */ }
-        });
-    }
-    if (context.eventTypes.GENERATION_STOPPED) {
-        context.eventSource.on(context.eventTypes.GENERATION_STOPPED, () => {
-            try { restoreDirectorPresetSwap(getContext()); } catch (_) { /* best-effort */ }
+            params.llmPresetOverride = DIRECTOR_PURE_PRESET_BODY;
         });
     }
     // Director-mode subscriber: when the active profile runs in director
@@ -4245,19 +4218,6 @@ jQuery(() => {
             // `onWorldInfoFinalized` calls `getContext()` per event.
             const context = getContext();
             try {
-                // Restore oai_settings before doing anything else.
-                // The synthetic preset swap was applied at
-                // GENERATION_AFTER_COMMANDS so that the messages now
-                // sitting on eventData.generateData.prompt (composed
-                // at script.js:8144) are free of preset-level prompt
-                // items. Composition is complete by the time this
-                // event fires, so the swap has done its job and the
-                // user's settings must be back in place before the
-                // director loop spins up its agents (whose preset
-                // lookup happens by name and is unrelated to
-                // oai_settings).
-                restoreDirectorPresetSwap(context);
-
                 if (!extension_settings[MODULE_NAME]?.enabled) return;
 
                 const profile = getEffectiveProfile(context);
