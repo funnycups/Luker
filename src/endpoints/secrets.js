@@ -204,23 +204,28 @@ export class SecretManager {
      * Writes a secret to the secrets file
      * @param {string} key Secret key
      * @param {string} value Secret value
-     * @param {string} label Label for the secret
+     * @param {string} [label='Unlabeled'] Label for the secret
+     * @param {object} [options] Write options
+     * @param {boolean} [options.activate=true] Whether to mark the newly created secret as active
      * @returns {string} The ID of the newly created secret
      */
-    writeSecret(key, value, label = 'Unlabeled') {
+    writeSecret(key, value, label = 'Unlabeled', { activate = true } = {}) {
         const secrets = this._readSecretsFile();
 
         if (!Array.isArray(secrets[key])) {
             secrets[key] = [];
         }
 
-        this._deactivateAllSecrets(secrets[key]);
+        const shouldActivate = activate !== false;
+        if (shouldActivate) {
+            this._deactivateAllSecrets(secrets[key]);
+        }
 
         const secret = {
             id: uuidv4(),
             value: value,
             label: label,
-            active: true,
+            active: shouldActivate,
         };
         secrets[key].push(secret);
 
@@ -546,14 +551,14 @@ export const router = express.Router();
 
 router.post('/write', (request, response) => {
     try {
-        const { key, value, label } = request.body;
+        const { key, value, label, activate } = request.body;
 
         if (!key || typeof value !== 'string') {
             return response.status(400).send('Invalid key or value');
         }
 
         const manager = new SecretManager(request.user.directories);
-        const id = manager.writeSecret(key, value, label);
+        const id = manager.writeSecret(key, value, label, { activate: activate !== false });
 
         return response.send({ id });
     } catch (error) {
