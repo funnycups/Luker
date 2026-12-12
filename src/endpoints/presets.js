@@ -9,6 +9,7 @@ import { assertSafeRepoName } from '../storage/name-validation.js';
 
 import { getDefaultPresetFile, getDefaultPresets } from './content-manager.js';
 import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.js';
+import { createImportUrlHandler } from './preset-url-import.js';
 
 export const router = express.Router();
 
@@ -456,3 +457,5 @@ router.post('/restore', function (request, response) {
         return response.sendStatus(500);
     }
 });
+
+router.post('/import-url', createImportUrlHandler());
