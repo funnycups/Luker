@@ -34,6 +34,7 @@ import {
 } from './settings.js';
 import { getDefaultPromptValues } from './presets.js';
 import { openLegacyCharacterDesignMigrationDialog } from './legacy-migration-dialog.js';
+import { createIllustrationQuickTiers, wasSdConfiguredAtStartup } from './quick-tiers.js';
 import { DEFAULT_EXPLORATION_PROMPT } from '../exploration/prompts.js';
 
 const CONTAINER_ID = 'sd_illustration_container';
@@ -128,6 +129,7 @@ async function choosePromptStyle() {
  *   saveSettings: () => void,
  *   context: object,
  *   onEnabledChange?: (enabled: boolean) => void,
+ *   onFunctionToolChanged?: ((enabled: boolean) => void) | null,
  *   getCapabilitiesSnapshot?: (() => object) | null,
  * }} options
  */
@@ -136,6 +138,7 @@ export async function initSettingsUi({
     saveSettings,
     context,
     onEnabledChange,
+    onFunctionToolChanged = null,
     getCapabilitiesSnapshot = null,
 }) {
     const emitter = createEmitter();
@@ -167,7 +170,14 @@ export async function initSettingsUi({
 
     function writePath(path, raw) {
         if (path.startsWith('sd.')) {
-            sdSettings()[path.slice(3)] = Boolean(raw);
+            const sd = sdSettings();
+            const key = path.slice(3);
+            const next = Boolean(raw);
+            const prev = Boolean(sd[key]);
+            sd[key] = next;
+            if (key === 'function_tool' && next !== prev) {
+                onFunctionToolChanged?.(next);
+            }
             saveSettings();
             return;
         }
@@ -632,8 +642,18 @@ export async function initSettingsUi({
                 run: openStudio,
             },
         ],
+        quickTiers: createIllustrationQuickTiers({
+            context,
+            settings,
+            saveSettings,
+            onEnabledChange,
+            onFunctionToolChanged,
+            onChanged: () => emitter.emit(),
+            currentPreset,
+        }),
         hooks: {
             runPanelProducer: () => Boolean(settings.enabled),
+            wasConfiguredAtStartup: () => wasSdConfiguredAtStartup({ context, settings }),
             aiSlots: [
                 {
                     id: 'sdIllustration',

@@ -8857,5 +8857,16 @@
     "Last run": "上次執行",
     "Server Address": "伺服器位址",
     "Switch between the local service and a remote Luker server.": "在本機服務與遠端 Luker 伺服器之間切換。",
-    "Change the remote Luker server address.": "更換遠端 Luker 伺服器位址。"
+    "Change the remote Luker server address.": "更換遠端 Luker 伺服器位址。",
+    "sd_quick_tier_manual_studio": "手動隨畫",
+    "sd_quick_tier_auto_illustrate": "自動配圖",
+    "sd_quick_status_off": "已關閉",
+    "sd_quick_open_studio": "開啟畫室",
+    "sd_quick_help": "自動為劇情配圖，或在畫室中隨時手動繪圖",
+    "sd_quick_status_legacy": "正在使用舊版生圖觸發模式",
+    "sd_quick_alert_duplicate_legacy": "自動配圖與舊版生圖觸發同時處於開啟狀態，可能會導致重複觸發繪圖請求。",
+    "sd_quick_action_clear_legacy": "關閉舊版觸發",
+    "sd_quick_alert_legacy_only": "目前 AI 插圖已關閉，但仍啟用舊版生圖觸發。",
+    "sd_quick_action_switch_auto_illustrate": "切換為自動配圖",
+    "sd_quick_save_failed": "儲存設定失敗"
 }

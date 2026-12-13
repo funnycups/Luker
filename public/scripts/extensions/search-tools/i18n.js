@@ -192,6 +192,16 @@ const ZH_CN = {
     'Entry order': '条目顺序',
     'Let the AI look up online information when needed': '让 AI 在需要时联网查询实时资料',
     'Tool-call retries': '工具调用重试次数',
+    'Free (no key)': '免费（免密钥）',
+    'API key search': 'API 密钥搜索',
+    'Open Web Search': '打开联网搜索',
+    '${0} requires an API key before web search can run.': '${0} 需要先配置 API 密钥才能进行联网搜索。',
+    'Configure API key': '配置 API 密钥',
+    'SearXNG requires an instance URL before web search can run.': 'SearXNG 需要先配置实例地址才能进行联网搜索。',
+    'Open search settings': '打开搜索设置',
+    'API key not configured': '密钥未配置',
+    'Instance URL not configured': '实例地址未配置',
+    'Failed to save the settings': '保存设置失败',
 };
 
 const ZH_TW = {
@@ -383,6 +393,16 @@ const ZH_TW = {
     'Entry order': '條目順序',
     'Let the AI look up online information when needed': '讓 AI 在需要時上網查詢即時資料',
     'Tool-call retries': '工具呼叫重試次數',
+    'Free (no key)': '免費（免金鑰）',
+    'API key search': 'API 金鑰搜尋',
+    'Open Web Search': '開啟網頁搜尋',
+    '${0} requires an API key before web search can run.': '${0} 需要先設定 API 金鑰才能進行網頁搜尋。',
+    'Configure API key': '設定 API 金鑰',
+    'SearXNG requires an instance URL before web search can run.': 'SearXNG 需要先設定實例網址才能進行網頁搜尋。',
+    'Open search settings': '開啟網頁搜尋設定',
+    'API key not configured': '金鑰未設定',
+    'Instance URL not configured': '實例網址未設定',
+    'Failed to save the settings': '儲存設定失敗',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

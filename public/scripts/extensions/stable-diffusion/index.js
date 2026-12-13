@@ -1288,6 +1288,9 @@ export function createIllustrationBridge() {
         async generateImage(prompt, options = {}) {
             return await generateBridgeImage(prompt, options);
         },
+        onFunctionToolChanged() {
+            registerFunctionTool();
+        },
     };
 }
 
@@ -7299,6 +7302,10 @@ export async function init() {
         event_types.SETTINGS_UPDATED,
     ].forEach(event => {
         eventSource.on(event, () => {
+            if (event === event_types.SETTINGS_UPDATED) {
+                $('#sd_interactive_mode').prop('checked', Boolean(extension_settings.sd?.interactive_mode));
+                $('#sd_function_tool').prop('checked', Boolean(extension_settings.sd?.function_tool));
+            }
             sdModeSummary?.refresh();
         });
     });

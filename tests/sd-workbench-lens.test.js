@@ -22,6 +22,34 @@ import { createStudioSessionStore, normalizeStudioSession } from '../public/scri
 import { buildSdDiagnoseDraft } from '../public/scripts/extensions/stable-diffusion/activity.js';
 import { askTools, readLabel } from '../public/scripts/extensions/workbench/model/ask.js';
 import { wsName } from '../public/scripts/extensions/workbench/pages/ask.js';
+import {
+    applyQuickTier,
+    detectQuickTier,
+    describeQuickTiers,
+    listQuickTierChoices,
+    validateSettingsDef,
+} from '../public/scripts/lens-shared/settings-schema/core.js';
+import { validateWorkbenchHooks } from '../public/scripts/extensions/workbench/model/settings-registry.js';
+import {
+    captureModules,
+    diffCaptures,
+    moduleAlerts,
+    moduleNeedsFunctionCalling,
+    revertChanges,
+} from '../public/scripts/extensions/workbench/model/modules.js';
+import {
+    createIllustrationQuickTiers,
+    wasSdConfiguredAtStartup,
+} from '../public/scripts/extensions/stable-diffusion/illustration/quick-tiers.js';
+
+jest.unstable_mockModule('../public/scripts/popup.js', () => ({
+    Popup: class {},
+    callGenericPopup: async () => null,
+    POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null, CUSTOM1: 1001, CUSTOM2: 1002 },
+    POPUP_TYPE: { TEXT: 1, CONFIRM: 2, INPUT: 3, DISPLAY: 4 },
+}));
+
+const { initSettingsUi } = await import('../public/scripts/extensions/stable-diffusion/illustration/settings-ui.js');
 
 beforeAll(() => {
     globalThis.structuredClone ??= value => JSON.parse(JSON.stringify(value));
@@ -1482,5 +1510,329 @@ describe('sd standalone mode fallback and writeFeature preservation', () => {
         const cleanup = initSdLens({ getContext: () => standaloneCtx });
         expect(getSdWorkspace()?.isEnabled?.(standaloneCtx)).toBe(true);
         cleanup();
+    });
+});
+
+describe('sd quickTiers adapter and hooks.wasConfiguredAtStartup', () => {
+    function makeSdHarness({
+        enabled = false,
+        autoGenerate = false,
+        interactive_mode = false,
+        function_tool = false,
+        wand_visible = false,
+        command_visible = false,
+        saveSettings = jest.fn(async () => ({ ok: true, status: 'saved' })),
+        onEnabledChange = jest.fn(),
+        onFunctionToolChanged = jest.fn(),
+    } = {}) {
+        const { ctx, reg, sdSettings } = createHarnessContext();
+        Object.assign(sdSettings, {
+            interactive_mode,
+            function_tool,
+            wand_visible,
+            command_visible,
+        });
+        sdSettings.illustration.enabled = enabled;
+        sdSettings.illustration.autoGenerate = autoGenerate;
+
+        let activeSave = saveSettings;
+        ctx.saveSettings = (...args) => activeSave(...args);
+        ctx.saveSettingsDebounced = jest.fn();
+        ctx.eventTypes = {};
+        ctx.eventSource = { on() {}, removeListener() {}, emit() {} };
+
+        const sdContainer = document.createElement('div');
+        sdContainer.id = 'sd_container';
+        document.body.appendChild(sdContainer);
+
+        const prevLuker = globalThis.Luker;
+        globalThis.Luker = { getContext: () => ctx };
+
+        let uiHandle = null;
+        return {
+            ctx,
+            reg,
+            sdSettings,
+            onEnabledChange,
+            onFunctionToolChanged,
+            setSaveSettings(fn) { activeSave = fn; },
+            async mount() {
+                uiHandle = await initSettingsUi({
+                    settings: sdSettings.illustration,
+                    saveSettings: ctx.saveSettingsDebounced,
+                    context: ctx,
+                    onEnabledChange,
+                    onFunctionToolChanged,
+                });
+                return reg.getSettingsDef('stable-diffusion');
+            },
+            cleanup() {
+                uiHandle?.destroy?.();
+                globalThis.Luker = prevLuker;
+            },
+        };
+    }
+
+    test('passes validateSettingsDef & validateWorkbenchHooks with 3 tiers and zero DOM manipulation', async () => {
+        expect(typeof createIllustrationQuickTiers).toBe('function');
+        expect(typeof wasSdConfiguredAtStartup).toBe('function');
+
+        const harness = makeSdHarness();
+        try {
+            const def = await harness.mount();
+            expect(def).toBeTruthy();
+            expect(validateSettingsDef(def)).toEqual({ ok: true, errors: [] });
+            expect(validateWorkbenchHooks(def.hooks)).toEqual([]);
+            expect(listQuickTierChoices(def).map(c => c.value)).toEqual([
+                'off',
+                'manual-studio',
+                'auto-illustrate',
+            ]);
+
+            const quickTiersSrc = readFileSync(
+                fileURLToPath(new URL('../public/scripts/extensions/stable-diffusion/illustration/quick-tiers.js', import.meta.url)),
+                'utf8',
+            );
+            expect(quickTiersSrc).not.toMatch(/\bdocument\b|\bquerySelector|#sd_|#openai_function_calling|\bjQuery\b|\$\(/);
+        } finally {
+            harness.cleanup();
+        }
+    });
+
+    test('all 3 tiers drive modern sd.illustration fields, round-trip via detect(), clear legacy triggers cleanly, and never touch wand_visible or command_visible', async () => {
+        const harness = makeSdHarness({
+            enabled: false,
+            autoGenerate: false,
+            interactive_mode: true,
+            function_tool: true,
+            wand_visible: true,
+            command_visible: true,
+        });
+        try {
+            const def = await harness.mount();
+            const { sdSettings, onFunctionToolChanged, reg } = harness;
+
+            expect(detectQuickTier(def)).toBe('');
+            expect(moduleNeedsFunctionCalling(def)).toBe(true);
+            expect(def.hooks.wasConfiguredAtStartup()).toBe(true);
+
+            // auto-illustrate enables modern auto-generation and clears legacy triggers + invokes onFunctionToolChanged
+            await applyQuickTier(def, 'auto-illustrate');
+            expect(sdSettings.illustration.enabled).toBe(true);
+            expect(sdSettings.illustration.autoGenerate).toBe(true);
+            expect(sdSettings.interactive_mode).toBe(false);
+            expect(sdSettings.function_tool).toBe(false);
+            expect(sdSettings.wand_visible).toBe(true);
+            expect(sdSettings.command_visible).toBe(true);
+            expect(onFunctionToolChanged).toHaveBeenCalledTimes(1);
+            expect(detectQuickTier(def)).toBe('auto-illustrate');
+            expect(moduleNeedsFunctionCalling(def)).toBe(false);
+
+            // manual-studio enables Studio / per-message draw with autoGenerate: false
+            await applyQuickTier(def, 'manual-studio');
+            expect(sdSettings.illustration.enabled).toBe(true);
+            expect(sdSettings.illustration.autoGenerate).toBe(false);
+            expect(sdSettings.wand_visible).toBe(true);
+            expect(sdSettings.command_visible).toBe(true);
+            expect(detectQuickTier(def)).toBe('manual-studio');
+            expect(moduleNeedsFunctionCalling(def)).toBe(false);
+
+            // Re-enable legacy triggers, then verify off clears both and calls onFunctionToolChanged
+            await def.store.set('sd.interactive_mode', true);
+            await def.store.set('sd.function_tool', true);
+            expect(onFunctionToolChanged).toHaveBeenCalledTimes(2);
+            // Writing same value again does NOT re-invoke onFunctionToolChanged
+            await def.store.set('sd.function_tool', true);
+            expect(onFunctionToolChanged).toHaveBeenCalledTimes(2);
+            expect(moduleNeedsFunctionCalling(def)).toBe(true);
+
+            // Legacy-only alert surfaces when illustration is off and legacy trigger is active
+            sdSettings.illustration.enabled = false;
+            sdSettings.illustration.autoGenerate = false;
+            expect(detectQuickTier(def)).toBe('');
+            expect(describeQuickTiers(def)).toMatchObject({ tierId: '', enabled: true });
+            const legacyAlerts = moduleAlerts('stable-diffusion', reg);
+            expect(legacyAlerts.map(a => a.id)).toContain('legacy-image-mode');
+
+            await applyQuickTier(def, 'off');
+            expect(sdSettings.illustration.enabled).toBe(false);
+            expect(sdSettings.illustration.autoGenerate).toBe(false);
+            expect(sdSettings.interactive_mode).toBe(false);
+            expect(sdSettings.function_tool).toBe(false);
+            expect(sdSettings.wand_visible).toBe(true);
+            expect(sdSettings.command_visible).toBe(true);
+            expect(onFunctionToolChanged).toHaveBeenCalledTimes(3);
+            expect(detectQuickTier(def)).toBe('off');
+            expect(describeQuickTiers(def)).toMatchObject({ tierId: 'off', enabled: false });
+            expect(moduleNeedsFunctionCalling(def)).toBe(false);
+            expect(def.hooks.wasConfiguredAtStartup()).toBe(false);
+
+            // Legacy-only alert action switches cleanly to auto-illustrate and clears legacy flags
+            sdSettings.interactive_mode = true;
+            await moduleAlerts('stable-diffusion', reg).find(a => a.id === 'legacy-image-mode').action.run();
+            expect(sdSettings.illustration.enabled).toBe(true);
+            expect(sdSettings.illustration.autoGenerate).toBe(true);
+            expect(sdSettings.interactive_mode).toBe(false);
+            expect(detectQuickTier(def)).toBe('auto-illustrate');
+            await applyQuickTier(def, 'off');
+
+            // Round-trip all transition pairs
+            const ids = def.quickTiers.tiers.map(t => t.id);
+            for (const from of ids) {
+                for (const to of ids) {
+                    await applyQuickTier(def, from);
+                    expect(detectQuickTier(def)).toBe(from);
+                    await applyQuickTier(def, to);
+                    expect(detectQuickTier(def)).toBe(to);
+                    expect(sdSettings.wand_visible).toBe(true);
+                    expect(sdSettings.command_visible).toBe(true);
+                }
+            }
+
+            // Duplicate legacy triggers alert when auto-illustrate + interactive_mode are both on
+            sdSettings.illustration.enabled = true;
+            sdSettings.illustration.autoGenerate = true;
+            sdSettings.interactive_mode = true;
+            expect(detectQuickTier(def)).toBe('');
+            const alerts = moduleAlerts('stable-diffusion', reg);
+            expect(alerts.map(a => a.id)).toContain('duplicate-legacy-triggers');
+            await alerts.find(a => a.id === 'duplicate-legacy-triggers').action.run();
+            expect(sdSettings.interactive_mode).toBe(false);
+            expect(detectQuickTier(def)).toBe('auto-illustrate');
+        } finally {
+            harness.cleanup();
+        }
+    });
+
+    test('hooks.wasConfiguredAtStartup checks illustration.enabled || sd.interactive_mode || sd.function_tool', async () => {
+        const harness = makeSdHarness({
+            enabled: false,
+            autoGenerate: false,
+            interactive_mode: false,
+            function_tool: false,
+            wand_visible: true,
+            command_visible: true,
+        });
+        try {
+            const def = await harness.mount();
+            const { sdSettings } = harness;
+            const { wasConfiguredAtStartup } = def.hooks;
+
+            expect(wasConfiguredAtStartup()).toBe(false);
+
+            sdSettings.illustration.enabled = true;
+            expect(wasConfiguredAtStartup()).toBe(true);
+            sdSettings.illustration.enabled = false;
+
+            sdSettings.interactive_mode = true;
+            expect(wasConfiguredAtStartup()).toBe(true);
+            sdSettings.interactive_mode = false;
+
+            sdSettings.function_tool = true;
+            expect(wasConfiguredAtStartup()).toBe(true);
+            sdSettings.function_tool = false;
+
+            expect(wasConfiguredAtStartup()).toBe(false);
+        } finally {
+            harness.cleanup();
+        }
+    });
+
+    test('capture() / restore() round-trips { enabled, autoGenerate, interactive_mode, function_tool }, rolls back on save failure, and verifies sd_quick_* locale coverage', async () => {
+        const harness = makeSdHarness({
+            enabled: false,
+            autoGenerate: false,
+            interactive_mode: true,
+            function_tool: true,
+            wand_visible: true,
+            command_visible: false,
+        });
+        try {
+            const def = await harness.mount();
+            const { ctx, reg, sdSettings, onFunctionToolChanged, setSaveSettings } = harness;
+
+            expect(def.quickTiers.check(def.store)).toEqual({ ok: true, missing: [] });
+
+            const directSnap = def.quickTiers.capture(def.store, { owner: 'global' });
+            expect(directSnap).toEqual({
+                enabled: false,
+                autoGenerate: false,
+                interactive_mode: true,
+                function_tool: true,
+            });
+
+            await applyQuickTier(def, 'off');
+            expect(sdSettings.interactive_mode).toBe(false);
+            expect(sdSettings.function_tool).toBe(false);
+            expect(onFunctionToolChanged).toHaveBeenCalledTimes(1);
+
+            await def.quickTiers.restore(def.store, directSnap);
+            expect(sdSettings.illustration.enabled).toBe(false);
+            expect(sdSettings.illustration.autoGenerate).toBe(false);
+            expect(sdSettings.interactive_mode).toBe(true);
+            expect(sdSettings.function_tool).toBe(true);
+            expect(sdSettings.wand_visible).toBe(true);
+            expect(sdSettings.command_visible).toBe(false);
+            expect(onFunctionToolChanged).toHaveBeenCalledTimes(2);
+
+            // Workbench captureModules / diffCaptures / revertChanges
+            const wbBefore = captureModules(ctx, { modules: ['stable-diffusion'], owner: 'global', registry: reg, core: false });
+            await applyQuickTier(def, 'auto-illustrate');
+            const wbAfter = captureModules(ctx, { modules: ['stable-diffusion'], owner: 'global', registry: reg, core: false });
+            const changes = diffCaptures(wbBefore, wbAfter);
+            expect(changes.length).toBeGreaterThan(0);
+
+            await revertChanges(ctx, changes, { registry: reg });
+            expect(sdSettings.illustration.enabled).toBe(false);
+            expect(sdSettings.illustration.autoGenerate).toBe(false);
+            expect(sdSettings.interactive_mode).toBe(true);
+            expect(sdSettings.function_tool).toBe(true);
+
+            // Rollback on saveSettings failure during apply and restore
+            setSaveSettings(jest.fn(async () => { throw new Error('disk full'); }));
+            const callsBeforeFail = onFunctionToolChanged.mock.calls.length;
+            await expect(applyQuickTier(def, 'auto-illustrate')).rejects.toThrow('disk full');
+            expect(sdSettings.illustration.enabled).toBe(false);
+            expect(sdSettings.illustration.autoGenerate).toBe(false);
+            expect(sdSettings.interactive_mode).toBe(true);
+            expect(sdSettings.function_tool).toBe(true);
+            expect(harness.onEnabledChange).toHaveBeenLastCalledWith(false);
+            expect(onFunctionToolChanged.mock.calls.length).toBe(callsBeforeFail + 2);
+            expect(onFunctionToolChanged).toHaveBeenLastCalledWith(true);
+
+            setSaveSettings(jest.fn(async () => ({ ok: false, status: 'error', error: 'save rejected' })));
+            await expect(def.quickTiers.restore(def.store, {
+                enabled: true,
+                autoGenerate: true,
+                interactive_mode: false,
+                function_tool: false,
+            })).rejects.toThrow('save rejected');
+            expect(sdSettings.illustration.enabled).toBe(false);
+            expect(sdSettings.interactive_mode).toBe(true);
+            expect(sdSettings.function_tool).toBe(true);
+
+            // check() reports missing when extensionSettings.sd is absent
+            delete ctx.extensionSettings.sd;
+            expect(def.quickTiers.check(def.store)).toEqual({ ok: false, missing: ['sd'] });
+            expect(describeQuickTiers(def).enabled).toBe(false);
+
+            // Verify every sd_quick_* key used in quick-tiers.js exists in zh-cn.json and zh-tw.json with fullwidth CJK punctuation
+            const quickSrc = readFileSync(
+                fileURLToPath(new URL('../public/scripts/extensions/stable-diffusion/illustration/quick-tiers.js', import.meta.url)),
+                'utf8',
+            );
+            const zhCn = JSON.parse(readFileSync(fileURLToPath(new URL('../public/locales/zh-cn.json', import.meta.url)), 'utf8'));
+            const zhTw = JSON.parse(readFileSync(fileURLToPath(new URL('../public/locales/zh-tw.json', import.meta.url)), 'utf8'));
+            const keys = [...quickSrc.matchAll(/translate\(\s*'[^']+'\s*,\s*'([^']+)'\s*\)/g)].map(m => m[1]);
+            expect(keys.length).toBeGreaterThan(0);
+            for (const key of keys) {
+                expect(Object.hasOwn(zhCn, key)).toBe(true);
+                expect(Object.hasOwn(zhTw, key)).toBe(true);
+                expect(zhCn[key]).not.toMatch(/[\u4e00-\u9fff][,.;:!?()]|[,.;:!?()][\u4e00-\u9fff]/);
+                expect(zhTw[key]).not.toMatch(/[\u4e00-\u9fff][,.;:!?()]|[,.;:!?()][\u4e00-\u9fff]/);
+            }
+        } finally {
+            harness.cleanup();
+        }
     });
 });

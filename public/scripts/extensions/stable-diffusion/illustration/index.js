@@ -121,6 +121,9 @@ export async function initIllustration(bridge) {
             setIllustrationEnabled(enabled);
             regexRegistration?.refresh?.();
         },
+        onFunctionToolChanged: typeof bridge?.onFunctionToolChanged === 'function'
+            ? () => bridge.onFunctionToolChanged()
+            : null,
     });
 
     const queue = new GenerationQueue({

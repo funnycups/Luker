@@ -18,6 +18,7 @@ import { createEmitter } from '../../lens-shared/settings-schema/core.js';
 import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
 import { buildSearchToolsLorebookSummary, buildSearchToolsMainSummary } from './behavior-summary-models.js';
 import { SEARCH_PROVIDERS } from './providers.js';
+import { createSearchToolsQuickTiers, wasSearchConfiguredAtStartup } from './quick-tiers.js';
 
 const GEMINI_CHAT_COMPLETION_SOURCES = new Set(['makersuite', 'vertexai']);
 const VALID_SAFE_SEARCH = new Set(['off', 'moderate', 'strict']);
@@ -64,6 +65,16 @@ export function createSearchToolsSettingsUi(deps) {
     const emitter = createEmitter();
     let statusText = '';
     let mounted = null;
+    let batchDepth = 0;
+
+    async function runSettingsBatch(fn) {
+        batchDepth++;
+        try {
+            return await fn();
+        } finally {
+            batchDepth--;
+        }
+    }
 
     function readChatCompletionRuntime(context = getContext()) {
         const chatSettings = context?.chatCompletionSettings;
@@ -402,7 +413,11 @@ export function createSearchToolsSettingsUi(deps) {
             settings.providers[pf.definition.id][pf.field.key] = normalizeFieldValue(pf.field, raw);
         } else if (path === 'enabled' || path === 'preRequestEnabled') {
             settings[path] = Boolean(raw);
-            void syncSharedLorebookForCurrentChat(context);
+            if (batchDepth === 0) {
+                Promise.resolve(syncSharedLorebookForCurrentChat(context)).catch((err) => {
+                    console.warn(`[${MODULE_NAME}] Failed to sync shared search lorebook`, err);
+                });
+            }
         } else if (path === 'provider') {
             settings.provider = normalizeProvider(raw);
         } else if (path === 'defaultMaxResults') {
@@ -430,15 +445,23 @@ export function createSearchToolsSettingsUi(deps) {
         } else {
             settings[path] = raw;
         }
-        if (LOREBOOK_KEYS.has(path)) void syncSharedLorebookForLoadedChat(context);
-        saveSettingsDebounced();
+        if (batchDepth === 0) {
+            if (LOREBOOK_KEYS.has(path)) {
+                Promise.resolve(syncSharedLorebookForLoadedChat(context)).catch((err) => {
+                    console.warn(`[${MODULE_NAME}] Failed to sync shared search lorebook`, err);
+                });
+            }
+            saveSettingsDebounced();
+        }
     }
 
     const store = Object.freeze({
         get: readPath,
         set(path, value) {
             writePath(path, value);
-            emitter.emit();
+            if (batchDepth === 0) {
+                emitter.emit();
+            }
         },
         subscribe(listener) {
             const off = emitter.subscribe(listener);
@@ -674,6 +697,7 @@ export function createSearchToolsSettingsUi(deps) {
                 runPanelProducer: () => Boolean(getSettings().preRequestEnabled),
                 // the pre-request agent searches even when the tools are not exposed to the main model
                 isActive: () => Boolean(getSettings().enabled || getSettings().preRequestEnabled),
+                wasConfiguredAtStartup: () => wasSearchConfiguredAtStartup({ getSettings, getContext }),
                 aiSlots: [{
                     id: 'searchAgent',
                     label: () => i18n('Web Search · Background organizer'),
@@ -692,6 +716,18 @@ export function createSearchToolsSettingsUi(deps) {
                     };
                 },
             },
+            quickTiers: createSearchToolsQuickTiers({
+                getSettings,
+                getContext,
+                getProviderDefinition,
+                hasConfiguredSecret,
+                normalizeProvider,
+                runBatch: runSettingsBatch,
+                syncSharedLorebook: (ctx) => syncSharedLorebookForCurrentChat(ctx),
+                onChanged: () => emitter.emit(),
+                i18n,
+                i18nFormat,
+            }),
         };
     }
 

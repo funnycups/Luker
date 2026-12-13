@@ -8857,5 +8857,16 @@
     "Last run": "上次运行",
     "Server Address": "服务器地址",
     "Switch between the local service and a remote Luker server.": "在本地服务与远程 Luker 服务器之间切换。",
-    "Change the remote Luker server address.": "更换远程 Luker 服务器地址。"
+    "Change the remote Luker server address.": "更换远程 Luker 服务器地址。",
+    "sd_quick_tier_manual_studio": "手动随画",
+    "sd_quick_tier_auto_illustrate": "自动配图",
+    "sd_quick_status_off": "已关闭",
+    "sd_quick_open_studio": "打开画室",
+    "sd_quick_help": "自动为剧情配图，或在画室中随时手动绘图",
+    "sd_quick_status_legacy": "正在使用旧版生图触发模式",
+    "sd_quick_alert_duplicate_legacy": "自动配图与旧版生图触发同时处于开启状态，可能会导致重复触发绘图请求。",
+    "sd_quick_action_clear_legacy": "关闭旧版触发",
+    "sd_quick_alert_legacy_only": "当前 AI 插图未开启，但仍开启着旧版生图触发。",
+    "sd_quick_action_switch_auto_illustrate": "切换为自动配图",
+    "sd_quick_save_failed": "保存设置失败"
 }
