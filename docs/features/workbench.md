@@ -1,11 +1,23 @@
 # Workbench
 
-Workbench is Luker's unified workspace for inspecting prompts, diagnosing issues, visualizing Memory Graph, Orchestrator, and Image Generation activity, and tuning presets, character cards, world books, memory graph config, memory graph content, orchestration profiles, and image generation profiles with AI.
+Workbench is Luker's unified workspace for starter quick configuration, prompt inspection, diagnostics with approval-based fixes, visualizing Memory Graph, Orchestrator, and Image Generation activity, and tuning presets, character cards, world books, memory graph config, memory graph content, orchestration profiles, and image generation profiles with AI.
+
+## Interface Modes and First-Launch Setup
+
+Workbench provides **Easy** and **Expert** layouts. Switching modes updates only the Workbench layout and preserves every extension setting, preset, character card, and chat configuration. When your current setup differs from all built-in scenarios, Workbench displays **Custom configuration** in **Quick Setup**.
+
+- **Easy mode** opens a compact top navigation bar with **Quick Setup**, **Q&A**, **Change history**, and **API & Presets**. First-run accounts start in **Easy** mode by default.
+- **Expert mode** displays the full left navigation rail with **Overview**, **Q&A**, **AI iteration**, **Change history**, **API & Presets**, **Extensions**, **Settings**, and all embedded extension workspaces. Existing accounts stay in **Expert** mode by default.
+
+Switch between modes using the **Easy** / **Expert** switch in the title bar, from the **Quick Setup** header via **Switch to Advanced** or **Advanced mode**, from the **Overview** header via **Switch to Simple mode**, or under **Settings → Interface & entry → Interface mode**.
+
+On a new or unconfigured installation, **Choose a starter setup** opens automatically at startup after core system prompts. Select a starter scenario, defaulting to **Long story memory**, and click **Confirm** to apply it immediately, or click **Configure later** to leave extension settings unchanged. Either choice marks onboarding complete for that account. If any quick-configurable extension is already active at startup, the prompt stays hidden.
 
 ## Opening Workbench
 
+- Click the Workbench icon in the top bar.
 - Click the wand menu next to the message input box and select **Workbench**.
-- Click the corner entry pill in the bottom-right corner, which displays the current prompt token count and pending suggestion count.
+- Click the corner entry pill in the bottom-right corner when **Quick entry style** is set to **Bottom-right floating pill**, displaying the current prompt token count and pending suggestion count.
 - Press `Alt+W` to open or collapse the window.
 - Click **Open in Workbench** inside **Extensions → Memory**, **Extensions → Orchestrator**, or **Extensions → Image Generation**, or select **Image Studio** in the wand menu.
 
@@ -13,9 +25,29 @@ Workbench opens as a rounded floating window on both desktop and narrow mobile s
 
 ## Tabs
 
+### Quick Setup
+
+Available in **Easy** mode as the default landing tab for one-click starter configurations and per-feature controls.
+
+- **Status and setup health checks** — shows which scenario currently matches your settings or **Custom configuration** when fine-tuned. The health bar checks whether a main chat API is selected, notes when the global auxiliary model follows main chat with a link to **API & Presets**, warns if active features require **Function calling** with a one-click **Enable function calling** button, and surfaces per-extension health alerts linking straight to the affected extension's settings.
+- **Scenario setups** — one-click cards that configure Memory Graph, Web Search, AI Illustration, Orchestration, and **Function calling** together in a single undoable transaction with automatic rollback if saving fails:
+  - **Long story memory** — recommended default; turns Memory Graph to **Balanced** and sets other helpers to **Off**.
+  - **Memory + status-bar strip** — sets Memory Graph to **Balanced** and switches **Tag filter** to **Strip thinking & status bars**.
+  - **Pure chat** — sets Memory Graph, Web Search, AI Illustration, and Orchestration to **Off** for lightweight conversation.
+  - **Web Research** — enables **Web Search → Free (no key)** and **Function calling**, with other helpers **Off**.
+  - **Illustrated story** — pairs **Memory Graph → Balanced** with **AI Illustration → Auto illustrate**.
+  - **Director orchestration + tools** — activates **Orchestration → Director + Memory**, hands Memory Graph over to Orchestration, and enables **Web Search → Free (no key)** alongside **AI Illustration → Auto illustrate**.
+- **Feature quick controls** — live tier cards built from each registered extension:
+  - **Memory Graph** — switch between **Off**, **Thrifty**, **Balanced**, and **Fine** tiers, adjust **Tag filter** across **Only strip thinking**, **Strip thinking & status bars**, and **No tag filter**, or open the workspace via **Open Memory Graph**. Displays **Managed by orchestration** when Director orchestration runs memory tasks.
+  - **Orchestration** — switch between **Off**, **Light guide**, **Director (Standard)**, and **Director + Memory**, or jump to the workspace with **Open Orchestration**. Selecting **Director + Memory** automatically hands Memory Graph's background extraction, compression, and recall over to Orchestration; switching away restores Memory Graph's prior switches. When a custom Director profile runs memory subagents alongside standalone Memory Graph tasks, an inline alert provides **Hand off to Orchestration** to resolve the overlap in one click.
+  - **Web Search** — switch between **Off**, **Free (no key)**, and **API key search**, resolve missing API key or SearXNG instance URL warnings in place, or open the drawer via **Open Web Search**.
+  - **AI Illustration** — switch between **Off**, **Manual studio**, and **Auto illustrate**, resolve legacy trigger warnings in place, or launch the studio via **Open Drawing Studio**.
+
+Every quick card also provides **Open detailed settings**, opening that extension's full settings screen in focused view with a **Back** button in the title bar returning to **Quick Setup**.
+
 ### Overview
 
-Shows a token breakdown of the latest prompt across preset, character card, world books, memory graph, and chat history, alongside local rule-based **Suggestions** and status cards for every registered workbench.
+Shows a token breakdown of the latest prompt across preset, character card, world books, memory graph, and chat history, alongside local rule-based **Suggestions**, status cards for every registered workbench, and a **Switch to Simple mode** link in the header.
 
 ![Workbench Overview](/images/workbench/01-overview.png)
 
@@ -23,11 +55,13 @@ Local suggestions check memory graph, orchestration, preset, and character card 
 
 ### Q&A
 
-A read-only diagnostic assistant. Ask questions in natural language—for example why a reply was written a certain way, why a request failed, or which part consumes the most tokens.
+A diagnostic and configuration assistant available in both **Easy** and **Expert** modes. Ask questions in natural language—for example why a reply was written a certain way, why a request failed, which part consumes the most tokens, or how to tune an extension for a specific goal.
 
 ![Workbench Q&A](/images/workbench/02-qa.png)
 
-Q&A reads local data on demand: recent chat floors, character card, bound world books, chat completion preset, prompt token breakdown, request inspector history, frontend logs, server logs, memory graph, and orchestration records. API keys and endpoint addresses are redacted before anything leaves your device, and **Show me before sending to the AI** lets you review the overview first. You can attach images via **Attach images**, clipboard paste, or drag-and-drop; attached images remain in multi-turn context, copy independently when branching, and are removed automatically when deleting a conversation. You can edit an earlier question in a new branch or branch from any answer.
+Q&A inspects local data on demand: recent chat floors, character card, bound world books, chat completion preset, prompt token breakdown, request inspector history, frontend logs, server logs, memory graph, orchestration records, and built-in Luker documentation. API keys and endpoint addresses are redacted before anything leaves your device, and **Show me before sending to the AI** lets you review the overview first. You can attach images via **Attach images**, clipboard paste, or drag-and-drop; attached images remain in multi-turn context, copy independently when branching, and are removed automatically when deleting a conversation. You can edit an earlier question in a new branch or branch from any answer.
+
+When an answer calls for configuration changes, Q&A presents a **Proposed changes** card directly beneath the reply. Proposals can switch a **Scenario setup**, adjust a registered feature quick tier, option, or ignore-tags rule, update a **Chat completion** parameter such as **Function calling**, streaming, **Request Model Reasoning**, temperature, max response length, or context size, reassign background or Workbench **AI connection** and **Generation preset** slots, or toggle regex scripts, world book entries, keyword additions, and active preset prompt entries. Review the checked items, before/after diffs, and reasons, then click **Apply selected** to apply changes. Applied cards display **Applied** with an inline **Undo** button that works after reopening the session or reloading the page.
 
 ### AI iteration
 
@@ -47,7 +81,7 @@ Proposed changes appear in a **Change list** with before/after diffs. Tick the c
 
 ### Change history
 
-Lists every change applied through AI iteration or a suggestion button during the current session, filterable by workbench. Each entry can be undone individually.
+Lists changes applied from **Quick Setup**, **Feature quick controls**, **Q&A** approval cards, **AI iteration**, or suggestion actions, filterable by target. Entries carry durable undo snapshots for Quick Setup, quick controls, and Q&A fixes so each item can be undone individually across page reloads while keeping newer independent edits intact. In **Easy** mode, the toolbar also provides **Restore recommended setup** to switch to **Long story memory** with all other helpers off while recording the change in history.
 
 ![Workbench Change history](/images/workbench/04-change-history.png)
 
@@ -99,13 +133,14 @@ Configure one shared **AI connection** and **Generation preset** for Q&A and eve
 
 ![Workbench Settings](/images/workbench/05-settings.png)
 
+- **Interface & entry** — choose **Interface mode** between **Easy** and **Expert**, and select **Quick entry style** between **Top bar icon**, **Bottom-right floating pill**, and **Wand menu and shortcut only** with immediate effect.
 - **Global auxiliary model source** — displays the active background model and preset, with **Manage in API Settings** jumping directly to **API & Presets**.
 - **Shared** — the connection profile and generation preset used by targets that follow shared settings. **Generation preset** defaults to **Default (Built-in plugin-only)**, with options for **Follow active main preset** or a user preset.
 - **Set individually** — settings rows for Q&A and each AI iteration target. **Follow plugin setting** uses the iteration AI configured in the plugin, **Follow shared settings** uses the shared block, **Built-in · plugin-only** pins the read-only built-in preset directly, and **Follow active main preset** routes to the active main preset. The **Current source** column resolves each value through target, plugin, shared settings, and the built-in `plugin-only` preset.
 - **Built-in preset actions** — **View built-in plugin-only** opens a read-only viewer displaying full sampling parameters and prompt entries, offering **Copy to my presets (editable)** to save a copy to your library and **Open as reference in Preset Workbench** to inspect it as a reference. **Derive from an existing preset** opens the preset workspace with **Jailbreak-only** and **Built-in · plugin-only** preselected.
 - **Confirmation** — toggle whether AI iteration shows changes in a review list before applying.
 - **Read** — choose which local sources Q&A may access, how many surrounding chat floors to include, whether to redact secrets, and whether to preview before sending.
-- **Window** — toggle the corner entry pill, choose **Workbench default size** (`Small window` / `Large window`), configure the shared **Run panel** auto-open toggle and **Run panel default size**, set the `Alt+W` shortcut, or reset both windows' desktop and mobile positions immediately.
+- **Window** — choose **Workbench default size** (`Small window` / `Large window`), configure the shared **Run panel** auto-open toggle and **Run panel default size**, set the `Alt+W` shortcut, or reset both windows' desktop and mobile positions immediately.
 - **Suggestions** — enable or disable individual local check rules.
 - **Prompts** — inspect the system prompts used by Q&A and each AI iteration target, and toggle the workbench instruction prefix.
 

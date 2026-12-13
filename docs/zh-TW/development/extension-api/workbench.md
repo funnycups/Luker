@@ -5,6 +5,7 @@
 儲存庫內參考實作：
 
 - `public/scripts/extensions/memory-graph/settings-def.js`、`orchestrator/settings-def.js` — 完整的 `registerSettings` 宣告，含 `store`、`status`、`describe`
+- `public/scripts/extensions/memory-graph/quick-tiers.js`、`orchestrator/quick-tiers.js`、`search-tools/quick-tiers.js`、`stable-diffusion/illustration/quick-tiers.js` — `quickTiers` 與 `hooks.wasConfiguredAtStartup` 宣告
 - `public/scripts/extensions/memory-graph/lens/index.js` — 工作區（`'memory'`）、問答資料來源、建議規則與迭代目標
 - `public/scripts/extensions/orchestrator/lens/index.js` — 工作區（`'orch'`）、問答資料來源、建議規則與迭代目標
 - `public/scripts/extensions/stable-diffusion/lens/index.js` — 工作區（`'sd'`）、問答資料來源、建議規則與迭代目標
@@ -26,16 +27,17 @@ if (wb) {
 - 工作台會最先啟用（`loading_order: 0`），因此其他擴充套件執行 `activate` 時其 API 已就緒。
 - Luker 內建擴充套件可使用 `public/scripts/lens-shared/workbench-api.js` 中的 `getWorkbenchApi(ctx, minApiVersion = 1)`；介面缺失或版本低於 `minApiVersion` 時回傳 `null`。
 
-所有 `register*` 方法均與呼叫順序無關，並按 `id` 冪等（以相同 `id` 重新註冊會替換舊定義並保留原排序位置）；`registerSettings` 例外，它會拒絕重複的 `id`。工作區、迭代目標、問答資料來源與建議規則的註冊皆會回傳 `unregister()` 清理函式。
+所有 `register*` 方法均與呼叫順序無關，並按 `id` 冪等，以相同 `id` 重新註冊會替換舊定義並保留原排序位置；`registerSettings` 例外，會拒絕重複的 `id`。工作區、迭代目標、問答資料來源與建議規則的註冊皆回傳 `unregister()` 清理函式，且支援宣告 `advancedOnly?: boolean`：未提供 `isEnabled(ctx)` 函式而設為 `advancedOnly: true` 的項目在 `'simple'` 模式下保持隱藏。
 
 ## 開啟與導航
 
 ```ts
 wb.open(opts?: {
-    page?: 'home' | 'ask' | 'ai' | 'hist' | 'api' | 'plugins' | 'settings' | `ws:${string}`;
+    page?: 'simple' | 'home' | 'ask' | 'ai' | 'hist' | 'api' | 'plugins' | 'settings' | `ws:${string}`;
     ws?: string;       // 工作區 id（導航至 ws:<id>），或在 page === 'ai' 時指定迭代目標 id
     settings?: string; // 開啟 page: 'plugins' 時自動展開並捲動定位的擴充套件設定宣告 id
     chrome?: 'full' | 'focused'; // 視窗外觀模式（'focused' 在單一工作區或 AI 檢視下隱藏左側欄）
+    returnTo?: { label?: string; page?: string; ws?: string; chrome?: 'full' | 'focused'; keepOpen?: boolean; onReturn?: () => void };
     subview?: string;  // 工作區子視圖，例如 'run'、'graph'、'schema'
     runKey?: string;   // 例如 'orchestrator:<runId>'，跳轉至特定執行記錄
     scope?: string;    // 例如 'global' | 'character' | 'preset' | 'chat'
@@ -324,6 +326,57 @@ hooks: {
 
 每個欄位均須提供 `id`、`label`，以及 `connection` 或 `preset` 至少其一。工作台透過宣告自帶的 `store` 讀寫各欄位，並在工作台刪除所參照的連線設定檔時自動清空對應的 `connection` 值。
 
+`hooks.wasConfiguredAtStartup?(): boolean` 用於向首次啟動引導提示說明該擴充套件在啟動前已有設定；任意支援快捷調整的擴充套件回傳 `true` 時隱藏首次啟動彈窗。
+
+### `quickTiers` 宣告結構
+
+擴充套件在 `registerSettings(def)` 中宣告 `quickTiers` 後即可接入簡易版**快速設定**卡片與情境方案：
+
+```ts
+quickTiers?: {
+    label?: Text;                   // 預設使用 def.title
+    offTier?: string;               // 表示關閉的檔位 id，宣告 'off' 時預設為 'off'
+    help?: Text;                    // 顯示在卡片 ? 彈窗中的說明
+    openLabel?: Text;               // 開啟 def.workspace 的按鈕標籤
+    tiers: Array<{                  // 至少包含兩個檔位
+        id: string;                 // /^[a-z0-9][a-z0-9_.-]{0,63}$/i
+        label: Text;
+        status?: Text;
+        hidden?: boolean;           // 不繪製為快捷按鈕，例如 'managed'
+        requires?: string[];        // 依賴的其他設定宣告 id
+        apply(store): void | Promise<void>;
+    }>;
+    detect(store): string;          // 回傳目前檔位 id，自訂狀態回傳 ''，不拋出例外
+    describe?(store): Text;         // 顯示在卡片狀態標籤上的即時摘要
+    facets?: Array<{
+        id: string;
+        label?: Text;
+        options: Array<{ id: string; label?: Text; hidden?: boolean }>;
+        detect(store): string;
+        apply(store, optionId): void | Promise<void>;
+    }>;
+    actions?: Array<{
+        id: string;
+        label: Text;
+        run(store, value): void | Promise<void>;
+        validate?(value): boolean;
+        describe?(value): Text;
+    }>;
+    capture?(store, opts: { owner: 'global' | 'card'; previous?: object | null }): object;
+    restore?(store, patch): void | Promise<void>; // 必須與 capture 成對宣告
+    check?(store): { ok: boolean; missing: string[] };
+    alerts?(store): Array<{
+        id: string;
+        text: Text;
+        tone?: 'warn' | 'bad';
+        action?: { label: Text; run: () => any };
+    }>;
+    needsFunctionCalling?(store): boolean;
+};
+```
+
+`capture` 與 `restore` 必須成對宣告，用於開箱方案、功能快捷開關與問問待確認修改的交易式回滾及跨重新整理持久復原。`actions` 用於向問問修改提議公開帶引數的操作，例如追加忽略標籤。
+
 ### store 轉接器
 
 資料始終歸擴充套件所有。工作台不會按路徑直接寫入 `extension_settings`，所有讀寫均透過 `store` 進行：
@@ -354,7 +407,9 @@ store: {
 - `wb.getSettingsDefs({ withHook? })` — 按 `order` 排序的已註冊設定宣告；`wb.getSettingsDef(id)` — 單筆宣告，不存在時回傳 `null`
 - `wb.collapse()` — 視窗已開啟時將其收起（回傳布林值）
 - `wb.subscribe(listener)` — 註冊或設定變更時觸發，回傳 `unsubscribe()`；`wb.notify()` 通知工作台重新讀取全部內容
-- `wb.getUiMode()` / `wb.setUiMode(mode)` / `wb.onUiModeChange(fn)` — `'simple'` 或 `'advanced'`
+- `wb.getUiMode()` — 回傳目前介面模式 `'simple'` 或 `'advanced'`
+- `wb.setUiMode(mode)` — 非同步切換 `'simple'` 與 `'advanced'`，透過 `saveSettings()` 持久化 `workbench.uiMode`、觸發 `onUiModeChange` 與 `subscribe` 監聽並在儲存失敗時自動回滾，解析為最終 `'simple' | 'advanced'` 值，且不更動任何擴充套件、預設設定檔、角色卡或聊天設定
+- `wb.onUiModeChange(listener)` — 訂閱介面模式切換事件 `(next, prev) => void` 並回傳取消訂閱函式
 - `wb.getEntryMode()` / `wb.setEntryMode(mode)` — `'topbar'`、`'pill'` 或 `'menu'`
 - `wb.getAiAssignment(role)` — 使用者為工作台角色（`'memory'`、`'orch'`、`'sd'` 等）指定的 `{ connection, preset, defaultConnection, defaultPreset }`
 
@@ -401,6 +456,52 @@ cm.listModelsForDraft(
 - `selectMainProfile(profileId)`、`setAuxiliaryConfig(config)` 與 `createQuickProfile(spec)` 均透過 `saveSettings()` 持久化，並在儲存失敗時復原記憶體變更。`createQuickProfile` 寫入金鑰儲存區時除 `assignAs === 'main'` 外均寫入非啟用金鑰；使用自訂網址的嵌入與重排設定檔直接將憑證儲存在設定檔物件內而不更動啟用金鑰。
 - `deleteProfile({ mode, id })` 直接刪除已儲存的設定檔且不顯示確認彈窗，並觸發設定檔與設定更新事件。
 - `listModelsForDraft(spec, { signal })` 為未儲存草稿探測可用模型清單並支援透過 `AbortSignal` 中止，全過程不寫入金鑰且不修改目前生效設定。
+
+## 核心啟動引導介面
+
+Luker 核心在 `Luker.getContext()` 上提供啟動引導協調介面，同時在 `public/scripts/lib/settings-onboarding-state.js` 匯出 `SETTINGS_ONBOARDING_IDS`：
+
+```ts
+const ctx = Luker.getContext();
+
+ctx.wasFirstRunAtBoot(): boolean
+
+ctx.registerStartupOnboardingPrompt(promptDef: {
+    id: string;
+    shouldPrompt: () => boolean;
+    run: () => Promise<void>;
+}): () => void
+
+ctx.completeOnboardingPrompt(id: string): Promise<{ ok: boolean; persisted: boolean }>
+```
+
+- `wasFirstRunAtBoot()` 回傳本次啟動載入設定時是否處於全新首次執行狀態，在內建啟動引導將 `firstRun` 改寫為 `false` 之前擷取。
+- `registerStartupOnboardingPrompt(promptDef)` 將擴充套件引導彈窗依註冊順序排在核心內建引導，即完成通知、通知權限授權與行動端後台保活之後依序執行；重複或內建 ID 回傳空清理函式；若主流程已結束則非同步補執行。回傳值為取消註冊函式 `unregister()`。
+- `completeOnboardingPrompt(id)` 將 `id` 寫入 `power_user.luker_onboarding_completed` 並等待 `saveSettings()` 寫入磁碟，儲存失敗時回滾完成標記。工作台使用的常數為 `SETTINGS_ONBOARDING_IDS.WORKBENCH_QUICK_SETUP`，對應值為 `'workbench_quick_setup'`。
+
+## 記憶圖編排託管介面
+
+編排器與工作台快速設定透過 `Luker.getContext().getExtensionApi('memory-graph')` 協調背景記憶任務所有權：
+
+```ts
+const mg = Luker.getContext().getExtensionApi?.('memory-graph') ?? null;
+
+mg.isEnabled(): boolean
+mg.isManagedByOrchestration(): boolean
+mg.getAutoTaskState(): {
+    enabled: boolean;
+    autoExtraction: boolean;
+    autoCompression: boolean;
+    recall: boolean;
+}
+mg.setManagedByOrchestration(
+    managed: boolean,
+    options?: { silent?: boolean; ensureEnabled?: boolean },
+): Promise<{ ok: boolean; managed: boolean }>
+```
+
+- `isManagedByOrchestration()` 回傳目前記憶圖背景擷取、壓縮與召回是否正由編排接管。
+- `setManagedByOrchestration(true, { ensureEnabled })` 記錄 `{ enabled, autoExtractionEnabled, autoCompressionEnabled, recallEnabled }` 快照並關閉獨立自動擷取、壓縮與召回任務；當 `ensureEnabled` 為 `true` 時同時開啟記憶圖總開關，清除召回快照、發出設定變更事件並等待 `saveSettings()` 儲存，儲存失敗時回滾記憶體變更。傳入 `false` 時無損恢復先前快照。
 
 ## 完整範例
 

@@ -5,6 +5,7 @@ The Workbench is a built-in extension (`public/scripts/extensions/workbench/`, `
 In-tree reference implementations:
 
 - `public/scripts/extensions/memory-graph/settings-def.js` and `orchestrator/settings-def.js` — full `registerSettings` declarations with `store`, `status`, `describe`
+- `public/scripts/extensions/memory-graph/quick-tiers.js`, `orchestrator/quick-tiers.js`, `search-tools/quick-tiers.js`, `stable-diffusion/illustration/quick-tiers.js` — `quickTiers` and `hooks.wasConfiguredAtStartup` declarations
 - `public/scripts/extensions/memory-graph/lens/index.js` — workspace (`'memory'`), Ask provider, SuggestRule provider and iterate targets
 - `public/scripts/extensions/orchestrator/lens/index.js` — workspace (`'orch'`), Ask provider, SuggestRule provider and iterate target
 - `public/scripts/extensions/stable-diffusion/lens/index.js` — workspace (`'sd'`), Ask provider, SuggestRule provider and iterate target
@@ -26,16 +27,17 @@ if (wb) {
 - The Workbench activates first (`loading_order: 0`), so its API exists by the time other extensions run `activate`.
 - Inside Luker's own extensions you can use `getWorkbenchApi(ctx, minApiVersion = 1)` from `public/scripts/lens-shared/workbench-api.js`; it returns `null` when the API is missing or older than `minApiVersion`.
 
-All `register*` methods are order-independent and idempotent by `id` (re-registering the same `id` replaces the previous definition while keeping its slot order), except `registerSettings`, which refuses a duplicate `id`. Workspace, iterate, Ask and SuggestRule registrations return an `unregister()` cleanup function.
+- All `register*` methods are order-independent and idempotent by `id` (re-registering the same `id` replaces the previous definition while keeping its slot order), except `registerSettings`, which refuses a duplicate `id`. Workspace, iterate, Ask and SuggestRule registrations return an `unregister()` cleanup function, and accept `advancedOnly?: boolean` (entries marked `advancedOnly: true` without an `isEnabled(ctx)` predicate stay hidden in `'simple'` UI mode).
 
 ## Opening and navigating
 
 ```ts
 wb.open(opts?: {
-    page?: 'home' | 'ask' | 'ai' | 'hist' | 'api' | 'plugins' | 'settings' | `ws:${string}`;
+    page?: 'simple' | 'home' | 'ask' | 'ai' | 'hist' | 'api' | 'plugins' | 'settings' | `ws:${string}`;
     ws?: string;       // workspace id (navigates to ws:<id>) or iterate target id when page === 'ai'
     settings?: string; // extension settings declaration id to expand and scroll to on page: 'plugins'
     chrome?: 'full' | 'focused'; // window chrome mode ('focused' hides the left rail for a workspace or AI view)
+    returnTo?: { label?: string; page?: string; ws?: string; chrome?: 'full' | 'focused'; keepOpen?: boolean; onReturn?: () => void };
     subview?: string;  // workspace-specific view, e.g. 'run', 'graph', 'schema'
     runKey?: string;   // e.g. 'orchestrator:<runId>' when jumping to a specific run
     scope?: string;    // e.g. 'global' | 'character' | 'preset' | 'chat'
@@ -324,6 +326,57 @@ hooks: {
 
 Each slot must specify `id`, `label`, and at least one of `connection` or `preset`. Workbench reads and writes each field through the declaration's `store` and clears matching `connection` values when a referenced connection profile is deleted from Workbench.
 
+`hooks.wasConfiguredAtStartup?(): boolean` tells the first-launch Quick Setup onboarding prompt that the user has already configured this extension before onboarding ran, keeping the modal hidden when any quick-tier extension returns `true`.
+
+### `quickTiers` schema
+
+Extensions opt into Easy mode's **Quick Setup** cards and scenario bundles by attaching `quickTiers` to their `registerSettings(def)` declaration:
+
+```ts
+quickTiers?: {
+    label?: Text;                   // defaults to def.title
+    offTier?: string;               // tier ID meaning disabled (defaults to 'off' when present)
+    help?: Text;                    // shown in the card's ? popover
+    openLabel?: Text;               // label for opening def.workspace
+    tiers: Array<{                  // at least two tiers
+        id: string;                 // /^[a-z0-9][a-z0-9_.-]{0,63}$/i
+        label: Text;
+        status?: Text;
+        hidden?: boolean;           // omitted from quick-pick buttons (e.g. 'managed')
+        requires?: string[];        // dependent settings declaration IDs
+        apply(store): void | Promise<void>;
+    }>;
+    detect(store): string;          // returns active tier ID or '' for custom (never throws)
+    describe?(store): Text;         // live status text shown on card pill
+    facets?: Array<{
+        id: string;
+        label?: Text;
+        options: Array<{ id: string; label?: Text; hidden?: boolean }>;
+        detect(store): string;
+        apply(store, optionId): void | Promise<void>;
+    }>;
+    actions?: Array<{
+        id: string;
+        label: Text;
+        run(store, value): void | Promise<void>;
+        validate?(value): boolean;
+        describe?(value): Text;
+    }>;
+    capture?(store, opts: { owner: 'global' | 'card'; previous?: object | null }): object;
+    restore?(store, patch): void | Promise<void>; // must be declared together with capture
+    check?(store): { ok: boolean; missing: string[] };
+    alerts?(store): Array<{
+        id: string;
+        text: Text;
+        tone?: 'warn' | 'bad';
+        action?: { label: Text; run: () => any };
+    }>;
+    needsFunctionCalling?(store): boolean;
+};
+```
+
+`capture` and `restore` are validated as a pair and power transactional rollback and cross-reload undo for scenario bundles, feature quick tiers, and Q&A approved proposals. `actions` expose parameterized quick actions (such as adding tag-filter exclusions) to Q&A modification proposals.
+
 ### The store adapter
 
 The data always belongs to the extension. The Workbench never writes `extension_settings` by path; every read and write goes through `store`:
@@ -354,7 +407,9 @@ The Workbench can be absent (not installed, disabled, older API, or it rejected 
 - `wb.getSettingsDefs({ withHook? })` — registered settings declarations sorted by `order`; `wb.getSettingsDef(id)` — one declaration or `null`
 - `wb.collapse()` — collapses the Workbench window when open (returns `boolean`)
 - `wb.subscribe(listener)` — fires whenever registrations or settings change; returns `unsubscribe()`. `wb.notify()` asks the Workbench to re-read everything.
-- `wb.getUiMode()` / `wb.setUiMode(mode)` / `wb.onUiModeChange(fn)` — `'simple'` or `'advanced'`
+- `wb.getUiMode()` — returns `'simple'` or `'advanced'`
+- `wb.setUiMode(mode)` — asynchronously switches between `'simple'` and `'advanced'`, persists `workbench.uiMode` via `saveSettings()`, emits `onUiModeChange` and `subscribe` updates, rolls back on save failure, and resolves to `'simple' | 'advanced'` without altering extension, preset, character, or chat settings
+- `wb.onUiModeChange(listener)` — subscribes `(next, prev) => void` to UI mode transitions and returns an `unsubscribe()` callback
 - `wb.getEntryMode()` / `wb.setEntryMode(mode)` — `'topbar'`, `'pill'` or `'menu'`
 - `wb.getAiAssignment(role)` — `{ connection, preset, defaultConnection, defaultPreset }` the user assigned to a Workbench role (`'memory'`, `'orch'`, `'sd'`, ...)
 
@@ -401,6 +456,52 @@ cm.listModelsForDraft(
 - `selectMainProfile(profileId)`, `setAuxiliaryConfig(config)`, and `createQuickProfile(spec)` persist through `saveSettings()` and roll back in-memory mutations if saving fails. When `createQuickProfile` stores an API key in the secret store, it writes non-active secrets unless `assignAs === 'main'`; custom-URL Embedding and Rerank profiles store credentials on the profile directly without touching active secrets.
 - `deleteProfile({ mode, id })` removes a saved profile without prompting and emits profile and settings update events.
 - `listModelsForDraft(spec, { signal })` probes available models for an unsaved draft with `AbortSignal` cancellation without writing secrets or changing active settings.
+
+## Core Startup Onboarding API
+
+Luker core exposes startup onboarding coordination methods on `Luker.getContext()`, plus `SETTINGS_ONBOARDING_IDS` from `public/scripts/lib/settings-onboarding-state.js`:
+
+```ts
+const ctx = Luker.getContext();
+
+ctx.wasFirstRunAtBoot(): boolean
+
+ctx.registerStartupOnboardingPrompt(promptDef: {
+    id: string;
+    shouldPrompt: () => boolean;
+    run: () => Promise<void>;
+}): () => void
+
+ctx.completeOnboardingPrompt(id: string): Promise<{ ok: boolean; persisted: boolean }>
+```
+
+- `wasFirstRunAtBoot()` reports whether Luker booted on a fresh install (`settings.firstRun === true` at initial load), captured before built-in startup onboarding clears `firstRun`.
+- `registerStartupOnboardingPrompt(promptDef)` queues extension startup prompts sequentially after Luker's built-in prompts (`message_notification`, notification permission, and per-platform mobile keep-alive). Duplicate or built-in IDs return a no-op cleanup callback. If startup onboarding has already drained, newly registered prompts run asynchronously in registration order. Returns an `unregister()` callback.
+- `completeOnboardingPrompt(id)` appends `id` to `power_user.luker_onboarding_completed`, persists via `saveSettings()`, and rolls back the completion flag if persistence fails. Workbench uses `SETTINGS_ONBOARDING_IDS.WORKBENCH_QUICK_SETUP` (`'workbench_quick_setup'`).
+
+## Memory Graph Handoff API
+
+Orchestrator and Quick Setup coordinate background memory ownership through `Luker.getContext().getExtensionApi('memory-graph')`:
+
+```ts
+const mg = Luker.getContext().getExtensionApi?.('memory-graph') ?? null;
+
+mg.isEnabled(): boolean
+mg.isManagedByOrchestration(): boolean
+mg.getAutoTaskState(): {
+    enabled: boolean;
+    autoExtraction: boolean;
+    autoCompression: boolean;
+    recall: boolean;
+}
+mg.setManagedByOrchestration(
+    managed: boolean,
+    options?: { silent?: boolean; ensureEnabled?: boolean },
+): Promise<{ ok: boolean; managed: boolean }>
+```
+
+- `isManagedByOrchestration()` returns `true` when Orchestrator owns Memory Graph's extraction, compression, and recall tasks.
+- `setManagedByOrchestration(true, { ensureEnabled })` snapshots `{ enabled, autoExtractionEnabled, autoCompressionEnabled, recallEnabled }`, switches off standalone auto-extraction, compression, and recall, enables `memory_graph.enabled` when `ensureEnabled` is `true`, invalidates cached recall snapshots, emits settings-changed events, and persists via `saveSettings()` with in-memory rollback if saving fails. Calling `setManagedByOrchestration(false)` restores the snapshotted switches losslessly.
 
 ## Complete example
 
