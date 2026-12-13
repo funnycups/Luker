@@ -858,6 +858,18 @@ export const ZH_CN = {
     'Supported entries can be undone even after reloading the page.': '支持持久撤销的记录在刷新页面后仍可一键还原。',
     'wb_applied': '已应用',
     'wb_undo': '撤销',
+    'Chat setting · ${0}': '聊天参数 · ${0}',
+    'Model assignment · ${0}': '模型指派 · ${0}',
+    'Regex script · ${0}': '正则脚本 · ${0}',
+    'World book entry · ${0}': '世界书条目 · ${0}',
+    'Preset entry · ${0}': '预设条目 · ${0}',
+    'Current settings': '当前设置',
+    'Add keywords: ${0}': '追加关键词：${0}',
+    'Mixed (${0})': '混合状态（${0}）',
+    'Character regex allowlist is currently disabled, so this script will remain inactive until character regexes are allowed.': '当前角色正则白名单未开启，仅切换脚本开关不会使其生效，需同时允许角色正则。',
+    'Preset regex allowlist is currently disabled, so this script will remain inactive until preset regexes are allowed.': '当前预设正则白名单未开启，仅切换脚本开关不会使其生效，需同时允许预设正则。',
+    'Follow default': '跟随默认',
+    '${0}: ${1} → ${2}': '${0}：${1} → ${2}',
 };
 
 export const ZH_TW = {
@@ -1712,6 +1724,18 @@ export const ZH_TW = {
     'Supported entries can be undone even after reloading the page.': '支援持久復原的記錄在重新整理頁面後仍可一鍵還原。',
     'wb_applied': '已套用',
     'wb_undo': '復原',
+    'Chat setting · ${0}': '聊天參數 · ${0}',
+    'Model assignment · ${0}': '模型指派 · ${0}',
+    'Regex script · ${0}': '正則腳本 · ${0}',
+    'World book entry · ${0}': '世界書條目 · ${0}',
+    'Preset entry · ${0}': '預設條目 · ${0}',
+    'Current settings': '目前設定',
+    'Add keywords: ${0}': '追加關鍵字：${0}',
+    'Mixed (${0})': '混合狀態（${0}）',
+    'Character regex allowlist is currently disabled, so this script will remain inactive until character regexes are allowed.': '目前角色正則白名單未開啟，僅切換腳本開關不會使其生效，需同時允許角色正則。',
+    'Preset regex allowlist is currently disabled, so this script will remain inactive until preset regexes are allowed.': '目前預設正則白名單未開啟，僅切換腳本開關不會使其生效，需同時允許預設正則。',
+    'Follow default': '跟隨預設',
+    '${0}: ${1} → ${2}': '${0}：${1} → ${2}',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });
