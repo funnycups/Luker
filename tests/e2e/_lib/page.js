@@ -874,3 +874,28 @@ export async function createUserViaAdminUI(page, { handle, name, password = '' }
     await expect(pageHead(page)).toHaveAttribute('data-view', 'users', { timeout: 10_000 });
     await expect(win.locator(`[data-act="adm-user"][data-handle="${handle}"]`).first()).toBeVisible({ timeout: 15_000 });
 }
+
+/**
+ * Selects a theme through the rendered Select2 actionable single-select dropdown
+ * attached to `#themes` (the real visible widget, not the hidden `<select>`).
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {string} themeLabel Exact option text or theme name to select.
+ */
+export async function selectThemeOption(page, themeLabel) {
+    const escaped = String(themeLabel).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const selection = page.locator('#themes + .select2-container .select2-selection');
+    await expect(selection).toBeVisible({ timeout: 10_000 });
+    await selection.click();
+
+    const dropdown = page.locator('.select2-dropdown').filter({ has: page.locator('#select2-themes-results') });
+    await expect(dropdown).toBeVisible({ timeout: 5_000 });
+
+    const optionLabel = dropdown
+        .locator('.select2-results__option .luker-action-select2-option__label')
+        .filter({ hasText: new RegExp(`^${escaped}$`) })
+        .first();
+    await expect(optionLabel).toBeVisible({ timeout: 5_000 });
+    await optionLabel.click();
+    await expect(dropdown).toBeHidden({ timeout: 5_000 });
+}

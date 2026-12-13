@@ -104,9 +104,19 @@ import { extension_prompt_roles, extension_prompt_types, IMAGE_OVERSWIPE, MEDIA_
 import { setFrontendConsoleDebugLoggingEnabled } from './frontend-log-manager.js';
 import { setAndroidDebugRecordingEnabled, isAndroidDebugTrailAvailable, getAndroidDebugRecordingActualState } from './luker-android-debug-trail.js';
 import { t, translate } from './i18n.js';
-import { getActiveThemePaletteColor, initThemePalettes, normalizeThemePalettes, syncThemePalettes } from './theme-palettes.js';
+import {
+    cleanupDeletedThemePalettePreference,
+    getActiveThemePaletteColor,
+    getStoredThemePalettePreference,
+    initThemePalettes,
+    normalizeThemePalettes,
+    rebindActiveThemePaletteKey,
+    setStoredThemePalettePreference,
+    syncThemePalettes,
+} from './theme-palettes.js';
 import {
     initThemeAppearance,
+    rebindActiveThemeAppearanceKey,
     refreshTypographySizeReadout,
     syncThemeAppearance,
 } from './theme-appearance.js';
@@ -117,6 +127,11 @@ import {
     sanitizeImportedTheme,
     stripInternalThemeFieldsClient,
 } from './theme-manager.js';
+import { createThemeLifecycle } from './theme-lifecycle.js';
+import { initActionableSingleSelect, refreshOpenDropdown } from './select2-actionable-single.js';
+import { buildBulkDeleteConfirmBody } from './select2-multiselect.js';
+import { showUndoToast } from './undo-toast.js';
+import { downloadTextFilesAsZip } from './zip-export.js';
 import { getBackgroundPath, isCustomBackgroundUrl } from './backgrounds.js';
 import { downloadCurrentSelfProfileReport, setSelfProfilerPreference, syncSelfProfilerEnabled } from './self-profiler.js';
 import { registerDebugMenuAction, setDebugMenuToggleState } from './debug-export.js';
@@ -515,6 +530,23 @@ function clearLocalThemeCssDraft(themeKey) {
     themeCssDraftStorage.removeItem(`${THEME_CSS_DRAFT_STORAGE_PREFIX}${themeKey}`);
 }
 
+function restoreLocalThemeCssDraft(themeKey, savedDraft) {
+    if (
+        typeof themeKey !== 'string' || !themeKey
+        || !savedDraft || typeof savedDraft !== 'object'
+        || typeof savedDraft.draftCss !== 'string'
+        || typeof savedDraft.baseHash !== 'string'
+    ) {
+        return;
+    }
+    const payload = {
+        baseHash: savedDraft.baseHash,
+        draftCss: savedDraft.draftCss,
+        updatedAt: Number(savedDraft.updatedAt) || Date.now(),
+    };
+    themeCssDraftStorage.setItem(`${THEME_CSS_DRAFT_STORAGE_PREFIX}${themeKey}`, JSON.stringify(payload));
+}
+
 const customCssEditorController = {
     value: '',
     readOnly: false,
@@ -721,6 +753,68 @@ const themeManager = createThemeManager({
 });
 
 themeManager.installPowerUserProxies(power_user);
+
+const themeLifecycle = createThemeLifecycle({
+    themeManager,
+    powerUser: power_user,
+    getRequestHeaders: () => getRequestHeaders(),
+    persistTheme: async (name, doc) => await persistThemeDocToServer(name, doc),
+    readCssDraft: (themeKey) => readLocalThemeCssDraft(themeKey),
+    writeCssDraft: (themeKey, savedDraft) => restoreLocalThemeCssDraft(themeKey, savedDraft),
+    clearCssDraft: (themeKey) => clearLocalThemeCssDraft(themeKey),
+    clearPendingCssDraft: (themeKey) => {
+        if (pendingCssDraftState?.themeKey === themeKey) {
+            pendingCssDraftState = null;
+        }
+    },
+    readPalettePref: (themeKey) => getStoredThemePalettePreference(themeKey),
+    setPalettePref: (themeKey, mode) => setStoredThemePalettePreference(themeKey, mode),
+    cleanupPalettePref: (deletedKey, options) => cleanupDeletedThemePalettePreference(deletedKey, options),
+    rebindActiveThemeKeys: (nextThemeKey) => {
+        rebindActiveThemePaletteKey(nextThemeKey);
+        rebindActiveThemeAppearanceKey(nextThemeKey);
+    },
+    applyTheme: async (name, options) => await applyTheme(name, options),
+    resetToNoTheme: async () => {
+        await themeManager.mountBuiltinStylesheet('');
+        applyCustomCSS();
+        syncThemePalettes('', null, { notify: false });
+        syncThemeAppearance('');
+        syncThemeChromeColors();
+    },
+    renderSelect: (selectedName, selectedSource) => {
+        renderThemeSelectOptions(selectedName, selectedSource);
+    },
+    saveSettings: () => {
+        saveSettingsDebounced();
+    },
+});
+
+/**
+ * Lists all known built-in and user themes with active state and preference keys.
+ * @returns {Array<{ name: string, source: 'user' | 'builtin', builtin: boolean, key: string, active: boolean }>}
+ */
+export function listThemes() {
+    return themeLifecycle.listThemes();
+}
+
+/**
+ * Returns metadata for the currently active theme, or null if none is active.
+ * @returns {{ name: string, source: 'user' | 'builtin', builtin: boolean, key: string, active: true } | null}
+ */
+export function getActiveTheme() {
+    return themeLifecycle.getActiveTheme();
+}
+
+/**
+ * Deletes a user theme by name and synchronizes caches, drafts, overrides, and UI.
+ * Inactive deletions never switch or reapply the active theme.
+ * @param {string} name User theme name to delete.
+ * @returns {Promise<{ deleted: true, name: string, wasActive: boolean, activeTheme: { name: string, source: 'user' | 'builtin', builtin: boolean, key: string, active: true } | null, fallbackError: Error | null }>}
+ */
+export async function deleteUserTheme(name) {
+    return await themeLifecycle.deleteUserTheme(name);
+}
 
 function getActiveThemeKey() {
     return themeManager.getActiveThemeKey() || power_user.theme || '';
@@ -4019,6 +4113,16 @@ function renderThemeSelectOptions(
     }
     if (selectedValue) {
         $select.val(selectedValue);
+    } else {
+        $select.val('');
+    }
+    if ($select.data('select2')) {
+        const isOpen = $select.next('.select2-container').hasClass('select2-container--open');
+        if (isOpen) {
+            refreshOpenDropdown($select.get(0));
+        } else {
+            $select.trigger('change.select2');
+        }
     }
     syncThemeActionControls();
 }
@@ -4064,90 +4168,166 @@ async function updateTheme() {
     }
 }
 
-async function deleteTheme() {
-    if (themeManager.isActiveThemeBuiltin()) {
-        toastr.info(t`Built-in themes cannot be deleted.`);
-        return;
-    }
-
-    const themeName = themeManager.getActiveTheme()?.name;
-
-    if (!themeName) {
-        toastr.info(t`No theme selected.`);
-        return;
+async function deleteThemeInteractive(targetName = undefined) {
+    let themeName;
+    if (typeof targetName === 'string' && targetName) {
+        if (!themeManager.hasUserTheme(targetName)) {
+            if (themeManager.hasBuiltinTheme(targetName)) {
+                toastr.info(t`Built-in themes cannot be deleted.`);
+            }
+            return false;
+        }
+        themeName = targetName;
+    } else {
+        if (themeManager.isActiveThemeBuiltin()) {
+            toastr.info(t`Built-in themes cannot be deleted.`);
+            return false;
+        }
+        themeName = themeManager.getActiveTheme()?.name;
+        if (!themeName) {
+            toastr.info(t`No theme selected.`);
+            return false;
+        }
     }
 
     const template = $(await renderTemplateAsync('themeDelete', { themeName }));
     const confirm = await callGenericPopup(template, POPUP_TYPE.CONFIRM);
 
     if (!confirm) {
-        return;
+        return false;
     }
 
-    const hadCollision = themeManager.hasNameCollision(themeName);
-    const deletedThemeKey = themeManager.getThemeKey(themeName, 'user');
-
-    const response = await fetch('/api/themes/delete', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({ name: themeName, source: 'user' }),
-    });
-
-    if (!response.ok) {
+    const snapshot = await themeLifecycle.captureUserThemeSnapshot(themeName);
+    let result;
+    try {
+        result = await themeLifecycle.deleteUserTheme(themeName);
+    } catch (error) {
+        console.error('Failed to delete theme:', error);
         toastr.error(t`Failed to delete theme. Check the console for more information.`);
-        return;
+        return false;
     }
 
-    clearLocalThemeCssDraft(deletedThemeKey);
-    if (pendingCssDraftState?.themeKey === deletedThemeKey) {
-        pendingCssDraftState = null;
+    if (result.fallbackError) {
+        toastr.error(String(result.fallbackError?.message || result.fallbackError), t`Failed to apply theme.`);
     }
-    themeManager.removeDeletedTheme(themeName, 'user');
-    if (isPlainThemeOverrideObject(power_user.theme_overrides)) {
-        delete power_user.theme_overrides[deletedThemeKey];
-        if (hadCollision) {
-            const builtinOverrideKey = `builtin:${themeName}`;
-            if (isPlainThemeOverrideObject(power_user.theme_overrides[builtinOverrideKey])) {
-                power_user.theme_overrides[themeName] = power_user.theme_overrides[builtinOverrideKey];
-                delete power_user.theme_overrides[builtinOverrideKey];
-            }
-        }
-    }
-    const remainingEntries = themeManager.listThemeEntries();
-    const nextEntry = (hadCollision && themeManager.hasBuiltinTheme(themeName))
-        ? { name: themeName, source: 'builtin' }
-        : (remainingEntries[0] || null);
-    power_user.theme = nextEntry?.name || '';
-    syncThemeSourceSetting(power_user.theme, nextEntry?.source);
-    renderThemeSelectOptions(power_user.theme, nextEntry?.source);
-    let fallbackApplied = false;
-    let fallbackError = null;
-    if (nextEntry) {
-        try {
-            fallbackApplied = await applyTheme(nextEntry.name, { source: nextEntry.source });
-        } catch (err) {
-            fallbackError = err;
-            console.error('Failed to apply fallback theme after deletion:', err);
-        }
-    }
-    if (!fallbackApplied && (!power_user.theme || !themeManager.getActiveTheme())) {
-        if (!fallbackError) {
-            power_user.theme = '';
-            delete power_user.theme_source;
-            renderThemeSelectOptions('', undefined);
-        }
-        await themeManager.mountBuiltinStylesheet('');
-        applyCustomCSS();
-        syncThemePalettes('', null, { notify: false });
-        syncThemeAppearance('');
-        syncThemeChromeColors();
-    }
-    saveSettingsDebounced();
-    if (fallbackError) {
-        toastr.error(String(fallbackError?.message || fallbackError), t`Failed to apply theme.`);
-    } else {
+
+    if (snapshot.doc) {
+        showUndoToast({
+            message: t`Theme deleted.`,
+            onUndo: async () => {
+                try {
+                    await themeLifecycle.restoreDeletedThemeSnapshots([snapshot]);
+                } catch (error) {
+                    console.error('Failed to restore deleted theme:', error);
+                    toastr.error(t`Failed to restore theme.`);
+                }
+            },
+        });
+    } else if (!result.fallbackError) {
         toastr.success(t`Theme deleted.`);
     }
+
+    return true;
+}
+
+async function deleteThemesInteractive(names) {
+    const resolvedNames = Array.from(new Set(
+        (Array.isArray(names) ? names : [])
+            .filter((name) => typeof name === 'string' && themeManager.hasUserTheme(name)),
+    ));
+    if (!resolvedNames.length) {
+        return false;
+    }
+
+    const confirmed = await Popup.show.confirm(
+        t`Delete the selected themes?`,
+        `${buildBulkDeleteConfirmBody(resolvedNames)}<br><br>${t`This action is irreversible!`}`,
+    );
+    if (!confirmed) {
+        return false;
+    }
+
+    const batch = await themeLifecycle.deleteUserThemes(resolvedNames);
+
+    if (batch.failed.length) {
+        toastr.warning(batch.failed.map((item) => item.name).join(', '), t`Some themes could not be deleted`);
+    }
+
+    if (batch.fallbackError) {
+        toastr.error(String(batch.fallbackError?.message || batch.fallbackError), t`Failed to apply theme.`);
+    }
+
+    if (!batch.removed.length) {
+        if (!batch.failed.length) {
+            toastr.error(t`Failed to delete theme. Check the console for more information.`);
+        }
+        return false;
+    }
+
+    const restorable = batch.removed.filter((snapshot) => Boolean(snapshot.doc));
+    const successMessage = batch.removed.length === 1 ? t`Theme deleted.` : t`Themes deleted`;
+    if (restorable.length) {
+        showUndoToast({
+            message: successMessage,
+            onUndo: async () => {
+                try {
+                    await themeLifecycle.restoreDeletedThemeSnapshots(restorable);
+                } catch (error) {
+                    console.error('Failed to restore deleted themes:', error);
+                    toastr.error(t`Failed to restore theme.`);
+                }
+            },
+        });
+    } else if (!batch.fallbackError) {
+        toastr.success(successMessage);
+    }
+
+    return true;
+}
+
+async function exportUserThemesAsZip(names) {
+    const resolvedNames = Array.from(new Set(
+        (Array.isArray(names) ? names : [])
+            .filter((name) => typeof name === 'string' && themeManager.hasUserTheme(name)),
+    ));
+    if (!resolvedNames.length) {
+        return;
+    }
+
+    const activeTheme = themeManager.getActiveTheme();
+    const files = [];
+    const missing = [];
+
+    for (const name of resolvedNames) {
+        const sourceTheme = await themeManager.ensureThemeLoaded(name, { source: 'user' });
+        if (!sourceTheme) {
+            missing.push(name);
+            continue;
+        }
+        const isActiveUser = Boolean(activeTheme && activeTheme.source === 'user' && activeTheme.name === name);
+        const exportedDoc = isActiveUser
+            ? await themeManager.buildIndependentThemeSnapshot({
+                name,
+                baseFields: getThemeObject(name),
+                sourceTheme,
+            })
+            : stripInternalThemeFieldsClient(sourceTheme);
+        exportedDoc.name = name;
+        files.push({
+            name: `${name}.json`,
+            content: JSON.stringify(exportedDoc, null, 4),
+        });
+    }
+
+    if (missing.length) {
+        throw new Error(`Theme data not found: ${missing.join(', ')}`);
+    }
+
+    await downloadTextFilesAsZip(files, 'themes.zip');
+}
+
+async function deleteTheme() {
+    return await deleteThemeInteractive();
 }
 
 /**
@@ -4800,7 +4980,7 @@ async function switchThemeWithRollback(themeName, { source = undefined, updateSe
             power_user.theme = appliedName;
             syncThemeSourceSetting(appliedName, appliedSource);
             if (updateSelect || $('#themes').val() !== selectValue) {
-                $('#themes').val(selectValue);
+                $('#themes').val(selectValue).trigger('change.select2');
             }
             saveSettingsDebounced();
             return true;
@@ -4809,7 +4989,7 @@ async function switchThemeWithRollback(themeName, { source = undefined, updateSe
         const rollbackSource = themeManager.getActiveTheme()?.source ?? committedSource;
         power_user.theme = rollbackTheme;
         syncThemeSourceSetting(rollbackTheme, rollbackSource);
-        $('#themes').val(themeManager.getThemeKey(rollbackTheme, rollbackSource));
+        $('#themes').val(themeManager.getThemeKey(rollbackTheme, rollbackSource)).trigger('change.select2');
         return false;
     } catch (err) {
         console.error('Failed to apply theme:', err);
@@ -4819,7 +4999,7 @@ async function switchThemeWithRollback(themeName, { source = undefined, updateSe
             const rollbackSource = themeManager.getActiveTheme()?.source ?? committedSource;
             power_user.theme = rollbackTheme;
             syncThemeSourceSetting(rollbackTheme, rollbackSource);
-            $('#themes').val(themeManager.getThemeKey(rollbackTheme, rollbackSource));
+            $('#themes').val(themeManager.getThemeKey(rollbackTheme, rollbackSource)).trigger('change.select2');
         }
         return false;
     }
@@ -5482,6 +5662,59 @@ jQuery(() => {
         const rawSource = $selected.attr('data-theme-source');
         const source = (rawSource === 'user' || rawSource === 'builtin') ? rawSource : undefined;
         await switchThemeWithRollback(themeSelected, { source });
+    });
+
+    initActionableSingleSelect($('#themes'), {
+        searchInputPlaceholder: t`Search...`,
+        deleteButtonTitle: t`Delete a theme`,
+        canDelete: ({ element }) => {
+            const name = element?.dataset?.themeName || '';
+            const source = element?.dataset?.themeSource || '';
+            return source === 'user' && Boolean(name) && themeManager.hasUserTheme(name);
+        },
+        onDelete: async ({ element }) => {
+            const name = element?.dataset?.themeName || '';
+            if (!name) {
+                return;
+            }
+            await deleteThemeInteractive(name);
+        },
+        onBulkDelete: async (items) => {
+            const names = Array.from(new Set(
+                items
+                    .filter((item) => item.element?.dataset?.themeSource === 'user')
+                    .map((item) => item.element?.dataset?.themeName || '')
+                    .filter(Boolean),
+            ));
+            if (!names.length) {
+                return;
+            }
+            await deleteThemesInteractive(names);
+        },
+        bulkDeleteButtonTitle: t`Delete a theme`,
+        onBulkExport: async (items) => {
+            const names = Array.from(new Set(
+                items
+                    .filter((item) => item.element?.dataset?.themeSource === 'user')
+                    .map((item) => item.element?.dataset?.themeName || '')
+                    .filter(Boolean),
+            ));
+            if (!names.length) {
+                return;
+            }
+            try {
+                await exportUserThemesAsZip(names);
+            } catch (error) {
+                console.error('Failed to export themes', error);
+                toastr.error(String(error?.message || error), t`Failed to export themes`);
+            }
+        },
+        bulkExportButtonTitle: t`Export`,
+        selectAllTitle: t`Select all`,
+        selectedLabel: t`Selected`,
+        select2Options: {
+            width: '100%',
+        },
     });
 
     $('#movingUIPresets').on('change', async function () {

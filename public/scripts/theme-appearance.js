@@ -1106,6 +1106,23 @@ export function syncThemeAppearance(themeKey) {
 }
 
 /**
+ * Updates the active theme preference key tracked by the appearance controller without re-applying DOM styles.
+ * Used when a same-name user/built-in theme collision resolves or is introduced while the built-in theme stays active.
+ * @param {string} nextThemeKey New preference key for the currently active theme.
+ * @returns {boolean} True if the tracked key was updated.
+ */
+export function rebindActiveThemeAppearanceKey(nextThemeKey) {
+    if (!activeThemeKey || typeof nextThemeKey !== 'string' || !nextThemeKey) {
+        return false;
+    }
+    if (activeThemeKey === nextThemeKey) {
+        return false;
+    }
+    activeThemeKey = nextThemeKey;
+    return true;
+}
+
+/**
  * Refreshes the computed px readout next to the Reading Font Size slider when `--fontScale` changes.
  */
 export function refreshTypographySizeReadout() {

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
+import { awaitMainUI, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
 import { expectCodeEditorReadOnly, readCodeEditorText, replaceCodeEditorText } from '../_lib/code-editor.js';
 
 let server;
@@ -36,7 +36,7 @@ async function openUserSettingsDrawer(page) {
     if (await closedIcon.count()) {
         await page.locator('#user-settings-button .drawer-toggle').click();
     }
-    await expect(page.locator('#themes')).toBeVisible();
+    await expect(page.locator('#themes + .select2-container')).toBeVisible();
 }
 
 async function closeUserSettingsDrawerIfOpen(page) {
@@ -48,7 +48,7 @@ async function closeUserSettingsDrawerIfOpen(page) {
 
 async function selectTheme(page, themeName) {
     await openUserSettingsDrawer(page);
-    await page.locator('#themes').selectOption(themeName);
+    await selectThemeOption(page, themeName);
     await expect(page.locator('#themes')).toHaveValue(themeName);
     await closeUserSettingsDrawerIfOpen(page);
 }
@@ -240,7 +240,7 @@ test('imported themes honor declarative palettes without leaking palettes from L
     await expect(page.locator('#themes option[value="Dual Tone"]')).toHaveCount(1);
 
     // Selecting Plain Imported must NOT inherit Lens palettes
-    await page.locator('#themes').selectOption('Plain Imported');
+    await selectThemeOption(page, 'Plain Imported');
     await expect.poll(() => page.evaluate(() => ({
         active: document.documentElement.classList.contains('theme-palettes-active'),
         palette: document.documentElement.dataset.themePalette ?? null,
@@ -252,7 +252,7 @@ test('imported themes honor declarative palettes without leaking palettes from L
     });
 
     // Selecting Dual Tone renders its own 2-button palette row (no Auto) inside User Settings and switches cleanly
-    await page.locator('#themes').selectOption('Dual Tone');
+    await selectThemeOption(page, 'Dual Tone');
     const paletteRow = page.locator('#theme-palette-row');
     await expect(paletteRow).toBeVisible();
     const strip = paletteRow.locator('#theme-palette-strip');
@@ -588,7 +588,7 @@ test('Reading & Appearance applies per-theme UI font, reading font, and typograp
     });
 
     // Switch to non-Lens theme (Azure): Lens overrides clear cleanly, and Azure supports its own independent overrides
-    await page.locator('#themes').selectOption('Azure');
+    await selectThemeOption(page, 'Azure');
     await expect.poll(() => page.evaluate(() => ({
         uiFont: document.documentElement.getAttribute('data-ui-font'),
         readingFont: document.documentElement.getAttribute('data-reading-font'),
@@ -603,7 +603,7 @@ test('Reading & Appearance applies per-theme UI font, reading font, and typograp
     await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute('data-reading-font'))).toBe('custom');
 
     // Switch back to Lens, reload page, and confirm Lens overrides survive reload
-    await page.locator('#themes').selectOption('Lens');
+    await selectThemeOption(page, 'Lens');
     await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute('data-ui-font'))).toBe('custom');
     await page.waitForTimeout(1000);
     await awaitMainUI(page, server.baseURL);

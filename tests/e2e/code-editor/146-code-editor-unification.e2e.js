@@ -6,6 +6,7 @@ import { markOnboarded } from '../_lib/fixtures.js';
 import {
     awaitMainUI,
     selectCharacterByName,
+    selectThemeOption,
 } from '../_lib/page.js';
 import { accountWindow, openAdminPage, windowToast } from '../_lib/account-window.js';
 import { openOrchAddCustomToolPopup, openOrchestratorSkillManager, enableOrchestratorMode } from '../_lib/ui-orchestrator.js';
@@ -265,7 +266,7 @@ test.describe('#146 — unified CodeMirror 6 platform editor across Luker surfac
             buffer: Buffer.from(JSON.stringify(themeB)),
         });
         await expect(page.locator('#themes option[value="Harbor Slate"]')).toHaveCount(1, { timeout: 10_000 });
-        await page.locator('#themes').selectOption('Harbor Slate');
+        await selectThemeOption(page, 'Harbor Slate');
         await expect.poll(() => readCodeEditorText(cssEditor)).toContain('--cm-css-var: 41px;');
         await inlineContent.click();
         await page.keyboard.press('ControlOrMeta+z');

@@ -296,7 +296,12 @@ jest.unstable_mockModule('../public/scripts/popup.js', () => ({
     PopupUtils: { BuildTextWithHeader: (header, text) => `${header}\n${text ?? ''}` },
 }));
 jest.unstable_mockModule('../public/scripts/power-user.js', () => ({
-    power_user: {}, registerDebugFunction: () => {}, performFuzzySearch: () => [],
+    power_user: {},
+    registerDebugFunction: () => {},
+    performFuzzySearch: () => [],
+    listThemes: () => [],
+    getActiveTheme: () => null,
+    deleteUserTheme: async () => ({ deleted: true, name: '', wasActive: false, activeTheme: null, fallbackError: null }),
 }));
 jest.unstable_mockModule('../public/scripts/RossAscends-mods.js', () => ({
     humanizedDateTime: () => '', isMobile: () => false, shouldSendOnEnter: () => true,

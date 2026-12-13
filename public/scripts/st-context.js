@@ -148,7 +148,7 @@ import { MacrosParser } from './macros.js';
 import { getChatCompletionModel, oai_settings, openai_settings, openai_setting_names, sendOpenAIRequest, proxies, ZAI_ENDPOINT, stripOpenAIConnectionFieldsFromPreset, saveOpenAIPreset, hasUnsavedOpenAIPresetChanges, promptManager, applyPresetByName, syncSavedCharacterBoundPreset } from './openai.js';
 import { callGenericPopup, Popup, POPUP_RESULT, POPUP_TYPE } from './popup.js';
 import { getFrontendLogsSnapshot } from './frontend-log-manager.js';
-import { power_user, registerDebugFunction, performFuzzySearch } from './power-user.js';
+import { power_user, registerDebugFunction, performFuzzySearch, listThemes, getActiveTheme, deleteUserTheme } from './power-user.js';
 import { getPresetManager } from './preset-manager.js';
 import { persistPreset } from './preset-persistence.js';
 import * as characterPresets from './character/presets.js';
@@ -2439,6 +2439,11 @@ export function getContext() {
         chatCompletionSettings: oai_settings,
         textCompletionSettings: textgenerationwebui_settings,
         powerUserSettings: power_user,
+        themes: {
+            list: () => listThemes(),
+            getActive: () => getActiveTheme(),
+            delete: (name) => deleteUserTheme(name),
+        },
         getCharacters,
         getOneCharacter,
         getCharacterCardFields,

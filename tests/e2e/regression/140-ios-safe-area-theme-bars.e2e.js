@@ -1,4 +1,5 @@
 import { test, expect } from '../../harness/playwright.js';
+import { selectThemeOption } from '../_lib/page.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
 import { expectCodeEditorReadOnly, replaceCodeEditorText } from '../_lib/code-editor.js';
@@ -64,7 +65,7 @@ test('the iOS shell syncs top and bottom bar colors and keeps layout inside the 
     // the iOS bottom safe area seamlessly; deriving an editable copy enables #customCSS.
     await page.locator('#user-settings-button').click();
     await expect(page.locator('#user-settings-block')).toHaveClass(/openDrawer/);
-    await page.locator('#themes').selectOption('Dark Lite');
+    await selectThemeOption(page, 'Dark Lite');
     await expect(page.locator('#themes')).toHaveValue('Dark Lite');
 
     const sendFormStyle = await page.locator('#send_form').evaluate((el) => {
@@ -158,7 +159,7 @@ test('iOS bars re-sync after custom CSS @import stylesheets settle and color sch
 
     await page.locator('#user-settings-button').click();
     await expect(page.locator('#user-settings-block')).toHaveClass(/openDrawer/);
-    await page.locator('#themes').selectOption('Dark Lite');
+    await selectThemeOption(page, 'Dark Lite');
     await expect(page.locator('#themes')).toHaveValue('Dark Lite');
 
     await page.locator('#ui_preset_derive_button').click();

@@ -1,6 +1,7 @@
 import { test, expect } from '../harness/frontend.js';
 import { testSetup } from './frontent-test-utils.js';
 import { expectCodeEditorReadOnly, replaceCodeEditorText } from '../e2e/_lib/code-editor.js';
+import { selectThemeOption } from '../e2e/_lib/page.js';
 
 const customGridCss = `
 #nonQRFormItems {
@@ -38,13 +39,12 @@ test('expands long composer drafts via user preference across built-in and custo
 
     await page.locator('#user-settings-button .drawer-toggle').click();
     const toggle = page.locator('#expand_composer_on_long_draft');
-    const themes = page.locator('#themes');
 
     // Enabled by default as a pure user preference.
     await expect(toggle).toBeChecked();
 
     // Built-in Lens theme expands long drafts on desktop and mobile viewports.
-    await themes.selectOption('Lens');
+    await selectThemeOption(page, 'Lens');
     await input.fill('Short');
     await input.blur();
     await expect(expanded).toHaveCount(0);
@@ -109,7 +109,7 @@ test('expands long composer drafts via user preference across built-in and custo
     await expect(expanded).toHaveCount(0);
     await expect(form).not.toHaveAttribute('data-composer-draft-layout', /.*/);
 
-    await themes.selectOption('Dark Lite');
+    await selectThemeOption(page, 'Dark Lite');
     await expect(toggle).not.toBeChecked();
     await expect(expanded).toHaveCount(0);
 
@@ -173,7 +173,7 @@ test('expands long composer drafts via user preference across built-in and custo
     await input.fill('first\nsecond');
     await input.blur();
     await expect(expanded).toHaveCount(1);
-    await themes.selectOption('Dark Lite');
+    await selectThemeOption(page, 'Dark Lite');
     await expect(toggle).toBeChecked();
     await expect(expanded).toHaveCount(1);
     await expect(form).toHaveAttribute('data-composer-draft-layout', 'flex');

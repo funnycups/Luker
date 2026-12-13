@@ -227,6 +227,111 @@ export function getSavedThemePaletteMode(themeKey, config, storage = getDefaultS
     return config.default;
 }
 
+function writePreferenceMap(map, storage) {
+    if (!storage) return;
+    try {
+        if (Object.keys(map).length === 0) {
+            storage.removeItem(THEME_PALETTES_STORAGE_KEY);
+        } else {
+            storage.setItem(THEME_PALETTES_STORAGE_KEY, JSON.stringify(map));
+        }
+    } catch (error) {
+        console.warn('Failed to save theme palette preference', error);
+    }
+}
+
+/**
+ * Reads the raw stored palette mode string for a theme preference key from localStorage.
+ * @param {string} themeKey Theme preference key.
+ * @param {Storage|null} [storage] Optional Storage instance.
+ * @returns {string|null}
+ */
+export function getStoredThemePalettePreference(themeKey, storage = getDefaultStorage()) {
+    if (typeof themeKey !== 'string' || !themeKey || !storage) return null;
+    const map = readPreferenceMap(storage);
+    return typeof map[themeKey] === 'string' ? map[themeKey] : null;
+}
+
+/**
+ * Writes or removes a raw palette mode preference for a theme key in localStorage.
+ * @param {string} themeKey Theme preference key.
+ * @param {string|null|undefined} mode Stored mode string, or null/undefined to delete.
+ * @param {Storage|null} [storage] Optional Storage instance.
+ * @returns {boolean} True if storage was modified.
+ */
+export function setStoredThemePalettePreference(themeKey, mode, storage = getDefaultStorage()) {
+    if (typeof themeKey !== 'string' || !themeKey || !storage) return false;
+    const map = readPreferenceMap(storage);
+    const hasExisting = Object.prototype.hasOwnProperty.call(map, themeKey);
+    if (mode === null || mode === undefined || mode === '') {
+        if (!hasExisting) return false;
+        delete map[themeKey];
+        writePreferenceMap(map, storage);
+        return true;
+    }
+    const next = String(mode);
+    if (map[themeKey] === next) return false;
+    map[themeKey] = next;
+    writePreferenceMap(map, storage);
+    return true;
+}
+
+/**
+ * Removes a deleted theme's localStorage palette preference and optionally migrates a colliding key.
+ * @param {string} deletedKey Preference key to delete.
+ * @param {object} [options]
+ * @param {string} [options.migrateFromKey] Optional source key to migrate when a collision resolves.
+ * @param {string} [options.migrateToKey] Optional destination key for the migrated entry.
+ * @param {Storage|null} [options.storage] Optional Storage instance.
+ * @returns {boolean} True if storage was modified.
+ */
+export function cleanupDeletedThemePalettePreference(
+    deletedKey,
+    { migrateFromKey = '', migrateToKey = '', storage = getDefaultStorage() } = {},
+) {
+    if (!storage) return false;
+    const map = readPreferenceMap(storage);
+    let changed = false;
+
+    if (typeof deletedKey === 'string' && deletedKey && Object.prototype.hasOwnProperty.call(map, deletedKey)) {
+        delete map[deletedKey];
+        changed = true;
+    }
+
+    if (
+        typeof migrateFromKey === 'string' && migrateFromKey
+        && typeof migrateToKey === 'string' && migrateToKey
+        && migrateFromKey !== migrateToKey
+        && Object.prototype.hasOwnProperty.call(map, migrateFromKey)
+    ) {
+        map[migrateToKey] = map[migrateFromKey];
+        delete map[migrateFromKey];
+        changed = true;
+    }
+
+    if (changed) {
+        writePreferenceMap(map, storage);
+    }
+    return changed;
+}
+
+/**
+ * Updates the active theme preference key tracked by the palette controller without re-applying DOM styles.
+ * Used when a same-name user/built-in theme collision resolves or is introduced while the built-in theme stays active.
+ * @param {string} nextThemeKey New preference key for the currently active theme.
+ * @returns {boolean} True if the tracked key was updated.
+ */
+export function rebindActiveThemePaletteKey(nextThemeKey) {
+    if (!activeConfig || !activeThemeKey || typeof nextThemeKey !== 'string' || !nextThemeKey) {
+        return false;
+    }
+    if (activeThemeKey === nextThemeKey) {
+        return false;
+    }
+    activeThemeKey = nextThemeKey;
+    return true;
+}
+
 /**
  * Persists a valid palette mode for the given theme key into the localStorage mirror.
  * @param {string} themeKey Theme preference key.
@@ -239,11 +344,7 @@ export function saveThemePaletteMode(themeKey, mode, config, storage = getDefaul
     const map = readPreferenceMap(storage);
     if (map[themeKey] === mode) return;
     map[themeKey] = mode;
-    try {
-        storage.setItem(THEME_PALETTES_STORAGE_KEY, JSON.stringify(map));
-    } catch (error) {
-        console.warn('Failed to save theme palette preference', error);
-    }
+    writePreferenceMap(map, storage);
 }
 
 /**

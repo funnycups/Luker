@@ -12,6 +12,7 @@ import {
     openExtensionsDrawer,
     openInlineDrawer,
     openTopDrawer,
+    selectThemeOption,
 } from '../_lib/page.js';
 import {
     closeWorkbench,
@@ -75,8 +76,7 @@ async function ensureOrchestratorPipelineMode(lens) {
 }
 
 async function ensureEditableDarkLiteTheme(page) {
-    const themeSelect = page.locator('#themes');
-    await themeSelect.selectOption('Dark Lite');
+    await selectThemeOption(page, 'Dark Lite');
     const customCssInput = page.locator('#customCSS');
     await waitForCodeEditor(customCssInput, { timeout: 10_000 });
     if (await isCodeEditorReadOnly(customCssInput)) {

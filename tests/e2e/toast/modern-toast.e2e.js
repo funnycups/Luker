@@ -16,7 +16,7 @@ import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { expectCodeEditorReadOnly, replaceCodeEditorText } from '../_lib/code-editor.js';
 import { markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
+import { awaitMainUI, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
 import { accountWindow, openAccountWindow } from '../_lib/account-window.js';
 
 async function sendSlashCommand(page, commandText) {
@@ -43,7 +43,7 @@ async function openUserSettingsDrawer(page) {
     if (await closedIcon.count()) {
         await page.locator('#user-settings-button .drawer-toggle').click();
     }
-    await expect(page.locator('#themes')).toBeVisible();
+    await expect(page.locator('#themes + .select2-container')).toBeVisible();
 }
 
 async function closeUserSettingsDrawerIfOpen(page) {
@@ -595,7 +595,7 @@ test.describe('modern toast system', () => {
 
         // 3. Built-in Lens theme + Mist palette via real #themes selector and #theme-palette-row.
         await openUserSettingsDrawer(page);
-        await page.locator('#themes').selectOption('Lens');
+        await selectThemeOption(page, 'Lens');
         await expect(page.locator('#themes')).toHaveValue('Lens');
 
         const paletteRow = page.locator('#theme-palette-row');
@@ -698,7 +698,7 @@ test.describe('modern toast system', () => {
 
         // Switch to Dark Lite and derive an editable copy via real User Settings UI.
         await openUserSettingsDrawer(page);
-        await page.locator('#themes').selectOption('Dark Lite');
+        await selectThemeOption(page, 'Dark Lite');
         await expect(page.locator('#themes')).toHaveValue('Dark Lite');
         await expect(page.locator('#ui_preset_derive_button')).toBeVisible({ timeout: 10_000 });
         await page.locator('#ui_preset_derive_button').click();
@@ -833,7 +833,7 @@ test.describe('modern toast system', () => {
         await expect(container.locator('.toast')).toHaveCount(0, { timeout: 5_000 });
 
         await openUserSettingsDrawer(page);
-        await page.locator('#themes').selectOption('Lens');
+        await selectThemeOption(page, 'Lens');
         await closeUserSettingsDrawerIfOpen(page);
     });
 });
