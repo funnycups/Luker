@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Ask: Luker 原生工作台诊断与辅助配置助手「问问」。
-// 支持「可提议修改 / 仅只读」切换：开启可提议修改时，模型通过 wb_propose_changes
-// 生成结构化待确认修改卡片，用户勾选点击确认后才真正写入并自动留存快照备份与一键撤回。
+// Ask: Luker 原生工作台诊断与配置助手「问问」。
+// 始终支持通过 wb_propose_* 生成结构化待确认修改提议卡片（未经用户勾选点击
+// 应用绝不写盘），执行时经预检与独占写锁写入，并在改动记录留存持久撤回。
 // In-flight runs are isolated by runId / sessionId so switching sessions
 // mid-flight never bleeds progress or stop controls across sessions.
 
-import { i18n, i18nFormat } from '../i18n.js';
+import { i18n, i18nFormat, translate } from '../i18n.js';
 import { h, put, clear, formatTokens, relativeTime, copyText } from '../../../lens-shared/util.js';
 import { confirmDialog } from '../../../lens-shared/ui.js';
 import { icon } from '../icons.js';
@@ -20,6 +20,12 @@ import {
 import { createChatScrollController } from '../ui/chat-scroll.js';
 import { renderMarkdown } from '../ui/markdown.js';
 import { runAsk, readsSummary, buildAskHistory } from '../model/ask.js';
+import { describeProposal } from '../model/ask-proposals.js';
+import {
+    ASK_ACTIONS_UNDO_KIND,
+    executeAskProposals,
+    preflightValidateProposals,
+} from '../model/ask-executors.js';
 import { finishOverview } from '../../../lib/request-attribution.js';
 import { titleFrom, toSessionSummary } from '../model/sessions.js';
 import { withActivityLease } from '../model/activity.js';
@@ -138,6 +144,19 @@ export function createAskPage(app) {
     let sideOpen = false;
     let deleting = false;
     let counts = null;
+    let undoingHistoryId = '';
+    const proposalCardStates = new Map();
+
+    const turnStateKey = (sessId, turnIndex, turnObj) => `${sessId || 'draft'}:${turnIndex}:${turnObj?.at ?? ''}`;
+    const propItemKey = (proposal, idx) => String(proposal?.id || idx);
+    function ensureCardState(turnKey) {
+        let st = proposalCardStates.get(turnKey);
+        if (!st) {
+            st = { uncheckedKeys: new Set(), applying: false, error: '' };
+            proposalCardStates.set(turnKey, st);
+        }
+        return st;
+    }
 
     function validChatTarget(t) {
         if (!t || typeof t !== 'object') return null;
@@ -446,7 +465,272 @@ export function createAskPage(app) {
         return t.error || [t.answer, t.fixPrompt ? `\n${i18nFormat('Suggested fix in "${0}": ${1}', targetDisplayName(t.suggest), t.fixPrompt)}` : ''].join('').trim();
     }
 
-    const getCtx = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+    const getCtx = () => app.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+
+    async function applyTurnProposals(turnIndex) {
+        const targetSession = session;
+        const turns = targetSession?.turns;
+        if (!Array.isArray(turns) || turnIndex < 0 || turnIndex >= turns.length) return;
+        const turnObj = turns[turnIndex];
+        const proposals = Array.isArray(turnObj?.proposedActions) ? turnObj.proposedActions : [];
+        if (!proposals.length || turnObj.appliedHistoryId || turnObj.appliedAt) return;
+
+        const targetScope = scopeOf(targetSession);
+        const turnKey = turnStateKey(targetSession?.id, turnIndex, turnObj);
+        const cardState = ensureCardState(turnKey);
+        if (cardState.applying) return;
+
+        const selected = proposals.filter((p, idx) => !cardState.uncheckedKeys.has(propItemKey(p, idx)));
+        if (!selected.length) return;
+
+        cardState.applying = true;
+        cardState.error = '';
+        paintBody({ scroll: 'preserve' });
+
+        try {
+            const runExclusive = typeof app.runExclusiveWrite === 'function'
+                ? app.runExclusiveWrite.bind(app)
+                : async (fn) => ({ busy: false, value: await fn() });
+
+            const lockRes = await runExclusive(async () => {
+                const liveCtx = getCtx();
+                const reg = app.registry;
+                const preflight = await preflightValidateProposals(selected, { ctx: liveCtx, registry: reg });
+                if (!preflight.ok) {
+                    const detail = preflight.errors.map(e => e.error).filter(Boolean).join('; ');
+                    const err = new Error(detail || i18n('Validation failed before applying changes.'));
+                    err.code = preflight.errors[0]?.code || 'preflight_failed';
+                    throw err;
+                }
+                return await executeAskProposals(selected, { ctx: liveCtx, registry: reg });
+            });
+
+            if (lockRes?.busy === true || lockRes?.ok === false) {
+                const msg = String(lockRes?.error || i18n('Another change is in progress — please wait a moment'));
+                cardState.error = msg;
+                app.toast?.(msg, { warn: true });
+                return;
+            }
+
+            const execRes = lockRes?.value !== undefined ? lockRes.value : lockRes;
+            const liveCtx = getCtx();
+            const lines = Array.isArray(execRes?.appliedLines) && execRes.appliedLines.length > 0
+                ? execRes.appliedLines
+                : selected.map((p) => {
+                    const d = describeProposal(p, { ctx: liveCtx, registry: app.registry });
+                    return d.before
+                        ? i18nFormat('${0}: ${1} → ${2}', d.title, d.before, d.after)
+                        : i18nFormat('${0}: ${1}', d.title, d.after);
+                });
+
+            const hasUndoRecords = Array.isArray(execRes?.undoData?.records) && execRes.undoData.records.length > 0;
+            let historyId = '';
+            if (typeof app.history?.record === 'function') {
+                const firstDesc = describeProposal(selected[0], { ctx: liveCtx, registry: app.registry });
+                historyId = app.history.record({
+                    ws: 'ask',
+                    title: selected.length === 1
+                        ? firstDesc.title
+                        : i18nFormat('Q&A fixes · ${0} changes', selected.length),
+                    lines,
+                    from: i18n('Q&A'),
+                    ...(hasUndoRecords
+                        ? {
+                            undoKind: execRes.undoKind || ASK_ACTIONS_UNDO_KIND,
+                            undoData: execRes.undoData,
+                        }
+                        : {}),
+                });
+            }
+
+            const appliedAt = Date.now();
+            const appliedIds = selected.map(p => p?.id).filter(Boolean);
+            const turnPatch = {
+                appliedHistoryId: historyId,
+                appliedLines: lines,
+                appliedAt,
+                ...(appliedIds.length ? { appliedProposalIds: appliedIds } : {}),
+            };
+            Object.assign(turnObj, turnPatch);
+
+            if (store && targetSession?.id) {
+                try {
+                    const latest = await store.get(targetSession.id, targetScope);
+                    const baseTurns = Array.isArray(latest?.turns) ? latest.turns : targetSession.turns;
+                    const nextTurns = baseTurns.map((item, idx) => (idx === turnIndex ? { ...item, ...turnPatch } : item));
+                    const updated = await store.update(targetSession.id, { turns: nextTurns }, targetScope);
+                    if (updated && session?.id === targetSession.id) {
+                        const updatedTurn = updated.turns?.[turnIndex];
+                        session = (updatedTurn && (updatedTurn.appliedAt || updatedTurn.appliedHistoryId))
+                            ? updated
+                            : { ...updated, turns: nextTurns };
+                    }
+                } catch (persistErr) {
+                    console.error('[workbench/ask] Failed to persist applied turn metadata:', persistErr);
+                    app.toast?.(String(persistErr?.message || persistErr), { error: true });
+                }
+            }
+
+            proposalCardStates.delete(turnKey);
+            app.toast?.(i18nFormat('Applied ${0}', lines.length));
+            if (typeof app.refresh === 'function') {
+                app.refresh();
+            } else {
+                app.refreshBadges?.();
+                app.reload?.();
+            }
+        } catch (err) {
+            const msg = String(err?.message || err || i18n('Failed to apply changes.'));
+            cardState.error = msg;
+            app.toast?.(msg, { error: true });
+        } finally {
+            cardState.applying = false;
+            paintBody({ scroll: 'preserve' });
+        }
+    }
+
+    async function undoTurnApplied(turnObj, turnKey) {
+        const histId = String(turnObj?.appliedHistoryId || '');
+        if (!histId || undoingHistoryId) return;
+        const cardState = ensureCardState(turnKey);
+        cardState.error = '';
+        undoingHistoryId = histId;
+        paintBody({ scroll: 'preserve' });
+        try {
+            const runExclusive = typeof app.runExclusiveWrite === 'function'
+                ? app.runExclusiveWrite.bind(app)
+                : async (fn) => ({ busy: false, value: await fn() });
+            const run = await runExclusive(() => app.history.undo(histId));
+            if (run?.busy === true || run?.ok === false) {
+                const msg = String(run?.error || i18n('Another change is in progress — please wait a moment'));
+                cardState.error = msg;
+                app.toast?.(msg, { warn: true });
+                return;
+            }
+            app.toast?.(i18n('Undone'));
+            if (typeof app.refresh === 'function') {
+                app.refresh();
+            } else {
+                app.refreshBadges?.();
+                app.reload?.();
+            }
+        } catch (err) {
+            const msg = i18nFormat('Could not undo: ${0}', err?.message || err);
+            cardState.error = msg;
+            app.toast?.(msg, { error: true });
+        } finally {
+            undoingHistoryId = '';
+            paintBody({ scroll: 'preserve' });
+        }
+    }
+
+    function renderProposalCard(t, i) {
+        const proposals = Array.isArray(t?.proposedActions) ? t.proposedActions : [];
+        if (!proposals.length) return null;
+
+        const turnKey = turnStateKey(session?.id, i, t);
+        const cardState = proposalCardStates.get(turnKey) || { uncheckedKeys: new Set(), applying: false, error: '' };
+        const histId = String(t.appliedHistoryId || '');
+        const histList = app.history?.list?.() || [];
+        const histEntry = histId ? histList.find(e => e?.id === histId) || null : null;
+        const isUndone = Boolean(histEntry?.undone);
+        const canUndo = Boolean(histId && app.history?.canUndo?.(histId));
+        const isUndoing = Boolean(histId && (undoingHistoryId === histId || app.history?.isUndoing?.(histId)));
+        const isApplied = Boolean(histId || t.appliedAt);
+
+        if (isApplied) {
+            const lines = Array.isArray(t.appliedLines) ? t.appliedLines : [];
+            return h('div', { class: `wb-ask-prop-applied ${isUndone ? 'is-undone' : ''}`.trim() },
+                h('div', { class: 'wb-ask-prop-applied-head' },
+                    h('span', { class: 'wb-ask-prop-applied-info' },
+                        h('span', { class: 'wb-ask-prop-ok-icon' }, icon(isUndone ? 'undo' : 'check', { size: 14 })),
+                        h('span', { text: isUndone ? i18n('Undone') : translate('Applied', 'wb_applied') })),
+                    (canUndo || isUndoing)
+                        ? button(translate('Undo', 'wb_undo'), () => { void undoTurnApplied(t, turnKey); }, {
+                            iconName: 'undo',
+                            ghost: true,
+                            small: true,
+                            disabled: isUndoing,
+                            className: 'wb-ask-prop-undo-btn',
+                        })
+                        : null),
+                lines.length
+                    ? h('ul', { class: 'wb-ask-prop-applied-lines' }, lines.map(line => h('li', { text: line })))
+                    : null,
+                cardState.error
+                    ? h('div', { class: 'wb-ask-prop-error', role: 'alert' }, icon('alert', { size: 13 }), h('span', { text: cardState.error }))
+                    : null);
+        }
+
+        const liveCtx = getCtx();
+        const isApplying = Boolean(cardState.applying);
+        const selectedCount = proposals.filter((p, idx) => !cardState.uncheckedKeys.has(propItemKey(p, idx))).length;
+
+        const applyBtn = button(
+            isApplying ? i18n('Applying…') : i18nFormat('Apply selected (${0})', selectedCount),
+            () => { void applyTurnProposals(i); },
+            {
+                primary: true,
+                small: true,
+                iconName: 'check',
+                disabled: isApplying || selectedCount === 0,
+                className: 'wb-ask-prop-apply-btn',
+            },
+        );
+
+        const rowEls = proposals.map((p, idx) => {
+            const itemKey = propItemKey(p, idx);
+            const checked = !cardState.uncheckedKeys.has(itemKey);
+            const desc = describeProposal(p, { ctx: liveCtx, registry: app.registry });
+            const reasonText = desc.reason || p.reason || '';
+            const cb = h('input', {
+                type: 'checkbox',
+                class: 'wb-ask-prop-check',
+                checked,
+                disabled: isApplying,
+                'aria-label': i18nFormat('Select "${0}"', desc.title || p.toolName || ''),
+                onChange: () => {
+                    const st = ensureCardState(turnKey);
+                    if (st.applying) return;
+                    if (cb.checked) st.uncheckedKeys.delete(itemKey);
+                    else st.uncheckedKeys.add(itemKey);
+                    const nextCount = proposals.filter((item, j) => !st.uncheckedKeys.has(propItemKey(item, j))).length;
+                    applyBtn.disabled = st.applying || nextCount === 0;
+                    const labelSpan = applyBtn.querySelector('span');
+                    if (labelSpan) labelSpan.textContent = i18nFormat('Apply selected (${0})', nextCount);
+                },
+            });
+
+            const hasDiff = Boolean(desc.before || desc.after);
+            const diffBadge = hasDiff
+                ? h('span', { class: 'wb-ask-prop-diff' },
+                    desc.before ? h('span', { class: 'wb-ask-prop-before', text: desc.before }) : null,
+                    desc.before && desc.after ? h('span', { class: 'wb-ask-prop-arrow', 'aria-hidden': 'true', text: '→' }) : null,
+                    desc.after ? h('span', { class: 'wb-ask-prop-after', text: desc.after }) : null)
+                : null;
+
+            return h('label', { class: 'wb-ask-prop-row' },
+                cb,
+                h('div', { class: 'wb-ask-prop-main' },
+                    h('div', { class: 'wb-ask-prop-line' },
+                        h('span', { class: 'wb-ask-prop-act-title', text: desc.title }),
+                        diffBadge),
+                    desc.note
+                        ? h('div', { class: 'wb-ask-prop-note' }, icon('alert', { size: 12 }), h('span', { text: desc.note }))
+                        : null,
+                    reasonText ? h('div', { class: 'wb-ask-prop-reason', text: reasonText }) : null));
+        });
+
+        return h('div', { class: 'wb-ask-prop-card' },
+            h('div', { class: 'wb-ask-prop-head' },
+                icon('spark', { size: 14 }),
+                h('span', { text: i18n('Proposed changes') })),
+            h('div', { class: 'wb-ask-prop-list' }, rowEls),
+            cardState.error
+                ? h('div', { class: 'wb-ask-prop-error', role: 'alert' }, icon('alert', { size: 13 }), h('span', { text: cardState.error }))
+                : null,
+            h('div', { class: 'wb-ask-prop-foot' }, applyBtn));
+    }
 
     /** New session holding turns [0, upto). */
     async function forkAt(upto) {
@@ -612,6 +896,7 @@ export function createAskPage(app) {
                 }, icon('eye', { size: 11 }), h('span', { class: 'wb-req-link-id', text: id })))) : null,
             canJumpSuggest ? h('div', { class: 'wb-ans-acts' },
                 button(i18nFormat('Go edit ${0}', suggestLabel), () => app.go('ai', { ws: t.suggest, draft: t.fixPrompt || '', from: t.answer }), { iconName: 'spark' })) : null,
+            renderProposalCard(t, i),
             t.sent ? h('details', { class: 'wb-sent' },
                 h('summary', null, icon('up', { size: 12 }), h('span', { text: i18nFormat('Sent to the AI (about ${0} tokens)', formatTokens(Math.round(t.sent / 1.6))) })),
                 h('ul', null,
@@ -784,6 +1069,7 @@ export function createAskPage(app) {
                     overview,
                     history,
                     context: ctx,
+                    registry: app.registry,
                     sources: askSources,
                     extraTools: app.source.askToolsForProviders?.() || [],
                     enabledTargetIds: app.iterateTargets?.() || [],
@@ -889,7 +1175,7 @@ export function createAskPage(app) {
             paintChips();
             paintSide();
             paintHead();
-            paintBody();
+            paintBody({ scroll: 'preserve' });
         },
         onUiModeChange() {
             if (!isVisible()) return;

@@ -16,6 +16,7 @@ import {
 
 const NAME_KEYS = {
     simple: 'Quick Setup',
+    ask: 'Q&A',
     memory: 'Memory graph config',
     memory_graph: 'Memory graph content',
     orch: 'Orchestration',
@@ -28,6 +29,7 @@ const NAME_KEYS = {
 
 const TONE_FALLBACK = {
     simple: 'other',
+    ask: 'other',
     memory_graph: 'memory',
     'search-tools': 'other',
 };

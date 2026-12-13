@@ -31,6 +31,10 @@ import {
     createWorkbenchModulesUndoHandler,
     formatModuleChangeLines,
 } from './simple-presets.js';
+import {
+    ASK_ACTIONS_UNDO_KIND,
+    undoAskProposals,
+} from './model/ask-executors.js';
 
 const WORKBENCH_CSS_ID = 'luker-workbench-style-css';
 
@@ -279,20 +283,34 @@ export function mountWorkbench({
     const toast = h('div', { class: 'wb-toast', role: 'status', 'aria-live': 'polite', hidden: true });
     put(win.layer, toast);
 
+    function refreshSurface({ reload = true } = {}) {
+        const fresh = activeSource.readSettings?.();
+        if (fresh && typeof fresh === 'object') settings = fresh;
+        computeSuggestions();
+        paintRail();
+        paintSimpleNav();
+        syncTitlebar();
+        win.refresh();
+        for (const p of Object.values(corePages)) p.onRegistryUpdate?.();
+        if (reload) {
+            if (!win.isCollapsed()) void load();
+            else dirtyWhileCollapsed = true;
+        }
+    }
+
     const storage = activeSource.historyStorage?.() ?? null;
     const history = createHistory(storage, {
         undoHandlers: {
             [WORKBENCH_MODULES_UNDO_KIND]: createWorkbenchModulesUndoHandler({
                 getContext: () => activeSource.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null,
                 getRegistry: () => registry,
-                onRestored: () => {
-                    computeSuggestions();
-                    paintRail();
-                    paintSimpleNav();
-                    syncTitlebar();
-                    for (const p of Object.values(corePages)) p.onRegistryUpdate?.();
-                },
+                onRestored: () => refreshSurface({ reload: false }),
             }),
+            [ASK_ACTIONS_UNDO_KIND]: async (undoData) => {
+                const liveCtx = activeSource.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+                await undoAskProposals(undoData, { ctx: liveCtx, registry });
+                refreshSurface({ reload: true });
+            },
         },
     });
     const workspaceViews = new Map();
@@ -592,6 +610,7 @@ export function mountWorkbench({
             win.refresh();
         },
         toast: showToast,
+        refresh: () => refreshSurface({ reload: true }),
         reload: () => load(),
         collapse: () => win.collapse(),
         setWindowSize: (mode) => win.setMaximised(mode === 'large'),

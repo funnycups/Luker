@@ -120,7 +120,6 @@ export const DEFAULT_SETTINGS = {
     rules: {},
     dismissed: {},
     ask: {
-        allowEdits: false,
         sources: { inspector: true, frontLogs: true, serverLogs: true, content: true, plugins: true },
         floors: 2,
         previewBeforeSend: false,
@@ -155,12 +154,18 @@ export function readSettings(ctx = getContext()) {
     merged.uiMode = resolveUiMode(ctx);
     merged.entryMode = normalizeEntryModeFromRaw(raw);
     merged.pill = merged.entryMode === 'pill';
+    if (merged.ask && Object.hasOwn(merged.ask, 'allowEdits')) {
+        delete merged.ask.allowEdits;
+    }
     return merged;
 }
 
 export function writeSettings(next, ctx = getContext()) {
     if (!ctx?.extensionSettings) return false;
     const copy = clone(next) || {};
+    if (copy.ask && typeof copy.ask === 'object' && Object.hasOwn(copy.ask, 'allowEdits')) {
+        delete copy.ask.allowEdits;
+    }
     copy.uiMode = copy.uiMode === 'simple' ? 'simple' : 'advanced';
     if (ENTRY_MODES.has(copy.entryMode)) {
         copy.pill = copy.entryMode === 'pill';

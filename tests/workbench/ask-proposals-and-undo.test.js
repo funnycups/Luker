@@ -43,6 +43,7 @@ const state = {
     groupId: null,
     chat: [],
     chatMetadata: {},
+    chatState: new Map(),
     secretsState: {},
     worldBooks: new Map(),
     globalPresets: new Map(),
@@ -65,6 +66,7 @@ const state = {
     ensurePresetHydrated: null,
     readPresetExtensions: null,
     setAuxiliaryConfig: null,
+    requestToolTurn: null,
 };
 
 let activeWbRegistry = null;
@@ -176,10 +178,29 @@ const activeCtx = {
     accountsEnabled: false,
     getCurrentChatId: () => 'chat-1',
     resolveChatStateTarget: () => ({ is_group: false, avatar_url: 'alice.png', file_name: 'chat-1' }),
-    getChatState: async () => ({ ok: true, state: null }),
+    getChatState: async (ns, opts = {}) => {
+        const key = `${JSON.stringify(opts?.target ?? 'active')}::${ns}`;
+        return { ok: true, state: clone(state.chatState.get(key) ?? null) };
+    },
     setChatState: async () => ({ ok: true }),
     patchChatState: async () => ({ ok: true }),
-    updateChatState: async () => ({ ok: true }),
+    updateChatState: async (ns, updater, opts = {}) => {
+        const key = `${JSON.stringify(opts?.target ?? 'active')}::${ns}`;
+        const cur = state.chatState.get(key) ?? null;
+        const base = cur && typeof cur === 'object' && !Array.isArray(cur) ? clone(cur) : {};
+        const next = await updater(base);
+        if (next == null) return { ok: true, state: base, updated: false };
+        state.chatState.set(key, clone(next));
+        return { ok: true, state: clone(next), updated: true };
+    },
+    deleteChatState: async (ns, opts = {}) => {
+        const key = `${JSON.stringify(opts?.target ?? 'active')}::${ns}`;
+        state.chatState.delete(key);
+        return { ok: true };
+    },
+    get iterationLibrary() {
+        return state.requestToolTurn ? { runner: { requestToolTurn: state.requestToolTurn } } : undefined;
+    },
     saveSettings: (...args) => state.saveSettings(...args),
     saveSettingsDebounced: (...args) => state.saveSettingsDebounced(...args),
     writeExtensionField: (...args) => (state.writeExtensionField || defaultWriteExtensionField)(...args),
@@ -360,6 +381,15 @@ const {
     executeAskProposals,
     undoAskProposals,
 } = await import(`${WORKBENCH_MOD}model/ask-executors.js`);
+const {
+    askTools,
+    askSystemPrompt,
+    runAsk,
+    readLabel,
+} = await import(`${WORKBENCH_MOD}model/ask.js`);
+const { createAskPage } = await import(`${WORKBENCH_MOD}pages/ask.js`);
+const { mountWorkbench } = await import(`${WORKBENCH_MOD}app.js`);
+const { createLukerSource } = await import(`${WORKBENCH_MOD}source-luker.js`);
 
 const mgMainMod = await import(`${EXT}memory-graph/main.js`);
 const mgSettingsDefMod = await import(`${EXT}memory-graph/settings-def.js`);
@@ -449,9 +479,25 @@ function registerAllQuickExtensions(registry) {
 
 let cleanupRegistry = null;
 let testRegistry = null;
+const mountedWorkbenches = [];
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 beforeEach(() => {
+    globalThis.structuredClone ??= (v) => JSON.parse(JSON.stringify(v));
+    if (!globalThis.CSS) globalThis.CSS = {};
+    if (typeof globalThis.CSS.escape !== 'function') {
+        globalThis.CSS.escape = (s) => String(s).replace(/[^a-zA-Z0-9_\u00a0-\uffff-]/g, c => `\\${c}`);
+    }
+    if (!globalThis.requestAnimationFrame) {
+        globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
+    }
+    if (!globalThis.matchMedia) {
+        globalThis.matchMedia = () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} });
+    }
+    localStorage.clear();
+    globalThis.toastr = { success: jest.fn(), warning: jest.fn(), error: jest.fn() };
     document.body.innerHTML = '';
+    document.head.innerHTML = '';
     eventListeners.clear();
     defaultRegistry.reset();
     testRegistry = createWorkbenchRegistry();
@@ -465,6 +511,8 @@ beforeEach(() => {
     state.ensurePresetHydrated = null;
     state.readPresetExtensions = null;
     state.setAuxiliaryConfig = null;
+    state.requestToolTurn = null;
+    state.chatState.clear();
     state.coldGlobalPresets.clear();
     state.groupId = null;
 
@@ -600,6 +648,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    while (mountedWorkbenches.length > 0) {
+        mountedWorkbenches.pop()?.close?.();
+    }
     cleanupRegistry?.();
     cleanupRegistry = null;
     activeWbRegistry = null;
@@ -1555,5 +1606,480 @@ describe('Ask domain-split proposal tools & transactional undo', () => {
         expect(leakCheck.ok).toBe(false);
         expect(leakCheck.code).toBe('not_found');
         expect(readExtSpy).not.toHaveBeenCalled();
+    });
+
+    test('10. runAsk exposes all 5 wb_propose_* tools (no allowEdits gate), self-corrects invalid args, stages without mutating disk, and maps readLabel', async () => {
+        const tools = askTools({}, [], [], { registry: testRegistry, context: activeCtx });
+        const toolNames = tools.map(t => t.function.name);
+        for (const name of ASK_PROPOSAL_TOOL_NAMES) {
+            expect(toolNames).toContain(name);
+            const label = readLabel(name);
+            expect(typeof label).toBe('string');
+            expect(label.length).toBeGreaterThan(0);
+            expect(label).not.toBe(name);
+        }
+
+        const prompt = askSystemPrompt();
+        expect(prompt).toContain('wb_propose_');
+        expect(prompt).toContain('在用户点击应用前不会写入任何设置');
+        expect(prompt).toContain('valid_options');
+
+        const seenMessages = [];
+        const turns = [
+            {
+                text: '',
+                calls: [{
+                    id: 'p_bad',
+                    name: 'wb_propose_feature_setting',
+                    args: { feature: 'memory-graph', tier: 'bogus_tier', reason: 'enable balanced memory' },
+                }],
+            },
+            {
+                text: '',
+                calls: [
+                    {
+                        id: 'p_good',
+                        name: 'wb_propose_feature_setting',
+                        args: { feature: 'memory-graph', tier: 'balanced', reason: 'enable balanced memory' },
+                    },
+                    {
+                        id: 'ans_early',
+                        name: 'wb_answer',
+                        args: { text: 'Too early' },
+                    },
+                ],
+            },
+            {
+                text: '',
+                calls: [{
+                    id: 'ans_final',
+                    name: 'wb_answer',
+                    args: { text: 'Staged balanced Memory Graph proposal for your approval.', request_ids: ['req-7'] },
+                }],
+            },
+        ];
+
+        const res = await runAsk({
+            question: 'Please turn on balanced Memory Graph.',
+            overview: { chat: 'Alice' },
+            readers: {},
+            context: activeCtx,
+            registry: testRegistry,
+            request: async (messages) => {
+                seenMessages.push(clone(messages));
+                return turns.shift();
+            },
+        });
+
+        expect(seenMessages).toHaveLength(3);
+        const turn2ToolMsgs = seenMessages[1].filter(m => m.role === 'tool');
+        expect(turn2ToolMsgs).toHaveLength(1);
+        const errPayload = JSON.parse(turn2ToolMsgs[0].content);
+        expect(errPayload.ok).toBe(false);
+        expect(errPayload.code).toBe('invalid_tier');
+        expect(errPayload.valid_options).toEqual(['off', 'light', 'balanced', 'fine']);
+
+        const turn3ToolMsgs = seenMessages[2].filter(m => m.role === 'tool').slice(-2);
+        expect(turn3ToolMsgs).toHaveLength(2);
+        const okPayload = JSON.parse(turn3ToolMsgs[0].content);
+        expect(okPayload.ok).toBe(true);
+        expect(okPayload.proposal_id).toBeTruthy();
+        expect(okPayload.summary).toContain('Memory Graph');
+        expect(okPayload.before).toBeTruthy();
+        expect(okPayload.after).toBeTruthy();
+        expect(JSON.parse(turn3ToolMsgs[1].content).deferred).toBe(true);
+
+        // Zero disk mutations during runAsk
+        expect(state.extensionSettings.memory_graph.enabled).toBe(false);
+        expect(state.saveSettings).not.toHaveBeenCalled();
+
+        expect(res.answer).toBe('Staged balanced Memory Graph proposal for your approval.');
+        expect(res.requestIds).toEqual(['req-7']);
+        expect(res.proposedActions).toHaveLength(1);
+        expect(res.proposedActions[0].domain).toBe('feature_setting');
+        expect(res.proposedActions[0].params).toEqual({ feature: 'memory-graph', tier: 'balanced' });
+        expect(res.reads.map(r => r.name)).toEqual([
+            'wb_propose_feature_setting',
+            'wb_propose_feature_setting',
+        ]);
+    });
+
+    test('11. runAsk deduplicates repeated wb_propose_* calls with identical proposalDedupeKey by keeping latest', async () => {
+        const turns = [
+            {
+                text: '',
+                calls: [
+                    { id: 'c1', name: 'wb_propose_chat_setting', args: { key: 'temperature', value: 0.9, reason: 'initial temp' } },
+                    { id: 'c2', name: 'wb_propose_toggle_item', args: { domain: 'world_entry', book: 'Alice Lore', uid: 0, enabled: true, reason: 'enable lore' } },
+                    { id: 'c3', name: 'wb_propose_feature_setting', args: { feature: 'memory-graph', tier: 'light', reason: 'initial mg' } },
+                ],
+            },
+            {
+                text: '',
+                calls: [
+                    { id: 'c4', name: 'wb_propose_chat_setting', args: { key: 'temperature', value: 0.65, reason: 'tighter temp' } },
+                    { id: 'c5', name: 'wb_propose_feature_setting', args: { feature: 'memory-graph', tier: 'fine', reason: 'upgraded mg' } },
+                ],
+            },
+            {
+                text: '',
+                calls: [{ id: 'c6', name: 'wb_answer', args: { text: 'Updated your proposals.' } }],
+            },
+        ];
+
+        const res = await runAsk({
+            question: 'Tune temperature, lorebook, and memory graph.',
+            overview: {},
+            readers: {},
+            context: activeCtx,
+            registry: testRegistry,
+            request: async () => turns.shift(),
+        });
+
+        expect(res.proposedActions).toHaveLength(3);
+        const tempProp = res.proposedActions.find(p => p.domain === 'chat_setting');
+        const mgProp = res.proposedActions.find(p => p.domain === 'feature_setting');
+        const wiProp = res.proposedActions.find(p => p.domain === 'toggle_item');
+        expect(tempProp.params.value).toBe(0.65);
+        expect(tempProp.reason).toBe('tighter temp');
+        expect(mgProp.params.tier).toBe('fine');
+        expect(mgProp.reason).toBe('upgraded mg');
+        expect(wiProp.params.uid).toBe(0);
+    });
+
+    test('12. Approval card renders diffs/notes, applies checked subset under runExclusiveWrite, preserves checkboxes on busy/error, and persists cross-reload undo', async () => {
+        // Part A: Full mountWorkbench flow with real createSessionStore, real createHistory, and simulated reload
+        const llmTurns = [
+            {
+                assistantText: '',
+                toolCalls: [
+                    {
+                        id: 't1',
+                        name: 'wb_propose_feature_setting',
+                        args: { feature: 'orchestrator', tier: 'director-memory', reason: 'delegate memory to Director' },
+                    },
+                    {
+                        id: 't2',
+                        name: 'wb_propose_chat_setting',
+                        args: { key: 'temperature', value: 0.65, reason: 'stabilize output' },
+                    },
+                    {
+                        id: 't3',
+                        name: 'wb_propose_toggle_item',
+                        args: { domain: 'regex', scope: 'character', script_id: 'c-1', enabled: true, reason: 'strip card status' },
+                    },
+                ],
+            },
+            {
+                assistantText: '',
+                toolCalls: [{
+                    id: 't4',
+                    name: 'wb_answer',
+                    args: { text: 'Proposed 3 adjustments for your confirmation.' },
+                }],
+            },
+        ];
+        state.requestToolTurn = jest.fn(async () => llmTurns.shift());
+
+        const wb1 = mountWorkbench({
+            registry: testRegistry,
+            source: createLukerSource(testRegistry),
+            container: document.body,
+        });
+        mountedWorkbenches.push(wb1);
+        await flush();
+
+        // Switch to Ask tab in Simple mode
+        const layer1 = document.querySelector('.wbench');
+        layer1.querySelector('.wb-sh-nav-seg .lw-seg-btn[data-simple-tab="ask"]').click();
+        await flush();
+
+        const askInput = layer1.querySelector('.wb-input');
+        const sendBtn = layer1.querySelector('.wb-send');
+        askInput.value = 'Set up director memory, lower temp, and turn on strip script.';
+        sendBtn.click();
+        await new Promise(r => setTimeout(r, 30));
+
+        // Card renders all 3 checked proposals with before -> after diffs, allowlist note, and reason; nothing written yet
+        const card = layer1.querySelector('.wb-ask-prop-card');
+        expect(card).not.toBeNull();
+        const rows = [...card.querySelectorAll('.wb-ask-prop-row')];
+        expect(rows).toHaveLength(3);
+        const checkboxes = rows.map(r => r.querySelector('input[type="checkbox"]'));
+        expect(checkboxes.every(cb => cb && cb.checked === true)).toBe(true);
+        expect(card.querySelectorAll('.wb-ask-prop-before').length).toBe(3);
+        expect(card.querySelectorAll('.wb-ask-prop-after').length).toBe(3);
+        expect(card.querySelector('.wb-ask-prop-note')?.textContent).toContain('allowlist');
+        expect(rows[0].querySelector('.wb-ask-prop-reason')?.textContent).toBe('delegate memory to Director');
+
+        expect(state.extensionSettings.orchestrator.enabled).toBe(false);
+        expect(state.chatCompletionSettings.temp_openai).toBe(1.0);
+        expect(state.characters[0].data.extensions.regex_scripts[0].disabled).toBe(true);
+
+        // Unchecking all 3 disables Apply selected; leaving item 1 checked keeps Apply selected (1) enabled
+        checkboxes[1].click();
+        checkboxes[2].click();
+        const applyBtn = card.querySelector('.wb-ask-prop-apply-btn');
+        expect(applyBtn.disabled).toBe(false);
+        expect(applyBtn.textContent).toContain('Apply selected (1)');
+        checkboxes[0].click();
+        expect(applyBtn.disabled).toBe(true);
+        checkboxes[0].click();
+        expect(applyBtn.disabled).toBe(false);
+
+        // Executor failure: shows error banner, rolls back partial writes, does NOT mark Applied, preserves checkbox selection
+        state.saveSettings.mockRejectedValueOnce(new Error('Disk write failure'));
+        applyBtn.click();
+        await new Promise(r => setTimeout(r, 30));
+
+        const cardAfterErr = layer1.querySelector('.wb-ask-prop-card');
+        expect(cardAfterErr).not.toBeNull();
+        expect(layer1.querySelector('.wb-ask-prop-applied')).toBeNull();
+        expect(cardAfterErr.querySelector('.wb-ask-prop-error')?.textContent).toContain('Disk write failure');
+        const cbsAfterErr = [...cardAfterErr.querySelectorAll('input[type="checkbox"]')];
+        expect(cbsAfterErr.map(cb => cb.checked)).toEqual([true, false, false]);
+        expect(state.extensionSettings.orchestrator.enabled).toBe(false);
+        expect(Boolean(state.extensionSettings.memory_graph.managedByOrchestration)).toBe(false);
+        expect(wb1.history.list()).toHaveLength(0);
+
+        // Retry Apply selected (1): applies ONLY item 1 (orchestrator director-memory), persists appliedHistoryId & appliedLines
+        cardAfterErr.querySelector('.wb-ask-prop-apply-btn').click();
+        await new Promise(r => setTimeout(r, 30));
+
+        expect(state.extensionSettings.orchestrator.enabled).toBe(true);
+        expect(state.extensionSettings.memory_graph.managedByOrchestration).toBe(true);
+        expect(state.chatCompletionSettings.temp_openai).toBe(1.0);
+        expect(state.characters[0].data.extensions.regex_scripts[0].disabled).toBe(true);
+
+        const histEntries = wb1.history.list();
+        expect(histEntries).toHaveLength(1);
+        expect(histEntries[0].undoKind).toBe(ASK_ACTIONS_UNDO_KIND);
+
+        const appliedCard = layer1.querySelector('.wb-ask-prop-applied');
+        expect(appliedCard).not.toBeNull();
+        expect(appliedCard.textContent).toContain('Applied');
+        const inlineUndoBtn = appliedCard.querySelector('.wb-ask-prop-undo-btn');
+        expect(inlineUndoBtn).not.toBeNull();
+        expect(inlineUndoBtn.disabled).toBe(false);
+
+        // Simulate page reload: close wb1, mount fresh wb2 with fresh registry & fresh createHistory from localStorage + persisted Ask session
+        wb1.close();
+        mountedWorkbenches.pop();
+        cleanupRegistry();
+        const reloadRegistry = createWorkbenchRegistry();
+        cleanupRegistry = registerAllQuickExtensions(reloadRegistry);
+
+        const wb2 = mountWorkbench({
+            registry: reloadRegistry,
+            source: createLukerSource(reloadRegistry),
+            container: document.body,
+        });
+        mountedWorkbenches.push(wb2);
+        await flush();
+
+        const layer2 = document.querySelector('.wbench');
+        layer2.querySelector('.wb-sh-nav-seg .lw-seg-btn[data-simple-tab="ask"]').click();
+        await flush();
+
+        const histSelect = layer2.querySelector('.wb-chat-hist');
+        expect(histSelect.options.length).toBeGreaterThan(1);
+        histSelect.value = histSelect.options[1].value;
+        histSelect.dispatchEvent(new window.Event('change'));
+        await new Promise(r => setTimeout(r, 30));
+
+        const reloadedApplied = layer2.querySelector('.wb-ask-prop-applied');
+        expect(reloadedApplied).not.toBeNull();
+        expect(reloadedApplied.textContent).toContain('Applied');
+        expect(reloadedApplied.querySelector('.wb-ask-prop-applied-lines')?.textContent?.trim().length).toBeGreaterThan(0);
+
+        const reloadedUndoBtn = reloadedApplied.querySelector('.wb-ask-prop-undo-btn');
+        expect(reloadedUndoBtn).not.toBeNull();
+        expect(reloadedUndoBtn.disabled).toBe(false);
+
+        // Clicking inline Undo after reload restores both Orchestrator AND Memory Graph cleanly
+        reloadedUndoBtn.click();
+        await new Promise(r => setTimeout(r, 30));
+
+        expect(state.extensionSettings.orchestrator.enabled).toBe(false);
+        expect(state.extensionSettings.memory_graph.managedByOrchestration).toBe(false);
+        expect(wb2.history.list()[0].undone).toBe(true);
+        expect(wb2.history.canUndo(wb2.history.list()[0].id)).toBe(false);
+        const undoneCard = layer2.querySelector('.wb-ask-prop-applied');
+        expect(undoneCard?.classList.contains('is-undone')).toBe(true);
+        expect(undoneCard?.textContent).toContain('Undone');
+        expect(undoneCard?.querySelector('.wb-ask-prop-undo-btn')).toBeNull();
+
+        wb2.close();
+        mountedWorkbenches.pop();
+
+        // Part B: Busy lock `{ ok: false, busy: true }` displays error banner, keeps checkboxes intact, does NOT mark Applied
+        const propA = (await validateAndStageProposal(
+            'wb_propose_chat_setting',
+            { key: 'temperature', value: 0.5, reason: 'cool temp' },
+            { ctx: activeCtx, registry: reloadRegistry },
+        )).proposal;
+        const propB = (await validateAndStageProposal(
+            'wb_propose_chat_setting',
+            { key: 'stream_openai', value: false, reason: 'disable stream' },
+            { ctx: activeCtx, registry: reloadRegistry },
+        )).proposal;
+        const busySession = {
+            id: 'busy_sess',
+            kind: 'ask',
+            title: 'Busy test',
+            updatedAt: Date.now(),
+            turns: [
+                { role: 'user', text: 'Adjust chat', at: 1 },
+                { role: 'ai', answer: 'Ready.', proposedActions: [propA, propB], reads: [], at: 2 },
+            ],
+        };
+        const busyHistory = createHistory(null);
+        const busyApp = {
+            registry: reloadRegistry,
+            history: busyHistory,
+            sessions: {
+                list: async () => [clone(busySession)],
+                get: async () => clone(busySession),
+                create: async () => clone(busySession),
+                update: async () => clone(busySession),
+            },
+            runExclusiveWrite: jest.fn(async () => ({ ok: false, busy: true, error: 'Write lock held elsewhere' })),
+            source: {
+                listRequests: async () => [],
+                frontendLogCount: () => 0,
+                debugLoggingOn: () => true,
+            },
+            snapshot: () => ({ chat: { label: 'Alice', floors: 1 }, card: { name: 'Alice', books: [] }, preset: { name: 'Default' }, connection: 'Main' }),
+            settings: () => ({ ask: { sources: {} } }),
+            suggestions: () => [],
+            askProviders: () => [],
+            iterateTargets: () => [],
+            go: jest.fn(),
+            toast: jest.fn(),
+            saveSettings: jest.fn(),
+        };
+        const busyPage = createAskPage(busyApp);
+        document.body.appendChild(busyPage.el);
+        await busyPage.show();
+        const busyHist = busyPage.el.querySelector('.wb-chat-hist');
+        busyHist.value = 'busy_sess';
+        busyHist.dispatchEvent(new window.Event('change'));
+        await new Promise(r => setTimeout(r, 20));
+
+        const busyChecks = [...busyPage.el.querySelectorAll('.wb-ask-prop-card input[type="checkbox"]')];
+        busyChecks[1].click();
+        busyPage.el.querySelector('.wb-ask-prop-apply-btn').click();
+        await new Promise(r => setTimeout(r, 20));
+
+        expect(busyApp.runExclusiveWrite).toHaveBeenCalledTimes(1);
+        expect(busyPage.el.querySelector('.wb-ask-prop-error')?.textContent).toContain('Write lock held elsewhere');
+        expect(busyPage.el.querySelector('.wb-ask-prop-applied')).toBeNull();
+        expect([...busyPage.el.querySelectorAll('.wb-ask-prop-card input[type="checkbox"]')].map(c => c.checked)).toEqual([true, false]);
+        expect(state.chatCompletionSettings.temp_openai).toBe(1.0);
+        expect(busyHistory.list()).toHaveLength(0);
+        busyPage.destroy();
+    });
+
+    test('13. Inline Undo button stays visible and disabled during async undo, and readRegexScopeScripts skips active-only fallback when activeTarget is null', async () => {
+        // Part A: Inline Undo stays rendered & disabled while undo promise is in flight
+        let releaseUndo;
+        const undoGate = new Promise((resolve) => { releaseUndo = resolve; });
+        const pendingHistory = createHistory(null, {
+            undoHandlers: {
+                'test-async-undo': async () => {
+                    await undoGate;
+                    return { restored: 1, skipped: 0 };
+                },
+            },
+        });
+        const histId = pendingHistory.record({
+            ws: 'ask',
+            title: 'Lower temperature',
+            undoKind: 'test-async-undo',
+            undoData: { records: [{ kind: 'chat_setting' }] },
+        });
+        const prop = (await validateAndStageProposal(
+            'wb_propose_chat_setting',
+            { key: 'temperature', value: 0.7, reason: 'steady output' },
+            { ctx: activeCtx, registry: testRegistry },
+        )).proposal;
+        const appliedSession = {
+            id: 'async_undo_sess',
+            kind: 'ask',
+            title: 'Async undo test',
+            updatedAt: Date.now(),
+            turns: [
+                { role: 'user', text: 'Lower temp', at: 1 },
+                {
+                    role: 'ai',
+                    answer: 'Done.',
+                    proposedActions: [prop],
+                    appliedHistoryId: histId,
+                    appliedLines: ['Temperature: 1 -> 0.7'],
+                    appliedAt: Date.now(),
+                    reads: [],
+                    at: 2,
+                },
+            ],
+        };
+        const page = createAskPage({
+            registry: testRegistry,
+            history: pendingHistory,
+            sessions: {
+                list: async () => [clone(appliedSession)],
+                get: async () => clone(appliedSession),
+                create: async () => clone(appliedSession),
+                update: async () => clone(appliedSession),
+            },
+            runExclusiveWrite: async (fn) => ({ busy: false, value: await fn() }),
+            source: {
+                listRequests: async () => [],
+                frontendLogCount: () => 0,
+                debugLoggingOn: () => true,
+            },
+            snapshot: () => ({ chat: { label: 'Alice', floors: 1 }, card: { name: 'Alice', books: [] }, preset: { name: 'Default' }, connection: 'Main' }),
+            settings: () => ({ ask: { sources: {} } }),
+            suggestions: () => [],
+            askProviders: () => [],
+            iterateTargets: () => [],
+            go: jest.fn(),
+            toast: jest.fn(),
+            saveSettings: jest.fn(),
+        });
+        document.body.appendChild(page.el);
+        await page.show();
+        const histSelect = page.el.querySelector('.wb-chat-hist');
+        histSelect.value = 'async_undo_sess';
+        histSelect.dispatchEvent(new window.Event('change'));
+        await flush();
+
+        const undoBtn = page.el.querySelector('.wb-ask-prop-undo-btn');
+        expect(undoBtn).not.toBeNull();
+        expect(undoBtn.disabled).toBe(false);
+
+        undoBtn.click();
+        await Promise.resolve();
+
+        const pendingUndoBtn = page.el.querySelector('.wb-ask-prop-undo-btn');
+        expect(pendingUndoBtn).not.toBeNull();
+        expect(pendingUndoBtn.disabled).toBe(true);
+
+        releaseUndo();
+        await flush();
+
+        const appliedAfter = page.el.querySelector('.wb-ask-prop-applied');
+        expect(appliedAfter?.classList.contains('is-undone')).toBe(true);
+        expect(appliedAfter?.querySelector('.wb-ask-prop-undo-btn')).toBeNull();
+        page.destroy();
+        pendingHistory.destroy();
+
+        // Part B: readRegexScopeScripts does not fall back to ctx.regex.getScriptsByType when activeTarget is null
+        state.groupId = 'group-1';
+        delete state.characters[0].data.extensions.regex_scripts;
+        delete state.extensionSettings.character_allowed_regex;
+        const getScriptsSpy = jest.spyOn(activeCtx.regex, 'getScriptsByType');
+        const scopedRes = readRegexScopeScripts(activeCtx, 'character', { avatar: 'alice.png' });
+        expect(getScriptsSpy).not.toHaveBeenCalled();
+        expect(scopedRes).toMatchObject({ exists: true, scripts: [], allowed: false });
     });
 });

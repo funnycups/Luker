@@ -870,6 +870,15 @@ export const ZH_CN = {
     'Preset regex allowlist is currently disabled, so this script will remain inactive until preset regexes are allowed.': '当前预设正则白名单未开启，仅切换脚本开关不会使其生效，需同时允许预设正则。',
     'Follow default': '跟随默认',
     '${0}: ${1} → ${2}': '${0}：${1} → ${2}',
+    'Propose scenario setup': '提议场景方案',
+    'Propose feature setting': '提议功能设置',
+    'Propose chat setting': '提议聊天参数',
+    'Propose model assignment': '提议模型指派',
+    'Propose item toggle': '提议开关条目',
+    'Proposed changes': '待确认修改',
+    'Validation failed before applying changes.': '应用前校验未通过。',
+    'Failed to apply changes.': '应用修改失败。',
+    'Q&A fixes · ${0} changes': '问问帮改 · ${0} 处修改',
 };
 
 export const ZH_TW = {
@@ -1736,6 +1745,15 @@ export const ZH_TW = {
     'Preset regex allowlist is currently disabled, so this script will remain inactive until preset regexes are allowed.': '目前預設正則白名單未開啟，僅切換腳本開關不會使其生效，需同時允許預設正則。',
     'Follow default': '跟隨預設',
     '${0}: ${1} → ${2}': '${0}：${1} → ${2}',
+    'Propose scenario setup': '提議情境方案',
+    'Propose feature setting': '提議功能設定',
+    'Propose chat setting': '提議聊天參數',
+    'Propose model assignment': '提議模型指派',
+    'Propose item toggle': '提議開關條目',
+    'Proposed changes': '待確認修改',
+    'Validation failed before applying changes.': '套用前驗證未通過。',
+    'Failed to apply changes.': '套用修改失敗。',
+    'Q&A fixes · ${0} changes': '問問幫改 · ${0} 處修改',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

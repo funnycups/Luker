@@ -244,12 +244,15 @@ describe('workbench privacy and redaction', () => {
             }),
         };
 
-        // plugins=true, content=false -> wb_read_luker_env is present and reveals no connections/skills/askTarget
+        // plugins=true, content=false -> wb_read_luker_env and plugin proposal tools are present; content proposal/read tools stay hidden
         const pluginsOnlySources = { content: false, plugins: true, inspector: false, frontLogs: false, serverLogs: false };
         const pluginsOnlyToolNames = askTools(pluginsOnlySources).map(t => t.function.name);
         expect(pluginsOnlyToolNames).toContain('wb_read_luker_env');
+        expect(pluginsOnlyToolNames).toContain('wb_propose_model_assignment');
         expect(pluginsOnlyToolNames).not.toContain('wb_read_connections');
         expect(pluginsOnlyToolNames).not.toContain('wb_read_skills');
+        expect(pluginsOnlyToolNames).not.toContain('wb_propose_chat_setting');
+        expect(pluginsOnlyToolNames).not.toContain('wb_propose_toggle_item');
 
         const pluginsOnlyReaders = askReaders({ sources: pluginsOnlySources, redactText: true });
         expect(typeof pluginsOnlyReaders.wb_read_luker_env).toBe('function');
@@ -266,12 +269,17 @@ describe('workbench privacy and redaction', () => {
         expect(summaryJson).not.toContain('SecretAskPreset');
         expect(summaryJson).not.toContain('gpt-secret-4o');
 
-        // content=true, plugins=false -> wb_read_connections & wb_read_skills are present, wb_read_luker_env is absent
+        // content=true, plugins=false -> wb_read_connections, wb_read_skills, and content proposal tools are present; plugin tools are absent
         const contentOnlySources = { content: true, plugins: false, inspector: false, frontLogs: false, serverLogs: false };
         const contentOnlyToolNames = askTools(contentOnlySources).map(t => t.function.name);
         expect(contentOnlyToolNames).toContain('wb_read_connections');
         expect(contentOnlyToolNames).toContain('wb_read_skills');
+        expect(contentOnlyToolNames).toContain('wb_propose_chat_setting');
+        expect(contentOnlyToolNames).toContain('wb_propose_toggle_item');
         expect(contentOnlyToolNames).not.toContain('wb_read_luker_env');
+        expect(contentOnlyToolNames).not.toContain('wb_propose_model_assignment');
+        expect(contentOnlyToolNames).not.toContain('wb_propose_bundle');
+        expect(contentOnlyToolNames).not.toContain('wb_propose_feature_setting');
 
         const contentOnlyReaders = askReaders({ sources: contentOnlySources, redactText: true });
         expect(typeof contentOnlyReaders.wb_read_connections).toBe('function');

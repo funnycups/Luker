@@ -321,11 +321,11 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         reg.reset();
         expect(reg.getUiMode({})).toBe('advanced');
 
-        // askSystemPrompt stays strictly read-only without unshipped tier or editable-mode instructions
+        // askSystemPrompt stages changes via wb_propose_* tools for user confirmation before writing
         const sysPrompt = askSystemPrompt();
-        expect(sysPrompt).not.toContain('功能档位');
-        expect(sysPrompt).not.toContain('可提议修改');
-        expect(sysPrompt).not.toContain('仅只读模式下我改不了');
+        expect(sysPrompt).toContain('wb_propose_');
+        expect(sysPrompt).toContain('wb_answer');
+        expect(sysPrompt).toContain('在用户点击应用前不会写入任何设置');
 
         // captureModules preserves values > 64 KiB without skipped: true
         const hugeText = 'x'.repeat(80 * 1024);

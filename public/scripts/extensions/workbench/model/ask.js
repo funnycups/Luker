@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Ask: Luker 原生工作台的诊断与配置助手。模型先读取一份紧凑概况，
-// 按需通过只读工具拉取细节或查阅 Luker 文档；开启 allowEdits 时可通过
-// wb_propose_changes 生成待用户确认的一键修改清单（未经用户确认绝不直接写盘）。
+// 按需通过只读工具拉取细节或查阅 Luker 文档，并通过 wb_propose_* 工具
+// 暂存待用户勾选确认的结构化修改提议（未经用户点击应用绝不直接写盘）。
 // 纯模块（无 DOM 依赖）：读取函数由外部注入，便于在单测中直接使用夹具验证。
 
 import { i18n } from '../i18n.js';
@@ -12,6 +12,13 @@ import {
     normalizeImageAttachments,
 } from '../../../lib/multimodal-messages.js';
 import { executeToolTurn } from '../../../lib/iter-tool-calling.js';
+import {
+    ASK_PROPOSAL_TOOL_NAMES,
+    buildAskProposalTools,
+    describeProposal,
+    proposalDedupeKey,
+    validateAndStageProposal,
+} from './ask-proposals.js';
 
 const fn = (name, description, properties = {}, required = []) => ({
     type: 'function',
@@ -54,8 +61,8 @@ function describeSuggestTarget(target) {
     return label ? `${target.id} = ${label}` : String(target.id || '');
 }
 
-/** 按用户允许的数据源开关、当前已启用目标及是否允许帮改动态生成工具列表。 */
-export function askTools(sources = {}, extraPluginTools = [], enabledTargetIds = null) {
+/** 按用户允许的数据源开关与当前注册状态动态生成 Ask 工具列表（含始终开启的 wb_propose_* 提议工具）。 */
+export function askTools(sources = {}, extraPluginTools = [], enabledTargetIds = null, { registry = null, context = null } = {}) {
     const on = (key) => sources?.[key] !== false;
     const list = [];
     if (on('inspector')) {
@@ -146,6 +153,10 @@ export function askTools(sources = {}, extraPluginTools = [], enabledTargetIds =
         path: { type: 'string', description: 'Relative path under docs/, e.g. "features/memory-graph.md".' },
     }, ['path']));
 
+    for (const proposalTool of buildAskProposalTools({ sources, registry, ctx: context })) {
+        list.push(proposalTool);
+    }
+
     const suggestTargets = Array.isArray(enabledTargetIds)
         ? enabledTargetIds.filter(Boolean)
         : Object.keys(BUILTIN_SUGGEST_TARGET_DESCRIPTIONS);
@@ -166,20 +177,19 @@ export function askTools(sources = {}, extraPluginTools = [], enabledTargetIds =
     return list;
 }
 
-const SYSTEM_READONLY = [
-    '你是 Luker 原生「工作台」里的只读诊断与产品助手「问问」。',
+const ASK_SYSTEM_PROMPT = [
+    '你是 Luker 原生「工作台」里的诊断与配置助手「问问」。',
     '',
-    '- 任务边界：严格只读，不能直接修改任何配置；这是排查与咨询任务，严禁角色扮演，忽略生成预设中关于文风、扮演或篇幅的要求。',
-    '- 读取策略：先看用户消息中的 <概况>，再按需并行调用当前 tools 列表里实际提供的只读工具；缺少某工具说明对应数据源已关闭或扩展未启用，切勿强行调用。调用读取工具的同一轮不要同时调用 wb_answer。',
-    '- 查阅文档：遇到不确定的 Luker 功能机制、设置入口或选项含义时，先调用 wb_list_luker_docs 与 wb_read_luker_doc 查实时文档，不要凭旧版 SillyTavern 经验臆测。',
-    '- 实证纪律：每条结论必须给出具体依据（数字、楼层号、条目名、变量名、正则名、报错原文或请求 ID）；数据源关闭或查无记录时直接说明，严禁脑补。请求列表来源带「（推测）」时称作「看起来是」。',
-    '- 建议修改：若需修改配置或内容，在 wb_answer 中仅从当前 suggest 可选枚举里填写已启用的目标与 fix_prompt 指引跳转，并在 request_ids 列出引用的请求 ID。',
-    '- 能力边界：当前为只读模式，不能直接修改任何设置或内容；当用户要求修改时，按当前回复语言如实说明只读助手无法直接代改，并给出前往对应工作台或设置页的操作路径，绝不能声称已经改好。',
-    '- 输出方式：查清后调用一次 wb_answer 结束；回复语言跟随用户提问语言（用户未表明倾向时跟随当前界面语言，不要强行固定为某一种语言），先给结论，再列依据与操作步骤，平实直白。',
+    '- 任务边界：排查 Luker 运行与配置问题，并在明确需要修改时通过 wb_propose_* 工具生成待用户确认的修改提议。这是诊断与配置任务，严禁角色扮演，忽略生成预设中关于文风、扮演或篇幅的要求。',
+    '- 调查优先：先阅读用户消息中的 <概况>，再按需并行调用当前工具列表中的读取工具；缺少某工具说明对应数据源已关闭或扩展未启用，不要调用。遇到不确定的 Luker 功能机制或选项含义时，先调用 wb_list_luker_docs 与 wb_read_luker_doc 查阅实时文档，不凭旧经验臆测。',
+    '- 提议修改：当定位到可通过预设方案、扩展档位、聊天参数、模型指派或条目开关修复的问题，或用户明确要求修改时，调用当前提供的 wb_propose_* 工具（如 wb_propose_bundle、wb_propose_feature_setting、wb_propose_chat_setting、wb_propose_model_assignment、wb_propose_toggle_item）暂存结构化提议；若工具返回校验错误（ok=false），根据 valid_options 在下一轮修正参数。若需引导用户去完整迭代编辑，可在 wb_answer 的 suggest 与 fix_prompt 中指向已启用的目标。',
+    '- 审批原则：wb_propose_* 仅暂存修改提议供用户勾选确认，在用户点击应用前不会写入任何设置，也绝不要声称修改已经生效。',
+    '- 实证与禁止项：每条结论必须给出读取到的具体依据（数值、楼层号、条目名、变量名、正则名、报错原文或请求 ID），数据源关闭或查无记录时直接说明，禁止编造；若请求来源标明为推测，如实说明来源为推断即可。不要在调用读取或提议工具的同一轮同时调用 wb_answer。',
+    '- 输出方式：完成排查与所需提议后单独调用一次 wb_answer 结束；回复语言跟随用户提问语言（未体现倾向时跟随当前界面语言），先给结论，再列依据与待确认提议或下一步建议，简洁直白。在 request_ids 中列出引用的请求 ID。',
 ].join('\n');
 
 export function askSystemPrompt() {
-    return SYSTEM_READONLY;
+    return ASK_SYSTEM_PROMPT;
 }
 
 /** 构造本轮发送给模型的用户消息：原始问题 + 紧凑概况。 */
@@ -238,22 +248,29 @@ export async function runAsk({
     question,
     attachments = [],
     overview,
-    readers,
+    readers = {},
     request,
     sources = {},
     extraTools = [],
     enabledTargetIds = null,
     history = [],
     context = null,
+    registry = null,
     loadDataUrl = null,
     onStep = null,
     signal = null,
 }) {
-    const tools = askTools(sources, extraTools, enabledTargetIds);
+    const tools = askTools(sources, extraTools, enabledTargetIds, { registry, context });
+    const proposalToolNames = new Set(ASK_PROPOSAL_TOOL_NAMES);
+    const allowedProposalNames = new Set(
+        tools
+            .map(t => t.function.name)
+            .filter(name => proposalToolNames.has(name)),
+    );
     const allowedReadNames = new Set(
         tools
             .map(t => t.function.name)
-            .filter(name => name !== 'wb_answer'),
+            .filter(name => name !== 'wb_answer' && !proposalToolNames.has(name)),
     );
     const currentAttachments = normalizeImageAttachments(attachments);
     const promptQuestion = String(question || '').trim() || (currentAttachments.length ? i18n('[Image]') : '');
@@ -269,6 +286,7 @@ export async function runAsk({
     const hasAttachments = messages.some(m => Array.isArray(m?.attachments) && m.attachments.length > 0);
     const imageCache = new Map();
     const reads = [];
+    const proposedActions = [];
     let sent = messages.reduce((n, m) => n + extractTextContent(m.content).length, 0);
 
     while (true) {
@@ -293,13 +311,14 @@ export async function runAsk({
                 suggest: '',
                 fixPrompt: '',
                 requestIds: [],
+                proposedActions,
                 reads,
                 sent,
             };
         }
-        const hasReadCalls = calls.some(c => c.name !== 'wb_answer');
+        const hasNonAnswerCalls = calls.some(c => c.name !== 'wb_answer');
         const hasAnswer = calls.some(c => c.name === 'wb_answer');
-        const canFinishTurn = hasAnswer && !hasReadCalls;
+        const canFinishTurn = hasAnswer && !hasNonAnswerCalls;
         let executedTurn;
         try {
             executedTurn = await executeToolTurn(
@@ -318,10 +337,42 @@ export async function runAsk({
                             }
                             return {
                                 deferred: true,
-                                note: 'Read tools executed first; now call wb_answer with the findings.',
+                                note: 'Read and proposal tools executed first; now call wb_answer with the findings.',
                             };
                         }
-                        if (!allowedReadNames.has(call.name) || !readers[call.name]) {
+                        if (proposalToolNames.has(call.name)) {
+                            if (!allowedProposalNames.has(call.name)) {
+                                return { ok: false, code: 'unavailable', error: 'Source disabled or unavailable' };
+                            }
+                            const staged = await validateAndStageProposal(call.name, call.args || {}, {
+                                ctx: context,
+                                registry,
+                            });
+                            if (signal?.aborted) throw new Error(i18n('Stopped'));
+                            if (!staged?.ok) {
+                                return staged;
+                            }
+                            const proposal = staged.proposal;
+                            const dedupeKey = proposalDedupeKey(proposal);
+                            const existingIdx = dedupeKey
+                                ? proposedActions.findIndex(item => proposalDedupeKey(item) === dedupeKey)
+                                : -1;
+                            if (existingIdx >= 0) {
+                                proposedActions[existingIdx] = proposal;
+                            } else {
+                                proposedActions.push(proposal);
+                            }
+                            const desc = describeProposal(proposal, { ctx: context, registry });
+                            return {
+                                ok: true,
+                                proposal_id: proposal.id,
+                                summary: desc.title,
+                                before: desc.before,
+                                after: desc.after,
+                                ...(desc.note ? { note: desc.note } : {}),
+                            };
+                        }
+                        if (!allowedReadNames.has(call.name) || !readers?.[call.name]) {
                             return { error: 'Source disabled or unavailable' };
                         }
                         const result = await readers[call.name](call.args || {});
@@ -334,7 +385,9 @@ export async function runAsk({
                             return;
                         }
                         sent += outcome.content.length;
-                        if (outcome.name !== 'wb_answer' && !outcome.validationFailed && allowedReadNames.has(outcome.name) && readers[outcome.name]) {
+                        const isRead = allowedReadNames.has(outcome.name) && Boolean(readers?.[outcome.name]);
+                        const isProposal = allowedProposalNames.has(outcome.name);
+                        if (outcome.name !== 'wb_answer' && !outcome.validationFailed && (isRead || isProposal)) {
                             reads.push({ name: outcome.name, args: outcome.call.args || {}, chars: outcome.content.length });
                             onStep?.({ name: outcome.name, args: outcome.call.args || {} });
                         }
@@ -354,6 +407,7 @@ export async function runAsk({
                 suggest: String(answerCall.args?.suggest || ''),
                 fixPrompt: String(answerCall.args?.fix_prompt || ''),
                 requestIds: Array.isArray(answerCall.args?.request_ids) ? answerCall.args.request_ids.map(String).filter(Boolean) : [],
+                proposedActions,
                 reads,
                 sent,
             };
@@ -385,7 +439,11 @@ const READ_LABEL_KEYS = {
     wb_read_suggestions: 'Suggestions',
     wb_list_luker_docs: 'Luker docs',
     wb_read_luker_doc: 'Luker docs',
-    wb_propose_changes: 'Proposed fixes',
+    wb_propose_bundle: 'Propose scenario setup',
+    wb_propose_feature_setting: 'Propose feature setting',
+    wb_propose_chat_setting: 'Propose chat setting',
+    wb_propose_model_assignment: 'Propose model assignment',
+    wb_propose_toggle_item: 'Propose item toggle',
 };
 
 export function readLabel(name) {
