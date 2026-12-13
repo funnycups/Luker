@@ -34,7 +34,10 @@ import {
     removeStoreCommitListener,
     findAffectedAssistantSeqFromMessageIndex,
     getSettings,
+    invalidateLatestRecallSnapshot,
+    setMemorySetting,
 } from './main.js';
+import { notifyMemorySettingsChanged } from './settings-events.js';
 import { getMemoryGraphReadApi, toInjectionStateView } from './read-api.js';
 import { getMemoryGraphWriteApi } from './write-api.js';
 import {
@@ -53,6 +56,111 @@ function assertMemoryGraphWriteEnabled(context, method) {
         const err = new Error(`memory-graph ${method}: memory-graph is disabled. Enable Memory Graph in settings before writing.`);
         err.code = 'MEMORY_DISABLED';
         err.hint = 'Memory-graph is disabled. Enable Memory Graph before writing.';
+        throw err;
+    }
+}
+
+export async function persistMemorySettings(context = null) {
+    const c = context || Luker.getContext?.();
+    if (typeof c?.saveSettings === 'function') {
+        const outcome = await c.saveSettings();
+        if (outcome && typeof outcome === 'object' && outcome.ok === false && outcome.status !== 'deferred') {
+            throw new Error(String(outcome.error || outcome.message || outcome.status || 'Failed to save settings'));
+        }
+        return outcome;
+    }
+    c?.saveSettingsDebounced?.();
+    return undefined;
+}
+
+/** Whether Memory Graph background auto-tasks are currently managed by Orchestrator. */
+export function isManagedByOrchestration() {
+    return Boolean(getSettings()?.managedByOrchestration);
+}
+
+/**
+ * Hands off or releases Memory Graph's standalone auto-task switches to/from
+ * Orchestrator, snapshotting prior states so release restores them losslessly.
+ *
+ * @param {boolean} managed
+ * @param {{ silent?: boolean, ensureEnabled?: boolean }} [options]
+ * @returns {Promise<{ ok: boolean, managed: boolean }>}
+ */
+export async function setManagedByOrchestration(managed, { silent: _silent = false, ensureEnabled = false } = {}) {
+    const settings = getSettings();
+    if (!settings || typeof settings !== 'object') {
+        return { ok: false, managed: false };
+    }
+
+    const nextManaged = Boolean(managed);
+    const hadManagedKey = Object.hasOwn(settings, 'managedByOrchestration');
+    const prevManaged = settings.managedByOrchestration;
+    const hadSnapshotKey = Object.hasOwn(settings, 'preOrchestrationSnapshot');
+    const prevSnapshot = settings.preOrchestrationSnapshot && typeof settings.preOrchestrationSnapshot === 'object'
+        ? structuredClone(settings.preOrchestrationSnapshot)
+        : settings.preOrchestrationSnapshot;
+    const prevSwitches = {
+        enabled: Boolean(settings.enabled),
+        autoExtractionEnabled: settings.autoExtractionEnabled !== false,
+        autoCompressionEnabled: settings.autoCompressionEnabled !== false,
+        recallEnabled: settings.recallEnabled !== false,
+    };
+
+    try {
+        if (nextManaged) {
+            if (!settings.managedByOrchestration) {
+                settings.preOrchestrationSnapshot = { ...prevSwitches };
+            }
+            settings.managedByOrchestration = true;
+            if (ensureEnabled && !settings.enabled) {
+                setMemorySetting('enabled', true);
+            }
+            setMemorySetting('autoExtractionEnabled', false);
+            setMemorySetting('autoCompressionEnabled', false);
+            setMemorySetting('recallEnabled', false);
+        } else {
+            const snapshot = settings.preOrchestrationSnapshot;
+            settings.managedByOrchestration = false;
+            settings.preOrchestrationSnapshot = null;
+            if (snapshot && typeof snapshot === 'object') {
+                if (typeof snapshot.enabled === 'boolean') {
+                    setMemorySetting('enabled', snapshot.enabled);
+                }
+                if (typeof snapshot.autoExtractionEnabled === 'boolean') {
+                    setMemorySetting('autoExtractionEnabled', snapshot.autoExtractionEnabled);
+                }
+                if (typeof snapshot.autoCompressionEnabled === 'boolean') {
+                    setMemorySetting('autoCompressionEnabled', snapshot.autoCompressionEnabled);
+                }
+                if (typeof snapshot.recallEnabled === 'boolean') {
+                    setMemorySetting('recallEnabled', snapshot.recallEnabled);
+                }
+            }
+        }
+
+        invalidateLatestRecallSnapshot();
+        notifyMemorySettingsChanged();
+        await persistMemorySettings();
+        return { ok: true, managed: nextManaged };
+    } catch (err) {
+        if (hadManagedKey) {
+            settings.managedByOrchestration = prevManaged;
+        } else {
+            delete settings.managedByOrchestration;
+        }
+        if (hadSnapshotKey) {
+            settings.preOrchestrationSnapshot = prevSnapshot;
+        } else {
+            delete settings.preOrchestrationSnapshot;
+        }
+        for (const [key, value] of Object.entries(prevSwitches)) {
+            const current = key === 'enabled' ? Boolean(settings[key]) : settings[key] !== false;
+            if (current !== value) {
+                setMemorySetting(key, value);
+            }
+        }
+        invalidateLatestRecallSnapshot();
+        notifyMemorySettingsChanged();
         throw err;
     }
 }
@@ -135,6 +243,8 @@ registerExtensionApi('memory-graph', {
     // ── Simple-edition integration ──────────────────────────────────────
     /** Whether Memory Graph is switched on. */
     isEnabled: () => Boolean(getSettings()?.enabled),
+    isManagedByOrchestration,
+    setManagedByOrchestration,
     /** Which automatic tasks currently run on their own: `{ enabled, autoExtraction, autoCompression, recall }`. */
     getAutoTaskState: () => {
         const s = getSettings() || {};

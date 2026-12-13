@@ -1133,6 +1133,16 @@ const ZH_CN = {
     'Scope: ${0}': '定位说明：${0}',
     'Field rules:': '字段规范：',
     'Automatically track characters, events and facts across long chats': '在长对话中自动记录人物、事件与事实，防止遗忘',
+    'Thrifty': '省流',
+    'Balanced': '均衡',
+    'Fine': '精细',
+    'Managed by orchestration': '由编排接管',
+    'Ignore tags': '忽略标签',
+    'Ignore ${0} tags during memory extraction': '提取记忆时忽略 ${0} 标签',
+    'Please provide valid tag names to ignore.': '请填写有效的标签名称。',
+    'Vector recall is selected, but no embedding profile is configured.': '当前选择了向量召回，但尚未配置嵌入模型。',
+    'Memory Graph is enabled, but auto extraction, compression, and recall are all turned off.': '记忆图已启用，但自动提取、压缩与召回均处于关闭状态。',
+    'Enable auto tasks': '启用自动任务',
 };
 
 const ZH_TW = {
@@ -2265,6 +2275,16 @@ const ZH_TW = {
     'Scope: ${0}': '定位說明：${0}',
     'Field rules:': '欄位規範：',
     'Automatically track characters, events and facts across long chats': '在長對話中自動記錄人物、事件與事實，防止遺忘',
+    'Thrifty': '節省',
+    'Balanced': '均衡',
+    'Fine': '精細',
+    'Managed by orchestration': '由編排接管',
+    'Ignore tags': '忽略標籤',
+    'Ignore ${0} tags during memory extraction': '擷取記憶時忽略 ${0} 標籤',
+    'Please provide valid tag names to ignore.': '請填寫有效的標籤名稱。',
+    'Vector recall is selected, but no embedding profile is configured.': '目前選擇了向量召回，但尚未設定嵌入模型。',
+    'Memory Graph is enabled, but auto extraction, compression, and recall are all turned off.': '記憶圖已啟用，但自動擷取、壓縮與召回均處於關閉狀態。',
+    'Enable auto tasks': '啟用自動任務',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

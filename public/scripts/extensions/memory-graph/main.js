@@ -9615,14 +9615,23 @@ const MEMORY_SETTING_RULES = {
     enabled: {
         read: Boolean,
         after(settings) {
+            const context = getContext();
             invalidateLatestRecallSnapshot();
             syncGenerationVisibleHistoryRuntimeRegexScripts();
-            void syncMemoryLorebookActivation(getContext(), settings);
+            if (!settings.enabled || (typeof context?.loadWorldInfo === 'function' && typeof context?.saveWorldInfo === 'function')) {
+                void Promise.resolve(syncMemoryLorebookActivation(context, settings)).catch((err) => {
+                    console.warn(`[${MODULE_NAME}] Failed to sync memory lorebook activation`, err);
+                });
+            }
             if (settings.enabled) {
                 if (lastMemoryStatusDisabled) {
                     updateUiStatus('');
                 }
-                void syncPersistentProjectionForCurrentChat(getContext());
+                if (typeof context?.loadWorldInfo === 'function' && typeof context?.resolveChatStateTarget === 'function') {
+                    void Promise.resolve(syncPersistentProjectionForCurrentChat(context)).catch((err) => {
+                        console.warn(`[${MODULE_NAME}] Failed to sync persistent lorebook projection`, err);
+                    });
+                }
             } else {
                 void stopMemoryRuntimeWork();
                 updateUiStatus(i18n('Memory disabled, cleared memory lorebook injections.'), { disabled: true });

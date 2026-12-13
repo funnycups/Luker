@@ -38,6 +38,7 @@ import { CADENCE_PRESETS } from './lens/settings/settings-model.js';
 import { sanitizeMemoryLensLabels } from './lens/schema/schema-model.js';
 import { TEMPLATES, buildTemplate } from './lens/schema/templates.js';
 import { createMemoryWorkspace } from './lens/index.js';
+import { createMemoryQuickTiers, wasMemoryConfiguredAtStartup } from './quick-tiers.js';
 import { notifyMemorySettingsChanged, subscribeMemorySettings } from './settings-events.js';
 
 const THINK_ONLY_BLACK = 'think, thinking';
@@ -98,7 +99,7 @@ function sameTagSet(a, b) {
     return true;
 }
 
-function detectFilterMode() {
+export function detectFilterMode() {
     const raw = ctx()?.extensionSettings?.memory_lens?.tagFilter;
     if (!raw || typeof raw !== 'object') return 'think-only';
     if (raw.enabled === false) return 'off';
@@ -110,7 +111,7 @@ function detectFilterMode() {
     return 'custom';
 }
 
-function applyFilterMode(mode = 'think-only') {
+export function applyFilterMode(mode = 'think-only') {
     const c = ctx();
     if (!c?.extensionSettings) return;
     if (!c.extensionSettings.memory_lens || typeof c.extensionSettings.memory_lens !== 'object') {
@@ -646,8 +647,14 @@ export const MEMORY_SETTINGS_DEF = Object.freeze({
             run: () => openWorkspaceInPopup(workspace, { title: i18n('Memory Graph') }),
         },
     ],
+    quickTiers: createMemoryQuickTiers({
+        detectFilterMode,
+        applyFilterMode,
+        describeMemoryStatus,
+    }),
     hooks: {
         aiSlots: MEMORY_AI_SLOTS,
+        wasConfiguredAtStartup: wasMemoryConfiguredAtStartup,
         askSnapshot: () => {
             const mg = getSettings();
             return {
