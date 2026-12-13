@@ -109,6 +109,9 @@ import {
     sendTextareaMessage,
     buildObjectPatchOperationsAsync,
     settingsReady,
+    wasFirstRunAtBoot,
+    registerStartupOnboardingPrompt,
+    completeOnboardingPrompt,
 } from '../script.js';
 import {
     extensionNames,
@@ -2554,6 +2557,9 @@ export function getContext() {
         listCardBindingSlots,
         registerPostReplaceAction,
         listPostReplaceActions,
+        wasFirstRunAtBoot,
+        registerStartupOnboardingPrompt,
+        completeOnboardingPrompt,
         importEmbeddedBookForCharacter,
         rebindPreviousPrimaryBook,
         decodeCardBoundOptionValue,

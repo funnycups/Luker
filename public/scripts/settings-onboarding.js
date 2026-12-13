@@ -168,8 +168,68 @@ export function createSettingsOnboardingController({
 }) {
     const tr = makeTranslator(translate);
     let started = false;
+    let completed = false;
+    const registeredById = new Map();
+    const pendingExtensionQueue = [];
+    let activeExtensionDrain = null;
 
     const getHost = () => host || win?.document?.body || document.body;
+
+    function isBuiltInPromptId(id) {
+        return id === SETTINGS_ONBOARDING_IDS.MESSAGE_NOTIFICATION
+            || id === 'message_notification_permission'
+            || id.startsWith(SETTINGS_ONBOARDING_IDS.MOBILE_KEEP_ALIVE_PREFIX);
+    }
+
+    async function drainExtensionPrompts(shown = null, { markCompletedOnEmpty = false } = {}) {
+        while (pendingExtensionQueue.length > 0) {
+            const entry = pendingExtensionQueue.shift();
+            if (!entry || !entry.active) {
+                continue;
+            }
+
+            let shouldRun = false;
+            try {
+                shouldRun = Boolean(entry.shouldPrompt());
+            } catch (error) {
+                console.error(`[settings-onboarding] shouldPrompt failed for "${entry.id}":`, error);
+                continue;
+            }
+
+            if (!shouldRun || !entry.active) {
+                continue;
+            }
+
+            if (Array.isArray(shown)) {
+                shown.push(entry.id);
+            }
+
+            try {
+                await entry.run();
+            } catch (error) {
+                console.error(`[settings-onboarding] Prompt "${entry.id}" failed:`, error);
+            }
+        }
+
+        if (markCompletedOnEmpty) {
+            completed = true;
+        }
+    }
+
+    function schedulePostCompletionDrain() {
+        if (activeExtensionDrain) {
+            return activeExtensionDrain;
+        }
+        activeExtensionDrain = Promise.resolve()
+            .then(() => drainExtensionPrompts(null))
+            .finally(() => {
+                activeExtensionDrain = null;
+                if (pendingExtensionQueue.length > 0) {
+                    schedulePostCompletionDrain();
+                }
+            });
+        return activeExtensionDrain;
+    }
 
     const prompts = [
         {
@@ -413,6 +473,56 @@ export function createSettingsOnboardingController({
     ];
 
     return {
+        /**
+         * Registers an extension onboarding prompt to execute sequentially after built-in prompts.
+         * @param {{ id: string, shouldPrompt: () => boolean, run: () => Promise<void> }} promptDef
+         * @returns {() => void} Unregister callback
+         */
+        registerPrompt(promptDef) {
+            if (!promptDef || typeof promptDef !== 'object') {
+                throw new TypeError('[settings-onboarding] registerPrompt requires a prompt descriptor object');
+            }
+            const id = typeof promptDef.id === 'string' ? promptDef.id.trim() : '';
+            if (!id) {
+                throw new TypeError('[settings-onboarding] registerPrompt requires a non-empty string id');
+            }
+            if (typeof promptDef.shouldPrompt !== 'function') {
+                throw new TypeError(`[settings-onboarding] Prompt "${id}" requires a shouldPrompt() function`);
+            }
+            if (typeof promptDef.run !== 'function') {
+                throw new TypeError(`[settings-onboarding] Prompt "${id}" requires a run() function`);
+            }
+            if (isBuiltInPromptId(id) || registeredById.has(id)) {
+                return () => {};
+            }
+
+            const entry = {
+                id,
+                shouldPrompt: promptDef.shouldPrompt,
+                run: promptDef.run,
+                active: true,
+            };
+            registeredById.set(id, entry);
+            pendingExtensionQueue.push(entry);
+
+            if (completed) {
+                schedulePostCompletionDrain();
+            }
+
+            return () => {
+                if (!entry.active) {
+                    return;
+                }
+                entry.active = false;
+                if (registeredById.get(id) === entry) {
+                    registeredById.delete(id);
+                }
+                const idx = pendingExtensionQueue.indexOf(entry);
+                if (idx !== -1) {
+                    pendingExtensionQueue.splice(idx, 1);
+                }
+            };
+        },
         async runStartupOnboarding({ waitForPrerequisites = null } = {}) {
             if (started) {
                 return { shown: [] };
@@ -428,11 +538,20 @@ export function createSettingsOnboardingController({
             }
 
             const shown = [];
-            for (const prompt of prompts) {
-                if (!prompt.shouldPrompt()) continue;
-                const promptId = prompt.getId();
-                shown.push(promptId);
-                await prompt.run();
+            try {
+                for (const prompt of prompts) {
+                    if (!prompt.shouldPrompt()) continue;
+                    const promptId = prompt.getId();
+                    shown.push(promptId);
+                    await prompt.run();
+                }
+
+                await drainExtensionPrompts(shown, { markCompletedOnEmpty: true });
+            } finally {
+                completed = true;
+                if (pendingExtensionQueue.length > 0) {
+                    schedulePostCompletionDrain();
+                }
             }
             return { shown };
         },

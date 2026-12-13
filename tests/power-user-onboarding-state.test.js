@@ -18,6 +18,7 @@ import {
 describe('SETTINGS_ONBOARDING_IDS & normalizeOnboardingCompleted', () => {
     test('exposes stable v1 IDs and platform ID helper', () => {
         expect(SETTINGS_ONBOARDING_IDS.MESSAGE_NOTIFICATION).toBe('message_notification');
+        expect(SETTINGS_ONBOARDING_IDS.WORKBENCH_QUICK_SETUP).toBe('workbench_quick_setup');
         expect(SETTINGS_ONBOARDING_IDS.mobileKeepAliveId('android')).toBe('mobile_keep_alive:android');
         expect(SETTINGS_ONBOARDING_IDS.mobileKeepAliveId('web')).toBe('mobile_keep_alive:web');
         expect(SETTINGS_ONBOARDING_IDS.ALL_V1_IDS).toEqual([
@@ -26,6 +27,7 @@ describe('SETTINGS_ONBOARDING_IDS & normalizeOnboardingCompleted', () => {
             'mobile_keep_alive:ios',
             'mobile_keep_alive:harmony',
             'mobile_keep_alive:web',
+            'workbench_quick_setup',
         ]);
         expect(NOTIFICATION_PERMISSION_STORAGE_KEY).toBe('luker.onboarding.notificationPermission');
     });

@@ -157,6 +157,9 @@ jest.unstable_mockModule('../../public/script.js', () => ({
     sendTextareaMessage: () => Promise.resolve(),
     buildObjectPatchOperationsAsync: () => Promise.resolve([]),
     settingsReady: false,
+    wasFirstRunAtBoot: () => false,
+    registerStartupOnboardingPrompt: () => () => {},
+    completeOnboardingPrompt: () => Promise.resolve({ ok: true, persisted: true }),
 }));
 
 // -------------------------------------------------------------------------

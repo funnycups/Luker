@@ -203,6 +203,9 @@ jest.unstable_mockModule('../public/script.js', () => ({
     converter: { makeHtml: (s) => String(s ?? '') },
     sendTextareaMessage: () => Promise.resolve(),
     settingsReady: false,
+    wasFirstRunAtBoot: () => false,
+    registerStartupOnboardingPrompt: () => () => {},
+    completeOnboardingPrompt: () => Promise.resolve({ ok: true, persisted: true }),
 }));
 
 function nsStub(extra = {}) {

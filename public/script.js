@@ -395,6 +395,7 @@ import { initAnnouncements, whenCriticalAnnouncementsDone } from './scripts/anno
 import { initWhatsNew } from './scripts/whats-new.js';
 import { createUpdateCenterController } from './scripts/update-center.js';
 import { createSettingsOnboardingController } from './scripts/settings-onboarding.js';
+import { persistOnboardingCompleted } from './scripts/lib/settings-onboarding-state.js';
 import {
     getAvailableWebModes,
     getKeepAlivePlatform,
@@ -1102,10 +1103,21 @@ let chatSaveTimeout;
 let importFlashTimeout;
 export let isChatSaving = false;
 let firstRun = false;
+let firstRunAtBoot = false;
+let firstRunAtBootCaptured = false;
 let firstRunOnboardingPromise = Promise.resolve();
 
 export function whenFirstRunOnboardingDone() {
     return firstRunOnboardingPromise;
+}
+
+/**
+ * Returns whether the current session booted with `settings.firstRun === true`,
+ * even after `doOnboarding` flips `firstRun` to `false`.
+ * @returns {boolean}
+ */
+export function wasFirstRunAtBoot() {
+    return firstRunAtBoot;
 }
 export let settingsReady = false;
 let currentVersion = '0.0.0';
@@ -1635,6 +1647,28 @@ const settingsOnboarding = createSettingsOnboardingController({
     setKeepAliveMode,
     translate,
 });
+
+/**
+ * Registers an extension startup onboarding prompt to run sequentially after core prompts.
+ * @param {{ id: string, shouldPrompt: () => boolean, run: () => Promise<void> }} promptDef
+ * @returns {() => void} Unregister callback
+ */
+export function registerStartupOnboardingPrompt(promptDef) {
+    return settingsOnboarding.registerPrompt(promptDef);
+}
+
+/**
+ * Marks an onboarding prompt ID completed and persists settings, rolling back on failure.
+ * @param {string} id
+ * @returns {Promise<{ ok: boolean, persisted: boolean }>}
+ */
+export async function completeOnboardingPrompt(id) {
+    return persistOnboardingCompleted({
+        getPowerUser: () => power_user,
+        id,
+        saveSettings,
+    });
+}
 
 async function getClientVersion() {
     try {
@@ -16839,6 +16873,10 @@ export async function getSettings(options = {}) {
         }
 
         firstRun = !!settings.firstRun;
+        if (!firstRunAtBootCaptured) {
+            firstRunAtBoot = firstRun;
+            firstRunAtBootCaptured = true;
+        }
 
         if (firstRun) {
             // Show onboarding non-blocking: it requires user input (typing

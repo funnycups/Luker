@@ -10,6 +10,7 @@ const MOBILE_KEEP_ALIVE_PREFIX = 'mobile_keep_alive:';
 
 export const SETTINGS_ONBOARDING_IDS = Object.freeze({
     MESSAGE_NOTIFICATION: 'message_notification',
+    WORKBENCH_QUICK_SETUP: 'workbench_quick_setup',
     MOBILE_KEEP_ALIVE_PREFIX,
     mobileKeepAliveId(platform) {
         return `${MOBILE_KEEP_ALIVE_PREFIX}${String(platform || '').trim().toLowerCase()}`;
@@ -20,6 +21,7 @@ export const SETTINGS_ONBOARDING_IDS = Object.freeze({
         'mobile_keep_alive:ios',
         'mobile_keep_alive:harmony',
         'mobile_keep_alive:web',
+        'workbench_quick_setup',
     ]),
 });
 
@@ -201,6 +203,47 @@ export async function persistPowerUserMutation({
         throw error;
     }
     return await runSaveWithRollback({ rollback, syncUi, saveSettings });
+}
+
+/**
+ * Marks an onboarding prompt ID in `power_user.luker_onboarding_completed` and
+ * persists it via `saveSettings`, rolling back newly added state if saving fails
+ * before the server acknowledges the write.
+ * @param {{
+ *   getPowerUser: () => Record<string, any> | null | undefined,
+ *   id: string,
+ *   saveSettings: (loopCounter: number, options: object) => Promise<any>,
+ * }} params
+ * @returns {Promise<{ ok: boolean, persisted: boolean }>}
+ */
+export async function persistOnboardingCompleted({ getPowerUser, id, saveSettings }) {
+    const trimmed = typeof id === 'string' ? id.trim() : '';
+    const powerUser = typeof getPowerUser === 'function' ? getPowerUser() : null;
+    if (!trimmed || !powerUser) {
+        return { ok: false, persisted: false };
+    }
+    if (typeof saveSettings !== 'function') {
+        throw new TypeError('persistOnboardingCompleted requires a saveSettings function');
+    }
+
+    const wasCompleted = isOnboardingCompleted(powerUser, trimmed);
+    const result = await persistPowerUserMutation({
+        powerUser,
+        mutate: () => {
+            markOnboardingCompleted(powerUser, trimmed);
+        },
+        rollback: () => {
+            if (!wasCompleted) {
+                unmarkOnboardingCompleted(powerUser, trimmed);
+            }
+        },
+        saveSettings,
+    });
+
+    return {
+        ok: Boolean(result.persisted || result.outcome?.status === 'deferred'),
+        persisted: Boolean(result.persisted),
+    };
 }
 
 async function startBackgroundPowerUserPersistence({
