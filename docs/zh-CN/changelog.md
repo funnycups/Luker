@@ -6,6 +6,7 @@
 
 ### 文档
 
+- 更新了[工作台](/zh-CN/features/workbench)指南与[工作台扩展 API](/zh-CN/development/extension-api/workbench)参考，补充简易版界面模式、首次启动引导、问问待确认修改提议以及扩展引导与编排托管接口说明。
 - 新增了[主题系统](/zh-CN/features/themes)与[主题开发指南](/zh-CN/development/themes)文档，介绍内置主题、声明式配色、字体与阅读排版覆盖以及自定义 CSS 草稿管理。
 
 ### 连接与模型
@@ -88,20 +89,28 @@
 
 ### 工作台
 
+- 新增了工作台「简易版」与「进阶版」界面模式及默认顶栏入口图标，可在快速向导、总览与设置间无损切换界面布局并识别「自定义配置」状态。
+- 新增了面向未配置新账号的首次启动「选择上手方案」引导弹窗，支持点击「确认」立即应用或点击「稍后再配」跳过设置且在刷新页面后保持「简易版」模式。
+- 新增了简易版「快速向导」页面，提供环境健康检查与「启用函数调用」快捷操作、支持失败自动回滚的「开箱方案」、按扩展声明渲染的「功能快捷开关」、聚焦详细设置入口、「恢复推荐设置」以及可在刷新页面后撤销的「改动记录」。
+- 新增了工作台「问问」的「待确认修改」审阅卡片，支持提议切换开箱方案、调整功能快捷开关与忽略标签、修改聊天补全参数、指派模型与预设槽位及开关正则脚本、世界书条目、触发词与预设提示词条目，并在应用改动后提供可在刷新页面后撤销的回退记录。
 - 新增了工作台「API 与预设」页面，支持快捷分配主聊天连接、全局后台辅助模型与功能预设，以及按功能分别指定扩展和工作台 AI 所用的模型与预设。
 - 新增了工作台内联新建连接表单，支持按连接类型筛选、可中止的草稿模型列表探测，以及删除连接时自动清理扩展与工作台对该连接的引用。
 - 新增了工作台功能预设库，支持查看并复制内置预设 plugin-only 与 agent-director、上传本地 JSON 预设文件，以及从远程链接或 GitHub 文件链接导入预设并自动剥离连接凭据。
 
 ### 多 agent 编排
 
+- 新增了工作台快捷开关的「编排」档位并在切换含记忆图的 director 模式档位时自动接管与释放记忆图后台任务，于自定义 director 方案的记忆子 agent 与记忆图独立自动任务同时开启时提示交由编排接管。
 - 修复了 director 模式在组装提示词时临时切换当前全局预设以及同一聊天刷新中止进行中编排运行的问题。
 
 ### 记忆图
 
+- 新增了工作台快捷开关的「记忆图」省流、均衡、精细与编排托管状态切换、标签过滤快捷选项以及追加忽略标签快捷操作。
 - 修复了开启纯文本函数调用时，记忆图提取与召回请求将工具定义插入对话数据块内部的问题。
 
 ### 扩展 API
 
+- 新增了工作台扩展接口 `page: 'simple'`、`getUiMode`、`setUiMode`、`onUiModeChange`、`advancedOnly`，`registerSettings` 声明的 `quickTiers` 与 `hooks.wasConfiguredAtStartup`，以及 `Luker.getContext` 上的 `wasFirstRunAtBoot`、`registerStartupOnboardingPrompt` 与 `completeOnboardingPrompt`。
+- 新增了记忆图扩展接口 `isManagedByOrchestration`、`setManagedByOrchestration` 与 `getAutoTaskState`。
 - 为 `Generate`、`generateQuietPrompt`、`sendOpenAIRequest` 与 `GENERATION_AFTER_COMMANDS` 参数新增了单次只读聊天补全预设覆盖 `llmPresetName` 与 `llmPresetOverride`。
 
 ## v2.10.0 (2026-12-01)

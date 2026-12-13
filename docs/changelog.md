@@ -6,6 +6,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Documentation
 
+- Updated the [Workbench](/features/workbench) guide and [Workbench API](/development/extension-api/workbench) reference for Easy mode, starter Quick Setup onboarding, Q&A staged modification proposals, and extension onboarding and handoff APIs.
 - Added the [Themes](/features/themes) guide and [Theme Authoring Guide](/development/themes) covering built-in themes, declarative palettes, per-theme font and reading typography overrides, and Custom CSS drafts.
 
 ### Connections & Models
@@ -88,20 +89,28 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Workbench
 
+- Added **Easy** and **Expert** interface modes with non-destructive switching across the Quick Setup header, Overview header, and Workbench Settings, preserving custom setups under a **Custom configuration** status badge and defaulting the quick entry to the top bar icon.
+- Added the **Choose a starter setup** startup onboarding prompt for unconfigured accounts, applying the selected starter setup on **Confirm**, leaving extension settings untouched on **Configure later**, and keeping fresh accounts in **Easy** mode across page reloads.
+- Added the **Quick Setup** workspace in **Easy** mode with live setup health checks, one-click **Enable function calling**, transactional **Scenario setups** with automatic rollback on failure, declaration-driven **Feature quick controls**, focused detailed-settings navigation, **Restore recommended setup**, and durable cross-reload undo in **Change history**.
+- Added approval-based **Proposed changes** cards in **Q&A** covering scenario setups, feature quick tiers and tag filters, chat completion parameters, model and preset slots, and toggling regex scripts, world book entries, activation keywords, and preset prompt entries, committing selected edits transactionally on **Apply selected** with durable inline and **Change history** undo.
 - Added the API & Presets page to Workbench for assigning the main chat connection, global auxiliary model, global auxiliary feature preset, and per-feature model and preset overrides.
 - Added inline connection creation with type filtering, cancellable draft model list probing, and connection deletion with automatic cleanup of referencing extension and Workbench slots.
 - Added the Feature Presets library to Workbench for viewing and copying built-in presets, uploading local JSON preset files, and importing presets from remote URLs or GitHub file links with connection credentials stripped.
 
 ### Multi-Agent Orchestrator
 
+- Added the **Orchestration** quick-tier control with **Light guide**, **Director (Standard)**, and **Director + Memory** tiers, automatic handoff and release of standalone Memory Graph background tasks in **Director + Memory**, and one-click **Hand off to Orchestration** conflict alerts when custom Director profiles run memory subagents alongside active Memory Graph auto-tasks.
 - Fixed director mode switching the active global preset during prompt assembly and fixed same-chat refreshes aborting active orchestration runs.
 
 ### Memory Graph
 
+- Added the **Memory Graph** quick-tier control with **Thrifty**, **Balanced**, **Fine**, and **Managed by orchestration** states, **Tag filter** options, and ignore-tags quick actions.
 - Fixed plain-text function calling injecting tool definitions inside the dialogue input block during Memory Graph extraction and recall.
 
 ### Extension API
 
+- Added `page: 'simple'`, `getUiMode()`, `setUiMode(mode)`, `onUiModeChange(listener)`, and `advancedOnly` on the Workbench extension API alongside `quickTiers` and `hooks.wasConfiguredAtStartup` on `registerSettings` declarations, plus `wasFirstRunAtBoot()`, `registerStartupOnboardingPrompt(promptDef)`, and `completeOnboardingPrompt(id)` on `Luker.getContext()`.
+- Added `isManagedByOrchestration()`, `setManagedByOrchestration(managed, options)`, and `getAutoTaskState()` on `Luker.getContext().getExtensionApi('memory-graph')`.
 - Added per-generation read-only Chat Completion preset overrides via `llmPresetName` and `llmPresetOverride` on `Generate`, `generateQuietPrompt`, `sendOpenAIRequest`, and `GENERATION_AFTER_COMMANDS` parameters.
 
 ## v2.10.0 (2026-12-01)
