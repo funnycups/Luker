@@ -86,6 +86,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Hosted built-in themes read-only with on-demand loading, independent editable copies, same-name user and built-in coexistence, and explicit Custom CSS draft saving with cross-device conflict prompts.
 - Moved the declarative theme palette switcher under User Settings → UI Theme and synchronized per-theme palette selections across devices with user settings.
 - Added per-theme Interface Font, Reading Font, and Reading Typography overrides under User Settings → UI Theme → Reading & Appearance.
+- Upgraded the UI Theme selector with search, inline single deletion without switching themes, multi-select bulk deletion with undo, and bulk ZIP export for user themes.
 
 ### Workbench
 
@@ -112,6 +113,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added `page: 'simple'`, `getUiMode()`, `setUiMode(mode)`, `onUiModeChange(listener)`, and `advancedOnly` on the Workbench extension API alongside `quickTiers` and `hooks.wasConfiguredAtStartup` on `registerSettings` declarations, plus `wasFirstRunAtBoot()`, `registerStartupOnboardingPrompt(promptDef)`, and `completeOnboardingPrompt(id)` on `Luker.getContext()`.
 - Added `isManagedByOrchestration()`, `setManagedByOrchestration(managed, options)`, and `getAutoTaskState()` on `Luker.getContext().getExtensionApi('memory-graph')`.
 - Added per-generation read-only Chat Completion preset overrides via `llmPresetName` and `llmPresetOverride` on `Generate`, `generateQuietPrompt`, `sendOpenAIRequest`, and `GENERATION_AFTER_COMMANDS` parameters.
+- Added `themes.list()`, `themes.getActive()`, and `themes.delete(name)` on `Luker.getContext()` for listing themes and deleting user themes by name with synchronized UI and state cleanup.
 
 ## v2.10.0 (2026-12-01)
 

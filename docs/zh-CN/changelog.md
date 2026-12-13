@@ -86,6 +86,7 @@
 - 改造了内置主题托管方式，支持按需加载、创建独立可编辑副本、同名用户主题与内置主题共存，以及显式保存的自定义 CSS 草稿与跨设备冲突提示。
 - 将声明式主题配色切换条移至「用户设置」→「UI主题」，并支持按主题保存及跨设备同步当前配色。
 - 新增了「阅读与外观」面板，支持按主题独立设置界面字体、阅读字体以及正文字重、正文字号、正文行距与段落间距。
+- 升级了「用户设置」→「UI主题」选择器，支持下拉搜索、无需切换即可直接删除未使用用户主题、多选批量删除与撤销恢复，以及批量导出用户主题压缩包。
 
 ### 工作台
 
@@ -112,6 +113,7 @@
 - 新增了工作台扩展接口 `page: 'simple'`、`getUiMode`、`setUiMode`、`onUiModeChange`、`advancedOnly`，`registerSettings` 声明的 `quickTiers` 与 `hooks.wasConfiguredAtStartup`，以及 `Luker.getContext` 上的 `wasFirstRunAtBoot`、`registerStartupOnboardingPrompt` 与 `completeOnboardingPrompt`。
 - 新增了记忆图扩展接口 `isManagedByOrchestration`、`setManagedByOrchestration` 与 `getAutoTaskState`。
 - 为 `Generate`、`generateQuietPrompt`、`sendOpenAIRequest` 与 `GENERATION_AFTER_COMMANDS` 参数新增了单次只读聊天补全预设覆盖 `llmPresetName` 与 `llmPresetOverride`。
+- 在 `Luker.getContext()` 上新增了 `themes.list`、`themes.getActive` 与 `themes.delete`，支持列举主题并按名称删除用户主题同时同步界面与清理状态。
 
 ## v2.10.0 (2026-12-01)
 
