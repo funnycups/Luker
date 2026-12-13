@@ -18,7 +18,7 @@ import { attribute, describeRequest, finishOverview, redactReaders } from '../..
 import { resolveAiRow } from './model/ai-source.js';
 import { createSessionStore } from './model/sessions.js';
 import { runRules } from './model/suggest.js';
-import { defaultRegistry } from './registry.js';
+import { defaultRegistry, resolveUiMode } from './registry.js';
 import {
     applyModule,
     clearAiSlotsReferencing,
@@ -32,6 +32,18 @@ import {
     toggleFeatureSwitch,
     writeAiSlot,
 } from './model/modules.js';
+
+async function persistAndNotifyAsync(ctx, registry = defaultRegistry) {
+    if (typeof ctx?.saveSettings === 'function') {
+        const outcome = await ctx.saveSettings();
+        if (outcome && typeof outcome === 'object' && outcome.ok === false && outcome.status !== 'deferred') {
+            throw new Error(String(outcome.error || outcome.message || outcome.status || i18n('Failed to save the settings')));
+        }
+    } else {
+        ctx?.saveSettingsDebounced?.();
+    }
+    registry?.notify?.();
+}
 
 function persistAndNotify(ctx, registry = defaultRegistry) {
     ctx?.saveSettingsDebounced?.();
@@ -140,7 +152,7 @@ export function readSettings(ctx = getContext()) {
     const ext = ctx?.extensionSettings || {};
     const raw = ext[SETTINGS_KEY] ?? ext[LEGACY_SETTINGS_KEY];
     const merged = merge(DEFAULT_SETTINGS, raw);
-    merged.uiMode = merged.uiMode === 'simple' ? 'simple' : 'advanced';
+    merged.uiMode = resolveUiMode(ctx);
     merged.entryMode = normalizeEntryModeFromRaw(raw);
     merged.pill = merged.entryMode === 'pill';
     return merged;
@@ -1715,7 +1727,7 @@ export function openConnectionManagerDrawer(mode = 'chat') {
     return Boolean(iconEl || target);
 }
 
-/** 读取奶人版主页所需的实时快捷状态（函数调用开关、全局后台辅助模型与预设）。 */
+/** 读取简易版主页所需的实时快捷状态（函数调用开关、全局后台辅助模型与预设）。 */
 export function readSimpleControls(ctx = getContext()) {
     const cmState = getConnectionManagerApi(ctx)?.getState?.() || {};
     return {
@@ -2024,6 +2036,7 @@ export function openPlugDrawer(mode = 'chat', profileId = '', ctx = getContext()
 /** Creates the source object wired into `mountWorkbench()` by default. */
 export function createLukerSource(registry = defaultRegistry) {
     return {
+        getContext: () => getContext(),
         readSettings: () => readSettings(),
         writeSettings: (next) => writeSettings(next),
         loadSnapshot: () => loadSnapshot(registry),
@@ -2066,10 +2079,10 @@ export function createLukerSource(registry = defaultRegistry) {
             return ok;
         },
         describeModules: () => describeModules(registry),
-        applyModuleTier: async (id, tierId) => {
+        applyModuleTier: async (id, tierId, facets = null) => {
             const ctx = getContext();
-            const ok = await applyModule(id, { tier: tierId, ctx }, registry);
-            if (ok) persistAndNotify(ctx, registry);
+            const ok = await applyModule(id, { tier: tierId, facets, ctx }, registry);
+            if (ok) await persistAndNotifyAsync(ctx, registry);
             return ok;
         },
         moduleAlerts: (id) => moduleAlerts(id, registry),

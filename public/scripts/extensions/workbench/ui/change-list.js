@@ -3,7 +3,7 @@
 // Change list card: one row per changed unit, a checkbox, a modified/added/removed
 // tag and a fold-out before/after line diff. Footer: Apply selected / Discard all.
 
-import { i18n, i18nFormat } from '../i18n.js';
+import { i18n, i18nFormat, translate } from '../i18n.js';
 import { h, put, clear } from '../../../lens-shared/util.js';
 import { button, checkRow } from '../../../lens-shared/ui.js';
 import { icon } from '../icons.js';
@@ -54,7 +54,7 @@ export function changeList({ changes, state = 'pending', target = '', onApply, o
             h('b', { text: i18nFormat('${0} changes', changes.length) }),
             h('span', { class: 'wb-note', text: [changeSummary(changes), target].filter(Boolean).join(' · ') }),
             h('span', { class: 'wb-spacer' }),
-            state === 'applied' ? h('span', { class: 'lw-pilltag is-ok', text: i18n('Applied') })
+            state === 'applied' ? h('span', { class: 'lw-pilltag is-ok', text: translate('Applied', 'wb_applied') })
                 : state === 'partial' ? h('span', { class: 'lw-pilltag is-ok', text: i18n('Partly applied') })
                     : state === 'discarded' ? h('span', { class: 'lw-pilltag', text: i18n('Discarded') }) : null));
         let group = '';
@@ -98,7 +98,7 @@ export function changeList({ changes, state = 'pending', target = '', onApply, o
                 button(i18n('Discard everything'), () => onDiscard(), { ghost: true, renderIcon: icon }),
                 button(i18nFormat('Apply selected (${0})', picked.size), () => onApply([...picked]), { primary: true, disabled: !picked.size, renderIcon: icon })));
         } else if (onUndo && (state === 'applied' || state === 'partial')) {
-            put(el, h('div', { class: 'wb-chg-foot' }, h('span', { class: 'wb-spacer' }), button(i18n('Undo'), () => onUndo(), { iconName: 'undo', ghost: true, small: true, renderIcon: icon })));
+            put(el, h('div', { class: 'wb-chg-foot' }, h('span', { class: 'wb-spacer' }), button(translate('Undo', 'wb_undo'), () => onUndo(), { iconName: 'undo', ghost: true, small: true, renderIcon: icon })));
         }
     }
 

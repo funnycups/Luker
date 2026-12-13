@@ -84,7 +84,7 @@ export function tierRequirements(id, tierId, ctx, registry = null) {
         if (res.disabled) disabled = true;
         missing.push(...(res.missing || []));
     }
-    for (const [hid, res] of Object.entries(health)) if (res.absent) missing.push(hid);
+    for (const [hid, res] of Object.entries(health)) if (res.absent || res.disabled) missing.push(hid);
     return { ok: !disabled && missing.length === 0, missing: [...new Set(missing)], disabled };
 }
 

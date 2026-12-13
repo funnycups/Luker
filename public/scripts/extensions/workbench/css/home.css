@@ -1,4 +1,5 @@
 /* Overview */
+.wbench .wb-home-title-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .wbench .wb-budget { padding: 14px; border: 1px solid var(--wb-border); border-radius: var(--wb-r); }
 .wbench .wb-budget-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 10px; }
 .wbench .wb-budget-total { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }

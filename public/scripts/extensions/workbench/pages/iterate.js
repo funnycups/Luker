@@ -10,7 +10,7 @@
 // switches increment selectionVersion so async completions never bleed across
 // views or hijack active sessions.
 
-import { i18n, i18nFormat, listSeparator } from '../i18n.js';
+import { i18n, i18nFormat, listSeparator, translate } from '../i18n.js';
 import { h, put, clear, relativeTime, copyText, scrollChildIntoView } from '../../../lens-shared/util.js';
 import { confirmDialog } from '../../../lens-shared/ui.js';
 import { icon } from '../icons.js';
@@ -2016,12 +2016,12 @@ export function createIteratePage(app) {
                     app.toast([i18nFormat('Saved ${0}, not saved: ${1}', savedCount, unsaved.join(listSeparator())), failure].filter(Boolean).join(' · '), {
                         error: true,
                         duration: 7000,
-                        action: i18n('Undo'),
+                        action: translate('Undo', 'wb_undo'),
                         onAction: () => undoTurn(id, index),
                     });
                 } else {
                     app.toast(i18nFormat('Applied ${0}', savedCount), !requiresUndo ? {} : {
-                        action: i18n('Undo'),
+                        action: translate('Undo', 'wb_undo'),
                         onAction: () => undoTurn(id, index),
                     });
                 }

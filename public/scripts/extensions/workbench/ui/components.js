@@ -119,6 +119,53 @@ export function select(options, value, onChange, { ariaLabel = '', follow = fals
     return selectInput(options, value, onChange, { ariaLabel, follow, className, disabled });
 }
 
+/**
+ * Renders the top 4-tab navigation strip and Advanced mode switch shown when
+ * Workbench is running in Simple mode (`chrome === 'full'`).
+ *
+ * @param {{ activeTab: string, onSelectTab: (tabId: string) => void, onSwitchAdvanced: () => void }} options
+ */
+export function simpleNavBar({ activeTab = 'simple', onSelectTab, onSwitchAdvanced }) {
+    const tabs = [
+        { id: 'simple', label: i18n('Quick Setup'), iconName: 'home' },
+        { id: 'ask', label: i18n('Q&A'), iconName: 'ask' },
+        { id: 'hist', label: i18n('Change history'), shortLabel: i18n('History'), iconName: 'history' },
+        { id: 'api', label: i18n('API & Presets'), shortLabel: i18n('API'), iconName: 'plug' },
+    ];
+
+    const seg = h('div', {
+        class: 'lw-seg wb-sh-nav-seg',
+        role: 'group',
+        'aria-label': i18n('Workbench'),
+    }, tabs.map((tab) => {
+        const isActive = activeTab === tab.id;
+        return h('button', {
+            type: 'button',
+            class: `lw-seg-btn ${tab.shortLabel ? 'has-short-label' : ''}`.trim(),
+            dataset: { simpleTab: tab.id },
+            'aria-pressed': String(isActive),
+            title: tab.label,
+            onClick: () => { if (!isActive) onSelectTab?.(tab.id); },
+        },
+        icon(tab.iconName, { size: 14 }),
+        h('span', { class: 'lw-seg-label', text: tab.label }),
+        tab.shortLabel ? h('span', { class: 'lw-seg-label-short', text: tab.shortLabel }) : null);
+    }));
+
+    const advBtn = button(i18n('Advanced mode'), () => onSwitchAdvanced?.(), {
+        iconName: 'gear',
+        ghost: true,
+        small: true,
+        className: 'wb-sh-adv-btn',
+    });
+    advBtn.dataset.switchUiMode = 'advanced';
+
+    return [
+        h('nav', { class: 'wb-sh-nav', 'aria-label': i18n('Workbench') }, seg),
+        advBtn,
+    ];
+}
+
 export function sectionTitle(text, extra = null) {
     return h('div', { class: 'wb-sec-title' }, h('span', { text }), extra);
 }

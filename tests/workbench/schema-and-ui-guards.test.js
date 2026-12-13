@@ -349,12 +349,15 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         const captured = captureModules({}, { registry: capReg, core: false });
         expect(captured['big_mod:blob']).toEqual({ exists: true, value: hugeText });
 
-        // Settings page: routes auxiliaryCard to API Settings when 'api' page exists, falls back to Open Connection Manager otherwise, no Interface mode row, Restore N ignored repaints immediately
+        // Settings page: routes auxiliaryCard to API Settings when 'api' page exists, falls back to Open Connection Manager otherwise, shows Interface mode row, Restore N ignored repaints immediately
         let currentSettings = { ai: { default: {} }, ask: { sources: {} }, rules: {}, dismissed: { r1: true, r2: true } };
         const openCm = jest.fn();
         const go = jest.fn();
+        const setUiMode = jest.fn(async () => 'simple');
         const settingsApp = {
             settings: () => currentSettings,
+            uiMode: () => 'advanced',
+            setUiMode,
             saveSettings: jest.fn((next) => { currentSettings = next; }),
             toast: jest.fn(),
             go,
@@ -372,7 +375,11 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         settingsPage.show();
         await flush();
 
-        expect(settingsPage.el.textContent).not.toContain('Interface mode');
+        expect(settingsPage.el.textContent).toContain('Interface mode');
+        const easyBtn = [...settingsPage.el.querySelectorAll('.wb-setrow .lw-seg-btn')].find(b => b.textContent === 'Easy');
+        expect(easyBtn).toBeDefined();
+        easyBtn.click();
+        expect(setUiMode).toHaveBeenCalledWith('simple');
         const apiBtn = [...settingsPage.el.querySelectorAll('.wb-aux-card button')].find(b => b.textContent.includes('Manage in API Settings'));
         expect(apiBtn).toBeDefined();
         apiBtn.click();

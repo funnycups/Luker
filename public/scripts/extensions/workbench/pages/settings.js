@@ -7,7 +7,7 @@
 import { i18n, i18nFormat } from '../i18n.js';
 import { h, put, clear, prefersReducedMotion, scrollChildIntoView } from '../../../lens-shared/util.js';
 import { createBehaviorSummary } from '../../../lens-shared/behavior-summary.js';
-import { button, link, dot, checkRow, select, sectionTitle, loading } from '../ui/components.js';
+import { button, link, dot, checkRow, segmented, select, sectionTitle, loading } from '../ui/components.js';
 import { listRules } from '../model/suggest.js';
 import { resolveAiRow } from '../model/ai-source.js';
 import { buildWorkbenchAiSummary, buildWorkbenchQaSummary } from '../model/behavior-summary-models.js';
@@ -469,9 +469,38 @@ export function createSettingsPage(app) {
 
     function modeAndEntrySection() {
         const entry = resolvedEntryMode();
+        const uiMode = typeof app.uiMode === 'function'
+            ? app.uiMode()
+            : (currentSettings().uiMode === 'simple' ? 'simple' : 'advanced');
         return h('section', null,
             sectionTitle(i18n('Interface & entry')),
             h('div', { class: 'wb-list' },
+                setRow(
+                    i18n('Interface mode'),
+                    i18n('Simple keeps everyday setups up front. Switching modes never changes your feature settings'),
+                    segmented(
+                        [
+                            { value: 'simple', label: i18n('Easy') },
+                            { value: 'advanced', label: i18n('Expert') },
+                        ],
+                        uiMode,
+                        (v) => {
+                            if (typeof app.setUiMode === 'function') {
+                                void Promise.resolve(app.setUiMode(v))
+                                    .catch((err) => {
+                                        app.toast?.(String(err?.message || err), { error: true });
+                                    })
+                                    .finally(() => {
+                                        if (el.isConnected) paint();
+                                    });
+                            } else {
+                                edit(n => { n.uiMode = v === 'simple' ? 'simple' : 'advanced'; });
+                                paint();
+                            }
+                        },
+                        { ariaLabel: i18n('Interface mode') },
+                    ),
+                ),
                 setRow(
                     i18n('Quick entry style'),
                     i18n('Switch immediately without reload. Wand menu and shortcut always remain available'),

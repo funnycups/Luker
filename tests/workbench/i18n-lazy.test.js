@@ -17,11 +17,14 @@ const { knownRoles, sourceDefs } = await import('../../public/scripts/extensions
 const { toneLabel, getTones } = await import('../../public/scripts/extensions/workbench/ui/components.js');
 const { cardUnits } = await import('../../public/scripts/extensions/workbench/model/adapters.js');
 const { registerWorkbenchLocaleData } = await import('../../public/scripts/extensions/workbench/locale-data.js');
+const { translate: wbTranslate } = await import('../../public/scripts/extensions/workbench/i18n.js');
 
 describe('lazy createPluginI18n evaluation after Luker context attachment', () => {
     test('modules imported before Luker initializes fall back to source text and lazily bind createScopedI18n once Luker is attached', () => {
         // Before Luker exists, lookups return untranslated English source text without throwing.
         expect(readLabel('wb_list_requests')).toBe('Request list');
+        expect(wbTranslate('Applied', 'wb_applied')).toBe('Applied');
+        expect(wbTranslate('Undo', 'wb_undo')).toBe('Undo');
 
         const tables = {};
         registerWorkbenchLocaleData((loc, data) => {
@@ -82,6 +85,10 @@ describe('lazy createPluginI18n evaluation after Luker context attachment', () =
         expect(units.get('card:creator_notes')?.label).toMatch(/^TR:/);
         expect(Object.keys(tables['zh-cn'] || {}).length).toBeGreaterThan(0);
         expect(translatedCalls.length).toBeGreaterThan(10);
+        expect(wbTranslate('Applied', 'wb_applied')).toBe('TR:已应用');
+        expect(wbTranslate('Undo', 'wb_undo')).toBe('TR:撤销');
+        expect(tables['zh-tw'].wb_applied).toBe('已套用');
+        expect(tables['zh-tw'].wb_undo).toBe('復原');
 
         delete globalThis.Luker;
     });

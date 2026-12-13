@@ -6,10 +6,12 @@
 //   - 安全挂载角色卡与世界书原生面板的「AI 帮改」直达按钮。
 // 核心代码不导入本扩展的任何文件。
 
-import { i18n } from './i18n.js';
+import { i18n, i18nFormat } from './i18n.js';
 import { createWorkbenchApi } from './api.js';
-import { defaultRegistry, getEntryMode, notify, setCollapseHandler, setOpenHandler, subscribe } from './registry.js';
+import { defaultRegistry, getEntryMode, markFirstRunSimpleDefault, notify, setCollapseHandler, setOpenHandler, subscribe } from './registry.js';
 import { ensureWorkbenchStyles, mountWorkbench } from './app.js';
+import { createQuickSetupPrompt } from './model/quick-setup-modal.js';
+import { historyStorage } from './source-luker.js';
 import { registerBuiltinTargets } from './targets/index.js';
 
 const MENU_ID = 'luker_workbench_wand_item';
@@ -27,6 +29,7 @@ let boundSettingsUpdated = null;
 let unsubRegistry = null;
 let keydownBound = false;
 let unregisterBuiltinTargets = null;
+let unregisterQuickSetupPrompt = null;
 let syncingEntry = false;
 
 function workbenchSettings() {
@@ -252,11 +255,31 @@ export function activate() {
     if (!ctx) return;
 
     const { eventSource, eventTypes } = ctx;
+    markFirstRunSimpleDefault(ctx);
     ctx.registerExtensionApi?.('workbench', createWorkbenchApi(defaultRegistry));
 
     initialized = true;
     unregisterBuiltinTargets?.();
     unregisterBuiltinTargets = registerBuiltinTargets();
+    unregisterQuickSetupPrompt?.();
+    unregisterQuickSetupPrompt = typeof ctx.registerStartupOnboardingPrompt === 'function'
+        ? ctx.registerStartupOnboardingPrompt(createQuickSetupPrompt({
+            getContext,
+            getRegistry: () => defaultRegistry,
+            getAppHistory: () => handle?.history ?? null,
+            historyStorage: () => historyStorage(),
+            onApplied: (res) => {
+                defaultRegistry.notify?.();
+                handle?.reload?.();
+                if (res?.bundle?.titleKey) {
+                    globalThis.toastr?.success?.(
+                        i18nFormat('Applied "${0}"', i18n(res.bundle.titleKey)),
+                        i18n('Quick Setup'),
+                    );
+                }
+            },
+        }))
+        : null;
     ensureWorkbenchStyles();
 
     if (typeof document !== 'undefined' && !keydownBound) {
@@ -314,6 +337,8 @@ export function resetWorkbenchForTest() {
     setCollapseHandler(null);
     unregisterBuiltinTargets?.();
     unregisterBuiltinTargets = null;
+    unregisterQuickSetupPrompt?.();
+    unregisterQuickSetupPrompt = null;
     handle?.close?.();
     handle = null;
     initialized = false;

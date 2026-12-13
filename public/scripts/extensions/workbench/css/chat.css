@@ -28,7 +28,7 @@
 .wbench.is-compact .wb-ask-split {
     flex-direction: column;
 }
-/* 奶人版默认隐藏左侧极客数据源栏，提供顶部按钮按需展开抽屉 */
+/* 简易版默认隐藏左侧详情数据源栏，提供顶部按钮按需展开抽屉 */
 .wbench[data-ui-mode="simple"] .wb-ask-page .wb-src:not(.is-open) {
     display: none;
 }
