@@ -48,6 +48,7 @@ import {
     getCharacterPresetLibrary,
     getCharacterSavedExecutionModeByAvatar,
 } from './character-overrides.js';
+import { syncOrchestratorMemoryHandoff } from './memory-handoff.js';
 import {
     serializeEditorPresetMap,
     serializeEditorSpec,
@@ -353,10 +354,15 @@ export async function setCharacterActivePresetForSavedMode(context, settings, av
     if (!persisted) {
         return { ok: false, mode, reason: 'persist_failed' };
     }
-    applyCharacterExecutionModeForAvatar(context, settings, safeAvatar);
-    if (uiState.selectedAvatar === safeAvatar) {
-        refreshCharacterDraftIfSourceChanged(context, mode);
-        syncActivePresetIdsFromSettings(context);
+    try {
+        if (applyCharacterExecutionModeForAvatar(context, settings, safeAvatar, { syncHandoff: false })) {
+            await syncOrchestratorMemoryHandoff(context, { settings });
+        }
+    } finally {
+        if (uiState.selectedAvatar === safeAvatar) {
+            refreshCharacterDraftIfSourceChanged(context, mode);
+            syncActivePresetIdsFromSettings(context);
+        }
     }
     return { ok: true, mode };
 }

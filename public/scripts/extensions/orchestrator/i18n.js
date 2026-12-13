@@ -770,6 +770,19 @@ const ZH_CN = {
     'How the agents run before each reply. The research loop is lightest, while the director team is the most thorough.': '每次回复前各助手的运行方式。研究循环最轻量，导演团队最全面。',
     'Multi-step story direction and plot guidance before replies': '回复前执行多步骤剧情推演与控场指引（进阶版）',
     'Tool-call retries': '工具调用重试次数',
+    'Orchestration': '编排',
+    'Light guide': '轻量引导',
+    'Director (Standard)': '导演模式（标准）',
+    'Director + Memory': '导演模式（记忆图）',
+    'Hand off to Orchestration': '交由编排接管',
+    'Memory Graph handed off to Orchestration.': '已将记忆图交由编排接管。',
+    'Failed to hand off Memory Graph to Orchestration.': '未能将记忆图交由编排接管。',
+    'Memory Graph extension API is unavailable.': '记忆图扩展接口不可用。',
+    'Failed to release Memory Graph orchestration management.': '未能释放记忆图的编排接管状态。',
+    'Character "${0}" pins "${1}" mode while global orchestration is "${2}". Adjust or clear the card override in Orchestration if you want to switch.': '角色「${0}」已固定「${1}」模式，当前全局编排为「${2}」。如需切换，请在编排工作区调整或清除角色卡覆盖设置。',
+    'Use card mode': '切换为角色卡模式',
+    'Character "${0}" uses its own orchestration preset override for "${1}".': '角色「${0}」在「${1}」模式下使用独立的角色卡预设。',
+    'Custom · Memory conflict': '自定义 · 记忆双轨冲突',
 };
 
 const ZH_TW = {
@@ -1539,6 +1552,19 @@ const ZH_TW = {
     'How the agents run before each reply. The research loop is lightest, while the director team is the most thorough.': '每次回覆前各助手的執行方式。研究循環最輕量，導演團隊最全面。',
     'Multi-step story direction and plot guidance before replies': '回覆前執行多步驟劇情推演與控場指引（進階版）',
     'Tool-call retries': '工具呼叫重試次數',
+    'Orchestration': '編排',
+    'Light guide': '輕量引導',
+    'Director (Standard)': '導演模式（標準）',
+    'Director + Memory': '導演模式（記憶圖）',
+    'Hand off to Orchestration': '交由編排接管',
+    'Memory Graph handed off to Orchestration.': '已將記憶圖交由編排接管。',
+    'Failed to hand off Memory Graph to Orchestration.': '未能將記憶圖交由編排接管。',
+    'Memory Graph extension API is unavailable.': '記憶圖擴充介面不可用。',
+    'Failed to release Memory Graph orchestration management.': '未能釋放記憶圖的編排接管狀態。',
+    'Character "${0}" pins "${1}" mode while global orchestration is "${2}". Adjust or clear the card override in Orchestration if you want to switch.': '角色「${0}」已固定「${1}」模式，目前全域編排為「${2}」。如需切換，請在編排工作區調整或清除角色卡覆寫設定。',
+    'Use card mode': '切換為角色卡模式',
+    'Character "${0}" uses its own orchestration preset override for "${1}".': '角色「${0}」在「${1}」模式下使用獨立的角色卡預設。',
+    'Custom · Memory conflict': '自訂 · 記憶雙軌衝突',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

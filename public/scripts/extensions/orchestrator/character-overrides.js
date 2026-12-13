@@ -51,6 +51,7 @@ import {
 } from './defaults.js';
 import { ORCH_PRESET_MODES, makeModeMap } from './preset-modes.js';
 import { migrateAndPersistLegacyCardOverrideForMode } from './preset-library.js';
+import { syncOrchestratorMemoryHandoff } from './memory-handoff.js';
 
 const MODULE_NAME = 'orchestrator';
 
@@ -119,14 +120,23 @@ export function hasCharacterDedicatedOrchestratorConfig(context, avatar) {
     return ORCH_PRESET_MODES.some(mode => hasLegacyOverridePayload(ext, mode));
 }
 
-export function applyCharacterExecutionModeForAvatar(context, settings, avatar) {
+export function applyCharacterExecutionModeForAvatar(context, settings, avatar, { syncHandoff = true } = {}) {
     const preferredMode = getCharacterSavedExecutionModeByAvatar(context, avatar);
     if (!preferredMode || preferredMode === getExecutionMode(settings)) {
         return false;
     }
     settings.executionMode = preferredMode;
     settings.singleAgentModeEnabled = preferredMode === ORCH_EXECUTION_MODE_SINGLE;
-    saveSettingsDebounced();
+    if (typeof context?.saveSettingsDebounced === 'function') {
+        context.saveSettingsDebounced();
+    } else {
+        saveSettingsDebounced();
+    }
+    if (syncHandoff !== false && preferredMode !== ORCH_EXECUTION_MODE_DIRECTOR) {
+        void syncOrchestratorMemoryHandoff(context, { settings }).catch((err) => {
+            console.error(`[${MODULE_NAME}] Failed to release Memory Graph orchestration management after card mode alignment:`, err);
+        });
+    }
     return true;
 }
 

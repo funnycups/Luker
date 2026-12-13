@@ -27,6 +27,7 @@ import { createFactoryPresetForMode } from '../defaults.js';
 import { getLoadedAnchorMap } from '../snapshot-cache.js';
 import { normalizeAnchorChatIndex } from '../anchors.js';
 import { invalidateSkillInventory } from '../skill-resolution.js';
+import { syncOrchestratorMemoryHandoff } from '../memory-handoff.js';
 import { createProfileAccess, createPresetAccess, createSettingsAccess, persistHostSettings } from './source-write.js';
 import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 
@@ -278,8 +279,24 @@ export function createLukerSource(opts = {}) {
         async setEnabled(value) {
             const ctx = getContext();
             const settings = settingsOf(ctx);
+            const prevEnabled = settings.enabled;
             settings.enabled = Boolean(value);
-            await persistHostSettings(ctx);
+            let persisted = false;
+            try {
+                await persistHostSettings(ctx);
+                persisted = true;
+                if (!settings.enabled) {
+                    await syncOrchestratorMemoryHandoff(ctx);
+                }
+            } catch (err) {
+                settings.enabled = prevEnabled;
+                if (persisted) {
+                    await persistHostSettings(ctx).catch((rollbackErr) => {
+                        console.error('[orchestrator/lens] Failed to persist rollback state for setEnabled:', rollbackErr);
+                    });
+                }
+                throw err;
+            }
             try { ctx?.eventSource?.emit?.(CONFIG_CHANGED_EVENT); } catch { /* 忽略事件派发异常 */ }
             getWorkbenchApi(ctx)?.notify?.();
         },
@@ -288,6 +305,9 @@ export function createLukerSource(opts = {}) {
             const next = normalizeMode(mode);
             const ctx = getContext();
             const settings = settingsOf(ctx);
+            const prevMode = settings.executionMode;
+            const prevSingle = settings.singleAgentModeEnabled;
+            const prevDirectorActive = settings.activePresetIds?.director;
             settings.executionMode = next;
             settings.singleAgentModeEnabled = next === 'single';
             // 切换到导演模式时：首次初始化按记忆图开关智能选择 Full / Minimal；
@@ -306,7 +326,27 @@ export function createLukerSource(opts = {}) {
                 }
             }
             invalidateSkillInventory();
-            await persistHostSettings(ctx);
+            let persisted = false;
+            try {
+                await persistHostSettings(ctx);
+                persisted = true;
+                if (next !== 'director') {
+                    await syncOrchestratorMemoryHandoff(ctx);
+                }
+            } catch (err) {
+                settings.executionMode = prevMode;
+                settings.singleAgentModeEnabled = prevSingle;
+                if (settings.activePresetIds && prevDirectorActive !== undefined) {
+                    settings.activePresetIds.director = prevDirectorActive;
+                }
+                invalidateSkillInventory();
+                if (persisted) {
+                    await persistHostSettings(ctx).catch((rollbackErr) => {
+                        console.error('[orchestrator/lens] Failed to persist rollback state for setMode:', rollbackErr);
+                    });
+                }
+                throw err;
+            }
             try { ctx?.eventSource?.emit?.(CONFIG_CHANGED_EVENT); } catch { /* 忽略事件派发异常 */ }
             getWorkbenchApi(ctx)?.notify?.();
         },

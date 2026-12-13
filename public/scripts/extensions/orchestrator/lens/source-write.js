@@ -85,6 +85,7 @@ import { sanitizeAgentToolFlags, sanitizeLoopProfile } from '../persistence.js';
 import { sanitizeConnectionProfileName } from '../agent-resolution.js';
 import { normalizeCapsuleInjectPosition } from '../capsule-injection.js';
 import { buildDirectorDefaultSystemPrompt } from '../director-default-prompt.js';
+import { syncOrchestratorMemoryHandoff } from '../memory-handoff.js';
 import { promptEmbedUnembeddedPresetsForCharacterApply } from '../prompt-embed-unembedded.js';
 import { getField, mergeChanges, validateStructure } from './model/edit.js';
 
@@ -709,8 +710,13 @@ export function createPresetAccess(host) {
             if (index < 0) throw new WriteError('no-character', i18n('No character selected.'));
             const next = clearCharacterExtensionForMode(getCharacterExtensionDataByAvatar(ctx, target.avatar), target.mode);
             if (!await persistOrchestratorCharacterExtension(ctx, index, next)) throw new WriteError('write', i18n('Failed to persist character override.'));
-            applyCharacterExecutionModeForAvatar(ctx, settings, target.avatar);
-            refreshed(ctx);
+            try {
+                if (applyCharacterExecutionModeForAvatar(ctx, settings, target.avatar, { syncHandoff: false })) {
+                    await syncOrchestratorMemoryHandoff(ctx, { settings });
+                }
+            } finally {
+                refreshed(ctx);
+            }
         },
 
         /** Pins the mode this card runs in ('' removes the pin). */
@@ -722,8 +728,13 @@ export function createPresetAccess(host) {
             ext.override = { ...(ext.override || {}) };
             if (mode) ext.override.mode = mode; else delete ext.override.mode;
             if (!await persistOrchestratorCharacterExtension(ctx, index, ext)) throw new WriteError('write', i18n('Failed to persist character override.'));
-            if (mode) applyCharacterExecutionModeForAvatar(ctx, settings, target.avatar);
-            refreshed(ctx);
+            try {
+                if (mode && applyCharacterExecutionModeForAvatar(ctx, settings, target.avatar, { syncHandoff: false })) {
+                    await syncOrchestratorMemoryHandoff(ctx, { settings });
+                }
+            } finally {
+                refreshed(ctx);
+            }
         },
 
         async resetSingle() {

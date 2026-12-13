@@ -13,6 +13,12 @@ import { i18n, i18nFormat } from './i18n.js';
 import { modeInfo } from './lens/i18n.js';
 import { createOrchWorkspace } from './lens/index.js';
 import { ORCH_PRESET_MODES } from './preset-modes.js';
+import { syncOrchestratorMemoryHandoff } from './memory-handoff.js';
+import {
+    ORCHESTRATOR_QUICK_TIERS,
+    isCoordinatedOrchHandoffActive,
+    wasOrchestratorConfiguredAtStartup,
+} from './quick-tiers.js';
 import { notifyOrchSettingsChanged, subscribeOrchSettings } from './settings-events.js';
 import { invalidateSkillInventory } from './skill-resolution.js';
 
@@ -34,7 +40,7 @@ const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 function settingsRoot() {
     const c = ctx();
     if (!c) return null;
-    c.extensionSettings = c.extensionSettings || {};
+    if (!c.extensionSettings) c.extensionSettings = {};
     if (!isObj(c.extensionSettings[MODULE_NAME])) c.extensionSettings[MODULE_NAME] = {};
     return c.extensionSettings[MODULE_NAME];
 }
@@ -47,13 +53,43 @@ const objectStore = createObjectStore({
 /** The store the orchestrator hands to its settings declaration. */
 export const orchestratorSettingsStore = Object.freeze({
     get: (path) => objectStore.get(path),
-    set(path, value) {
+    async set(path, value) {
+        const root = settingsRoot();
+        const hadEnabled = Boolean(root && Object.hasOwn(root, 'enabled'));
+        const prevEnabled = root?.enabled;
+        const hadMode = Boolean(root && Object.hasOwn(root, 'executionMode'));
+        const prevMode = root?.executionMode;
+        const hadSingle = Boolean(root && Object.hasOwn(root, 'singleAgentModeEnabled'));
+        const prevSingle = root?.singleAgentModeEnabled;
+
         objectStore.set(path, value);
         if (path === 'executionMode') {
             objectStore.set('singleAgentModeEnabled', String(value || '') === 'single');
             invalidateSkillInventory();
         }
         notifyOrchSettingsChanged();
+
+        const shouldSyncHandoff = !isCoordinatedOrchHandoffActive() && (
+            (path === 'enabled' && !value)
+            || (path === 'executionMode' && String(value || '').trim().toLowerCase() !== 'director')
+        );
+        if (shouldSyncHandoff) {
+            try {
+                await syncOrchestratorMemoryHandoff(ctx());
+            } catch (err) {
+                if (root && typeof root === 'object') {
+                    if (hadEnabled) root.enabled = prevEnabled;
+                    else delete root.enabled;
+                    if (hadMode) root.executionMode = prevMode;
+                    else delete root.executionMode;
+                    if (hadSingle) root.singleAgentModeEnabled = prevSingle;
+                    else delete root.singleAgentModeEnabled;
+                }
+                if (path === 'executionMode') invalidateSkillInventory();
+                notifyOrchSettingsChanged();
+                throw err;
+            }
+        }
     },
     subscribe(listener) {
         const off = subscribeOrchSettings(listener);
@@ -191,8 +227,10 @@ export const ORCHESTRATOR_SETTINGS_DEF = Object.freeze({
             run: () => openWorkspaceInPopup(workspace, { title: i18n('Orchestration') }),
         },
     ],
+    quickTiers: ORCHESTRATOR_QUICK_TIERS,
     hooks: {
         aiSlots: ORCH_AI_SLOTS,
+        wasConfiguredAtStartup: wasOrchestratorConfiguredAtStartup,
         runPanelProducer: (store) => Boolean(store.get('enabled')),
         askSnapshot: (store) => ({
             enabled: Boolean(store.get('enabled')),

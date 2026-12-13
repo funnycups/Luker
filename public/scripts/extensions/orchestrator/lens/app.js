@@ -18,7 +18,7 @@ import { createStatsView } from './views/stats-view.js';
 import { createSetupView } from './views/setup-view.js';
 import { createSettingsView } from './views/settings-view.js';
 import { createNotesView } from './views/notes-view.js';
-import { detectMemoryGraphDirectorConflict } from './views/conflict-guard.js';
+import { createConflictHandoffButton, detectMemoryGraphDirectorConflict } from './views/conflict-guard.js';
 import { changeList } from './panels/change-list.js';
 import { createDrafts } from './model/drafts.js';
 import { agentFields, invertChanges } from './model/edit.js';
@@ -443,7 +443,8 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
             return;
         }
         put(clear(banner), icon('alert', { size: 15 }),
-            h('span', { text: i18n('Memory Graph auto-extract/recall is also enabled alongside Director memory sub-agents.') }));
+            h('span', { text: i18n('Memory Graph auto-extract/recall is also enabled alongside Director memory sub-agents.') }),
+            createConflictHandoffButton({ ctx: ctxRef(), onResolved: () => app.reload(), notify: app.notify }));
     }
 
     // ----- Drafts: save bar, save / undo ------------------------------------
