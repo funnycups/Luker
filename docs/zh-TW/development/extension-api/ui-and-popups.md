@@ -386,3 +386,54 @@ const labelHtml = `<label>Query rewrite ${ctx.renderFieldHelpButton({
     bodyHtml: escapeHtml('Rewrites the raw query for better vector search…'),
 })}</label>`;
 ```
+
+## 主題
+
+透過 `context.themes` 查詢主題清單、取得目前啟用主題並依名稱刪除使用者主題，無需操作 `#themes` DOM 元素或直接呼叫 `/api/themes/delete`。
+
+### themes.list / themes.getActive
+
+```ts
+interface ThemeSummary {
+    name: string;
+    source: 'user' | 'builtin';
+    builtin: boolean;
+    key: string;
+    active: boolean;
+}
+
+context.themes.list(): ThemeSummary[]
+context.themes.getActive(): ThemeSummary | null
+```
+
+`themes.list()` 依顯示順序回傳用戶端已知的全部內建與使用者主題。當使用者主題與內建主題同名共存時，兩條記錄均會回傳，並分別攜帶 `source` 與偏好鍵 `key`：使用者主題為 `<name>`，內建主題為 `builtin:<name>`。`themes.getActive()` 回傳目前啟用的主題記錄，無啟用主題時回傳 `null`。
+
+### themes.delete
+
+```ts
+interface DeleteUserThemeResult {
+    deleted: true;
+    name: string;
+    wasActive: boolean;
+    activeTheme: ThemeSummary | null;
+    fallbackError: Error | null;
+}
+
+context.themes.delete(name: string): Promise<DeleteUserThemeResult>
+```
+
+依名稱呼叫 `POST /api/themes/delete` 刪除使用者主題，並同步重新整理主題選擇器、用戶端快取、本機自訂 CSS 草稿、`power_user.theme_overrides` 覆寫設定與本機配色記錄。
+
+- 刪除未啟用的使用者主題時維持目前主題不變，不切換也不重新套用樣式；若被刪除的使用者主題與目前啟用的內建主題同名，Luker 自動將該內建主題的覆寫設定與配色鍵從 `builtin:<name>` 遷回 `<name>`。
+- 刪除目前啟用的使用者主題時，自動回退至同名內建主題或剩餘首套主題並重新套用樣式。
+- `themes.delete()` 不彈出確認對話方塊，也不彈出通知提示，互動確認與回饋由呼叫方自行控制。
+- 參數非法、嘗試刪除唯讀內建主題或伺服端刪除失敗時拋出帶 `code` 與 `status` 的 `Error`，`code` 取值為 `'invalid_args'`、`'builtin_theme_readonly'`、`'not_found'` 或 `'delete_failed'`，失敗時不更動本機快取與設定。
+
+```js
+const ctx = Luker.getContext();
+
+const unusedUserThemes = ctx.themes.list().filter((entry) => !entry.builtin && !entry.active);
+for (const entry of unusedUserThemes) {
+    await ctx.themes.delete(entry.name);
+}
+```

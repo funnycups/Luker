@@ -386,3 +386,54 @@ const labelHtml = `<label>Query rewrite ${ctx.renderFieldHelpButton({
     bodyHtml: escapeHtml('Rewrites the raw query for better vector search…'),
 })}</label>`;
 ```
+
+## Themes
+
+Manage user themes and inspect the currently active theme through `context.themes` without touching the `#themes` DOM element or calling `/api/themes/delete` directly.
+
+### themes.list / themes.getActive
+
+```ts
+interface ThemeSummary {
+    name: string;
+    source: 'user' | 'builtin';
+    builtin: boolean;
+    key: string;
+    active: boolean;
+}
+
+context.themes.list(): ThemeSummary[]
+context.themes.getActive(): ThemeSummary | null
+```
+
+`themes.list()` returns every built-in and user theme known to the client in display order. When a user theme shares a name with a built-in theme, both entries appear with distinct `source` values and preference `key` values (`<name>` for the user entry and `builtin:<name>` for the built-in entry). `themes.getActive()` returns the currently active theme entry or `null`.
+
+### themes.delete
+
+```ts
+interface DeleteUserThemeResult {
+    deleted: true;
+    name: string;
+    wasActive: boolean;
+    activeTheme: ThemeSummary | null;
+    fallbackError: Error | null;
+}
+
+context.themes.delete(name: string): Promise<DeleteUserThemeResult>
+```
+
+Deletes a user theme by name via `POST /api/themes/delete` and synchronizes the theme selector, client caches, local Custom CSS draft, per-theme `power_user.theme_overrides`, and local palette preference storage.
+
+- Deleting an inactive user theme keeps the current theme active without switching or reapplying styles. When the deleted user theme shared a name with the active built-in theme, Luker migrates the built-in theme's override and palette keys from `builtin:<name>` back to `<name>` automatically.
+- Deleting the active user theme falls back to the colliding built-in theme or the first remaining theme and reapplies styles.
+- `themes.delete()` displays no confirmation dialog or toast notification. Callers handle confirmation and notifications themselves.
+- Rejects with an `Error` carrying `code` (`'invalid_args'`, `'builtin_theme_readonly'`, `'not_found'`, or `'delete_failed'`) and HTTP `status` when applicable, leaving local caches and settings untouched on failure.
+
+```js
+const ctx = Luker.getContext();
+
+const unusedUserThemes = ctx.themes.list().filter((entry) => !entry.builtin && !entry.active);
+for (const entry of unusedUserThemes) {
+    await ctx.themes.delete(entry.name);
+}
+```

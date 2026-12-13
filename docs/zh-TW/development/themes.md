@@ -128,7 +128,7 @@ Luker 在 `<head>` 中維護固定的樣式表載入順序：
 
 使用者為單一主題設定的配色、介面字體、閱讀字體與閱讀排版覆寫項目，以稀疏結構儲存在使用者設定的 `power_user.theme_overrides[themeKey]` 中。內建主題與同名使用者主題共存時，內建主題的 `themeKey` 為 `builtin:<name>`，其餘情境直接使用 `<name>`。
 
-主題文件透過以下驗證介面進行管理：
+前端外掛優先使用 [`Luker.getContext().themes`](/zh-TW/development/extension-api/ui-and-popups#主題) 管理主題，以保持用戶端快取、自訂 CSS 草稿、覆寫設定與主題選擇器同步。底層主題文件透過以下驗證介面進行管理：
 
 - `GET /api/themes/list` —— 回傳 `names`、`builtin` 與 `user` 主題名稱清單。
 - `GET /api/themes/get?name=<name>&source=<builtin|user>` —— 讀取指定主題文件，`source` 用於區分同名內建與使用者主題。

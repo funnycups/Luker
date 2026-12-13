@@ -14,7 +14,7 @@ This is the complete reference for the Luker Extension API, intended for plugin 
 | [Macros & Variables](/development/extension-api/macros-and-variables) | Macro registration, built-in macro reference, `substituteParams`, local & global variables |
 | [Skills](/development/extension-api/skills) | `context.skills.*` — install, read, write, search, scope migration, embed pack/extract; CardApp ctx parity |
 | [Character Card Replace Flow](/development/extension-api/character-replace-flow) | The registries that run when a character card is replaced: card binding preservation slots and post-replace world book actions |
-| [UI & Popups](/development/extension-api/ui-and-popups) | Popups, loaders, templates, message formatting |
+| [UI & Popups](/development/extension-api/ui-and-popups) | Popups, loaders, templates, message formatting, `context.themes.*` |
 | [Workbench API](/development/extension-api/workbench) | Unified Workbench platform — settings schema, embedded workspaces, AI iteration targets, Q&A providers, local suggestion rules |
 | [Iteration Library](/development/extension-api/iteration-studio) | Shared `iterationLibrary` helpers — runner, storage, diffs, proposal bus, and lorebook/skill/preset tools |
 | [Run Panel](/development/extension-api/run-panel) | Shared in-memory run trace and floating Run Dock for multi-step LLM tasks — rounds, streaming sections, Stop, export |
@@ -50,6 +50,7 @@ For quickly finding where an API lives, the context object groups related APIs i
 | `context.constants` | `unset`, `promptRoles`, `promptTypes`, `wiAnchor`, `wiPosition` |
 | `context.macros` | `register`, `registerAlias`, `registry`, `engine`, `category`, `envBuilder` |
 | `context.loader` | `show`, `hide`, `active`, `get`, `isBlocking`, `ToastMode`, `Handle` |
+| `context.themes` | `list`, `getActive`, `delete` |
 | `getExtensionApi('workbench')` | `registerWorkspace`, `registerIterateTarget`, `registerAskProvider`, `registerSuggestRuleProvider`, `open`, `registerSettings`, `getWorkspaces`, `getIterateTargets`, `getAskProviders`, `getSuggestRuleProviders`, `subscribe` |
 | `context.runPanel` | `createRunStore`, `createRunPanel`, `attachDock`, `openRunDock`, `toggleRunDock`, `getRunRecorder`, `events`, `withRound`, `withStreamingSection` |
 | `context.iterationLibrary` | `applyEdits`, `inverseEdit`, `registerOp`, `runner`, `storage`, `proposalBus`, `tools`, `render`, `textDiff`, `zoomOverlay`, `ui` |

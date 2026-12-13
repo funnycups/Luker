@@ -128,7 +128,7 @@ Luker maintains a fixed stylesheet order inside `<head>`:
 
 Per-theme user overrides (palette selection, interface font, reading font, and reading typography) are stored sparsely under `power_user.theme_overrides[themeKey]` in user settings, where `themeKey` is `builtin:<name>` when a built-in theme shares a name with a user theme and `<name>` otherwise.
 
-Theme documents are managed through the following authenticated server routes:
+Theme documents are managed through the following authenticated server routes (frontend extensions should prefer [`Luker.getContext().themes`](/development/extension-api/ui-and-popups#themes) so client caches, CSS drafts, overrides, and the selector UI stay synchronized):
 
 - `GET /api/themes/list` — returns `names`, `builtin`, and `user` theme lists.
 - `GET /api/themes/get?name=<name>&source=<builtin|user>` — reads a single theme document (`source` disambiguates same-name coexistence).
