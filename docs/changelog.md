@@ -6,6 +6,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Documentation
 
+- Added the [Preset Pack Spec (v1)](/development/extension-api/preset-pack-spec) reference and updated the [Workbench](/features/workbench) guide and [Workbench API](/development/extension-api/workbench) reference for Preset Packs, Config snapshot backups, and extension pack and backup hooks.
 - Updated the [Workbench](/features/workbench) guide and [Workbench API](/development/extension-api/workbench) reference for Easy mode, starter Quick Setup onboarding, Q&A staged modification proposals, and extension onboarding and handoff APIs.
 - Added the [Themes](/features/themes) guide and [Theme Authoring Guide](/development/themes) covering built-in themes, declarative palettes, per-theme font and reading typography overrides, and Custom CSS drafts.
 
@@ -90,6 +91,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Workbench
 
+- Added the **Preset Packs** manager across Quick Setup, Overview, Settings, and Memory Graph, Multi-Agent Orchestrator, Web Search, and Image Generation settings for exporting, validating, saving, and applying sanitized full-bundle or single-module packs with scoped custom feature presets, collision-safe remapping, automatic stripping of credentials, local bindings, and executable custom tools, and atomic rollback on failure.
+- Added server-backed **Config snapshot backups** above **Change history** supporting manual checkpoints, automatic deduplicated pre-change snapshots, safe JSON export and import, and transactional in-place restore that preserves local API keys, endpoints, and connection profiles.
 - Added **Easy** and **Expert** interface modes with non-destructive switching across the Quick Setup header, Overview header, and Workbench Settings, preserving custom setups under a **Custom configuration** status badge and defaulting the quick entry to the top bar icon.
 - Added the **Choose a starter setup** startup onboarding prompt for unconfigured accounts, applying the selected starter setup on **Confirm**, leaving extension settings untouched on **Configure later**, and keeping fresh accounts in **Easy** mode across page reloads.
 - Added the **Quick Setup** workspace in **Easy** mode with live setup health checks, one-click **Enable function calling**, transactional **Scenario setups** with automatic rollback on failure, declaration-driven **Feature quick controls**, focused detailed-settings navigation, **Restore recommended setup**, and durable cross-reload undo in **Change history**.
