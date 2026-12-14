@@ -503,6 +503,39 @@ mg.setManagedByOrchestration(
 - `isManagedByOrchestration()` returns `true` when Orchestrator owns Memory Graph's extraction, compression, and recall tasks.
 - `setManagedByOrchestration(true, { ensureEnabled })` snapshots `{ enabled, autoExtractionEnabled, autoCompressionEnabled, recallEnabled }`, switches off standalone auto-extraction, compression, and recall, enables `memory_graph.enabled` when `ensureEnabled` is `true`, invalidates cached recall snapshots, emits settings-changed events, and persists via `saveSettings()` with in-memory rollback if saving fails. Calling `setManagedByOrchestration(false)` restores the snapshotted switches losslessly.
 
+## Preset Packs & Config Snapshot Backup Hooks
+
+Extensions registered with `registerSettings(def)` can participate in Workbench **Preset Packs** (`luker-preset-pack` v1) and server-backed **Config snapshot backups** by declaring `hooks.backup` and `hooks.presetPack`, and open the unified Preset Pack modal scoped to their own `kind` through `workbench.openPresetPackModal({ kind, mode })`:
+
+```ts
+hooks: {
+    backup: {
+        sections: string[];
+        export: (store, opts) => Record<string, object>;
+        normalize: (raw, opts) => Record<string, object> | null;
+        import: (store, normalized, opts) => void | Promise<void>;
+        presetRefs?: (section) => string[];
+        remapPresetRefs?: (section, remap) => object;
+        summary?: (section) => string;
+    };
+    presetPack: {
+        kind: string; // e.g. 'memory' | 'orchestrator' | 'search' | 'image'; never 'bundle'
+        label?: string | (() => string);
+        validate: (raw, opts) => object | null;
+        extract: (store, opts) => object;
+        apply: (store, payload, opts) => void | Promise<void>;
+        describe: (payload) => string;
+        presetRefs?: (payload) => string[];
+        remapPresetRefs?: (payload, remap) => object;
+        readFeature?: (store) => boolean;
+        writeFeature?: (store, enabled) => void | Promise<void>;
+    };
+}
+```
+
+- Calling `Luker.getContext().getExtensionApi('workbench')?.openPresetPackModal?.({ kind: 'memory', mode: 'library' })` opens the Preset Pack modal even when the Workbench window is collapsed.
+- See [Preset Pack Spec (v1)](/development/extension-api/preset-pack-spec) for the envelope format, sanitization rules, and scoped `featurePresets` bundling contract.
+
 ## Complete example
 
 ```js

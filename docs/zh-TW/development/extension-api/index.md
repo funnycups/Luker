@@ -51,7 +51,7 @@ const context = Luker.getContext();
 | `context.macros` | `register`、`registerAlias`、`registry`、`engine`、`category`、`envBuilder` |
 | `context.loader` | `show`、`hide`、`active`、`get`、`isBlocking`、`ToastMode`、`Handle` |
 | `context.themes` | `list`、`getActive`、`delete` |
-| `getExtensionApi('workbench')` | `registerWorkspace`、`registerIterateTarget`、`registerAskProvider`、`registerSuggestRuleProvider`、`open`、`registerSettings`、`getWorkspaces`、`getIterateTargets`、`getAskProviders`、`getSuggestRuleProviders`、`subscribe` |
+| `getExtensionApi('workbench')` | `registerWorkspace`、`registerIterateTarget`、`registerAskProvider`、`registerSuggestRuleProvider`、`open`、`openPresetPackModal`、`registerSettings`、`getWorkspaces`、`getIterateTargets`、`getAskProviders`、`getSuggestRuleProviders`、`subscribe` |
 | `context.runPanel` | `createRunStore`、`createRunPanel`、`attachDock`、`openRunDock`、`toggleRunDock`、`getRunRecorder`、`events`、`withRound`、`withStreamingSection` |
 | `context.iterationLibrary` | `applyEdits`、`inverseEdit`、`registerOp`、`runner`、`storage`、`proposalBus`、`tools`、`render`、`textDiff`、`zoomOverlay`、`ui` |
 | `context.skills` | `list`、`get`、`readFile`、`listFiles`、`search`、`writeFile`、`editFile`、`deleteFile`、`install`、`delete`、`rename`、`moveScope`、`importBundled`、`listBundledManifest`、`packForEmbed`、`previewExtractEmbed`、`executeExtractEmbed`、`importFromUrl` |

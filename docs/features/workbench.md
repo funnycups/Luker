@@ -81,7 +81,17 @@ Proposed changes appear in a **Change list** with before/after diffs. Tick the c
 
 ### Change history
 
-Lists changes applied from **Quick Setup**, **Feature quick controls**, **Q&A** approval cards, **AI iteration**, or suggestion actions, filterable by target. Entries carry durable undo snapshots for Quick Setup, quick controls, and Q&A fixes so each item can be undone individually across page reloads while keeping newer independent edits intact. In **Easy** mode, the toolbar also provides **Restore recommended setup** to switch to **Long story memory** with all other helpers off while recording the change in history.
+At the top of the page, **Config snapshot backups** lets you save named server-backed configuration snapshots with **Save snapshot**, import sanitized JSON snapshots with **Import backup**, export any snapshot to JSON, or restore a snapshot in place with **Restore** while keeping local API keys, endpoint addresses, and connection profiles intact. Workbench also creates automatic pre-change safety snapshots before applying a scenario setup, applying a preset pack, applying Q&A modification proposals, or restoring another snapshot.
+
+Below snapshots, **Change history** lists changes applied from **Quick Setup**, **Feature quick controls**, **Q&A** approval cards, **AI iteration**, or suggestion actions, filterable by target. Entries carry durable undo snapshots for Quick Setup, quick controls, and Q&A fixes so each item can be undone individually across page reloads while keeping newer independent edits intact. In **Easy** mode, the toolbar also provides **Restore recommended setup** to switch to **Long story memory** with all other helpers off while recording the change in history.
+
+### Preset packs
+
+Click **Preset packs** from **Quick Setup**, **Overview**, or **Settings** — or click **Preset pack** inside Memory Graph, Multi-Agent Orchestrator, Web Search, or Image Generation settings — to open the unified **Preset Packs** dialog:
+
+- **Library** — browse saved server-backed packs filtered by scope, apply a pack with automatic pre-change backup and rollback protection, export it as `.json`, or delete it with two-step confirmation.
+- **Import** — drag-and-drop, pick a `.json` file, or paste pack JSON to preview modules, bundled feature presets, and stripped-field notices before saving or clicking **Apply now**. Dropping a full bundle inside a single-module entry extracts only that module and its referenced presets; colliding bundled preset names are saved under distinct names and remapped automatically.
+- **Export** — package a **Full bundle** or an individual module with metadata, tags, and referenced custom feature presets while automatically stripping API keys, backend URLs, local connection bindings, and executable custom tools.
 
 ![Workbench Change history](/images/workbench/04-change-history.png)
 
