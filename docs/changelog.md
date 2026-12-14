@@ -101,7 +101,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added approval-based **Proposed changes** cards in **Q&A** covering scenario setups, feature quick tiers and tag filters, chat completion parameters, model and preset slots, and toggling regex scripts, world book entries, activation keywords, and preset prompt entries, committing selected edits transactionally on **Apply selected** with durable inline and **Change history** undo.
 - Added the API & Presets page to Workbench for assigning the main chat connection, global auxiliary model, global auxiliary feature preset, and per-feature model and preset overrides.
 - Added inline connection creation with type filtering, cancellable draft model list probing, and connection deletion with automatic cleanup of referencing extension and Workbench slots.
-- Added the Feature Presets library to Workbench for viewing and copying built-in presets, uploading local JSON preset files, and importing presets from remote URLs or GitHub file links with connection credentials stripped.
+- Added the Feature Presets library to Workbench for viewing and copying built-in presets, deriving feature presets from existing presets, uploading local JSON preset files, and importing presets from remote URLs or GitHub file links with connection credentials stripped.
 
 ### Multi-Agent Orchestrator
 
