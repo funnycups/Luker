@@ -39,6 +39,7 @@ import { sanitizeMemoryLensLabels } from './lens/schema/schema-model.js';
 import { TEMPLATES, buildTemplate } from './lens/schema/templates.js';
 import { createMemoryWorkspace } from './lens/index.js';
 import { createMemoryQuickTiers, wasMemoryConfiguredAtStartup } from './quick-tiers.js';
+import { MEMORY_BACKUP_HOOK, MEMORY_PRESET_PACK_HOOK } from './workbench-hooks.js';
 import { notifyMemorySettingsChanged, subscribeMemorySettings } from './settings-events.js';
 
 const THINK_ONLY_BLACK = 'think, thinking';
@@ -646,6 +647,19 @@ export const MEMORY_SETTINGS_DEF = Object.freeze({
             open: { chrome: 'focused' },
             run: () => openWorkspaceInPopup(workspace, { title: i18n('Memory Graph') }),
         },
+        {
+            id: 'memory-preset-pack',
+            label: T('Preset pack'),
+            icon: 'box-archive',
+            run: () => {
+                const wb = getWorkbenchApi();
+                if (typeof wb?.openPresetPackModal === 'function') {
+                    return wb.openPresetPackModal({ kind: 'memory' });
+                }
+                globalThis.toastr?.info?.(i18n('Workbench is required to open the Preset Pack manager.'));
+                return null;
+            },
+        },
     ],
     quickTiers: createMemoryQuickTiers({
         detectFilterMode,
@@ -655,6 +669,8 @@ export const MEMORY_SETTINGS_DEF = Object.freeze({
     hooks: {
         aiSlots: MEMORY_AI_SLOTS,
         wasConfiguredAtStartup: wasMemoryConfiguredAtStartup,
+        backup: MEMORY_BACKUP_HOOK,
+        presetPack: MEMORY_PRESET_PACK_HOOK,
         askSnapshot: () => {
             const mg = getSettings();
             return {

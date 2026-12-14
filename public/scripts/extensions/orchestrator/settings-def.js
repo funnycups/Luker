@@ -19,6 +19,7 @@ import {
     isCoordinatedOrchHandoffActive,
     wasOrchestratorConfiguredAtStartup,
 } from './quick-tiers.js';
+import { ORCHESTRATOR_BACKUP_HOOK, ORCHESTRATOR_PRESET_PACK_HOOK } from './workbench-hooks.js';
 import { notifyOrchSettingsChanged, subscribeOrchSettings } from './settings-events.js';
 import { invalidateSkillInventory } from './skill-resolution.js';
 
@@ -226,11 +227,26 @@ export const ORCHESTRATOR_SETTINGS_DEF = Object.freeze({
             open: { chrome: 'focused' },
             run: () => openWorkspaceInPopup(workspace, { title: i18n('Orchestration') }),
         },
+        {
+            id: 'orch-preset-pack',
+            label: T('Preset pack'),
+            icon: 'box-archive',
+            run: () => {
+                const wb = ctx()?.getExtensionApi?.('workbench');
+                if (typeof wb?.openPresetPackModal === 'function') {
+                    return wb.openPresetPackModal({ kind: 'orchestrator' });
+                }
+                globalThis.toastr?.info?.(i18n('Workbench is required to open the Preset Pack manager.'));
+                return null;
+            },
+        },
     ],
     quickTiers: ORCHESTRATOR_QUICK_TIERS,
     hooks: {
         aiSlots: ORCH_AI_SLOTS,
         wasConfiguredAtStartup: wasOrchestratorConfiguredAtStartup,
+        backup: ORCHESTRATOR_BACKUP_HOOK,
+        presetPack: ORCHESTRATOR_PRESET_PACK_HOOK,
         runPanelProducer: (store) => Boolean(store.get('enabled')),
         askSnapshot: (store) => ({
             enabled: Boolean(store.get('enabled')),
