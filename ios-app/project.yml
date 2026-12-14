@@ -247,14 +247,31 @@ targets:
       properties:
         CFBundleDisplayName: Luker Lite Live Activity
 
+  LukerTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "16.2"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.luker.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+    sources:
+      - path: Luker/LukerOSLogTail.swift
+      - path: Tests
+
 schemes:
   Luker:
     build:
       targets:
         Luker: all
         LukerLiveActivityExtension: all
+        LukerTests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - LukerTests
     archive:
       config: Release
 
@@ -263,7 +280,21 @@ schemes:
       targets:
         LukerLite: all
         LukerLiveActivityLiteExtension: all
+        LukerTests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - LukerTests
     archive:
       config: Release
+
+  LukerTests:
+    build:
+      targets:
+        LukerTests: [test, run]
+    test:
+      config: Debug
+      targets:
+        - LukerTests

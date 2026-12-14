@@ -20,6 +20,9 @@ final class LukerDiagnosticsExporter {
     static let shared = LukerDiagnosticsExporter()
 
     private static let bootstrapLogTailBytes = 512 * 1024
+    /// Caps exported OSLog tail size so the diagnostics zip stays within mobile
+    /// share / GitHub issue attachment limits, matching `bootstrapLogTailBytes`
+    /// and Android's two-generation 512 KB `LukerLogcatTail` budget.
     private static let osLogTailBytes = 512 * 1024
     private static let osLogWindow: TimeInterval = 30 * 60
 
@@ -264,22 +267,12 @@ final class LukerDiagnosticsExporter {
     private func buildOSLogText() -> String {
         do {
             let store = try OSLogStore(scope: .currentProcessIdentifier)
-            let position = store.position(date: Date().addingTimeInterval(-Self.osLogWindow))
-            let entries = try store.getEntries(at: position)
-            var lines: [String] = []
-            var bytes = 0
-            for entry in entries {
-                let line = "\(Self.readableStamp.string(from: entry.date)) \(entry.composedMessage)"
-                // Keeps the diagnostics zip shareable; the trail and bootstrap
-                // log carry the same window for everything Luker logs itself.
-                if bytes + line.utf8.count > Self.osLogTailBytes {
-                    lines.append("…[truncated at \(Self.osLogTailBytes) bytes]")
-                    break
-                }
-                lines.append(line)
-                bytes += line.utf8.count + 1
-            }
-            return lines.isEmpty ? "oslog: <no entries in the last 30 minutes>" : lines.joined(separator: "\n") + "\n"
+            return try LukerOSLogTail.collect(
+                from: store,
+                window: Self.osLogWindow,
+                maxBytes: Self.osLogTailBytes,
+                formatTimestamp: { Self.readableStamp.string(from: $0) }
+            )
         } catch {
             return "oslog: <unavailable: \(String(describing: error))>\n"
         }
