@@ -24,7 +24,14 @@ import { LastExit } from '../crash/LastExit';
 import { KeepAliveManager, LukerHarmonyBridge } from '../KeepAliveManager';
 import { ImmersiveManager } from '../ImmersiveManager';
 import { DEFAULT_PAGE_BACKGROUND, PAGE_THEME_REPORTER, SafeAreaManager } from '../SafeAreaManager';
-import { ExternalLinkSettings, LinkRoute, originOf, routeNewWindow, routeTopLevelNavigation } from '../ExternalLinkPolicy';
+import {
+  ExternalLinkSettings,
+  LinkRoute,
+  originOf,
+  resolveCaptureOrigin,
+  routeNewWindow,
+  routeTopLevelNavigation,
+} from '../ExternalLinkPolicy';
 import { FileSelectionPlan, MediaKind, planFileSelection } from '../FileSelectionPlanner';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { AppConfig } from '../AppConfig';
@@ -249,6 +256,18 @@ struct Index {
     return !this.pageDisappeared && this.serverReady && this.controllerAttached && !this.rendererExited;
   }
 
+  private currentCaptureOrigin(): string {
+    let liveUrl: string = '';
+    if (this.controllerAttached) {
+      try {
+        liveUrl = this.controller.getUrl();
+      } catch {
+        liveUrl = '';
+      }
+    }
+    return resolveCaptureOrigin(liveUrl, this.serverUrl);
+  }
+
   private notifyDebugCapture(fn: string, kind?: string, message?: string): void {
     if (!this.isPageLive()) {
       return;
@@ -292,7 +311,7 @@ struct Index {
     try {
       const fileName: string = `luker-heap-${this.captureStamp()}.heapsnapshot`;
       const targetPath: string = `${this.captureDir()}/${fileName}`;
-      const allowedOrigin: string = originOf(this.serverUrl);
+      const allowedOrigin: string = this.currentCaptureOrigin();
       captureHeapSnapshot(targetPath, allowedOrigin).then((savedPath: string) => {
         this.heapCaptureInFlight = false;
         this.notifyDebugCapture('onCaptureReady', 'heap');
@@ -319,7 +338,7 @@ struct Index {
     }
     const fileName: string = `luker-trace-${this.captureStamp()}.json`;
     const targetPath: string = `${this.captureDir()}/${fileName}`;
-    const allowedOrigin: string = originOf(this.serverUrl);
+    const allowedOrigin: string = this.currentCaptureOrigin();
     startPerformanceTrace(targetPath, allowedOrigin).then((_savedPath: string) => {
       this.notifyDebugCapture('onCaptureStateChanged');
     }).catch((e: Object) => {
@@ -1234,6 +1253,7 @@ struct Index {
               this.finalizeActiveTrace().then((savedPath: string) => {
                 if (savedPath.length > 0) {
                   this.notifyDebugCapture('onCaptureReady', 'trace');
+                  this.saveLocalCaptureFile(savedPath, this.baseNameOf(savedPath), false);
                 } else {
                   this.notifyDebugCapture('onCaptureStateChanged');
                 }

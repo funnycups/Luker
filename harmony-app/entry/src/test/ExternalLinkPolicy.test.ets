@@ -3,6 +3,7 @@ import {
   ExternalLinkSettings,
   LinkRoute,
   originOf,
+  resolveCaptureOrigin,
   routeNewWindow,
   routeTopLevelNavigation,
 } from '../main/ets/ExternalLinkPolicy';
@@ -113,6 +114,17 @@ export default function externalLinkPolicyTest(): void {
       expect(ExternalLinkSettings.isOpenExternally()).assertFalse();
       ExternalLinkSettings.setOpenExternally(true);
       expect(ExternalLinkSettings.isOpenExternally()).assertTrue();
+    });
+
+    it('resolveCaptureOrigin prefers live http url and falls back to configured base url', 0, () => {
+      expect(resolveCaptureOrigin('https://Luker.Example.com:8443/chat?foo=1', 'http://luker.example.com:8080'))
+        .assertEqual('https://luker.example.com:8443');
+      expect(resolveCaptureOrigin('about:blank', APP_ORIGIN + '/'))
+        .assertEqual(APP_ORIGIN);
+      expect(resolveCaptureOrigin('', 'http://192.168.1.10:8000'))
+        .assertEqual('http://192.168.1.10:8000');
+      expect(resolveCaptureOrigin('file:///data/index.html', ''))
+        .assertEqual('');
     });
   });
 }

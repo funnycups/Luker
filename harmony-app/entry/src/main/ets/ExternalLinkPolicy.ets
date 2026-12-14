@@ -141,3 +141,21 @@ export function routeNewWindow(
   }
   return routeTopLevelNavigation(url, '', appOrigin, openExternally);
 }
+
+function httpOriginOf(raw: string): string {
+  const origin: string = originOf(raw);
+  return (origin.startsWith('http://') || origin.startsWith('https://')) ? origin : '';
+}
+
+/**
+ * Resolves the canonical HTTP(S) origin of the page currently loaded in the
+ * Web component for CDP target selection, falling back to `configuredBaseUrl`
+ * before the first navigation completes or when on `about:blank`.
+ */
+export function resolveCaptureOrigin(currentWebUrl: string, configuredBaseUrl: string): string {
+  const liveOrigin: string = httpOriginOf(currentWebUrl);
+  if (liveOrigin.length > 0) {
+    return liveOrigin;
+  }
+  return httpOriginOf(configuredBaseUrl);
+}

@@ -66,6 +66,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.ViewCompat
+import androidx.lifecycle.Lifecycle
 import java.io.File
 import java.io.BufferedInputStream
 import java.io.IOException
@@ -76,7 +77,6 @@ import java.io.StringWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
-import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -130,12 +130,21 @@ class MainActivity : AppCompatActivity() {
     private var pendingSaveBytes: ByteArray? = null
     private var pendingSaveMimeType: String? = null
     private var pendingSaveFileName: String? = null
-    private val streamRequestQueue: ArrayDeque<StreamRequest> = ArrayDeque()
-    private var activeSafRequest: StreamRequest? = null
-    private var activeDownloadRequest: StreamRequest? = null
+    @Volatile
+    private var currentWebViewUrl: String? = null
     @Volatile
     private var cachedUserAgent: String? = null
-    private val streamQueueLock = Any()
+    private val streamSaveQueue = LukerStreamSaveQueue<StreamRequest>(
+        canLaunchPicker = {
+            !isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        },
+        launchPicker = { req -> launchSafPickerFor(req) },
+        onLaunchFailed = { req, error ->
+            Log.e(tag, "Failed to launch file save intent for stream download", error)
+            val reason = "${error.javaClass.simpleName}: ${error.message ?: "no message"}"
+            showStreamDownloadFailure(req.fileName, reason)
+        },
+    )
     private var pendingApkDownloadId: Long? = null
     private var apkDownloadReceiverRegistered = false
     private var immersiveModeEnabled: Boolean = false
@@ -281,18 +290,11 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
     private val saveFileStreamLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val req: StreamRequest?
-        synchronized(streamQueueLock) {
-            req = activeSafRequest
-            activeSafRequest = null
-        }
         val targetUri = result.data?.data
-        if (req == null || result.resultCode != RESULT_OK || targetUri == null) {
-            pumpStreamQueue()
+        val accepted = result.resultCode == RESULT_OK && targetUri != null
+        val req = streamSaveQueue.onPickerResult(accepted)
+        if (!accepted || req == null || targetUri == null) {
             return@registerForActivityResult
-        }
-        synchronized(streamQueueLock) {
-            activeDownloadRequest = req
         }
         Thread { performStreamDownload(req, targetUri) }.start()
     }
@@ -510,6 +512,10 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                currentWebViewUrl = url
+                if (!LukerEndpointConfig.load(applicationContext).needsEndpointSetup) {
+                    LukerCdpCollector.updateAllowedOrigin(resolveCurrentCaptureOrigin())
+                }
                 // A failure dialog belongs to the navigation that produced it.
                 // A new URL dismisses it; the same URL is the failing navigation
                 // itself, whose error callback arrives before this one.
@@ -529,6 +535,7 @@ class MainActivity : AppCompatActivity() {
                             "cdp-capture state=trace-nav-finalize file=${saved?.name ?: "<none>"}",
                         )
                         if (saved != null) {
+                            enqueueLocalFileRequest(saved, saved.name, "application/json", deleteOnSuccess = false)
                             notifyDebugCapture("onCaptureReady", "trace")
                         } else {
                             notifyDebugCapture("onCaptureStateChanged")
@@ -567,11 +574,13 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                currentWebViewUrl = url
                 recentHttpAuthAttempts.clear()
                 if (LukerEndpointConfig.load(applicationContext).needsEndpointSetup) {
                     view?.clearHistory()
                     return
                 }
+                LukerCdpCollector.updateAllowedOrigin(resolveCurrentCaptureOrigin())
                 installBlobDownloadBridge()
                 loadingOverlay.visibility = View.GONE
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1148,7 +1157,7 @@ class MainActivity : AppCompatActivity() {
         fun captureHeapSnapshot(): Boolean {
             if (!LukerCdpCapture.tryBeginHeapCapture()) return false
             val target = File(captureDir(), "luker-heap-${captureStamp()}.heapsnapshot")
-            val origin = resolveAppOrigin()
+            val origin = resolveCurrentCaptureOrigin()
             startCaptureThread("luker-heap-capture") {
                 try {
                     LukerCdpCapture.captureHeapSnapshot(Process.myPid(), origin, target)
@@ -1170,7 +1179,7 @@ class MainActivity : AppCompatActivity() {
             val attempt = LukerCdpCapture.claimTraceStart() ?: return false
             try {
                 val target = File(captureDir(), "luker-trace-${captureStamp()}.json")
-                val origin = resolveAppOrigin()
+                val origin = resolveCurrentCaptureOrigin()
                 startCaptureThread("luker-trace-start") {
                     try {
                         LukerCdpCapture.runTraceStart(attempt, Process.myPid(), origin, target)
@@ -1527,6 +1536,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        streamSaveQueue.pump()
+    }
+
     override fun onPause() {
         super.onPause()
         scheduleForceWebViewVisible()
@@ -1813,10 +1827,7 @@ class MainActivity : AppCompatActivity() {
             fileName = fileName,
             mimeType = resolvedMime,
         )
-        synchronized(streamQueueLock) {
-            streamRequestQueue.add(req)
-        }
-        pumpStreamQueue()
+        streamSaveQueue.enqueue(req)
     }
 
     private fun enqueueDownload(
@@ -1946,31 +1957,13 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun pumpStreamQueue() {
-        val next: StreamRequest?
-        synchronized(streamQueueLock) {
-            if (activeSafRequest != null || activeDownloadRequest != null) return
-            next = streamRequestQueue.pollFirst()
-            if (next == null) return
-            activeSafRequest = next
-        }
-        launchSafPickerFor(next!!)
-    }
-
     private fun launchSafPickerFor(req: StreamRequest) {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = req.mimeType.ifBlank { "application/octet-stream" }
             putExtra(Intent.EXTRA_TITLE, req.fileName)
         }
-        try {
-            saveFileStreamLauncher.launch(intent)
-        } catch (e: ActivityNotFoundException) {
-            Log.e(tag, "No activity can handle file save intent for stream download", e)
-            synchronized(streamQueueLock) { activeSafRequest = null }
-            Toast.makeText(this, getString(R.string.download_failed), Toast.LENGTH_SHORT).show()
-            pumpStreamQueue()
-        }
+        saveFileStreamLauncher.launch(intent)
     }
 
     private fun performStreamDownload(req: StreamRequest, targetUri: Uri) {
@@ -2070,8 +2063,7 @@ class MainActivity : AppCompatActivity() {
             showStreamDownloadFailure(req.fileName, reason)
         } finally {
             runCatching { connection?.disconnect() }
-            synchronized(streamQueueLock) { activeDownloadRequest = null }
-            runOnUiThread { pumpStreamQueue() }
+            runOnUiThread { streamSaveQueue.onTransferFinished() }
         }
     }
 
@@ -2099,8 +2091,7 @@ class MainActivity : AppCompatActivity() {
             deleteLocalFileOnSuccess = deleteOnSuccess,
         )
         runOnUiThread {
-            synchronized(streamQueueLock) { streamRequestQueue.add(req) }
-            pumpStreamQueue()
+            streamSaveQueue.enqueue(req)
         }
     }
 
@@ -2264,10 +2255,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val resolved = req.copy(url = resolvedUrl)
-        synchronized(streamQueueLock) {
-            streamRequestQueue.add(resolved)
-        }
-        pumpStreamQueue()
+        streamSaveQueue.enqueue(resolved)
     }
 
     private fun isWebViewSameOrigin(targetUri: Uri): Boolean {
@@ -2571,6 +2559,12 @@ class MainActivity : AppCompatActivity() {
     private fun resolveAppOrigin(): String =
         LukerExternalLinkPolicy.originOf(LukerEndpointConfig.load(applicationContext).resolveBaseUrlOrNull())
 
+    private fun resolveCurrentCaptureOrigin(): String =
+        resolveCaptureOrigin(
+            currentWebViewUrl = currentWebViewUrl,
+            configuredBaseUrl = LukerEndpointConfig.load(applicationContext).resolveBaseUrlOrNull(),
+        )
+
     private fun openInSystemBrowser(url: String?) {
         if (url.isNullOrBlank()) {
             return
@@ -2804,6 +2798,7 @@ class MainActivity : AppCompatActivity() {
         LukerEndpointStatusNotification.sync(applicationContext, selection)
 
         if (selection.needsEndpointSetup) {
+            currentWebViewUrl = null
             backgroundKeepAliveEnabled = false
             webView.removeCallbacks(forceWebViewVisibleRunnable)
             LukerRuntimeForegroundService.stop(applicationContext)
@@ -2819,6 +2814,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        currentWebViewUrl = null
         LukerCdpCollector.updateAllowedOrigin(resolveAppOrigin())
         loadingOverlay.visibility = View.VISIBLE
         loadingProgress.visibility = View.VISIBLE
