@@ -496,6 +496,25 @@ span.select2.select2-container .select2-selection__choice__remove:hover {
     outline: none;
 }
 
+/* Match the compact controls in User Settings without shrinking row actions. */
+#themes + .luker-action-select2 .select2-selection--single {
+    min-height: 1.5rem;
+    height: calc(1.15em + 8px);
+}
+
+.luker-action-select2-dropdown:has(#select2-themes-results) .select2-search__field {
+    min-height: 1.75rem;
+    padding-block: 4px;
+}
+
+#select2-themes-results .select2-results__option--selectable {
+    padding-block: 0;
+}
+
+#select2-themes-results .luker-action-select2-option {
+    min-height: 2rem;
+}
+
 /* ===== Preset Group: Header ===== */
 
 .luker-preset-group-header {
