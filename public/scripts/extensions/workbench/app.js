@@ -122,6 +122,7 @@ export function mountWorkbench({
     let returnTo = null;
     let focusedWsHint = '';
     let focusedExplicitWs = '';
+    let explicitDisabledWs = '';
     let moreOpen = false;
     let preserveReturnToOnce = false;
     let lastRailSignature = '';
@@ -325,6 +326,7 @@ export function mountWorkbench({
         },
     });
     const workspaceViews = new Map();
+    const mountingWorkspaces = new Set();
     let exclusiveWriteBusy = false;
 
     async function runGuardedWrite(fn, busyFallback = null) {
@@ -600,6 +602,7 @@ export function mountWorkbench({
         hasPage: (id) => Boolean(corePages[id]),
         workspaces: (opts = {}) => registry.getWorkspaces({ enabledOnly: true, ...opts }),
         iterateTargets: (opts = {}) => registry.getIterateTargets({ enabledOnly: true, ...opts }),
+        allIterateTargets: () => registry.getIterateTargets({ enabledOnly: false }),
         askProviders: (opts = {}) => registry.getAskProviders({ enabledOnly: true, ...opts }),
         suggestRuleProviders: (opts = {}) => registry.getSuggestRuleProviders({ enabledOnly: true, ...opts }),
         go(id, opts = {}) {
@@ -608,6 +611,9 @@ export function mountWorkbench({
             const prevTab = activeTab;
             if (!keepRet && prevTab !== id) {
                 returnTo = null;
+                if (id !== `ws:${explicitDisabledWs}`) {
+                    explicitDisabledWs = '';
+                }
                 if (chrome === 'focused' && !id.startsWith('ws:') && id !== 'ai') {
                     chrome = 'full';
                     focusedExplicitWs = '';
@@ -638,15 +644,22 @@ export function mountWorkbench({
         },
         open(opts = {}) {
             const target = resolveNavigationTarget(opts);
-            const nextChrome = opts?.chrome === 'focused' ? 'focused' : 'full';
+            const uiMode = registry.getUiMode();
+            const hasExplicitChrome = opts?.chrome === 'focused' || opts?.chrome === 'full';
+            const nextChrome = hasExplicitChrome
+                ? opts.chrome
+                : (uiMode === 'simple' && !SIMPLE_NAV_TABS.has(target) ? 'focused' : 'full');
             chrome = nextChrome;
-            if (opts && Object.hasOwn(opts, 'returnTo')) {
-                returnTo = opts.returnTo || null;
-            } else if (nextChrome === 'full') {
-                returnTo = null;
-            }
+            returnTo = opts && Object.hasOwn(opts, 'returnTo') ? (opts.returnTo || null) : null;
+            const reqPage = opts?.page ? String(opts.page) : '';
+            const targetWs = target.startsWith('ws:') ? target.slice(3) : '';
+            const isExplicitWs = Boolean(targetWs && (!reqPage || reqPage.startsWith('ws:')));
             focusedWsHint = opts?.ws ? String(opts.ws) : '';
-            focusedExplicitWs = opts?.chrome === 'focused' && opts?.ws && !opts?.page ? String(opts.ws) : '';
+            focusedExplicitWs = nextChrome === 'focused' && isExplicitWs ? targetWs : '';
+            const isTargetEnabled = targetWs
+                ? registry.getWorkspaces({ enabledOnly: true }).some(w => w.id === targetWs)
+                : false;
+            explicitDisabledWs = isExplicitWs && !isTargetEnabled ? targetWs : '';
             if (win.isCollapsed()) {
                 shown = true;
                 win.expand();
@@ -701,14 +714,8 @@ export function mountWorkbench({
         const reqWs = opts?.ws ? String(opts.ws) : '';
         if (reqPage && isKnownCore(reqPage)) return reqPage;
         if (reqPage && reqPage.startsWith('ws:')) return reqPage;
-        if (reqWs) {
-            if (registry.getWorkspaces({ enabledOnly: true }).some(w => w.id === reqWs)) {
-                return `ws:${reqWs}`;
-            }
-            // 聚焦态由扩展抽屉直达时，即使尚未开启总开关也允许挂载展示其内嵌引导开关
-            if (opts?.chrome === 'focused' && registry.getWorkspaces({ enabledOnly: false }).some(w => w.id === reqWs)) {
-                return `ws:${reqWs}`;
-            }
+        if (reqWs && registry.getWorkspaces({ enabledOnly: false }).some(w => w.id === reqWs)) {
+            return `ws:${reqWs}`;
         }
         return activeTab;
     }
@@ -978,7 +985,12 @@ export function mountWorkbench({
         const host = h('div', { class: 'wb-page wb-ws-host', dataset: { workspace: ws.id } });
         let instance = null;
         if (typeof ws.mount === 'function') {
-            instance = ws.mount(host, { app, opts });
+            mountingWorkspaces.add(ws.id);
+            try {
+                instance = ws.mount(host, { app, opts });
+            } finally {
+                mountingWorkspaces.delete(ws.id);
+            }
         }
         const view = {
             el: host,
@@ -1006,7 +1018,7 @@ export function mountWorkbench({
         if (!next && activeTab.startsWith('ws:')) {
             const wsId = activeTab.slice(3);
             let ws = registry.getWorkspaces({ enabledOnly: true }).find(w => w.id === wsId);
-            if (!ws && chrome === 'focused' && focusedExplicitWs === wsId) {
+            if (!ws && ((chrome === 'focused' && focusedExplicitWs === wsId) || explicitDisabledWs === wsId)) {
                 ws = registry.getWorkspaces({ enabledOnly: false }).find(w => w.id === wsId);
             }
             if (ws) {
@@ -1082,8 +1094,12 @@ export function mountWorkbench({
         }
         const enabledWorkspaces = registry.getWorkspaces({ enabledOnly: true });
         const enabledById = new Map(enabledWorkspaces.map(w => [w.id, w]));
+        const isExplicitWsAllowed = (wsId) => (
+            (chrome === 'focused' && focusedExplicitWs === wsId)
+            || (explicitDisabledWs === wsId && activeTab === `ws:${wsId}`)
+        );
         for (const [wsId, entry] of [...workspaceViews.entries()]) {
-            const keepFocused = chrome === 'focused' && focusedExplicitWs === wsId;
+            const keepFocused = isExplicitWsAllowed(wsId);
             const currentDef = keepFocused
                 ? registry.getWorkspaces({ enabledOnly: false }).find(w => w.id === wsId)
                 : enabledById.get(wsId);
@@ -1093,12 +1109,12 @@ export function mountWorkbench({
         }
         if (activeTab.startsWith('ws:')) {
             const curWsId = activeTab.slice(3);
-            const keepFocused = chrome === 'focused' && focusedExplicitWs === curWsId
+            const keepFocused = isExplicitWsAllowed(curWsId)
                 && registry.getWorkspaces({ enabledOnly: false }).some(w => w.id === curWsId);
             if (!keepFocused && !enabledById.has(curWsId)) {
                 activeTab = registry.getUiMode() === 'simple' ? SIMPLE_PAGE.id : 'home';
                 if (shown) showPage();
-            } else if (!workspaceViews.has(curWsId) && shown) {
+            } else if (!workspaceViews.has(curWsId) && !mountingWorkspaces.has(curWsId) && shown) {
                 showPage();
             }
         }

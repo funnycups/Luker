@@ -211,7 +211,16 @@ export function initOrchestraLens() {
             source: 'orchestrator',
             getRunContext: () => source.runContext('orchestrator'),
             getFlow: () => cachedFlow,
-            onInspect: (runKey) => void getWorkbenchApi(getContext())?.open?.({ ws: 'orch', subview: 'run', runKey }),
+            onInspect: (runKey) => {
+                const wb = getWorkbenchApi(getContext());
+                if (typeof wb?.open !== 'function') return;
+                void wb.open({
+                    ws: 'orch',
+                    subview: 'run',
+                    runKey,
+                    ...(wb.getUiMode?.() === 'simple' ? { chrome: 'focused' } : {}),
+                });
+            },
             onDiagnose: (runKey) => openDiagnose(runKey),
         });
     }

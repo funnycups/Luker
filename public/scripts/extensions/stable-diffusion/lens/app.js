@@ -6,6 +6,7 @@ import { createStudioView } from './views/studio-view.js';
 import { createCharactersView } from './views/characters-view.js';
 import { createRunView } from './views/run-view.js';
 import { openCharacterBuilderDialog } from './views/character-builder-dialog.js';
+import { getSdSettingsStore } from '../settings-store.js';
 import { icon } from './icons.js';
 import { i18n } from './i18n.js';
 
@@ -124,6 +125,43 @@ export function mountSdLens({
     container.appendChild(root);
     renderShell(opts || {});
 
+    let destroyed = false;
+    const cleanups = [];
+    function syncFromSnapshot() {
+        if (destroyed) return;
+        void views.studio.onSnapshot?.();
+        const active = root.ownerDocument?.activeElement || globalThis.document?.activeElement;
+        if (!active || !topBar.contains(active)) {
+            renderTopBar();
+        }
+    }
+
+    const hostCtx = getContext?.();
+    const hostEvents = [
+        hostCtx?.eventTypes?.SETTINGS_UPDATED,
+        hostCtx?.eventTypes?.CONNECTION_PROFILE_LOADED,
+        hostCtx?.eventTypes?.CONNECTION_PROFILE_UPDATED,
+    ].filter(Boolean);
+    if (hostCtx?.eventSource?.on && hostEvents.length > 0) {
+        const onHostEvent = () => syncFromSnapshot();
+        for (const evt of hostEvents) {
+            hostCtx.eventSource.on(evt, onHostEvent);
+            cleanups.push(() => {
+                if (typeof hostCtx.eventSource.off === 'function') {
+                    hostCtx.eventSource.off(evt, onHostEvent);
+                } else if (typeof hostCtx.eventSource.removeListener === 'function') {
+                    hostCtx.eventSource.removeListener(evt, onHostEvent);
+                }
+            });
+        }
+    }
+
+    const store = getSdSettingsStore();
+    if (typeof store?.subscribe === 'function') {
+        const unsubStore = store.subscribe(() => syncFromSnapshot());
+        if (typeof unsubStore === 'function') cleanups.push(unsubStore);
+    }
+
     return {
         show(showOpts = {}) {
             if (VALID_SUBVIEWS.has(showOpts?.subview)) {
@@ -138,9 +176,17 @@ export function mountSdLens({
             }
             renderShell(nextOpts || {});
         },
+        onSnapshot() {
+            syncFromSnapshot();
+        },
         onEscape: () => false,
         unsavedCount: () => (views.characters.isDirty?.() ? 1 : 0),
         destroy() {
+            destroyed = true;
+            while (cleanups.length > 0) {
+                const unsub = cleanups.pop();
+                try { unsub?.(); } catch { /* ignore */ }
+            }
             views.studio.destroy?.();
             views.characters.destroy?.();
             views.run.destroy?.();

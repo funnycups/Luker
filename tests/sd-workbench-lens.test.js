@@ -1959,4 +1959,85 @@ describe('sd quickTiers adapter and hooks.wasConfiguredAtStartup', () => {
             harness.cleanup();
         }
     });
+
+    test('mountSdLens implements onSnapshot() and subscribes to SETTINGS_UPDATED to refresh Studio preset select & capabilities without interrupting focused input', async () => {
+        const eventMap = new Map();
+        const emitEvent = (evt) => {
+            for (const fn of [...(eventMap.get(evt) || [])]) fn();
+        };
+        const { ctx, reg, sdSettings } = createHarnessContext();
+        ctx.eventTypes = { SETTINGS_UPDATED: 'settings_updated' };
+        ctx.eventSource = {
+            on(evt, fn) {
+                if (!eventMap.has(evt)) eventMap.set(evt, new Set());
+                eventMap.get(evt).add(fn);
+            },
+            off(evt, fn) { eventMap.get(evt)?.delete(fn); },
+            removeListener(evt, fn) { eventMap.get(evt)?.delete(fn); },
+        };
+        globalThis.Luker = { getContext: () => ctx };
+
+        const cleanup = initSdLens({ getContext: () => ctx });
+        const ws = reg.getWorkspaces().find(w => w.id === 'sd');
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const handle = ws.mount(container, {
+            app: { toast: jest.fn(), isCompact: () => false },
+            opts: { ws: 'sd', subview: 'studio' },
+        });
+        await new Promise(r => setTimeout(r, 30));
+
+        try {
+            expect(typeof handle.onSnapshot).toBe('function');
+            const input = container.querySelector('[data-sd-role="studio-input"]');
+            expect(input).not.toBeNull();
+            input.focus();
+            input.value = 'Draft prompt while settings update externally';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            expect(document.activeElement).toBe(input);
+
+            // External preset pack / snapshot restore adds a new preset & selects it
+            sdSettings.illustration.presets.push({
+                id: 'preset_pack_new',
+                name: 'Imported Watercolor Pack',
+                promptDefaultsInitialized: true,
+                illustrationPrompt: 'Watercolor prompt',
+                studioPrompt: 'Watercolor studio',
+                explorationPrompt: DEFAULT_EXPLORATION_PROMPT,
+                llm: { apiPresetName: '', llmPresetName: '' },
+                explorationLlm: { apiPresetName: '', llmPresetName: '' },
+                visualInspection: true,
+            });
+            sdSettings.illustration.currentPresetId = 'preset_pack_new';
+
+            emitEvent('settings_updated');
+            await new Promise(r => setTimeout(r, 30));
+
+            const presetSelect = container.querySelector('[data-sd-role="studio-preset"]');
+            expect(presetSelect).not.toBeNull();
+            expect([...presetSelect.options].map(o => o.value)).toContain('preset_pack_new');
+            expect(presetSelect.value).toBe('preset_pack_new');
+            // Focused studio textarea was NOT blurred or wiped
+            expect(document.activeElement).toBe(input);
+            expect(input.value).toBe('Draft prompt while settings update externally');
+
+            // When the preset select itself is focused, onSnapshot() does not clobber it mid-selection
+            presetSelect.focus();
+            sdSettings.illustration.currentPresetId = 'preset_1';
+            handle.onSnapshot();
+            await new Promise(r => setTimeout(r, 20));
+            expect(document.activeElement).toBe(presetSelect);
+            expect(presetSelect.value).toBe('preset_pack_new');
+
+            // Once blurred, onSnapshot() syncs the updated preset immediately
+            presetSelect.blur();
+            handle.onSnapshot();
+            await new Promise(r => setTimeout(r, 20));
+            expect(container.querySelector('[data-sd-role="studio-preset"]').value).toBe('preset_1');
+        } finally {
+            handle.destroy();
+            cleanup();
+            container.remove();
+        }
+    });
 });

@@ -31,6 +31,48 @@ async function persistRollback(ctx) {
     }
 }
 
+function prepareFirstRunSimplePin(ctx) {
+    const ext = ctx?.extensionSettings && typeof ctx.extensionSettings === 'object'
+        ? ctx.extensionSettings
+        : null;
+    const rawWb = ext ? (ext.workbench ?? ext.luker_workbench) : null;
+    const hasExplicitUiMode = rawWb?.uiMode === 'simple' || rawWb?.uiMode === 'advanced';
+    const active = Boolean(ext && ctx.wasFirstRunAtBoot?.() === true && !hasExplicitUiMode);
+    const hadWbKey = Boolean(ext && Object.hasOwn(ext, 'workbench'));
+    const prevWb = hadWbKey ? structuredClone(ext.workbench) : null;
+    return {
+        active,
+        apply() {
+            if (!active) return;
+            ext.workbench = {
+                ...(rawWb && typeof rawWb === 'object' ? structuredClone(rawWb) : {}),
+                uiMode: 'simple',
+            };
+        },
+        rollback() {
+            if (!active || !ext) return;
+            if (!hadWbKey) delete ext.workbench;
+            else ext.workbench = prevWb;
+        },
+    };
+}
+
+async function completeQuickSetupOnboarding(ctx, id, { shouldSaveFallback = false } = {}) {
+    if (typeof ctx.completeOnboardingPrompt === 'function') {
+        await ctx.completeOnboardingPrompt(id);
+        return;
+    }
+    if (!shouldSaveFallback) return;
+    if (typeof ctx.saveSettings === 'function') {
+        const outcome = await ctx.saveSettings();
+        if (outcome && typeof outcome === 'object' && outcome.ok === false && outcome.status !== 'deferred') {
+            throw new Error(String(outcome.error || outcome.message || outcome.status || i18n('Failed to save the settings')));
+        }
+        return;
+    }
+    ctx.saveSettingsDebounced?.();
+}
+
 /**
  * Builds the prompt descriptor passed to `ctx.registerStartupOnboardingPrompt`.
  *
@@ -125,42 +167,31 @@ export function createQuickSetupPrompt({
             host,
             win,
             onDismiss: () => {
+                const pin = prepareFirstRunSimplePin(ctx);
                 markFirstRunSimpleDefault(ctx);
-                if (typeof ctx.completeOnboardingPrompt === 'function') {
-                    dismissPromise = Promise.resolve(ctx.completeOnboardingPrompt(id));
-                }
+                pin.apply();
+                dismissPromise = (async () => {
+                    try {
+                        await completeQuickSetupOnboarding(ctx, id, { shouldSaveFallback: pin.active });
+                        if (pin.active) {
+                            clearFirstRunSimpleDefault(ctx);
+                            registry?.notify?.();
+                        }
+                    } catch (err) {
+                        pin.rollback();
+                        throw err;
+                    }
+                })();
             },
             onConfirm: async (bundleId) => {
                 const applyRes = await applySimplePresetBundle(bundleId, ctx, registry);
-                const ext = ctx.extensionSettings && typeof ctx.extensionSettings === 'object'
-                    ? ctx.extensionSettings
-                    : null;
-                const rawWb = ext ? (ext.workbench ?? ext.luker_workbench) : null;
-                const hasExplicitUiMode = rawWb?.uiMode === 'simple' || rawWb?.uiMode === 'advanced';
-                const shouldPinSimpleMode = Boolean(ext && ctx.wasFirstRunAtBoot?.() === true && !hasExplicitUiMode);
-                const hadWbKey = Boolean(ext && Object.hasOwn(ext, 'workbench'));
-                const prevWb = hadWbKey ? structuredClone(ext.workbench) : null;
-                if (shouldPinSimpleMode) {
-                    ext.workbench = {
-                        ...(rawWb && typeof rawWb === 'object' ? structuredClone(rawWb) : {}),
-                        uiMode: 'simple',
-                    };
-                }
+                const pin = prepareFirstRunSimplePin(ctx);
+                pin.apply();
                 try {
-                    if (typeof ctx.completeOnboardingPrompt === 'function') {
-                        await ctx.completeOnboardingPrompt(id);
-                    } else if (shouldPinSimpleMode && typeof ctx.saveSettings === 'function') {
-                        const outcome = await ctx.saveSettings();
-                        if (outcome && typeof outcome === 'object' && outcome.ok === false && outcome.status !== 'deferred') {
-                            throw new Error(String(outcome.error || outcome.message || outcome.status || i18n('Failed to save the settings')));
-                        }
-                    }
+                    await completeQuickSetupOnboarding(ctx, id, { shouldSaveFallback: pin.active });
                     clearFirstRunSimpleDefault(ctx);
                 } catch (err) {
-                    if (shouldPinSimpleMode && ext) {
-                        if (!hadWbKey) delete ext.workbench;
-                        else ext.workbench = prevWb;
-                    }
+                    pin.rollback();
                     if (applyRes?.changes?.length) {
                         await revertChanges(ctx, orderedChangesForUndo(applyRes.changes), {
                             force: true,

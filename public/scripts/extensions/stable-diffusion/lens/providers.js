@@ -440,7 +440,16 @@ export function createSdSuggestRuleProvider(getContext = () => globalThis.Luker?
                         actions: [
                             {
                                 label: i18n('Run Traces'),
-                                run: () => void getWorkbenchApi(getContext())?.open?.({ ws: 'sd', subview: 'run', runKey: run.runKey }),
+                                run: () => {
+                                    const wb = getWorkbenchApi(getContext());
+                                    if (typeof wb?.open !== 'function') return;
+                                    void wb.open({
+                                        ws: 'sd',
+                                        subview: 'run',
+                                        runKey: run.runKey,
+                                        ...(wb.getUiMode?.() === 'simple' ? { chrome: 'focused' } : {}),
+                                    });
+                                },
                             },
                             {
                                 kind: 'ai',

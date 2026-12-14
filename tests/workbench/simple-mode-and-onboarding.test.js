@@ -528,7 +528,7 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
         state.extensionSettings.sd.illustration.enabled = true;
         expect(prompt.shouldPrompt()).toBe(false);
 
-        // Reset SD back to off -> true again; test Configure later with zero writes
+        // Reset SD back to off -> true again; test Configure later persists workbench.uiMode='simple' on firstRun without touching other extensions
         state.extensionSettings.sd.illustration.enabled = false;
         expect(prompt.shouldPrompt()).toBe(true);
 
@@ -545,7 +545,10 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
         await expect(dismissRun).resolves.toBe('dismissed');
         expect(isOnboardingCompleted(state.powerUserSettings, SETTINGS_ONBOARDING_IDS.WORKBENCH_QUICK_SETUP)).toBe(true);
         expect(state.saveSettings).toHaveBeenCalledTimes(1);
-        expect(state.extensionSettings).toEqual(preDismissSettings);
+        expect(state.extensionSettings.workbench).toEqual({ uiMode: 'simple' });
+        const otherExtAfterDismiss = { ...state.extensionSettings };
+        delete otherExtAfterDismiss.workbench;
+        expect(otherExtAfterDismiss).toEqual(preDismissSettings);
         expect(prompt.shouldPrompt()).toBe(false);
 
         // D. Reset onboarding completion and test Confirm with selected bundle -> applies + marks completed + writes durable history even before Workbench opens
@@ -588,7 +591,7 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
     });
 
     test('3b. First-run Simple mode persists across boot reloads for both Configure later and Confirm (and rolls back on failure)', async () => {
-        // Path A: First-run user clicks Configure later -> zero extension writes -> simulated reload -> still Simple mode until explicit switch
+        // Path A: First-run user clicks Configure later -> persists workbench.uiMode='simple' -> survives localStorage clear & boot reload
         seedFreshSettings({ workbench: undefined, firstRun: true });
         const regA = createWorkbenchRegistry();
         cleanupExt = registerAllQuickExtensions(regA);
@@ -598,18 +601,50 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
             historyStorage: () => historyStorage(activeCtx),
         });
         const preDismiss = structuredClone(state.extensionSettings);
+
+        // If dismiss persistence fails, workbench.uiMode rolls back cleanly
+        state.saveSettings = jest.fn(async () => ({ ok: false, status: 'failed', error: 'Dismiss save boom' }));
+        const failedDismissRun = promptA.run().catch(err => err);
+        await flush();
+        const modalFail = document.querySelector('.lw-onb-dialog');
+        [...modalFail.querySelectorAll('.lw-onb-foot button')].find(b => b.textContent.includes('Configure later')).click();
+        const caughtDismissErr = await failedDismissRun;
+        expect(caughtDismissErr).toBeInstanceOf(Error);
+        expect(state.extensionSettings.workbench).toBeUndefined();
+
+        // Successful Configure later writes workbench.uiMode = 'simple' and preserves all other settings
+        state.saveSettings = jest.fn(async () => ({ ok: true, status: 'saved' }));
+        state.powerUserSettings.luker_onboarding_completed = [];
         const runA = promptA.run();
         await flush();
         const modalA = document.querySelector('.lw-onb-dialog');
         const laterBtn = [...modalA.querySelectorAll('.lw-onb-foot button')].find(b => b.textContent.includes('Configure later'));
         laterBtn.click();
         await expect(runA).resolves.toBe('dismissed');
-        expect(state.extensionSettings).toEqual(preDismiss);
+        expect(state.extensionSettings.workbench).toEqual({ uiMode: 'simple' });
+        const restA = { ...state.extensionSettings };
+        delete restA.workbench;
+        expect(restA).toEqual(preDismiss);
 
-        // Simulated reload: firstRun becomes false on disk
+        // Simulated reload with empty localStorage and firstRun=false -> still Simple mode from settings.json
+        localStorage.clear();
         state.firstRunAtBoot = false;
         expect(regA.getUiMode(activeCtx)).toBe('simple');
         expect(readSettings(activeCtx).uiMode).toBe('simple');
+
+        // Returning user (firstRun=false, unset uiMode) clicking Configure later does NOT pin uiMode='simple'
+        seedFreshSettings({ workbench: undefined, firstRun: false });
+        const promptReturning = createQuickSetupPrompt({
+            getContext: () => activeCtx,
+            getRegistry: () => regA,
+            historyStorage: () => historyStorage(activeCtx),
+        });
+        const returningRun = promptReturning.run();
+        await flush();
+        const modalRet = document.querySelector('.lw-onb-dialog');
+        [...modalRet.querySelectorAll('.lw-onb-foot button')].find(b => b.textContent.includes('Configure later')).click();
+        await expect(returningRun).resolves.toBe('dismissed');
+        expect(state.extensionSettings.workbench).toBeUndefined();
 
         // Explicit switch to Advanced persists uiMode and clears first-run local marker
         await regA.setUiMode('advanced', activeCtx);

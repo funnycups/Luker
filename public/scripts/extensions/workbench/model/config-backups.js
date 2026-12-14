@@ -380,10 +380,23 @@ export async function applyBackupPayload(ctx, rawPayload, { registry = defaultRe
     const prevFunctionCalling = Boolean(ctx?.chatCompletionSettings?.function_calling);
     const prevAuxPreset = readSimpleControls(ctx).auxiliaryPreset;
     const prevWbPreset = readWorkbenchDefaultPreset(ctx);
+    const prevHadWbSection = Boolean(ctx?.extensionSettings && Object.hasOwn(ctx.extensionSettings, 'workbench'));
+    const prevWbSection = prevHadWbSection && isPlainObject(ctx.extensionSettings.workbench)
+        ? { ...ctx.extensionSettings.workbench }
+        : null;
+    const prevHadExplicitUiMode = Boolean(
+        prevWbSection
+        && Object.hasOwn(prevWbSection, 'uiMode')
+        && (prevWbSection.uiMode === 'simple' || prevWbSection.uiMode === 'advanced'),
+    );
+    const prevUiMode = typeof registry?.getUiMode === 'function'
+        ? registry.getUiMode(ctx)
+        : (prevHadExplicitUiMode ? prevWbSection.uiMode : 'advanced');
 
     let functionCallingMutated = false;
     let auxMutated = false;
     let wbPresetMutated = false;
+    let uiModeMutated = false;
     let installedPresets = { remap: {}, createdNames: [], reused: [], installed: [] };
 
     try {
@@ -427,6 +440,24 @@ export async function applyBackupPayload(ctx, rawPayload, { registry = defaultRe
         }
 
         await saveSettingsChecked(ctx);
+
+        const nextUiMode = payload.workbench?.uiMode === 'simple' || payload.workbench?.uiMode === 'advanced'
+            ? payload.workbench.uiMode
+            : undefined;
+        if (nextUiMode !== undefined) {
+            if (typeof registry?.setUiMode === 'function') {
+                await registry.setUiMode(nextUiMode, ctx);
+                uiModeMutated = true;
+            } else if (ctx?.extensionSettings && typeof ctx.extensionSettings === 'object') {
+                if (!isPlainObject(ctx.extensionSettings.workbench)) {
+                    ctx.extensionSettings.workbench = {};
+                }
+                ctx.extensionSettings.workbench.uiMode = nextUiMode;
+                uiModeMutated = true;
+                await saveSettingsChecked(ctx);
+            }
+        }
+
         registry?.notify?.();
 
         return {
@@ -461,6 +492,24 @@ export async function applyBackupPayload(ctx, rawPayload, { registry = defaultRe
         }
         if (wbPresetMutated) {
             writeWorkbenchDefaultPreset(ctx, prevWbPreset);
+        }
+        if (uiModeMutated) {
+            try {
+                if (typeof registry?.setUiMode === 'function') {
+                    await registry.setUiMode(prevUiMode, ctx);
+                }
+            } catch (rbErr) {
+                console.error('[workbench/backups] rollback failed for uiMode:', rbErr);
+            }
+            if (ctx?.extensionSettings && isPlainObject(ctx.extensionSettings.workbench)) {
+                if (!prevHadWbSection && !wbPresetMutated && Object.keys(ctx.extensionSettings.workbench).every(k => k === 'uiMode')) {
+                    delete ctx.extensionSettings.workbench;
+                } else if (!prevHadExplicitUiMode) {
+                    delete ctx.extensionSettings.workbench.uiMode;
+                } else {
+                    ctx.extensionSettings.workbench.uiMode = prevWbSection.uiMode;
+                }
+            }
         }
         await rollbackInstalledFeaturePresets(ctx, installedPresets.createdNames);
         try {

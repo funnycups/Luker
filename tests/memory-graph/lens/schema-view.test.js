@@ -279,4 +279,130 @@ describe('schema-view fixes & Workbench AI navigation', () => {
             globalThis.Luker = prevLuker;
         }
     });
+
+    test('automatically syncs updated nodeTypeSchema on external settings change when clean, and preserves dirty local edits until discarded', async () => {
+        let currentTypes = clone(SCHEMA_TYPES);
+        const listeners = new Set();
+        const app = {
+            root: document.createElement('div'),
+            model: () => ({ typeCounts: new Map([['event', 2], ['character_sheet', 1]]) }),
+            isCompact: () => false,
+            reload: jest.fn(),
+            showToast: jest.fn(),
+            openStatus: jest.fn(),
+        };
+        const source = {
+            schema: {
+                read: async () => ({
+                    scope: 'global',
+                    hasCharacter: true,
+                    avatar: 'alice.png',
+                    characterName: 'Alice',
+                    types: clone(currentTypes),
+                    defaults: clone(SCHEMA_TYPES),
+                    labels: {},
+                    globalSettings: {
+                        autoCompressionEnabled: true,
+                        persistentInjectionMaxSeqDistance: 0,
+                        recallMethod: 'llm',
+                        ragDefaultPerTypeK: 0,
+                    },
+                }),
+                write: jest.fn(async () => ({})),
+                restore: jest.fn(async () => {}),
+                clearCharacter: jest.fn(async () => true),
+            },
+            settings: {
+                read: () => ({
+                    values: { autoCompressionEnabled: true, recallMethod: 'llm', ragDefaultPerTypeK: 0 },
+                    advanced: { values: { persistentInjectionMaxSeqDistance: 0 } },
+                }),
+                subscribe: (fn) => {
+                    listeners.add(fn);
+                    return () => listeners.delete(fn);
+                },
+            },
+        };
+        const view = createSchemaView(app, source);
+        app.root.appendChild(view.el);
+        document.body.appendChild(app.root);
+
+        try {
+            view.render();
+            await flushMicrotasks();
+            expect([...view.el.querySelectorAll('.ml-schema-type')].map(el => el.textContent)).toHaveLength(2);
+
+            // External pack / snapshot adds a new 'faction' type while view is clean
+            currentTypes = [
+                ...clone(SCHEMA_TYPES),
+                {
+                    id: 'faction',
+                    label: 'Faction Ledger',
+                    tableName: 'faction_table',
+                    tableColumns: ['title', 'standing'],
+                    embeddingColumns: ['title'],
+                    columnHints: { title: 'Name', standing: 'Standing' },
+                    requiredColumns: ['title'],
+                    extractHint: 'Factions',
+                    extractionInstructions: 'FACTION RULES',
+                    alwaysInject: true,
+                    latestOnly: true,
+                    primaryKeyColumns: ['title'],
+                    compression: { mode: 'none', threshold: 6, fanIn: 3, maxDepth: 6, keepRecentLeaves: 0, summarizeInstruction: '' },
+                },
+            ];
+            for (const fn of [...listeners]) fn('SETTINGS_UPDATED');
+            await flushMicrotasks();
+
+            const syncedNames = [...view.el.querySelectorAll('.ml-schema-type-name')].map(el => el.textContent);
+            expect(syncedNames).toContain('Faction Ledger');
+            expect(view.isDirty()).toBe(false);
+
+            // Now user makes a local unsaved edit -> external update MUST NOT clobber dirty drafts
+            const typeBtns = [...view.el.querySelectorAll('.ml-schema-type')];
+            typeBtns[1].click();
+            await flushMicrotasks();
+            const nameInput = view.el.querySelector('.ml-schema-typename');
+            nameInput.value = 'My Unsaved Draft Title';
+            nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+            expect(view.isDirty()).toBe(true);
+
+            currentTypes = [
+                ...currentTypes,
+                {
+                    id: 'quest_item',
+                    label: 'Quest Item',
+                    tableName: 'quest_item_table',
+                    tableColumns: ['title'],
+                    embeddingColumns: ['title'],
+                    columnHints: { title: 'Item' },
+                    requiredColumns: ['title'],
+                    extractHint: 'Items',
+                    extractionInstructions: '',
+                    alwaysInject: false,
+                    latestOnly: true,
+                    primaryKeyColumns: ['title'],
+                    compression: { mode: 'none', threshold: 6, fanIn: 3, maxDepth: 6, keepRecentLeaves: 0, summarizeInstruction: '' },
+                },
+            ];
+            for (const fn of [...listeners]) fn('SETTINGS_UPDATED');
+            await flushMicrotasks();
+
+            expect(view.isDirty()).toBe(true);
+            expect(view.el.querySelector('.ml-schema-typename').value).toBe('My Unsaved Draft Title');
+            expect([...view.el.querySelectorAll('.ml-schema-type-name')].map(el => el.textContent)).not.toContain('Quest Item');
+
+            // Clicking Discard changes clears dirty edits and pulls the pending external schema update
+            const discardBtn = [...view.el.querySelectorAll('.ml-schema-actions button')]
+                .find(b => b.textContent.includes('Discard') || b.textContent.includes('放弃'));
+            expect(discardBtn).toBeTruthy();
+            discardBtn.click();
+            await flushMicrotasks();
+
+            expect(view.isDirty()).toBe(false);
+            expect([...view.el.querySelectorAll('.ml-schema-type-name')].map(el => el.textContent)).toContain('Quest Item');
+        } finally {
+            view.destroy();
+        }
+    });
 });

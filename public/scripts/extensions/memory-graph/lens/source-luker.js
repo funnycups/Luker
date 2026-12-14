@@ -51,7 +51,8 @@ import { commitSkipMessage } from './edit/edit-model.js';
 import { createMutator, patchNode, addExactEdge, removeExactEdge, replaceExactEdge } from './edit/graph-edit.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { sanitizeMemoryLensLabels } from './schema/schema-model.js';
-import { readFilterSettings, writeFilterSettings, previewFloor, filterStatus } from './filter/filter-runtime.js';
+import { subscribeMemorySettings } from '../settings-events.js';
+import { FILTER_CHANGED_EVENT, readFilterSettings, writeFilterSettings, previewFloor, filterStatus } from './filter/filter-runtime.js';
 import { SUBMIT_FILTER, diagnoseSystemPrompt, diagnoseUserPrompt, readDiagnosis } from './filter/filter-ai.js';
 import { countTokens, readEntries, clearEntries, TOKENS_EVENT, META_KEY as TOKENS_META_KEY } from './token-stats.js';
 import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
@@ -72,6 +73,30 @@ const SETTINGS_EVENTS = [
     'SETTINGS_UPDATED',
 ];
 const LABEL_KEY = 'memory_lens';
+
+function subscribeSettingsSignals(ctx, onChange, { settingsReason = 'settings', filterReason = 'filter', useEventName = false } = {}) {
+    const offs = [];
+    const events = ctx?.eventSource;
+    const types = ctx?.eventTypes || ctx?.event_types || {};
+    for (const name of SETTINGS_EVENTS) {
+        const type = types[name];
+        if (!type || !events?.on) continue;
+        const reason = useEventName ? name : settingsReason;
+        const handler = () => onChange(reason);
+        events.on(type, handler);
+        offs.push(() => (events.removeListener?.(type, handler) ?? events.off?.(type, handler)));
+    }
+    const unsubMem = subscribeMemorySettings(() => onChange(useEventName ? 'MEMORY_SETTINGS_CHANGED' : settingsReason));
+    if (typeof unsubMem === 'function') offs.push(unsubMem);
+    if (typeof globalThis.addEventListener === 'function') {
+        const onFilter = () => onChange(useEventName ? FILTER_CHANGED_EVENT : filterReason);
+        globalThis.addEventListener(FILTER_CHANGED_EVENT, onFilter);
+        offs.push(() => globalThis.removeEventListener?.(FILTER_CHANGED_EVENT, onFilter));
+    }
+    return () => {
+        for (const off of offs.splice(0)) off();
+    };
+}
 
 export class SourceError extends Error {
     constructor(code, message) {
@@ -206,6 +231,7 @@ export function createLukerSource({ onError = null } = {}) {
             offs.push(() => globalThis.removeEventListener?.(TOKENS_EVENT, onTokens));
             bind(CHAT_EVENTS, 'chat');
             bind(MESSAGE_EVENTS, 'message');
+            offs.push(subscribeSettingsSignals(ctx, onChange, { settingsReason: 'settings', filterReason: 'filter' }));
             return () => {
                 for (const off of offs.splice(0)) off();
             };
@@ -398,19 +424,7 @@ function createSettingsAccess(resolveApi) {
         clearAdvanced: avatar => clearMemoryAdvancedOverride(getContext(), avatar),
         subscribe(onChange) {
             const { ctx } = resolveApi();
-            const events = ctx?.eventSource;
-            const types = ctx?.eventTypes || ctx?.event_types || {};
-            const offs = [];
-            for (const name of SETTINGS_EVENTS) {
-                const type = types[name];
-                if (!type || !events?.on) continue;
-                const handler = () => onChange(name);
-                events.on(type, handler);
-                offs.push(() => (events.removeListener?.(type, handler) ?? events.off?.(type, handler)));
-            }
-            return () => {
-                for (const off of offs.splice(0)) off();
-            };
+            return subscribeSettingsSignals(ctx, onChange, { useEventName: true });
         },
     };
 }

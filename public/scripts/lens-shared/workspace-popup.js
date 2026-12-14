@@ -63,8 +63,15 @@ export function openWorkspaceInPopup(workspace, { opts = null, title = '' } = {}
     }
 
     const body = h('div', { class: 'lw-ws-popup-body' });
+    const hostCtx = globalThis.Luker?.getContext?.() ?? null;
+    const settingsUpdatedEvent = hostCtx?.eventTypes?.SETTINGS_UPDATED || hostCtx?.event_types?.SETTINGS_UPDATED;
+    const hostEventSource = hostCtx?.eventSource;
     let instance = null;
     let closed = false;
+    const onSettingsUpdated = () => {
+        if (closed) return;
+        instance?.onSnapshot?.();
+    };
     const close = () => {
         if (closed) return;
         closed = true;
@@ -72,6 +79,13 @@ export function openWorkspaceInPopup(workspace, { opts = null, title = '' } = {}
             activePopups.delete(wsId);
         }
         doc.removeEventListener('keydown', onKey, true);
+        if (settingsUpdatedEvent && hostEventSource) {
+            if (typeof hostEventSource.off === 'function') {
+                hostEventSource.off(settingsUpdatedEvent, onSettingsUpdated);
+            } else if (typeof hostEventSource.removeListener === 'function') {
+                hostEventSource.removeListener(settingsUpdatedEvent, onSettingsUpdated);
+            }
+        }
         try {
             instance?.destroy?.();
         } catch (err) {
@@ -99,6 +113,9 @@ export function openWorkspaceInPopup(workspace, { opts = null, title = '' } = {}
     activePopups.set(wsId, close);
     doc.body.appendChild(root);
     doc.addEventListener('keydown', onKey, true);
+    if (settingsUpdatedEvent && hostEventSource?.on) {
+        hostEventSource.on(settingsUpdatedEvent, onSettingsUpdated);
+    }
 
     const hostApp = {
         toast: (msg, { error = false } = {}) => {

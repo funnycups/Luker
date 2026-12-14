@@ -571,4 +571,102 @@ describe('Config Snapshot Backups & Transactional In-Place Restore (config-backu
             document.body.innerHTML = '';
         }
     });
+
+    test('7. backup snapshots capture and restore workbench.uiMode, notify uiMode listeners / live shell, and roll back atomically on failure', async () => {
+        document.body.innerHTML = '';
+        const h = createBackupHarness();
+        const prevLuker = globalThis.Luker;
+        globalThis.Luker = { getContext: () => h.ctx };
+
+        // Start in simple mode and capture snapshot
+        await h.registry.setUiMode('simple', h.ctx);
+        expect(h.ctx.extensionSettings.workbench.uiMode).toBe('simple');
+        const simpleSnap = await h.manager.createManual('Simple UI Checkpoint');
+        expect(simpleSnap.payload.workbench.uiMode).toBe('simple');
+
+        // Mount live Workbench and switch to advanced mode
+        const wb = mountWorkbench({
+            registry: h.registry,
+            source: {
+                getContext: () => h.ctx,
+                readSettings: () => h.ctx.extensionSettings.workbench,
+                writeSettings: (next) => { h.ctx.extensionSettings.workbench = next; },
+                readSnapshot: async () => ({ chat: null, preset: null, card: null, world: null, budget: null, providers: {} }),
+                subscribe: () => () => {},
+                historyStorage: () => null,
+                listQuickFeatures: () => [],
+                describeModules: () => ({}),
+                readSimpleControls: () => ({ functionCalling: false, auxiliaryProfile: '', auxiliaryPreset: '' }),
+                setFunctionCalling: () => true,
+                hasEnabledRunPanelProducer: () => false,
+                moduleAlerts: () => [],
+            },
+            container: document.body,
+        });
+        const uiModeEvents = [];
+        const offUiMode = h.registry.onUiModeChange((next, prev) => uiModeEvents.push({ next, prev }));
+
+        try {
+            await h.registry.setUiMode('advanced', h.ctx);
+            await new Promise(r => setTimeout(r, 20));
+            expect(document.querySelector('.wbench')?.getAttribute('data-ui-mode')).toBe('advanced');
+            uiModeEvents.length = 0;
+
+            // Restore snapshot -> workbench.uiMode reverts to 'simple' and live UI switches back
+            await h.manager.restore(simpleSnap.id);
+            await new Promise(r => setTimeout(r, 20));
+            expect(h.ctx.extensionSettings.workbench.uiMode).toBe('simple');
+            expect(h.registry.getUiMode(h.ctx)).toBe('simple');
+            expect(uiModeEvents).toContainEqual({ next: 'simple', prev: 'advanced' });
+            expect(document.querySelector('.wbench')?.getAttribute('data-ui-mode')).toBe('simple');
+
+            // Failure during restore rolls back uiMode (including deleting uiMode when previously absent)
+            const failing = createBackupHarness({ failSecondExtensionImport: true });
+            delete failing.ctx.extensionSettings.workbench.uiMode;
+            const failUiEvents = [];
+            const offFailUi = failing.registry.onUiModeChange((next, prev) => failUiEvents.push({ next, prev }));
+            try {
+                await expect(applyBackupPayload(failing.ctx, {
+                    version: 1,
+                    workbench: { uiMode: 'simple' },
+                    extensions: {
+                        'memory-graph': { memory_graph: { enabled: true } },
+                        orchestrator: { orchestrator: { enabled: true } },
+                    },
+                }, { registry: failing.registry })).rejects.toThrow('orchestrator import exploded');
+                expect(Object.hasOwn(failing.ctx.extensionSettings.workbench, 'uiMode')).toBe(false);
+                expect(failing.registry.getUiMode(failing.ctx)).toBe('advanced');
+
+                // Failure at saveSettings stage AFTER uiMode was mutated also rolls back uiMode + listeners
+                const saveFailHarness = createBackupHarness();
+                saveFailHarness.ctx.extensionSettings.workbench.uiMode = 'advanced';
+                let saveCall = 0;
+                saveFailHarness.ctx.saveSettings = jest.fn(async () => {
+                    saveCall += 1;
+                    // First saveSettingsChecked passes; second saveSettings (inside registry.setUiMode) fails so rollback triggers
+                    if (saveCall >= 2) {
+                        return { ok: false, status: 'failed', error: 'saveSettings failed' };
+                    }
+                    return { ok: true, status: 'saved' };
+                });
+                const rbEvents = [];
+                saveFailHarness.registry.onUiModeChange((next, prev) => rbEvents.push({ next, prev }));
+                await expect(applyBackupPayload(saveFailHarness.ctx, {
+                    version: 1,
+                    workbench: { uiMode: 'simple' },
+                    extensions: { 'memory-graph': { memory_graph: { enabled: false } } },
+                }, { registry: saveFailHarness.registry })).rejects.toThrow(/Failed to save|saveSettings failed/i);
+                expect(saveFailHarness.ctx.extensionSettings.workbench.uiMode).toBe('advanced');
+                expect(saveFailHarness.registry.getUiMode(saveFailHarness.ctx)).toBe('advanced');
+                expect(rbEvents.at(-1)?.next).toBe('advanced');
+            } finally {
+                offFailUi();
+            }
+        } finally {
+            offUiMode();
+            wb.close();
+            globalThis.Luker = prevLuker;
+            document.body.innerHTML = '';
+        }
+    });
 });

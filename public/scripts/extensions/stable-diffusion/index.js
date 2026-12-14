@@ -662,7 +662,41 @@ function getSdRequestBody() {
     }
 }
 
-function refreshSdConnectionProfileUi() {
+function getFocusedSdControl() {
+    const container = document.getElementById('sd_container');
+    const active = document.activeElement;
+    if (!container || !active || !container.contains(active)) {
+        return null;
+    }
+    const tag = String(active.tagName || '').toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ? active : null;
+}
+
+function shouldSkipFocusedSdControl(el, preserveFocused) {
+    if (!preserveFocused || !el) return false;
+    const focused = getFocusedSdControl();
+    return Boolean(focused && (el === focused || el.contains(focused)));
+}
+
+function setSdControlValue(selector, value, { preserveFocused = false } = {}) {
+    const el = $(selector);
+    if (el.length === 0 || shouldSkipFocusedSdControl(el[0], preserveFocused)) {
+        return el;
+    }
+    el.val(value);
+    return el;
+}
+
+function setSdControlChecked(selector, value, { preserveFocused = false } = {}) {
+    const el = $(selector);
+    if (el.length === 0 || shouldSkipFocusedSdControl(el[0], preserveFocused)) {
+        return el;
+    }
+    el.prop('checked', Boolean(value));
+    return el;
+}
+
+function refreshSdConnectionProfileUi({ preserveFocused = false } = {}) {
     const source = String(extension_settings.sd.source || '');
     if (!CONNECTION_PROFILE_CAPABLE_SOURCES.has(source)) {
         return;
@@ -672,28 +706,30 @@ function refreshSdConnectionProfileUi() {
         return;
     }
     const selected = String(extension_settings.sd.connection_profile || '').trim();
-    const allProfiles = getContext()?.connectionProfiles?.list?.() || [];
-    const compatible = listCompatibleConnectionProfiles(source, allProfiles);
-    const names = compatible.map(profile => profile.name);
+    if (!shouldSkipFocusedSdControl(select[0], preserveFocused)) {
+        const allProfiles = getContext()?.connectionProfiles?.list?.() || [];
+        const compatible = listCompatibleConnectionProfiles(source, allProfiles);
+        const names = compatible.map(profile => profile.name);
 
-    select.empty();
-    const directOpt = document.createElement('option');
-    directOpt.value = '';
-    directOpt.text = t`Direct API Key`;
-    select.append(directOpt);
-    for (const name of names) {
-        const opt = document.createElement('option');
-        opt.value = name;
-        opt.text = name;
-        select.append(opt);
+        select.empty();
+        const directOpt = document.createElement('option');
+        directOpt.value = '';
+        directOpt.text = t`Direct API Key`;
+        select.append(directOpt);
+        for (const name of names) {
+            const opt = document.createElement('option');
+            opt.value = name;
+            opt.text = name;
+            select.append(opt);
+        }
+        if (selected && !names.includes(selected)) {
+            const missingOpt = document.createElement('option');
+            missingOpt.value = selected;
+            missingOpt.text = `${selected} ${t`(missing)`}`;
+            select.append(missingOpt);
+        }
+        select.val(selected);
     }
-    if (selected && !names.includes(selected)) {
-        const missingOpt = document.createElement('option');
-        missingOpt.value = selected;
-        missingOpt.text = `${selected} ${t`(missing)`}`;
-        select.append(missingOpt);
-    }
-    select.val(selected);
 
     const isDirect = !selected;
     $('#sd_direct_api_key_row').toggle(isDirect);
@@ -777,12 +813,15 @@ function renderReferenceConfigWarnings() {
     notifySdCapabilitiesUpdated();
 }
 
-function renderStyleReferencesList() {
+function renderStyleReferencesList({ preserveFocused = false } = {}) {
     const container = $('#sd_style_ref_list');
     if (container.length === 0) {
         return;
     }
     syncStyleReferenceListDisabledState();
+    if (shouldSkipFocusedSdControl(container[0], preserveFocused)) {
+        return;
+    }
     container.empty();
     const refs = Array.isArray(extension_settings.sd.style_references)
         ? extension_settings.sd.style_references
@@ -833,7 +872,7 @@ function renderStyleReferencesList() {
     });
 }
 
-function toggleSourceControls() {
+function toggleSourceControls({ preserveFocused = false } = {}) {
     $('.sd_settings [data-sd-source]').each(function () {
         const source = $(this).data('sd-source').split(',');
         $(this).toggle(source.includes(extension_settings.sd.source));
@@ -842,7 +881,7 @@ function toggleSourceControls() {
         const source = $(this).data('sd-comfy-type').split(',');
         $(this).toggle(source.includes(extension_settings.sd.comfy_type));
     });
-    refreshSdConnectionProfileUi();
+    refreshSdConnectionProfileUi({ preserveFocused });
 }
 
 const generationPresetState = { bucket: null, suppressSync: 0 };
@@ -882,15 +921,20 @@ function requireGenerationPresetBucket() {
     return generationPresetState.bucket;
 }
 
-function refreshGenerationPresetOptions() {
+function refreshGenerationPresetOptions({ preserveFocused = false } = {}) {
     const select = $('#sd_generation_preset');
+    if (select.length === 0 || shouldSkipFocusedSdControl(select[0], preserveFocused)) {
+        return;
+    }
     select.empty();
-    const bucket = getGenerationPresetBucket();
-    if (bucket.presets.length === 0) {
+    const bucket = generationPresetState.bucket || getGenerationPresetBucket();
+    if (!bucket || !Array.isArray(bucket.presets) || bucket.presets.length === 0) {
         const option = document.createElement('option');
         option.value = '';
         option.text = t`No presets`;
         select.append(option);
+        select.val('');
+        return;
     }
     for (const preset of bucket.presets) {
         const option = document.createElement('option');
@@ -1095,100 +1139,133 @@ async function loadSettings() {
 
 /**
  * Push the current image generation settings into the settings panel controls.
- * Programmatic control refreshes never write back into the current preset.
+ * Programmatic control refreshes never dispatch synthetic input events or write back settings.
  */
-function applySettingsToUi() {
-    withSuppressedGenerationPresetSync(() => applySettingsToUiInner());
+function applySettingsToUi({ preserveFocused = false } = {}) {
+    withSuppressedGenerationPresetSync(() => applySettingsToUiInner({ preserveFocused }));
 }
 
-function applySettingsToUiInner() {
-    $('#sd_source').val(extension_settings.sd.source);
-    $('#sd_scale').val(extension_settings.sd.scale).trigger('input');
-    $('#sd_steps').val(extension_settings.sd.steps).trigger('input');
-    $('#sd_prompt_prefix').val(extension_settings.sd.prompt_prefix).trigger('input');
-    $('#sd_negative_prompt').val(extension_settings.sd.negative_prompt).trigger('input');
-    $('#sd_width').val(extension_settings.sd.width).trigger('input');
-    $('#sd_height').val(extension_settings.sd.height).trigger('input');
-    $('#sd_hr_scale').val(extension_settings.sd.hr_scale).trigger('input');
-    $('#sd_denoising_strength').val(extension_settings.sd.denoising_strength).trigger('input');
-    $('#sd_hr_second_pass_steps').val(extension_settings.sd.hr_second_pass_steps).trigger('input');
-    $('#sd_novel_anlas_guard').prop('checked', extension_settings.sd.novel_anlas_guard);
-    $('#sd_novel_sm').prop('checked', extension_settings.sd.novel_sm);
-    $('#sd_novel_sm_dyn').prop('checked', extension_settings.sd.novel_sm_dyn);
-    $('#sd_novel_sm_dyn').prop('disabled', !extension_settings.sd.novel_sm);
-    $('#sd_novel_decrisper').prop('checked', extension_settings.sd.novel_decrisper);
-    $('#sd_novel_variety_boost').prop('checked', extension_settings.sd.novel_variety_boost);
-    $('#sd_pollinations_enhance').prop('checked', extension_settings.sd.pollinations_enhance);
-    $('#sd_horde').prop('checked', extension_settings.sd.horde);
-    $('#sd_horde_nsfw').prop('checked', extension_settings.sd.horde_nsfw);
-    $('#sd_horde_karras').prop('checked', extension_settings.sd.horde_karras);
-    $('#sd_horde_sanitize').prop('checked', extension_settings.sd.horde_sanitize);
-    $('#sd_restore_faces').prop('checked', extension_settings.sd.restore_faces);
-    $('#sd_enable_hr').prop('checked', extension_settings.sd.enable_hr);
-    $('#sd_adetailer_face').prop('checked', extension_settings.sd.adetailer_face);
-    $('#sd_refine_mode').prop('checked', extension_settings.sd.refine_mode);
-    $('#sd_multimodal_captioning').prop('checked', extension_settings.sd.multimodal_captioning);
-    $('#sd_auto_url').val(extension_settings.sd.auto_url);
-    $('#sd_auto_auth').val(extension_settings.sd.auto_auth);
-    $('#sd_sdcpp_url').val(extension_settings.sd.sdcpp_url);
-    $('#sd_vlad_url').val(extension_settings.sd.vlad_url);
-    $('#sd_vlad_auth').val(extension_settings.sd.vlad_auth);
-    $('#sd_drawthings_url').val(extension_settings.sd.drawthings_url);
-    $('#sd_drawthings_auth').val(extension_settings.sd.drawthings_auth);
-    $('#sd_interactive_mode').prop('checked', extension_settings.sd.interactive_mode);
-    $('#sd_openai_style').val(extension_settings.sd.openai_style);
-    $('#sd_openai_quality').val(extension_settings.sd.openai_quality);
-    $('#sd_openai_quality_gpt').val(extension_settings.sd.openai_quality_gpt);
-    $('#sd_openai_duration').val(extension_settings.sd.openai_duration);
-    $('#sd_comfy_type').val(extension_settings.sd.comfy_type);
-    $('#sd_comfy_url').val(extension_settings.sd.comfy_url);
-    $('#sd_comfy_prompt').val(extension_settings.sd.comfy_prompt);
-    $('#sd_comfy_runpod_url').val(extension_settings.sd.comfy_runpod_url);
-    $('#sd_snap').prop('checked', extension_settings.sd.snap);
-    $('#sd_minimal_prompt_processing').prop('checked', extension_settings.sd.minimal_prompt_processing);
-    $('#sd_clip_skip').val(extension_settings.sd.clip_skip);
-    $('#sd_clip_skip_value').val(extension_settings.sd.clip_skip);
-    $('#sd_seed').val(extension_settings.sd.seed);
-    $('#sd_free_extend').prop('checked', extension_settings.sd.free_extend);
-    $('#sd_wand_visible').prop('checked', extension_settings.sd.wand_visible);
-    $('#sd_command_visible').prop('checked', extension_settings.sd.command_visible);
-    $('#sd_interactive_visible').prop('checked', extension_settings.sd.interactive_visible);
-    $('#sd_tool_visible').prop('checked', extension_settings.sd.tool_visible);
-    $('#sd_stability_style_preset').val(extension_settings.sd.stability_style_preset);
-    $('#sd_huggingface_model_id').val(extension_settings.sd.huggingface_model_id);
-    $('#sd_function_tool').prop('checked', extension_settings.sd.function_tool);
-    $('#sd_bfl_upsampling').prop('checked', extension_settings.sd.bfl_upsampling);
-    $('#sd_google_api').val(extension_settings.sd.google_api);
-    $('#sd_google_enhance').prop('checked', extension_settings.sd.google_enhance);
-    $('#sd_google_duration').val(extension_settings.sd.google_duration);
-    $('#sd_novel_url').val(extension_settings.sd.novel_url || '');
-    $('#sd_chat_image_url').val(extension_settings.sd.chat_image_url || '');
-    $('#sd_chat_image_custom_model').val(extension_settings.sd.source === sources.chat_image ? (extension_settings.sd.model || '') : '');
-    const normalizedRefs = normalizeReferenceSettings(extension_settings.sd);
-    Object.assign(extension_settings.sd, normalizedRefs);
-    $('#sd_character_reference_enabled').prop('checked', normalizedRefs.character_reference_enabled);
-    $('#sd_character_reference_mode').val(normalizedRefs.character_reference_mode);
-    syncCharacterReferenceModeRowVisibility(normalizedRefs.character_reference_enabled);
-    $('#sd_img2img_enabled').prop('checked', normalizedRefs.img2img_enabled);
-    $('#sd_style_references_enabled').prop('checked', normalizedRefs.style_references_enabled);
-    if (!Array.isArray(extension_settings.sd.style_references)) {
-        extension_settings.sd.style_references = [];
+function formatSliderReadout(value, decimals = null) {
+    if (value === undefined || value === null || value === '') return '';
+    const num = Number(value);
+    if (!Number.isFinite(num)) return String(value);
+    return decimals === null ? String(num) : num.toFixed(decimals);
+}
+
+function applySettingsToUiInner({ preserveFocused = false } = {}) {
+    const sd = extension_settings.sd;
+    const focusOpts = { preserveFocused };
+
+    const valueBindings = [
+        ['#sd_source', sd.source],
+        ['#sd_prompt_prefix', sd.prompt_prefix],
+        ['#sd_negative_prompt', sd.negative_prompt],
+        ['#sd_auto_url', sd.auto_url],
+        ['#sd_auto_auth', sd.auto_auth],
+        ['#sd_sdcpp_url', sd.sdcpp_url],
+        ['#sd_vlad_url', sd.vlad_url],
+        ['#sd_vlad_auth', sd.vlad_auth],
+        ['#sd_drawthings_url', sd.drawthings_url],
+        ['#sd_drawthings_auth', sd.drawthings_auth],
+        ['#sd_openai_style', sd.openai_style],
+        ['#sd_openai_quality', sd.openai_quality],
+        ['#sd_openai_quality_gpt', sd.openai_quality_gpt],
+        ['#sd_openai_duration', sd.openai_duration],
+        ['#sd_comfy_type', sd.comfy_type],
+        ['#sd_comfy_url', sd.comfy_url],
+        ['#sd_comfy_prompt', sd.comfy_prompt],
+        ['#sd_comfy_runpod_url', sd.comfy_runpod_url],
+        ['#sd_seed', sd.seed],
+        ['#sd_stability_style_preset', sd.stability_style_preset],
+        ['#sd_huggingface_model_id', sd.huggingface_model_id],
+        ['#sd_google_api', sd.google_api],
+        ['#sd_google_duration', sd.google_duration],
+        ['#sd_novel_url', sd.novel_url || ''],
+        ['#sd_chat_image_url', sd.chat_image_url || ''],
+        ['#sd_chat_image_custom_model', sd.source === sources.chat_image ? (sd.model || '') : ''],
+    ];
+    for (const [selector, val] of valueBindings) {
+        setSdControlValue(selector, val, focusOpts);
     }
-    refreshSdConnectionProfileUi();
-    renderStyleReferencesList();
+
+    const sliderBindings = [
+        ['#sd_scale', '#sd_scale_value', sd.scale, 1],
+        ['#sd_steps', '#sd_steps_value', sd.steps, null],
+        ['#sd_width', '#sd_width_value', sd.width, null],
+        ['#sd_height', '#sd_height_value', sd.height, null],
+        ['#sd_hr_scale', '#sd_hr_scale_value', sd.hr_scale, 1],
+        ['#sd_denoising_strength', '#sd_denoising_strength_value', sd.denoising_strength, 2],
+        ['#sd_hr_second_pass_steps', '#sd_hr_second_pass_steps_value', sd.hr_second_pass_steps, null],
+        ['#sd_clip_skip', '#sd_clip_skip_value', sd.clip_skip, null],
+    ];
+    for (const [inputSel, readoutSel, rawVal, decimals] of sliderBindings) {
+        setSdControlValue(inputSel, rawVal, focusOpts);
+        setSdControlValue(readoutSel, formatSliderReadout(rawVal, decimals), focusOpts);
+    }
+
+    const checkboxBindings = [
+        ['#sd_novel_anlas_guard', sd.novel_anlas_guard],
+        ['#sd_novel_sm', sd.novel_sm],
+        ['#sd_novel_sm_dyn', sd.novel_sm_dyn],
+        ['#sd_novel_decrisper', sd.novel_decrisper],
+        ['#sd_novel_variety_boost', sd.novel_variety_boost],
+        ['#sd_pollinations_enhance', sd.pollinations_enhance],
+        ['#sd_horde', sd.horde],
+        ['#sd_horde_nsfw', sd.horde_nsfw],
+        ['#sd_horde_karras', sd.horde_karras],
+        ['#sd_horde_sanitize', sd.horde_sanitize],
+        ['#sd_restore_faces', sd.restore_faces],
+        ['#sd_enable_hr', sd.enable_hr],
+        ['#sd_adetailer_face', sd.adetailer_face],
+        ['#sd_refine_mode', sd.refine_mode],
+        ['#sd_multimodal_captioning', sd.multimodal_captioning],
+        ['#sd_interactive_mode', sd.interactive_mode],
+        ['#sd_snap', sd.snap],
+        ['#sd_minimal_prompt_processing', sd.minimal_prompt_processing],
+        ['#sd_free_extend', sd.free_extend],
+        ['#sd_wand_visible', sd.wand_visible],
+        ['#sd_command_visible', sd.command_visible],
+        ['#sd_interactive_visible', sd.interactive_visible],
+        ['#sd_tool_visible', sd.tool_visible],
+        ['#sd_function_tool', sd.function_tool],
+        ['#sd_bfl_upsampling', sd.bfl_upsampling],
+        ['#sd_google_enhance', sd.google_enhance],
+    ];
+    for (const [selector, checked] of checkboxBindings) {
+        setSdControlChecked(selector, checked, focusOpts);
+    }
+    $('#sd_novel_sm_dyn').prop('disabled', !sd.novel_sm);
+
+    const normalizedRefs = normalizeReferenceSettings(sd);
+    Object.assign(sd, normalizedRefs);
+    setSdControlChecked('#sd_character_reference_enabled', normalizedRefs.character_reference_enabled, focusOpts);
+    setSdControlValue('#sd_character_reference_mode', normalizedRefs.character_reference_mode, focusOpts);
+    syncCharacterReferenceModeRowVisibility(normalizedRefs.character_reference_enabled);
+    setSdControlChecked('#sd_img2img_enabled', normalizedRefs.img2img_enabled, focusOpts);
+    setSdControlChecked('#sd_style_references_enabled', normalizedRefs.style_references_enabled, focusOpts);
+    if (!Array.isArray(sd.style_references)) {
+        sd.style_references = [];
+    }
+    refreshSdConnectionProfileUi(focusOpts);
+    renderStyleReferencesList(focusOpts);
     renderReferenceConfigWarnings();
 
-    $('#sd_style').empty();
-    for (const style of extension_settings.sd.styles) {
-        const option = document.createElement('option');
-        option.value = style.name;
-        option.text = style.name;
-        option.selected = style.name === extension_settings.sd.style;
-        $('#sd_style').append(option);
+    const styleSelect = $('#sd_style');
+    if (styleSelect.length > 0 && !shouldSkipFocusedSdControl(styleSelect[0], preserveFocused)) {
+        styleSelect.empty();
+        const styles = Array.isArray(sd.styles) ? sd.styles : [];
+        for (const style of styles) {
+            const option = document.createElement('option');
+            option.value = style.name;
+            option.text = style.name;
+            option.selected = style.name === sd.style;
+            styleSelect.append(option);
+        }
     }
 
     const resolutionId = getClosestKnownResolution();
-    $('#sd_resolution').val(resolutionId);
+    setSdControlValue('#sd_resolution', resolutionId, focusOpts);
+    void adjustElementScrollHeight({ skipFocused: preserveFocused });
     sdModeSummary?.refresh();
 }
 
@@ -1669,15 +1746,18 @@ async function onChatChanged() {
     await adjustElementScrollHeight();
 }
 
-async function adjustElementScrollHeight() {
-    if (CSS.supports('field-sizing', 'content') || !$('.sd_settings').is(':visible')) {
+async function adjustElementScrollHeight({ skipFocused = false } = {}) {
+    if ((typeof CSS !== 'undefined' && CSS.supports?.('field-sizing', 'content')) || !$('.sd_settings').is(':visible')) {
         return;
     }
 
-    await resetScrollHeight($('#sd_prompt_prefix'));
-    await resetScrollHeight($('#sd_negative_prompt'));
-    await resetScrollHeight($('#sd_character_prompt'));
-    await resetScrollHeight($('#sd_character_negative_prompt'));
+    for (const selector of ['#sd_prompt_prefix', '#sd_negative_prompt', '#sd_character_prompt', '#sd_character_negative_prompt']) {
+        const el = $(selector);
+        if (el.length === 0 || shouldSkipFocusedSdControl(el[0], skipFocused)) {
+            continue;
+        }
+        await resetScrollHeight(el);
+    }
 }
 
 async function onCharacterPromptInput() {
@@ -7303,8 +7383,19 @@ export async function init() {
     ].forEach(event => {
         eventSource.on(event, () => {
             if (event === event_types.SETTINGS_UPDATED) {
-                $('#sd_interactive_mode').prop('checked', Boolean(extension_settings.sd?.interactive_mode));
-                $('#sd_function_tool').prop('checked', Boolean(extension_settings.sd?.function_tool));
+                const sd = extension_settings.sd || {};
+                const rawBucket = sd.generationPresets;
+                generationPresetState.bucket = rawBucket && typeof rawBucket === 'object'
+                    ? normalizeGenerationPresets(rawBucket, {
+                        currentConfig: pickGenerationConfig(sd),
+                        defaultName: t`Default`,
+                        now: 0,
+                    })
+                    : null;
+                applySettingsToUi({ preserveFocused: true });
+                toggleSourceControls({ preserveFocused: true });
+                refreshGenerationPresetOptions({ preserveFocused: true });
+                return;
             }
             sdModeSummary?.refresh();
         });

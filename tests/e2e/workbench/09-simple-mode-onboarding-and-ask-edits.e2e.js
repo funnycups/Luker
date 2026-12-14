@@ -121,7 +121,7 @@ test.describe('Workbench Simple mode, Quick Setup onboarding, and Ask proposals'
         expect(diskAfterDismiss.extension_settings?.orchestrator?.enabled).not.toBe(true);
         expect(diskAfterDismiss.extension_settings?.search_tools?.enabled).not.toBe(true);
         expect(diskAfterDismiss.extension_settings?.sd?.illustration?.enabled).not.toBe(true);
-        expect(diskAfterDismiss.extension_settings?.workbench).toBeUndefined();
+        expect(diskAfterDismiss.extension_settings?.workbench).toEqual({ uiMode: 'simple' });
 
         // First-run user defaults to Simple mode on initial boot.
         const win = await openWorkbench(page, { via: 'topbar' });
@@ -129,7 +129,8 @@ test.describe('Workbench Simple mode, Quick Setup onboarding, and Ask proposals'
         await expect(win.locator('.wb-sh-home')).toBeVisible();
         await closeWorkbench(page);
 
-        // Reload browser: Quick Setup must NOT re-open, and new user remains in Simple mode.
+        // Reload browser even after clearing localStorage: Quick Setup must NOT re-open, and persisted Simple mode remains intact.
+        await page.evaluate(() => window.localStorage.clear());
         await reloadAndAwaitOnboardingQueue(page, server.baseURL);
         await expect(page.locator('.lw-dialog.lw-onb-dialog')).toHaveCount(0);
         await expect(page.locator('.lw-dialog.so-dialog')).toHaveCount(0);
