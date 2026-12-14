@@ -15,6 +15,7 @@ import { createBehaviorSummary, summaryModelToLines } from '../../lens-shared/be
 import { button as lensButton } from '../../lens-shared/ui.js';
 import { createEmitter } from '../../lens-shared/settings-schema/core.js';
 import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
+import { onActivate } from '../../lens-shared/settings-schema/native.js';
 import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 import { buildTtsNarrationSummary, buildTtsNpcAttributionSummary } from './behavior-summary-models.js';
 
@@ -271,7 +272,7 @@ export function createTtsSettingsUi(deps) {
                     btn.setAttribute('role', 'button');
                     btn.tabIndex = 0;
                     btn.textContent = text;
-                    btn.addEventListener('click', () => run());
+                    onActivate(btn, () => run());
                     return btn;
                 };
                 actions.append(
@@ -308,6 +309,7 @@ export function createTtsSettingsUi(deps) {
                 if (!s.enabled) return translate('Off');
                 return [s.currentProvider, statusText && !statusOk ? statusText : ''].filter(Boolean).join(' · ');
             },
+            statusTone: (s) => (s.enabled && statusText && !statusOk ? 'error' : ''),
             groups: [
                 {
                     id: 'basic',
@@ -327,11 +329,45 @@ export function createTtsSettingsUi(deps) {
                             label: T('Select TTS Provider'),
                             options: () => deps.providerNames().map(name => ({ value: name, label: name })),
                             describe: () => statusText,
+                            describeTone: () => (statusText && !statusOk ? 'error' : ''),
                         },
                         providerField(),
                         { key: 'auto_generation', type: 'toggle', label: T('Auto Generation') },
                         { key: 'narrate_user', type: 'toggle', label: T('Narrate user messages') },
-                        { key: 'playback_rate', type: 'slider', label: T('Audio Playback Speed'), min: 0, max: 3, step: 0.05, visibleWhen: s => s.currentProvider !== 'System' },
+                        {
+                            key: 'playback_rate',
+                            type: 'slider',
+                            label: T('Audio Playback Speed'),
+                            min: 0,
+                            max: 3,
+                            step: 0.05,
+                            liveCommit: true,
+                            formatDisplay: (v) => Number(v).toFixed(2),
+                            visibleWhen: s => s.currentProvider !== 'System',
+                        },
+                    ],
+                },
+                {
+                    id: 'voicemap',
+                    title: T('Voice map'),
+                    simple: true,
+                    help: T('Assign a voice to each name. Names the AI discovers while attributing quoted dialogue are added here automatically.'),
+                    fields: [
+                        {
+                            type: 'custom',
+                            mount(host, { renderer }) {
+                                const hint = document.createElement('p');
+                                hint.className = renderer === 'workbench' ? 'lss-voicemap-hint' : 'tts_voicemap_hint';
+                                hint.textContent = translate('Assign a voice to each name. Names the AI discovers while attributing quoted dialogue are added here automatically.');
+                                host.append(hint);
+                                return { destroy: () => hint.remove() };
+                            },
+                        },
+                        {
+                            type: 'button',
+                            label: T('Manage voices'),
+                            run: () => deps.onManageVoices(),
+                        },
                     ],
                 },
                 {
@@ -360,7 +396,12 @@ export function createTtsSettingsUi(deps) {
                             label: T('Regex Pattern'),
                             placeholder: '/[^a-zA-Z0-9\\s.,!?;:\'"()]+/g',
                             visibleWhen: s => Boolean(s.apply_regex),
+                            validateInput: (raw) => {
+                                const pattern = String(raw ?? '');
+                                return pattern && !regexFromString(pattern) ? translate('Invalid regex pattern.') : '';
+                            },
                             describe: s => (regexInvalid(s) ? translate('Invalid regex pattern.') : ''),
+                            describeTone: s => (regexInvalid(s) ? 'error' : ''),
                         },
                     ],
                 },

@@ -362,11 +362,25 @@ function viewOptions() {
 const isRag = (s) => s.recallMethod === 'rag';
 const hasCharacter = () => Boolean(advancedInfo().hasAvatar);
 
+const ENUM_VALUE_LABELS = Object.freeze({
+    extractMode: Object.freeze({
+        oneshot: 'One-shot (full graph input)',
+        crawl: 'Crawl (LLM-explored local slice)',
+    }),
+});
+
 function advancedField(def) {
     const base = { key: def.key, label: T(def.label), help: T(def.summary) };
     if (def.kind === 'int') return { ...base, type: 'number', min: def.min, max: def.max, step: 1 };
     if (def.kind === 'bool') return { ...base, type: 'toggle' };
-    if (def.kind === 'enum') return { ...base, type: 'select', options: def.values.map(v => ({ value: v, label: v })) };
+    if (def.kind === 'enum') {
+        const labels = ENUM_VALUE_LABELS[def.key] || {};
+        return {
+            ...base,
+            type: 'select',
+            options: def.values.map(v => ({ value: v, label: labels[v] ? T(labels[v]) : v })),
+        };
+    }
     return { ...base, type: 'textarea', rows: 6 };
 }
 
@@ -593,7 +607,14 @@ export const MEMORY_SETTINGS_DEF = Object.freeze({
             id: 'prompts',
             title: T('Prompts'),
             collapsed: true,
-            fields: PROMPT_FIELDS.map(advancedField),
+            fields: PROMPT_FIELDS.flatMap(def => [
+                advancedField(def),
+                {
+                    type: 'button',
+                    label: T('Reset to default'),
+                    run: ({ store }) => store.set(def.key, def.defaultValue),
+                },
+            ]),
         },
         {
             id: 'runtime',

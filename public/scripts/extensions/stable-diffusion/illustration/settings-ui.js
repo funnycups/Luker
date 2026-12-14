@@ -16,6 +16,7 @@ import { createBehaviorSummary, createExternalFieldFocuser, summaryModelToLines 
 import { button as lensButton } from '../../../lens-shared/ui.js';
 import { createEmitter } from '../../../lens-shared/settings-schema/core.js';
 import { mountExtensionSettings } from '../../../lens-shared/settings-schema/index.js';
+import { onActivate } from '../../../lens-shared/settings-schema/native.js';
 import { openWorkspaceInPopup } from '../../../lens-shared/workspace-popup.js';
 import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 import { saveSettingsChecked } from '../../../lens-shared/model/patch.js';
@@ -222,6 +223,7 @@ export async function initSettingsUi({
                 types.PRESET_CHANGED,
                 types.PRESET_RENAMED,
                 types.PRESET_DELETED,
+                types.PRESET_GROUPS_CHANGED,
                 types.OAI_PRESET_CHANGED_AFTER,
                 types.CONNECTION_PROFILE_CREATED,
                 types.CONNECTION_PROFILE_UPDATED,
@@ -357,7 +359,7 @@ export async function initSettingsUi({
                         node.setAttribute('role', 'button');
                         node.tabIndex = 0;
                         node.textContent = translate(fallback, key);
-                        node.addEventListener('click', () => {
+                        onActivate(node, () => {
                             if (!node.classList.contains('disabled')) void run();
                         });
                     }
@@ -369,6 +371,10 @@ export async function initSettingsUi({
                     for (const { node, isDisabled } of buttons) {
                         const disabled = busy || isDisabled();
                         node.classList.toggle('disabled', disabled);
+                        if (node.getAttribute('role') === 'button') {
+                            node.setAttribute('aria-disabled', String(disabled));
+                            node.tabIndex = disabled ? -1 : 0;
+                        }
                         if ('disabled' in node) node.disabled = disabled;
                     }
                 };
@@ -639,7 +645,7 @@ export async function initSettingsUi({
                 label: () => translate('Image Studio', 'sd_illustration_open_studio'),
                 icon: 'wand-magic-sparkles',
                 workspace: 'sd',
-                open: { subview: 'studio' },
+                open: { subview: 'studio', chrome: 'focused' },
                 run: openStudio,
             },
             {

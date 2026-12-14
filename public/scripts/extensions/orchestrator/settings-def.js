@@ -8,11 +8,29 @@
 import { createObjectStore } from '../../lens-shared/settings-schema/core.js';
 import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
 import { openWorkspaceInPopup } from '../../lens-shared/workspace-popup.js';
-import { ORCH_EXECUTION_MODES } from './defaults.js';
+import {
+    DEFAULT_CAPSULE_CUSTOM_INSTRUCTION,
+    DEFAULT_SINGLE_AGENT_SYSTEM_PROMPT,
+    DEFAULT_SINGLE_AGENT_USER_PROMPT_TEMPLATE,
+    ORCH_EXECUTION_MODES,
+    getDefaultRequestSystemPrompt,
+} from './defaults.js';
+import {
+    getCharacterActivePresetId,
+    getCharacterIndexByAvatar,
+    getRuntimePresetScope,
+} from './character-overrides.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { modeInfo } from './lens/i18n.js';
 import { createOrchWorkspace } from './lens/index.js';
 import { ORCH_PRESET_MODES } from './preset-modes.js';
+import {
+    getActivePreset,
+    getActivePresetId,
+    getPreset,
+    listPresets,
+    setActivePresetId,
+} from './preset-library.js';
 import { syncOrchestratorMemoryHandoff } from './memory-handoff.js';
 import {
     ORCHESTRATOR_QUICK_TIERS,
@@ -22,6 +40,7 @@ import {
 import { ORCHESTRATOR_BACKUP_HOOK, ORCHESTRATOR_PRESET_PACK_HOOK } from './workbench-hooks.js';
 import { notifyOrchSettingsChanged, subscribeOrchSettings } from './settings-events.js';
 import { invalidateSkillInventory } from './skill-resolution.js';
+import { getCurrentAvatar } from './snapshot-cache.js';
 
 const ORCH_AI_SLOTS = Object.freeze([
     {
@@ -51,10 +70,140 @@ const objectStore = createObjectStore({
     save: () => ctx()?.saveSettingsDebounced?.(),
 });
 
+const PRESET_MODE_SET = new Set(ORCH_PRESET_MODES);
+
+function activeAvatar(c = ctx()) {
+    if (!c || c.groupId) return '';
+    return String(getCurrentAvatar(c) || '').trim();
+}
+
+function presetDisplayName(name) {
+    const value = String(name || '').trim();
+    const match = /^Default\b\s*(.*)$/i.exec(value);
+    if (!match) return value;
+    const rest = match[1];
+    if (!rest) return i18n('Default profile');
+    const inner = /^\((.*)\)$/.exec(rest);
+    return inner ? i18nFormat('Default profile (${0})', inner[1]) : i18nFormat('Default profile ${0}', rest);
+}
+
+function parseActivePresetPath(path) {
+    const prefix = 'activePresetIds.';
+    if (!String(path || '').startsWith(prefix)) return '';
+    const mode = String(path).slice(prefix.length);
+    return PRESET_MODE_SET.has(mode) ? mode : '';
+}
+
+function parseScopedPresetValue(raw) {
+    const str = String(raw ?? '');
+    if (str.startsWith('character:')) {
+        return { scope: 'character', presetId: str.slice('character:'.length) };
+    }
+    if (str.startsWith('global:')) {
+        return { scope: 'global', presetId: str.slice('global:'.length) };
+    }
+    return { scope: 'global', presetId: str };
+}
+
+async function persistCardActivePresetSlot(c, avatar, mode, presetId) {
+    const charIndex = getCharacterIndexByAvatar(c, avatar);
+    if (charIndex < 0) return false;
+    const api = c?.getExtensionApi?.(MODULE_NAME);
+    const applySlot = (current) => {
+        const next = current && typeof current === 'object' ? structuredClone(current) : {};
+        next.activePresetIds = { ...(next.activePresetIds || {}), [mode]: presetId };
+        return next;
+    };
+    if (typeof api?.persistOrchestratorCharacterExtension === 'function') {
+        return api.persistOrchestratorCharacterExtension(c, charIndex, applySlot);
+    }
+    if (typeof c?.writeExtensionField !== 'function') {
+        return true;
+    }
+    const char = c.characters?.[charIndex];
+    const current = char?.data?.extensions?.[MODULE_NAME];
+    const ok = await c.writeExtensionField(charIndex, MODULE_NAME, applySlot(current));
+    return ok !== false;
+}
+
+function readActivePresetOptionValue(mode) {
+    const root = settingsRoot();
+    if (!root) return '';
+    const c = ctx();
+    getActivePreset(root, mode, { scope: 'global', context: c });
+    const avatar = activeAvatar(c);
+    if (avatar) {
+        const runtimeScope = getRuntimePresetScope(c, avatar, mode);
+        const cardEntries = listPresets(root, mode, { scope: 'character', context: c, avatar });
+        if (cardEntries.length > 0) {
+            if (runtimeScope === 'character') {
+                const cardId = getCharacterActivePresetId(c, avatar, mode);
+                if (cardId) return `character:${cardId}`;
+            }
+            const globalId = getActivePresetId(root, mode, { scope: 'global', context: c });
+            return globalId ? `global:${globalId}` : '';
+        }
+    }
+    return getActivePresetId(root, mode, { scope: 'global', context: c });
+}
+
 /** The store the orchestrator hands to its settings declaration. */
 export const orchestratorSettingsStore = Object.freeze({
-    get: (path) => objectStore.get(path),
+    get: (path) => {
+        const presetMode = parseActivePresetPath(path);
+        if (presetMode) return readActivePresetOptionValue(presetMode);
+        return objectStore.get(path);
+    },
     async set(path, value) {
+        const presetMode = parseActivePresetPath(path);
+        if (presetMode) {
+            const root = settingsRoot();
+            if (!root) return;
+            const c = ctx();
+            getActivePreset(root, presetMode, { scope: 'global', context: c });
+            const avatar = activeAvatar(c);
+            const { scope, presetId } = parseScopedPresetValue(value);
+            if (scope === 'character') {
+                if (!avatar || !getPreset(root, presetMode, 'character', presetId, { context: c, avatar })) {
+                    throw new Error(i18n('Preset no longer exists — refreshing the list.'));
+                }
+                const prevCardId = getCharacterActivePresetId(c, avatar, presetMode);
+                if (!setActivePresetId(root, presetMode, 'character', presetId, { context: c, avatar })) {
+                    throw new Error(i18n('Preset no longer exists — refreshing the list.'));
+                }
+                const persisted = await persistCardActivePresetSlot(c, avatar, presetMode, presetId);
+                if (!persisted) {
+                    setActivePresetId(root, presetMode, 'character', prevCardId, { context: c, avatar });
+                    throw new Error(i18n('Failed to persist character override.'));
+                }
+                notifyOrchSettingsChanged();
+                return;
+            }
+            if (!getPreset(root, presetMode, 'global', presetId, { context: c })) {
+                throw new Error(i18n('Preset no longer exists — refreshing the list.'));
+            }
+            const prevCardId = avatar ? getCharacterActivePresetId(c, avatar, presetMode) : '';
+            const prevGlobalId = getActivePresetId(root, presetMode, { scope: 'global', context: c });
+            if (prevCardId) {
+                setActivePresetId(root, presetMode, 'character', '', { context: c, avatar });
+            }
+            if (!setActivePresetId(root, presetMode, 'global', presetId, { context: c })) {
+                if (prevCardId) setActivePresetId(root, presetMode, 'character', prevCardId, { context: c, avatar });
+                throw new Error(i18n('Preset no longer exists — refreshing the list.'));
+            }
+            if (prevCardId) {
+                const persisted = await persistCardActivePresetSlot(c, avatar, presetMode, '');
+                if (!persisted) {
+                    setActivePresetId(root, presetMode, 'character', prevCardId, { context: c, avatar });
+                    setActivePresetId(root, presetMode, 'global', prevGlobalId, { context: c });
+                    throw new Error(i18n('Failed to persist character override.'));
+                }
+            }
+            c?.saveSettingsDebounced?.();
+            notifyOrchSettingsChanged();
+            return;
+        }
+
         const root = settingsRoot();
         const hadEnabled = Boolean(root && Object.hasOwn(root, 'enabled'));
         const prevEnabled = root?.enabled;
@@ -95,21 +244,49 @@ export const orchestratorSettingsStore = Object.freeze({
     subscribe(listener) {
         const off = subscribeOrchSettings(listener);
         const c = ctx();
-        const evt = c?.eventTypes?.SETTINGS_UPDATED;
-        if (evt) c.eventSource?.on?.(evt, listener);
+        const events = [
+            c?.eventTypes?.SETTINGS_UPDATED,
+            c?.eventTypes?.CHAT_CHANGED,
+            c?.eventTypes?.CHARACTER_EDITED,
+            c?.eventTypes?.CHARACTER_REPLACED,
+        ].filter(Boolean);
+        for (const evt of events) c?.eventSource?.on?.(evt, listener);
         return () => {
             off();
-            if (evt) c.eventSource?.removeListener?.(evt, listener);
+            for (const evt of events) c?.eventSource?.removeListener?.(evt, listener);
         };
     },
 });
 
 function presetOptions(mode) {
-    const lib = settingsRoot()?.presetLibraries?.[mode];
-    const entries = isObj(lib) ? Object.entries(lib) : [];
-    return entries
-        .filter(([, entry]) => isObj(entry))
-        .map(([id, entry]) => ({ value: id, label: String(entry.name || id) }));
+    const root = settingsRoot();
+    if (!root) return [];
+    const c = ctx();
+    getActivePreset(root, mode, { scope: 'global', context: c });
+    const globalEntries = listPresets(root, mode, { scope: 'global', context: c });
+    const avatar = activeAvatar(c);
+    if (avatar) {
+        getRuntimePresetScope(c, avatar, mode);
+        const cardEntries = listPresets(root, mode, { scope: 'character', context: c, avatar });
+        if (cardEntries.length > 0) {
+            const cardPrefix = i18n('This character');
+            const globalPrefix = i18n('General');
+            return [
+                ...cardEntries.map(p => ({
+                    value: `character:${p.id}`,
+                    label: `${cardPrefix} · ${presetDisplayName(p.name || p.id)}`,
+                })),
+                ...globalEntries.map(p => ({
+                    value: `global:${p.id}`,
+                    label: `${globalPrefix} · ${presetDisplayName(p.name || p.id)}`,
+                })),
+            ];
+        }
+    }
+    return globalEntries.map(p => ({
+        value: p.id,
+        label: presetDisplayName(p.name || p.id),
+    }));
 }
 
 function capsulePositions() {
@@ -185,7 +362,12 @@ export const ORCHESTRATOR_SETTINGS_DEF = Object.freeze({
             title: T('Background models'),
             fields: [
                 { key: 'llmNodeApiPresetName', type: 'connection-profile', label: T('Sub-agent API preset (Connection profile)'), emptyLabel: () => i18n('Follow Background Helper API') },
-                { key: 'llmNodePresetName', type: 'preset-ref', label: T('Sub-agent preset'), builtin: 'agent-director' },
+                {
+                    key: 'llmNodePresetName',
+                    type: 'preset-ref',
+                    label: T('Sub-agent preset'),
+                    builtin: (s) => (String(s.executionMode || 'loop') === 'director' ? 'agent-director' : 'plugin-only'),
+                },
                 { key: 'requestApiPresetName', type: 'connection-profile', label: T('Assistant API preset (Connection profile)'), emptyLabel: () => i18n('Follow Background Helper API') },
                 { key: 'requestLlmPresetName', type: 'preset-ref', label: T('Assistant preset'), builtin: 'plugin-only' },
             ],
@@ -194,12 +376,14 @@ export const ORCHESTRATOR_SETTINGS_DEF = Object.freeze({
             id: 'capsule',
             title: T('Guidance injection'),
             collapsed: true,
+            visibleWhen: (s) => String(s.executionMode || 'loop') !== 'director',
             help: T('Where the orchestration result (the guidance capsule) is inserted into the main prompt.'),
             fields: [
                 { key: 'capsuleInjectPosition', type: 'select', label: T('Injection position'), options: capsulePositions },
                 { key: 'capsuleInjectDepth', type: 'number', label: T('Injection depth'), min: 0, max: 10000, visibleWhen: atDepth },
                 { key: 'capsuleInjectRole', type: 'select', label: T('Injection role'), options: capsuleRoles, visibleWhen: atDepth },
                 { key: 'capsuleCustomInstruction', type: 'textarea', rows: 5, label: T('Guidance instruction') },
+                { type: 'button', label: T('Reset to default'), run: ({ store }) => store.set('capsuleCustomInstruction', DEFAULT_CAPSULE_CUSTOM_INSTRUCTION) },
             ],
         },
         {
@@ -213,8 +397,11 @@ export const ORCHESTRATOR_SETTINGS_DEF = Object.freeze({
                 { key: 'toolCallRetryMax', type: 'number', label: T('Tool-call retries'), min: 0 },
                 { key: 'rpmLimit', type: 'number', label: T('RPM limit (0 = unlimited)'), min: 0 },
                 { key: 'singleAgentSystemPrompt', type: 'textarea', rows: 6, label: T('Single assistant system prompt'), visibleWhen: s => s.executionMode === 'single' },
+                { type: 'button', label: T('Reset to default'), visibleWhen: s => s.executionMode === 'single', run: ({ store }) => store.set('singleAgentSystemPrompt', DEFAULT_SINGLE_AGENT_SYSTEM_PROMPT) },
                 { key: 'singleAgentUserPromptTemplate', type: 'textarea', rows: 4, label: T('Single assistant user prompt template'), visibleWhen: s => s.executionMode === 'single' },
+                { type: 'button', label: T('Reset to default'), visibleWhen: s => s.executionMode === 'single', run: ({ store }) => store.set('singleAgentUserPromptTemplate', DEFAULT_SINGLE_AGENT_USER_PROMPT_TEMPLATE) },
                 { key: 'requestSystemPrompt', type: 'textarea', rows: 6, label: T('Assistant system prompt') },
+                { type: 'button', label: T('Reset to default'), run: ({ store }) => store.set('requestSystemPrompt', getDefaultRequestSystemPrompt()) },
             ],
         },
     ],

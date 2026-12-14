@@ -13,7 +13,7 @@ import {
     defaultSettings,
 } from './defaults.js';
 import { i18n, i18nFormat } from './i18n.js';
-import { summaryModelToLines } from '../../lens-shared/behavior-summary.js';
+import { createBehaviorSummary, summaryModelToLines } from '../../lens-shared/behavior-summary.js';
 import { createEmitter } from '../../lens-shared/settings-schema/core.js';
 import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
 import { getOpenAIPresetNames as getSharedOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
@@ -201,9 +201,22 @@ const store = Object.freeze({
     subscribe: (listener) => emitter.subscribe(listener),
 });
 
-function summaryText() {
+function resolveSchemaFieldTarget(schemaKey, scopeEl) {
+    if (!scopeEl || !schemaKey) return [];
+    const escaped = typeof globalThis.CSS?.escape === 'function'
+        ? globalThis.CSS.escape(schemaKey)
+        : schemaKey.replace(/["\\]/g, '\\$&');
+    const rows = scopeEl.querySelectorAll(`[data-field-key="${escaped}"]`);
+    return Array.from(rows).map((row) => {
+        const control = row.querySelector('input:not([type="hidden"]), select, textarea, [role="switch"], button, [tabindex]:not([tabindex="-1"])') || row;
+        const highlight = row.querySelector('.checkbox_label') || row;
+        return { control, highlight };
+    });
+}
+
+function buildSummaryModel() {
     const settings = ensureSettings();
-    return summaryModelToLines(buildCpaSummaryModel({
+    return buildCpaSummaryModel({
         iterBaseSystemPrompt: settings.iterBaseSystemPrompt,
         iterModePromptOrchestratorOptimize: settings.iterModePromptOrchestratorOptimize,
         iterModePromptJailbreakOnly: settings.iterModePromptJailbreakOnly,
@@ -213,7 +226,46 @@ function summaryText() {
             iterModePromptJailbreakOnly: defaultSettings.iterModePromptJailbreakOnly,
         },
         i18n,
-    })).join('\n\n');
+    });
+}
+
+function summaryText() {
+    return summaryModelToLines(buildSummaryModel()).join('\n\n');
+}
+
+function behaviorSummaryField() {
+    return {
+        type: 'custom',
+        mount(host) {
+            let boundScope = null;
+            const summaryCard = createBehaviorSummary({
+                id: 'cpa-settings-summary',
+                ariaLabel: i18n('Completion Preset Assistant behavior summary'),
+                resolveField: (fieldKey, scopeEl) => resolveSchemaFieldTarget(fieldKey, scopeEl),
+                build: buildSummaryModel,
+            });
+            host.append(summaryCard.el);
+            const syncScope = () => {
+                const nextScope = host.closest('[data-settings-id]') || host.parentElement;
+                if (nextScope && nextScope !== boundScope) {
+                    boundScope = nextScope;
+                    summaryCard.bindScope(nextScope);
+                }
+            };
+            syncScope();
+            return {
+                update() {
+                    syncScope();
+                    summaryCard.update();
+                },
+                destroy() {
+                    boundScope = null;
+                    summaryCard.destroy();
+                    summaryCard.el.remove();
+                },
+            };
+        },
+    };
 }
 
 function buildDef() {
@@ -241,6 +293,11 @@ function buildDef() {
             return n ? i18nFormat('${0} custom prompts', n) : i18n('Default prompts');
         },
         groups: [
+            {
+                id: 'summary',
+                title: T('Prompts & AI'),
+                fields: [behaviorSummaryField()],
+            },
             {
                 id: 'prompts',
                 title: T('Advanced prompts'),

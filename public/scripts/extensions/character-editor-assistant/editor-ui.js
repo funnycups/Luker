@@ -11,7 +11,7 @@ import { BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
 import { getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
-import { summaryModelToLines } from '../../lens-shared/behavior-summary.js';
+import { createBehaviorSummary, summaryModelToLines } from '../../lens-shared/behavior-summary.js';
 import { createEmitter } from '../../lens-shared/settings-schema/core.js';
 import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
 import { buildCeaSummaryModel } from './behavior-summary-model.js';
@@ -20,6 +20,19 @@ import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 const SETTINGS_ID = 'character-editor-assistant';
 const TEXT_KEYS = new Set(['requestApiPresetName', 'requestLlmPresetName']);
 const PROMPT_KEYS = new Set(['editorIterationSystemPrompt', 'cardAppStudioSystemPrompt']);
+
+function resolveSchemaFieldTarget(schemaKey, scopeEl) {
+    if (!scopeEl || !schemaKey) return [];
+    const escaped = typeof globalThis.CSS?.escape === 'function'
+        ? globalThis.CSS.escape(schemaKey)
+        : schemaKey.replace(/["\\]/g, '\\$&');
+    const rows = scopeEl.querySelectorAll(`[data-field-key="${escaped}"]`);
+    return Array.from(rows).map((row) => {
+        const control = row.querySelector('input:not([type="hidden"]), select, textarea, [role="switch"], button, [tabindex]:not([tabindex="-1"])') || row;
+        const highlight = row.querySelector('.checkbox_label') || row;
+        return { control, highlight };
+    });
+}
 
 export function createCharacterEditorUi(deps) {
     const {
@@ -71,13 +84,49 @@ export function createCharacterEditorUi(deps) {
         },
     });
 
-    const summary = () => summaryModelToLines(buildCeaSummaryModel({
+    const buildSummaryModel = () => buildCeaSummaryModel({
         requestApiPresetName: store.get('requestApiPresetName'),
         requestLlmPresetName: store.get('requestLlmPresetName'),
         presets: getOpenAIPresetNames(getContext()),
         toolCallRetryMax: store.get('toolCallRetryMax'),
         i18n,
-    })).join('\n\n');
+    });
+    const summary = () => summaryModelToLines(buildSummaryModel()).join('\n\n');
+
+    function behaviorSummaryField() {
+        return {
+            type: 'custom',
+            mount(host) {
+                let boundScope = null;
+                const summaryCard = createBehaviorSummary({
+                    id: 'cea-settings-summary',
+                    ariaLabel: i18n('Character Editor Assistant behavior summary'),
+                    resolveField: (fieldKey, scopeEl) => resolveSchemaFieldTarget(fieldKey, scopeEl),
+                    build: buildSummaryModel,
+                });
+                host.append(summaryCard.el);
+                const syncScope = () => {
+                    const nextScope = host.closest('[data-settings-id]') || host.parentElement;
+                    if (nextScope && nextScope !== boundScope) {
+                        boundScope = nextScope;
+                        summaryCard.bindScope(nextScope);
+                    }
+                };
+                syncScope();
+                return {
+                    update() {
+                        syncScope();
+                        summaryCard.update();
+                    },
+                    destroy() {
+                        boundScope = null;
+                        summaryCard.destroy();
+                        summaryCard.el.remove();
+                    },
+                };
+            },
+        };
+    }
 
     async function openCardAppStudio() {
         const charId = getContext().getExtensionApi?.('card-app')?.getCharId?.();
@@ -119,6 +168,7 @@ export function createCharacterEditorUi(deps) {
                     title: T('Iteration AI'),
                     help: summary,
                     fields: [
+                        behaviorSummaryField(),
                         { key: 'requestApiPresetName', type: 'connection-profile', label: T('Iteration AI API preset (Connection profile)'), emptyLabel: T('(Current API config)') },
                         { key: 'requestLlmPresetName', type: 'preset-ref', label: T('Iteration AI prompt preset (params + prompt)'), builtin: 'plugin-only' },
                         {
