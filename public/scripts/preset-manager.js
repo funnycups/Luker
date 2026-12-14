@@ -1220,6 +1220,9 @@ class PresetManager {
         }
 
         this.rebuildSelectWithGroups();
+        if (!select && event_types.PRESET_GROUPS_CHANGED) {
+            void eventSource.emit(event_types.PRESET_GROUPS_CHANGED, { apiId: this.apiId, name });
+        }
     }
 
     /**
