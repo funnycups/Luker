@@ -2,12 +2,14 @@ import { afterEach, describe, expect, test } from '@jest/globals';
 import { execFileSync } from 'node:child_process';
 import http from 'node:http';
 import { PassThrough } from 'node:stream';
+import WebSocket from 'ws';
 
 import {
     createListenerRecovery,
     installHostWakeupListener,
     isTcpListenerReachable,
 } from '../src/listener-recovery.js';
+import { createDeliveryServer } from '../src/ws-delivery.js';
 
 describe('listener-recovery', () => {
     /** @type {import('http').Server[]} */
@@ -192,5 +194,101 @@ describe('listener-recovery', () => {
         stream.write('resume\n');
         await new Promise((r) => setTimeout(r, 20));
         expect(totalCalls).toBe(2);
+    });
+
+    test('createDeliveryServer self-heals defunct listener on ENOTCONN without host wakeup and ignores routine client closes', async () => {
+        const httpServer = http.createServer((_req, res) => {
+            res.writeHead(200, { 'Content-Type': 'text/plain' });
+            res.end('alive');
+        });
+        servers.push(httpServer);
+
+        /** @type {Set<import('net').Socket>} */
+        const serverUpgradeSockets = new Set();
+        httpServer.on('upgrade', (_req, socket) => {
+            serverUpgradeSockets.add(socket);
+            socket.once('close', () => serverUpgradeSockets.delete(socket));
+        });
+
+        await new Promise((resolve, reject) => {
+            httpServer.once('error', reject);
+            httpServer.listen({ host: '127.0.0.1', port: 0, ipv6Only: true }, resolve);
+        });
+        const addr = httpServer.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+        const recovery = createListenerRecovery();
+        recovery.register({ server: httpServer, host: '127.0.0.1', port, ipv6Only: true });
+
+        let shutdownHookCalls = 0;
+        const delivery = createDeliveryServer({
+            httpServer,
+            verifyTicket: (ticket) => (ticket === 'valid' ? { user_handle: 'default-user' } : null),
+            onKernelSocketShutdown: async () => {
+                shutdownHookCalls += 1;
+                await recovery.ensureListening();
+            },
+        });
+
+        const connectClient = () => new Promise((resolve, reject) => {
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ws-delivery`, ['luker-ws-ticket.valid']);
+            ws.once('open', () => resolve(ws));
+            ws.once('error', reject);
+        });
+
+        try {
+            // Routine client disconnect must NOT invoke onKernelSocketShutdown.
+            const transientWs = await connectClient();
+            await new Promise((resolve) => {
+                transientWs.once('close', resolve);
+                transientWs.close();
+            });
+            await new Promise((r) => setTimeout(r, 20));
+            expect(shutdownHookCalls).toBe(0);
+
+            // Live WebSocket open when kernel shuts down process sockets.
+            const activeWs = await connectClient();
+            activeWs.on('error', () => {});
+
+            if (process.platform === 'darwin') {
+                execFileSync('python3', [
+                    '-c',
+                    `import ctypes, sys; libc = ctypes.CDLL('/usr/lib/system/libsystem_kernel.dylib', use_errno=True); rc = libc.pid_shutdown_sockets(${process.pid}, 2); sys.exit(0 if rc == 0 else 1)`,
+                ]);
+            } else {
+                httpServer.closeAllConnections?.();
+                httpServer.close();
+                for (const sock of serverUpgradeSockets) {
+                    sock.emit('error', Object.assign(new Error('read ENOTCONN'), { code: 'ENOTCONN' }));
+                }
+            }
+
+            // Wait briefly for the ENOTCONN handler to finish rebinding in place
+            // WITHOUT any external call to recovery.ensureListening().
+            const deadline = Date.now() + 1000;
+            while (Date.now() < deadline && shutdownHookCalls === 0) {
+                await new Promise((r) => setTimeout(r, 15));
+            }
+            await new Promise((r) => setTimeout(r, 25));
+
+            expect(shutdownHookCalls).toBeGreaterThanOrEqual(1);
+            expect(await isTcpListenerReachable({ host: '127.0.0.1', port })).toBe(true);
+
+            const resp = await fetch(`http://127.0.0.1:${port}/`);
+            expect(resp.status).toBe(200);
+            expect(await resp.text()).toBe('alive');
+
+            const postRecoveryWs = await connectClient();
+            await new Promise((resolve) => {
+                postRecoveryWs.once('close', resolve);
+                postRecoveryWs.close();
+            });
+            activeWs.terminate();
+        } finally {
+            for (const sock of serverUpgradeSockets) {
+                sock.destroy();
+            }
+            await delivery.close();
+        }
     });
 });

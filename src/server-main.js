@@ -788,11 +788,13 @@ async function preSetupTasks() {
 async function postSetupTasks(result, serverStartup) {
     startSyncService().catch(error => console.error('[sync] scheduler start failed', error));
 
+    const recoverServerListeners = async () => {
+        await serverStartup.ensureListening();
+        await managedLanListener.ensureListening();
+    };
+
     installHostWakeupListener({
-        onResume: async () => {
-            await serverStartup.ensureListening();
-            await managedLanListener.ensureListening();
-        },
+        onResume: recoverServerListeners,
     });
 
     // Mount the WS delivery layer. Every /api/ws-delivery upgrade must
@@ -804,7 +806,11 @@ async function postSetupTasks(result, serverStartup) {
     // is trusted the moment the upgrade completes.
     if (result.servers && result.servers.length > 0) {
         for (const server of result.servers) {
-            createDeliveryServer({ httpServer: server, verifyTicket: verifyWsTicket });
+            createDeliveryServer({
+                httpServer: server,
+                verifyTicket: verifyWsTicket,
+                onKernelSocketShutdown: recoverServerListeners,
+            });
         }
     }
 
