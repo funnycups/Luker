@@ -23,6 +23,11 @@ int luker_node_stop(void);
 /// Whether the Node event loop thread is still running.
 bool luker_node_is_running(void);
 
+/// Signals the embedded Node.js runtime over a non-socket wakeup pipe that the
+/// host app resumed from background suspension so Node can probe and rebind any
+/// listeners closed by XNU `pid_shutdown_sockets`.
+bool luker_node_notify_resume(void);
+
 #ifdef __cplusplus
 }
 #endif

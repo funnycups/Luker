@@ -195,6 +195,14 @@ final class LukerRuntimeManager {
         started = false
     }
 
+    @discardableResult
+    func notifyHostDidResume() -> Bool {
+        guard !LukerBuildFlavor.isLite, usesLocalRuntime else {
+            return false
+        }
+        return luker_node_notify_resume()
+    }
+
     // MARK: - Runtime installation
 
     /// Mirrors ServerPluginRuntime.prepare: the runtime root carries a

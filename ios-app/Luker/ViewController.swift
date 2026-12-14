@@ -81,6 +81,18 @@ final class ViewController: UIViewController {
     private var viewportSyncWorkItem: DispatchWorkItem?
     private var lastSyncedViewportSignature = ""
     private var needsReloadAfterBackgroundTermination = false
+    private var needsForegroundRuntimeCheck = false
+    private lazy var foregroundRecovery = LukerForegroundRecovery(
+        notifyHostDidResume: { [weak self] in
+            self?.runtime.notifyHostDidResume() ?? false
+        },
+        isServerReady: { [weak self] in
+            self?.runtime.isServerReady() ?? false
+        },
+        isNodeRunning: { [weak self] in
+            self?.runtime.isNodeRunning ?? false
+        }
+    )
     #if DEBUG
     private var didHandleLaunchEndpointArgument = false
     #endif
@@ -142,6 +154,7 @@ final class ViewController: UIViewController {
     }
 
     deinit {
+        foregroundRecovery.cancel()
         viewportSyncWorkItem?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
@@ -261,35 +274,91 @@ final class ViewController: UIViewController {
     }
 
     func handleSceneWillEnterForeground() {
-        guard !isUnconfiguredLite else {
-            needsReloadAfterBackgroundTermination = false
-            return
-        }
-        if needsReloadAfterBackgroundTermination {
-            needsReloadAfterBackgroundTermination = false
-            loadCurrentEndpoint()
-        } else if let webView, !webView.isHidden {
-            bridge.setWebBackgroundState(false, in: webView)
-        }
+        needsForegroundRuntimeCheck = true
+        handleForegroundResume()
     }
 
     func handleSceneDidBecomeActive() {
         schedulePendingEndpointSettingsIfReady()
+        handleForegroundResume()
+    }
+
+    private func handleForegroundResume() {
         guard !isUnconfiguredLite else {
             needsReloadAfterBackgroundTermination = false
+            needsForegroundRuntimeCheck = false
             return
         }
-        if needsReloadAfterBackgroundTermination {
-            needsReloadAfterBackgroundTermination = false
-            loadCurrentEndpoint()
+        let shouldReload = needsReloadAfterBackgroundTermination
+        let shouldCheckRuntime = needsForegroundRuntimeCheck || shouldReload
+        needsReloadAfterBackgroundTermination = false
+        needsForegroundRuntimeCheck = false
+
+        if !runtime.usesLocalRuntime {
+            if shouldReload {
+                loadCurrentEndpoint()
+            } else if let webView, !webView.isHidden {
+                bridge.setWebBackgroundState(false, in: webView)
+            }
             return
         }
-        if let webView, !webView.isHidden {
+
+        if !shouldReload, let webView, !webView.isHidden {
             bridge.setWebBackgroundState(false, in: webView)
+        }
+
+        guard shouldCheckRuntime else { return }
+
+        switch currentBootState {
+        case .ready, .navigationFailed:
+            recoverLocalRuntimeOnForeground(reloadPageWhenReady: shouldReload)
+        case .startingRuntime, .waitingForServer, .needsEndpointSetup, .failed:
+            break
+        }
+    }
+
+    private func recoverLocalRuntimeOnForeground(reloadPageWhenReady: Bool) {
+        let generation = bootGeneration
+        foregroundRecovery.trigger(reloadPageWhenReady: reloadPageWhenReady) { [weak self] outcome in
+            guard let self, generation == self.bootGeneration else { return }
+            switch outcome {
+            case .recoveredInPlace(let reloadedPage):
+                LukerDebugTrail.shared.append(
+                    category: "native",
+                    text: "foreground runtime check ok reloadedPage=\(reloadedPage)"
+                )
+                if reloadedPage {
+                    self.loadCurrentEndpoint()
+                } else if case .navigationFailed = self.currentBootState {
+                    self.loadCurrentEndpoint()
+                } else if let webView = self.webView, !webView.isHidden {
+                    self.bridge.setWebBackgroundState(false, in: webView)
+                    webView.evaluateJavaScript(
+                        "if (window.__lukerDelivery && !window.__lukerDelivery.isConnected()) { window.__lukerDelivery.forceReconnect('ios-foreground-ready'); }",
+                        completionHandler: nil
+                    )
+                }
+            case .restartedRuntime:
+                LukerDebugTrail.shared.append(
+                    category: "native",
+                    text: "local server unreachable on foreground; restarting runtime"
+                )
+                self.setBootState(.startingRuntime)
+                self.runtimeQueue.async { [weak self] in
+                    self?.runtime.stopIfNeeded()
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, generation == self.bootGeneration else { return }
+                        self.startRuntime(armWatchdog: false)
+                    }
+                }
+            }
         }
     }
 
     func handleSceneDidEnterBackground() {
+        if runtime.usesLocalRuntime {
+            needsForegroundRuntimeCheck = true
+        }
         guard !isUnconfiguredLite, let webView, !webView.isHidden else { return }
         bridge.setWebBackgroundState(true, in: webView)
     }
@@ -349,6 +418,7 @@ final class ViewController: UIViewController {
     // MARK: - Boot flow
 
     private func startRuntime(armWatchdog: Bool = true) {
+        foregroundRecovery.cancel()
         bootGeneration += 1
         let generation = bootGeneration
 
@@ -979,6 +1049,7 @@ final class ViewController: UIViewController {
             return
         }
         // A custom endpoint has no local preparation to keep awake.
+        foregroundRecovery.cancel()
         UIApplication.shared.isIdleTimerDisabled = false
         endRuntimePrepareTask()
         bootGeneration += 1

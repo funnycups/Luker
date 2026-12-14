@@ -2,6 +2,7 @@ import https from 'node:https';
 import http from 'node:http';
 import fs from 'node:fs';
 import { color, urlHostnameToIPv6, getHasIP } from './util.js';
+import { createListenerRecovery } from './listener-recovery.js';
 
 // Express routers
 import { router as userDataRouter } from './users.js';
@@ -244,6 +245,8 @@ export function setupPrivateEndpoints(app) {
  * Utilities for starting the express server.
  */
 export class ServerStartup {
+    #listenerRecovery = createListenerRecovery();
+
     /**
      * Creates a new ServerStartup instance.
      * @param {import('express').Express} app The Express app to use
@@ -254,6 +257,16 @@ export class ServerStartup {
         this.cliArgs = cliArgs;
         /** @type {import('http').Server[]} */
         this.servers = [];
+    }
+
+    /**
+     * Verifies that all started HTTP/HTTPS servers are still accepting TCP
+     * connections and rebinds any defunct listeners in place.
+     *
+     * @returns {Promise<{ checked: number, rebound: number }>}
+     */
+    ensureListening() {
+        return this.#listenerRecovery.ensureListening();
     }
 
     /**
@@ -337,17 +350,34 @@ export class ServerStartup {
             };
             const server = https.createServer(sslOptions, this.app);
             this.servers.push(server);
-            server.on('error', reject);
-            server.on('listening', () => {
-                if (this.cliArgs.port === 0) this.cliArgs.port = server.address().port;
-                resolve();
-            });
 
             let host = url.hostname;
             if (ipVersion === 6) host = urlHostnameToIPv6(url.hostname);
+            const requestedPort = Number(url.port || 443);
+
+            const onError = (err) => {
+                server.removeListener('listening', onListening);
+                reject(err);
+            };
+            const onListening = () => {
+                server.removeListener('error', onError);
+                const addr = server.address();
+                const actualPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
+                if (this.cliArgs.port === 0) this.cliArgs.port = actualPort;
+                this.#listenerRecovery.register({
+                    server,
+                    host,
+                    port: actualPort,
+                    ipv6Only: true,
+                });
+                resolve();
+            };
+
+            server.once('error', onError);
+            server.once('listening', onListening);
             server.listen({
                 host: host,
-                port: Number(url.port || 443),
+                port: requestedPort,
                 // see https://nodejs.org/api/net.html#serverlisten for why ipv6Only is used
                 ipv6Only: true,
             });
@@ -364,17 +394,34 @@ export class ServerStartup {
         return new Promise((resolve, reject) => {
             const server = http.createServer(this.app);
             this.servers.push(server);
-            server.on('error', reject);
-            server.on('listening', () => {
-                if (this.cliArgs.port === 0) this.cliArgs.port = server.address().port;
-                resolve();
-            });
 
             let host = url.hostname;
             if (ipVersion === 6) host = urlHostnameToIPv6(url.hostname);
+            const requestedPort = Number(url.port || 80);
+
+            const onError = (err) => {
+                server.removeListener('listening', onListening);
+                reject(err);
+            };
+            const onListening = () => {
+                server.removeListener('error', onError);
+                const addr = server.address();
+                const actualPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
+                if (this.cliArgs.port === 0) this.cliArgs.port = actualPort;
+                this.#listenerRecovery.register({
+                    server,
+                    host,
+                    port: actualPort,
+                    ipv6Only: true,
+                });
+                resolve();
+            };
+
+            server.once('error', onError);
+            server.once('listening', onListening);
             server.listen({
                 host: host,
-                port: Number(url.port || 80),
+                port: requestedPort,
                 // see https://nodejs.org/api/net.html#serverlisten for why ipv6Only is used
                 ipv6Only: true,
             });

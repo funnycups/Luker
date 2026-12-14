@@ -19,15 +19,22 @@ extern "C" bool luker_node_is_running(void) {
     return false;
 }
 
+extern "C" bool luker_node_notify_resume(void) {
+    return false;
+}
+
 #else
 
 #include <atomic>
+#include <cerrno>
 #include <condition_variable>
 #include <exception>
+#include <fcntl.h>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 #include "node.h"
@@ -55,7 +62,37 @@ std::condition_variable g_state_changed;
 std::thread g_node_thread;                   // guarded by g_lifecycle_mutex
 node::Environment *g_environment = nullptr;  // guarded by g_mutex
 bool g_starting = false;                     // guarded by g_mutex
+int g_pending_wakeup_read_fd = -1;           // guarded by g_mutex
+int g_wakeup_write_fd = -1;                  // guarded by g_mutex
 std::atomic<bool> g_running(false);
+
+void close_fd_if_open(int *fd) {
+    if (*fd >= 0) {
+        close(*fd);
+        *fd = -1;
+    }
+}
+
+bool create_wakeup_pipe(int *read_fd_out, int *write_fd_out) {
+    int fds[2] = {-1, -1};
+    if (pipe(fds) != 0) {
+        NSLog(@"[LukerNative] Failed to create host wakeup pipe: errno=%d", errno);
+        return false;
+    }
+    for (int i = 0; i < 2; i++) {
+        int fd_flags = fcntl(fds[i], F_GETFD);
+        if (fd_flags >= 0) {
+            (void)fcntl(fds[i], F_SETFD, fd_flags | FD_CLOEXEC);
+        }
+    }
+    int write_status = fcntl(fds[1], F_GETFL);
+    if (write_status >= 0) {
+        (void)fcntl(fds[1], F_SETFL, write_status | O_NONBLOCK);
+    }
+    *read_fd_out = fds[0];
+    *write_fd_out = fds[1];
+    return true;
+}
 
 std::once_flag g_process_init_once;
 bool g_process_init_ok = false;
@@ -118,6 +155,8 @@ bool build_environment_args(const std::vector<std::string> &argv,
 
 void finish_startup_failure() {
     std::lock_guard<std::mutex> lock(g_mutex);
+    close_fd_if_open(&g_pending_wakeup_read_fd);
+    close_fd_if_open(&g_wakeup_write_fd);
     g_starting = false;
     g_running.store(false);
     g_state_changed.notify_all();
@@ -126,6 +165,24 @@ void finish_startup_failure() {
 v8::MaybeLocal<v8::Value> run_bootstrap(const node::StartExecutionCallbackInfo &info) {
     v8::Isolate *isolate = info.process_object->GetIsolate();
     v8::Local<v8::Context> context = isolate->GetCurrentContext();
+    int wakeup_read_fd = -1;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        wakeup_read_fd = g_pending_wakeup_read_fd;
+        g_pending_wakeup_read_fd = -1;
+    }
+    if (wakeup_read_fd >= 0) {
+        v8::Local<v8::String> prop_name;
+        if (v8::String::NewFromUtf8(isolate, "__lukerHostWakeupFd", v8::NewStringType::kNormal)
+                .ToLocal(&prop_name)) {
+            (void)info.process_object->Set(
+                context,
+                prop_name,
+                v8::Integer::New(isolate, wakeup_read_fd));
+        } else {
+            close(wakeup_read_fd);
+        }
+    }
     v8::Local<v8::String> source;
     if (!v8::String::NewFromUtf8(isolate, kBootstrapShim, v8::NewStringType::kNormal)
              .ToLocal(&source)) {
@@ -211,6 +268,8 @@ void node_thread_main(std::vector<std::string> argv) {
 
     {
         std::lock_guard<std::mutex> lock(g_mutex);
+        close_fd_if_open(&g_pending_wakeup_read_fd);
+        close_fd_if_open(&g_wakeup_write_fd);
         g_starting = false;
         g_running.store(false);
         g_state_changed.notify_all();
@@ -240,8 +299,15 @@ extern "C" int luker_node_start(const char * _Nullable const * _Nullable argv, i
         // The previous thread exited on its own; reap it before restarting.
         g_node_thread.join();
     }
+    int wakeup_read_fd = -1;
+    int wakeup_write_fd = -1;
+    (void)create_wakeup_pipe(&wakeup_read_fd, &wakeup_write_fd);
     {
         std::lock_guard<std::mutex> lock(g_mutex);
+        close_fd_if_open(&g_pending_wakeup_read_fd);
+        close_fd_if_open(&g_wakeup_write_fd);
+        g_pending_wakeup_read_fd = wakeup_read_fd;
+        g_wakeup_write_fd = wakeup_write_fd;
         g_starting = true;
     }
     g_running.store(true);
@@ -251,6 +317,8 @@ extern "C" int luker_node_start(const char * _Nullable const * _Nullable argv, i
         NSLog(@"[LukerNative] Failed to create the Node thread: %s", e.what());
         {
             std::lock_guard<std::mutex> lock(g_mutex);
+            close_fd_if_open(&g_pending_wakeup_read_fd);
+            close_fd_if_open(&g_wakeup_write_fd);
             g_starting = false;
         }
         g_running.store(false);
@@ -259,6 +327,8 @@ extern "C" int luker_node_start(const char * _Nullable const * _Nullable argv, i
         NSLog(@"[LukerNative] Failed to create the Node thread: unknown error");
         {
             std::lock_guard<std::mutex> lock(g_mutex);
+            close_fd_if_open(&g_pending_wakeup_read_fd);
+            close_fd_if_open(&g_wakeup_write_fd);
             g_starting = false;
         }
         g_running.store(false);
@@ -290,6 +360,20 @@ extern "C" int luker_node_stop(void) {
 
 extern "C" bool luker_node_is_running(void) {
     return g_running.load();
+}
+
+extern "C" bool luker_node_notify_resume(void) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_running.load() || g_wakeup_write_fd < 0) {
+        return false;
+    }
+    constexpr const char kResumeLine[] = "resume\n";
+    ssize_t written = write(g_wakeup_write_fd, kResumeLine, sizeof(kResumeLine) - 1);
+    if (written > 0) {
+        return true;
+    }
+    // EAGAIN means the non-blocking pipe already holds pending resume lines.
+    return written < 0 && errno == EAGAIN;
 }
 
 #endif // defined(LUKER_LITE) && LUKER_LITE

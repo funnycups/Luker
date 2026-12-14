@@ -925,4 +925,49 @@ describe('createManagedLanListener demand lifecycle and guards', () => {
             await fs.rm(tmpDir, { recursive: true, force: true });
         }
     });
+
+    test('ensureListening leaves healthy endpoints untouched and rebinds defunct endpoints after suspend', async () => {
+        const { createHttpServer, servers } = makeFakeServerFactory();
+        let reachable = true;
+
+        const listener = createManagedLanListener({
+            getCliArgs: () => ({ listen: false, port: 8000 }),
+            createHttpServer,
+            getInterfaces: () => ({
+                wlan0: [{ address: '192.168.1.10', family: 'IPv4', internal: false, cidr: '192.168.1.10/24' }],
+            }),
+            probeListener: async () => reachable,
+        });
+        instances.push(listener);
+
+        await listener.registerPairingHold({
+            peerId: 'alice@p1',
+            handle: 'alice',
+            address: '192.168.1.10',
+        });
+        expect(servers).toHaveLength(1);
+        expect(listener.getBoundUrls()).toEqual(['http://192.168.1.10:8000']);
+
+        // Healthy listener stays untouched.
+        await listener.ensureListening();
+        expect(servers).toHaveLength(1);
+        expect(servers[0].close).not.toHaveBeenCalled();
+
+        // Simulate kernel socket shutdown (LISTEN -> CLOSED): ensureListening tears down old server and binds a fresh one.
+        reachable = false;
+        const status = await listener.ensureListening();
+        expect(servers[0].close).toHaveBeenCalledTimes(1);
+        expect(servers[0].closeAllConnections).toHaveBeenCalledTimes(1);
+        expect(servers).toHaveLength(2);
+        expect(servers[1].listeningHost).toBe('192.168.1.10');
+        expect(servers[1].listeningPort).toBe(8000);
+        expect(status.endpoints).toEqual([
+            {
+                url: 'http://192.168.1.10:8000',
+                address: '192.168.1.10',
+                port: 8000,
+                iface: 'wlan0',
+            },
+        ]);
+    });
 });

@@ -257,6 +257,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
     sources:
       - path: Luker/LukerOSLogTail.swift
+      - path: Luker/LukerForegroundRecovery.swift
       - path: Tests
 
 schemes:

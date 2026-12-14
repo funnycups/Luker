@@ -168,6 +168,7 @@ import { init as statsInit, onExit as statsOnExit } from './endpoints/stats.js';
 import { checkForNewContent } from './endpoints/content-manager.js';
 import { flushSettingsBackups, init as settingsInit } from './endpoints/settings.js';
 import { ServerStartup, setupPrivateEndpoints } from './server-startup.js';
+import { installHostWakeupListener } from './listener-recovery.js';
 import { verifyWsTicket } from './ws-ticket-router.js';
 import { createDeliveryServer } from './ws-delivery.js';
 import { diskCache } from './characters/cache.js';
@@ -781,10 +782,18 @@ async function preSetupTasks() {
 /**
  * Tasks that need to be run after the server starts listening.
  * @param {import('./server-startup.js').ServerStartupResult} result The result of the server startup
+ * @param {ServerStartup} serverStartup The ServerStartup instance managing bound HTTP/HTTPS servers
  * @returns {Promise<void>}
  */
-async function postSetupTasks(result) {
+async function postSetupTasks(result, serverStartup) {
     startSyncService().catch(error => console.error('[sync] scheduler start failed', error));
+
+    installHostWakeupListener({
+        onResume: async () => {
+            await serverStartup.ensureListening();
+            await managedLanListener.ensureListening();
+        },
+    });
 
     // Mount the WS delivery layer. Every /api/ws-delivery upgrade must
     // carry a single-use ticket via `Sec-WebSocket-Protocol:
@@ -934,5 +943,8 @@ initUserStorage(globalThis.DATA_ROOT)
     })
     .then(preSetupTasks)
     .then(apply404Middleware)
-    .then(() => new ServerStartup(app, cliArgs).start())
-    .then(postSetupTasks);
+    .then(async () => {
+        const serverStartup = new ServerStartup(app, cliArgs);
+        const result = await serverStartup.start();
+        return postSetupTasks(result, serverStartup);
+    });

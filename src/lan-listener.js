@@ -10,6 +10,7 @@ import express from 'express';
 import ipaddr from 'ipaddr.js';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 
+import { isTcpListenerReachable } from './listener-recovery.js';
 import { getLanAddressCandidates, isLoopbackBaseUrl, isManagedLanAddress } from './util.js';
 
 const CGNAT_OVERLAY_CIDR = '100.64.0.0/10';
@@ -410,6 +411,7 @@ function validateHoldAddressInput(address, interfaces) {
  * @param {(hostname: string) => Promise<string | null>} [deps.lookupHost]
  * @param {(app: import('express').Express) => import('node:http').Server} [deps.createHttpServer]
  * @param {(sslOptions: import('node:https').ServerOptions, app: import('express').Express) => import('node:https').Server} [deps.createHttpsServer]
+ * @param {(target: { host: string, port: number }) => Promise<boolean>} [deps.probeListener]
  */
 export function createManagedLanListener(deps = {}) {
     const getCliArgs = deps.getCliArgs ?? (() => globalThis.COMMAND_LINE_ARGS);
@@ -422,6 +424,7 @@ export function createManagedLanListener(deps = {}) {
     const lookupHost = deps.lookupHost ?? defaultLookupIPv4;
     const createHttpServer = deps.createHttpServer ?? ((app) => http.createServer(app));
     const createHttpsServer = deps.createHttpsServer ?? ((sslOptions, app) => https.createServer(sslOptions, app));
+    const probeListener = deps.probeListener ?? isTcpListenerReachable;
 
     /** @type {Map<string, { server: import('node:http').Server, address: string, port: number, url: string, iface: string }>} */
     const boundServers = new Map();
@@ -992,6 +995,31 @@ export function createManagedLanListener(deps = {}) {
         });
     }
 
+    function ensureListening() {
+        return enqueue(async () => {
+            if (disposed) {
+                return createEmptyStatus('disabled');
+            }
+            const cliArgs = getCliArgs();
+            const mode = resolveListenerMode(cliArgs);
+            if (mode !== 'managed') {
+                return createEmptyStatus(mode);
+            }
+            for (const [ip, entry] of Array.from(boundServers.entries())) {
+                const reachable = await probeListener({
+                    host: entry.address,
+                    port: entry.port,
+                });
+                if (!reachable) {
+                    boundServers.delete(ip);
+                    closeServer(entry.server, { force: true });
+                    console.info(`[sync] managed LAN protocol listener defunct on ${entry.url}; rebinding`);
+                }
+            }
+            return reconcileInternal();
+        });
+    }
+
     async function dispose() {
         disposed = true;
         clearAllHoldTimers();
@@ -1005,6 +1033,7 @@ export function createManagedLanListener(deps = {}) {
 
     return {
         reconcile,
+        ensureListening,
         getStatus,
         getStatusForOwner,
         getBoundUrls,
@@ -1030,6 +1059,9 @@ let activeManagedLanListener = null;
 export const managedLanListener = {
     reconcile() {
         return activeManagedLanListener ? activeManagedLanListener.reconcile() : Promise.resolve(createEmptyStatus('disabled'));
+    },
+    ensureListening() {
+        return activeManagedLanListener ? activeManagedLanListener.ensureListening() : Promise.resolve(createEmptyStatus('disabled'));
     },
     getStatus() {
         return activeManagedLanListener ? activeManagedLanListener.getStatus() : createEmptyStatus('disabled');
