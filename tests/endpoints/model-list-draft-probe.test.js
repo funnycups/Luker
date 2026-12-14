@@ -349,8 +349,14 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
                 connectionManager: {
                     profiles: [
                         { id: 'p-1', mode: 'cc', name: 'Saved CC', api: 'openai', 'base-url': `${upstreamBaseUrl}/v1`, 'secret-id': secId },
+                        { id: 'p-legacy-proxy', mode: 'cc', name: 'Legacy Proxy CC', api: 'openai', 'proxy-url': `${upstreamBaseUrl}/legacy-proxy/v1`, 'secret-id': secId },
                     ],
                 },
+            },
+            oai_settings: {
+                proxies: [
+                    { name: 'NamedProxy', url: `${upstreamBaseUrl}/named-proxy/v1`, password: '' },
+                ],
             },
         });
 
@@ -365,6 +371,37 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         expect(okRes.status).toBe(200);
         expect(okRes.body).toEqual({ data: [{ id: 'gpt-test' }] });
         expect(upstreamHits[0].headers.authorization).toBe('Bearer sk-saved-openai');
+
+        const legacyProxySecretRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'openai',
+                base_url: `${upstreamBaseUrl}/legacy-proxy/v1`,
+                secret_id: secId,
+                draft_probe: true,
+            });
+        expect(legacyProxySecretRes.status).toBe(200);
+
+        const namedProxySecretRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'openai',
+                base_url: `${upstreamBaseUrl}/named-proxy/v1`,
+                secret_id: secId,
+                draft_probe: true,
+            });
+        expect(namedProxySecretRes.status).toBe(200);
+
+        const clientProxyPwRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'custom',
+                custom_url: `${upstreamBaseUrl}/unmigrated-custom/v1`,
+                proxy_password: 'inline-proxy-password',
+                draft_probe: true,
+            });
+        expect(clientProxyPwRes.status).toBe(200);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer inline-proxy-password');
 
         fs.writeFileSync(path.join(userRoot, 'settings.json'), '{not-valid-json', 'utf8');
         const corruptRes = await request(makeApp())

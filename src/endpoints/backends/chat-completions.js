@@ -297,6 +297,9 @@ async function resolveStatusApiKey(request, secretKey, {
     if (isDraftProbe && draftApiKey) {
         return draftApiKey;
     }
+    if (allowProxyPassword && request.body.proxy_password) {
+        return String(request.body.proxy_password);
+    }
     if (isDraftProbe && targetUrl) {
         await assertSavedSecretAllowedForUrl(request, {
             targetUrl,
@@ -304,9 +307,6 @@ async function resolveStatusApiKey(request, secretKey, {
             officialOrigin,
             mode: 'cc',
         });
-    }
-    if (allowProxyPassword && request.body.proxy_password) {
-        return String(request.body.proxy_password);
     }
     return secretKey ? (readProviderSecret(request, secretKey) || '') : '';
 }
@@ -436,6 +436,7 @@ router.post('/status', async function (request, statusResponse) {
             hasCustomUrl = Boolean(customUrl);
             apiUrl = normalizeProviderBaseUrl('custom', customUrl);
             apiKey = await resolveProbeApiKey(SECRET_KEYS.CUSTOM, {
+                allowProxyPassword: true,
                 targetUrl: customUrl || apiUrl,
                 alternateTargetUrl: resolveAlternateTargetUrl(customUrl, apiUrl),
                 officialOrigin: '',

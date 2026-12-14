@@ -400,6 +400,7 @@ export function mountInlineProfileEditor(container, mode, profileId, opts = {}) 
         compactProfile(next, mode);
 
         const oldProfile = structuredClone(profile);
+        if (!oldProfile.mode) oldProfile.mode = mode;
         for (const k of Object.keys(profile)) {
             if (k !== 'id' && k !== 'mode' && !Object.hasOwn(next, k)) {
                 delete profile[k];

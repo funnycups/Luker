@@ -313,8 +313,53 @@ export async function loadSnapshot(registry = defaultRegistry) {
     };
 }
 
+const profileMutationChains = new WeakMap();
+
+function enqueueProfileMutation(registryKey, task) {
+    const key = registryKey && typeof registryKey === 'object' ? registryKey : defaultRegistry;
+    const prev = profileMutationChains.get(key) || Promise.resolve();
+    const next = prev.catch(() => {}).then(task);
+    profileMutationChains.set(key, next);
+    return next;
+}
+
+/** Synchronizes extension AI slots and workbench.ai when Connection Manager emits delete or chat-rename events. */
+export function handleConnectionProfileMutation(eventName, args = [], ctx = getContext(), registry = defaultRegistry) {
+    return enqueueProfileMutation(registry, async () => {
+        if (!ctx) return false;
+        if (eventName === 'CONNECTION_PROFILE_DELETED') {
+            const profile = args[0];
+            const needles = new Set([profile?.id, profile?.name].map(v => String(v || '').trim()).filter(Boolean));
+            if (!needles.size) return false;
+            const clearedExt = await clearAiSlotsReferencing([...needles], registry);
+            const clearedWb = clearWorkbenchAiReferencing(ctx, needles);
+            if (clearedExt > 0 || clearedWb > 0) {
+                persistAndNotify(ctx, registry);
+                return true;
+            }
+            return false;
+        }
+        if (eventName === 'CONNECTION_PROFILE_UPDATED') {
+            const [oldProfile, newProfile] = args;
+            const mode = String(oldProfile?.mode || newProfile?.mode || '').trim().toLowerCase();
+            if (mode === 'embed' || mode === 'rerank') return false;
+            const oldName = String(oldProfile?.name || '').trim();
+            const newName = String(newProfile?.name || '').trim();
+            if (!oldName || !newName || oldName === newName) return false;
+            const renamedExt = await renameAiSlotsReferencing(oldName, newName, registry);
+            const renamedWb = renameWorkbenchAiReferencing(ctx, oldName, newName);
+            if (renamedExt > 0 || renamedWb > 0) {
+                persistAndNotify(ctx, registry);
+                return true;
+            }
+            return false;
+        }
+        return false;
+    });
+}
+
 /** Subscribes to the Luker events that should refresh the window. */
-export function subscribe(onChange) {
+export function subscribe(onChange, registry = defaultRegistry) {
     const ctx = getContext();
     if (!ctx?.eventSource || !ctx?.eventTypes) return () => {};
     const names = [
@@ -338,7 +383,15 @@ export function subscribe(onChange) {
     for (const name of names) {
         const type = ctx.eventTypes[name];
         if (!type) continue;
-        const handler = () => onChange(name);
+        const handler = (...args) => {
+            if (name === 'CONNECTION_PROFILE_DELETED' || name === 'CONNECTION_PROFILE_UPDATED') {
+                void handleConnectionProfileMutation(name, args, getContext() || ctx, registry)
+                    .catch((err) => console.error('[workbench/source-luker] profile mutation sync failed:', err))
+                    .finally(() => onChange(name, ...args));
+                return;
+            }
+            onChange(name, ...args);
+        };
         ctx.eventSource.on(type, handler);
         offs.push(() => ctx.eventSource.removeListener?.(type, handler) ?? ctx.eventSource.off?.(type, handler));
     }
@@ -1901,7 +1954,8 @@ export async function updateQuickApiProfile(spec, ctx = getContext(), registry =
 
         let wbRenamed = 0;
         const nextName = String(outcome.profile?.name || spec?.name || '').trim();
-        if (outcome.renamed && outcome.previousName && nextName && outcome.previousName !== nextName) {
+        const specMode = String(spec?.mode || '').trim().toLowerCase();
+        if (outcome.renamed && outcome.previousName && nextName && outcome.previousName !== nextName && specMode !== 'embed' && specMode !== 'rerank') {
             await renameAiSlotsReferencing(outcome.previousName, nextName, registry);
             wbRenamed = renameWorkbenchAiReferencing(ctx, outcome.previousName, nextName);
         }
@@ -2045,7 +2099,7 @@ export function createLukerSource(registry = defaultRegistry) {
         readSettings: () => readSettings(),
         writeSettings: (next) => writeSettings(next),
         loadSnapshot: () => loadSnapshot(registry),
-        subscribe: (onChange) => subscribe(onChange),
+        subscribe: (onChange) => subscribe(onChange, registry),
         historyStorage: () => historyStorage(),
         createSessions: () => createSessions(),
         runRules: (snap, opts) => runRules(snap, opts),
