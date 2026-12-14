@@ -8,6 +8,7 @@ import { i18n, i18nFormat } from '../i18n.js';
 import { h, put, clear } from '../../../lens-shared/util.js';
 import { button, helpButton, pillTag } from '../ui/components.js';
 import {
+    BUILTIN_PRESET_REFS,
     isAnyBuiltinPresetRefSyntax,
     isCurrentPresetSentinel,
     listBuiltinPresetMetas,
@@ -17,6 +18,7 @@ import {
     confirmPresetOverwrite,
     copyBuiltinPresetToLibrary,
     openBuiltinPresetViewer,
+    openPresetDerivation,
 } from '../../../lens-shared/preset-examples.js';
 import { suggestCopyName } from '../../../lens-shared/builtin-preset-viewer.js';
 
@@ -613,6 +615,7 @@ export function createFeaturePresetsSection(app, {
     copyToLibrary = copyBuiltinPresetToLibrary,
     importFile = null,
     importUrl = null,
+    openDerivation = openPresetDerivation,
     onImported = null,
 } = {}) {
     const el = h('section', { class: 'wb-api-sec wb-fp-sec', dataset: { apiSection: 'feature-presets' } });
@@ -739,7 +742,18 @@ export function createFeaturePresetsSection(app, {
         }, { iconName: 'globe', small: true, ghost: true });
         urlBtn.dataset.fpAction = 'import-url';
 
-        return h('div', { class: 'wb-fp-sources' }, localBtn, urlBtn);
+        const deriveBtn = button(i18n('Derive from an existing preset'), async () => {
+            try {
+                await openDerivation('jailbreak-only', { referencePreset: BUILTIN_PRESET_REFS.pluginOnly });
+                onImported?.();
+                if (el.isConnected) paint();
+            } catch (err) {
+                app?.toast?.(String(err?.message || err), { error: true });
+            }
+        }, { iconName: 'fork', small: true, ghost: true });
+        deriveBtn.dataset.fpAction = 'derive-existing';
+
+        return h('div', { class: 'wb-fp-sources' }, localBtn, urlBtn, deriveBtn);
     }
 
     function paint() {

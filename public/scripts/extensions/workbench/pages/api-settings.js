@@ -10,7 +10,9 @@ import { h, put, clear } from '../../../lens-shared/util.js';
 import { confirmDialog } from '../../../lens-shared/ui.js';
 import { icon } from '../icons.js';
 import { button, dot, helpButton, pillTag, select } from '../ui/components.js';
-import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../../../lib/builtin-presets.js';
+import { BUILTIN_PRESET_IDS } from '../../../lib/builtin-presets.js';
+import { buildPluginGroupedPresetModel } from '../../../lens-shared/preset-selectors.js';
+import { createGroupedPresetSelect, isGroupedPresetSelectActive } from '../../../lens-shared/grouped-preset-select.js';
 import { createApiQuickAddForm } from './api-quick-add.js';
 import { createFeaturePresetsSection } from './feature-presets.js';
 
@@ -182,6 +184,18 @@ export function createApiSettingsPage(app) {
     let overridesOpen = false;
     let deletingId = '';
     let destroyed = false;
+    let groupedPresetSelects = [];
+    let assignDirty = false;
+    let profilesDirty = false;
+    let flushDirtyScheduled = false;
+    const lifecycleAbort = typeof AbortController === 'function' ? new AbortController() : null;
+    const resolveContext = () => app?.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+
+    function destroyGroupedPresetSelects() {
+        for (const sel of groupedPresetSelects.splice(0)) {
+            sel.destroy?.();
+        }
+    }
 
     const quickAdd = createApiQuickAddForm(app, {
         hasChatProfiles: () => bridge.readApiState().profiles.length > 0,
@@ -208,32 +222,56 @@ export function createApiSettingsPage(app) {
         },
     });
 
-    function buildPresetOptions(currentVal, presetNames, defaultLabel) {
-        const opts = [
-            { value: '', label: defaultLabel },
-            { value: CURRENT_PRESET_SENTINEL, label: i18n('Follow active main preset') },
-            { value: BUILTIN_PRESET_REFS.pluginOnly, label: i18n('Built-in · plugin-only') },
-            { value: BUILTIN_PRESET_REFS.agentDirector, label: i18n('Built-in · agent-director') },
-            ...presetNames.map(name => ({ value: name, label: name })),
-        ];
-        if (currentVal && !opts.some(o => o.value === currentVal)) {
-            opts.push({ value: currentVal, label: currentVal });
-        }
-        return opts;
+    function createFeaturePresetSelect({
+        value,
+        defaultBuiltin = BUILTIN_PRESET_IDS.pluginOnly,
+        inheritLabel,
+        includeBuiltinOverrides = [BUILTIN_PRESET_IDS.pluginOnly, BUILTIN_PRESET_IDS.agentDirector],
+        onChange,
+        ariaLabel,
+        dataset = null,
+    }) {
+        const handle = createGroupedPresetSelect({
+            resolveModel: (val) => buildPluginGroupedPresetModel(
+                resolveContext(),
+                bridge.listOpenAIPresetNames(),
+                {
+                    selectedName: val,
+                    mode: 'inherit',
+                    defaultBuiltin,
+                    inheritLabel,
+                    includeBuiltinOverrides,
+                    translate: i18n,
+                },
+            ),
+            value,
+            onChange,
+            ariaLabel,
+            follow: true,
+            dataset,
+            translate: i18n,
+        });
+        groupedPresetSelects.push(handle);
+        return handle;
     }
 
-    function syncFailedSelect(sel, liveVal, repaintFn) {
+    function syncFailedSelect(control, liveVal, repaintFn) {
         const target = String(liveVal ?? '');
-        const hasOption = Array.from(sel.options || []).some(o => o.value === target);
-        if (hasOption) {
-            sel.value = target;
-            sel.classList.toggle('is-follow', Boolean(sel.options?.[0] && sel.value === sel.options[0].value));
-        } else {
+        const nativeSelect = control?.select || control;
+        const hasOption = Array.from(nativeSelect?.options || []).some(o => o.value === target);
+        if (!hasOption) {
             repaintFn();
+            return;
+        }
+        if (typeof control?.sync === 'function') {
+            control.sync(target);
+        } else {
+            nativeSelect.value = target;
+            nativeSelect.classList.toggle('is-follow', Boolean(nativeSelect.options?.[0] && nativeSelect.value === nativeSelect.options[0].value));
         }
     }
 
-    function buildOverridesSection(state, presetNames) {
+    function buildOverridesSection(state) {
         const slots = bridge.listAiSlots();
         const wbDefault = app?.settings?.()?.ai?.default || {};
         const wbConn = String(wbDefault.connection || '').trim();
@@ -259,7 +297,7 @@ export function createApiSettingsPage(app) {
                         ...state.embedProfiles.map(p => ({ value: p.id, label: profileOptionLabel(p) })),
                     ];
                     if (curConn && !state.embedProfiles.some(p => p.id === curConn)) {
-                        connOpts.push({ value: curConn, label: curConn });
+                        connOpts.push({ value: curConn, label: `${curConn} ${i18n('(missing)')}` });
                     }
                 } else if (kind === 'rerank') {
                     connOpts = [
@@ -267,7 +305,7 @@ export function createApiSettingsPage(app) {
                         ...state.rerankProfiles.map(p => ({ value: p.id, label: profileOptionLabel(p) })),
                     ];
                     if (curConn && !state.rerankProfiles.some(p => p.id === curConn)) {
-                        connOpts.push({ value: curConn, label: curConn });
+                        connOpts.push({ value: curConn, label: `${curConn} ${i18n('(missing)')}` });
                     }
                 } else {
                     connOpts = [
@@ -275,7 +313,7 @@ export function createApiSettingsPage(app) {
                         ...state.profiles.map(p => ({ value: p.name, label: profileOptionLabel(p) })),
                     ];
                     if (curConn && !state.profiles.some(p => p.name === curConn)) {
-                        connOpts.push({ value: curConn, label: curConn });
+                        connOpts.push({ value: curConn, label: `${curConn} ${i18n('(missing)')}` });
                     }
                 }
                 const sel = select(connOpts, curConn, async (val) => {
@@ -298,13 +336,17 @@ export function createApiSettingsPage(app) {
             let presetEl = null;
             if (slot.preset) {
                 const curPreset = String(slot.preset.value || '').trim();
-                const defaultLabel = slot.presetDefault === 'agent-director'
+                const isDirectorDefault = slot.presetDefault === 'agent-director';
+                const defaultLabel = isDirectorDefault
                     ? i18n('Follow global / built-in agent-director')
                     : i18n('Follow global / built-in plugin-only');
-                const pSel = select(
-                    buildPresetOptions(curPreset, presetNames, defaultLabel),
-                    curPreset,
-                    async (val) => {
+                const pSel = createFeaturePresetSelect({
+                    value: curPreset,
+                    defaultBuiltin: isDirectorDefault ? BUILTIN_PRESET_IDS.agentDirector : BUILTIN_PRESET_IDS.pluginOnly,
+                    inheritLabel: defaultLabel,
+                    dataset: { slotPart: 'preset' },
+                    ariaLabel: i18nFormat('${0} preset', slot.label || slot.id),
+                    onChange: async (val) => {
                         const res = await bridge.writeAiSlot(slot.id, 'preset', val);
                         if (!res.ok) {
                             app?.toast?.(res.error || i18n('Failed to save per-feature assignment'), { error: true });
@@ -315,9 +357,7 @@ export function createApiSettingsPage(app) {
                         app?.toast?.(i18n('Per-feature preset saved'));
                         paintAssign(bridge.readApiState());
                     },
-                    { ariaLabel: i18nFormat('${0} preset', slot.label || slot.id), follow: true },
-                );
-                pSel.dataset.slotPart = 'preset';
+                });
                 presetEl = h('div', { class: 'wb-api-split-field' },
                     h('span', { class: 'wb-api-split-sublabel', text: i18n('Preset') }),
                     pSel);
@@ -342,7 +382,7 @@ export function createApiSettingsPage(app) {
             ...state.profiles.map(p => ({ value: p.name, label: profileOptionLabel(p) })),
         ];
         if (wbConn && !state.profiles.some(p => p.name === wbConn)) {
-            wbConnOpts.push({ value: wbConn, label: wbConn });
+            wbConnOpts.push({ value: wbConn, label: `${wbConn} ${i18n('(missing)')}` });
         }
         const wbConnSel = select(wbConnOpts, wbConn, async (val) => {
             const res = await bridge.updateWorkbenchDefaultAi('connection', val);
@@ -357,10 +397,13 @@ export function createApiSettingsPage(app) {
         }, { ariaLabel: i18n('Workbench AI connection'), follow: true });
         wbConnSel.dataset.slotPart = 'connection';
 
-        const wbPresetSel = select(
-            buildPresetOptions(wbPreset, presetNames, i18n('Follow global / built-in plugin-only')),
-            wbPreset,
-            async (val) => {
+        const wbPresetSel = createFeaturePresetSelect({
+            value: wbPreset,
+            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+            inheritLabel: i18n('Follow global / built-in plugin-only'),
+            dataset: { slotPart: 'preset' },
+            ariaLabel: i18n('Workbench AI preset'),
+            onChange: async (val) => {
                 const res = await bridge.updateWorkbenchDefaultAi('preset', val);
                 if (!res.ok) {
                     app?.toast?.(res.error || i18n('Failed to save Workbench AI setting'), { error: true });
@@ -371,9 +414,7 @@ export function createApiSettingsPage(app) {
                 app?.toast?.(i18n('Workbench AI setting saved'));
                 paintAssign(bridge.readApiState());
             },
-            { ariaLabel: i18n('Workbench AI preset'), follow: true },
-        );
-        wbPresetSel.dataset.slotPart = 'preset';
+        });
 
         const wbRow = h('div', {
             class: 'wb-api-split-item',
@@ -405,15 +446,16 @@ export function createApiSettingsPage(app) {
     }
 
     function paintAssign(state) {
+        assignDirty = false;
+        destroyGroupedPresetSelects();
         clear(assignHost);
-        const presetNames = bridge.listOpenAIPresetNames();
 
         const mainOpts = [
             { value: '', label: i18n('Unbound (use current manual connection)') },
             ...state.profiles.map(p => ({ value: p.id, label: profileOptionLabel(p) })),
         ];
         if (state.selectedProfileId && !state.profiles.some(p => p.id === state.selectedProfileId)) {
-            mainOpts.push({ value: state.selectedProfileId, label: state.selectedProfileId });
+            mainOpts.push({ value: state.selectedProfileId, label: `${state.selectedProfileId} ${i18n('(missing)')}` });
         }
 
         const auxOpts = [
@@ -421,7 +463,7 @@ export function createApiSettingsPage(app) {
             ...state.profiles.map(p => ({ value: p.name, label: profileOptionLabel(p) })),
         ];
         if (state.auxiliaryProfile && !state.profiles.some(p => p.name === state.auxiliaryProfile)) {
-            auxOpts.push({ value: state.auxiliaryProfile, label: state.auxiliaryProfile });
+            auxOpts.push({ value: state.auxiliaryProfile, label: `${state.auxiliaryProfile} ${i18n('(missing)')}` });
         }
 
         const mainSelect = select(mainOpts, state.selectedProfileId, async (val) => {
@@ -446,14 +488,12 @@ export function createApiSettingsPage(app) {
             paint();
         }, { ariaLabel: i18n('Global auxiliary model'), follow: true });
 
-        const auxPresetSelect = select(
-            buildPresetOptions(
-                state.auxiliaryPreset,
-                presetNames,
-                i18n('Official built-in default (Tools: plugin-only · Director: agent-director)'),
-            ),
-            state.auxiliaryPreset,
-            async (val) => {
+        const auxPresetSelect = createFeaturePresetSelect({
+            value: state.auxiliaryPreset,
+            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+            inheritLabel: i18n('Official built-in default (Tools: plugin-only · Director: agent-director)'),
+            ariaLabel: i18n('Global auxiliary feature preset'),
+            onChange: async (val) => {
                 const res = await bridge.setAuxiliaryApiConfig({ presetName: val });
                 if (!res.ok) {
                     app?.toast?.(res.error || i18n('Failed to update global auxiliary preset'), { error: true });
@@ -463,8 +503,7 @@ export function createApiSettingsPage(app) {
                 app?.toast?.(i18n('Global auxiliary preset updated'));
                 paint();
             },
-            { ariaLabel: i18n('Global auxiliary feature preset'), follow: true },
-        );
+        });
 
         put(assignHost,
             h('div', { class: 'wb-api-sec-head' },
@@ -495,7 +534,7 @@ export function createApiSettingsPage(app) {
                             i18n('Select a custom preset here if needed. Imported presets appear immediately without altering your active main chat preset.'),
                         ])),
                     auxPresetSelect),
-                buildOverridesSection(state, presetNames)));
+                buildOverridesSection(state)));
     }
 
     async function handleDeleteProfile(profile, mode) {
@@ -589,6 +628,7 @@ export function createApiSettingsPage(app) {
     }
 
     function paintProfiles(state) {
+        profilesDirty = false;
         const allItems = [
             ...state.profiles.map(p => ({ profile: p, mode: normalizeCardMode(p.mode) })),
             ...state.embedProfiles.map(p => ({ profile: p, mode: 'embed' })),
@@ -669,6 +709,73 @@ export function createApiSettingsPage(app) {
         featurePresets.refresh();
     }
 
+    function activeDocElement() {
+        const doc = el.ownerDocument || globalThis.document;
+        return doc?.activeElement instanceof Element ? doc.activeElement : null;
+    }
+
+    function isAssignBlocked() {
+        if (groupedPresetSelects.some(sel => isGroupedPresetSelectActive(sel))) {
+            return true;
+        }
+        const activeEl = activeDocElement();
+        return Boolean(activeEl && assignHost.contains(activeEl) && activeEl.tagName === 'SELECT');
+    }
+
+    function isProfilesBlocked() {
+        const activeEl = activeDocElement();
+        if (!activeEl) return false;
+        return Boolean(
+            (quickAdd.isOpen() && quickAdd.el.contains(activeEl))
+            || (editForm.isOpen() && editForm.el.contains(activeEl)),
+        );
+    }
+
+    function flushDirtyExternalUpdates() {
+        if (destroyed || !el.isConnected) return;
+        if (assignDirty && !isAssignBlocked()) {
+            paintAssign(bridge.readApiState());
+        }
+        if (profilesDirty && !isProfilesBlocked()) {
+            paintProfiles(bridge.readApiState());
+        }
+    }
+
+    function scheduleFlushDirty() {
+        if (destroyed || (!assignDirty && !profilesDirty) || flushDirtyScheduled) return;
+        flushDirtyScheduled = true;
+        queueMicrotask(() => {
+            flushDirtyScheduled = false;
+            flushDirtyExternalUpdates();
+        });
+    }
+
+    const doc = el.ownerDocument || globalThis.document;
+    if (doc?.addEventListener && lifecycleAbort) {
+        const listenerOpts = { signal: lifecycleAbort.signal, capture: true };
+        doc.addEventListener('focusout', scheduleFlushDirty, listenerOpts);
+        doc.addEventListener('click', scheduleFlushDirty, listenerOpts);
+        doc.addEventListener('keydown', scheduleFlushDirty, listenerOpts);
+    }
+
+    function paintFromExternalUpdate() {
+        if (destroyed || !el.isConnected) return;
+        const state = bridge.readApiState();
+        if (isAssignBlocked()) {
+            assignDirty = true;
+        } else {
+            assignDirty = false;
+            paintAssign(state);
+        }
+        if (isProfilesBlocked()) {
+            profilesDirty = true;
+        } else {
+            profilesDirty = false;
+            paintProfiles(state);
+        }
+        featurePresets.refresh();
+    }
+
     put(profilesHost, profilesHeadHost, profilesFilterHost, quickAdd.el, profilesCardsHost);
 
     put(el,
@@ -685,15 +792,16 @@ export function createApiSettingsPage(app) {
             paint();
         },
         hide() {
+            destroyGroupedPresetSelects();
             quickAdd.close();
             editForm.close();
             featurePresets.hide?.();
         },
         onSnapshot() {
-            if (el.isConnected) paint();
+            paintFromExternalUpdate();
         },
         onRegistryUpdate() {
-            if (el.isConnected) paint();
+            paintFromExternalUpdate();
         },
         onUiModeChange() {
             if (el.isConnected) paint();
@@ -713,6 +821,8 @@ export function createApiSettingsPage(app) {
         },
         destroy() {
             destroyed = true;
+            lifecycleAbort?.abort();
+            destroyGroupedPresetSelects();
             quickAdd.destroy();
             editForm.destroy();
             featurePresets.destroy();

@@ -22,7 +22,9 @@ import {
     listModelsForDraft,
     listOpenAIPresetNames,
     saveOpenAIPreset,
+    subscribe,
 } from '../../public/scripts/extensions/workbench/source-luker.js';
+import { createConnectionManagerWorkbenchApi } from '../../public/scripts/extensions/connection-manager/workbench-api.js';
 import { ZH_CN as WB_ZH_CN, ZH_TW as WB_ZH_TW } from '../../public/scripts/extensions/workbench/i18n.js';
 import { BUILTIN_PRESET_REFS } from '../../public/scripts/lib/builtin-presets.js';
 
@@ -1099,5 +1101,564 @@ describe('workbench API settings page & quick-add', () => {
             expect(WB_ZH_CN[key] || zhCnCore[key]).toBeTruthy();
             expect(WB_ZH_TW[key] || zhTwCore[key]).toBeTruthy();
         }
+    });
+
+    test('Regression #1: all three preset selectors render collapsible grouped preset selects, keep missing labels, and clean up floating panels on repaint/destroy', () => {
+        const zhCnCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-cn.json'), 'utf8'));
+        const presetGroups = [
+            { id: 'grp-rp', name: 'Roleplay', presets: ['GroupedPreset'] },
+        ];
+        globalThis.Luker = {
+            getContext: () => ({
+                getCurrentLocale: () => 'en',
+                translate: (k) => k,
+                presets: { getGroups: () => presetGroups },
+            }),
+        };
+
+        const { app } = makeHarness({
+            auxiliaryPreset: 'Missing Aux Preset',
+            presets: ['CleanHelper', 'GroupedPreset'],
+            workbenchAiDefault: { connection: 'Fast Aux', preset: 'GroupedPreset' },
+        });
+        const page = createApiSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+
+        // All 3 preset areas use .luker-gpselect while keeping backing <select> selectors compatible
+        const auxWrap = page.el.querySelector('[data-assign-field="aux-preset"] .luker-gpselect');
+        const memWrap = page.el.querySelector('[data-override-slot="memoryExtract"] [data-slot-part="preset"]')?.closest('.luker-gpselect');
+        const wbWrap = page.el.querySelector('[data-override-slot="workbench.ai.default"] [data-slot-part="preset"]')?.closest('.luker-gpselect');
+        expect(auxWrap).not.toBeNull();
+        expect(memWrap).not.toBeNull();
+        expect(wbWrap).not.toBeNull();
+        expect(auxWrap.select.options[0].textContent).toBe('Official built-in default (Tools: plugin-only · Director: agent-director)');
+
+        const optionValues = Array.from(auxWrap.select.options).map(o => o.value);
+        expect(optionValues).toEqual(expect.arrayContaining([
+            '',
+            BUILTIN_PRESET_REFS.pluginOnly,
+            BUILTIN_PRESET_REFS.agentDirector,
+            'luker:current-preset',
+            'CleanHelper',
+            'GroupedPreset',
+            'Missing Aux Preset',
+        ]));
+        const missingOpt = Array.from(auxWrap.select.options).find(o => o.value === 'Missing Aux Preset');
+        expect(missingOpt.textContent).toBe('Missing Aux Preset (missing)');
+
+        // Open dropdown panel and expand group + filter via search input
+        auxWrap.trigger.click();
+        let panel = document.body.querySelector('.luker-gpselect-panel');
+        expect(panel).not.toBeNull();
+        expect(panel.querySelector('.luker-gpselect-group__name')?.textContent).toBe('Roleplay');
+        const searchInput = panel.querySelector('.luker-gpselect-search__input');
+        expect(searchInput).not.toBeNull();
+        searchInput.value = 'Grouped';
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+        expect(panel.textContent).toContain('GroupedPreset');
+        expect(panel.textContent).not.toContain('CleanHelper');
+
+        // Re-painting assignHost or destroying the page must destroy previous handles & remove panels
+        page.show();
+        expect(document.body.querySelector('.luker-gpselect-panel')).toBeNull();
+
+        page.el.querySelector('[data-assign-field="aux-preset"] .luker-gpselect').trigger.click();
+        expect(document.body.querySelector('.luker-gpselect-panel')).not.toBeNull();
+        page.destroy();
+        expect(document.body.querySelector('.luker-gpselect-panel')).toBeNull();
+        expect(WB_ZH_CN['(missing)'] || zhCnCore['(missing)']).toBe('（缺失）');
+    });
+
+    test('Regression #2: all six connection selects label missing saved values with (missing) and localized equivalent', () => {
+        const { app } = makeHarness({
+            selectedProfileId: 'deleted-main-id',
+            auxiliaryProfile: 'Deleted Aux Name',
+            aiSlots: [
+                { id: 'slotChat', label: 'Slot Chat', connection: { kind: 'chat', value: 'Missing Chat Name' }, preset: null },
+                { id: 'slotEmbed', label: 'Slot Embed', connection: { kind: 'embedding', value: 'missing-embed-id' }, preset: null },
+                { id: 'slotRerank', label: 'Slot Rerank', connection: { kind: 'rerank', value: 'missing-rerank-id' }, preset: null },
+            ],
+            workbenchAiDefault: { connection: 'Missing WB Name', preset: '' },
+        });
+
+        const page = createApiSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+
+        const selectedText = (selector) => {
+            const sel = page.el.querySelector(selector);
+            return sel?.selectedOptions?.[0]?.textContent || '';
+        };
+
+        expect(selectedText('[data-assign-field="main"] select')).toBe('deleted-main-id (missing)');
+        expect(selectedText('[data-assign-field="auxiliary"] select')).toBe('Deleted Aux Name (missing)');
+        expect(selectedText('[data-override-slot="slotChat"] select[data-slot-part="connection"]')).toBe('Missing Chat Name (missing)');
+        expect(selectedText('[data-override-slot="slotEmbed"] select[data-slot-part="connection"]')).toBe('missing-embed-id (missing)');
+        expect(selectedText('[data-override-slot="slotRerank"] select[data-slot-part="connection"]')).toBe('missing-rerank-id (missing)');
+        expect(selectedText('[data-override-slot="workbench.ai.default"] select[data-slot-part="connection"]')).toBe('Missing WB Name (missing)');
+
+        const zhCnCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-cn.json'), 'utf8'));
+        const zhTwCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-tw.json'), 'utf8'));
+        expect(zhCnCore['(missing)']).toBe('（缺失）');
+        expect(zhTwCore['(missing)']).toBe('（缺失）');
+
+        page.destroy();
+    });
+
+    test('Regression #4: background updates skip assign repaint while grouped dropdown is open or select focused, and skip clearing editForm/quickAdd while focused inside, flushing on blur', async () => {
+        const { app, state } = makeHarness();
+        const page = createApiSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+
+        // A1: grouped preset dropdown is open -> background updates must preserve open panel and DOM node
+        const gpWrapBefore = page.el.querySelector('[data-assign-field="aux-preset"] .luker-gpselect');
+        gpWrapBefore.trigger.click();
+        expect(document.body.querySelector('.luker-gpselect-panel')).not.toBeNull();
+        state.auxiliaryProfile = 'Main Claude';
+        page.onSnapshot();
+        page.onRegistryUpdate();
+        expect(page.el.querySelector('[data-assign-field="aux-preset"] .luker-gpselect')).toBe(gpWrapBefore);
+        expect(document.body.querySelector('.luker-gpselect-panel')).not.toBeNull();
+
+        // Closing dropdown flushes dirty assign state
+        gpWrapBefore.trigger.click();
+        await flush();
+        expect(page.el.querySelector('[data-assign-field="auxiliary"] select').value).toBe('Main Claude');
+
+        // A2: native <select> in assignHost focused -> background updates skipped until focus leaves
+        const mainSel = page.el.querySelector('[data-assign-field="main"] select');
+        mainSel.focus();
+        state.auxiliaryProfile = 'Fast Aux';
+        page.onSnapshot();
+        expect(page.el.querySelector('[data-assign-field="main"] select')).toBe(mainSel);
+        expect(page.el.querySelector('[data-assign-field="auxiliary"] select').value).toBe('Main Claude');
+        mainSel.blur();
+        await flush();
+        expect(page.el.querySelector('[data-assign-field="auxiliary"] select').value).toBe('Fast Aux');
+
+        // B1: editForm open and focused inside -> background onSnapshot / onRegistryUpdate must NOT detach editForm from DOM
+        page.el.querySelector('[data-api-edit="chat-2"]').click();
+        const editFormEl = page.el.querySelector('[data-api-edit-form="chat-2"]');
+        const nameInput = editFormEl.querySelector('[data-api-field="name"]');
+        nameInput.focus();
+        nameInput.value = 'User Typing Halfway';
+        state.profiles[0].model = 'claude-opus-4';
+        page.onSnapshot();
+        page.onRegistryUpdate();
+
+        expect(page.el.querySelector('[data-api-edit-form="chat-2"]')).toBe(editFormEl);
+        expect(page.el.querySelector('[data-api-edit-form="chat-2"] [data-api-field="name"]')).toBe(nameInput);
+        expect(document.activeElement).toBe(nameInput);
+        expect(page.el.querySelector('[data-profile-id="chat-1"] .wb-api-card-meta').textContent).not.toContain('claude-opus-4');
+
+        // Leaving editForm flushes pending profiles refresh
+        nameInput.blur();
+        await flush();
+        expect(page.el.querySelector('[data-profile-id="chat-1"] .wb-api-card-meta').textContent).toContain('claude-opus-4');
+
+        // B2: quickAdd open and focused inside -> similarly protected until blur
+        page.el.querySelector('[data-api-add-toggle="true"]').click();
+        const qaInput = page.el.querySelector('.wb-apiform [data-api-field="name"]');
+        qaInput.focus();
+        state.profiles[0].model = 'claude-haiku-4';
+        page.onSnapshot();
+        expect(page.el.querySelector('.wb-apiform [data-api-field="name"]')).toBe(qaInput);
+        expect(document.activeElement).toBe(qaInput);
+
+        page.destroy();
+    });
+
+    test('Regression #5: serializePublicProfile hides non-HTTP api-url tokens and updateQuickProfile preserves endpoint tokens while migrating/clearing legacy proxy fields', async () => {
+        const cmWbMod = await import('../../public/scripts/extensions/connection-manager/workbench-api.js');
+        expect(typeof cmWbMod.serializePublicProfile).toBe('function');
+
+        const { serializePublicProfile } = cmWbMod;
+        expect(serializePublicProfile({ id: 'z1', name: 'ZAI', mode: 'cc', api: 'zai', 'api-url': 'coding', 'base-url': '' }).apiUrl).toBe('');
+        expect(serializePublicProfile({ id: 'z2', name: 'ZAI Proxy', mode: 'cc', api: 'zai', 'api-url': 'coding', 'base-url': 'https://zai.proxy/v4' }).apiUrl).toBe('https://zai.proxy/v4');
+        expect(serializePublicProfile({ id: 'sf', name: 'SF', mode: 'cc', api: 'siliconflow', 'api-url': 'cn' }).apiUrl).toBe('');
+        expect(serializePublicProfile({ id: 'mm', name: 'MM', mode: 'cc', api: 'minimax', 'api-url': 'global' }).apiUrl).toBe('');
+        expect(serializePublicProfile({ id: 'po', name: 'Poll', mode: 'cc', api: 'pollinations', 'api-url': 'anonymous' }).apiUrl).toBe('');
+        expect(serializePublicProfile({
+            id: 'leg',
+            name: 'Legacy Proxy',
+            mode: 'cc',
+            api: 'openai',
+            proxy: 'MyLegacy',
+            'proxy-url': 'https://legacy-proxy.example/v1',
+            'proxy-password': 'sk-legacy-proxy',
+        })).toMatchObject({
+            apiUrl: 'https://legacy-proxy.example/v1',
+            hasSecret: true,
+        });
+
+        const settings = {
+            selectedProfile: null,
+            auxiliaryProfile: '',
+            auxiliaryPreset: '',
+            profiles: [
+                { id: 'sf-1', name: 'SF CN', mode: 'cc', api: 'siliconflow', 'api-url': 'cn', 'secret-id': 'sec-sf' },
+                { id: 'zai-1', name: 'ZAI Coding', mode: 'cc', api: 'zai', 'api-url': 'coding', 'secret-id': 'sec-zai' },
+                {
+                    id: 'leg-unchanged',
+                    name: 'Legacy Unchanged',
+                    mode: 'cc',
+                    api: 'openai',
+                    proxy: 'OldPreset',
+                    'proxy-url': 'https://old-proxy.example/v1',
+                    'proxy-password': 'sk-old-proxy-secret',
+                },
+                {
+                    id: 'leg-override',
+                    name: 'Legacy Override',
+                    mode: 'cc',
+                    api: 'openai',
+                    proxy: 'OldPreset',
+                    'proxy-url': 'https://old-proxy.example/v1',
+                    'proxy-password': 'sk-old-proxy-secret',
+                    'secret-id': 'sec-existing',
+                },
+            ],
+        };
+        let secretCounter = 0;
+        const writeSecret = jest.fn(async (key, val) => `${key}-${++secretCounter}:${val.length}`);
+        const api = createConnectionManagerWorkbenchApi({
+            getSettings: () => settings,
+            saveSettings: jest.fn(async () => ({ ok: true })),
+            writeSecret,
+            eventSource: { emit: jest.fn(async () => {}) },
+            event_types: { CONNECTION_PROFILE_UPDATED: 'connection_profile_updated', SETTINGS_UPDATED: 'settings_updated' },
+            uuidv4: () => 'new-uuid',
+            refreshProfiles: jest.fn(async () => {}),
+            notifyWorkbench: jest.fn(),
+        });
+
+        // 1. SiliconFlow retains 'cn' token when edited without changing provider
+        const sfRes = await api.updateQuickProfile({ id: 'sf-1', mode: 'chat', name: 'SF CN Renamed', source: 'siliconflow', apiUrl: '' });
+        expect(sfRes.ok).toBe(true);
+        expect(sfRes.profile['api-url']).toBe('cn');
+
+        // 2. ZAI retains 'coding' endpoint token while setting/clearing custom base-url
+        const zaiRes = await api.updateQuickProfile({ id: 'zai-1', mode: 'chat', name: 'ZAI Coding', source: 'zai', apiUrl: 'https://zai.custom/v4' });
+        expect(zaiRes.ok).toBe(true);
+        expect(zaiRes.profile['api-url']).toBe('coding');
+        expect(zaiRes.profile['base-url']).toBe('https://zai.custom/v4');
+
+        // Switching ZAI to OpenAI clears the ZAI enum token
+        const switchedRes = await api.updateQuickProfile({ id: 'zai-1', mode: 'chat', name: 'Now OpenAI', source: 'openai', apiUrl: '' });
+        expect(switchedRes.ok).toBe(true);
+        expect(switchedRes.profile['api-url']).toBeUndefined();
+
+        // 3. Unchanged URL on legacy proxy profile normalizes to base-url + secret-id and cleans proxy fields
+        const legKeepRes = await api.updateQuickProfile({ id: 'leg-unchanged', mode: 'chat', name: 'Legacy Migrated' });
+        expect(legKeepRes.ok).toBe(true);
+        expect(writeSecret).toHaveBeenCalledWith('api_key_openai', 'sk-old-proxy-secret', expect.any(String), { activate: false, allowEmpty: false });
+        expect(legKeepRes.profile['base-url']).toBe('https://old-proxy.example/v1');
+        expect(legKeepRes.profile['secret-id']).toMatch(/^api_key_openai-/);
+        expect(legKeepRes.profile).not.toHaveProperty('proxy');
+        expect(legKeepRes.profile).not.toHaveProperty('proxy-url');
+        expect(legKeepRes.profile).not.toHaveProperty('proxy-password');
+
+        // 4. Changing apiUrl on profile with stale proxy/proxy-url clears conflicting proxy fields
+        const legOverrideRes = await api.updateQuickProfile({
+            id: 'leg-override',
+            mode: 'chat',
+            name: 'Legacy Override',
+            source: 'openai',
+            apiUrl: 'https://new-base.example/v1',
+        });
+        expect(legOverrideRes.ok).toBe(true);
+        expect(legOverrideRes.profile['base-url']).toBe('https://new-base.example/v1');
+        expect(legOverrideRes.profile['secret-id']).toBe('sec-existing');
+        expect(legOverrideRes.profile).not.toHaveProperty('proxy');
+        expect(legOverrideRes.profile).not.toHaveProperty('proxy-url');
+        expect(legOverrideRes.profile).not.toHaveProperty('proxy-password');
+    });
+
+    test('Regression #6: edit-mode custom URL probe sends profileId/saved credentials when provider & URL match, blocks on change, and preserves fractional requestTimeout', async () => {
+        const { app } = makeHarness();
+        const page = createApiSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+
+        // Open inline edit on Fast Aux (hasSecret: true, openai, custom URL https://relay.example.com/v1)
+        page.el.querySelector('[data-api-edit="chat-2"]').click();
+        const editForm = () => page.el.querySelector('[data-api-edit-form="chat-2"]');
+
+        // Fractional requestTimeout input has step="any" and submits 0.5 faithfully + shows Configured pill
+        const timeoutInput = editForm().querySelector('[data-api-field="requestTimeout"]');
+        expect(timeoutInput.getAttribute('step')).toBe('any');
+        timeoutInput.value = '0.5';
+        timeoutInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+        // Fetch models with blank apiKey and unchanged provider + URL -> allowed and forwards profileId: 'chat-2'
+        editForm().querySelector('[data-api-fetch-models="true"]').click();
+        await flush();
+        expect(app.listModelsForDraft).toHaveBeenCalledWith(
+            expect.objectContaining({
+                mode: 'chat',
+                source: 'openai',
+                apiUrl: 'https://relay.example.com/v1',
+                profileId: 'chat-2',
+            }),
+            expect.any(Object),
+        );
+
+        // Changing custom URL without typing a new key invalidates saved-secret reuse and blocks probe
+        app.listModelsForDraft.mockClear();
+        const urlInput = editForm().querySelector('[data-api-field="apiUrl"]');
+        urlInput.value = 'https://other-relay.example.com/v1';
+        urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+        editForm().querySelector('[data-api-fetch-models="true"]').click();
+        await flush();
+        expect(app.listModelsForDraft).not.toHaveBeenCalled();
+        expect(editForm().querySelector('[data-api-fetch-error="true"]')).not.toBeNull();
+
+        // Restore URL and save with fractional requestTimeout
+        urlInput.value = 'https://relay.example.com/v1';
+        urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+        editForm().querySelector('[data-api-form-submit="true"]').click();
+        await flush();
+        expect(app.updateQuickApiProfile).toHaveBeenCalledWith(expect.objectContaining({
+            id: 'chat-2',
+            advanced: expect.objectContaining({ requestTimeout: 0.5 }),
+        }));
+
+        // Verify Quick-Add create also exposes step="any" & preserves 2.5s timeout and Configured tag
+        page.el.querySelector('[data-api-add-toggle="true"]').click();
+        const qaTimeout = page.el.querySelector('.wb-apiform [data-api-field="requestTimeout"]');
+        expect(qaTimeout.getAttribute('step')).toBe('any');
+        qaTimeout.value = '2.5';
+        qaTimeout.dispatchEvent(new Event('input', { bubbles: true }));
+        const qaName = page.el.querySelector('.wb-apiform [data-api-field="name"]');
+        qaName.value = 'Sub-second';
+        qaName.dispatchEvent(new Event('input', { bubbles: true }));
+        page.el.querySelector('.wb-apiform [data-api-form-submit="true"]').click();
+        await flush();
+        expect(app.createQuickApiProfile).toHaveBeenCalledWith(expect.objectContaining({
+            advanced: expect.objectContaining({ requestTimeout: 2.5 }),
+        }));
+        page.destroy();
+
+        // Verify CM listModelsForDraft facade resolves secret_id / proxy_password strictly on matching profileId + source + URL
+        const fetchMock = jest.fn(async () => ({
+            ok: true,
+            status: 200,
+            json: async () => ({ data: [{ id: 'gpt-5' }] }),
+        }));
+        const listEmbeddingModels = jest.fn(async () => [{ id: 'embed-v1' }]);
+        const cmSettings = {
+            profiles: [
+                { id: 'c-sec', mode: 'cc', name: 'Chat Secret', api: 'openai', 'base-url': 'https://relay.example.com/v1', 'secret-id': 'sec-chat-1' },
+                { id: 'c-px', mode: 'cc', name: 'Chat Legacy', api: 'openai', 'proxy-url': 'https://legacy.example.com/v1', 'proxy-password': 'pw-chat-legacy' },
+                { id: 'e-url', mode: 'embed', name: 'Embed Custom', source: 'openai', 'api-url': 'https://embed-relay.example.com/v1', 'proxy-password': 'pw-embed-url' },
+                { id: 'e-cloud', mode: 'embed', name: 'Embed Cloud', source: 'openai', 'secret-id': 'sec-embed-cloud' },
+            ],
+        };
+        const cmApi = createConnectionManagerWorkbenchApi({
+            getSettings: () => cmSettings,
+            fetch: fetchMock,
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            listEmbeddingModels,
+        });
+
+        await cmApi.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://relay.example.com/v1', profileId: 'c-sec' });
+        let chatBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(chatBody).toMatchObject({ draft_probe: true, secret_id: 'sec-chat-1', base_url: 'https://relay.example.com/v1' });
+        expect(chatBody).not.toHaveProperty('draft_no_auth');
+
+        fetchMock.mockClear();
+        await cmApi.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://legacy.example.com/v1', profileId: 'c-px' });
+        chatBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(chatBody).toMatchObject({ draft_probe: true, proxy_password: 'pw-chat-legacy', base_url: 'https://legacy.example.com/v1' });
+        expect(chatBody).not.toHaveProperty('draft_no_auth');
+
+        // Mismatched URL never leaks saved credentials
+        fetchMock.mockClear();
+        await cmApi.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://evil.example.com/v1', profileId: 'c-sec' });
+        chatBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(chatBody).not.toHaveProperty('secret_id');
+        expect(chatBody).not.toHaveProperty('proxy_password');
+
+        await cmApi.listModelsForDraft({ mode: 'embed', source: 'openai', apiUrl: 'https://embed-relay.example.com/v1', profileId: 'e-url' });
+        expect(listEmbeddingModels.mock.calls[0][0].profile).toMatchObject({
+            draft_probe: true,
+            'api-url': 'https://embed-relay.example.com/v1',
+            'proxy-password': 'pw-embed-url',
+        });
+        expect(listEmbeddingModels.mock.calls[0][0].profile).not.toHaveProperty('draft_no_auth');
+
+        listEmbeddingModels.mockClear();
+        await cmApi.listModelsForDraft({ mode: 'embed', source: 'openai', apiUrl: '', profileId: 'e-cloud' });
+        expect(listEmbeddingModels.mock.calls[0][0].profile).toMatchObject({
+            draft_probe: true,
+            'secret-id': 'sec-embed-cloud',
+        });
+        expect(listEmbeddingModels.mock.calls[0][0].profile).not.toHaveProperty('draft_no_auth');
+    });
+
+    test('Regression #7: legacy Connection Manager delete and rename events sync AI slots and workbench.ai via source-luker subscribe', async () => {
+        const reg = createWorkbenchRegistry();
+        const memoryStore = { extractApiPresetName: 'Legacy Chat', embeddingProfileId: 'emb-legacy' };
+        reg.registerSettings({
+            apiVersion: 1,
+            id: 'memory',
+            title: 'Memory Graph',
+            store: {
+                get: (k) => memoryStore[k],
+                set: async (k, v) => { memoryStore[k] = v; },
+            },
+            groups: [{ id: 'g', title: 'G', fields: [] }],
+            hooks: {
+                aiSlots: [
+                    { id: 'memoryExtract', label: 'Extract', connection: { key: 'extractApiPresetName', kind: 'chat' } },
+                    { id: 'memoryEmbedding', label: 'Embed', connection: { key: 'embeddingProfileId', kind: 'embedding' } },
+                ],
+            },
+        });
+
+        const listeners = new Map();
+        const ctx = {
+            eventSource: {
+                on: (evt, fn) => {
+                    if (!listeners.has(evt)) listeners.set(evt, new Set());
+                    listeners.get(evt).add(fn);
+                },
+                off: (evt, fn) => listeners.get(evt)?.delete(fn),
+                emit: async (evt, ...args) => {
+                    for (const fn of [...(listeners.get(evt) || [])]) {
+                        await fn(...args);
+                    }
+                },
+            },
+            eventTypes: {
+                CONNECTION_PROFILE_DELETED: 'connection_profile_deleted',
+                CONNECTION_PROFILE_UPDATED: 'connection_profile_updated',
+            },
+            extensionSettings: {
+                workbench: {
+                    ai: {
+                        default: { connection: 'Legacy Chat', preset: '' },
+                        ask: { connection: 'Legacy Chat', preset: '' },
+                        targets: { orch: { connection: 'Legacy Chat', preset: '' } },
+                    },
+                },
+            },
+            saveSettingsDebounced: jest.fn(),
+        };
+        globalThis.Luker = { getContext: () => ctx };
+
+        const regNotifySpy = jest.fn();
+        const unsubReg = reg.subscribe(regNotifySpy);
+        const onChange = jest.fn();
+        const unsub = subscribe(onChange, reg);
+
+        // Renaming embed profile with identical old name must not alter workbench.ai chat slots
+        await ctx.eventSource.emit(
+            ctx.eventTypes.CONNECTION_PROFILE_UPDATED,
+            { id: 'emb-legacy', mode: 'embed', name: 'Legacy Chat' },
+            { id: 'emb-legacy', mode: 'embed', name: 'Embed Renamed' },
+        );
+        await flush();
+        expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('Legacy Chat');
+        expect(memoryStore.embeddingProfileId).toBe('emb-legacy');
+
+        // Renaming chat profile updates chat aiSlots and workbench.ai
+        await ctx.eventSource.emit(
+            ctx.eventTypes.CONNECTION_PROFILE_UPDATED,
+            { id: 'chat-leg', mode: 'cc', name: 'Legacy Chat' },
+            { id: 'chat-leg', mode: 'cc', name: 'Legacy Chat v2' },
+        );
+        await flush();
+        expect(memoryStore.extractApiPresetName).toBe('Legacy Chat v2');
+        expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('Legacy Chat v2');
+        expect(ctx.extensionSettings.workbench.ai.ask.connection).toBe('Legacy Chat v2');
+        expect(ctx.extensionSettings.workbench.ai.targets.orch.connection).toBe('Legacy Chat v2');
+        expect(ctx.saveSettingsDebounced).toHaveBeenCalled();
+        expect(regNotifySpy).toHaveBeenCalled();
+
+        // Deleting embed profile clears embedding slot by id; deleting chat profile clears chat slot + workbench.ai by name/id
+        await ctx.eventSource.emit(
+            ctx.eventTypes.CONNECTION_PROFILE_DELETED,
+            { id: 'emb-legacy', mode: 'embed', name: 'Embed Renamed' },
+        );
+        await flush();
+        expect(memoryStore.embeddingProfileId).toBe('');
+
+        await ctx.eventSource.emit(
+            ctx.eventTypes.CONNECTION_PROFILE_DELETED,
+            { id: 'chat-leg', mode: 'cc', name: 'Legacy Chat v2' },
+        );
+        await flush();
+        expect(memoryStore.extractApiPresetName).toBe('');
+        expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('');
+        expect(ctx.extensionSettings.workbench.ai.ask.connection).toBe('');
+        expect(ctx.extensionSettings.workbench.ai.targets.orch.connection).toBe('');
+
+        unsub();
+        unsubReg();
+    });
+
+    test('Final review: editing non-supportsUrlOverride profile with legacy proxy apiUrl saves cleanly, and keyless pollinations edit probe forwards profileId', async () => {
+        const { app, state } = makeHarness();
+        const extCatalog = makeCatalog();
+        extCatalog.chat.push(
+            { id: 'openrouter', label: 'OpenRouter', secretKey: 'api_key_openrouter', supportsUrlOverride: false, requiresUrl: false, defaultUrl: 'https://openrouter.ai/api/v1', requiresKey: true, supportsModelList: true, defaultModel: '', needsModel: true },
+            { id: 'pollinations', label: 'Pollinations', secretKey: 'api_key_pollinations', supportsUrlOverride: false, requiresUrl: false, defaultUrl: '', requiresKey: false, supportsModelList: true, defaultModel: '', needsModel: true },
+        );
+        app.getQuickProviderCatalog.mockImplementation((mode) => extCatalog[mode] || []);
+        app.listModelsForDraft = jest.fn(async () => ({ ok: true, models: ['openai-large'] }));
+        state.profiles.push(
+            {
+                id: 'or-legacy',
+                name: 'Legacy OpenRouter Proxy',
+                api: 'openrouter',
+                mode: 'cc',
+                apiUrl: 'https://legacy-proxy.example.com/v1',
+                model: 'anthropic/claude-3.5-sonnet',
+                hasSecret: true,
+            },
+            {
+                id: 'polli-anon',
+                name: 'Pollinations Anon',
+                api: 'pollinations',
+                mode: 'cc',
+                apiUrl: '',
+                model: 'openai',
+                hasSecret: false,
+            },
+        );
+
+        const page = createApiSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+
+        // 1. OpenRouter (!supportsUrlOverride) carrying legacy proxy URL must clear hidden apiUrl and save without error
+        page.el.querySelector('[data-api-edit="or-legacy"]').click();
+        const orForm = page.el.querySelector('[data-api-edit-form="or-legacy"]');
+        expect(orForm.querySelector('[data-api-field="apiUrl"]')).toBeNull();
+        const orName = orForm.querySelector('[data-api-field="name"]');
+        orName.value = 'Clean OpenRouter';
+        orName.dispatchEvent(new Event('input', { bubbles: true }));
+        orForm.querySelector('[data-api-form-submit="true"]').click();
+        await flush();
+
+        const updateCall = app.updateQuickApiProfile.mock.calls.at(-1);
+        expect(updateCall).toBeDefined();
+        expect(updateCall[0].apiUrl).toBe('');
+        expect(updateCall[0].name).toBe('Clean OpenRouter');
+
+        // 2. Keyless pollinations edit probe forwards profileId so endpoint token is preserved
+        page.el.querySelector('[data-api-edit="polli-anon"]').click();
+        const polliForm = page.el.querySelector('[data-api-edit-form="polli-anon"]');
+        polliForm.querySelector('[data-api-fetch-models="true"]').click();
+        await flush();
+
+        const probeCall = app.listModelsForDraft.mock.calls.at(-1);
+        expect(probeCall).toBeDefined();
+        expect(probeCall[0].profileId).toBe('polli-anon');
+
+        page.destroy();
     });
 });
