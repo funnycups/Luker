@@ -2,7 +2,7 @@
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
-## Unreleased
+## v2.11.0-beta.1 (2026-12-15)
 
 ### Documentation
 
@@ -138,6 +138,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added stateless single-turn tool-calling primitives `requestToolTurn`, `executeToolTurn`, `buildAssistantTurnMessage`, and `validateToolCall` on `iterationLibrary.runner`, and deprecated `requestToolCallsWithRetry`.
 - Added per-generation read-only Chat Completion preset overrides via `llmPresetName` and `llmPresetOverride` on `Generate`, `generateQuietPrompt`, `sendOpenAIRequest`, and `GENERATION_AFTER_COMMANDS` parameters.
 - Added `resolveTaskAi`, `getFrontendLogsSnapshot`, `getLastItemizedPromptParams`, `wasFirstRunAtBoot`, `registerStartupOnboardingPrompt`, `completeOnboardingPrompt`, `themes.list`, `themes.getActive`, and `themes.delete` on `Luker.getContext`.
+
+**Full Changelog**: https://github.com/funnycups/Luker/compare/v2.10.0...v2.11.0-beta.1
 
 ## v2.10.0 (2026-12-01)
 

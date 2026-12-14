@@ -169,7 +169,7 @@
         "type": "git",
         "url": "git+https://github.com/funnycups/Luker.git"
     },
-    "version": "2.10.0",
+    "version": "2.11.0-beta.1",
     "scripts": {
         "init": "node src/server-init.js",
         "start": "node server.js",

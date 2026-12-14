@@ -2,7 +2,7 @@
 
 本更新日志覆盖 Luker 自 v1.0.0 起的每一个版本，直至当前开发版。
 
-## 未发布
+## v2.11.0-beta.1 (2026-12-15)
 
 ### 文档
 
@@ -138,6 +138,8 @@
 - 在 `iterationLibrary.runner` 上新增了无状态单轮工具调用原语 `requestToolTurn`、`executeToolTurn`、`buildAssistantTurnMessage` 与 `validateToolCall`，并弃用 `requestToolCallsWithRetry`。
 - 为 `Generate`、`generateQuietPrompt`、`sendOpenAIRequest` 与 `GENERATION_AFTER_COMMANDS` 参数新增了单次只读聊天补全预设覆盖 `llmPresetName` 与 `llmPresetOverride`。
 - 在 `Luker.getContext` 上新增了 `resolveTaskAi`、`getFrontendLogsSnapshot`、`getLastItemizedPromptParams`、`wasFirstRunAtBoot`、`registerStartupOnboardingPrompt`、`completeOnboardingPrompt`、`themes.list`、`themes.getActive` 与 `themes.delete`。
+
+**完整更新日志**：https://github.com/funnycups/Luker/compare/v2.10.0...v2.11.0-beta.1
 
 ## v2.10.0 (2026-12-01)
 
