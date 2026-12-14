@@ -30,6 +30,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Enabled Safari Web Inspector debugging in the iOS app and included MetricKit hang, CPU, disk, and launch diagnostics alongside performance metrics in iOS diagnostics bundles.
 - Fixed the built-in local server becoming unreachable in the iOS app after resuming from background suspension.
 - Fixed iOS diagnostics bundles dropping recent system log entries due to resource loading log volume.
+- Fixed performance recording in the Android and HarmonyOS apps failing to prompt for file saving after page navigation, endpoint redirects, or backgrounding while finalizing a capture.
 
 ### Platform
 
