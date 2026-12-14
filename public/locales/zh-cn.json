@@ -8873,5 +8873,20 @@
     "sd_quick_action_clear_legacy": "关闭旧版触发",
     "sd_quick_alert_legacy_only": "当前 AI 插图未开启，但仍开启着旧版生图触发。",
     "sd_quick_action_switch_auto_illustrate": "切换为自动配图",
-    "sd_quick_save_failed": "保存设置失败"
+    "sd_quick_save_failed": "保存设置失败",
+    "sd_pack_link_label": "预设包",
+    "sd_pack_workbench_required": "需要启用工作台才能打开预设包管理器。",
+    "sd_pack_label": "图像生成",
+    "sd_pack_preset_count": "${0} 套画风预设",
+    "sd_pack_invalid_payload": "图像生成配置数据必须是对象。",
+    "sd_pack_prototype_pollution": "图像生成数据中检测到不安全的属性名。",
+    "sd_pack_max_depth": "图像生成数据嵌套层级超出安全上限。",
+    "sd_pack_invalid_boolean": "字段「${0}」必须是布尔值。",
+    "sd_pack_invalid_string": "字段「${0}」必须是字符串。",
+    "sd_pack_out_of_range": "字段「${0}」必须介于 ${1} 与 ${2} 之间。",
+    "sd_pack_invalid_presets": "插图预设列表必须是数组。",
+    "sd_pack_invalid_preset_entry": "每条插图预设定义必须是对象。",
+    "sd_pack_duplicate_preset_id": "插图预设 ID「${0}」重复。",
+    "sd_pack_invalid_backup": "图像生成备份数据无效。",
+    "sd_pack_unsafe_backup": "图像生成备份数据包含不安全内容。"
 }

@@ -35,6 +35,7 @@ import {
 import { getDefaultPromptValues } from './presets.js';
 import { openLegacyCharacterDesignMigrationDialog } from './legacy-migration-dialog.js';
 import { createIllustrationQuickTiers, wasSdConfiguredAtStartup } from './quick-tiers.js';
+import { createIllustrationWorkbenchHooks } from './workbench-hooks.js';
 import { DEFAULT_EXPLORATION_PROMPT } from '../exploration/prompts.js';
 
 const CONTAINER_ID = 'sd_illustration_container';
@@ -641,6 +642,19 @@ export async function initSettingsUi({
                 open: { subview: 'studio' },
                 run: openStudio,
             },
+            {
+                id: 'sd-preset-pack',
+                label: () => translate('Preset pack', 'sd_pack_link_label'),
+                icon: 'box-archive',
+                run: () => {
+                    const wb = getWorkbenchApi(context);
+                    if (typeof wb?.openPresetPackModal === 'function') {
+                        return wb.openPresetPackModal({ kind: 'image' });
+                    }
+                    globalThis.toastr?.info?.(translate('Workbench is required to open the Preset Pack manager.', 'sd_pack_workbench_required'));
+                    return null;
+                },
+            },
         ],
         quickTiers: createIllustrationQuickTiers({
             context,
@@ -651,36 +665,47 @@ export async function initSettingsUi({
             onChanged: () => emitter.emit(),
             currentPreset,
         }),
-        hooks: {
-            runPanelProducer: () => Boolean(settings.enabled),
-            wasConfiguredAtStartup: () => wasSdConfiguredAtStartup({ context, settings }),
-            aiSlots: [
-                {
-                    id: 'sdIllustration',
-                    label: () => translate('Image Generation · Prompt writer'),
-                    note: () => translate('Turns story scenes into drawing prompts — a cheap fast model is enough'),
-                    connection: { key: 'preset.llm.apiPresetName', kind: 'chat' },
-                    preset: { key: 'preset.llm.llmPresetName' },
+        hooks: (() => {
+            const wbHooks = createIllustrationWorkbenchHooks({
+                context,
+                settings,
+                onEnabledChange,
+                onFunctionToolChanged,
+                onChanged: () => emitter.emit(),
+            });
+            return {
+                runPanelProducer: () => Boolean(settings.enabled),
+                wasConfiguredAtStartup: () => wasSdConfiguredAtStartup({ context, settings }),
+                backup: wbHooks.backup,
+                presetPack: wbHooks.presetPack,
+                aiSlots: [
+                    {
+                        id: 'sdIllustration',
+                        label: () => translate('Image Generation · Prompt writer'),
+                        note: () => translate('Turns story scenes into drawing prompts — a cheap fast model is enough'),
+                        connection: { key: 'preset.llm.apiPresetName', kind: 'chat' },
+                        preset: { key: 'preset.llm.llmPresetName' },
+                    },
+                    {
+                        id: 'sdProfileAgent',
+                        label: () => translate('Image Generation · Character profile agent'),
+                        note: () => translate('Researches character looks and reference images — empty follows the prompt writer'),
+                        connection: { key: 'preset.explorationLlm.apiPresetName', kind: 'chat' },
+                        preset: { key: 'preset.explorationLlm.llmPresetName' },
+                    },
+                ],
+                askSnapshot: () => {
+                    const sd = sdSettings();
+                    return {
+                        illustrationEnabled: Boolean(settings.enabled),
+                        autoGenerate: Boolean(settings.autoGenerate),
+                        interactiveMode: Boolean(sd.interactive_mode),
+                        functionTool: Boolean(sd.function_tool),
+                        source: String(sd.source || ''),
+                    };
                 },
-                {
-                    id: 'sdProfileAgent',
-                    label: () => translate('Image Generation · Character profile agent'),
-                    note: () => translate('Researches character looks and reference images — empty follows the prompt writer'),
-                    connection: { key: 'preset.explorationLlm.apiPresetName', kind: 'chat' },
-                    preset: { key: 'preset.explorationLlm.llmPresetName' },
-                },
-            ],
-            askSnapshot: () => {
-                const sd = sdSettings();
-                return {
-                    illustrationEnabled: Boolean(settings.enabled),
-                    autoGenerate: Boolean(settings.autoGenerate),
-                    interactiveMode: Boolean(sd.interactive_mode),
-                    functionTool: Boolean(sd.function_tool),
-                    source: String(sd.source || ''),
-                };
-            },
-        },
+            };
+        })(),
     };
 
     const mounted = mountExtensionSettings(def, { host: '#sd_container', id: CONTAINER_ID });

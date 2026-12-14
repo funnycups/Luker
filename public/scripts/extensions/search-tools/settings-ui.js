@@ -19,6 +19,7 @@ import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.
 import { buildSearchToolsLorebookSummary, buildSearchToolsMainSummary } from './behavior-summary-models.js';
 import { SEARCH_PROVIDERS } from './providers.js';
 import { createSearchToolsQuickTiers, wasSearchConfiguredAtStartup } from './quick-tiers.js';
+import { createSearchToolsWorkbenchHooks } from './workbench-hooks.js';
 
 const GEMINI_CHAT_COMPLETION_SOURCES = new Set(['makersuite', 'vertexai']);
 const VALID_SAFE_SEARCH = new Set(['off', 'moderate', 'strict']);
@@ -693,29 +694,60 @@ export function createSearchToolsSettingsUi(deps) {
                     ],
                 },
             ],
-            hooks: {
-                runPanelProducer: () => Boolean(getSettings().preRequestEnabled),
-                // the pre-request agent searches even when the tools are not exposed to the main model
-                isActive: () => Boolean(getSettings().enabled || getSettings().preRequestEnabled),
-                wasConfiguredAtStartup: () => wasSearchConfiguredAtStartup({ getSettings, getContext }),
-                aiSlots: [{
-                    id: 'searchAgent',
-                    label: () => i18n('Web Search · Background organizer'),
-                    note: () => i18n('Organizes fetched web snippets or runs pre-request fact-checking'),
-                    connection: { key: 'agentApiPresetName', kind: 'chat' },
-                    preset: { key: 'agentPresetName' },
-                }],
-                askSnapshot: () => {
-                    const s = getSettings();
-                    return {
-                        enabled: Boolean(s.enabled),
-                        preRequestEnabled: Boolean(s.preRequestEnabled),
-                        provider: String(s.provider || ''),
-                        lorebookPosition: s.lorebookPosition ?? null,
-                        lorebookDepth: s.lorebookDepth ?? null,
-                    };
+            links: [
+                {
+                    id: 'search-preset-pack',
+                    label: T('Preset pack'),
+                    icon: 'box-archive',
+                    run: () => {
+                        const wb = getContext()?.getExtensionApi?.('workbench');
+                        if (typeof wb?.openPresetPackModal === 'function') {
+                            return wb.openPresetPackModal({ kind: 'search' });
+                        }
+                        globalThis.toastr?.info?.(i18n('Workbench is required to open the Preset Pack manager.'));
+                        return null;
+                    },
                 },
-            },
+            ],
+            hooks: (() => {
+                const wbHooks = createSearchToolsWorkbenchHooks({
+                    DEFAULT_SETTINGS,
+                    getContext,
+                    getSettings,
+                    i18n,
+                    i18nFormat,
+                    normalizeFieldValue,
+                    runSettingsBatch,
+                    syncSharedLorebookForCurrentChat,
+                    onChanged: () => emitter.emit(),
+                    world_info_position,
+                });
+                return {
+                    runPanelProducer: () => Boolean(getSettings().preRequestEnabled),
+                    // the pre-request agent searches even when the tools are not exposed to the main model
+                    isActive: () => Boolean(getSettings().enabled || getSettings().preRequestEnabled),
+                    wasConfiguredAtStartup: () => wasSearchConfiguredAtStartup({ getSettings, getContext }),
+                    backup: wbHooks.backup,
+                    presetPack: wbHooks.presetPack,
+                    aiSlots: [{
+                        id: 'searchAgent',
+                        label: () => i18n('Web Search · Background organizer'),
+                        note: () => i18n('Organizes fetched web snippets or runs pre-request fact-checking'),
+                        connection: { key: 'agentApiPresetName', kind: 'chat' },
+                        preset: { key: 'agentPresetName' },
+                    }],
+                    askSnapshot: () => {
+                        const s = getSettings();
+                        return {
+                            enabled: Boolean(s.enabled),
+                            preRequestEnabled: Boolean(s.preRequestEnabled),
+                            provider: String(s.provider || ''),
+                            lorebookPosition: s.lorebookPosition ?? null,
+                            lorebookDepth: s.lorebookDepth ?? null,
+                        };
+                    },
+                };
+            })(),
             quickTiers: createSearchToolsQuickTiers({
                 getSettings,
                 getContext,

@@ -1835,4 +1835,128 @@ describe('sd quickTiers adapter and hooks.wasConfiguredAtStartup', () => {
             harness.cleanup();
         }
     });
+
+    test('hooks.backup and hooks.presetPack cover modern sd.illustration presets, strip backend URLs/auth, sync onFunctionToolChanged, and expose Preset pack link', async () => {
+        const onFunctionToolChanged = jest.fn();
+        const openPresetPackModal = jest.fn();
+        const harness = makeSdHarness({
+            enabled: true,
+            autoGenerate: true,
+            interactive_mode: false,
+            function_tool: false,
+            wand_visible: true,
+            command_visible: true,
+            onFunctionToolChanged,
+        });
+        try {
+            const { ctx, sdSettings } = harness;
+            Object.assign(sdSettings, {
+                auto_url: 'http://127.0.0.1:7860',
+                auto_auth: 'secret:pass',
+                comfy_url: 'http://127.0.0.1:8188',
+                prompt_prefix: 'masterpiece',
+                negative_prompt: 'blurry',
+                style: 'anime',
+            });
+            Object.assign(sdSettings.illustration, {
+                initialized: true,
+                currentPresetId: 'p-local',
+                presets: [{
+                    id: 'p-local',
+                    name: 'Local Watercolor',
+                    illustrationPrompt: 'Draw watercolor scenes.',
+                    studioPrompt: 'Studio prompt',
+                    explorationPrompt: 'Explore prompt',
+                    llm: { apiPresetName: 'Local Vision API', llmPresetName: 'Illustration Style Prompt' },
+                    explorationLlm: { apiPresetName: 'Local Explore API', llmPresetName: 'Explore Style Prompt' },
+                    visualInspection: true,
+                }],
+                contextMessageCount: 12,
+                maxConcurrentGenerations: 2,
+                minGenerationInterval: 500,
+                imageDisplayWidth: 85,
+            });
+            const def = await harness.mount();
+            const origGetApi = ctx.getExtensionApi;
+            ctx.getExtensionApi = (name) => (name === 'workbench' ? { apiVersion: 1, openPresetPackModal } : origGetApi?.(name));
+
+            expect(validateSettingsDef(def).errors).toEqual([]);
+            expect(validateWorkbenchHooks(def.hooks)).toEqual([]);
+            expect(def.hooks.backup.sections).toEqual(['sd_illustration', 'sd']);
+            expect(def.hooks.presetPack.kind).toBe('image');
+
+            const packLink = def.links.find(l => l.id === 'sd-preset-pack');
+            expect(packLink).toBeDefined();
+            packLink.run({ renderer: 'workbench' });
+            expect(openPresetPackModal).toHaveBeenCalledWith({ kind: 'image' });
+
+            const packHook = def.hooks.presetPack;
+            const extracted = packHook.extract(def.store, { stripped: [] });
+            expect(extracted.enabled).toBe(true);
+            expect(extracted.autoGenerate).toBe(true);
+            expect(extracted.promptPrefix).toBe('masterpiece');
+            expect(extracted.presets).toHaveLength(1);
+            expect(extracted.presets[0].llm.llmPresetName).toBe('Illustration Style Prompt');
+            expect(extracted.presets[0].llm.apiPresetName).toBeUndefined();
+            expect(JSON.stringify(extracted)).not.toContain('http://127.0.0.1:7860');
+            expect(JSON.stringify(extracted)).not.toContain('secret:pass');
+            expect(JSON.stringify(extracted)).not.toContain('Local Vision API');
+
+            expect(packHook.presetRefs(extracted)).toEqual(['Illustration Style Prompt', 'Explore Style Prompt']);
+            const remapped = packHook.remapPresetRefs(extracted, {
+                'Illustration Style Prompt': 'Illustration Style Prompt (imported)',
+            });
+            expect(remapped.presets[0].llm.llmPresetName).toBe('Illustration Style Prompt (imported)');
+
+            // Importing a preset with a colliding ID but different content must allocate a safe ID and preserve existing user presets
+            const importedPayload = packHook.validate({
+                enabled: true,
+                autoGenerate: false,
+                functionTool: true,
+                currentPresetId: 'p-local',
+                presets: [{
+                    id: 'p-local',
+                    name: 'Community Oil Painting',
+                    illustrationPrompt: 'Oil painting style.',
+                    studioPrompt: 'Oil studio.',
+                    explorationPrompt: 'Oil explore.',
+                    llm: { llmPresetName: 'Oil Prompt' },
+                    explorationLlm: { llmPresetName: '' },
+                    visualInspection: false,
+                }],
+            }, { path: 'payload', errors: [], warnings: [], stripped: [] });
+
+            onFunctionToolChanged.mockClear();
+            await packHook.apply(def.store, importedPayload, { ctx });
+            expect(sdSettings.illustration.presets).toHaveLength(2);
+            expect(sdSettings.illustration.presets.some(p => p.name === 'Local Watercolor')).toBe(true);
+            expect(sdSettings.illustration.presets.some(p => p.name === 'Community Oil Painting')).toBe(true);
+            expect(sdSettings.illustration.currentPresetId).not.toBe('p-local');
+            expect(sdSettings.function_tool).toBe(true);
+            expect(onFunctionToolChanged).toHaveBeenCalledTimes(1);
+            // Local backend URLs & auth preserved
+            expect(sdSettings.auto_url).toBe('http://127.0.0.1:7860');
+            expect(sdSettings.auto_auth).toBe('secret:pass');
+
+            // Backup export -> mutate -> import preserves local URLs/auth & apiPresetName
+            const backupHook = def.hooks.backup;
+            const exported = backupHook.export(def.store, { stripped: [] });
+            expect(JSON.stringify(exported)).not.toContain('http://127.0.0.1:7860');
+            expect(JSON.stringify(exported)).not.toContain('secret:pass');
+
+            sdSettings.illustration.enabled = false;
+            sdSettings.prompt_prefix = 'changed';
+            const normErrors = [];
+            const normalized = backupHook.normalize(exported, { errors: normErrors, warnings: [], stripped: [] });
+            expect(normErrors).toEqual([]);
+            await backupHook.import(def.store, normalized, { ctx });
+            expect(sdSettings.illustration.enabled).toBe(true);
+            expect(sdSettings.prompt_prefix).toBe('masterpiece');
+            expect(sdSettings.auto_url).toBe('http://127.0.0.1:7860');
+            expect(sdSettings.auto_auth).toBe('secret:pass');
+            expect(sdSettings.illustration.presets.find(p => p.id === 'p-local').llm.apiPresetName).toBe('Local Vision API');
+        } finally {
+            harness.cleanup();
+        }
+    });
 });
