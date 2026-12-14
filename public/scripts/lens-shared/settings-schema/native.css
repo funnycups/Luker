@@ -105,12 +105,29 @@
 .lns-root .lns-desc {
     flex: 1 1 auto;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
     font-size: calc(var(--mainFontSize, 1rem) * 0.82);
-    opacity: 0.6;
+    opacity: 0.72;
     text-align: right;
+}
+
+.lns-root .lns-desc.is-error,
+.lns-root .lns-status.is-error {
+    color: var(--SmartThemeWarningColor, #e05252);
+    opacity: 1;
+    font-weight: 500;
+}
+
+.lns-root .lns-desc.is-warn,
+.lns-root .lns-status.is-warn {
+    color: #d99b26;
+    opacity: 1;
+}
+
+.lns-root .luker-gpselect {
+    width: 100%;
 }
 
 .lns-root .lns-desc:empty {

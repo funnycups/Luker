@@ -4,9 +4,19 @@
 // and connection profiles, read through Luker.getContext() only.
 
 import { resolveOptions, resolveText } from './core.js';
-import { buildPluginPresetSelectOptions } from '../preset-selectors.js';
+import {
+    buildGroupedPresetModel,
+    buildPluginGroupedPresetModel,
+    buildPluginPresetSelectOptions,
+    getOpenAIPresetGroups,
+} from '../preset-selectors.js';
 
 const getCtx = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+
+function resolveBuiltinId(rawBuiltin, state) {
+    const val = typeof rawBuiltin === 'function' ? rawBuiltin(state) : rawBuiltin;
+    return val === 'agent-director' ? 'agent-director' : (val ? 'plugin-only' : '');
+}
 
 function presetNames(ctx) {
     let names = null;
@@ -41,6 +51,45 @@ function profileChoices(ctx, kind) {
 }
 
 /**
+ * Build a grouped preset tree model for a `preset-ref` field without custom `options`.
+ * @param {import('./core.js').SettingsField} field
+ * @param {import('./core.js').SettingsState} state
+ * @param {string} [selectedOverride]
+ */
+export function fieldGroupedPresetModel(field, state, selectedOverride = undefined) {
+    const ctx = getCtx();
+    const names = presetNames(ctx);
+    const selectedName = selectedOverride !== undefined
+        ? String(selectedOverride ?? '')
+        : String(state?.[field.key] ?? '');
+    const builtinId = resolveBuiltinId(field.builtin, state);
+    if (builtinId) {
+        const inheritLabel = resolveText(field.inheritLabel, state);
+        return buildPluginGroupedPresetModel(ctx, names, {
+            selectedName,
+            mode: inheritLabel ? 'inherit' : 'root',
+            defaultBuiltin: builtinId,
+            inheritLabel,
+            missingLabel: resolveText('(missing)'),
+            translate: (text) => resolveText(text),
+        });
+    }
+    const wantsEmpty = field.allowEmpty !== false;
+    const pinned = wantsEmpty
+        ? [{ value: '', label: resolveText(field.emptyLabel, state) || resolveText('Use default') }]
+        : [];
+    return buildGroupedPresetModel({
+        pinned,
+        userItems: names,
+        groups: getOpenAIPresetGroups(ctx),
+        selectedValue: selectedName,
+        preserveMissing: true,
+        missingLabel: resolveText('(missing)'),
+        translate: (text) => resolveText(text),
+    });
+}
+
+/**
  * Choices for a field, including the built-in sources of `preset-ref` and
  * `connection-profile`. A declared `options` always wins. A current value that
  * is not in the list stays visible as "(missing)".
@@ -55,10 +104,11 @@ export function fieldChoices(field, state) {
         list = resolveOptions(field, state);
     } else if (field.type === 'preset-ref' && field.builtin) {
         const inheritLabel = resolveText(field.inheritLabel, state);
+        const builtinId = resolveBuiltinId(field.builtin, state);
         list = buildPluginPresetSelectOptions(presetNames(ctx), {
             selectedName: String(state?.[field.key] ?? ''),
             mode: inheritLabel ? 'inherit' : 'root',
-            defaultBuiltin: field.builtin,
+            defaultBuiltin: builtinId,
             inheritLabel,
             missingLabel: resolveText('(missing)'),
             translate: (text) => resolveText(text),

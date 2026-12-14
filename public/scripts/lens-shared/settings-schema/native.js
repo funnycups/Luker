@@ -26,7 +26,13 @@ import {
     writeField,
     writeMaster,
 } from './core.js';
-import { fieldChoices } from './sources.js';
+import { fieldChoices, fieldGroupedPresetModel } from './sources.js';
+import {
+    destroyGroupedPresetSelect,
+    enhanceGroupedPresetSelect,
+    isGroupedPresetSelectActive,
+    syncGroupedPresetSelect,
+} from '../grouped-preset-select.js';
 
 const STYLE_ID = 'luker-settings-schema-native-css';
 const getCtx = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
@@ -73,7 +79,7 @@ function el(tag, attrs = {}, ...children) {
     return node;
 }
 
-function onActivate(node, handler) {
+export function onActivate(node, handler) {
     node.addEventListener('click', handler);
     node.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' || event.key === ' ') {
@@ -142,6 +148,26 @@ function buildField(def, field, group, getState, { isDestroyed, onCommitted, reg
     let update = () => {};
     let forceSyncValue = () => {};
     let destroy = () => {};
+    let liveInputError = '';
+    let liveInputValidated = false;
+
+    const applyDesc = (s) => {
+        if (liveInputError) {
+            desc.textContent = liveInputError;
+            desc.classList.add('is-error');
+            desc.classList.remove('is-warn');
+            return;
+        }
+        const tone = typeof field.describeTone === 'function' ? String(field.describeTone(s) || '') : '';
+        if (liveInputValidated && tone === 'error') {
+            desc.textContent = '';
+            desc.classList.remove('is-error', 'is-warn');
+            return;
+        }
+        desc.textContent = typeof field.describe === 'function' ? resolveText(field.describe, s) : '';
+        desc.classList.toggle('is-error', tone === 'error');
+        desc.classList.toggle('is-warn', tone === 'warn');
+    };
 
     const commit = async (raw, { skipForceSyncOnError = false } = {}) => {
         if (isDestroyed()) return false;
@@ -208,6 +234,29 @@ function buildField(def, field, group, getState, { isDestroyed, onCommitted, reg
                 b.setAttribute('tabindex', disabled ? '-1' : '0');
             }
         };
+    } else if (field.type === 'preset-ref' && field.options === undefined) {
+        const select = el('select', { class: 'text_pole lns-select', 'aria-label': label });
+        select.addEventListener('change', () => { void commit(select.value); });
+        row.append(head(), select);
+        control = select;
+        enhanceGroupedPresetSelect(select, {
+            resolveModel: (val) => fieldGroupedPresetModel(field, getState(), val),
+            syncBackingOptions: true,
+            follow: Boolean(field.builtin || field.allowEmpty !== false),
+            ariaLabel: label,
+            translate: (text) => resolveText(text),
+        });
+        update = (s, disabled) => {
+            select.disabled = Boolean(disabled);
+            if (isGroupedPresetSelectActive(select)) return;
+            const desired = String(s[field.key] ?? '');
+            syncGroupedPresetSelect(select, desired);
+        };
+        forceSyncValue = () => {
+            const s = readState(def);
+            update(s, isDisabled(field, s));
+        };
+        destroy = () => destroyGroupedPresetSelect(select);
     } else if (['select', 'preset-ref', 'connection-profile'].includes(field.type)) {
         const select = el('select', { class: 'text_pole lns-select', 'aria-label': label });
         select.addEventListener('change', () => { void commit(select.value); });
@@ -231,6 +280,11 @@ function buildField(def, field, group, getState, { isDestroyed, onCommitted, reg
             select.value = String(s[field.key] ?? '');
         };
     } else if (field.type === 'number' || field.type === 'slider') {
+        const formatNum = (val) => (
+            typeof field.formatDisplay === 'function' && val !== '' && val !== null && val !== undefined && Number.isFinite(Number(val))
+                ? String(field.formatDisplay(Number(val)))
+                : String(val ?? '')
+        );
         const num = el('input', {
             type: 'number',
             class: 'text_pole lns-number',
@@ -244,26 +298,31 @@ function buildField(def, field, group, getState, { isDestroyed, onCommitted, reg
             : null;
         const binding = bindTextCommitControl(num, {
             multiline: false,
-            readStoreString: () => String(readState(def)[field.key] ?? ''),
+            readStoreString: () => formatNum(readState(def)[field.key]),
             commitRaw: (raw) => commit(raw, { skipForceSyncOnError: true }),
             isDestroyed,
             registerLifecycle,
         });
-        range?.addEventListener('input', () => { num.value = range.value; });
+        range?.addEventListener('input', () => {
+            num.value = formatNum(range.value);
+            if (field.liveCommit) {
+                void binding.runCommit(range.value);
+            }
+        });
         range?.addEventListener('change', () => { void binding.runCommit(range.value); });
         row.classList.add('lns-inline');
         row.append(head(), el('div', { class: 'lns-numrow' }, range, num));
         control = num;
         update = (s, disabled) => {
             const value = s[field.key] ?? '';
-            if (!binding.hasFailedDraft() && document.activeElement !== num) num.value = String(value);
+            if (!binding.hasFailedDraft() && document.activeElement !== num) num.value = formatNum(value);
             if (!binding.hasFailedDraft() && range && document.activeElement !== range) range.value = String(value);
             num.disabled = disabled;
             if (range) range.disabled = disabled;
         };
         forceSyncValue = () => {
             const value = readState(def)[field.key] ?? '';
-            num.value = String(value);
+            num.value = formatNum(value);
             if (range) range.value = String(value);
         };
         destroy = () => binding.cleanup();
@@ -279,10 +338,28 @@ function buildField(def, field, group, getState, { isDestroyed, onCommitted, reg
             isDestroyed,
             registerLifecycle,
         });
+        if (typeof field.validateInput === 'function') {
+            input.addEventListener('input', () => {
+                liveInputValidated = true;
+                liveInputError = String(field.validateInput(input.value, getState()) || '');
+                applyDesc(getState());
+            });
+            input.addEventListener('blur', () => {
+                if (!binding.hasFailedDraft()) {
+                    liveInputValidated = false;
+                    liveInputError = '';
+                    applyDesc(getState());
+                }
+            });
+        }
         row.append(head(), input);
         control = input;
         update = (s, disabled) => {
-            if (!binding.hasFailedDraft() && document.activeElement !== input) input.value = String(s[field.key] ?? '');
+            if (!binding.hasFailedDraft() && document.activeElement !== input) {
+                input.value = String(s[field.key] ?? '');
+                liveInputValidated = false;
+                liveInputError = '';
+            }
             input.disabled = disabled;
         };
         forceSyncValue = () => {
@@ -352,7 +429,7 @@ function buildField(def, field, group, getState, { isDestroyed, onCommitted, reg
             row.classList.toggle('is-disabled', disabled);
             if (control && 'disabled' in control && field.type === 'toggle') control.disabled = disabled;
             update(s, disabled);
-            desc.textContent = typeof field.describe === 'function' ? resolveText(field.describe, s) : '';
+            applyDesc(s);
         },
         destroy,
     };
@@ -481,6 +558,9 @@ export function renderNativeSettings(def, host, { id = '', open = false } = {}) 
         }
         state = readState(def);
         statusEl.textContent = readStatus(def, state);
+        const sTone = typeof def.statusTone === 'function' ? String(def.statusTone(state) || '') : '';
+        statusEl.classList.toggle('is-error', sTone === 'error');
+        statusEl.classList.toggle('is-warn', sTone === 'warn');
         if (masterInput) masterInput.checked = Boolean(readMaster(def));
         for (const view of groupViews) {
             const visible = isVisible(view.group, state) && view.fields.some(f => f.visible(state));
@@ -564,7 +644,11 @@ export function renderNativeEntry(def, host, { id = '', onOpen }) {
         } else if (wasConnected || !block.parentNode) {
             return;
         }
-        statusEl.textContent = readStatus(def, readState(def));
+        const entryState = readState(def);
+        statusEl.textContent = readStatus(def, entryState);
+        const sTone = typeof def.statusTone === 'function' ? String(def.statusTone(entryState) || '') : '';
+        statusEl.classList.toggle('is-error', sTone === 'error');
+        statusEl.classList.toggle('is-warn', sTone === 'warn');
     };
     const unsubscribe = subscribeDef(def, refresh);
     const unsubscribeCatalog = subscribeContextCatalogEvents(refresh);
