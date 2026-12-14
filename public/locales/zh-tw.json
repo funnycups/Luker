@@ -4396,7 +4396,7 @@
     "Capture started. The file is saved when it finishes.": "擷取已開始，完成後會儲存檔案。",
     "Failed to start the capture.": "啟動擷取失敗。",
     "Performance recording started.": "效能錄製已開始。",
-    "Performance recording stopped.": "效能錄製已停止。",
+    "Stopping performance recording. The file will be saved when ready.": "正在停止效能錄製，準備就緒後將儲存檔案。",
     "Failed to change the recording state.": "變更錄製狀態失敗。",
     "The capture is ready.": "擷取已完成。",
     "The capture failed.": "擷取失敗。",

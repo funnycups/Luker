@@ -4269,7 +4269,7 @@
     "Capture started. The file is saved when it finishes.": "采集已开始，完成后会保存文件。",
     "Failed to start the capture.": "启动采集失败。",
     "Performance recording started.": "性能录制已开始。",
-    "Performance recording stopped.": "性能录制已停止。",
+    "Stopping performance recording. The file will be saved when ready.": "正在停止性能录制，准备就绪后将保存文件。",
     "Failed to change the recording state.": "更改录制状态失败。",
     "The capture is ready.": "采集已完成。",
     "The capture failed.": "采集失败。",

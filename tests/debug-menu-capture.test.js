@@ -359,6 +359,56 @@ describe('diagnostics menu capture entries', () => {
         expect(document.getElementById('debug-recording-indicator')).toBeNull();
     });
 
+    test('stopping a recording blocks re-entry while draining and clears on ready, failure, or idle state change', async () => {
+        let recording = true;
+        const startPerformanceTrace = jest.fn(() => true);
+        const stopPerformanceTrace = jest.fn(() => true);
+        window.LukerAndroid = {
+            startPerformanceTrace,
+            stopPerformanceTrace,
+            isPerformanceTraceRecording: jest.fn(() => recording),
+        };
+
+        const mod = await loadModule();
+        mod.initDebugMenuCapture();
+
+        // Trigger stop: native switches isPerformanceTraceRecording() to false while draining in background.
+        actions.get('toggle-perf-recording')();
+        recording = false;
+
+        expect(stopPerformanceTrace).toHaveBeenCalledTimes(1);
+        expect(toastr.success).toHaveBeenLastCalledWith(
+            'Stopping performance recording. The file will be saved when ready.',
+            'Diagnostics',
+        );
+
+        // Clicking again while stop drain is still in flight must warn instead of calling startPerformanceTrace.
+        actions.get('toggle-perf-recording')();
+        expect(startPerformanceTrace).not.toHaveBeenCalled();
+        expect(toastr.warning).toHaveBeenCalledWith('A capture is already running.', 'Diagnostics');
+
+        // Once native finishes draining and invokes onCaptureReady('trace'), starting again succeeds.
+        window.LukerDebugCapture.onCaptureReady('trace');
+        actions.get('toggle-perf-recording')();
+        expect(startPerformanceTrace).toHaveBeenCalledTimes(1);
+        recording = true;
+
+        // Stop again and verify onCaptureFailed('trace') also clears the in-flight stop guard.
+        actions.get('toggle-perf-recording')();
+        recording = false;
+        window.LukerDebugCapture.onCaptureFailed('trace', 'drain error');
+        actions.get('toggle-perf-recording')();
+        expect(startPerformanceTrace).toHaveBeenCalledTimes(2);
+        recording = true;
+
+        // Stop during pending handshake: native cancels and emits onCaptureStateChanged() with recording=false.
+        actions.get('toggle-perf-recording')();
+        recording = false;
+        window.LukerDebugCapture.onCaptureStateChanged();
+        actions.get('toggle-perf-recording')();
+        expect(startPerformanceTrace).toHaveBeenCalledTimes(3);
+    });
+
     test('backend node heap capture appears when nodeHeapAvailable is true without setting luker-native-client', async () => {
         client.readCaptureStatus.mockResolvedValue({ nodeHeapAvailable: true });
         client.requestNodeHeapSnapshot.mockResolvedValue({ name: 'luker-node-heap-1.heapsnapshot', bytes: 42 });
