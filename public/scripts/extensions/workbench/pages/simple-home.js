@@ -237,6 +237,14 @@ export function createSimpleHomePage(app) {
             h('span', { text: issue.title }));
         });
 
+        const packsBtn = typeof app.openPresetPackModal === 'function'
+            ? (() => {
+                const btn = button(i18n('Preset packs'), () => { void app.openPresetPackModal({ kind: 'bundle' }); }, { ghost: true, small: true, iconName: 'download' });
+                btn.dataset.wbOpenPresetPacks = 'true';
+                return btn;
+            })()
+            : null;
+
         return h('section', { class: 'wb-sh-status' },
             h('div', { class: 'wb-sh-status-top' },
                 h('div', { class: 'wb-sh-status-main' },
@@ -244,7 +252,7 @@ export function createSimpleHomePage(app) {
                         h('h2', { class: 'wb-h2', text: i18n('Quick Setup') }),
                         statusPill),
                     h('p', { class: 'wb-sub', text: subText })),
-                advBtn),
+                h('div', { class: 'wb-header-actions' }, advBtn, packsBtn)),
             healthItems.length > 0
                 ? h('div', { class: 'wb-sh-health' }, healthItems)
                 : null);

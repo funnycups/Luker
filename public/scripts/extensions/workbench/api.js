@@ -56,6 +56,8 @@ export function createWorkbenchApi(registry) {
 
         /** Opens the Workbench (`{ page, ws, subview, settings, chrome, ... }`). */
         open: (opts) => registry.open(opts),
+        /** Opens the unified Preset Pack modal (`{ kind, mode }`), even if Workbench is collapsed. */
+        openPresetPackModal: (opts) => registry.openPresetPackModal(opts),
         /** Collapses the Workbench window when open. */
         collapse: () => registry.collapse?.() ?? false,
         /** Subscribes to registry and settings changes; returns an unsubscribe function. */

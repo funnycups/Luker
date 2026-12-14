@@ -132,7 +132,9 @@ export function createWorkbenchRegistry() {
     let seq = 0;
     let openHandler = null;
     let collapseHandler = null;
+    let presetPackModalHandler = null;
     let pendingOpen = null;
+    let pendingPresetPackModal = null;
     let fallbackUiMode = null;
     let fallbackEntryMode = 'topbar';
     const settings = createSettingsRegistry({
@@ -363,6 +365,38 @@ export function createWorkbenchRegistry() {
         collapseHandler = typeof fn === 'function' ? fn : null;
     }
 
+    function openPresetPackModal(opts = {}) {
+        const normalized = opts && typeof opts === 'object' ? { ...opts } : {};
+        if (typeof presetPackModalHandler === 'function') {
+            pendingPresetPackModal = null;
+            return Promise.resolve(presetPackModalHandler(normalized));
+        }
+        return new Promise((resolve, reject) => {
+            if (!pendingPresetPackModal) {
+                pendingPresetPackModal = { opts: normalized, waiters: [] };
+            } else {
+                pendingPresetPackModal.opts = normalized;
+            }
+            pendingPresetPackModal.waiters.push({ resolve, reject });
+        });
+    }
+
+    function setPresetPackModalHandler(fn) {
+        presetPackModalHandler = typeof fn === 'function' ? fn : null;
+        if (presetPackModalHandler && pendingPresetPackModal) {
+            const queued = pendingPresetPackModal;
+            pendingPresetPackModal = null;
+            Promise.resolve(presetPackModalHandler(queued.opts)).then(
+                (result) => {
+                    for (const w of queued.waiters) w.resolve(result);
+                },
+                (err) => {
+                    for (const w of queued.waiters) w.reject(err);
+                },
+            );
+        }
+    }
+
     function reset() {
         workspaces.clear();
         iterateTargets.clear();
@@ -373,7 +407,9 @@ export function createWorkbenchRegistry() {
         settings.reset();
         openHandler = null;
         collapseHandler = null;
+        presetPackModalHandler = null;
         pendingOpen = null;
+        pendingPresetPackModal = null;
         fallbackUiMode = null;
         fallbackEntryMode = 'topbar';
     }
@@ -390,6 +426,8 @@ export function createWorkbenchRegistry() {
         setOpenHandler,
         collapse,
         setCollapseHandler,
+        openPresetPackModal,
+        setPresetPackModalHandler,
         getWorkspaces,
         getIterateTargets,
         getAskProviders,
@@ -418,6 +456,8 @@ export const open = (...args) => defaultRegistry.open(...args);
 export const setOpenHandler = (...args) => defaultRegistry.setOpenHandler(...args);
 export const collapse = (...args) => defaultRegistry.collapse(...args);
 export const setCollapseHandler = (...args) => defaultRegistry.setCollapseHandler(...args);
+export const openPresetPackModal = (...args) => defaultRegistry.openPresetPackModal(...args);
+export const setPresetPackModalHandler = (...args) => defaultRegistry.setPresetPackModalHandler(...args);
 export const getWorkspaces = (...args) => defaultRegistry.getWorkspaces(...args);
 export const getIterateTargets = (...args) => defaultRegistry.getIterateTargets(...args);
 export const getAskProviders = (...args) => defaultRegistry.getAskProviders(...args);

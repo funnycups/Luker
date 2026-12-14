@@ -12,11 +12,13 @@ import {
     button,
     confirmDialog,
     helpButton,
+    pillTag,
 } from '../ui/components.js';
 
 const NAME_KEYS = {
     simple: 'Quick Setup',
     ask: 'Q&A',
+    'preset-pack': 'Preset Packs',
     memory: 'Memory graph config',
     memory_graph: 'Memory graph content',
     orch: 'Orchestration',
@@ -30,6 +32,7 @@ const NAME_KEYS = {
 const TONE_FALLBACK = {
     simple: 'other',
     ask: 'other',
+    'preset-pack': 'other',
     memory_graph: 'memory',
     'search-tools': 'other',
 };
@@ -43,6 +46,31 @@ export function formatChangeName(ws) {
     return key ? i18n(key) : '';
 }
 
+const TRIGGER_LABELS = {
+    manual: 'Manual',
+    'auto-bundle': 'Auto · Scenario',
+    'auto-pack': 'Auto · Pack',
+    'auto-ask': 'Auto · Q&A',
+    'auto-pre-restore': 'Auto · Before restore',
+    imported: 'Imported',
+};
+
+function triggerJsonDownload(filename, jsonText) {
+    if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        return false;
+    }
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
+}
+
 export function createHistoryPage(app) {
     const el = h('div', { class: 'wb-page wb-hist-page' });
     let filter = '';
@@ -50,8 +78,257 @@ export function createHistoryPage(app) {
     let resettingRecommended = false;
     const expandedHistoryIds = new Set();
 
+    // Config snapshot backups state
+    let backupList = [];
+    let backupsLoading = false;
+    let backupsError = '';
+    let backupNoteDraft = '';
+    let backupBusy = '';
+    let armedBackupDeleteId = '';
+    let backupRefreshSeq = 0;
+
     function safePaint() {
         if (el.isConnected) paint();
+    }
+
+    async function refreshBackups() {
+        if (!app.backups || typeof app.backups.list !== 'function') return;
+        const seq = ++backupRefreshSeq;
+        backupsLoading = true;
+        backupsError = '';
+        safePaint();
+        try {
+            const items = await app.backups.list();
+            if (seq !== backupRefreshSeq) return;
+            backupList = items;
+        } catch (err) {
+            if (seq !== backupRefreshSeq) return;
+            backupsError = String(err?.message || err);
+        } finally {
+            if (seq === backupRefreshSeq) {
+                backupsLoading = false;
+                safePaint();
+            }
+        }
+    }
+
+    async function handleCreateManualBackup() {
+        if (!app.backups || backupBusy) return;
+        const liveInput = el.querySelector('[data-wb-backup-note]');
+        if (liveInput) backupNoteDraft = String(liveInput.value || '');
+        backupBusy = 'create';
+        backupsError = '';
+        safePaint();
+        try {
+            const snap = await app.backups.createManual(backupNoteDraft);
+            backupNoteDraft = '';
+            app.toast?.(i18nFormat('Saved config snapshot "${0}"', snap.note || snap.summary || snap.id));
+            await refreshBackups();
+        } catch (err) {
+            backupsError = String(err?.message || err);
+            app.toast?.(i18nFormat('Could not save snapshot: ${0}', err?.message || err), { error: true });
+        } finally {
+            backupBusy = '';
+            safePaint();
+        }
+    }
+
+    async function handleImportBackupFile(file) {
+        if (!file || !app.backups || backupBusy) return;
+        backupBusy = 'import';
+        backupsError = '';
+        safePaint();
+        try {
+            const text = await file.text();
+            const res = await app.backups.importJson(text);
+            app.toast?.(i18nFormat('Imported backup snapshot "${0}"', res.snapshot.note || res.snapshot.summary || res.snapshot.id));
+            if (res.warnings?.length) {
+                for (const w of res.warnings) app.toast?.(w, { warn: true });
+            }
+            await refreshBackups();
+        } catch (err) {
+            backupsError = String(err?.message || err);
+            app.toast?.(i18nFormat('Could not import backup: ${0}', err?.message || err), { error: true });
+        } finally {
+            backupBusy = '';
+            safePaint();
+        }
+    }
+
+    async function handleRestoreBackup(snap) {
+        if (!snap || !app.backups || backupBusy) return;
+        const host = app.layer || el.closest?.('.wbench') || document.body;
+        const confirmed = await confirmDialog(host, {
+            title: i18n('Restore config snapshot'),
+            message: i18n('Restore settings from this snapshot in place? A safety snapshot of your current configuration will be created first, and your local API keys, endpoints, and connection profiles are preserved.'),
+            okLabel: i18n('Restore'),
+            cancelLabel: i18n('Cancel'),
+        });
+        if (!confirmed) return;
+
+        backupBusy = `restore:${snap.id}`;
+        backupsError = '';
+        safePaint();
+        try {
+            const runExclusive = typeof app.runExclusiveWrite === 'function'
+                ? app.runExclusiveWrite.bind(app)
+                : async (fn) => ({ busy: false, value: await fn() });
+            const run = await runExclusive(() => app.backups.restore(snap.id));
+            if (run?.busy) {
+                app.toast?.(i18n('Another change is in progress — please wait a moment'), { warn: true });
+                return;
+            }
+            app.toast?.(i18n('Configuration snapshot restored'));
+            app.reload?.();
+            await refreshBackups();
+        } catch (err) {
+            backupsError = String(err?.message || err);
+            app.toast?.(i18nFormat('Could not restore snapshot: ${0}', err?.message || err), { error: true });
+        } finally {
+            backupBusy = '';
+            safePaint();
+        }
+    }
+
+    async function handleExportBackup(snap) {
+        if (!snap || !app.backups || backupBusy) return;
+        try {
+            const json = await app.backups.exportJson(snap.id);
+            const ts = String(snap.createdAt || '').replace(/[:.]/g, '-').slice(0, 19) || snap.id;
+            triggerJsonDownload(`luker-backup-${ts}.json`, json);
+            app.toast?.(i18n('Backup snapshot exported'));
+        } catch (err) {
+            app.toast?.(i18nFormat('Could not export backup: ${0}', err?.message || err), { error: true });
+        }
+    }
+
+    async function handleDeleteBackup(id) {
+        if (!id || !app.backups || backupBusy) return;
+        if (armedBackupDeleteId !== id) {
+            armedBackupDeleteId = id;
+            safePaint();
+            return;
+        }
+        armedBackupDeleteId = '';
+        backupBusy = `delete:${id}`;
+        backupsError = '';
+        safePaint();
+        try {
+            await app.backups.remove(id);
+            app.toast?.(i18n('Snapshot deleted'));
+            await refreshBackups();
+        } catch (err) {
+            backupsError = String(err?.message || err);
+            app.toast?.(i18nFormat('Could not delete snapshot: ${0}', err?.message || err), { error: true });
+        } finally {
+            backupBusy = '';
+            safePaint();
+        }
+    }
+
+    function renderBackupsSection() {
+        if (!app.backups) return null;
+
+        const fileInput = h('input', {
+            type: 'file',
+            accept: '.json,application/json',
+            class: 'wb-pp-file-input',
+            dataset: { wbBackupImportFile: 'true' },
+            onChange: (ev) => {
+                const file = ev.target?.files?.[0];
+                if (file) void handleImportBackupFile(file);
+            },
+        });
+        const importBtn = button(i18n('Import backup'), () => fileInput.click(), {
+            ghost: true,
+            small: true,
+            iconName: 'upload',
+            disabled: Boolean(backupBusy),
+        });
+        importBtn.dataset.wbBackupImport = 'true';
+
+        const noteInput = h('input', {
+            type: 'text',
+            class: 'wb-bk-note-input',
+            value: backupNoteDraft,
+            placeholder: i18n('Optional note for this snapshot…'),
+            dataset: { wbBackupNote: 'true' },
+            onInput: (ev) => { backupNoteDraft = ev.target.value; },
+            onKeydown: (ev) => {
+                if (ev.key === 'Enter') {
+                    ev.preventDefault();
+                    void handleCreateManualBackup();
+                }
+            },
+        });
+        const saveBtn = button(i18n('Save snapshot'), () => { void handleCreateManualBackup(); }, {
+            primary: true,
+            small: true,
+            disabled: Boolean(backupBusy),
+        });
+        saveBtn.dataset.wbBackupCreate = 'true';
+
+        return h('section', { class: 'wb-bk-section', dataset: { wbBackupsSection: 'true' } },
+            h('div', { class: 'wb-bk-head' },
+                h('div', { class: 'wb-title-with-help' },
+                    h('h2', { class: 'wb-h2', text: i18n('Config snapshot backups') }),
+                    helpButton(i18n('Config snapshot backups'), () => [
+                        i18n('Point-in-time sanitized snapshots saved on your server, independent of settings.json.'),
+                        i18n('Restoring updates extensions in place while keeping your local API keys, endpoints, and connection profiles intact.'),
+                    ])),
+                h('div', { class: 'wb-bk-toolbar' }, fileInput, importBtn)),
+            h('div', { class: 'wb-bk-form' }, noteInput, saveBtn),
+            backupsError
+                ? h('div', { class: 'wb-pp-alert is-error', dataset: { wbBackupsError: 'true' }, text: backupsError })
+                : null,
+            backupsLoading && backupList.length === 0
+                ? h('p', { class: 'wb-note', text: i18n('Loading config snapshots…') })
+                : (backupList.length === 0
+                    ? h('p', { class: 'wb-note', text: i18n('No snapshots yet. Save a manual checkpoint or one will be created automatically before major changes.') })
+                    : h('div', { class: 'wb-bk-list' },
+                        ...backupList.map((snap) => {
+                            const isArmed = armedBackupDeleteId === snap.id;
+                            const triggerText = i18n(TRIGGER_LABELS[snap.trigger] || 'Manual');
+                            const restoreBtn = button(i18n('Restore'), () => { void handleRestoreBackup(snap); }, {
+                                primary: true,
+                                small: true,
+                                disabled: Boolean(backupBusy),
+                            });
+                            restoreBtn.dataset.wbBackupRestore = snap.id;
+
+                            const exportBtn = button(i18n('Export'), () => { void handleExportBackup(snap); }, {
+                                ghost: true,
+                                small: true,
+                                disabled: Boolean(backupBusy),
+                            });
+                            exportBtn.dataset.wbBackupExport = snap.id;
+
+                            const delBtn = button(
+                                isArmed ? i18n('Confirm delete') : i18n('Delete'),
+                                () => { void handleDeleteBackup(snap.id); },
+                                {
+                                    small: true,
+                                    ghost: !isArmed,
+                                    danger: isArmed,
+                                    disabled: Boolean(backupBusy),
+                                    className: isArmed ? 'is-danger' : '',
+                                },
+                            );
+                            delBtn.dataset.wbBackupDelete = snap.id;
+
+                            return h('article', { class: 'wb-bk-card', dataset: { wbBackupCard: snap.id } },
+                                h('div', { class: 'wb-bk-card-head' },
+                                    h('div', { class: 'wb-bk-card-title-wrap' },
+                                        pillTag(triggerText, snap.trigger === 'manual' ? 'ok' : ''),
+                                        snap.note ? h('strong', { class: 'wb-bk-card-note', text: snap.note }) : null),
+                                    h('span', {
+                                        class: 'wb-note',
+                                        title: snap.createdAt || '',
+                                        text: snap.createdAt ? relativeTime(Date.parse(snap.createdAt)) : '',
+                                    })),
+                                h('div', { class: 'wb-note', text: snap.summary || i18n('Workbench configuration') }),
+                                h('div', { class: 'wb-bk-card-acts' }, restoreBtn, exportBtn, delBtn));
+                        }))));
     }
 
     function buildFilterEntries(allRecords) {
@@ -147,8 +424,9 @@ export function createHistoryPage(app) {
 
         put(
             el,
+            renderBackupsSection(),
             h('section', { class: 'wb-hist-sec', dataset: { historySection: 'changes' } },
-                h('div', { class: 'wb-bk-head' },
+                h('div', { class: 'wb-bk-head wb-hist-head' },
                     h('div', { class: 'wb-title-with-help' },
                         h('h2', { class: 'wb-h2', text: i18n('Change history') }),
                         helpButton(i18n('Change history'), () => [
@@ -258,15 +536,22 @@ export function createHistoryPage(app) {
     const unsubHistory = app.history.subscribe(() => {
         safePaint();
     }) || (() => {});
+    const unsubBackups = app.backups?.subscribe?.(() => {
+        if (el.isConnected && !backupBusy) void refreshBackups();
+    }) || (() => {});
 
     return {
         el,
-        show: paint,
+        show() {
+            paint();
+            void refreshBackups();
+        },
         onRegistryUpdate: () => { if (el.isConnected) paint(); },
         onUiModeChange: () => { if (el.isConnected) paint(); },
         onEscape: () => false,
         destroy() {
             unsubHistory();
+            unsubBackups();
         },
     };
 }

@@ -527,8 +527,17 @@ export function createSettingsPage(app) {
         const s = currentSettings();
         const aiSec = aiSection();
         const qaSec = qaSection();
+        const packsBtn = typeof app.openPresetPackModal === 'function'
+            ? (() => {
+                const btn = button(i18n('Preset packs'), () => { void app.openPresetPackModal({ kind: 'bundle' }); }, { ghost: true, small: true, iconName: 'download' });
+                btn.dataset.wbOpenPresetPacks = 'true';
+                return btn;
+            })()
+            : null;
         put(el,
-            h('div', null, h('h2', { class: 'wb-h2', text: i18n('Settings') })),
+            h('div', { class: 'wb-home-title-row' },
+                h('h2', { class: 'wb-h2', text: i18n('Settings') }),
+                packsBtn),
             modeAndEntrySection(),
             aiSec,
             promptSection(),

@@ -8,7 +8,7 @@
 
 import { i18n, i18nFormat } from './i18n.js';
 import { createWorkbenchApi } from './api.js';
-import { defaultRegistry, getEntryMode, markFirstRunSimpleDefault, notify, setCollapseHandler, setOpenHandler, subscribe } from './registry.js';
+import { defaultRegistry, getEntryMode, markFirstRunSimpleDefault, notify, setCollapseHandler, setOpenHandler, setPresetPackModalHandler, subscribe } from './registry.js';
 import { ensureWorkbenchStyles, mountWorkbench } from './app.js';
 import { createQuickSetupPrompt } from './model/quick-setup-modal.js';
 import { historyStorage } from './source-luker.js';
@@ -288,6 +288,11 @@ export function activate() {
     }
 
     setOpenHandler((opts) => open(opts));
+    setPresetPackModalHandler((opts = {}) => {
+        const instance = handle || mount({ collapsed: true });
+        if (!instance || typeof instance.openPresetPackModal !== 'function') return null;
+        return instance.openPresetPackModal(opts);
+    });
     setCollapseHandler(() => {
         if (!handle || handle.isCollapsed?.()) return false;
         handle.collapse?.();
@@ -334,6 +339,7 @@ export function resetWorkbenchForTest() {
         document.getElementById(WORLD_AI_BTN_ID)?.remove();
     }
     setOpenHandler(null);
+    setPresetPackModalHandler(null);
     setCollapseHandler(null);
     unregisterBuiltinTargets?.();
     unregisterBuiltinTargets = null;

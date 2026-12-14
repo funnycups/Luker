@@ -12,6 +12,8 @@ import { button, dot, simpleNavBar } from './ui/components.js';
 import { createWindow } from './ui/window.js';
 import { loadPrefs, savePrefs } from '../../lens-shared/prefs.js';
 import { createHistory } from './model/history.js';
+import { createConfigBackupManager } from './model/config-backups.js';
+import { openPresetPackModal as mountPresetPackModal } from './presets/preset-pack-modal.js';
 import { defaultRegistry } from './registry.js';
 import { createLukerSource } from './source-luker.js';
 import { createHomePage } from './pages/home.js';
@@ -168,6 +170,11 @@ export function mountWorkbench({
     }
 
     function closeFloatingDialogs() {
+        if (activePresetPackModal) {
+            const modalToClose = activePresetPackModal;
+            activePresetPackModal = null;
+            modalToClose.close?.();
+        }
         const doc = container?.ownerDocument || globalThis.document;
         if (!doc?.querySelectorAll) return;
         for (const dlg of doc.querySelectorAll('dialog.wb-help-dialog, dialog.lw-pp-dialog, dialog.wb-fp-url-dialog')) {
@@ -299,6 +306,10 @@ export function mountWorkbench({
     }
 
     const storage = activeSource.historyStorage?.() ?? null;
+    const liveContext = () => activeSource.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+    const backups = createConfigBackupManager({ getContext: liveContext, registry });
+    let activePresetPackModal = null;
+    let presetPackModalSeq = 0;
     const history = createHistory(storage, {
         undoHandlers: {
             [WORKBENCH_MODULES_UNDO_KIND]: createWorkbenchModulesUndoHandler({
@@ -337,7 +348,52 @@ export function mountWorkbench({
         source: activeSource,
         registry,
         history,
+        backups,
         sessions: activeSource.createSessions?.() ?? null,
+        openPresetPackModal: async (opts = {}) => {
+            const openSeq = ++presetPackModalSeq;
+            if (activePresetPackModal) {
+                const prev = activePresetPackModal;
+                activePresetPackModal = null;
+                prev.close?.();
+            }
+            const host = !win.isCollapsed() && win.layer?.isConnected
+                ? win.layer
+                : (container?.ownerDocument?.body || document.body);
+            let modalHandle = null;
+            const handle = await mountPresetPackModal({
+                host,
+                ctx: liveContext(),
+                registry,
+                backups,
+                history,
+                runExclusiveWrite: (fn) => app.runExclusiveWrite(fn),
+                toast: (msg, toastOpts) => showToast(msg, toastOpts),
+                reload: () => {
+                    computeSuggestions();
+                    paintRail();
+                    paintSimpleNav();
+                    corePages.simple?.onRegistryUpdate?.();
+                    corePages.hist?.onRegistryUpdate?.();
+                    void load();
+                },
+                onMount: (mounted) => {
+                    modalHandle = mounted;
+                    if (destroyed || openSeq !== presetPackModalSeq) {
+                        mounted.close?.();
+                        return;
+                    }
+                    activePresetPackModal = mounted;
+                },
+                onClose: () => {
+                    if (activePresetPackModal === modalHandle) {
+                        activePresetPackModal = null;
+                    }
+                },
+                ...(opts && typeof opts === 'object' ? opts : {}),
+            });
+            return handle;
+        },
         isWriteBusy: () => exclusiveWriteBusy,
         async runExclusiveWrite(fn) {
             if (exclusiveWriteBusy) return { busy: true, value: null };
@@ -416,6 +472,13 @@ export function mountWorkbench({
         /** Applies one of the 6 scenario bundles with durable history undo. */
         applySimplePreset: (bundleId) => runGuardedWrite(async () => {
             const liveCtx = activeSource.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+            if (typeof liveCtx?.getGlobalState === 'function' && typeof liveCtx?.updateGlobalState === 'function') {
+                try {
+                    await backups.createAuto('auto-bundle', i18nFormat('Before applying scenario "${0}"', bundleId));
+                } catch (backupErr) {
+                    showToast(i18nFormat('Auto-backup skipped: ${0}', backupErr?.message || backupErr), { warn: true });
+                }
+            }
             const res = await applySimplePresetBundle(bundleId, liveCtx, registry);
             let historyId = '';
             if (res.changes.length > 0) {
@@ -1071,6 +1134,14 @@ export function mountWorkbench({
 
     function onKeydown(event) {
         if (event.key !== 'Escape' || event.isComposing) return;
+        if (activePresetPackModal) {
+            event.preventDefault();
+            event.stopPropagation();
+            const modalToClose = activePresetPackModal;
+            activePresetPackModal = null;
+            modalToClose.close?.();
+            return;
+        }
         if (win.isCollapsed() || !win.layer.contains(document.activeElement)) return;
         if (current?.onEscape?.()) {
             event.preventDefault();
@@ -1086,6 +1157,8 @@ export function mountWorkbench({
     function close() {
         if (destroyed) return;
         destroyed = true;
+        activePresetPackModal?.close?.();
+        activePresetPackModal = null;
         closeFloatingDialogs();
         clearTimeout(toastTimer);
         cancelRailScrollRaf();
@@ -1120,11 +1193,13 @@ export function mountWorkbench({
 
     return {
         history,
+        backups,
         close,
         toggle: () => win.toggle(),
         expand: () => win.expand(),
         collapse: () => win.collapse(),
         open: (opts = {}) => app.open(opts),
+        openPresetPackModal: (opts = {}) => app.openPresetPackModal(opts),
         focus: () => win.focus(),
         refresh: () => {
             const fresh = activeSource.readSettings?.();

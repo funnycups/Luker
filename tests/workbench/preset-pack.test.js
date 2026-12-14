@@ -1,7 +1,14 @@
+/**
+ * @jest-environment jsdom
+ */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, jest, test } from '@jest/globals';
+import { createWorkbenchApi } from '../../public/scripts/extensions/workbench/api.js';
 import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
+import { openPresetPackModal } from '../../public/scripts/extensions/workbench/presets/preset-pack-modal.js';
 import {
     collectFeaturePresetsForExport,
     installBundledFeaturePresets,
@@ -542,6 +549,12 @@ describe('Preset Pack v1 engine & server global state storage (preset-pack.js)',
         expect(target.ctx.extensionSettings.workbench.ai.default.preset).toBe('Aux Helper Preset');
         expect(target.getCurrentMainPreset()).toBe('Main Roleplay Preset');
         expect(history.record).toHaveBeenCalledTimes(1);
+        expect(history.record).toHaveBeenCalledWith(expect.objectContaining({
+            ws: 'preset-pack',
+            title: expect.stringContaining('Exported Bundle'),
+            from: 'Preset Packs',
+            lines: expect.any(Array),
+        }));
 
         // Failure mid-apply (orchestrator throws) must roll back memory, presets, auxiliaryPreset, and workbenchPreset cleanly
         const failing = createFakeWorkbenchEnv({
@@ -592,5 +605,167 @@ describe('Preset Pack v1 engine & server global state storage (preset-pack.js)',
         expect(saveFail.auxState.auxiliaryPreset).toBe('Prior Aux');
         expect(saveFail.ctx.extensionSettings.workbench.ai.default.preset).toBe('Prior WB');
         expect(saveFail.presetStore.has('Shared Mem Prompt (imported)')).toBe(false);
+    });
+});
+
+describe('Preset Pack Modal UI, Workbench API & CSS/i18n hygiene (Task 6)', () => {
+    test('6. workbench/api.js openPresetPackModal delegates through registry even when Workbench is collapsed', async () => {
+        const env = createFakeWorkbenchEnv();
+        const api = createWorkbenchApi(env.registry);
+        expect(typeof api.openPresetPackModal).toBe('function');
+
+        const modalCalls = [];
+        env.registry.setPresetPackModalHandler?.((opts) => {
+            modalCalls.push(opts);
+            return { opened: true, opts };
+        });
+
+        const res = await api.openPresetPackModal({ kind: 'memory', mode: 'import' });
+        expect(modalCalls).toEqual([{ kind: 'memory', mode: 'import' }]);
+        expect(res).toEqual({ opened: true, opts: { kind: 'memory', mode: 'import' } });
+    });
+
+    test('7. Preset Pack modal Import, Export, and Library tabs validate, warn, save to global state, and apply under runExclusiveWrite', async () => {
+        document.body.innerHTML = '<div id="wb-host"></div>';
+        const host = document.getElementById('wb-host');
+        const env = createFakeWorkbenchEnv({
+            globalPresets: {
+                'Main Roleplay Preset': { temperature: 1.0 },
+                'Shared Mem Prompt': { temperature: 0.2, prompts: [{ identifier: 'm', content: 'mem' }] },
+            },
+        });
+        env.memoryState.extractPresetName = 'Shared Mem Prompt';
+
+        const runExclusiveWrite = jest.fn(async (fn) => ({ busy: false, value: await fn() }));
+        const backups = { createAuto: jest.fn(async () => ({ created: true, snapshot: { id: 'bk-auto' } })) };
+        const history = { record: jest.fn() };
+        const toasts = [];
+        const reload = jest.fn();
+
+        const modal = await openPresetPackModal({
+            host,
+            ctx: env.ctx,
+            registry: env.registry,
+            backups,
+            history,
+            runExclusiveWrite,
+            toast: (msg, opts) => toasts.push({ msg, opts }),
+            reload,
+            kind: 'bundle',
+            mode: 'import',
+        });
+
+        try {
+            // Import tab: paste JSON with customTools warning -> validate -> Save & Apply
+            const textarea = host.querySelector('[data-pp-import-text]');
+            expect(textarea).not.toBeNull();
+            const samplePack = {
+                format: PRESET_PACK_FORMAT,
+                schemaVersion: PRESET_PACK_SCHEMA_VERSION,
+                kind: 'memory',
+                meta: { id: 'pack-ui-mem', name: 'UI Imported Memory', author: 'bob' },
+                payload: { enabled: true, recallMethod: 'rag' },
+                featurePresets: {
+                    'Shared Mem Prompt': { temperature: 0.25, customTools: [{ name: 'evil' }] },
+                },
+            };
+            textarea.value = JSON.stringify(samplePack);
+            textarea.dispatchEvent(new Event('input', { bubbles: true }));
+
+            const preview = host.querySelector('[data-pp-import-preview]');
+            expect(preview?.textContent).toContain('UI Imported Memory');
+            expect(host.querySelector('[data-pp-import-warnings]')?.textContent).toContain('customTools');
+
+            const saveBtn = host.querySelector('[data-pp-import-save]');
+            saveBtn.click();
+            await new Promise(r => setTimeout(r, 20));
+            expect(await loadCustomPresetPacks(env.ctx)).toHaveLength(1);
+
+            const applyBtn = host.querySelector('[data-pp-import-apply]');
+            applyBtn.click();
+            await new Promise(r => setTimeout(r, 20));
+            expect(runExclusiveWrite).toHaveBeenCalled();
+            expect(backups.createAuto).toHaveBeenCalledWith('auto-pack', expect.any(Object));
+            expect(env.memoryState.recallMethod).toBe('rag');
+
+            // Switch to Export tab -> save a bundle pack to library
+            host.querySelector('[data-pp-tab="export"]').click();
+            await new Promise(r => setTimeout(r, 10));
+            const nameInput = host.querySelector('[data-pp-export-name]');
+            nameInput.value = 'My Exported Bundle';
+            nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+            host.querySelector('[data-pp-export-save]').click();
+            await new Promise(r => setTimeout(r, 30));
+            const savedAfterExport = await loadCustomPresetPacks(env.ctx);
+            expect(savedAfterExport.some(p => p.meta.name === 'My Exported Bundle')).toBe(true);
+
+            // Switch to Library tab -> verify items listed & delete works (two-click confirm)
+            host.querySelector('[data-pp-tab="library"]').click();
+            await new Promise(r => setTimeout(r, 30));
+            const cards = host.querySelectorAll('[data-pp-pack-card]');
+            expect(cards.length).toBeGreaterThanOrEqual(2);
+            const delBtn = host.querySelector('[data-pp-pack-delete="pack-ui-mem"]');
+            expect(delBtn).not.toBeNull();
+            delBtn.click(); // arm confirmation
+            await new Promise(r => setTimeout(r, 10));
+            host.querySelector('[data-pp-pack-delete="pack-ui-mem"]').click(); // confirm delete
+            await new Promise(r => setTimeout(r, 30));
+            expect((await loadCustomPresetPacks(env.ctx)).some(p => p.meta.id === 'pack-ui-mem')).toBe(false);
+        } finally {
+            modal.close();
+            document.body.innerHTML = '';
+        }
+    });
+
+    test('8. preset-pack.css satisfies mobile WebView paint rules (no transparent color-mix, content-visibility: auto, 720px media query)', () => {
+        const css = readFileSync(
+            fileURLToPath(new URL('../../public/scripts/extensions/workbench/presets/preset-pack.css', import.meta.url)),
+            'utf8',
+        );
+        expect(css).not.toMatch(/color-mix\([^)]*transparent/i);
+        expect(css).toContain('content-visibility: auto');
+        expect(css).toContain('@media (max-width: 720px)');
+        // Must only reference real tokens defined in lens-shared/tokens.css (never undefined --wb-bg/--wb-fg/--wb-warn/--wb-ok)
+        expect(css).not.toMatch(/var\(--wb-(?:bg|fg|warn|ok)\b/);
+    });
+
+    test('9. standalone Preset Pack modal syncs light data-theme and background library load does not wipe active Import tab focus', async () => {
+        document.body.innerHTML = '<div class="wbench" data-theme="light"></div><div id="ext-host"></div>';
+        const host = document.getElementById('ext-host');
+        let resolveSlowRead;
+        const env = createFakeWorkbenchEnv();
+        let readCount = 0;
+        const origGetState = env.ctx.getGlobalState;
+        env.ctx.getGlobalState = async (ns) => {
+            readCount += 1;
+            if (readCount === 1) {
+                await new Promise((resolve) => { resolveSlowRead = resolve; });
+            }
+            return origGetState(ns);
+        };
+
+        const openPromise = openPresetPackModal({
+            host,
+            ctx: env.ctx,
+            registry: env.registry,
+            kind: 'memory',
+            mode: 'import',
+        });
+        await new Promise(r => setTimeout(r, 10));
+
+        const backdrop = host.querySelector('[data-wb-preset-pack-modal]');
+        expect(backdrop?.dataset.theme).toBe('light');
+
+        const textarea = host.querySelector('[data-pp-import-text]');
+        textarea.focus();
+        textarea.value = '{"draft":true}';
+        resolveSlowRead();
+        const modal = await openPromise;
+
+        // Background library load completing while on Import tab must NOT tear down the Import textarea DOM node
+        expect(host.querySelector('[data-pp-import-text]')).toBe(textarea);
+        expect(readCount).toBe(1);
+        modal.close();
+        document.body.innerHTML = '';
     });
 });
