@@ -536,4 +536,29 @@ describe('sync scheduler', () => {
         expect(consumePairingCode(otherCode, { handle: owner.handle, peerId: 'r2' })).not.toBeNull();
         expect(removed).toEqual([{ handle: 'u', backendId: 'r1', reg: undefined }]);
     });
+
+    test('triggerAll respects canAutoTrigger across startup, idle, and poll while direct trigger still runs', async () => {
+        const d = await device(['r1', 'r2']);
+        const owner = ownerOf(d);
+        await setSchedule({ userRoot: d.userRoot, idleSeconds: 10, pollSeconds: 30 });
+        const s = scheduler({
+            listOwners: async () => [owner],
+            canAutoTrigger: (backendId) => backendId !== 'r2',
+        });
+        await s.start();
+        await Promise.resolve();
+        // Wait for startup triggerAll to settle on r1
+        await s.triggerAll(owner, 'idle');
+        s.markDirty({ userRoot: d.userRoot });
+        await timers.fire(10_000);
+        await timers.fire(30_000);
+        expect(readHeads.r1).toBeGreaterThanOrEqual(3);
+        expect(readHeads.r2).toBeUndefined();
+
+        // Direct manual trigger still executes r2
+        const manual = await s.trigger(owner, 'r2', 'manual');
+        expect(manual.ok).toBe(true);
+        expect(readHeads.r2).toBe(1);
+        s.stop();
+    });
 });

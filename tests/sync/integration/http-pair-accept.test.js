@@ -393,4 +393,26 @@ describe('pair accept', () => {
         expect((await request(app).post('/api/sync/v1/pair/start')).status).toBe(404);
         expect((await request(app).post('/api/sync/v1/listener/select')).status).toBe(404);
     });
+
+    test('pending LAN pairing created by /pair/start is skipped by scheduled triggerAll runs without recording NO_BASE_URL', async () => {
+        const started = await A.call('POST', '/pair/start', {
+            body: { label: 'Phone', categories: ['worlds'] },
+        });
+        expect(started.status).toBe(200);
+        peerId = started.body.peerId;
+
+        for (const reason of ['startup', 'idle', 'poll']) {
+            await syncService.triggerAll(A.owner, reason);
+        }
+        await until(() => idle(A));
+
+        const registry = await readRegistry({ userRoot: A.userRoot });
+        expect(registry.backends[peerId].lastSync).toEqual({
+            at: null,
+            head: null,
+            mergeCase: null,
+            stalled: null,
+            error: null,
+        });
+    });
 });
