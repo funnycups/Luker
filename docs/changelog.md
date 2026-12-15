@@ -2,6 +2,13 @@
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
+## Unreleased
+
+### Storage & Sync
+
+- Added cancellation support for in-flight LAN pairing requests.
+- Fixed LAN sync pairing and outbound sync failing when VPN or virtual tunnel interfaces override local routing or outrank broadcast LAN interfaces, and prevented scheduled sync runs from marking unaccepted pending pairings as failed.
+
 ## v2.11.0-beta.1 (2026-12-15)
 
 ### Documentation
