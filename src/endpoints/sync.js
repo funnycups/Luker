@@ -799,7 +799,6 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
             ? { Authorization: `Basic ${Buffer.from(`${peerAuth.username}:${peerAuth.password}`, 'utf8').toString('base64')}` }
             : {};
         const offerFailure = (status, code, error, extra = {}) => response.status(status).json({ error, code, stage: 'offer', ...extra });
-        const outdated = () => offerFailure(426, 'PEER_PROTOCOL_OUTDATED', 'The Luker version of the other device is too old');
 
         if (isLoopbackBaseUrl(peerBaseUrl)) {
             const parsedPeer = new URL(peerBaseUrl);
@@ -815,15 +814,32 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
         }
 
         let acceptHold = null;
+        const abortController = new AbortController();
+        const onClientClose = () => {
+            if (!response.writableEnded) {
+                abortController.abort();
+            }
+        };
+        response.on('close', onClientClose);
+        const sendIfOpen = (status, payload) => {
+            if (abortController.signal.aborted || response.writableEnded || response.destroyed) {
+                return undefined;
+            }
+            return response.status(status).json(payload);
+        };
+        const offerFailureIfOpen = (status, code, error, extra = {}) => sendIfOpen(status, { error, code, stage: 'offer', ...extra });
+        const outdatedIfOpen = () => offerFailureIfOpen(426, 'PEER_PROTOCOL_OUTDATED', 'The Luker version of the other device is too old');
         try {
             if (!isLoopbackBaseUrl(peerBaseUrl) && !globalThis.COMMAND_LINE_ARGS?.listen) {
                 if (!(await isPrivateSyncPermitted(owner))) {
-                    return offerFailure(403, 'SYNC_PRIVATE_ADDRESS', 'Outbound sync to private addresses is disabled for this account');
+                    return offerFailureIfOpen(403, 'SYNC_PRIVATE_ADDRESS', 'Outbound sync to private addresses is disabled for this account');
                 }
+                if (abortController.signal.aborted) return;
                 acceptHold = await lanListener.acquireAcceptHold({ peerBaseUrl });
+                if (abortController.signal.aborted) return;
                 if (acceptHold?.error) {
                     const e = acceptHold.error;
-                    return response.status(500).json({
+                    return sendIfOpen(500, {
                         code: 'LAN_LISTENER_FAILED',
                         error: 'Could not open the temporary LAN sync listener',
                         detail: `${e.address}:${e.port} (${e.code || e.message})`,
@@ -851,44 +867,46 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
                 };
             } catch (e) {
                 console.error('[sync] pair/accept could not prepare the offer', e);
-                return response.status(500).json({ error: String(e?.message || e), code: 'SYNC_FAILED' });
+                return sendIfOpen(500, { error: String(e?.message || e), code: 'SYNC_FAILED' });
             }
 
+            if (abortController.signal.aborted) return;
             let offer;
             try {
-                const health = await fetchPeer(`${peerApi}/health`, { headers: basicAuth });
+                const health = await fetchPeer(`${peerApi}/health`, { headers: basicAuth, signal: abortController.signal });
                 if (health.status === 403) {
                     await health.arrayBuffer().catch(() => {});
-                    return offerFailure(403, 'PEER_FORBIDDEN', 'The other device rejected the connection (HTTP 403)');
+                    return offerFailureIfOpen(403, 'PEER_FORBIDDEN', 'The other device rejected the connection (HTTP 403)');
                 }
                 if (health.status === 401) {
                     await health.arrayBuffer().catch(() => {});
-                    return offerFailure(401, 'PEER_AUTH_FAILED', 'Authentication to the other device failed');
+                    return offerFailureIfOpen(401, 'PEER_AUTH_FAILED', 'Authentication to the other device failed');
                 }
                 if (!health.ok) {
                     await health.arrayBuffer().catch(() => {});
-                    return offerFailure(502, 'PEER_ERROR', `The other device returned HTTP ${health.status}`);
+                    return offerFailureIfOpen(502, 'PEER_ERROR', `The other device returned HTTP ${health.status}`);
                 }
                 const healthBody = await health.json().catch(() => null);
-                if (!(Number(healthBody?.protocol) >= LAN_PROTOCOL)) return outdated();
-                const offerResponse = await fetchPeer(`${peerApi}/session/offer`, offerRequest);
+                if (!(Number(healthBody?.protocol) >= LAN_PROTOCOL)) return outdatedIfOpen();
+                const offerResponse = await fetchPeer(`${peerApi}/session/offer`, { ...offerRequest, signal: abortController.signal });
                 const offerBody = await offerResponse.json().catch(() => undefined);
                 if (!offerResponse.ok) {
-                    return offerFailure(
+                    return offerFailureIfOpen(
                         offerResponse.status,
                         peerErrorCode(offerResponse.status, offerBody),
                         String(offerBody?.error || `Peer returned ${offerResponse.status}`),
                         offerBody?.detail ? { detail: offerBody.detail } : {},
                     );
                 }
-                if (offerBody === undefined || !(Number(offerBody?.protocol) >= LAN_PROTOCOL)) return outdated();
+                if (offerBody === undefined || !(Number(offerBody?.protocol) >= LAN_PROTOCOL)) return outdatedIfOpen();
                 offer = offerBody;
             } catch (e) {
-                if (e?.code === 'SYNC_PRIVATE_ADDRESS') return offerFailure(403, e.code, e.message);
-                return offerFailure(502, 'PEER_UNREACHABLE', 'The other device could not be reached', { detail: describeFetchFailure(e) });
+                if (abortController.signal.aborted || e?.code === 'ABORT_ERR' || e?.name === 'AbortError') return;
+                if (e?.code === 'SYNC_PRIVATE_ADDRESS') return offerFailureIfOpen(403, e.code, e.message);
+                return offerFailureIfOpen(502, 'PEER_UNREACHABLE', 'The other device could not be reached', { detail: describeFetchFailure(e) });
             }
             const offerToken = String(offer?.token || '');
-            if (!offerToken) return offerFailure(502, 'PEER_ERROR', 'The other device returned no session token');
+            if (!offerToken) return offerFailureIfOpen(502, 'PEER_ERROR', 'The other device returned no session token');
 
             // Close the pairing session before entering any local control queue.
             await fetchPeer(`${peerApi}/session/close`, { method: 'POST', headers: { Authorization: `Bearer ${offerToken}` } })
@@ -903,19 +921,20 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
                 }), { allowMissing: !existingAcceptance });
             } catch (e) {
                 if (e?.code !== 'UNKNOWN_BACKEND') console.error('[sync] pair/accept could not record the backend', e);
-                return response.status(statusForSyncCode(e?.code)).json({ error: e.message, code: e?.code || 'SYNC_FAILED', stage: 'record' });
+                return sendIfOpen(statusForSyncCode(e?.code), { error: e.message, code: e?.code || 'SYNC_FAILED', stage: 'record' });
             }
 
             try {
                 const { status, body: result } = await syncResponse(owner, remotePeerId, await syncService.trigger(owner, remotePeerId, 'manual'));
-                return response.status(status).json({ ...result, backendId: remotePeerId, label });
+                return sendIfOpen(status, { ...result, backendId: remotePeerId, label });
             } catch (e) {
                 const code = typeof e?.code === 'string' && e.code ? e.code : 'SYNC_FAILED';
                 const status = statusForSyncCode(code);
                 if (status === 500) console.error('[sync] pair/accept first sync failed', e);
-                return response.status(status).json({ ok: false, code, error: String(e?.message || e), backendId: remotePeerId, label });
+                return sendIfOpen(status, { ok: false, code, error: String(e?.message || e), backendId: remotePeerId, label });
             }
         } finally {
+            response.off('close', onClientClose);
             await acceptHold?.release?.();
         }
     });

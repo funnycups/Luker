@@ -415,4 +415,88 @@ describe('pair accept', () => {
             error: null,
         });
     });
+
+    test('aborting an in-flight /pair/accept request cancels the outbound peer socket, releases acceptHold, and keeps the pairing code usable', async () => {
+        const started = await A.call('POST', '/pair/start', {
+            body: { label: 'Phone', categories: ['worlds'] },
+        });
+        expect(started.status).toBe(200);
+        peerId = started.body.peerId;
+
+        const healthReached = barrier();
+        let peerSocketClosed = false;
+        const hangingPeer = http.createServer((req, _res) => {
+            if (req.url === '/api/sync/v1/health') {
+                req.socket.once('close', () => {
+                    peerSocketClosed = true;
+                });
+                healthReached.enter();
+            }
+        });
+        await new Promise(resolve => hangingPeer.listen(0, '127.0.0.1', resolve));
+
+        const previousArgs = globalThis.COMMAND_LINE_ARGS;
+        globalThis.COMMAND_LINE_ARGS = { listen: false, port: 8000 };
+        const releaseAcceptHold = jest.fn(async () => {});
+        const fakeListener = {
+            reconcile: jest.fn(async () => ({ mode: 'managed', active: false, endpoints: [], errors: [] })),
+            getStatusForOwner: jest.fn(async () => ({ mode: 'managed', active: false, endpoints: [], errors: [] })),
+            getBoundUrls: jest.fn(() => []),
+            registerPairingHold: jest.fn(async () => ({ mode: 'managed', active: false, endpoints: [], errors: [] })),
+            selectPairingHoldAddress: jest.fn(),
+            releasePairingHold: jest.fn(async () => ({ mode: 'managed', active: false, endpoints: [], errors: [] })),
+            acquireAcceptHold: jest.fn(async () => ({
+                address: '192.168.43.2',
+                error: null,
+                release: releaseAcceptHold,
+            })),
+        };
+        const acceptingDevice = await startLanDevice({
+            lanListener: fakeListener,
+            network: { resolveAll: async () => [{ address: '127.0.0.1', family: 4 }] },
+        });
+        const clientAbort = new AbortController();
+        try {
+            const pendingFetch = fetch(`${acceptingDevice.baseUrl}/api/sync/v1/pair/accept`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    peerBaseUrl: `http://peer.sync.test:${hangingPeer.address().port}`,
+                    remotePeerId: peerId,
+                    label: 'Desktop',
+                    categories: ['worlds'],
+                    pairCode: started.body.pairCode,
+                }),
+                signal: clientAbort.signal,
+            }).catch(err => err);
+
+            await healthReached.reached;
+            expect(fakeListener.acquireAcceptHold).toHaveBeenCalledTimes(1);
+            expect(releaseAcceptHold).not.toHaveBeenCalled();
+
+            clientAbort.abort();
+            await pendingFetch;
+            await until(() => peerSocketClosed && releaseAcceptHold.mock.calls.length === 1);
+
+            expect((await readRegistry({ userRoot: acceptingDevice.userRoot })).backends[peerId]).toBeUndefined();
+
+            // Pairing with the real device A using the same pairing code still succeeds!
+            const retried = await B.call('POST', '/pair/accept', {
+                body: {
+                    peerBaseUrl: A.baseUrl,
+                    remotePeerId: peerId,
+                    label: 'Desktop',
+                    categories: ['worlds'],
+                    pairCode: started.body.pairCode,
+                },
+            });
+            expect(retried).toMatchObject({ status: 200, body: { ok: true } });
+            await until(() => idle(A) && idle(B));
+        } finally {
+            globalThis.COMMAND_LINE_ARGS = previousArgs;
+            await acceptingDevice.close();
+            hangingPeer.closeAllConnections?.();
+            await new Promise(resolve => hangingPeer.close(resolve));
+        }
+    });
 });
