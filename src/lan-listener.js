@@ -145,10 +145,25 @@ function isOnLinkOrOverlayMatch(targetIp, candidate) {
 }
 
 /**
+ * Formats a candidate entry into the resolved route return shape.
+ *
+ * @param {{ address: string, iface: string, cidr?: string, tier: string }} candidate Candidate interface entry
+ * @returns {{ address: string, iface: string, cidr: string | null, tier: string }}
+ */
+function toResolvedRoute(candidate) {
+    return {
+        address: candidate.address,
+        iface: candidate.iface,
+        cidr: candidate.cidr ?? null,
+        tier: candidate.tier,
+    };
+}
+
+/**
  * Resolves the local managed interface that routes traffic to `targetIp:targetPort`.
- * Tier 0/1 LAN interfaces are accepted across subnets; Tier 3 virtual/overlay
- * interfaces are accepted only when `targetIp` is on-link to that interface's
- * CIDR or both addresses lie within `100.64.0.0/10`.
+ * Direct on-link subnet or `100.64.0.0/10` overlay matches take precedence when a
+ * virtual tunnel or cellular default route overrides OS UDP route probing; routed
+ * Tier 0/1 LAN interfaces are accepted across subnets when no local interface is on-link.
  *
  * @param {string} targetIp Target peer IPv4 address
  * @param {number} targetPort Target peer port
@@ -164,43 +179,42 @@ export async function resolveLocalRouteAddress(
 ) {
     const cleanTargetIp = String(targetIp || '').trim();
     const port = Number(targetPort);
-    if (!net.isIPv4(cleanTargetIp) || !Number.isInteger(port) || port < TCP_PORT_MIN || port > TCP_PORT_MAX) {
+    if (!net.isIPv4(cleanTargetIp)
+        || isIpInCidr(cleanTargetIp, '127.0.0.0/8')
+        || !Number.isInteger(port)
+        || port < TCP_PORT_MIN
+        || port > TCP_PORT_MAX) {
         return null;
     }
 
-    let localIp;
+    const managedCandidates = getLanAddressCandidates(interfaces)
+        .filter(entry => isManagedCandidateEntry(entry));
+    if (managedCandidates.length === 0) {
+        return null;
+    }
+
+    let localIp = null;
     try {
         localIp = await probeLocalIp(cleanTargetIp, port);
     } catch {
-        return null;
+        localIp = null;
     }
     const cleanLocalIp = String(localIp || '').trim();
-    if (!cleanLocalIp || !isManagedLanAddress(cleanLocalIp, interfaces)) {
-        return null;
+    const probedCandidate = cleanLocalIp
+        ? managedCandidates.find(entry => entry.address === cleanLocalIp) ?? null
+        : null;
+
+    if (probedCandidate && isOnLinkOrOverlayMatch(cleanTargetIp, probedCandidate)) {
+        return toResolvedRoute(probedCandidate);
     }
 
-    const candidate = getLanAddressCandidates(interfaces)
-        .find(entry => entry.address === cleanLocalIp && isManagedCandidateEntry(entry));
-    if (!candidate) {
-        return null;
+    const onLinkCandidate = managedCandidates.find(entry => isOnLinkOrOverlayMatch(cleanTargetIp, entry));
+    if (onLinkCandidate) {
+        return toResolvedRoute(onLinkCandidate);
     }
 
-    if (candidate.tier === 'lan' || candidate.tier === 'private') {
-        return {
-            address: candidate.address,
-            iface: candidate.iface,
-            cidr: candidate.cidr ?? null,
-            tier: candidate.tier,
-        };
-    }
-
-    if (candidate.tier === 'deprioritized' && isOnLinkOrOverlayMatch(cleanTargetIp, candidate)) {
-        return {
-            address: candidate.address,
-            iface: candidate.iface,
-            cidr: candidate.cidr ?? null,
-            tier: candidate.tier,
-        };
+    if (probedCandidate && (probedCandidate.tier === 'lan' || probedCandidate.tier === 'private')) {
+        return toResolvedRoute(probedCandidate);
     }
 
     return null;
