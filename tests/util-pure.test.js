@@ -928,6 +928,33 @@ describe('getLanAddressCandidates', () => {
         ]);
     });
 
+    test('deprioritizes point-to-point /30-/32 tunnel prefixes and generic tunnel adapter names beneath broadcast LANs', () => {
+        const interfaces = {
+            'Ethernet 2': [{ address: '172.19.0.1', family: 'IPv4', internal: false, netmask: '255.255.255.252' }],
+            '以太网 2': [{ address: '172.20.0.1', family: 'IPv4', internal: false, cidr: '172.20.0.1/31' }],
+            '本地连接 2': [{ address: '172.21.0.1', family: 'IPv4', internal: false, netmask: '255.255.255.255' }],
+            'VPN Tunnel': [{ address: '172.22.0.1', family: 'IPv4', internal: false, cidr: '172.22.0.1/24' }],
+            'Wi-Fi': [{ address: '192.168.1.25', family: 'IPv4', internal: false, netmask: '255.255.255.0' }],
+            ap0: [{ address: '192.168.43.1', family: 'IPv4', internal: false, cidr: '192.168.43.1/28' }],
+        };
+        const ranked = getLanAddressCandidates(interfaces);
+        expect(ranked.map(c => [c.iface, c.address, c.tier])).toEqual([
+            ['Wi-Fi', '192.168.1.25', 'lan'],
+            ['ap0', '192.168.43.1', 'lan'],
+            ['Ethernet 2', '172.19.0.1', 'deprioritized'],
+            ['VPN Tunnel', '172.22.0.1', 'deprioritized'],
+            ['以太网 2', '172.20.0.1', 'deprioritized'],
+            ['本地连接 2', '172.21.0.1', 'deprioritized'],
+        ]);
+
+        const details = buildLanUrlCandidateDetails('http://127.0.0.1:8000', { listen: false }, interfaces, { managed: true });
+        expect(details.filter(d => d.autoSelect).map(d => d.address)).toEqual([
+            '192.168.1.25',
+            '192.168.43.1',
+        ]);
+        expect(isManagedLanAddress('172.19.0.1', interfaces)).toBe(true);
+    });
+
     test('ignores IPv6 and empty interface slots', () => {
         const interfaces = {
             lo0: [{ address: '::1', family: 'IPv6', internal: true }],
