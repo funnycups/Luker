@@ -258,6 +258,7 @@ targets:
     sources:
       - path: Luker/LukerOSLogTail.swift
       - path: Luker/LukerForegroundRecovery.swift
+      - path: Luker/LukerSafeAreaLayout.swift
       - path: Tests
 
 schemes:

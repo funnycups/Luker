@@ -30,6 +30,7 @@ final class ViewController: UIViewController {
     private let bridge = LukerBridge()
     private let runtimeQueue = DispatchQueue(label: "com.luker.app.runtime-lifecycle")
     private var webView: WKWebView?
+    private var webViewBottomConstraint: NSLayoutConstraint?
     private var statusBarStyle: UIStatusBarStyle = .default
     private let bottomSafeAreaBackdrop: UIView = {
         let view = UIView()
@@ -223,6 +224,7 @@ final class ViewController: UIViewController {
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self else { return }
             self.reanchorPresentedPopover(for: size)
+            self.updateWebViewBottomInset()
             self.view.layoutIfNeeded()
         }, completion: { [weak self] _ in
             guard let self else { return }
@@ -233,14 +235,23 @@ final class ViewController: UIViewController {
 
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
+        updateWebViewBottomInset()
         guard !isViewTransitioning else { return }
         scheduleViewportGeometrySync(force: false)
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        updateWebViewBottomInset()
         guard !isViewTransitioning else { return }
         scheduleViewportGeometrySync(force: false)
+    }
+
+    private func updateWebViewBottomInset() {
+        let effectiveInset = LukerSafeAreaLayout.effectiveBottomInset(for: view.safeAreaInsets.bottom)
+        if webViewBottomConstraint?.constant != -effectiveInset {
+            webViewBottomConstraint?.constant = -effectiveInset
+        }
     }
 
     private func scheduleViewportGeometrySync(force: Bool) {
@@ -704,25 +715,31 @@ final class ViewController: UIViewController {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.translatesAutoresizingMaskIntoConstraints = false
-        // Keep the web layer inside the safe area (matching Android's layout
-        // model) so custom CSS themes and third-party overlays never overlap
-        // the Dynamic Island or home indicator. Top/bottom safe areas are
-        // painted to match the page's top and bottom bars.
+        // Keep the web layer clear of the top cutout/status bar and Home
+        // Indicator so custom CSS themes and third-party overlays never overlap
+        // system chrome, while trimming excess portrait bottom safe area above
+        // the Home Indicator so web theme padding does not double-stack.
         webView.underPageBackgroundColor = Self.defaultWebCanvasColor
         view.backgroundColor = Self.defaultWebCanvasColor
         bottomSafeAreaBackdrop.backgroundColor = Self.defaultWebCanvasColor
         view.addSubview(bottomSafeAreaBackdrop)
         view.addSubview(webView)
+        let initialBottomInset = LukerSafeAreaLayout.effectiveBottomInset(for: view.safeAreaInsets.bottom)
+        let webViewBottom = webView.bottomAnchor.constraint(
+            equalTo: view.bottomAnchor,
+            constant: -initialBottomInset
+        )
+        self.webViewBottomConstraint = webViewBottom
         NSLayoutConstraint.activate([
             bottomSafeAreaBackdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bottomSafeAreaBackdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            bottomSafeAreaBackdrop.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            bottomSafeAreaBackdrop.topAnchor.constraint(equalTo: webView.bottomAnchor),
             bottomSafeAreaBackdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             webView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            webViewBottom,
         ])
         self.webView = webView
         LukerKeepAliveManager.shared.attachWebView(webView)
