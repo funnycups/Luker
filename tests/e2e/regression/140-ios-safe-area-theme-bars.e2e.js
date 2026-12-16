@@ -220,3 +220,94 @@ test('iOS bars re-sync after custom CSS @import stylesheets settle and color sch
     await expect.poll(() => page.evaluate(() => window.__lukerSystemBarCalls.at(-1)), { timeout: 5_000 })
         .toEqual({ top: 'rgb(18, 52, 86)', bottom: 'rgb(18, 52, 86)' });
 });
+
+test('Android and HarmonyOS bridges sync rendered top and bottom bars across @import, color scheme, and dynamic styles', async ({ page, resources }) => {
+    const isolatedServer = await startServer({
+        scope: resources,
+        batchKey: 'regression',
+        scenarioId: 'android-harmony-system-bar-sync',
+    });
+    markOnboarded({ dataRoot: isolatedServer.dataRoot });
+
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.route('https://theme-fonts.test/android-ok.css', async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        await route.fulfill({ status: 200, contentType: 'text/css', body: '/* stub font sheet */' });
+    });
+
+    await page.addInitScript(() => {
+        window.__androidBarCalls = [];
+        window.__harmonyBarCalls = [];
+        window.LukerAndroid = {
+            setSystemBarsColor(topColor, bottomColor) {
+                window.__androidBarCalls.push({
+                    top: String(topColor),
+                    bottom: bottomColor == null ? String(topColor) : String(bottomColor),
+                });
+            },
+        };
+        window.LukerHarmony = {
+            setSystemBarsColor(topColor, bottomColor) {
+                window.__harmonyBarCalls.push({
+                    top: String(topColor),
+                    bottom: bottomColor == null ? String(topColor) : String(bottomColor),
+                });
+            },
+        };
+    });
+
+    await openApp(page, { bridge: false, baseURL: isolatedServer.baseURL });
+
+    await page.locator('#user-settings-button').click();
+    await expect(page.locator('#user-settings-block')).toHaveClass(/openDrawer/);
+    await page.locator('#themes').selectOption('Dark Lite');
+    await expect(page.locator('#themes')).toHaveValue('Dark Lite');
+    await page.locator('#ui_preset_derive_button').click();
+    const customCssEditor = page.locator('#customCSS');
+    await expectCodeEditorReadOnly(customCssEditor, false, { timeout: 10_000 });
+
+    const importCss = [
+        '@import url("https://theme-fonts.test/android-ok.css");',
+        '#top-bar, #top-settings-holder { background-color: rgb(3, 79, 70) !important; }',
+        '#form_sheld { background-color: rgb(2, 64, 58) !important; }',
+        '#send_form { background: transparent !important; border: 0 !important; }',
+        '@media (prefers-color-scheme: light) {',
+        '  #top-bar, #top-settings-holder { background-color: rgb(255, 255, 235) !important; }',
+        '  #form_sheld { background-color: rgb(248, 244, 232) !important; }',
+        '}',
+    ].join('\n');
+
+    await replaceCodeEditorText(page, customCssEditor, importCss);
+    await expect.poll(() => page.evaluate(() => ({
+        android: window.__androidBarCalls.at(-1),
+        harmony: window.__harmonyBarCalls.at(-1),
+    })), { timeout: 5_000 }).toEqual({
+        android: { top: 'rgb(255, 255, 235)', bottom: 'rgb(248, 244, 232)' },
+        harmony: { top: 'rgb(255, 255, 235)', bottom: 'rgb(248, 244, 232)' },
+    });
+
+    // OS color scheme toggle updates both Android and HarmonyOS bridges.
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect.poll(() => page.evaluate(() => ({
+        android: window.__androidBarCalls.at(-1),
+        harmony: window.__harmonyBarCalls.at(-1),
+    })), { timeout: 5_000 }).toEqual({
+        android: { top: 'rgb(3, 79, 70)', bottom: 'rgb(2, 64, 58)' },
+        harmony: { top: 'rgb(3, 79, 70)', bottom: 'rgb(2, 64, 58)' },
+    });
+
+    // Dynamically injected extension <style> tag in <head> triggers immediate re-sync.
+    await page.evaluate(() => {
+        const extStyle = document.createElement('style');
+        extStyle.id = 'test-extension-bar-override';
+        extStyle.textContent = '#top-bar, #top-settings-holder { background-color: rgb(21, 32, 43) !important; } #form_sheld { background-color: rgb(32, 43, 54) !important; }';
+        document.head.appendChild(extStyle);
+    });
+    await expect.poll(() => page.evaluate(() => ({
+        android: window.__androidBarCalls.at(-1),
+        harmony: window.__harmonyBarCalls.at(-1),
+    })), { timeout: 5_000 }).toEqual({
+        android: { top: 'rgb(21, 32, 43)', bottom: 'rgb(32, 43, 54)' },
+        harmony: { top: 'rgb(21, 32, 43)', bottom: 'rgb(32, 43, 54)' },
+    });
+});

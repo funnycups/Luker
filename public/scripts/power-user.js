@@ -714,7 +714,7 @@ const themeManager = createThemeManager({
             themeManager.applyCustomStyleTag(next);
         }
         refreshComposerDraftLayout();
-        syncIosSystemBarsColor();
+        syncNativeSystemBarsColor();
     },
     onCustomCssDraftChanged: ({ themeKey, baseCss, draftCss, isDirty }) => {
         if (!themeKey) {
@@ -748,7 +748,6 @@ const themeManager = createThemeManager({
     onStylesheetLoaded: () => {
         refreshComposerDraftLayout();
         syncThemeChromeColors();
-        syncIosSystemBarsColor();
     },
 });
 
@@ -1099,22 +1098,8 @@ function syncMetaThemeColor() {
 function canUseAndroidSystemBarsColorBridge() {
     return typeof window !== 'undefined'
         && typeof window.LukerAndroid === 'object'
+        && window.LukerAndroid !== null
         && typeof window.LukerAndroid.setSystemBarsColor === 'function';
-}
-
-function syncAndroidSystemBarsColor() {
-    if (!canUseAndroidSystemBarsColorBridge()) {
-        return;
-    }
-    const statusBarColor = getEffectiveThemeColor();
-    if (!statusBarColor) {
-        return;
-    }
-    try {
-        window.LukerAndroid.setSystemBarsColor(statusBarColor, statusBarColor);
-    } catch (error) {
-        console.warn('Failed to sync Android system bars color via bridge', error);
-    }
 }
 
 function canUseIosSystemBarsColorBridge() {
@@ -1124,17 +1109,72 @@ function canUseIosSystemBarsColorBridge() {
         && typeof window.LukerIOS.setSystemBarsColor === 'function';
 }
 
+function canUseHarmonySystemBarsColorBridge() {
+    return typeof window !== 'undefined'
+        && typeof window.LukerHarmony === 'object'
+        && window.LukerHarmony !== null
+        && (typeof window.LukerHarmony.setSystemBarsColor === 'function'
+            || typeof window.LukerHarmony.setPageBackgroundColor === 'function');
+}
+
+function canUseNativeSystemBarsColorBridge() {
+    return canUseIosSystemBarsColorBridge()
+        || canUseAndroidSystemBarsColorBridge()
+        || canUseHarmonySystemBarsColorBridge();
+}
+
+function clampUnitChannel(value) {
+    // cap-ok: CSS normalized sRGB/alpha channel range is [0, 1]
+    return Math.min(1, Math.max(0, value));
+}
+
 function parseRgbaCssColor(cssColor) {
-    const match = String(cssColor || '').match(/^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/i);
-    if (!match) {
-        return null;
+    const text = String(cssColor || '').trim();
+    const match = text.match(/^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/i);
+    if (match) {
+        return {
+            r: Number(match[1]),
+            g: Number(match[2]),
+            b: Number(match[3]),
+            a: match[4] === undefined ? 1 : Number(match[4]),
+        };
     }
-    return {
-        r: Number(match[1]),
-        g: Number(match[2]),
-        b: Number(match[3]),
-        a: match[4] === undefined ? 1 : Number(match[4]),
-    };
+    const srgbMatch = text.match(/^color\(\s*srgb\s+([0-9.eE+-]+)\s+([0-9.eE+-]+)\s+([0-9.eE+-]+)(?:\s*\/\s*([0-9.eE+-]+%?))?\s*\)$/i);
+    if (srgbMatch) {
+        const alphaRaw = srgbMatch[4];
+        const a = alphaRaw === undefined
+            ? 1
+            : (alphaRaw.endsWith('%') ? Number(alphaRaw.slice(0, -1)) / 100 : Number(alphaRaw));
+        return {
+            r: clampUnitChannel(Number(srgbMatch[1])) * 255,
+            g: clampUnitChannel(Number(srgbMatch[2])) * 255,
+            b: clampUnitChannel(Number(srgbMatch[3])) * 255,
+            a: clampUnitChannel(a),
+        };
+    }
+    return null;
+}
+
+function isSendFormDockedToBottom() {
+    const sendForm = document.querySelector('#send_form');
+    if (!sendForm) {
+        return false;
+    }
+    const sendCs = getComputedStyle(sendForm);
+    if (sendCs.display === 'none' || sendCs.visibility === 'hidden') {
+        return false;
+    }
+    if ((parseFloat(sendCs.marginBottom) || 0) > 1) {
+        return false;
+    }
+    const formSheld = sendForm.closest('#form_sheld') || sendForm.parentElement;
+    if (formSheld) {
+        const parentCs = getComputedStyle(formSheld);
+        if ((parseFloat(parentCs.paddingBottom) || 0) > 1) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function resolveCssColorForNative(value) {
@@ -1190,9 +1230,9 @@ function sampleCompositeBarColor(selectors, fallbackCssColor) {
     return `rgb(${Math.round(acc.r)}, ${Math.round(acc.g)}, ${Math.round(acc.b)})`;
 }
 
-const pendingIosBarSyncStyleLinks = new WeakSet();
-const observedIosBarSyncStyles = new WeakSet();
-let iosSystemBarsWatchersInstalled = false;
+const pendingNativeBarSyncStyleLinks = new WeakSet();
+const observedNativeBarSyncStyles = new WeakSet();
+let nativeSystemBarsWatchersInstalled = false;
 
 function styleElementHasImportRule(style) {
     try {
@@ -1218,50 +1258,76 @@ function styleElementHasImportRule(style) {
     return /@import\b/i.test(style?.textContent || '');
 }
 
-function installIosSystemBarsWatchers() {
-    if (iosSystemBarsWatchersInstalled) {
+function isHeadStyleMutation(records) {
+    for (const record of records) {
+        for (const node of record.addedNodes) {
+            if (node?.nodeType === 1 && (node.tagName === 'STYLE' || node.tagName === 'LINK')) {
+                return true;
+            }
+        }
+        for (const node of record.removedNodes) {
+            if (node?.nodeType === 1 && (node.tagName === 'STYLE' || node.tagName === 'LINK')) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function installNativeSystemBarsWatchers() {
+    if (nativeSystemBarsWatchersInstalled) {
         return;
     }
-    iosSystemBarsWatchersInstalled = true;
+    nativeSystemBarsWatchersInstalled = true;
 
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
         const colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
         if (typeof colorSchemeQuery.addEventListener === 'function') {
             colorSchemeQuery.addEventListener('change', () => {
-                syncIosSystemBarsColor();
+                syncNativeSystemBarsColor();
             });
         }
     }
 
-    if (typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.documentElement) {
-        const rootClassObserver = new MutationObserver(() => {
-            syncIosSystemBarsColor();
-        });
-        rootClassObserver.observe(document.documentElement, {
-            attributes: true,
-            attributeFilter: ['class'],
-        });
+    if (typeof MutationObserver === 'function' && typeof document !== 'undefined') {
+        if (document.documentElement) {
+            const rootAttrObserver = new MutationObserver(() => {
+                syncNativeSystemBarsColor();
+            });
+            rootAttrObserver.observe(document.documentElement, {
+                attributes: true,
+                attributeFilter: ['class', 'style'],
+            });
+        }
+        if (document.head) {
+            const headStyleObserver = new MutationObserver((records) => {
+                if (isHeadStyleMutation(records)) {
+                    syncNativeSystemBarsColor();
+                }
+            });
+            headStyleObserver.observe(document.head, { childList: true });
+        }
     }
 }
 
-function scheduleIosSystemBarsSyncAfterPendingStylesheets() {
+function scheduleNativeSystemBarsSyncAfterPendingStylesheets() {
     if (typeof document === 'undefined') {
         return;
     }
-    // WebKit defers active stylesheet recalculation while any <link rel="stylesheet">
+    // WebKit/Blink defer active stylesheet recalculation while a <link rel="stylesheet">
     // or <style> @import rule is still loading, causing getComputedStyle() after
     // style mutations to read pre-update colors. Re-sync once in-flight stylesheets settle.
     const links = document.querySelectorAll('link[rel~="stylesheet" i]');
     for (const link of links) {
-        if (link.disabled || link.sheet || pendingIosBarSyncStyleLinks.has(link)) {
+        if (link.disabled || link.sheet || pendingNativeBarSyncStyleLinks.has(link)) {
             continue;
         }
-        pendingIosBarSyncStyleLinks.add(link);
+        pendingNativeBarSyncStyleLinks.add(link);
         const onSettle = () => {
-            pendingIosBarSyncStyleLinks.delete(link);
+            pendingNativeBarSyncStyleLinks.delete(link);
             link.removeEventListener('load', onSettle);
             link.removeEventListener('error', onSettle);
-            syncIosSystemBarsColor();
+            syncNativeSystemBarsColor();
         };
         link.addEventListener('load', onSettle);
         link.addEventListener('error', onSettle);
@@ -1272,27 +1338,22 @@ function scheduleIosSystemBarsSyncAfterPendingStylesheets() {
     // load event before applying rules, followed by a post-settle load or error event.
     const styles = document.querySelectorAll('style');
     for (const style of styles) {
-        if (style.disabled || observedIosBarSyncStyles.has(style)) {
+        if (style.disabled || observedNativeBarSyncStyles.has(style)) {
             continue;
         }
         if (style.id !== CUSTOM_STYLE_ID && !styleElementHasImportRule(style)) {
             continue;
         }
-        observedIosBarSyncStyles.add(style);
+        observedNativeBarSyncStyles.add(style);
         const onStyleSettle = () => {
-            syncIosSystemBarsColor();
+            syncNativeSystemBarsColor();
         };
         style.addEventListener('load', onStyleSettle);
         style.addEventListener('error', onStyleSettle);
     }
 }
 
-function syncIosSystemBarsColor() {
-    if (!canUseIosSystemBarsColorBridge()) {
-        return;
-    }
-    installIosSystemBarsWatchers();
-    scheduleIosSystemBarsSyncAfterPendingStylesheets();
+function sampleNativeSystemBarColors() {
     const fallback = getEffectiveThemeColor();
     const baseSelectors = [document.documentElement, document.body, '#bg1'];
     const topVisible = ['#top-bar', '#top-settings-holder'].some((sel) => {
@@ -1304,16 +1365,52 @@ function syncIosSystemBarsColor() {
     const topSelectors = topVisible
         ? [...baseSelectors, '#top-bar', '#top-settings-holder']
         : [...baseSelectors, '#sheld', '#chat'];
-    const bottomSelectors = [...baseSelectors, '#sheld', '#form_sheld', '#send_form'];
+    const bottomSelectors = isSendFormDockedToBottom()
+        ? [...baseSelectors, '#sheld', '#form_sheld', '#send_form']
+        : [...baseSelectors, '#sheld', '#form_sheld'];
     const topColor = sampleCompositeBarColor(topSelectors, fallback);
     const bottomColor = sampleCompositeBarColor(bottomSelectors, topColor || fallback) || topColor;
     if (!topColor) {
+        return null;
+    }
+    return { topColor, bottomColor: bottomColor || topColor };
+}
+
+export function syncNativeSystemBarsColor() {
+    if (!canUseNativeSystemBarsColorBridge()) {
         return;
     }
-    try {
-        window.LukerIOS.setSystemBarsColor(topColor, bottomColor || topColor);
-    } catch (error) {
-        console.warn('Failed to sync iOS system bars color via bridge', error);
+    installNativeSystemBarsWatchers();
+    scheduleNativeSystemBarsSyncAfterPendingStylesheets();
+    const colors = sampleNativeSystemBarColors();
+    if (!colors) {
+        return;
+    }
+    const { topColor, bottomColor } = colors;
+    if (canUseIosSystemBarsColorBridge()) {
+        try {
+            window.LukerIOS.setSystemBarsColor(topColor, bottomColor);
+        } catch (error) {
+            console.warn('Failed to sync iOS system bars color via bridge', error);
+        }
+    }
+    if (canUseAndroidSystemBarsColorBridge()) {
+        try {
+            window.LukerAndroid.setSystemBarsColor(topColor, bottomColor);
+        } catch (error) {
+            console.warn('Failed to sync Android system bars color via bridge', error);
+        }
+    }
+    if (canUseHarmonySystemBarsColorBridge()) {
+        try {
+            if (typeof window.LukerHarmony.setSystemBarsColor === 'function') {
+                window.LukerHarmony.setSystemBarsColor(topColor, bottomColor);
+            } else if (typeof window.LukerHarmony.setPageBackgroundColor === 'function') {
+                window.LukerHarmony.setPageBackgroundColor(topColor);
+            }
+        } catch (error) {
+            console.warn('Failed to sync HarmonyOS system bars color via bridge', error);
+        }
     }
 }
 
@@ -1327,8 +1424,7 @@ function syncThemeLuminance() {
 function syncThemeChromeColors() {
     syncThemeLuminance();
     syncMetaThemeColor();
-    syncAndroidSystemBarsColor();
-    syncIosSystemBarsColor();
+    syncNativeSystemBarsColor();
 }
 
 function syncMobileKeepAliveCheckbox() {
@@ -2621,7 +2717,7 @@ function applyCustomCSS() {
     themeManager.applyCustomStyleTag(cssText);
     refreshComposerDraftLayout();
     syncThemeActionControls();
-    syncIosSystemBarsColor();
+    syncNativeSystemBarsColor();
 }
 
 function applyBlurStrength() {

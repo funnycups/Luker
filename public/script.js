@@ -120,6 +120,7 @@ import {
     ensureMessageNotificationPermission,
     applyMessageNotificationPreference,
     applyMobileKeepAliveChoice,
+    syncNativeSystemBarsColor,
 } from './scripts/power-user.js';
 
 import { encodeRelativeMediaUrl } from './scripts/lib/media-inlining.js';
@@ -1464,6 +1465,7 @@ async function setImmersiveMode(enabled, { useFullscreen = true, persist = true,
     );
     syncNativeImmersiveMode(shouldEnable, source);
     applyImmersiveLayoutOverrides(shouldEnable);
+    syncNativeSystemBarsColor();
     updateImmersiveModeUi();
 
     if (persist && power_user.immersive_mode_last_state !== shouldEnable) {
