@@ -282,6 +282,7 @@ export const power_user = {
     auto_swipe_blacklist: [],
     auto_swipe_blacklist_threshold: 2,
     auto_scroll_chat_to_bottom: true,
+    auto_scroll_to_new_message_top: false,
     auto_fix_generated_markdown: true,
     send_on_enter: send_on_enter_options.AUTO,
     frontend_debug_logging: false,
@@ -1570,6 +1571,13 @@ export function syncMessageNotificationUi() {
     $('#message_complete_notification').prop('checked', !!power_user.message_complete_notification);
     $('#message_complete_notification_detail_mode').val(power_user.message_complete_notification_detail_mode);
     $('#message_complete_notification_detail_mode').prop('disabled', !power_user.message_complete_notification);
+}
+
+function syncAutoScrollSettingsUi() {
+    $('#auto_scroll_chat_to_bottom').prop('checked', power_user.auto_scroll_chat_to_bottom);
+    $('#auto_scroll_to_new_message_top')
+        .prop('checked', Boolean(power_user.auto_scroll_to_new_message_top))
+        .prop('disabled', !power_user.auto_scroll_chat_to_bottom);
 }
 
 const settingsPreferenceAppliers = createSettingsPreferenceAppliers({
@@ -3447,7 +3455,7 @@ export async function loadPowerUserSettings(settings, data) {
     $('#request_token_probabilities').prop('checked', power_user.request_token_probabilities);
     $('#show_group_chat_queue').prop('checked', power_user.show_group_chat_queue);
     $('#auto_fix_generated_markdown').prop('checked', power_user.auto_fix_generated_markdown);
-    $('#auto_scroll_chat_to_bottom').prop('checked', power_user.auto_scroll_chat_to_bottom);
+    syncAutoScrollSettingsUi();
     $('#bogus_folders').prop('checked', power_user.bogus_folders);
     $('#zoomed_avatar_magnification').prop('checked', power_user.zoomed_avatar_magnification);
     $(`#tokenizer option[value="${power_user.counting_tokenizer}"]`).prop('selected', true);
@@ -6027,6 +6035,12 @@ jQuery(() => {
 
     $('#auto_scroll_chat_to_bottom').on('input', function () {
         power_user.auto_scroll_chat_to_bottom = !!$(this).prop('checked');
+        syncAutoScrollSettingsUi();
+        saveSettingsDebounced();
+    });
+
+    $('#auto_scroll_to_new_message_top').on('input', function () {
+        power_user.auto_scroll_to_new_message_top = !!$(this).prop('checked');
         saveSettingsDebounced();
     });
 

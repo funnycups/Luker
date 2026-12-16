@@ -797,6 +797,8 @@
     "Arrow key swipes": "方向鍵切換回覆",
     "Auto-load Last Chat": "自動載入最後的聊天",
     "Auto-scroll Chat": "自動滾動聊天",
+    "Scroll to start of new messages": "滾動到新訊息開頭",
+    "Scroll to the beginning of each new message instead of the bottom.": "新訊息出現時，滾動到新訊息開頭而不是底部。",
     "Save edits to messages without confirmation as you type": "在輸入時自動儲存訊息的編輯。",
     "Auto-save Message Edits": "自動儲存編輯的訊息",
     "Confirm message deletion": "刪除訊息前確認",

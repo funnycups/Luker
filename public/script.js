@@ -66,6 +66,13 @@ import {
 } from './scripts/world-info.js';
 
 import {
+    computeChatAutoScrollTarget,
+    getLastMessageScrollTop,
+    resolveChatScrollLock,
+    shouldAutoScrollToNewMessageTop,
+} from './scripts/chat-scroll.js';
+
+import {
     groups,
     selected_group,
     saveGroupChat,
@@ -1569,6 +1576,7 @@ let crop_data = undefined;
 let is_delete_mode = false;
 let fav_ch_checked = false;
 let scrollLock = false;
+let lastAutoScrollTop = null;
 export let abortStatusCheck = new AbortController();
 export let charDragDropHandler = null;
 export let chatDragDropHandler = null;
@@ -5754,17 +5762,25 @@ export function scrollChatToBottom({ waitForFrame } = {}) {
     }
 
     const doScroll = () => {
-        let position = chatElement[0].scrollHeight;
-
-        if (power_user.waifuMode) {
-            const lastMessage = chatElement.find('.mes').last();
-            if (lastMessage.length) {
-                const lastMessagePosition = lastMessage.position().top;
-                position = chatElement.scrollTop() + lastMessagePosition;
-            }
+        const container = chatElement[0];
+        if (!container) {
+            requestId = null;
+            return;
         }
 
-        chatElement.scrollTop(position);
+        const scrollToMessageTop = shouldAutoScrollToNewMessageTop(power_user);
+        const lastMessageTop = scrollToMessageTop ? getLastMessageScrollTop(container) : null;
+        const position = computeChatAutoScrollTarget({
+            scrollHeight: container.scrollHeight,
+            clientHeight: container.clientHeight,
+            lastMessageTop,
+            scrollToMessageTop,
+        });
+
+        if (Math.abs(container.scrollTop - position) >= 1) {
+            container.scrollTop = position;
+        }
+        lastAutoScrollTop = container.scrollTop;
         requestId = null;
     };
 
@@ -6825,6 +6841,7 @@ class StreamingProcessor {
         }
         this.markUIGenStarted();
         hideSwipeButtons({ hideCounters: true });
+        scrollLock = false;
         scrollChatToBottom({ waitForFrame: true });
         return messageId;
     }
@@ -19735,8 +19752,9 @@ export async function swipe(event, direction, { source, repeated, message = chat
     }
 
     function expandNewMessage(thisMesDiv) {
+        const alignTopOnSwipe = Boolean(power_user.auto_scroll_chat_to_bottom && shouldAutoScrollToNewMessageTop(power_user));
         //Only scroll if the view is not near the bottom.
-        const is_animation_scroll = (chatElement.scrollTop() >= (chatElement.prop('scrollHeight') - chatElement.outerHeight()) - 10);
+        const is_animation_scroll = !alignTopOnSwipe && (chatElement.scrollTop() >= (chatElement.prop('scrollHeight') - chatElement.outerHeight()) - 10);
 
         let new_height = thisMesDivHeight - (thisMesTextHeight - thisMesText[0].scrollHeight);
         if (new_height < 103) new_height = 103;
@@ -19753,7 +19771,11 @@ export async function swipe(event, direction, { source, repeated, message = chat
             complete: function () {
                 thisMesDiv.css('height', 'auto');
                 //Correct height auto offset.
-                if (is_animation_scroll) chatElement.scrollTop(getMessageBottomHeight(thisMesDiv));
+                if (is_animation_scroll) {
+                    chatElement.scrollTop(getMessageBottomHeight(thisMesDiv));
+                } else if (alignTopOnSwipe && thisMesDiv.is(chatElement.find('.mes').last())) {
+                    scrollChatToBottom({ waitForFrame: true });
+                }
             },
         });
     }
@@ -21128,21 +21150,21 @@ jQuery(async function () {
 
     const chatElementScroll = document.getElementById('chat');
     const chatScrollHandler = function () {
-        if (power_user.waifuMode) {
-            scrollLock = true;
-            return;
-        }
-
-        const scrollIsAtBottom = Math.abs(chatElementScroll.scrollHeight - chatElementScroll.clientHeight - chatElementScroll.scrollTop) < 5;
-
-        // Resume autoscroll if the user scrolls to the bottom
-        if (scrollLock && scrollIsAtBottom) {
-            scrollLock = false;
-        }
-
-        // Cancel autoscroll if the user scrolls up
-        if (!scrollLock && !scrollIsAtBottom) {
-            scrollLock = true;
+        const scrollToMessageTop = Boolean(power_user.auto_scroll_to_new_message_top);
+        const lastMessageTop = scrollToMessageTop ? getLastMessageScrollTop(chatElementScroll) : null;
+        const next = resolveChatScrollLock({
+            waifuMode: Boolean(power_user.waifuMode),
+            scrollToMessageTop,
+            currentScrollLock: scrollLock,
+            scrollTop: chatElementScroll.scrollTop,
+            scrollHeight: chatElementScroll.scrollHeight,
+            clientHeight: chatElementScroll.clientHeight,
+            lastMessageTop,
+            lastAutoScrollTop,
+        });
+        scrollLock = next.scrollLock;
+        if (next.clearLastAutoScrollTop) {
+            lastAutoScrollTop = null;
         }
     };
     chatElementScroll.addEventListener('scroll', chatScrollHandler, { passive: true });

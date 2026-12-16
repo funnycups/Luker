@@ -1047,6 +1047,8 @@
     "Arrow key swipes": "方向键刷新回复",
     "Auto-load Last Chat": "自动加载上次聊天",
     "Auto-scroll Chat": "自动滚动聊天",
+    "Scroll to start of new messages": "滚动到新消息开头",
+    "Scroll to the beginning of each new message instead of the bottom.": "新消息出现时，滚动到新消息开头而不是底部。",
     "Save edits to messages without confirmation as you type": "在键入时保存对消息的编辑而无需确认",
     "Auto-save Message Edits": "自动保存消息编辑",
     "Confirm message deletion": "删除消息前确认",
