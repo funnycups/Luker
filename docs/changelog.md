@@ -4,6 +4,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ## Unreleased
 
+### Platform
+
+- Added a "Scroll to start of new messages" option under User Settings to align new replies and swipes to the start of the message instead of the bottom.
+
 ### Storage & Sync
 
 - Added cancellation support for in-flight LAN pairing requests.
