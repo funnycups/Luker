@@ -102,6 +102,7 @@ struct Index {
   @StorageProp('luker.safeLeft') safeLeftVp: number = 0;
   @StorageProp('luker.safeRight') safeRightVp: number = 0;
   @StorageProp('luker.pageBackground') pageBackground: string = DEFAULT_PAGE_BACKGROUND;
+  @StorageProp('luker.bottomBackground') bottomBackground: string = DEFAULT_PAGE_BACKGROUND;
   private exporting: boolean = false;
   private crashDialogDone: boolean = false;
   private saveTargets: Map<string, string> = new Map<string, string>();
@@ -1181,7 +1182,14 @@ struct Index {
   }
 
   build() {
-    Stack() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      if (this.safeBottomVp > 0) {
+        Row()
+          .width('100%')
+          .height(this.safeBottomVp)
+          .backgroundColor(this.bottomBackground)
+      }
+      Stack() {
       if (this.serverReady) {
         ForEach([this.webInstanceKey], (_key: number) => {
           Web({ src: this.serverUrl, controller: this.controller })
@@ -1198,6 +1206,7 @@ struct Index {
                 'setGenerationActive',
                 'setImmersiveModeEnabled',
                 'setPageBackgroundColor',
+                'setSystemBarsColor',
                 'setOpenExternalLinksInBrowser',
                 'openExternalUrl',
                 'openEndpointSettings',
@@ -1402,17 +1411,20 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .backgroundColor('#15171a')
       }
+      }
+      .width('100%')
+      .height('100%')
+      .padding({
+        top: this.safeTopVp,
+        bottom: this.safeBottomVp,
+        left: this.safeLeftVp,
+        right: this.safeRightVp,
+      })
     }
     .width('100%')
     .height('100%')
     // Edge to edge: the strips behind the system bars and cutouts are painted
-    // with the background the page reports, so they follow the theme.
-    .padding({
-      top: this.safeTopVp,
-      bottom: this.safeBottomVp,
-      left: this.safeLeftVp,
-      right: this.safeRightVp,
-    })
+    // with the rendered bar colours reported by the page, so they follow the theme.
     .backgroundColor(this.pageBackground)
     .expandSafeArea(
       [SafeAreaType.SYSTEM],

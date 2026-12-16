@@ -53,6 +53,13 @@ export interface ResolvedSystemBarStyle {
   color: Rgba;
 }
 
+export interface ResolvedDualSystemBarStyle {
+  topBackgroundHex: string;
+  bottomBackgroundHex: string;
+  statusBarContentColor: string;
+  navigationBarContentColor: string;
+}
+
 const HEX_BODY_PATTERN: RegExp = /^[0-9a-f]+$/;
 const RGB_FUNC_PATTERN: RegExp = /^rgba?\(\s*([^)]+)\s*\)$/;
 const NUMBER_WITH_OPTIONAL_PERCENT: RegExp = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(%?)$/;
@@ -261,6 +268,30 @@ export function resolveSystemBarStyle(cssColor: string): ResolvedSystemBarStyle 
     backgroundHex: toHexColor(opaque),
     contentColor: contentColor,
     color: opaque,
+  };
+}
+
+/**
+ * Resolves independent top and bottom bar colours for the status bar and
+ * navigation indicator strips. When only one side parses to a visible colour,
+ * the other side mirrors it so partial reports never leave a mismatched edge.
+ */
+export function resolveDualSystemBarStyle(
+  topCssColor: string,
+  bottomCssColor: string,
+): ResolvedDualSystemBarStyle | null {
+  const top: ResolvedSystemBarStyle | null = resolveSystemBarStyle(topCssColor);
+  const bottom: ResolvedSystemBarStyle | null = resolveSystemBarStyle(bottomCssColor);
+  if (top === null && bottom === null) {
+    return null;
+  }
+  const resolvedTop: ResolvedSystemBarStyle = top ?? bottom!;
+  const resolvedBottom: ResolvedSystemBarStyle = bottom ?? top!;
+  return {
+    topBackgroundHex: resolvedTop.backgroundHex,
+    bottomBackgroundHex: resolvedBottom.backgroundHex,
+    statusBarContentColor: resolvedTop.contentColor,
+    navigationBarContentColor: resolvedBottom.contentColor,
   };
 }
 
