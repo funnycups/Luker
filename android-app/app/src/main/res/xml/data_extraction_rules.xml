@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="data-location.json" />
+        <exclude domain="file" path="luker-runtime" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="data-location.json" />
+        <exclude domain="file" path="luker-runtime" />
+    </device-transfer>
+</data-extraction-rules>

@@ -103,4 +103,77 @@
     <string name="safe_mode_tripped_toast">上次啟動在服務就緒前已失敗。本次啟動已停用所有第三方擴充功能——請到擴充功能頁面逐個啟用，定位問題擴充功能。</string>
     <string name="debug_export_share_subject">Luker 診斷包</string>
     <string name="crash_dialog_debug_hint">\n\n提示：在使用者設定中開啟「Android 偵錯記錄」後重現問題，可獲得更詳細的診斷資訊。</string>
+
+    <string name="first_run_data_location_title">Luker</string>
+    <string name="first_run_data_location_subtitle">選擇 Luker 資料的存放位置</string>
+    <string name="first_run_private_title">應用程式私有目錄</string>
+    <string name="first_run_private_description">開箱即用，無需額外檔案權限；解除安裝應用程式時資料會被系統清除。</string>
+    <string name="first_run_custom_title">自訂目錄</string>
+    <string name="first_run_custom_description">資料可直接於檔案管理器中檢視，可以手動管理與編輯，解除安裝應用程式後仍會保留資料。需要授予檔案存取權限。</string>
+    <string name="first_run_choose_folder">選擇資料夾…</string>
+    <string name="first_run_start_button">開始使用</string>
+    <string name="first_run_path_placeholder">尚未選擇目錄</string>
+    <string name="first_run_custom_empty_hint">請選擇一個空目錄或既有的 Luker 資料目錄。</string>
+    <string name="first_run_custom_ready_empty">此目錄為空，將作為新的 Luker 資料目錄使用。</string>
+    <string name="first_run_custom_adopt_notice">偵測到此目錄中已有 Luker 資料，將直接載入並由 Luker 獨占使用。</string>
+
+    <string name="data_location_error_same">此目錄就是目前的 Luker 資料目錄。</string>
+    <string name="data_location_error_nested">所選目錄不能位於目前資料目錄內，也不能包含目前資料目錄。</string>
+    <string name="data_location_error_default_ancestor">所選目錄不能包含應用程式私有資料目錄。</string>
+    <string name="data_location_error_app_internal">所選目錄不能位於 Luker 應用程式內部目錄內或與其重疊。</string>
+    <string name="data_location_error_system_folder">不能直接選擇系統目錄或共用儲存空間的頂層目錄，請選擇或新增子資料夾（例如 Documents/Luker）。</string>
+    <string name="data_location_error_not_directory">所選路徑不是資料夾。</string>
+    <string name="data_location_error_unrecognized">請選擇空目錄或既有的 Luker 資料目錄。</string>
+    <string name="data_location_error_unsupported_provider">請從裝置內建共用儲存空間中選擇資料夾。</string>
+    <string name="data_location_error_unsupported_volume">不支援外接記憶卡或可移動裝置，請在裝置內建共用儲存空間中選擇資料夾。</string>
+    <string name="data_location_error_root_not_allowed">不能直接選擇共用儲存空間根目錄，請選擇或新增子資料夾（例如 Documents/Luker）。</string>
+    <string name="data_location_error_invalid_path">所選資料夾路徑無效。</string>
+    <string name="data_location_error_no_space">此目錄的可用空間不足，無法遷移 Luker 資料。</string>
+    <string name="data_location_error_no_space_detail">需要空間：%1$s，目前可用：%2$s。</string>
+    <string name="data_location_error_not_writable">Luker 無法寫入此目錄。</string>
+    <string name="data_location_error_not_writable_detail">Luker 無法寫入此目錄：%1$s</string>
+    <string name="data_location_invalid_dialog_title">無法使用此資料夾</string>
+
+    <string name="data_location_permission_rationale_title">需要檔案存取權限</string>
+    <string name="data_location_permission_rationale_message">為了在應用程式私有目錄之外的自訂資料夾中讀寫 Luker 資料，需要授予檔案存取權限。未授予權限時，本地服務無法存取您選擇的目錄。</string>
+    <string name="data_location_permission_rationale_continue">繼續</string>
+    <string name="data_location_permission_denied_toast">未授予檔案存取權限。</string>
+    <string name="data_location_picker_unavailable">目前裝置無法開啟系統資料夾選擇器或權限設定頁面。</string>
+
+    <string name="data_location_change_dialog_title">變更資料目錄</string>
+    <string name="data_location_choose_another_folder">選擇其他資料夾…</string>
+    <string name="data_location_choose_custom_folder">選擇自訂目錄…</string>
+    <string name="data_location_use_private_storage">使用應用程式私有目錄</string>
+    <string name="data_location_move_to_private">遷回應用程式私有目錄</string>
+    <string name="data_location_validating">正在檢查目錄…</string>
+    <string name="data_location_move_confirm_title">移動 Luker 資料？</string>
+    <string name="data_location_move_confirm_message">Luker 將把資料遷移到 %1$s 並重新啟動。遷移完成後，原資料目錄將被清理。</string>
+    <string name="data_location_move_confirm_inplace_message">Luker 將在啟動本地服務前把資料遷移到 %1$s。遷移完成後，原資料目錄將被清理。</string>
+    <string name="data_location_move_confirm_button">遷移並重新啟動</string>
+    <string name="data_location_move_confirm_now_button">開始遷移</string>
+    <string name="data_location_adopt_confirm_title">使用此資料目錄？</string>
+    <string name="data_location_adopt_confirm_message">在 %1$s 中偵測到既有的 Luker 資料。Luker 將切換到此目錄並重新啟動，原目錄中的檔案會保持不變。所選目錄由 Luker 獨占使用。</string>
+    <string name="data_location_adopt_confirm_inplace_message">Luker 將直接使用 %1$s 中的現有資料，原目錄中的檔案保持不變。所選目錄由 Luker 獨占使用。</string>
+    <string name="data_location_adopt_confirm_button">使用並重新啟動</string>
+    <string name="data_location_adopt_confirm_now_button">使用此目錄</string>
+    <string name="data_location_empty_confirm_title">從空的資料目錄開始？</string>
+    <string name="data_location_empty_confirm_message">Luker 將把 %1$s 作為新的空資料目錄，原目錄中的現有資料保持不變。</string>
+    <string name="data_location_moving_progress">正在遷移資料… %1$d%%</string>
+    <string name="data_location_move_failed_title">Luker 無法遷移資料</string>
+    <string name="data_location_move_failed_message">Luker 無法將資料遷移到 %1$s，原有資料保持完整未變動。</string>
+
+    <string name="data_location_recovery_title">Luker 無法開啟資料目錄</string>
+    <string name="data_location_recovery_pointer_invalid">Luker 無法讀取已儲存的資料目錄位置記錄。</string>
+    <string name="data_location_recovery_permission_missing">開啟以下資料目錄需要檔案存取權限：\n%1$s</string>
+    <string name="data_location_recovery_pending_move_permission">完成待處理的資料遷移需要檔案存取權限，目標目錄：\n%1$s</string>
+    <string name="data_location_recovery_pending_move_source_detail">原資料目錄：%1$s</string>
+    <string name="data_location_recovery_missing">已設定的資料目錄不存在：\n%1$s</string>
+    <string name="data_location_recovery_not_directory">已設定的資料路徑不是資料夾：\n%1$s</string>
+    <string name="data_location_recovery_not_writable">Luker 無法寫入已設定的資料目錄：\n%1$s</string>
+    <string name="data_location_recovery_grant_permission">授予權限</string>
+    <string name="data_location_recovery_retry">重試</string>
+    <string name="data_location_recovery_choose_another">選擇其他目錄</string>
+    <string name="data_location_recovery_keep_previous">保留原目錄</string>
+    <string name="data_location_recovery_quit">退出</string>
+    <string name="data_location_choose_recovery_target_title">選擇其他目錄</string>
 </resources>

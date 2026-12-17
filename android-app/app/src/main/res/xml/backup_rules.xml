@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="data-location.json" />
+    <exclude domain="file" path="luker-runtime" />
+</full-backup-content>

@@ -24,6 +24,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Client Apps
 
+- Added custom data directory selection on first launch and in-app migration under User Settings → Account → Storage for the Android Full edition, with automatic gallery exclusion, startup recovery prompts, and data preservation across uninstall.
 - Reduced the bottom safe-area inset in the iOS app on portrait phones to prevent excessive empty space below themed input bars.
 - Fixed Android, iOS, and HarmonyOS system bar colors falling out of sync on custom CSS stylesheet imports, color scheme switches, dynamic styles, and floating input bars.
 - Added independent status bar and bottom area color syncing with stylesheet load tracking in the HarmonyOS app.
