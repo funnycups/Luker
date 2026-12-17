@@ -44,6 +44,19 @@ A free Apple ID signature expires after 7 days and allows up to 3 self-signed ap
 
 To switch servers or edit the saved server address at any time, open **User Settings** → **UI Theme** → **Server Address**, tap **Endpoint** in the top row of **User Settings**, long-press the app icon on the Home Screen, or press `Cmd+Shift+E` or `Cmd+,` on a hardware keyboard.
 
+## Data directory
+
+When running the **Full** edition with the built-in local server, Luker stores its local data — including chats, backups, server configuration, plugins, and extensions — in a folder exposed in the system **Files** app:
+
+- **iPhone**: **Files** → **On My iPhone** → **Luker**
+- **iPad**: **Files** → **On My iPad** → **Luker**
+
+Open **User Settings** → **Account** → **Storage** to view **Data directory** and tap **Open in Files** to jump directly to this folder in the **Files** app.
+
+You can browse, copy, back up, or edit files inside **Luker** directly in **Files**, or connect your iPhone or iPad to a computer with a cable to access the same **Luker** folder through USB file sharing in **Finder** on macOS or **Apple Devices** on Windows.
+
+When running **Lite** or connected to a custom remote server address, the local data directory row is hidden. Updating by installing over the existing app with the same Apple ID preserves your data; deleting the app removes its **Luker** folder from the device, so back up your data beforehand.
+
 ## iPad and multi-size displays
 
 Luker supports both iPhone and iPad across all four orientations and iPad multitasking windows such as Split View and Slide Over. Floating panels automatically adjust to stay inside the active window when resizing or rotating.
