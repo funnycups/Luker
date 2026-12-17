@@ -9,6 +9,12 @@ import { mountStorageInspector, createStorageInspector } from './storage-inspect
 import { BrowserProvider, BrowserMutator } from './browser-storage-inspector.js';
 import { AdminPages } from './account-admin.js';
 import {
+    chooseNativeDataDirectory,
+    getNativeDataDirectoryBridge,
+    openNativeDataDirectory,
+    readNativeDataDirectory,
+} from './app-data-directory.js';
+import {
     accountsEnabled,
     currentUser,
     fetchSnapshotContent,
@@ -55,7 +61,7 @@ const ACCOUNT_VIEWS = new Set(Object.keys(accountTitles()));
 /**
  * The Account window: DataPages plus the profile, snapshot, storage, user and reset pages.
  */
-class AccountWindow extends DataPages {
+export class AccountWindow extends DataPages {
     /**
      * @param {HTMLElement} root Element the window renders into
      * @param {object} provider Data source for the data pages
@@ -197,17 +203,16 @@ class AccountWindow extends DataPages {
         super.afterRender();
         const slot = this.root.querySelector('[data-region="storage"]');
         if (slot) this.mountInspector(slot);
-        if (this.top.view === 'storage' && this.storageKind === 'server') this.loadDataDirectory();
+        if (this.top.view === 'storage' && this.storageKind === 'server' && (!accountsEnabled || isAdmin())) this.loadDataDirectory();
         if (this.isAdminView) this.admin.afterRender();
     }
 
     async loadDataDirectory() {
         if (this.dataDirectory || this.dataDirectoryLoading) return;
-        const bridge = window.LukerDesktop;
-        if (!bridge || typeof bridge.getDataDirectory !== 'function') return;
+        if (!getNativeDataDirectoryBridge()) return;
         this.dataDirectoryLoading = true;
         try {
-            this.dataDirectory = await bridge.getDataDirectory() || { error: true };
+            this.dataDirectory = await readNativeDataDirectory() || { error: true };
         } catch (error) {
             this.dataDirectory = { error: error?.message || String(error) };
         } finally {
@@ -216,22 +221,44 @@ class AccountWindow extends DataPages {
         if (this.root.isConnected && this.top.view === 'storage') this.rerender();
     }
 
-    async changeDataDirectory() {
-        const bridge = window.LukerDesktop;
-        if (!bridge || typeof bridge.chooseDataDirectory !== 'function' || this.dataDirectoryBusy) return;
+    async runDataDirectoryAction(fn) {
+        if (this.dataDirectoryBusy) return;
         this.dataDirectoryBusy = true;
         this.rerender();
         try {
-            const result = await bridge.chooseDataDirectory();
-            if (result?.restarting) {
-                this.toast(t`Restarting Luker to apply the new data directory…`);
-            }
+            await fn();
         } catch (error) {
             this.toast(error?.message || String(error), true);
         } finally {
             this.dataDirectoryBusy = false;
             if (this.root.isConnected && this.top.view === 'storage') this.rerender();
         }
+    }
+
+    async changeDataDirectory() {
+        const detected = getNativeDataDirectoryBridge();
+        if (!detected || typeof detected.bridge.chooseDataDirectory !== 'function') return;
+        await this.runDataDirectoryAction(async () => {
+            const result = await chooseNativeDataDirectory();
+            if (result?.error) {
+                this.toast(result.error, true);
+            } else if (result?.restarting) {
+                this.toast(t`Restarting Luker to apply the new data directory…`);
+            }
+        });
+    }
+
+    async openDataDirectory() {
+        const detected = getNativeDataDirectoryBridge();
+        if (!detected || typeof detected.bridge.openDataDirectory !== 'function') return;
+        await this.runDataDirectoryAction(async () => {
+            const result = await openNativeDataDirectory();
+            if (result?.error) {
+                this.toast(result.error, true);
+            } else if (result && result.ok === false) {
+                this.toast(t`Unavailable`, true);
+            }
+        });
     }
 
     errorLine() {
@@ -488,20 +515,29 @@ class AccountWindow extends DataPages {
 
     viewStorage() {
         const seg = (kind, icon, label) => `<button class="${this.storageKind === kind ? 'on' : ''}" data-act="storage-kind" data-kind="${kind}" role="tab" aria-selected="${this.storageKind === kind}">${ic(icon)}${label}</button>`;
-        const showPath = this.storageKind === 'server'
-            && window.LukerDesktop?.getDataDirectory
-            && (!accountsEnabled || isAdmin());
+        const detected = getNativeDataDirectoryBridge();
         const dir = this.dataDirectory;
-        const canChoose = showPath && typeof window.LukerDesktop?.chooseDataDirectory === 'function';
+        const showPath = this.storageKind === 'server'
+            && Boolean(detected)
+            && dir?.usesLocalRuntime !== false
+            && (!accountsEnabled || isAdmin());
+        const canChoose = showPath && (dir
+            ? Boolean(dir.canChoose || (dir.error && typeof detected?.bridge?.chooseDataDirectory === 'function'))
+            : typeof detected?.bridge?.chooseDataDirectory === 'function');
+        const canOpen = showPath && Boolean(dir?.canOpen);
         const row = showPath ? `<div class="dw-data-dir">
             <div class="dw-data-dir-main">
                 <span>${t`Data directory`}</span>
-                <span class="dw-data-dir-path" title="${esc(dir?.path || '')}">${esc(dir?.path || (dir?.error ? t`Unavailable` : t`Loading…`))}</span>
+                <span class="dw-data-dir-path" title="${esc(dir?.path || '')}">${esc(dir?.displayPath || dir?.path || (dir?.error ? t`Unavailable` : t`Loading…`))}</span>
             </div>
             ${canChoose ? `<button class="dw-btn sm${this.dataDirectoryBusy ? ' busy' : ''}" data-act="data-dir-change"
                 ${!dir || dir.locked || dir.error || this.dataDirectoryBusy ? 'disabled' : ''}
                 title="${dir?.locked ? t`Managed by the launch environment.` : ''}">
                 ${this.dataDirectoryBusy ? ic('sync', 'dw-spin') : ic('move')}${t`Change`}
+            </button>` : ''}
+            ${canOpen ? `<button class="dw-btn sm${this.dataDirectoryBusy ? ' busy' : ''}" data-act="data-dir-open"
+                ${!dir || dir.error || this.dataDirectoryBusy ? 'disabled' : ''}>
+                ${this.dataDirectoryBusy ? ic('sync', 'dw-spin') : ic('folder')}${t`Open in Files`}
             </button>` : ''}
         </div>` : '';
         return `${row}
@@ -633,6 +669,7 @@ class AccountWindow extends DataPages {
                 this.storageKind = el.dataset.kind;
                 return this.rerender();
             case 'data-dir-change': return this.changeDataDirectory();
+            case 'data-dir-open': return this.openDataDirectory();
             case 'backup-settings':
                 if (!isAdmin() || this.otherUser) return;
                 this.admin.seg = 'server';

@@ -244,9 +244,44 @@ export async function closeTopDrawer(page, drawerId) {
     await content.waitFor({ state: 'hidden', timeout: 5000 });
 }
 
+const USER_SETTINGS_CATEGORIES = new Set(['appearance', 'chat', 'notifications', 'characters', 'advanced']);
+
 /** Open the User Settings drawer if it's closed. */
 export async function openUserSettingsDrawer(page) {
     await openTopDrawer(page, 'user-settings-button');
+    await expect(page.locator('#user-settings-block')).toHaveClass(/\bopenDrawer\b/, { timeout: 5000 });
+}
+
+/**
+ * Switch the open User Settings drawer to a category tab via a real click.
+ * @param {import('@playwright/test').Page} page
+ * @param {'appearance' | 'chat' | 'notifications' | 'characters' | 'advanced'} category
+ */
+export async function selectUserSettingsCategory(page, category) {
+    if (!USER_SETTINGS_CATEGORIES.has(category)) {
+        throw new Error(`Unknown User Settings category: ${category}`);
+    }
+    const tab = page.locator(`#user-settings-block [role="tab"][data-us-category-tab="${category}"]`);
+    await tab.waitFor({ state: 'visible', timeout: 5000 });
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-selected', 'true', { timeout: 5000 });
+    await expect(page.locator(`#us_panel_${category}`)).toBeVisible({ timeout: 5000 });
+}
+
+/**
+ * Expand a collapsible `<details>` disclosure inside User Settings via a real
+ * click on its `<summary>` if it is not already open.
+ * @param {import('@playwright/test').Page} page
+ * @param {string} detailsId
+ */
+export async function openUserSettingsDisclosure(page, detailsId) {
+    const details = page.locator(`#${detailsId}`);
+    await expect(details).toBeVisible({ timeout: 5000 });
+    const isOpen = await details.evaluate(el => el.hasAttribute('open'));
+    if (!isOpen) {
+        await details.locator('> summary').click();
+    }
+    await expect(details).toHaveAttribute('open', '', { timeout: 5000 });
 }
 
 /** Close the right nav (character management) drawer if it's open. */

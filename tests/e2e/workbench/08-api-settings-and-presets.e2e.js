@@ -228,6 +228,8 @@ test.describe('Workbench API & Presets page', () => {
         expect(afterPresetState.presets.length).toBeGreaterThanOrEqual(initialPresetState.presets.length + 1);
         expect(afterPresetState.presets.some((name) => String(name).startsWith('plugin-only'))).toBe(true);
 
+        await expect(apiPage.locator('[data-assign-field="aux-preset"] .luker-gpselect-trigger')).toBeVisible();
+        await expect(apiPage.locator('[data-fp-action="derive-existing"]')).toBeVisible();
         const auxPresetOptions = await apiPage.locator('[data-assign-field="aux-preset"] select option').allTextContents();
         expect(auxPresetOptions.some((text) => text.startsWith('plugin-only'))).toBe(true);
 

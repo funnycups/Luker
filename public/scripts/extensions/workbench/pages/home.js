@@ -39,16 +39,25 @@ export function createHomePage(app) {
         lastPaintSignature = sig;
         clear(el);
         const chat = snap?.chat;
+        const packsBtn = typeof app.openPresetPackModal === 'function'
+            ? (() => {
+                const btn = button(i18n('Preset packs'), () => { void app.openPresetPackModal({ kind: 'bundle' }); }, { ghost: true, small: true, iconName: 'download' });
+                btn.dataset.wbOpenPresetPacks = 'true';
+                return btn;
+            })()
+            : null;
         put(el, h('div', null,
             h('div', { class: 'wb-home-title-row' },
                 h('h2', { class: 'wb-h2', text: i18n('Overview') }),
-                typeof app.setUiMode === 'function'
-                    ? link(i18n('Switch to Simple mode'), () => {
-                        void Promise.resolve(app.setUiMode('simple')).catch((err) => {
-                            app.toast?.(String(err?.message || err), { error: true });
-                        });
-                    })
-                    : null),
+                h('div', { class: 'wb-header-actions' },
+                    typeof app.setUiMode === 'function'
+                        ? link(i18n('Switch to Simple mode'), () => {
+                            void Promise.resolve(app.setUiMode('simple')).catch((err) => {
+                                app.toast?.(String(err?.message || err), { error: true });
+                            });
+                        })
+                        : null,
+                    packsBtn)),
             h('p', { class: 'wb-sub', text: chat?.label ? i18nFormat('${0}. What takes up space and what needs attention are all here.', chat.label) : i18n('No chat open. Open one to see prompt usage and suggestions here.') })));
         if (!snap) {
             put(el, app.loadError() ? h('p', { class: 'wb-note', text: i18nFormat('Failed to read: ${0}', app.loadError()) }) : loading());

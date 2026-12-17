@@ -111,10 +111,10 @@ export function isLocalProviderOrEndpoint(provider, apiUrl) {
  * Blocks probing an unsaved custom URL on a non-local provider when API key is blank,
  * while permitting blank API keys for official cloud endpoints and local endpoints.
  *
- * @param {{ mode?: string, provider?: object | null, apiUrl?: string, apiKey?: string }} spec
+ * @param {{ mode?: string, provider?: object | null, apiUrl?: string, apiKey?: string, canReuseSavedSecret?: boolean }} spec
  * @returns {{ ok: true } | { ok: false, message: string }}
  */
-export function validateDraftForProbe({ provider, apiUrl = '', apiKey = '' } = {}) {
+export function validateDraftForProbe({ provider, apiUrl = '', apiKey = '', canReuseSavedSecret = false } = {}) {
     if (!provider) {
         return { ok: false, message: translateProbeErrorCode('unsupported_source') };
     }
@@ -145,7 +145,7 @@ export function validateDraftForProbe({ provider, apiUrl = '', apiKey = '' } = {
         const isLocal = LOCAL_PROVIDER_IDS.has(String(provider.id || '').trim())
             || isLoopbackHostname(parsed.hostname)
             || !provider.secretKey;
-        if (!isOfficialDefaultUrl(provider, parsed) && !isLocal && !cleanKey) {
+        if (!isOfficialDefaultUrl(provider, parsed) && !isLocal && !cleanKey && !canReuseSavedSecret) {
             return { ok: false, message: i18n('Enter an API key to fetch models from a custom URL.') };
         }
     }
@@ -156,6 +156,14 @@ function parseNonNegativeInt(raw) {
     const n = Number(String(raw ?? '').trim());
     if (!Number.isFinite(n) || n <= 0) return 0;
     return Math.floor(n);
+}
+
+function parseNonNegativeFinite(raw) {
+    const str = String(raw ?? '').trim();
+    if (!str) return 0;
+    const n = Number(str);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return n;
 }
 
 function parsePositiveIntOrDefault(raw, fallback = 3) {
@@ -230,6 +238,8 @@ export function createApiQuickAddForm(app, {
     let editingHasSecret = false;
     let editingIsCatalog = true;
     let editingRawSource = '';
+    let editingInitialProvider = '';
+    let editingInitialApiUrl = '';
     let advancedOpen = false;
     let submitting = false;
     let fetchingModels = false;
@@ -296,6 +306,8 @@ export function createApiQuickAddForm(app, {
         editingHasSecret = false;
         editingIsCatalog = true;
         editingRawSource = '';
+        editingInitialProvider = '';
+        editingInitialApiUrl = '';
         advancedOpen = false;
         draft.mode = safeMode;
         draft.provider = first?.id || '';
@@ -331,12 +343,19 @@ export function createApiQuickAddForm(app, {
         editingIsCatalog = safeMode === 'chat'
             ? (editingProfileMode !== 'tc' && inCatalog)
             : inCatalog;
+        editingInitialProvider = editingIsCatalog ? rawSource : '';
+        editingInitialApiUrl = String(profile?.apiUrl || '').trim();
         advancedOpen = false;
 
         draft.mode = safeMode;
         draft.provider = editingIsCatalog ? rawSource : '';
         draft.name = editingOriginalName;
         draft.apiUrl = String(profile?.apiUrl || '').trim();
+        const loadedProvider = currentProvider();
+        if (editingIsCatalog && loadedProvider && !loadedProvider.supportsUrlOverride) {
+            draft.apiUrl = '';
+        }
+        editingInitialApiUrl = draft.apiUrl;
         draft.apiKey = '';
         draft.model = String(profile?.model || '').trim();
         draft.assignAs = 'none';
@@ -373,15 +392,28 @@ export function createApiQuickAddForm(app, {
         paint();
     }
 
+    function canForwardEditingProfileForProbe() {
+        return Boolean(
+            intent === 'edit'
+            && editingId
+            && !draft.apiKey.trim()
+            && draft.provider === editingInitialProvider
+            && draft.apiUrl.trim() === editingInitialApiUrl,
+        );
+    }
+
     async function handleFetchModels() {
         if (submitting || fetchingModels) return;
         syncDetailsOpenState();
         const provider = currentProvider();
+        const forwardEditingProfile = canForwardEditingProfileForProbe();
+        const reuseSavedSecret = Boolean(editingHasSecret && forwardEditingProfile);
         const check = validateDraftForProbe({
             mode: draft.mode,
             provider,
             apiUrl: draft.apiUrl,
             apiKey: draft.apiKey,
+            canReuseSavedSecret: reuseSavedSecret,
         });
         if (!check.ok) {
             fetchError = check.message;
@@ -404,6 +436,7 @@ export function createApiQuickAddForm(app, {
                 source: provider.id,
                 ...(draft.apiUrl.trim() ? { apiUrl: draft.apiUrl.trim() } : {}),
                 ...(draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
+                ...(forwardEditingProfile ? { profileId: editingId } : {}),
             }, { signal: controller.signal });
 
             if (destroyed || probeController !== controller || controller.signal.aborted) {
@@ -441,7 +474,7 @@ export function createApiQuickAddForm(app, {
             } : {}),
             rpmLimit: parseNonNegativeInt(draft.rpmLimit),
             maxRequestRetries: parseNonNegativeInt(draft.maxRequestRetries),
-            requestTimeout: parseNonNegativeInt(draft.requestTimeout),
+            requestTimeout: parseNonNegativeFinite(draft.requestTimeout),
             ...(isCc ? { networkProxy: String(draft.networkProxy || '').trim() } : {}),
         };
     }
@@ -549,7 +582,7 @@ export function createApiQuickAddForm(app, {
             (isCc && draft.plainTextFunctionCalling)
             || parseNonNegativeInt(draft.rpmLimit) > 0
             || parseNonNegativeInt(draft.maxRequestRetries) > 0
-            || parseNonNegativeInt(draft.requestTimeout) > 0
+            || parseNonNegativeFinite(draft.requestTimeout) > 0
             || (isCc && String(draft.networkProxy || '').trim()),
         );
 
@@ -619,7 +652,7 @@ export function createApiQuickAddForm(app, {
             h('input', {
                 type: 'number',
                 min: '0',
-                step: '1',
+                step: 'any',
                 class: 'wb-api-input',
                 value: draft.requestTimeout,
                 placeholder: '0',

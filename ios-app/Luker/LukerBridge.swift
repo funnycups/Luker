@@ -208,6 +208,53 @@ final class LukerBridge: NSObject {
             }
             reply(nil, nil)
 
+        case "getDataDirectory":
+            let runtime = LukerRuntimeManager.shared
+            guard !LukerBuildFlavor.isLite, runtime.usesLocalRuntime else {
+                reply([
+                    "usesLocalRuntime": false,
+                    "isLiteBuild": LukerBuildFlavor.isLite,
+                    "canChoose": false,
+                    "canOpen": false,
+                ], nil)
+                return
+            }
+            let path = runtime.dataRootURL.path
+            Self.resolveDataDirectoryDisplayPath { displayPath in
+                reply([
+                    "path": path,
+                    "displayPath": displayPath,
+                    "usesLocalRuntime": true,
+                    "isLiteBuild": false,
+                    "canChoose": false,
+                    "canOpen": true,
+                ], nil)
+            }
+
+        case "openDataDirectory":
+            let runtime = LukerRuntimeManager.shared
+            guard !LukerBuildFlavor.isLite,
+                  runtime.usesLocalRuntime,
+                  let sharedURL = LukerDataDirectoryMigration.sharedDocumentsURL(for: runtime.dataRootURL) else {
+                reply([
+                    "ok": false,
+                    "error": NSLocalizedString("data_directory_open_failed", comment: ""),
+                ], nil)
+                return
+            }
+            DispatchQueue.main.async {
+                UIApplication.shared.open(sharedURL, options: [:]) { success in
+                    if success {
+                        reply(["ok": true], nil)
+                    } else {
+                        reply([
+                            "ok": false,
+                            "error": NSLocalizedString("data_directory_open_failed", comment: ""),
+                        ], nil)
+                    }
+                }
+            }
+
         case "reloadWebView":
             DispatchQueue.main.async { [weak self] in
                 self?.presenter?.reloadWebView()
@@ -277,6 +324,22 @@ final class LukerBridge: NSObject {
 
         default:
             reply(nil, "unknown method: \(method)")
+        }
+    }
+
+    private static func resolveDataDirectoryDisplayPath(completion: @escaping (String) -> Void) {
+        let build: () -> String = {
+            let key = UIDevice.current.userInterfaceIdiom == .pad
+                ? "data_directory_display_ipad"
+                : "data_directory_display_iphone"
+            return NSLocalizedString(key, comment: "")
+        }
+        if Thread.isMainThread {
+            completion(build())
+        } else {
+            DispatchQueue.main.async {
+                completion(build())
+            }
         }
     }
 
@@ -401,6 +464,12 @@ final class LukerBridge: NSObject {
             },
             openEndpointSettings() {
                 post({ method: 'openEndpointSettings' });
+            },
+            getDataDirectory() {
+                return handler.postMessage({ method: 'getDataDirectory' });
+            },
+            openDataDirectory() {
+                return handler.postMessage({ method: 'openDataDirectory' });
             },
             reloadWebView() {
                 post({ method: 'reloadWebView' });

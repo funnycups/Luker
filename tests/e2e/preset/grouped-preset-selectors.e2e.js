@@ -11,7 +11,7 @@ import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded, writePreset } from '../_lib/fixtures.js';
-import { awaitMainUI, openOptionsAndClick, closeAnyOpenTopSettingsDrawer } from '../_lib/page.js';
+import { awaitMainUI, openOptionsAndClick, openUserSettingsDrawer, closeAnyOpenTopSettingsDrawer, selectUserSettingsCategory } from '../_lib/page.js';
 import {
     selectWorkbenchTab,
     openMemoryWorkspace,
@@ -150,7 +150,8 @@ test('nested preset groups work across primary Select2, classic drawers/dialogs,
     await closeAnyOpenTopSettingsDrawer(page);
 
     // 2. Classic drawer: User Settings -> Impersonate (#impersonate_llm_preset).
-    await page.locator('#user-settings-button .drawer-toggle').click();
+    await openUserSettingsDrawer(page);
+    await selectUserSettingsCategory(page, 'chat');
     const impBlock = page.locator('#impersonate_settings_block');
     await expect(impBlock).toBeVisible({ timeout: 5_000 });
     await impBlock.locator('.inline-drawer-toggle').click();
@@ -299,7 +300,8 @@ test('nested preset groups work across primary Select2, classic drawers/dialogs,
     await closeAnyOpenTopSettingsDrawer(page);
 
     // Secondary Impersonate picker immediately shows 0 groups and lists all 3 presets ungrouped.
-    await page.locator('#user-settings-button .drawer-toggle').click();
+    await openUserSettingsDrawer(page);
+    await selectUserSettingsCategory(page, 'chat');
     await impTrigger.click();
     const finalPanel = page.locator('.luker-gpselect-panel').last();
     await expect(finalPanel).toBeVisible({ timeout: 5_000 });

@@ -14,6 +14,7 @@ import { entryOf, pathsOf, remoteHead, publishedHead } from './s3-races.js';
 import { addWorldEntry } from './ui-worldinfo.js';
 import { openLanSyncPanel, addS3Backend, waitForBackendSync, setSyncDeviceLabel, generatePairingLink, acceptPairingLink,
     clickSyncNow, clickForgetPeer, waitForBackgroundSync, shadowMain, userRootOf, readUserFile, waitForSyncPopup, listPopupNotices, listPopupConflicts } from './sync.js';
+import { selectUserSettingsCategory } from './page.js';
 
 const WORLD = 'worlds/Inherited Grove.json';
 const chats = ['chats/Seraphina/Forest Path.jsonl', 'group chats/gc1.jsonl'];
@@ -121,6 +122,7 @@ export async function inheritedEpoch(fixture, browser, testInfo, kind) {
             await d.page.locator('#options_button').click(); await d.page.locator('#option_close_chat:visible').click();
             await d.page.waitForFunction(() => window.Luker.getContext().getCurrentChatId() == null);
             if (await d.page.locator('#user-settings-button .drawer-content').evaluate(element => element.classList.contains('closedDrawer'))) await d.page.locator('#user-settings-button .drawer-toggle').click();
+            await selectUserSettingsCategory(d.page, 'chat');
             // Selecting the current value saves the closed-chat selection
             // through ordinary settings DOM, without changing its value.
             const enter = d.page.locator('#send_on_enter'), value = await enter.inputValue();

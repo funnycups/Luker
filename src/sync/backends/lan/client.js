@@ -137,6 +137,7 @@ export class LanBackend {
         this.userRoot = userRoot;
         this.local = getShadowPaths({ userRoot, peerId: id });
         this.token = null;
+        this.releasePreparedPeer = null;
         /** @type {string | null | undefined} undefined until a manifest was read */
         this.observedIncoming = undefined;
         this.casUnchanged = false;
@@ -173,18 +174,17 @@ export class LanBackend {
     async openSession() {
         if (this.token) return;
         if (!this.entry.lan.peerBaseUrl) throw syncError('NO_BASE_URL', 'The other device has not reported its address yet');
-        let release = null;
         if (this.prepareForPeer && !isLoopbackBaseUrl(this.entry.lan.peerBaseUrl)) {
             try {
                 const prepared = await this.prepareForPeer(this.entry.lan.peerBaseUrl);
                 if (typeof prepared === 'function') {
-                    release = prepared;
+                    this.releasePreparedPeer = prepared;
                 } else if (prepared && typeof prepared === 'object') {
                     if (prepared.error) {
                         console.error(`[sync] local LAN listener bind failed for ${this.id}:`, prepared.error);
                     }
                     if (typeof prepared.release === 'function') {
-                        release = prepared.release;
+                        this.releasePreparedPeer = prepared.release;
                     }
                 }
             } catch (error) {
@@ -208,10 +208,9 @@ export class LanBackend {
             const storeLabel = () => setLanPeerDeviceLabel({ userRoot: this.userRoot, backendId: this.id, peerDeviceLabel: body.deviceLabel });
             if (this.lease) await this.lease.withLocal(storeLabel);
             else await storeLabel();
-        } finally {
-            if (release) {
-                await release();
-            }
+        } catch (error) {
+            await this.close();
+            throw error;
         }
     }
 
@@ -275,8 +274,21 @@ export class LanBackend {
     }
 
     async close() {
-        if (!this.token) return;
-        await this.request('/session/close', { method: 'POST', headers: this.bearer() }).catch(() => undefined);
+        const token = this.token;
+        const release = this.releasePreparedPeer;
         this.token = null;
+        this.releasePreparedPeer = null;
+        try {
+            if (token) {
+                await this.request('/session/close', {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${token}` },
+                }).catch(() => undefined);
+            }
+        } finally {
+            if (release) {
+                await release();
+            }
+        }
     }
 }

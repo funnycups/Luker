@@ -17,7 +17,7 @@ import path from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, openOptionsAndClick, selectCharacterByName } from '../_lib/page.js';
+import { awaitMainUI, openOptionsAndClick, selectCharacterByName, selectUserSettingsCategory } from '../_lib/page.js';
 import {
     accountWindow,
     answerWindowConfirm,
@@ -134,6 +134,7 @@ test.describe.serial('#58 — native backup pruning UI', () => {
         writeTimedBackup(backupsDir, 'secrets_migration_1700000000000.json', '{}', 1_700_000_000_000);
 
         await openUserSettingsDrawer(page);
+        await selectUserSettingsCategory(page, 'notifications');
         await page.locator('#data_maid_button').click();
 
         const maidDialog = page.locator('.dataMaidDialogContainer');

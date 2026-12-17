@@ -63,6 +63,8 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
     let modal = null;
     let modalCancel = null;
     let errors = [];
+    let destroyed = false;
+    let schemaReadSeq = 0;
     const openItems = new Set();
 
     const selected = () => drafts.find(d => d.uid === selectedUid) || null;
@@ -99,10 +101,60 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
         }
     }
 
+    async function syncSchemaFromSource() {
+        if (destroyed || !access || status !== 'ready' || saving || modal || isDirty()) {
+            return;
+        }
+        const seq = ++schemaReadSeq;
+        let nextInfo;
+        try {
+            nextInfo = await access.read();
+        } catch (err) {
+            console.error('[memory-graph/schema] Failed to sync schema from source:', err);
+            if (typeof app.showToast === 'function') {
+                app.showToast(String(err?.message || err || i18n('Failed to read')), { error: true, duration: 3500 });
+            }
+            return;
+        }
+        if (destroyed || seq !== schemaReadSeq || status !== 'ready' || saving || modal || isDirty()) {
+            return;
+        }
+        const nextBase = toDrafts(nextInfo.types, nextInfo.labels, nextInfo.defaults);
+        const schemaChanged = !draftsEqual(base, nextBase)
+            || nextInfo.scope !== info?.scope
+            || nextInfo.avatar !== info?.avatar
+            || Boolean(nextInfo.hasCharacter) !== Boolean(info?.hasCharacter)
+            || nextInfo.characterName !== info?.characterName;
+        if (schemaChanged) {
+            const keepId = selected()?.id || '';
+            info = nextInfo;
+            base = nextBase;
+            drafts = cloneDrafts(base);
+            scopeCharacter = info.scope === 'character';
+            selectedUid = (drafts.find(d => d.id === keepId) || drafts[0])?.uid || '';
+            errors = [];
+            needsReload = false;
+            paint();
+            return;
+        }
+        if (info) {
+            info.globalSettings = nextInfo.globalSettings;
+        }
+        needsReload = false;
+        typeSummary.update();
+        paintBar();
+    }
+
     const unsubscribeSettings = source.settings?.subscribe?.(() => {
         if (status !== 'ready') return;
         syncGlobalSettingsFromSource();
-        typeSummary.update();
+        if (saving || modal || isDirty()) {
+            needsReload = true;
+            typeSummary.update();
+            paintBar();
+            return;
+        }
+        void syncSchemaFromSource();
     }) || (() => {});
 
     const workbenchOpen = (extra = {}) => {
@@ -119,6 +171,7 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
     // ----- Data -----------------------------------------------------------
     async function load() {
         needsReload = false;
+        schemaReadSeq++;
         if (!access) {
             status = 'unsupported';
             paint();
@@ -129,6 +182,7 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
         paint();
         try {
             info = await access.read();
+            if (destroyed) return;
             base = toDrafts(info.types, info.labels, info.defaults);
             drafts = cloneDrafts(base);
             scopeCharacter = info.scope === 'character';
@@ -136,6 +190,7 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
             errors = [];
             status = 'ready';
         } catch (err) {
+            if (destroyed) return;
             status = 'error';
             errorText = String(err?.message || err);
         }
@@ -654,6 +709,9 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
         errors = [];
         if (!drafts.some(d => d.uid === selectedUid)) selectedUid = drafts[0]?.uid || '';
         paint();
+        if (needsReload) {
+            void syncSchemaFromSource();
+        }
     }
 
     function resetDefaults() {
@@ -921,15 +979,23 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
         id: 'schema',
         el: root,
         render() {
-            if (status === 'idle' || (needsReload && !isDirty())) {
+            if (status === 'idle' || status === 'error') {
                 load();
+                return;
+            }
+            if (status === 'ready' && needsReload && !isDirty()) {
+                void syncSchemaFromSource();
                 return;
             }
             if (status === 'ready') touched();
         },
         onShow() {
-            if (status === 'idle' || (needsReload && !isDirty())) {
+            if (status === 'idle' || status === 'error') {
                 load();
+                return;
+            }
+            if (status === 'ready' && needsReload && !isDirty()) {
+                void syncSchemaFromSource();
                 return;
             }
             if (status === 'ready') {
@@ -957,6 +1023,8 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
         },
         isDirty,
         destroy() {
+            destroyed = true;
+            schemaReadSeq++;
             cancelAnimationFrame(touchedFrame);
             clearTimeout(undoTimer);
             closeModal();

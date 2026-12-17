@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
+import { awaitMainUI, openUserSettingsDisclosure, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
 import { expectCodeEditorReadOnly, readCodeEditorText, replaceCodeEditorText } from '../_lib/code-editor.js';
 
 let server;
@@ -112,15 +112,15 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
         palette: document.documentElement.dataset.themePalette,
         bodyBg: getComputedStyle(document.body).backgroundColor,
         meta: document.querySelector('meta[name="theme-color"]')?.getAttribute('content'),
-        lastAndroid: window.__androidBarCalls.at(-1),
     }))).toEqual({
         palette: 'mist',
         bodyBg: 'rgb(232, 236, 243)',
         meta: '#e8ecf3',
-        lastAndroid: ['#e8ecf3', '#e8ecf3'],
     });
     const lastIosMist = await page.evaluate(() => window.__iosBarCalls.at(-1));
+    const lastAndroidMist = await page.evaluate(() => window.__androidBarCalls.at(-1));
     expect(lastIosMist).toBeTruthy();
+    expect(lastAndroidMist).toEqual(lastIosMist);
     const mistRgb = lastIosMist[0].match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
     expect(mistRgb).not.toBeNull();
     expect(Number(mistRgb[1])).toBeGreaterThan(200);
@@ -134,13 +134,15 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
         meta: document.querySelector('meta[name="theme-color"]')?.getAttribute('content'),
         beforeDisplay: getComputedStyle(document.body, '::before').display,
         topBarBlur: getComputedStyle(document.getElementById('top-bar')).backdropFilter,
-        lastAndroid: window.__androidBarCalls.at(-1),
+        barsMatch: JSON.stringify(window.__androidBarCalls.at(-1)) === JSON.stringify(window.__iosBarCalls.at(-1)),
+        androidBottom: window.__androidBarCalls.at(-1)?.[1],
     }))).toEqual({
         palette: 'paper',
         meta: '#efece5',
         beforeDisplay: 'none',
         topBarBlur: 'none',
-        lastAndroid: ['#efece5', '#efece5'],
+        barsMatch: true,
+        androidBottom: 'rgb(239, 236, 229)',
     });
 
     // Keyboard navigation with ArrowLeft moves from Paper -> Ink with roving tabindex
@@ -172,26 +174,30 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
         active: document.documentElement.classList.contains('theme-palettes-active'),
         palette: document.documentElement.dataset.themePalette,
         meta: document.querySelector('meta[name="theme-color"]')?.getAttribute('content'),
-        lastAndroid: window.__androidBarCalls.at(-1),
+        barsMatch: JSON.stringify(window.__androidBarCalls.at(-1)) === JSON.stringify(window.__iosBarCalls.at(-1)),
+        androidBottom: window.__androidBarCalls.at(-1)?.[1],
     }))).toEqual({
         active: true,
         palette: 'ink',
         meta: '#0f1219',
-        lastAndroid: ['#0f1219', '#0f1219'],
+        barsMatch: true,
+        androidBottom: 'rgb(15, 18, 25)',
     });
 
-    // Switch away to Azure: palette row hides, attributes clear, and meta + Android receive Azure's blur tint
+    // Switch away to Azure: palette row hides, attributes clear, and meta + Android receive Azure's rendered bar colors
     await selectTheme(page, 'Azure');
     await expect.poll(() => page.evaluate(() => ({
         active: document.documentElement.classList.contains('theme-palettes-active'),
         palette: document.documentElement.dataset.themePalette ?? null,
         meta: document.querySelector('meta[name="theme-color"]')?.getAttribute('content'),
-        lastAndroid: window.__androidBarCalls.at(-1),
+        barsMatch: JSON.stringify(window.__androidBarCalls.at(-1)) === JSON.stringify(window.__iosBarCalls.at(-1)),
+        androidTop: window.__androidBarCalls.at(-1)?.[0],
     }))).toEqual({
         active: false,
         palette: null,
         meta: 'rgba(23, 30, 33, 0.61)',
-        lastAndroid: ['rgba(23, 30, 33, 0.61)', 'rgba(23, 30, 33, 0.61)'],
+        barsMatch: true,
+        androidTop: expect.stringMatching(/^rgb\(\d+, \d+, \d+\)$/),
     });
 
     await openUserSettingsDrawer(page);
@@ -230,7 +236,7 @@ test('imported themes honor declarative palettes without leaking palettes from L
                 { id: 'cool', label: 'Cool', title: 'Cool Mode', theme_color: '#14202b', swatch: '#5fa8d3' },
             ],
         },
-        custom_css: ':root[data-theme-palette="cool"] { --SmartThemeBodyColor: rgba(210, 230, 255, 1) !important; }',
+        custom_css: ':root[data-theme-palette="cool"] { --SmartThemeBodyColor: rgba(210, 230, 255, 1) !important; --SmartThemeBlurTintColor: #14202b !important; }',
     };
     await page.locator('#ui_preset_import_file').setInputFiles({
         name: 'dual-tone.json',
@@ -269,7 +275,7 @@ test('imported themes honor declarative palettes without leaking palettes from L
         palette: 'cool',
         bodyColor: 'rgba(210, 230, 255, 1)',
         meta: '#14202b',
-        lastAndroid: ['#14202b', '#14202b'],
+        lastAndroid: ['rgb(20, 32, 43)', 'rgb(20, 32, 43)'],
     });
 });
 
@@ -347,6 +353,7 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     // Select built-in Lens via real UI
     await selectTheme(page, 'Lens');
     await openUserSettingsDrawer(page);
+    await openUserSettingsDisclosure(page, 'us_appearance_custom');
 
     // Built-in Lens mounts managed static <link> before <style id="custom-style"> (no version query param)
     const builtinState = await page.evaluate(() => {
@@ -447,6 +454,7 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     await popupInput.fill('Lens Independent Fork');
     await page.locator('.popup-button-ok').click();
     await expect(page.locator('#themes')).toHaveValue('Lens Independent Fork');
+    await openUserSettingsDisclosure(page, 'us_appearance_custom');
 
     await replaceCodeEditorText(page, customCssEditor, '/* fork only */ #send_form { --e2e-fork-only: 99px; }');
     await expect(page.locator('#customCSS_draft_notice')).toBeVisible();

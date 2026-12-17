@@ -284,6 +284,10 @@ export class LukerHarmonyBridge {
     SafeAreaManager.setPageBackground(color);
   }
 
+  setSystemBarsColor(topColor: string, bottomColor: string): void {
+    SafeAreaManager.setSystemBarsColor(topColor, bottomColor);
+  }
+
   setOpenExternalLinksInBrowser(enabled: boolean): void {
     ExternalLinkSettings.setOpenExternally(enabled === true);
   }

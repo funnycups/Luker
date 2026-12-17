@@ -134,6 +134,7 @@
         "auto_swipe_blacklist": [],
         "auto_swipe_blacklist_threshold": 2,
         "auto_scroll_chat_to_bottom": true,
+        "auto_scroll_to_new_message_top": false,
         "auto_fix_generated_markdown": false,
         "send_on_enter": 0,
         "console_log_prompts": false,

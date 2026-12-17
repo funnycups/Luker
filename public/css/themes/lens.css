@@ -234,6 +234,55 @@ dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader))::before {
     background-color: var(--lt-fill-2);
 }
 
+.impersonate_candidate_picker_title {
+    color: var(--lt-ink);
+    font-weight: 600;
+}
+
+.impersonate_candidate_card {
+    background-color: var(--lt-field);
+    border: 1px solid var(--lt-hair);
+    border-radius: var(--lt-radius);
+    transition: border-color 0.16s var(--lt-ease), background-color 0.16s var(--lt-ease);
+}
+
+.impersonate_candidate_card:hover {
+    border-color: var(--lt-hair-strong);
+}
+
+.impersonate_candidate_label {
+    color: var(--lt-accent);
+    background-color: var(--lt-accent-soft);
+    border: 1px solid var(--lt-accent-line);
+    font-weight: 600;
+}
+
+.impersonate_candidate_index {
+    color: var(--lt-dim);
+    opacity: 1;
+}
+
+.impersonate_candidate_text {
+    color: var(--lt-ink);
+    line-height: 1.75;
+}
+
+.impersonate_candidate_actions .impersonate_candidate_fill {
+    background-color: var(--lt-accent) !important;
+    color: var(--lt-on-accent, #ffffff) !important;
+    border-color: transparent !important;
+}
+
+.impersonate_candidate_actions .impersonate_candidate_send {
+    background-color: var(--lt-fill) !important;
+    color: var(--lt-ink) !important;
+    border: 1px solid var(--lt-hair-strong) !important;
+}
+
+.impersonate_candidate_actions .impersonate_candidate_send:hover {
+    background-color: var(--lt-fill-2) !important;
+}
+
 dialog::backdrop,
 .popup[open]::backdrop,
 #shadow_select_chat_popup {
@@ -251,7 +300,6 @@ dialog:has(#loader) {
 /* 设置区标题 */
 #extensions_settings .inline-drawer-toggle.inline-drawer-header,
 #extensions_settings2 .inline-drawer-toggle.inline-drawer-header,
-#user-settings-block h4,
 .standoutHeader {
     color: var(--lt-ink);
     background: var(--lt-fill) !important;
@@ -272,6 +320,110 @@ dialog:has(#loader) {
 .standoutHeader ~ .inline-drawer-content {
     background-color: transparent;
     border-color: var(--lt-hair);
+}
+
+/* ====== 用户设置抽屉 ====== */
+#user-settings-block .luker-us-header,
+#user-settings-block .luker-us-nav,
+#user-settings-block.is-searching .luker-us-panel-heading {
+    border-color: var(--lt-hair);
+}
+
+#user-settings-block .luker-us-nav-tab {
+    color: var(--lt-dim);
+    opacity: 1;
+}
+
+#user-settings-block .luker-us-nav-tab:hover {
+    color: var(--lt-ink);
+    background-color: var(--lt-fill);
+}
+
+#user-settings-block .luker-us-nav-tab[aria-selected="true"] {
+    color: var(--lt-accent);
+    background-color: var(--lt-accent-soft);
+}
+
+#user-settings-block.is-searching .luker-us-nav-tab[aria-selected="true"] {
+    color: var(--lt-dim);
+    opacity: 1;
+    background-color: transparent;
+    border-color: transparent;
+}
+
+#user-settings-block .luker-us-card {
+    background-color: color-mix(in srgb, var(--lt-ink) 3.5%, var(--lt-surface));
+    border-color: var(--lt-hair);
+    border-radius: var(--lt-radius);
+}
+
+#user-settings-block .luker-us-card-title {
+    color: var(--lt-dim);
+    opacity: 1;
+    border-bottom-color: var(--lt-hair);
+}
+
+#user-settings-block .luker-us-row-title {
+    color: var(--lt-ink);
+}
+
+#user-settings-block .luker-us-row-desc {
+    color: var(--lt-dim);
+    opacity: 1;
+}
+
+#user-settings-block .luker-us-more {
+    background-color: color-mix(in srgb, var(--lt-ink) 2.5%, var(--lt-surface));
+    border-color: var(--lt-hair);
+    border-radius: var(--lt-radius);
+}
+
+#user-settings-block .luker-us-more-summary {
+    color: var(--lt-ink);
+    border-radius: var(--lt-radius);
+}
+
+#user-settings-block .luker-us-more-summary:hover {
+    background-color: var(--lt-fill);
+}
+
+#user-settings-block .luker-us-more-count {
+    background-color: var(--lt-fill-2);
+    color: var(--lt-dim);
+    opacity: 1;
+}
+
+#user-settings-block .luker-us-banner,
+#user-settings-block .luker-us-hint {
+    background-color: color-mix(in srgb, var(--lt-ink) 5%, var(--lt-surface));
+    border-color: var(--lt-hair);
+    border-radius: var(--lt-radius-sm);
+    color: var(--lt-ink);
+}
+
+#user-settings-block .luker-us-card > :is(.luker-us-row, .luker-us-composite):not([data-us-env-hidden="true"]):not([data-us-search-hidden="true"]):not([hidden]) ~ :is(.luker-us-row, .luker-us-composite),
+#user-settings-block .luker-us-composite > .luker-us-row:not([data-us-env-hidden="true"]):not([data-us-search-hidden="true"]):not([hidden]) ~ .luker-us-row,
+#user-settings-block .inline-drawer-content :is(.luker-us-row, .luker-us-field):not([data-us-env-hidden="true"]):not([data-us-search-hidden="true"]):not([hidden]) ~ :is(.luker-us-row, .luker-us-field) {
+    border-top-color: var(--lt-hair);
+}
+
+#user-settings-block input[type="checkbox"].luker-us-switch {
+    background-color: color-mix(in srgb, var(--lt-ink) 16%, var(--lt-surface));
+    border-color: var(--lt-hair-strong);
+    box-shadow: none;
+}
+
+#user-settings-block input[type="checkbox"].luker-us-switch:hover {
+    border-color: var(--lt-accent-line);
+}
+
+#user-settings-block input[type="checkbox"].luker-us-switch:checked {
+    background-color: var(--lt-accent);
+    border-color: var(--lt-accent);
+}
+
+#user-settings-block input[type="checkbox"].luker-us-switch:checked::before {
+    background-color: var(--lt-on-accent);
 }
 
 /* ====== 按钮 ====== */
@@ -358,7 +510,7 @@ input.widthNatural {
 }
 
 /* 勾选框：浅色与深色抽屉下均有清晰边框，勾选后反白突出 */
-input[type="checkbox"] {
+input[type="checkbox"]:not(.luker-us-switch) {
     outline: 0;
     border: 1px solid color-mix(in srgb, var(--lt-ink) 28%, transparent) !important;
     border-radius: 4px;
@@ -367,17 +519,17 @@ input[type="checkbox"] {
     transition: background-color 0.16s var(--lt-ease), border-color 0.16s;
 }
 
-input[type="checkbox"]:hover {
+input[type="checkbox"]:not(.luker-us-switch):hover {
     border-color: var(--lt-accent-line) !important;
 }
 
-input[type="checkbox"]:checked {
+input[type="checkbox"]:not(.luker-us-switch):checked {
     background-color: var(--lt-accent) !important;
     border-color: var(--lt-accent) !important;
     box-shadow: none !important;
 }
 
-input[type="checkbox"]::before {
+input[type="checkbox"]:not(.luker-us-switch)::before {
     box-shadow: inset 1em 1em var(--lt-on-accent);
 }
 
@@ -1414,4 +1566,10 @@ body.bubblechat #chat .mes[is_user="true"] {
     --lt-panel: var(--lt-surface);
     --lt-backdrop: none;
     --lt-backdrop-mobile: none;
+}
+
+:root[data-theme-palette="mist"] #user-settings-block #us_theme_colors_palette_hint,
+:root[data-theme-palette="ink"] #user-settings-block #us_theme_colors_palette_hint,
+:root[data-theme-palette="paper"] #user-settings-block #us_theme_colors_palette_hint {
+    display: flex;
 }

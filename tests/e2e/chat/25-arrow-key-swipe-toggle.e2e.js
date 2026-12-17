@@ -10,7 +10,7 @@ import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, reloadAndAwait, selectCharacterByName, sendMessageAndAwaitReply, getChatSnapshot } from '../_lib/page.js';
+import { awaitMainUI, reloadAndAwait, selectCharacterByName, selectUserSettingsCategory, sendMessageAndAwaitReply, getChatSnapshot } from '../_lib/page.js';
 
 let fileScope;
 
@@ -92,6 +92,7 @@ test.describe('#25 — arrow key swipes setting', () => {
 
         // Turn the setting off through the real User Settings checkbox.
         await openUserSettings(page);
+        await selectUserSettingsCategory(page, 'chat');
         await expect(page.locator('#arrow-key-swipes')).toBeVisible();
         await expect(page.locator('#gestures-checkbox')).toBeHidden();
         const arrowKeySwipes = page.locator('#arrow-key-swipes');
@@ -114,6 +115,7 @@ test.describe('#25 — arrow key swipes setting', () => {
         await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 2, { timeout: 15_000 });
         await waitForGenerationIdle(page);
         await openUserSettings(page);
+        await selectUserSettingsCategory(page, 'chat');
         await expect(page.locator('#arrow-key-swipes')).not.toBeChecked();
 
         // Re-enable it and swipe through the real ArrowRight keydown.
@@ -139,6 +141,7 @@ test.describe('#25 — arrow key swipes setting', () => {
         try {
             await awaitMainUI(mobilePage, server.baseURL);
             await openUserSettings(mobilePage);
+            await selectUserSettingsCategory(mobilePage, 'chat');
             await expect(mobilePage.locator('#gestures-checkbox')).toBeVisible();
             await expect(mobilePage.locator('#arrow-key-swipes')).toBeHidden();
         } finally {

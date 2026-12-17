@@ -6,114 +6,170 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Documentation
 
-- Updated the [Workbench](/features/workbench) guide and [Workbench API](/development/extension-api/workbench) reference for Easy mode, starter Quick Setup onboarding, Q&A staged modification proposals, and extension onboarding and handoff APIs.
-- Added the [Themes](/features/themes) guide and [Theme Authoring Guide](/development/themes) covering built-in themes, declarative palettes, per-theme font and reading typography overrides, and Custom CSS drafts.
+- Added the [Impersonate](/improvements/impersonate) guide covering isolated settings, tool-based reply submission, and multi-draft selection.
+
+### Image Generation
+
+- Added NovelAI Diffusion V5 support, covering V5 Full, V5 Curated, V5 Full Medium Effort, and multi-image Precise Reference with character, style, and outfit references.
+- Fixed opening Image Generation in Workbench freezing the application or sending repeated ComfyUI workflow requests.
+
+### Platform
+
+- Reorganized the User Settings drawer into task-based category panels with responsive sidebar and tab navigation, persistent setting descriptions, collapsible more-options sections, environment-aware control filtering, and cross-category search.
+- Updated Impersonate to submit replies through tool calls and open a draft picker modal with optional labels, fill, and fill-and-send actions when multiple candidates are returned.
+- Added a "Scroll to start of new messages" option under User Settings to align new replies and swipes to the start of the message instead of the bottom.
+
+### Storage & Sync
+
+- Added cancellation support for in-flight LAN pairing requests.
+- Fixed LAN sync pairing and outbound sync failing when VPN or virtual tunnel interfaces override local routing or outrank broadcast LAN interfaces, and prevented scheduled sync runs from marking unaccepted pending pairings as failed.
+
+### Client Apps
+
+- Added custom data directory selection on first launch and in-app migration under User Settings → Account → Storage for the Android Full edition, with automatic gallery exclusion, startup recovery prompts, and data preservation across uninstall.
+- Exposed the iOS Full edition local data directory in the Files app under On My iPhone/iPad → Luker and over USB file sharing in Finder and Apple Devices, with automatic data migration on upgrade and an Open in Files action under User Settings → Account → Storage.
+- Reduced the bottom safe-area inset in the iOS app on portrait phones to prevent excessive empty space below themed input bars.
+- Fixed Android, iOS, and HarmonyOS system bar colors falling out of sync on custom CSS stylesheet imports, color scheme switches, dynamic styles, and floating input bars.
+- Added independent status bar and bottom area color syncing with stylesheet load tracking in the HarmonyOS app.
+
+## v2.11.0-beta.1 (2026-12-15)
+
+### Documentation
+
+- Added the [Preset Pack Protocol](/development/extension-api/preset-pack-spec) reference and updated the [Workbench](/features/workbench) guide and [Workbench API](/development/extension-api/workbench) reference for declarative extension settings, Easy mode Quick Setup, first-launch onboarding, Q&A staged modification proposals, the API & Presets page, Preset Packs, Config snapshot backups, Connection Manager APIs, and orchestration handoff hooks.
+- Added the [Themes](/features/themes) guide and [Theme Authoring Guide](/development/themes) covering built-in themes, declarative palettes, per-theme font and reading typography overrides, Custom CSS drafts, and theme management APIs.
+- Updated the [Getting Started](/guide/getting-started), [Android App](/guide/android), [iOS](/guide/ios), [HarmonyOS App](/guide/harmonyos), and [User Settings Additions](/features/user-settings-additions) guides for Full and Lite client editions, in-app server address configuration, iPad multi-size windows, and iOS Lock Screen and Dynamic Island Live Activities.
+- Updated the [LAN Sync](/improvements/lan-sync) guide with automatic LAN protocol listening, network interface priority, and pairing troubleshooting.
+- Updated the [Presets & Prompts](/development/extension-api/presets-and-prompts), [Generation](/development/extension-api/generation), [Message Takeover](/development/extension-api/message-takeover), [Plugin Integration](/development/extension-api/plugin-integration), [Iteration Library](/development/extension-api/iteration-studio), [UI & Popups](/development/extension-api/ui-and-popups), and [Character Card Developer Guide](/development/card-developers) references for built-in presets, preset groups, per-generation preset overrides, single-turn tool-calling primitives, task model resolution, frontend log snapshots, and theme APIs.
+
+### Workbench
+
+- Extracted Workbench into a toggleable built-in extension with a dedicated Extension settings page and inline status summaries, falling back to full settings in Extensions panel drawers and standalone workspace popups when disabled.
+- Added the Preset Packs manager across Quick Setup, Overview, Settings, and Memory Graph, Multi-Agent Orchestrator, Web Search, and Image Generation settings for exporting, validating, saving, and applying sanitized full-bundle or single-module packs with scoped custom feature presets, collision-safe preset renaming, automatic stripping of credentials, local bindings, and executable custom tools, and atomic rollback on failure.
+- Added Config snapshot backups on the Change history page supporting manual checkpoints, automatic deduplicated pre-change snapshots, sanitized JSON export and import, and transactional in-place restore that preserves local API keys, endpoints, and connection profiles.
+- Added Easy and Expert interface modes with non-destructive switching from the Workbench title bar, Quick Setup, Overview, and Settings, preserving custom setups under a Custom configuration status badge and defaulting the quick entry to the top bar icon.
+- Added the Choose a starter setup startup onboarding prompt for unconfigured accounts and preserved Easy mode across page reloads when deferring initial setup.
+- Added the Quick Setup workspace in Easy mode with live setup health checks, one-click Enable function calling, transactional Scenario setups with automatic rollback on failure, declaration-driven Feature quick controls, focused detailed-settings navigation, Restore recommended setup, and durable cross-reload undo in Change history.
+- Added approval-based Proposed changes cards in Q&A covering scenario setups, feature quick tiers and tag filters, chat completion parameters, model and preset slots, and toggling regex scripts, world book entries, activation keywords, and preset prompt entries, committing selected edits transactionally with durable inline and Change history undo.
+- Added the API & Presets page to Workbench for assigning the main chat connection, global auxiliary model, global auxiliary feature preset, and per-feature model and preset overrides.
+- Added inline connection creation and editing on the Workbench API & Presets page with type filtering, cancellable draft model list probing, collapsible advanced options for plain-text function calling, rate limiting, retries, timeouts, and network proxies, and automatic synchronization of referencing extension and Workbench slots when renaming or deleting connections.
+- Added the Feature presets library to Workbench for viewing and copying built-in presets, deriving feature presets from existing presets, uploading local JSON preset files, and importing presets from remote URLs or GitHub file links with connection credentials stripped.
+- Fixed hidden Run panel overlays, Workbench surfaces, and collapsed pills repeatedly recalculating viewport layout when dismissing the mobile software keyboard.
+- Fixed floating Workbench and Run panel windows and collapsed pills moving out of bounds across orientation changes and screen-width breakpoint transitions, cancelling active drag and resize gestures when the viewport crosses the mobile threshold.
 
 ### Connections & Models
 
-- Simplified Connection Profile creation and rename dialogs by removing per-field exclusion checkboxes, clarified toolbar button tooltips, and enforced explicit per-profile defaults across switches and isolated requests for plain-text function calling, prompt caching, OpenRouter routing, and prompt post-processing.
-- Added collapsible advanced options for plain-text function calling, rate limiting, retries, timeouts, and network proxies plus inline connection editing on the Workbench API & Feature Presets page.
+- Simplified Connection Profile creation and rename dialogs by removing per-field exclusion checkboxes and clarified toolbar button tooltips.
+- Fixed profile switches and isolated profile requests retaining stale Additional Parameters or failing to apply isolated defaults for plain-text function calling, prompt caching, OpenRouter routing, and prompt post-processing.
+- Fixed creating, updating, renaming, deleting, and restoring connection profiles reporting success before changes were persisted, and restored removed profiles without showing an undo prompt when bulk deletion fails to save.
 - Fixed attached media being silently dropped across compatible channels, custom proxies, special-character file paths, and multimodal prompt merging, and added warnings when attachments are skipped or fail to load.
 - Fixed AI Studio requests combining web search with function calling failing on Gemini 3 and Gemini 4 models.
-- Fixed legacy connection profiles retaining stale Additional Parameters on profile switches and isolated profile requests inheriting Additional Parameters from the active API connection.
 
 ### Client Apps
 
 - Added iOS 16.2+ Lock Screen and Dynamic Island Live Activities showing character name, elapsed time, character count, live preview, and completion, stopped, or failure status during generation alongside silent background audio that mixes with other media playback.
-- Added iPad and multi-size window support to the iOS app across all four orientations, non-fullscreen multitasking windows, and hardware keyboard shortcuts for opening server settings.
+- Added iPad and multi-size window support to the iOS app across portrait and landscape rotations, non-fullscreen multitasking windows, and anchored iPad share sheets, and automatically reloaded the active endpoint on foreground resume when WebKit terminates a backgrounded web content process.
 - Added Lite editions for Android, iOS, and HarmonyOS that omit the built-in local server to connect exclusively to remote Luker servers, including first-launch server setup, side-by-side installation with Full editions, and flavor-matched APK updates in the Update Center.
-- Added a Server Address button under User Settings → UI Theme across the Android, HarmonyOS, and iOS apps for configuring or switching the connected Luker server.
+- Added a Server Address button under User Settings → UI Theme across the Android, HarmonyOS, and iOS apps alongside an iOS Home Screen quick action and hardware keyboard shortcuts for configuring or switching the connected Luker server.
 - Fixed iOS status bar and bottom area colors falling out of sync when custom CSS imports external stylesheets or switches color schemes.
 - Added right-click context menus in the desktop app for copying and saving images, saving audio and video, copying media and link addresses, opening links in the browser, editing input fields, and copying selected text.
 - Unified memory snapshot and performance trace capture in the Android and HarmonyOS apps across both local and custom endpoints, switching HarmonyOS to native capture with full trace details.
 - Enabled Safari Web Inspector debugging in the iOS app and included MetricKit hang, CPU, disk, and launch diagnostics alongside performance metrics in iOS diagnostics bundles.
+- Fixed the built-in local server becoming unreachable in the iOS app after resuming from background suspension.
+- Fixed iOS diagnostics bundles dropping recent system log entries due to resource loading log volume.
+- Fixed performance recording in the Android app failing to prompt for file saving after page navigation or when backgrounded while stopping a capture.
 
-### Platform
+### Multi-Agent Orchestrator
 
-- Fixed floor-bound state writes such as Memory Graph updates failing validation when switched replies or deleted messages left higher-floor entries at the log tail.
-- Fixed full-screen and bottom-anchored overlays collapsing or shifting off-screen on mobile and narrow viewports.
-- Fixed tapping Quick Reply or composer action buttons on mobile dismissing the software keyboard when the chat input is focused.
-- Fixed hidden Run Panel overlays, Workbench surfaces, and collapsed pills repeatedly recalculating viewport layout when dismissing the mobile software keyboard.
-- Fixed floating Workbench and Run Panel windows and collapsed pills moving out of bounds across orientation changes and screen-width breakpoint transitions, cancelling active drag and resize gestures when the viewport crosses the mobile threshold.
-- Fixed mobile background keep-alive leaving the browser audio session modified on exit, leaving reasoning or style tags in reply previews, and reporting failed generations as completed.
-- Fixed version details and Update Channel controls overflowing the User Settings header on mobile and narrow screens.
-- Fixed chat reloads, metadata-only updates, and cross-turn generation state causing empty chat overwrites, premature generation acknowledgements, or redundant full saves.
-- Fixed streaming tool-call replies, retries, and server-persisted responses hanging or losing sync after mobile backgrounding, stalled handshakes, or transient disconnects.
-- Fixed World Info entry sizing and editor opening hanging indefinitely when triggered while the page is backgrounded.
-- Fixed temporary reference image previews, Character Archive profile saves, and temporary media session cleanup failing when configured with a relative data directory.
-- Fixed message code blocks with long lines or omitted language tags freezing rendering and spiking memory on iOS and Safari.
-- Hid JS Self-Profiling menu items in browsers that do not support the JS Self-Profiling API.
-- Moved tool-call parameter schema validation into per-call execution across Workbench, Multi-Agent Orchestrator, Memory Graph, Search Tools, Image Generation, CardApp Studio, TTS, and chat tool calling.
-- Added stateless single-turn tool-calling primitives to the Iteration Library and deprecated the legacy retry wrapper.
-- Fixed Multi-Agent Orchestrator loop mode dropping provider-native replay fields across rounds and fixed JSON Schema combinator validation skipping sibling properties.
-- Added independent startup onboarding prompts for Generation Complete Notification, per-device notification permission authorization when notifications are already enabled, and per-platform Background keep-alive on mobile.
-- Unified the config.yaml editor, announcement Markdown editor, theme custom CSS editor, inline skill editor, orchestrator custom tool editor, Memory Graph raw JSON editor, and CardApp Studio onto a shared CodeMirror 6 editor with syntax highlighting, search and replace, folding, and theme synchronization.
-- Removed the branch restriction on Git updates and resolved the target remote and local branch dynamically.
-- Fixed the first settings save after page load triggering a full upload instead of an incremental patch.
-- Fixed request compression configuration in config.yaml not taking effect when saving large settings or chats.
-- Isolated Impersonate onto the Chat Completion task pipeline with built-in plugin-only as the default preset, global connection profile, preset, and prompt settings in User Settings and the options menu, and isolation from main-generation extension hooks.
-- Optimized frontend console log serialization into a single linear pass with shared-reference deduplication, host and binary summaries, and buffer-budget early exit.
-- Optimized chat saves to reuse detached chat snapshots and avoid redundant full-history clones.
-- Optimized solo character chat loading to fetch full character data and chat history in parallel.
-- Moved active World Info preloading on chat switch to the background.
+- Added the Orchestration control to Workbench Feature quick controls with light guide, standard director, and memory-integrated director tiers, automatic handoff and release of standalone Memory Graph background tasks in the memory-integrated tier, and one-click Hand off to Orchestration conflict alerts when custom director profiles run memory subagents alongside active Memory Graph auto-tasks.
+- Fixed director mode switching the active global preset during prompt assembly and fixed same-chat refreshes aborting active orchestration runs.
+- Fixed loop mode dropping provider-native replay fields across tool-calling rounds.
+- Fixed cancelling the close-note prompt still closing the note in the orchestration notes panel.
+
+### Memory Graph
+
+- Added the Memory Graph control to Workbench Feature quick controls with Thrifty, Balanced, Fine, and Managed by orchestration states, Tag filter options, and Ignore tags quick actions.
+- Fixed plain-text function calling injecting tool definitions inside the dialogue input block during Memory Graph extraction and recall.
+
+### Search Tools
+
+- Added the Web Search control to Workbench Feature quick controls with free keyless and API key search tiers plus inline setup prompts when API keys or SearXNG instance URLs are missing.
+
+### Image Generation
+
+- Added the AI Illustration control to Workbench Feature quick controls with Manual studio and Auto illustrate tiers, an Open Drawing Studio shortcut, and one-click conflict resolution when legacy image triggers remain active.
 
 ### Presets
 
 - Fixed preset-scoped regex scripts from character-bound and auto-selected presets not taking effect on initial message rendering when opening an existing chat.
-- Added collapsible multi-level preset groups and search across plugin, popup, Workbench, Multi-Agent Orchestrator, and Memory Graph preset selectors, and exposed read-only preset group lookup on the extension and CardApp APIs.
+- Added collapsible multi-level preset groups and search across plugin, popup, Workbench, Multi-Agent Orchestrator, and Memory Graph preset selectors.
 - Fixed preset group headers leaking into preset lists, stale group markup remaining after deleting the last group, card-bound presets colliding with grouped global presets, and primary preset search skipping presets inside collapsed groups.
-- Added read-only built-in presets plugin-only and agent-director loaded on demand as the default selection across plugin, AI iteration, and Multi-Agent Orchestrator Director mode preset selectors, alongside an option to follow the active main preset.
+- Added read-only built-in presets plugin-only and agent-director loaded on demand as the default selection across plugin, AI iteration, and Multi-Agent Orchestrator director mode preset selectors, alongside an option to follow the active main preset.
 - Added a read-only built-in preset viewer to inspect full parameters and prompt entries, save editable copies to the preset library, and open built-in presets as comparison references in Preset AI iteration.
 - Fixed console logging and context enumeration triggering synchronous loading of all unselected presets and stalling the page.
 - Fixed same-chat refreshes re-triggering character-bound preset switches and reverting manual preset selections.
 
-### Storage & Sync
+### World Info
 
-- Added a demand-driven, protocol-only managed LAN listener for pairing, LAN sync, and one-time LAN migration when LAN web listening is off, surfacing active endpoints in the interface and shutting down automatically when no paired LAN device, pairing link, or migration link remains.
-- Fixed LAN pairing acceptance treating retryable network, firewall, IP whitelist, and self-loopback failures as expired pairing codes and clearing the pasted link.
-- Fixed LAN interface candidate selection ranking virtual tunnel, VPN, proxy, and cellular interfaces ahead of physical LAN and hotspot interfaces.
-- Fixed HTTP 403 IP whitelist rejections during LAN pairing health checks and reverse callbacks being misreported as an outdated peer protocol version.
-- Fixed LAN migration offers omitting reachable LAN interface candidates and fixed archive downloads routing through global HTTP proxies, rejecting carrier-grade NAT overlay addresses, or leaving incomplete archive streams open on client disconnect.
-- Fixed overwrite-mode backup restore failing on bind-mounted, read-only-parent, or symlinked target directories.
+- Moved active World Info preloading on chat switch to the background.
+- Fixed World Info entry sizing and editor opening hanging indefinitely when triggered while the page is backgrounded.
+
+### Themes
+
+- Supported same-name user and built-in theme coexistence, switched theme Custom CSS edits to explicit local drafts with cross-device conflict prompts, and fixed importing partial community themes inheriting default fields or retaining internal metadata.
+- Moved the declarative theme palette switcher under User Settings → UI Theme and synchronized per-theme palette selections across devices with user settings.
+- Added per-theme Interface Font, Reading Font, and Reading Typography overrides under User Settings → UI Theme → Reading & Appearance.
+- Upgraded the UI Theme selector with search, inline single deletion without switching themes, multi-select bulk deletion with undo, and bulk ZIP export for user themes.
 
 ### Notifications
 
 - Fixed custom theme container or card width overrides collapsing, stretching, or failing to apply to docked notifications.
 - Optimized notification dismissal to skip top-bar layout measurements when fading out or clearing the final notification.
 
-### Themes
+### Storage & Sync
 
-- Hosted built-in themes read-only with on-demand loading, independent editable copies, same-name user and built-in coexistence, and explicit Custom CSS draft saving with cross-device conflict prompts.
-- Moved the declarative theme palette switcher under User Settings → UI Theme and synchronized per-theme palette selections across devices with user settings.
-- Added per-theme Interface Font, Reading Font, and Reading Typography overrides under User Settings → UI Theme → Reading & Appearance.
-- Upgraded the UI Theme selector with search, inline single deletion without switching themes, multi-select bulk deletion with undo, and bulk ZIP export for user themes.
+- Added a demand-driven, protocol-only managed LAN listener for pairing, LAN sync, and one-time LAN migration when LAN web listening is off, surfacing active endpoints in the interface and shutting down automatically when no paired LAN device, pairing link, or migration link remains.
+- Fixed LAN pairing acceptance treating retryable network, firewall, IP whitelist, and self-loopback failures as expired pairing codes and clearing the pasted link.
+- Fixed LAN interface candidate selection ranking virtual tunnel, VPN, proxy, and cellular interfaces ahead of physical LAN and hotspot interfaces.
+- Fixed HTTP 403 IP whitelist rejections during LAN pairing health checks and reverse callbacks being misreported as an outdated peer protocol version or an unreachable callback.
+- Fixed LAN migration offers omitting reachable LAN interface candidates and fixed archive downloads routing through global HTTP proxies, rejecting carrier-grade NAT overlay addresses, or leaving incomplete archive streams open on client disconnect.
+- Fixed overwrite-mode backup restore failing on bind-mounted, read-only-parent, or symlinked target directories.
+- Tightened outbound network address and DNS validation across remote sync, remote preset URL imports, and draft model list probing to reject reserved, multicast, transition-tunnel, scoped IPv6, and local-domain targets.
 
-### Workbench
+### Platform
 
-- Added **Easy** and **Expert** interface modes with non-destructive switching across the Quick Setup header, Overview header, and Workbench Settings, preserving custom setups under a **Custom configuration** status badge and defaulting the quick entry to the top bar icon.
-- Added the **Choose a starter setup** startup onboarding prompt for unconfigured accounts, applying the selected starter setup on **Confirm**, leaving extension settings untouched on **Configure later**, and keeping fresh accounts in **Easy** mode across page reloads.
-- Added the **Quick Setup** workspace in **Easy** mode with live setup health checks, one-click **Enable function calling**, transactional **Scenario setups** with automatic rollback on failure, declaration-driven **Feature quick controls**, focused detailed-settings navigation, **Restore recommended setup**, and durable cross-reload undo in **Change history**.
-- Added approval-based **Proposed changes** cards in **Q&A** covering scenario setups, feature quick tiers and tag filters, chat completion parameters, model and preset slots, and toggling regex scripts, world book entries, activation keywords, and preset prompt entries, committing selected edits transactionally on **Apply selected** with durable inline and **Change history** undo.
-- Added the API & Presets page to Workbench for assigning the main chat connection, global auxiliary model, global auxiliary feature preset, and per-feature model and preset overrides.
-- Added inline connection creation with type filtering, cancellable draft model list probing, and connection deletion with automatic cleanup of referencing extension and Workbench slots.
-- Added the Feature Presets library to Workbench for viewing and copying built-in presets, uploading local JSON preset files, and importing presets from remote URLs or GitHub file links with connection credentials stripped.
-
-### Multi-Agent Orchestrator
-
-- Added the **Orchestration** quick-tier control with **Light guide**, **Director (Standard)**, and **Director + Memory** tiers, automatic handoff and release of standalone Memory Graph background tasks in **Director + Memory**, and one-click **Hand off to Orchestration** conflict alerts when custom Director profiles run memory subagents alongside active Memory Graph auto-tasks.
-- Fixed director mode switching the active global preset during prompt assembly and fixed same-chat refreshes aborting active orchestration runs.
-
-### Memory Graph
-
-- Added the **Memory Graph** quick-tier control with **Thrifty**, **Balanced**, **Fine**, and **Managed by orchestration** states, **Tag filter** options, and ignore-tags quick actions.
-- Fixed plain-text function calling injecting tool definitions inside the dialogue input block during Memory Graph extraction and recall.
+- Added independent startup onboarding prompts for Generation Complete Notification, per-device notification permission authorization when notifications are already enabled, and per-platform Background keep-alive on mobile.
+- Unified the config.yaml editor, announcement Markdown editor, theme custom CSS editor, inline skill editor, Multi-Agent Orchestrator custom tool editor, Memory Graph raw JSON editor, and CardApp Studio onto a shared CodeMirror 6 editor with syntax highlighting, search and replace, folding, and theme synchronization.
+- Isolated Impersonate onto the Chat Completion task pipeline with built-in plugin-only as the default preset and global connection profile, preset, and prompt settings in User Settings and the options menu.
+- Moved tool-call parameter schema validation into per-call execution across Workbench, Multi-Agent Orchestrator, Memory Graph, Search Tools, Image Generation, CardApp Studio, TTS, and chat tool calling, and fixed JSON Schema combinator validation skipping sibling properties.
+- Removed the branch restriction on Git updates and resolved the target remote and local branch dynamically.
+- Fixed floor-bound state writes such as Memory Graph updates failing validation when switched replies or deleted messages left higher-floor entries at the log tail.
+- Fixed full-screen and bottom-anchored overlays collapsing or shifting off-screen on mobile and narrow viewports.
+- Fixed mobile chat input losing focus during hardware or Tab keyboard navigation and fixed tapping Quick Reply or composer action buttons dismissing the software keyboard while the chat input is focused.
+- Fixed version details and Update Channel controls overflowing the User Settings header on mobile and narrow screens.
+- Fixed chat reloads, metadata-only updates, and cross-turn generation state causing empty chat overwrites, premature generation acknowledgements, or redundant full saves.
+- Fixed streaming tool-call replies, retries, and server-persisted responses hanging or losing sync after mobile backgrounding, stalled handshakes, or transient disconnects.
+- Fixed temporary reference image previews, Character Archive profile saves, and temporary media session cleanup failing when configured with a relative data directory.
+- Fixed message code blocks with long lines or omitted language tags freezing rendering and spiking memory on iOS and Safari.
+- Hid JS Self-Profiling menu items in browsers that do not support the JS Self-Profiling API.
+- Fixed concurrent first-time isolated task prompt captures occasionally failing due to racing dynamic module loads.
+- Fixed the first settings save after page load triggering a full upload instead of an incremental patch.
+- Fixed request compression configuration in config.yaml not taking effect when saving large settings or chats.
+- Optimized frontend console log serialization by deduplicating shared references, summarizing host and binary objects, and exiting early when reaching the buffer budget.
+- Optimized chat saves to reuse detached chat snapshots and avoid redundant full-history clones.
+- Optimized solo character chat loading to fetch full character data and chat history in parallel.
 
 ### Extension API
 
-- Added `page: 'simple'`, `getUiMode()`, `setUiMode(mode)`, `onUiModeChange(listener)`, and `advancedOnly` on the Workbench extension API alongside `quickTiers` and `hooks.wasConfiguredAtStartup` on `registerSettings` declarations, plus `wasFirstRunAtBoot()`, `registerStartupOnboardingPrompt(promptDef)`, and `completeOnboardingPrompt(id)` on `Luker.getContext()`.
-- Added `isManagedByOrchestration()`, `setManagedByOrchestration(managed, options)`, and `getAutoTaskState()` on `Luker.getContext().getExtensionApi('memory-graph')`.
+- Replaced `Luker.getContext().workbench` with `Luker.getContext().getExtensionApi('workbench')`, adding declarative `registerSettings` including `settingsApiVersion`, `getSettingsDefs`, `getSettingsDef`, `quickTiers`, and `hooks` for `aiSlots`, `backup`, `presetPack`, and `wasConfiguredAtStartup`, page targets `'plugins'`, `'api'`, and `'simple'`, plus `getUiMode`, `setUiMode`, `onUiModeChange`, `advancedOnly`, `openPresetPackModal`, `collapse`, `notify`, `getEntryMode`, `setEntryMode`, and `getAiAssignment`.
+- Added `getExtensionApi('connection-manager')` exposing `getState`, `openPlugDrawer`, `getQuickProviderCatalog`, `selectMainProfile`, `setAuxiliaryConfig`, `createQuickProfile`, `updateQuickProfile`, `deleteProfile`, and `listModelsForDraft`.
+- Added `isManagedByOrchestration`, `setManagedByOrchestration`, and `getAutoTaskState` on `getExtensionApi('memory-graph')`.
+- Added `presets.builtins`, `presets.getGroups`, and `eventTypes.PRESET_GROUPS_CHANGED` on `Luker.getContext`, alongside read-only `ctx.builtinPresets` and `ctx.listPresetGroups` on the CardApp API.
+- Added stateless single-turn tool-calling primitives `requestToolTurn`, `executeToolTurn`, `buildAssistantTurnMessage`, and `validateToolCall` on `iterationLibrary.runner`, and deprecated `requestToolCallsWithRetry`.
 - Added per-generation read-only Chat Completion preset overrides via `llmPresetName` and `llmPresetOverride` on `Generate`, `generateQuietPrompt`, `sendOpenAIRequest`, and `GENERATION_AFTER_COMMANDS` parameters.
-- Added `themes.list()`, `themes.getActive()`, and `themes.delete(name)` on `Luker.getContext()` for listing themes and deleting user themes by name with synchronized UI and state cleanup.
+- Added `resolveTaskAi`, `getFrontendLogsSnapshot`, `getLastItemizedPromptParams`, `wasFirstRunAtBoot`, `registerStartupOnboardingPrompt`, `completeOnboardingPrompt`, `themes.list`, `themes.getActive`, and `themes.delete` on `Luker.getContext`.
+
+**Full Changelog**: https://github.com/funnycups/Luker/compare/v2.10.0...v2.11.0-beta.1
 
 ## v2.10.0 (2026-12-01)
 

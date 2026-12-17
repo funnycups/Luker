@@ -503,6 +503,39 @@ mg.setManagedByOrchestration(
 - `isManagedByOrchestration()` 返回当前记忆图后台提取、压缩与召回是否正由编排接管。
 - `setManagedByOrchestration(true, { ensureEnabled })` 记录 `{ enabled, autoExtractionEnabled, autoCompressionEnabled, recallEnabled }` 快照并关闭独立自动提取、压缩与召回任务；当 `ensureEnabled` 为 `true` 时同时开启记忆图总开关，清除召回快照、发送设置变更事件并等待 `saveSettings()` 保存，保存失败时回滚内存变更。传入 `false` 时无损恢复先前快照。
 
+## 预设包与配置快照备份钩子
+
+通过 `registerSettings(def)` 注册设置的扩展可声明 `hooks.backup` 与 `hooks.presetPack`，从而接入工作台**预设包**与服务端**配置快照备份**，并通过 `workbench.openPresetPackModal({ kind, mode })` 唤起限定到当前模块的预设包管理器：
+
+```ts
+hooks: {
+    backup: {
+        sections: string[];
+        export: (store, opts) => Record<string, object>;
+        normalize: (raw, opts) => Record<string, object> | null;
+        import: (store, normalized, opts) => void | Promise<void>;
+        presetRefs?: (section) => string[];
+        remapPresetRefs?: (section, remap) => object;
+        summary?: (section) => string;
+    };
+    presetPack: {
+        kind: string; // 例如 'memory' | 'orchestrator' | 'search' | 'image'，禁止使用 'bundle'
+        label?: string | (() => string);
+        validate: (raw, opts) => object | null;
+        extract: (store, opts) => object;
+        apply: (store, payload, opts) => void | Promise<void>;
+        describe: (payload) => string;
+        presetRefs?: (payload) => string[];
+        remapPresetRefs?: (payload, remap) => object;
+        readFeature?: (store) => boolean;
+        writeFeature?: (store, enabled) => void | Promise<void>;
+    };
+}
+```
+
+- 在扩展设置链接中调用 `Luker.getContext().getExtensionApi('workbench')?.openPresetPackModal?.({ kind: 'memory', mode: 'library' })`，即使工作台主窗口处于收起状态也能直接打开预设包弹窗。
+- 完整的封包格式、脱敏安全规则与定向 `featurePresets` 打包契约参见[预设包协议规范](/zh-CN/development/extension-api/preset-pack-spec)。
+
 ## 完整示例
 
 ```js

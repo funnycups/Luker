@@ -113,9 +113,9 @@ A debug profile installs only on devices whose UDID is registered in it. To inst
 - **Full**: automatically starts the built-in Luker server and loads the desktop-equivalent interface. Configure API connections, import character cards, and start chatting directly on the device.
 - **Lite**: displays a welcome screen on first launch and opens the configuration dialog for your remote or LAN `http://` or `https://` Luker server URL. Subsequent launches connect directly to the saved server.
 
-To switch servers or edit the saved address on either edition, open **User Settings** → **UI Theme** → **Server Address**, tap **Endpoint** in the top row of **User Settings**, or use the notification's **Endpoint** action.
+To switch servers or edit the saved address on either edition, open **User Settings** → **Notifications & Runtime** → **App & Background Execution** → **Server Address**, tap **Endpoint** in the top row of **User Settings**, or use the notification's **Endpoint** action.
 
-Turn on **Background keep-alive on mobile** under **User Settings** → **UI Theme** to maintain active requests in the background for both local and remote server connections.
+Turn on **Background keep-alive on mobile** under **User Settings** → **Notifications & Runtime** → **App & Background Execution** to maintain active requests in the background for both local and remote server connections.
 
 ## Feature Differences from Desktop
 

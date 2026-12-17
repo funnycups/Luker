@@ -10,6 +10,7 @@ import express from 'express';
 import ipaddr from 'ipaddr.js';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 
+import { isTcpListenerReachable } from './listener-recovery.js';
 import { getLanAddressCandidates, isLoopbackBaseUrl, isManagedLanAddress } from './util.js';
 
 const CGNAT_OVERLAY_CIDR = '100.64.0.0/10';
@@ -144,10 +145,25 @@ function isOnLinkOrOverlayMatch(targetIp, candidate) {
 }
 
 /**
+ * Formats a candidate entry into the resolved route return shape.
+ *
+ * @param {{ address: string, iface: string, cidr?: string, tier: string }} candidate Candidate interface entry
+ * @returns {{ address: string, iface: string, cidr: string | null, tier: string }}
+ */
+function toResolvedRoute(candidate) {
+    return {
+        address: candidate.address,
+        iface: candidate.iface,
+        cidr: candidate.cidr ?? null,
+        tier: candidate.tier,
+    };
+}
+
+/**
  * Resolves the local managed interface that routes traffic to `targetIp:targetPort`.
- * Tier 0/1 LAN interfaces are accepted across subnets; Tier 3 virtual/overlay
- * interfaces are accepted only when `targetIp` is on-link to that interface's
- * CIDR or both addresses lie within `100.64.0.0/10`.
+ * Direct on-link subnet or `100.64.0.0/10` overlay matches take precedence when a
+ * virtual tunnel or cellular default route overrides OS UDP route probing; routed
+ * Tier 0/1 LAN interfaces are accepted across subnets when no local interface is on-link.
  *
  * @param {string} targetIp Target peer IPv4 address
  * @param {number} targetPort Target peer port
@@ -163,43 +179,42 @@ export async function resolveLocalRouteAddress(
 ) {
     const cleanTargetIp = String(targetIp || '').trim();
     const port = Number(targetPort);
-    if (!net.isIPv4(cleanTargetIp) || !Number.isInteger(port) || port < TCP_PORT_MIN || port > TCP_PORT_MAX) {
+    if (!net.isIPv4(cleanTargetIp)
+        || isIpInCidr(cleanTargetIp, '127.0.0.0/8')
+        || !Number.isInteger(port)
+        || port < TCP_PORT_MIN
+        || port > TCP_PORT_MAX) {
         return null;
     }
 
-    let localIp;
+    const managedCandidates = getLanAddressCandidates(interfaces)
+        .filter(entry => isManagedCandidateEntry(entry));
+    if (managedCandidates.length === 0) {
+        return null;
+    }
+
+    let localIp = null;
     try {
         localIp = await probeLocalIp(cleanTargetIp, port);
     } catch {
-        return null;
+        localIp = null;
     }
     const cleanLocalIp = String(localIp || '').trim();
-    if (!cleanLocalIp || !isManagedLanAddress(cleanLocalIp, interfaces)) {
-        return null;
+    const probedCandidate = cleanLocalIp
+        ? managedCandidates.find(entry => entry.address === cleanLocalIp) ?? null
+        : null;
+
+    if (probedCandidate && isOnLinkOrOverlayMatch(cleanTargetIp, probedCandidate)) {
+        return toResolvedRoute(probedCandidate);
     }
 
-    const candidate = getLanAddressCandidates(interfaces)
-        .find(entry => entry.address === cleanLocalIp && isManagedCandidateEntry(entry));
-    if (!candidate) {
-        return null;
+    const onLinkCandidate = managedCandidates.find(entry => isOnLinkOrOverlayMatch(cleanTargetIp, entry));
+    if (onLinkCandidate) {
+        return toResolvedRoute(onLinkCandidate);
     }
 
-    if (candidate.tier === 'lan' || candidate.tier === 'private') {
-        return {
-            address: candidate.address,
-            iface: candidate.iface,
-            cidr: candidate.cidr ?? null,
-            tier: candidate.tier,
-        };
-    }
-
-    if (candidate.tier === 'deprioritized' && isOnLinkOrOverlayMatch(cleanTargetIp, candidate)) {
-        return {
-            address: candidate.address,
-            iface: candidate.iface,
-            cidr: candidate.cidr ?? null,
-            tier: candidate.tier,
-        };
+    if (probedCandidate && (probedCandidate.tier === 'lan' || probedCandidate.tier === 'private')) {
+        return toResolvedRoute(probedCandidate);
     }
 
     return null;
@@ -410,6 +425,7 @@ function validateHoldAddressInput(address, interfaces) {
  * @param {(hostname: string) => Promise<string | null>} [deps.lookupHost]
  * @param {(app: import('express').Express) => import('node:http').Server} [deps.createHttpServer]
  * @param {(sslOptions: import('node:https').ServerOptions, app: import('express').Express) => import('node:https').Server} [deps.createHttpsServer]
+ * @param {(target: { host: string, port: number }) => Promise<boolean>} [deps.probeListener]
  */
 export function createManagedLanListener(deps = {}) {
     const getCliArgs = deps.getCliArgs ?? (() => globalThis.COMMAND_LINE_ARGS);
@@ -422,6 +438,7 @@ export function createManagedLanListener(deps = {}) {
     const lookupHost = deps.lookupHost ?? defaultLookupIPv4;
     const createHttpServer = deps.createHttpServer ?? ((app) => http.createServer(app));
     const createHttpsServer = deps.createHttpsServer ?? ((sslOptions, app) => https.createServer(sslOptions, app));
+    const probeListener = deps.probeListener ?? isTcpListenerReachable;
 
     /** @type {Map<string, { server: import('node:http').Server, address: string, port: number, url: string, iface: string }>} */
     const boundServers = new Map();
@@ -992,6 +1009,31 @@ export function createManagedLanListener(deps = {}) {
         });
     }
 
+    function ensureListening() {
+        return enqueue(async () => {
+            if (disposed) {
+                return createEmptyStatus('disabled');
+            }
+            const cliArgs = getCliArgs();
+            const mode = resolveListenerMode(cliArgs);
+            if (mode !== 'managed') {
+                return createEmptyStatus(mode);
+            }
+            for (const [ip, entry] of Array.from(boundServers.entries())) {
+                const reachable = await probeListener({
+                    host: entry.address,
+                    port: entry.port,
+                });
+                if (!reachable) {
+                    boundServers.delete(ip);
+                    closeServer(entry.server, { force: true });
+                    console.info(`[sync] managed LAN protocol listener defunct on ${entry.url}; rebinding`);
+                }
+            }
+            return reconcileInternal();
+        });
+    }
+
     async function dispose() {
         disposed = true;
         clearAllHoldTimers();
@@ -1005,6 +1047,7 @@ export function createManagedLanListener(deps = {}) {
 
     return {
         reconcile,
+        ensureListening,
         getStatus,
         getStatusForOwner,
         getBoundUrls,
@@ -1030,6 +1073,9 @@ let activeManagedLanListener = null;
 export const managedLanListener = {
     reconcile() {
         return activeManagedLanListener ? activeManagedLanListener.reconcile() : Promise.resolve(createEmptyStatus('disabled'));
+    },
+    ensureListening() {
+        return activeManagedLanListener ? activeManagedLanListener.ensureListening() : Promise.resolve(createEmptyStatus('disabled'));
     },
     getStatus() {
         return activeManagedLanListener ? activeManagedLanListener.getStatus() : createEmptyStatus('disabled');

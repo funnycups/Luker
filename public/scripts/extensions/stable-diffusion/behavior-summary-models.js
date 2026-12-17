@@ -40,7 +40,7 @@ function resolveConflictReason(conflict, translate) {
         case 'webui_source_only':
             return translate('The selected WebUI backend only supports source image editing (img2img) and does not support character or style reference images.');
         case 'novel_char_ref_requires_v45':
-            return translate('NovelAI character reference images require a V4.5 model. Switch to a V4.5 model or use text-only character descriptions.');
+            return translate('NovelAI character reference images require a V4.5 or V5 Full/Curated model. Switch to a supported model or use text-only character descriptions.');
         case 'google_model_no_image_input':
             return translate('The selected Google model uses :predict or video generation and does not support reference images or img2img.');
         case 'openai_model_no_image_input':

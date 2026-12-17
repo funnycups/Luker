@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import {
+    IMPERSONATE_REPLY_TOOL_NAME,
     DEFAULT_IMPERSONATE_SETTINGS,
     DEFAULT_IMPERSONATION_PROMPT,
     buildImpersonateTaskMessages,
+    buildImpersonateTools,
     buildImpersonateTranscript,
+    extractImpersonateCandidates,
     flattenImpersonateWorldInfo,
     formatGroupCharactersBlock,
     getEffectiveImpersonationPrompt,
     normalizeImpersonateSettings,
     resolveImpersonateTargets,
     serializeImpersonationPromptOverride,
-    shouldStreamImpersonate,
 } from './impersonate-core.js';
 import {
     BUILTIN_PRESET_IDS,
@@ -19,8 +21,6 @@ import {
     ensureBuiltinPresetLoaded,
     isBuiltinPresetRef,
 } from './lib/builtin-presets.js';
-import { resolveOpenAiStreamFlag } from './generate-task.js';
-import { resolveModelCapabilities as defaultResolveModelCapabilities } from './lib/provider-capabilities.js';
 import { escapeHtml } from './lib/html-escape.js';
 import {
     buildPluginGroupedPresetModel,
@@ -96,28 +96,155 @@ function resolveEffectiveContextBudget(resolvedPreset, oaiSettings) {
     return Math.max(0, maxContext - maxTokens);
 }
 
-function resolveEffectiveSourceAndModel({ context, apiPresetName, oaiSettings, getChatCompletionModel }) {
-    let override = null;
-    if (apiPresetName && typeof context?.connectionProfiles?.resolve === 'function') {
-        const resolved = context.connectionProfiles.resolve({
-            profileName: apiPresetName,
-            defaultApi: 'openai',
-            defaultSource: String(oaiSettings?.chat_completion_source || ''),
-        });
-        override = resolved?.apiSettingsOverride && typeof resolved.apiSettingsOverride === 'object'
-            ? resolved.apiSettingsOverride
-            : null;
+function resolveExtractionErrorMessage(code) {
+    switch (code) {
+        case 'missing_tool_call':
+            return translate('Impersonate failed because the model did not call the reply tool. Check that the selected model supports tool calling or enable plain-text function calling in your connection profile.');
+        case 'empty_replies':
+            return translate('Impersonate returned no usable replies. Try again or adjust your impersonation prompt.');
+        default:
+            return translate('Impersonate returned no usable replies. Try again or adjust your impersonation prompt.');
     }
-    const merged = { ...(oaiSettings || {}), ...(override || {}) };
-    const resolvedSource = String(merged.chat_completion_source || '');
-    const resolvedModel = typeof getChatCompletionModel === 'function'
-        ? String(getChatCompletionModel(merged) || '')
-        : String(merged.openai_model || merged.claude_model || merged.google_model || merged.custom_model || '');
-    return { resolvedSource, resolvedModel };
 }
 
 /**
- * Execute isolated AI Impersonate via Luker's `generateTask` / `generateTaskStream` pipeline.
+ * Open the multi-candidate draft picker modal when Impersonate returns 2+ drafts.
+ * Automatically closes as cancelled if the active chat changes or `signal` aborts while open.
+ * @param {object} params
+ * @param {Array<{ label: string, text: string }>} params.candidates
+ * @param {boolean} [params.allowSend=true]
+ * @param {AbortSignal | null} [params.signal]
+ * @param {object | null} [params.eventSource]
+ * @param {object | null} [params.eventTypes]
+ * @param {() => boolean} [params.isStaleEpoch]
+ * @returns {Promise<{ action: 'fill' | 'send', text: string } | { action: 'cancel' }>}
+ */
+export async function openImpersonateCandidatePicker({
+    candidates = [],
+    allowSend = true,
+    signal = null,
+    eventSource = null,
+    eventTypes = null,
+    isStaleEpoch = () => false,
+} = {}) {
+    if (!Array.isArray(candidates) || candidates.length === 0 || signal?.aborted || isStaleEpoch()) {
+        return { action: 'cancel' };
+    }
+
+    const { Popup, POPUP_TYPE, POPUP_RESULT } = await import('./popup.js');
+    if (signal?.aborted || isStaleEpoch()) {
+        return { action: 'cancel' };
+    }
+
+    const container = document.createElement('div');
+    container.className = 'impersonate_candidate_picker flex-container flexFlowColumn';
+
+    const fillLabel = escapeHtml(translate('Fill input'));
+    const sendLabel = escapeHtml(translate('Fill & send'));
+    const cardsHtml = candidates.map((candidate, index) => {
+        const labelBadge = candidate.label
+            ? `<span class="impersonate_candidate_label">${escapeHtml(candidate.label)}</span>`
+            : '';
+        const sendButton = allowSend !== false
+            ? `<button type="button" class="menu_button menu_button_small impersonate_candidate_send" data-impersonate-action="send" data-candidate-index="${index}">${sendLabel}</button>`
+            : '';
+        return `
+            <article class="impersonate_candidate_card" data-candidate-index="${index}">
+                <header class="impersonate_candidate_header">
+                    <div class="impersonate_candidate_label_wrap">${labelBadge}</div>
+                    <span class="impersonate_candidate_index">#${index + 1}</span>
+                </header>
+                <div class="impersonate_candidate_text">${escapeHtml(candidate.text)}</div>
+                <footer class="impersonate_candidate_actions">
+                    <button type="button" class="menu_button menu_button_small impersonate_candidate_fill" data-impersonate-action="fill" data-candidate-index="${index}">${fillLabel}</button>
+                    ${sendButton}
+                </footer>
+            </article>
+        `;
+    }).join('');
+
+    container.innerHTML = `
+        <h3 class="margin0 impersonate_candidate_picker_title">${escapeHtml(translate('Choose an Impersonate draft'))}</h3>
+        <div class="impersonate_candidate_list">${cardsHtml}</div>
+    `;
+
+    let chosen = null;
+    let cancelledExternally = false;
+    let popup = null;
+
+    const onExternalCancel = () => {
+        if (chosen) return;
+        cancelledExternally = true;
+        if (popup && typeof popup.complete === 'function') {
+            popup.complete(POPUP_RESULT.CANCELLED);
+        }
+    };
+
+    const chatChangedEvent = eventTypes?.CHAT_CHANGED;
+    if (chatChangedEvent && typeof eventSource?.on === 'function') {
+        eventSource.on(chatChangedEvent, onExternalCancel);
+    }
+    if (signal && typeof signal.addEventListener === 'function') {
+        signal.addEventListener('abort', onExternalCancel, { once: true });
+    }
+
+    const cleanupListeners = () => {
+        if (chatChangedEvent && typeof eventSource?.removeListener === 'function') {
+            eventSource.removeListener(chatChangedEvent, onExternalCancel);
+        } else if (chatChangedEvent && typeof eventSource?.off === 'function') {
+            eventSource.off(chatChangedEvent, onExternalCancel);
+        }
+        if (signal && typeof signal.removeEventListener === 'function') {
+            signal.removeEventListener('abort', onExternalCancel);
+        }
+    };
+
+    container.addEventListener('click', (event) => {
+        const target = event.target instanceof Element
+            ? event.target.closest('button[data-impersonate-action]')
+            : null;
+        if (!target || cancelledExternally || signal?.aborted || isStaleEpoch()) return;
+        const action = target.getAttribute('data-impersonate-action');
+        const index = Number(target.getAttribute('data-candidate-index'));
+        if ((action !== 'fill' && action !== 'send') || !Number.isInteger(index)) return;
+        const candidate = candidates[index];
+        if (!candidate) return;
+        if (action === 'send' && allowSend === false) return;
+        chosen = { action, text: candidate.text };
+        if (popup && typeof popup.complete === 'function') {
+            popup.complete(POPUP_RESULT.AFFIRMATIVE);
+        }
+    });
+
+    popup = new Popup(container, POPUP_TYPE.TEXT, '', {
+        okButton: false,
+        cancelButton: translate('Cancel'),
+        wide: false,
+        wider: true,
+        allowVerticalScrolling: true,
+        leftAlign: true,
+        allowEscapeClose: true,
+        onClose: () => {
+            cleanupListeners();
+        },
+    });
+
+    try {
+        const popupResult = await popup.show();
+        if (cancelledExternally || signal?.aborted || isStaleEpoch() || popupResult !== POPUP_RESULT.AFFIRMATIVE || !chosen) {
+            return { action: 'cancel' };
+        }
+        return chosen;
+    } finally {
+        cleanupListeners();
+    }
+}
+
+/**
+ * Execute isolated AI Impersonate via Luker's tool-based `generateTask` pipeline.
+ * Generation and extraction run strictly inside `runInGenerationLease`, releasing
+ * the foreground lock and activity guard before any multi-draft picker modal or
+ * Fill & send dispatch runs.
  * @param {object} params
  * @returns {Promise<string>}
  */
@@ -129,18 +256,22 @@ export async function runIsolatedImpersonate({
     getChatTransitionEpoch = () => 0,
     mainApi = 'openai',
     oaiSettings = null,
-    openAiRuntime = null,
     powerUser = null,
     cleanUpMessage,
     getStoppingStrings,
     getTokenCountAsync,
     getTokenCountsAsync = null,
     substituteParams,
-    getChatCompletionModel = null,
     notifyError = () => {},
     setTextareaValue = () => {},
+    focusTextarea = () => {},
     emitImpersonateReady = async () => {},
-    resolveModelCapabilities = defaultResolveModelCapabilities,
+    runInGenerationLease = async (fn) => await fn(),
+    canSendImmediately = () => true,
+    sendMessage = null,
+    pickCandidate = openImpersonateCandidatePicker,
+    eventSource = null,
+    eventTypes = null,
     fetchImpl = undefined,
 } = {}) {
     const isStaleEpoch = () => getChatTransitionEpoch() !== genEpoch;
@@ -162,227 +293,238 @@ export async function runIsolatedImpersonate({
         return '';
     }
 
-    const { apiPresetName, resolvedPresetRef } = target;
-    let resolvedPresetBody = null;
-    try {
-        if (isBuiltinPresetRef(resolvedPresetRef)) {
-            resolvedPresetBody = await ensureBuiltinPresetLoaded(resolvedPresetRef, {
-                signal,
-                ...(fetchImpl ? { fetchImpl } : {}),
-            });
-        } else if (resolvedPresetRef) {
-            const manager = context?.getPresetManager?.('openai');
-            if (typeof manager?.ensurePresetHydrated === 'function') {
-                await manager.ensurePresetHydrated(resolvedPresetRef, { signal });
+    const leaseRunner = typeof runInGenerationLease === 'function'
+        ? runInGenerationLease
+        : (async (fn) => await fn());
+
+    const generationOutcome = await leaseRunner(async () => {
+        const { apiPresetName, resolvedPresetRef } = target;
+        let resolvedPresetBody = null;
+        try {
+            if (isBuiltinPresetRef(resolvedPresetRef)) {
+                resolvedPresetBody = await ensureBuiltinPresetLoaded(resolvedPresetRef, {
+                    signal,
+                    ...(fetchImpl ? { fetchImpl } : {}),
+                });
+            } else if (resolvedPresetRef) {
+                const manager = context?.getPresetManager?.('openai');
+                if (typeof manager?.ensurePresetHydrated === 'function') {
+                    await manager.ensurePresetHydrated(resolvedPresetRef, { signal });
+                }
+                resolvedPresetBody = manager?.getStoredPreset?.(resolvedPresetRef)
+                    ?? manager?.getPresetSettings?.(resolvedPresetRef)
+                    ?? null;
+            } else {
+                resolvedPresetBody = oaiSettings;
             }
-            resolvedPresetBody = manager?.getStoredPreset?.(resolvedPresetRef)
-                ?? manager?.getPresetSettings?.(resolvedPresetRef)
-                ?? null;
-        } else {
-            resolvedPresetBody = oaiSettings;
+        } catch (error) {
+            if (isAbortLikeError(error, signal) || isStaleEpoch()) {
+                return null;
+            }
+            notifyError(String(error?.message || error));
+            return null;
         }
-    } catch (error) {
-        if (isAbortLikeError(error, signal) || isStaleEpoch()) {
-            return '';
+
+        if (signal?.aborted || isStaleEpoch()) {
+            return null;
         }
-        notifyError(String(error?.message || error));
-        return '';
-    }
 
-    if (signal?.aborted || isStaleEpoch()) {
-        return '';
-    }
+        const name1 = String(context?.name1 || 'User');
+        const name2 = String(context?.name2 || '');
+        const { group, activeMemberNames } = getActiveGroupContext(context);
+        const isGroupChat = Boolean(group);
+        const groupSubstitute = (text, _user, charName) => substituteParams(text, {
+            skipSideEffects: true,
+            name2Override: charName,
+        });
+        const groupCharactersBlock = isGroupChat
+            ? formatGroupCharactersBlock(group, context?.characters || [], { substitute: groupSubstitute })
+            : '';
 
-    const name1 = String(context?.name1 || 'User');
-    const name2 = String(context?.name2 || '');
-    const { group, activeMemberNames } = getActiveGroupContext(context);
-    const isGroupChat = Boolean(group);
-    const groupSubstitute = (text, _user, charName) => substituteParams(text, {
-        skipSideEffects: true,
-        name2Override: charName,
-    });
-    const groupCharactersBlock = isGroupChat
-        ? formatGroupCharactersBlock(group, context?.characters || [], { substitute: groupSubstitute })
-        : '';
+        const rawPersona = String(powerUser?.persona_description || '').trim();
+        const userPersona = isGroupChat && rawPersona
+            ? substituteParams(rawPersona, {
+                skipSideEffects: true,
+                ...(!name2 && activeMemberNames.length > 0 ? { name2Override: activeMemberNames.join(', ') } : {}),
+            })
+            : '';
 
-    const rawPersona = String(powerUser?.persona_description || '').trim();
-    const userPersona = isGroupChat && rawPersona
-        ? substituteParams(rawPersona, {
+        const rawSystemPrompt = getEffectiveImpersonationPrompt(impersonateSettings);
+        const systemPrompt = substituteParams(rawSystemPrompt, {
             skipSideEffects: true,
             ...(!name2 && activeMemberNames.length > 0 ? { name2Override: activeMemberNames.join(', ') } : {}),
-        })
-        : '';
-
-    const rawSystemPrompt = getEffectiveImpersonationPrompt(impersonateSettings);
-    const systemPrompt = substituteParams(rawSystemPrompt, {
-        skipSideEffects: true,
-        ...(!name2 && activeMemberNames.length > 0 ? { name2Override: activeMemberNames.join(', ') } : {}),
-    });
-
-    const direction = String(quietPrompt || '').trim();
-    const floorRecords = typeof context?.readPluginFloors === 'function'
-        ? context.readPluginFloors({ roles: ['user', 'assistant'] })
-        : [];
-
-    let runtimeWorldInfo = null;
-    if (typeof context?.resolveWorldInfoForMessages === 'function') {
-        runtimeWorldInfo = await context.resolveWorldInfoForMessages([], {
-            type: 'impersonate',
-            fallbackToCurrentChat: true,
-            postActivationHook: flattenImpersonateWorldInfo,
         });
-        if (signal?.aborted || isStaleEpoch()) {
-            return '';
-        }
-    }
 
-    const totalBudget = resolveEffectiveContextBudget(resolvedPresetBody, oaiSettings);
-    let transcriptBudget = null;
-    if (totalBudget > 0 && typeof getTokenCountAsync === 'function') {
-        const activeCharacter = !isGroupChat && context?.characterId !== undefined
-            ? context?.characters?.[context.characterId]
-            : null;
-        const worldInfoOverhead = runtimeWorldInfo
-            ? [
-                ...(Array.isArray(runtimeWorldInfo.worldInfoBeforeEntries) ? runtimeWorldInfo.worldInfoBeforeEntries : []),
-                ...(Array.isArray(runtimeWorldInfo.worldInfoAfterEntries) ? runtimeWorldInfo.worldInfoAfterEntries : []),
-            ].filter(Boolean).join('\n\n')
-            : '';
-        const overheadSample = [
+        const direction = String(quietPrompt || '').trim();
+        const floorRecords = typeof context?.readPluginFloors === 'function'
+            ? context.readPluginFloors({ roles: ['user', 'assistant'] })
+            : [];
+
+        let runtimeWorldInfo = null;
+        if (typeof context?.resolveWorldInfoForMessages === 'function') {
+            runtimeWorldInfo = await context.resolveWorldInfoForMessages([], {
+                type: 'impersonate',
+                fallbackToCurrentChat: true,
+                postActivationHook: flattenImpersonateWorldInfo,
+            });
+            if (signal?.aborted || isStaleEpoch()) {
+                return null;
+            }
+        }
+
+        const totalBudget = resolveEffectiveContextBudget(resolvedPresetBody, oaiSettings);
+        let transcriptBudget = null;
+        if (totalBudget > 0 && typeof getTokenCountAsync === 'function') {
+            const activeCharacter = !isGroupChat && context?.characterId !== undefined
+                ? context?.characters?.[context.characterId]
+                : null;
+            const worldInfoOverhead = runtimeWorldInfo
+                ? [
+                    ...(Array.isArray(runtimeWorldInfo.worldInfoBeforeEntries) ? runtimeWorldInfo.worldInfoBeforeEntries : []),
+                    ...(Array.isArray(runtimeWorldInfo.worldInfoAfterEntries) ? runtimeWorldInfo.worldInfoAfterEntries : []),
+                ].filter(Boolean).join('\n\n')
+                : '';
+            const overheadSample = [
+                systemPrompt,
+                userPersona,
+                groupCharactersBlock,
+                direction,
+                worldInfoOverhead,
+                !isGroupChat ? rawPersona : '',
+                String(activeCharacter?.description || ''),
+                String(activeCharacter?.personality || ''),
+                String(activeCharacter?.scenario || ''),
+                String(activeCharacter?.mes_example || ''),
+            ].filter(Boolean).join('\n\n');
+            const overheadTokens = overheadSample ? await getTokenCountAsync(overheadSample) : 0;
+            if (signal?.aborted || isStaleEpoch()) {
+                return null;
+            }
+            transcriptBudget = Math.max(0, totalBudget - overheadTokens);
+        }
+
+        const transcript = await buildImpersonateTranscript(floorRecords, {
+            chat: Array.isArray(context?.chat) ? context.chat : [],
+            name1,
+            name2: name2 || activeMemberNames[0] || 'Character',
+            maxTokens: transcriptBudget,
+            countTokens: getTokenCountAsync,
+            countTokensBatch: getTokenCountsAsync,
+            signal,
+        });
+
+        if (signal?.aborted || isStaleEpoch()) {
+            return null;
+        }
+
+        const taskMessages = buildImpersonateTaskMessages({
             systemPrompt,
+            transcript,
             userPersona,
             groupCharactersBlock,
             direction,
-            worldInfoOverhead,
-            !isGroupChat ? rawPersona : '',
-            String(activeCharacter?.description || ''),
-            String(activeCharacter?.personality || ''),
-            String(activeCharacter?.scenario || ''),
-            String(activeCharacter?.mes_example || ''),
-        ].filter(Boolean).join('\n\n');
-        const overheadTokens = overheadSample ? await getTokenCountAsync(overheadSample) : 0;
-        if (signal?.aborted || isStaleEpoch()) {
-            return '';
-        }
-        transcriptBudget = Math.max(0, totalBudget - overheadTokens);
-    }
+            userName: name1,
+        });
 
-    const transcript = await buildImpersonateTranscript(floorRecords, {
-        chat: Array.isArray(context?.chat) ? context.chat : [],
-        name1,
-        name2: name2 || activeMemberNames[0] || 'Character',
-        maxTokens: transcriptBudget,
-        countTokens: getTokenCountAsync,
-        countTokensBatch: getTokenCountsAsync,
-        signal,
+        const stoppingStrings = typeof getStoppingStrings === 'function'
+            ? getStoppingStrings(true, false, 'openai')
+            : [];
+
+        const taskOptions = {
+            taskMessages,
+            includeCharacterCard: !isGroupChat,
+            worldInfoSource: 'chat',
+            worldInfoType: 'impersonate',
+            postActivationHook: flattenImpersonateWorldInfo,
+            ...(runtimeWorldInfo ? { runtimeWorldInfo } : {}),
+            llmPresetName: resolvedPresetRef,
+            apiPresetName,
+            tools: buildImpersonateTools(),
+            toolChoice: 'auto',
+            functionCallMode: 'auto',
+            functionCallOptions: {
+                protocolStyle: 'json_schema',
+                requiredFunctionName: IMPERSONATE_REPLY_TOOL_NAME,
+            },
+            substituteMacros: false,
+            abortSignal: signal,
+        };
+
+        const clean = (raw) => {
+            if (typeof cleanUpMessage !== 'function') {
+                return String(raw || '').trim();
+            }
+            return cleanUpMessage({
+                getMessage: String(raw || ''),
+                isImpersonate: true,
+                isContinue: false,
+                displayIncompleteSentences: false,
+                stoppingStrings,
+            });
+        };
+
+        let terminal;
+        try {
+            terminal = await context.generateTask(taskOptions);
+        } catch (error) {
+            if (isAbortLikeError(error, signal) || isStaleEpoch()) {
+                return null;
+            }
+            notifyError(String(error?.message || error));
+            return null;
+        }
+
+        if (signal?.aborted || isStaleEpoch()) {
+            return null;
+        }
+
+        const extracted = extractImpersonateCandidates(terminal?.toolCalls, { cleanText: clean });
+        if (!extracted.ok) {
+            notifyError(resolveExtractionErrorMessage(extracted.code));
+            return null;
+        }
+
+        return { candidates: extracted.candidates };
     });
 
+    if (!generationOutcome || !Array.isArray(generationOutcome.candidates) || generationOutcome.candidates.length === 0) {
+        return '';
+    }
     if (signal?.aborted || isStaleEpoch()) {
         return '';
     }
 
-    const taskMessages = buildImpersonateTaskMessages({
-        systemPrompt,
-        transcript,
-        userPersona,
-        groupCharactersBlock,
-        direction,
-        userName: name1,
+    const { candidates } = generationOutcome;
+    if (candidates.length === 1) {
+        const singleText = candidates[0].text;
+        setTextareaValue(singleText);
+        await emitImpersonateReady(singleText);
+        return singleText;
+    }
+
+    const allowSend = typeof canSendImmediately === 'function' ? Boolean(canSendImmediately()) : true;
+    const picker = typeof pickCandidate === 'function' ? pickCandidate : openImpersonateCandidatePicker;
+    const selection = await picker({
+        candidates,
+        allowSend,
+        signal,
+        eventSource,
+        eventTypes,
+        isStaleEpoch,
     });
 
-    const stoppingStrings = typeof getStoppingStrings === 'function'
-        ? getStoppingStrings(true, false, 'openai')
-        : [];
-
-    const { resolvedSource, resolvedModel } = resolveEffectiveSourceAndModel({
-        context,
-        apiPresetName,
-        oaiSettings,
-        getChatCompletionModel,
-    });
-
-    const effectiveOpenAiRuntime = openAiRuntime ?? (oaiSettings ? { oai_settings: oaiSettings } : null);
-    const streamEnabled = shouldStreamImpersonate({
-        resolvedPresetRef,
-        openAiRuntime: effectiveOpenAiRuntime,
-        resolvedModel,
-        resolvedSource,
-        resolveOpenAiStreamFlag,
-        resolveModelCapabilities,
-    }) && typeof context?.generateTaskStream === 'function';
-
-    const taskOptions = {
-        taskMessages,
-        includeCharacterCard: !isGroupChat,
-        worldInfoSource: 'chat',
-        worldInfoType: 'impersonate',
-        postActivationHook: flattenImpersonateWorldInfo,
-        ...(runtimeWorldInfo ? { runtimeWorldInfo } : {}),
-        llmPresetName: resolvedPresetRef,
-        apiPresetName,
-        substituteMacros: false,
-        abortSignal: signal,
-    };
-
-    const clean = (raw, isFinal) => {
-        if (typeof cleanUpMessage !== 'function') {
-            return String(raw || '').trim();
-        }
-        return cleanUpMessage({
-            getMessage: String(raw || ''),
-            isImpersonate: true,
-            isContinue: false,
-            displayIncompleteSentences: !isFinal,
-            stoppingStrings,
-        });
-    };
-
-    try {
-        let finalText = '';
-        if (streamEnabled) {
-            const { stream, result } = context.generateTaskStream(taskOptions);
-            result?.catch?.(() => {});
-            let accumulated = '';
-            for await (const chunk of stream) {
-                if (signal?.aborted || isStaleEpoch()) {
-                    return '';
-                }
-                if (chunk?.type !== 'text' || typeof chunk.delta !== 'string' || !chunk.delta) {
-                    continue;
-                }
-                accumulated += chunk.delta;
-                const progressive = clean(accumulated, false);
-                if (!signal?.aborted && !isStaleEpoch()) {
-                    setTextareaValue(progressive);
-                }
-            }
-            const terminal = await result;
-            if (signal?.aborted || isStaleEpoch()) {
-                return '';
-            }
-            finalText = clean(terminal?.assistantText ?? accumulated, true);
-        } else {
-            const terminal = await context.generateTask(taskOptions);
-            if (signal?.aborted || isStaleEpoch()) {
-                return '';
-            }
-            finalText = clean(terminal?.assistantText ?? '', true);
-        }
-
-        if (signal?.aborted || isStaleEpoch()) {
-            return '';
-        }
-
-        setTextareaValue(finalText);
-        await emitImpersonateReady(finalText);
-        return finalText;
-    } catch (error) {
-        if (isAbortLikeError(error, signal) || isStaleEpoch()) {
-            return '';
-        }
-        notifyError(String(error?.message || error));
+    if (signal?.aborted || isStaleEpoch() || !selection || selection.action === 'cancel' || !selection.text) {
         return '';
     }
+
+    setTextareaValue(selection.text);
+    await emitImpersonateReady(selection.text);
+    if (selection.action === 'send' && allowSend && typeof sendMessage === 'function') {
+        await sendMessage();
+    } else {
+        focusTextarea?.();
+    }
+    return selection.text;
 }
 
 // ---------------------------------------------------------------------------
@@ -655,7 +797,7 @@ export async function openImpersonateSettingsPopup({ context, powerUser, saveSet
                 <small>${escapeHtml(translate('Quick \'Impersonate\' button'))}</small>
             </label>
             <div class="impersonate_settings_field flex-container flexFlowColumn">
-                <label for="impersonate_popup_api_preset"><small>${escapeHtml(translate('Connection profile'))}</small></label>
+                <label for="impersonate_popup_api_preset"><small>${escapeHtml(translate('Connection profile', 'impersonate_connection_profile'))}</small></label>
                 <select id="impersonate_popup_api_preset" class="text_pole"></select>
             </div>
             <div class="impersonate_settings_field flex-container flexFlowColumn">

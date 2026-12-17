@@ -5,13 +5,13 @@ import {
   AvoidAreaSnapshot,
   DEFAULT_PAGE_BACKGROUND,
   NATIVE_CHROME_BACKGROUND,
-  ResolvedSystemBarStyle,
+  ResolvedDualSystemBarStyle,
   Rgba,
   SafeAreaInsets,
   WindowSizePx,
   computeSafeAreaInsets,
   parseCssColor,
-  resolveSystemBarStyle,
+  resolveDualSystemBarStyle,
 } from './SafeAreaPolicy';
 
 export { DEFAULT_PAGE_BACKGROUND, NATIVE_CHROME_BACKGROUND, Rgba, parseCssColor };
@@ -25,50 +25,128 @@ export const STORAGE_SAFE_BOTTOM: string = 'luker.safeBottom';
 export const STORAGE_SAFE_LEFT: string = 'luker.safeLeft';
 export const STORAGE_SAFE_RIGHT: string = 'luker.safeRight';
 export const STORAGE_PAGE_BACKGROUND: string = 'luker.pageBackground';
+export const STORAGE_BOTTOM_BACKGROUND: string = 'luker.bottomBackground';
 
 /**
  * Injected into app-origin pages so the strips behind the system bars follow
- * the active theme across initial async settings load, theme switches and
- * custom CSS updates. Coalesces rapid mutations on a 120 ms trailing window.
+ * the active theme across initial async settings load, theme switches,
+ * @import stylesheet loads, color-scheme changes and custom CSS updates.
+ * Coalesces rapid mutations on a 120 ms trailing window.
  */
 export const PAGE_THEME_REPORTER: string =
   '(function(){' +
   'if(window.__lukerPageThemeHook){window.__lukerPageThemeReport();return;}' +
   'window.__lukerPageThemeHook=true;' +
   'var pending=false;' +
-  'function isTransparent(c){return !c||c==="rgba(0, 0, 0, 0)"||c==="transparent";}' +
+  'var observedStyles=typeof WeakSet==="function"?new WeakSet():null;' +
+  'function clampUnit(v){return v<0?0:(v>1?1:v);}' +
+  'function parseRgba(c){' +
+  'var s=String(c||"").trim();' +
+  'var m=s.match(/^rgba?\\(\\s*([0-9.]+)\\s*,\\s*([0-9.]+)\\s*,\\s*([0-9.]+)(?:\\s*,\\s*([0-9.]+))?\\s*\\)$/i);' +
+  'if(m){return {r:Number(m[1]),g:Number(m[2]),b:Number(m[3]),a:m[4]===undefined?1:Number(m[4])};}' +
+  'var sm=s.match(/^color\\(\\s*srgb\\s+([0-9.eE+-]+)\\s+([0-9.eE+-]+)\\s+([0-9.eE+-]+)(?:\\s*\\/\\s*([0-9.eE+-]+%?))?\\s*\\)$/i);' +
+  'if(sm){' +
+  'var ar=sm[4];var a=ar===undefined?1:(ar.charAt(ar.length-1)==="%"?Number(ar.slice(0,-1))/100:Number(ar));' +
+  'return {r:clampUnit(Number(sm[1]))*255,g:clampUnit(Number(sm[2]))*255,b:clampUnit(Number(sm[3]))*255,a:clampUnit(a)};' +
+  '}' +
+  'return null;' +
+  '}' +
+  'function isSendFormDocked(){' +
+  'var sf=document.querySelector("#send_form");if(!sf){return false;}' +
+  'var scs=getComputedStyle(sf);' +
+  'if(scs.display==="none"||scs.visibility==="hidden"){return false;}' +
+  'if((parseFloat(scs.marginBottom)||0)>1){return false;}' +
+  'var fs=(sf.closest?sf.closest("#form_sheld"):null)||sf.parentElement;' +
+  'if(fs&&(parseFloat(getComputedStyle(fs).paddingBottom)||0)>1){return false;}' +
+  'return true;' +
+  '}' +
+  'function resolveCss(v){' +
+  'if(!v){return "";}' +
+  'if(!document.body){return String(v);}' +
+  'var p=document.createElement("span");p.style.color=v;p.style.display="none";' +
+  'document.body.appendChild(p);var out=getComputedStyle(p).color;p.remove();return out;' +
+  '}' +
+  'function sampleBar(selectors,fallback){' +
+  'var layers=[];' +
+  'for(var i=0;i<selectors.length;i++){' +
+  'var s=selectors[i];' +
+  'var el=typeof s==="string"?document.querySelector(s):s;' +
+  'if(!el){continue;}' +
+  'var cs=getComputedStyle(el);' +
+  'if(cs.display==="none"||cs.visibility==="hidden"){continue;}' +
+  'var parsed=parseRgba(cs.backgroundColor);' +
+  'if(!parsed||parsed.a<=0){continue;}' +
+  'layers.push(parsed);' +
+  '}' +
+  'if(layers.length===0){' +
+  'if(!fallback){return "";}' +
+  'var resolved=resolveCss(fallback);' +
+  'var fp=parseRgba(resolved);' +
+  'return fp?("rgb("+Math.round(fp.r)+", "+Math.round(fp.g)+", "+Math.round(fp.b)+")"):(resolved||"");' +
+  '}' +
+  'var acc={r:layers[0].r,g:layers[0].g,b:layers[0].b};' +
+  'for(var j=1;j<layers.length;j++){' +
+  'var l=layers[j];var a=Math.min(1,Math.max(0,l.a));' +
+  'acc={r:l.r*a+acc.r*(1-a),g:l.g*a+acc.g*(1-a),b:l.b*a+acc.b*(1-a)};' +
+  '}' +
+  'return "rgb("+Math.round(acc.r)+", "+Math.round(acc.g)+", "+Math.round(acc.b)+")";' +
+  '}' +
   'function isStyleNode(n){if(!n||n.nodeType!==1){return false;}var t=n.tagName;return t==="STYLE"||t==="LINK";}' +
+  'function watchStyleNode(n){' +
+  'if(!isStyleNode(n)){return;}' +
+  'if(n.tagName==="LINK"&&(!/\\bstylesheet\\b/i.test(n.rel||"")||n.disabled||n.sheet)){return;}' +
+  'if(n.tagName==="STYLE"&&n.disabled){return;}' +
+  'if(observedStyles){if(observedStyles.has(n)){return;}observedStyles.add(n);}' +
+  'n.addEventListener("load",window.__lukerPageThemeReport);' +
+  'n.addEventListener("error",window.__lukerPageThemeReport);' +
+  '}' +
+  'function watchDocumentStyles(){' +
+  'var nodes=document.querySelectorAll("style,link[rel~=\'stylesheet\' i]");' +
+  'for(var i=0;i<nodes.length;i++){watchStyleNode(nodes[i]);}' +
+  '}' +
   'function headMutationAffectsStyle(list){' +
+  'var changed=false;' +
   'for(var i=0;i<list.length;i++){' +
   'var m=list[i];' +
   'var tgt=m.target;' +
-  'if(isStyleNode(tgt)||(tgt&&isStyleNode(tgt.parentNode))){return true;}' +
-  'for(var j=0;j<m.addedNodes.length;j++){if(isStyleNode(m.addedNodes[j])){return true;}}' +
-  'for(var k=0;k<m.removedNodes.length;k++){if(isStyleNode(m.removedNodes[k])){return true;}}' +
+  'if(isStyleNode(tgt)||(tgt&&isStyleNode(tgt.parentNode))){changed=true;}' +
+  'for(var j=0;j<m.addedNodes.length;j++){if(isStyleNode(m.addedNodes[j])){watchStyleNode(m.addedNodes[j]);changed=true;}}' +
+  'for(var k=0;k<m.removedNodes.length;k++){if(isStyleNode(m.removedNodes[k])){changed=true;}}' +
   '}' +
-  'return false;' +
+  'return changed;' +
   '}' +
   'window.__lukerPageThemeReport=function(){' +
   'if(pending){return;}pending=true;' +
   'setTimeout(function(){pending=false;' +
   'try{' +
+  'watchDocumentStyles();' +
   'var bridge=window.LukerHarmony;' +
-  'if(!bridge||!bridge.setPageBackgroundColor){return;}' +
-  'var el=document.body||document.documentElement;' +
-  'var bg=el?getComputedStyle(el).backgroundColor:"";' +
-  'if(isTransparent(bg)&&document.documentElement){bg=getComputedStyle(document.documentElement).backgroundColor;}' +
-  'if(isTransparent(bg)&&el){' +
-  'var tint=(getComputedStyle(el).getPropertyValue("--SmartThemeBlurTintColor")||"").trim();' +
-  'if(tint){bg=tint;}' +
+  'if(!bridge||(!bridge.setSystemBarsColor&&!bridge.setPageBackgroundColor)){return;}' +
+  'var rootEl=document.body||document.documentElement;' +
+  'var fallback=rootEl?(getComputedStyle(rootEl).getPropertyValue("--SmartThemeBlurTintColor")||"").trim():"";' +
+  'var base=[document.documentElement,document.body,"#bg1"];' +
+  'var topVisible=false;' +
+  'var topCandidates=["#top-bar","#top-settings-holder"];' +
+  'for(var t=0;t<topCandidates.length;t++){' +
+  'var te=document.querySelector(topCandidates[t]);' +
+  'if(!te){continue;}' +
+  'var tcs=getComputedStyle(te);' +
+  'if(tcs.display!=="none"&&tcs.visibility!=="hidden"){topVisible=true;break;}' +
   '}' +
-  'bridge.setPageBackgroundColor(String(bg||""));' +
+  'var topSel=topVisible?base.concat(["#top-bar","#top-settings-holder"]):base.concat(["#sheld","#chat"]);' +
+  'var bottomSel=isSendFormDocked()?base.concat(["#sheld","#form_sheld","#send_form"]):base.concat(["#sheld","#form_sheld"]);' +
+  'var topColor=sampleBar(topSel,fallback);' +
+  'var bottomColor=sampleBar(bottomSel,topColor||fallback)||topColor;' +
+  'if(!topColor){return;}' +
+  'if(bridge.setSystemBarsColor){bridge.setSystemBarsColor(String(topColor),String(bottomColor||topColor));}' +
+  'else{bridge.setPageBackgroundColor(String(topColor));}' +
   '}catch(e){}' +
   '},120);' +
   '};' +
+  'watchDocumentStyles();' +
   'window.__lukerPageThemeReport();' +
-  'setTimeout(window.__lukerPageThemeReport,400);' +
-  'setTimeout(window.__lukerPageThemeReport,1500);' +
   'try{document.addEventListener("DOMContentLoaded",window.__lukerPageThemeReport);}catch(e){}' +
+  'try{window.addEventListener("load",window.__lukerPageThemeReport);}catch(e){}' +
   'try{' +
   'var attrMo=new MutationObserver(window.__lukerPageThemeReport);' +
   'if(document.body){attrMo.observe(document.body,{attributes:true,attributeFilter:["class","style"]});}' +
@@ -120,7 +198,8 @@ export class SafeAreaManager {
   private static mainWindow: window.Window | undefined = undefined;
   private static layoutFullScreen: boolean = false;
   private static immersiveMode: boolean = false;
-  private static appliedBackground: string = '';
+  private static appliedTopBackground: string = '';
+  private static appliedBottomBackground: string = '';
   private static avoidAreaListener: ((options: window.AvoidAreaOptions) => void) | undefined = undefined;
   private static windowSizeListener: (() => void) | undefined = undefined;
 
@@ -130,7 +209,8 @@ export class SafeAreaManager {
     }
     SafeAreaManager.mainWindow = mainWindow;
     SafeAreaManager.layoutFullScreen = false;
-    SafeAreaManager.appliedBackground = '';
+    SafeAreaManager.appliedTopBackground = '';
+    SafeAreaManager.appliedBottomBackground = '';
     SafeAreaManager.installListeners(mainWindow);
     SafeAreaManager.applyCurrentStyle();
 
@@ -157,7 +237,8 @@ export class SafeAreaManager {
     SafeAreaManager.avoidAreaListener = undefined;
     SafeAreaManager.windowSizeListener = undefined;
     SafeAreaManager.layoutFullScreen = false;
-    SafeAreaManager.appliedBackground = '';
+    SafeAreaManager.appliedTopBackground = '';
+    SafeAreaManager.appliedBottomBackground = '';
     if (mainWindow === undefined) {
       return;
     }
@@ -190,13 +271,14 @@ export class SafeAreaManager {
   }
 
   static reapplySystemBarColors(): void {
-    SafeAreaManager.appliedBackground = '';
+    SafeAreaManager.appliedTopBackground = '';
+    SafeAreaManager.appliedBottomBackground = '';
     SafeAreaManager.applyCurrentStyle();
   }
 
-  /** Restores the strip and bar icons to the native splash/error chrome colour. */
+  /** Restores the strips and bar icons to the native splash/error chrome colour. */
   static resetToNativeChrome(): void {
-    SafeAreaManager.setPageBackground(NATIVE_CHROME_BACKGROUND);
+    SafeAreaManager.setSystemBarsColor(NATIVE_CHROME_BACKGROUND, NATIVE_CHROME_BACKGROUND);
   }
 
   private static installListeners(mainWindow: window.Window): void {
@@ -318,12 +400,19 @@ export class SafeAreaManager {
   }
 
   /**
-   * Called from the page with the background it is actually rendering. The
-   * reported colour fills the system bar strips and decides whether the bar
-   * icons have to be light or dark, so the whole window follows the theme.
+   * Called from the page with a single background colour. Mirrors the colour
+   * across both top and bottom system bar strips for legacy callers.
    */
   static setPageBackground(cssColor: string): void {
-    const resolved: ResolvedSystemBarStyle | null = resolveSystemBarStyle(cssColor);
+    SafeAreaManager.setSystemBarsColor(cssColor, cssColor);
+  }
+
+  /**
+   * Called from the page with the rendered top and bottom bar colours so each
+   * system bar strip and its icon contrast follow the active theme independently.
+   */
+  static setSystemBarsColor(topCssColor: string, bottomCssColor: string): void {
+    const resolved: ResolvedDualSystemBarStyle | null = resolveDualSystemBarStyle(topCssColor, bottomCssColor);
     if (resolved === null) {
       return;
     }
@@ -331,29 +420,39 @@ export class SafeAreaManager {
   }
 
   private static applyCurrentStyle(): void {
-    const resolved: ResolvedSystemBarStyle | null =
-      resolveSystemBarStyle(SafeAreaManager.currentBackground())
-        ?? resolveSystemBarStyle(DEFAULT_PAGE_BACKGROUND);
+    const topBackground: string = SafeAreaManager.currentTopBackground();
+    const bottomBackground: string = SafeAreaManager.currentBottomBackground(topBackground);
+    const resolved: ResolvedDualSystemBarStyle | null =
+      resolveDualSystemBarStyle(topBackground, bottomBackground)
+        ?? resolveDualSystemBarStyle(DEFAULT_PAGE_BACKGROUND, DEFAULT_PAGE_BACKGROUND);
     if (resolved !== null) {
       SafeAreaManager.applyResolvedStyle(resolved);
     }
   }
 
-  private static applyResolvedStyle(style: ResolvedSystemBarStyle): void {
-    if (style.backgroundHex === SafeAreaManager.appliedBackground) {
+  private static applyResolvedStyle(style: ResolvedDualSystemBarStyle): void {
+    if (style.topBackgroundHex === SafeAreaManager.appliedTopBackground
+      && style.bottomBackgroundHex === SafeAreaManager.appliedBottomBackground) {
       return;
     }
-    SafeAreaManager.appliedBackground = style.backgroundHex;
-    AppStorage.setOrCreate(STORAGE_PAGE_BACKGROUND, style.backgroundHex);
-    SafeAreaManager.applySystemBarColors(style.contentColor);
+    SafeAreaManager.appliedTopBackground = style.topBackgroundHex;
+    SafeAreaManager.appliedBottomBackground = style.bottomBackgroundHex;
+    AppStorage.setOrCreate(STORAGE_PAGE_BACKGROUND, style.topBackgroundHex);
+    AppStorage.setOrCreate(STORAGE_BOTTOM_BACKGROUND, style.bottomBackgroundHex);
+    SafeAreaManager.applySystemBarColors(style.statusBarContentColor, style.navigationBarContentColor);
   }
 
-  private static currentBackground(): string {
+  private static currentTopBackground(): string {
     const stored: string | undefined = AppStorage.get<string>(STORAGE_PAGE_BACKGROUND);
     return stored ?? DEFAULT_PAGE_BACKGROUND;
   }
 
-  private static applySystemBarColors(contentColor: string): void {
+  private static currentBottomBackground(fallback: string): string {
+    const stored: string | undefined = AppStorage.get<string>(STORAGE_BOTTOM_BACKGROUND);
+    return stored ?? fallback;
+  }
+
+  private static applySystemBarColors(statusBarContentColor: string, navigationBarContentColor: string): void {
     const mainWindow: window.Window | undefined = SafeAreaManager.mainWindow;
     if (mainWindow === undefined) {
       return;
@@ -361,8 +460,8 @@ export class SafeAreaManager {
     const properties: window.SystemBarProperties = {
       statusBarColor: '#00000000',
       navigationBarColor: '#00000000',
-      statusBarContentColor: contentColor,
-      navigationBarContentColor: contentColor,
+      statusBarContentColor: statusBarContentColor,
+      navigationBarContentColor: navigationBarContentColor,
     };
     try {
       mainWindow.setWindowSystemBarProperties(properties).catch((err: BusinessError) => {

@@ -129,6 +129,9 @@ async function requestJson(url, init) {
     try {
         response = await fetch(url, { headers: getRequestHeaders(), ...init });
     } catch (error) {
+        if (init?.signal?.aborted || error?.name === 'AbortError') {
+            throw fail('Cancelled', 'ABORTED');
+        }
         console.error('[data-window] sync request failed', url, error);
         throw fail(t`Could not reach the server. Check the connection and retry.`, 'NETWORK');
     }
@@ -688,7 +691,7 @@ export function createSyncSource(state, emit) {
             return handle ?? '';
         },
 
-        async acceptPair({ url, peerId, code, label, user, pass, categories: selected }) {
+        async acceptPair({ url, peerId, code, label, user, pass, categories: selected, signal }) {
             const remotePeerId = String(peerId || '').trim();
             const prefix = remotePeerId.split('@')[0];
             const localHandle = await getCurrentHandleForSync();
@@ -709,7 +712,11 @@ export function createSyncSource(state, emit) {
                 pairCode: String(code || '').trim() || null,
                 peerAuth: username && password ? { username, password } : null,
             };
-            const { response, body } = await requestJson(SYNC_ENDPOINTS.pairAccept, { method: 'POST', body: JSON.stringify(payload) });
+            const { response, body } = await requestJson(SYNC_ENDPOINTS.pairAccept, {
+                method: 'POST',
+                body: JSON.stringify(payload),
+                ...(signal ? { signal } : {}),
+            });
             if (response.ok && body.ok) {
                 await refreshBackends();
                 checkSyncStatusNow();

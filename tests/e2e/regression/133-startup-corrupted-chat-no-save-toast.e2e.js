@@ -17,7 +17,7 @@ import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
+import { awaitMainUI, selectCharacterByName, selectUserSettingsCategory } from '../_lib/page.js';
 
 let server, mock;
 
@@ -93,6 +93,7 @@ test.describe('corrupted auto-loaded chat does not raise a save-aborted toast', 
 
         // Enable auto-load via the real User Settings checkbox.
         await ensureDrawerOpen(page, 'user-settings-button');
+        await selectUserSettingsCategory(page, 'chat');
         const autoLoad = page.locator('#auto-load-chat-checkbox');
         await autoLoad.scrollIntoViewIfNeeded().catch(() => {});
         await autoLoad.check();

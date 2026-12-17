@@ -43,6 +43,10 @@
             android:visibility="gone" />
     </LinearLayout>
 
+    <include layout="@layout/overlay_first_run_data_location" />
+
+    <include layout="@layout/overlay_location_recovery" />
+
     <FrameLayout
         android:id="@+id/fullscreenContainer"
         android:layout_width="match_parent"

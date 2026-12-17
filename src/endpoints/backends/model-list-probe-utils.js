@@ -25,18 +25,21 @@ const ENDPOINT_SUFFIXES = [
 const PROFILE_URL_FIELDS = [
     'api-url',
     'base-url',
+    'proxy-url',
     'reverse-proxy',
     'custom-url',
     'responses-url',
     'azure-base-url',
     'apiUrl',
     'baseUrl',
+    'proxyUrl',
     'reverseProxy',
     'customUrl',
     'responsesUrl',
     'azureBaseUrl',
     'api_url',
     'base_url',
+    'proxy_url',
     'reverse_proxy',
     'custom_url',
     'responses_url',
@@ -564,6 +567,21 @@ function collectSavedProfileUrls(settings) {
                 if (normalized) {
                     urls.push(normalized);
                 }
+            }
+        }
+    }
+
+    const proxyLists = [
+        settings?.oai_settings?.proxies,
+        settings?.proxies,
+    ];
+    for (const list of proxyLists) {
+        if (!Array.isArray(list)) continue;
+        for (const entry of list) {
+            if (!entry || typeof entry !== 'object') continue;
+            const normalized = normalizeUrlParts(entry.url);
+            if (normalized) {
+                urls.push(normalized);
             }
         }
     }

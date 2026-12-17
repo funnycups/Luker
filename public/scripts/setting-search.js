@@ -1,54 +1,38 @@
+import { createSettingSearchController } from './lib/setting-search-core.js';
+import { getUserSettingsUiController, setCategorySelectInterceptor } from './user-settings-ui.js';
+
+let controller = null;
+
 /**
- * Search for settings that match the search string and highlight them.
+ * Initializes the cross-category User Settings filtering search controller.
  */
-async function searchSettings() {
-    removeHighlighting(); // Remove previous highlights
-    const searchString = String($('#settingsSearch').val());
-    const searchableText = $('#user-settings-block-content'); // Get the HTML block
-    if (searchString.trim() !== '') {
-        highlightMatchingElements(searchableText[0], searchString); // Highlight matching elements
+export function initSettingsSearch() {
+    if (typeof document === 'undefined') {
+        return;
     }
-}
+    const root = document.getElementById('user-settings-block');
+    const input = document.getElementById('settingsSearch');
+    if (!root || !input) {
+        return;
+    }
 
-/**
- * Check if the element is a child of a header element
- * @param {HTMLElement | Text | Document | Comment} element Settings block HTML element
- * @returns {boolean} True if the element is a child of a header element, false otherwise
- */
-function isParentHeader(element) {
-    return $(element).closest('h4, h3').length > 0;
-}
+    if (controller) {
+        controller.destroy();
+    }
 
-/**
- * Recursively highlight elements that match the search string
- * @param {HTMLElement | Text | Document | Comment} element Settings block HTML element
- * @param {string} searchString Search string
- */
-function highlightMatchingElements(element, searchString) {
-    $(element).contents().each(function () {
-        const isTextNode = this.nodeType === Node.TEXT_NODE;
-        const isElementNode = this.nodeType === Node.ELEMENT_NODE;
+    controller = createSettingSearchController({
+        root,
+        input,
+        clearButton: document.getElementById('settingsSearchClear'),
+        emptyState: document.getElementById('us_search_empty'),
+        emptyClearButton: document.getElementById('us_search_empty_clear'),
+        uiController: getUserSettingsUiController(),
+    });
+    controller.init();
 
-        if (isTextNode && this.nodeValue.trim() !== '' && !isParentHeader(this)) {
-            const parentElement = $(this).parent();
-            const elementText = this.nodeValue;
-
-            if (elementText.toLowerCase().includes(searchString.toLowerCase())) {
-                parentElement.addClass('highlighted'); // Add CSS class to highlight matched elements
-            }
-        } else if (isElementNode && !$(this).is('h4')) {
-            highlightMatchingElements(this, searchString);
+    setCategorySelectInterceptor(() => {
+        if (controller?.isSearching()) {
+            controller.clear({ restoreCategory: false });
         }
     });
-}
-
-/**
- * Remove highlighting from previously highlighted elements.
- */
-function removeHighlighting() {
-    $('.highlighted').removeClass('highlighted');  // Remove CSS class from previously highlighted elements
-}
-
-export function initSettingsSearch() {
-    $('#settingsSearch').on('input change', searchSettings);
 }

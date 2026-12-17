@@ -10,7 +10,7 @@ Built-in themes shipped by Luker are served read-only from the server and may re
 
 ## Declarative palettes
 
-Any theme JSON can add a top-level `palettes` object to expose a palette switcher under **User Settings → UI Theme**.
+Any theme JSON can add a top-level `palettes` object to expose a palette switcher under **User Settings → Appearance & Reading → Theme & Typography**.
 
 ### Schema example
 

@@ -66,6 +66,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.ViewCompat
+import androidx.lifecycle.Lifecycle
 import java.io.File
 import java.io.BufferedInputStream
 import java.io.IOException
@@ -76,7 +77,6 @@ import java.io.StringWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
-import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -112,6 +112,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var loadingText: TextView
     private lateinit var configureEndpointButton: Button
     private lateinit var fullscreenContainer: FrameLayout
+    private lateinit var dataLocationCoordinator: LukerDataLocationUiCoordinator
     private var endpointDialog: AlertDialog? = null
     private var endpointFailureDialog: AlertDialog? = null
     private var endpointFailureDialogUrl: String? = null
@@ -130,12 +131,21 @@ class MainActivity : AppCompatActivity() {
     private var pendingSaveBytes: ByteArray? = null
     private var pendingSaveMimeType: String? = null
     private var pendingSaveFileName: String? = null
-    private val streamRequestQueue: ArrayDeque<StreamRequest> = ArrayDeque()
-    private var activeSafRequest: StreamRequest? = null
-    private var activeDownloadRequest: StreamRequest? = null
+    @Volatile
+    private var currentWebViewUrl: String? = null
     @Volatile
     private var cachedUserAgent: String? = null
-    private val streamQueueLock = Any()
+    private val streamSaveQueue = LukerStreamSaveQueue<StreamRequest>(
+        canLaunchPicker = {
+            !isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        },
+        launchPicker = { req -> launchSafPickerFor(req) },
+        onLaunchFailed = { req, error ->
+            Log.e(tag, "Failed to launch file save intent for stream download", error)
+            val reason = "${error.javaClass.simpleName}: ${error.message ?: "no message"}"
+            showStreamDownloadFailure(req.fileName, reason)
+        },
+    )
     private var pendingApkDownloadId: Long? = null
     private var apkDownloadReceiverRegistered = false
     private var immersiveModeEnabled: Boolean = false
@@ -166,6 +176,13 @@ class MainActivity : AppCompatActivity() {
     private val recentHttpAuthAttempts = mutableMapOf<Pair<String, String>, LukerHttpAuthStore.Credentials>()
     private val backPressedCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
+            if (this@MainActivity::dataLocationCoordinator.isInitialized &&
+                dataLocationCoordinator.isBlockingOverlayVisible()
+            ) {
+                finish()
+                return
+            }
+
             if (fullscreenCustomView != null) {
                 lastBackPressForExitMillis = 0L
                 hideCustomFullscreenView()
@@ -281,20 +298,28 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
     private val saveFileStreamLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val req: StreamRequest?
-        synchronized(streamQueueLock) {
-            req = activeSafRequest
-            activeSafRequest = null
-        }
         val targetUri = result.data?.data
-        if (req == null || result.resultCode != RESULT_OK || targetUri == null) {
-            pumpStreamQueue()
+        val accepted = result.resultCode == RESULT_OK && targetUri != null
+        val req = streamSaveQueue.onPickerResult(accepted)
+        if (!accepted || req == null || targetUri == null) {
             return@registerForActivityResult
         }
-        synchronized(streamQueueLock) {
-            activeDownloadRequest = req
-        }
         Thread { performStreamDownload(req, targetUri) }.start()
+    }
+    private val manageStoragePermissionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (this::dataLocationCoordinator.isInitialized) {
+            dataLocationCoordinator.onStoragePermissionResult()
+        }
+    }
+    private val legacyStoragePermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (this::dataLocationCoordinator.isInitialized) {
+            dataLocationCoordinator.onStoragePermissionResult()
+        }
+    }
+    private val openDirectoryTreeLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (this::dataLocationCoordinator.isInitialized) {
+            dataLocationCoordinator.onSafTreePickerResult(result.resultCode, result.data)
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -313,6 +338,49 @@ class MainActivity : AppCompatActivity() {
         configureEndpointButton = findViewById(R.id.configureEndpointButton)
         fullscreenContainer = findViewById(R.id.fullscreenContainer)
         configureEndpointButton.setOnClickListener { showEndpointDialog() }
+        dataLocationCoordinator = LukerDataLocationUiCoordinator(
+            activity = this,
+            loadingOverlay = loadingOverlay,
+            loadingProgress = loadingProgress,
+            loadingText = loadingText,
+            configureEndpointButton = configureEndpointButton,
+            firstRunOverlay = findViewById(R.id.firstRunOverlay),
+            firstRunPrivateCard = findViewById(R.id.firstRunPrivateCard),
+            firstRunPrivateRadio = findViewById(R.id.firstRunPrivateRadio),
+            firstRunCustomCard = findViewById(R.id.firstRunCustomCard),
+            firstRunCustomRadio = findViewById(R.id.firstRunCustomRadio),
+            firstRunCustomDetails = findViewById(R.id.firstRunCustomDetails),
+            firstRunCustomPathText = findViewById(R.id.firstRunCustomPathText),
+            firstRunChooseFolderButton = findViewById(R.id.firstRunChooseFolderButton),
+            firstRunCustomStatusBanner = findViewById(R.id.firstRunCustomStatusBanner),
+            firstRunStartButton = findViewById(R.id.firstRunStartButton),
+            locationRecoveryOverlay = findViewById(R.id.locationRecoveryOverlay),
+            recoveryTitleText = findViewById(R.id.recoveryTitleText),
+            recoveryMessageText = findViewById(R.id.recoveryMessageText),
+            recoveryDetailText = findViewById(R.id.recoveryDetailText),
+            recoveryGrantPermissionButton = findViewById(R.id.recoveryGrantPermissionButton),
+            recoveryRetryButton = findViewById(R.id.recoveryRetryButton),
+            recoveryChooseAnotherButton = findViewById(R.id.recoveryChooseAnotherButton),
+            recoveryKeepPreviousButton = findViewById(R.id.recoveryKeepPreviousButton),
+            recoveryQuitButton = findViewById(R.id.recoveryQuitButton),
+            launchManageStoragePermission = { intent -> manageStoragePermissionLauncher.launch(intent) },
+            launchLegacyStoragePermissions = {
+                legacyStoragePermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    ),
+                )
+            },
+            launchSafTreePicker = { intent -> openDirectoryTreeLauncher.launch(intent) },
+            isBootstrapCurrent = { token -> isBootstrapCurrent(token) },
+            onRebootGate = { bootstrapConfiguredEndpoint() },
+            onProceedToBoot = { activeDataRoot, token -> proceedToLocalBoot(activeDataRoot, token) },
+            onDispatchBridgeResult = { restarting, canceled, error ->
+                dispatchDataDirectoryResult(restarting, canceled, error)
+            },
+        )
+        dataLocationCoordinator.restoreInstanceState(savedInstanceState)
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -510,6 +578,10 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                currentWebViewUrl = url
+                if (!LukerEndpointConfig.load(applicationContext).needsEndpointSetup) {
+                    LukerCdpCollector.updateAllowedOrigin(resolveCurrentCaptureOrigin())
+                }
                 // A failure dialog belongs to the navigation that produced it.
                 // A new URL dismisses it; the same URL is the failing navigation
                 // itself, whose error callback arrives before this one.
@@ -529,6 +601,7 @@ class MainActivity : AppCompatActivity() {
                             "cdp-capture state=trace-nav-finalize file=${saved?.name ?: "<none>"}",
                         )
                         if (saved != null) {
+                            enqueueLocalFileRequest(saved, saved.name, "application/json", deleteOnSuccess = false)
                             notifyDebugCapture("onCaptureReady", "trace")
                         } else {
                             notifyDebugCapture("onCaptureStateChanged")
@@ -567,11 +640,13 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                currentWebViewUrl = url
                 recentHttpAuthAttempts.clear()
                 if (LukerEndpointConfig.load(applicationContext).needsEndpointSetup) {
                     view?.clearHistory()
                     return
                 }
+                LukerCdpCollector.updateAllowedOrigin(resolveCurrentCaptureOrigin())
                 installBlobDownloadBridge()
                 loadingOverlay.visibility = View.GONE
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1148,7 +1223,7 @@ class MainActivity : AppCompatActivity() {
         fun captureHeapSnapshot(): Boolean {
             if (!LukerCdpCapture.tryBeginHeapCapture()) return false
             val target = File(captureDir(), "luker-heap-${captureStamp()}.heapsnapshot")
-            val origin = resolveAppOrigin()
+            val origin = resolveCurrentCaptureOrigin()
             startCaptureThread("luker-heap-capture") {
                 try {
                     LukerCdpCapture.captureHeapSnapshot(Process.myPid(), origin, target)
@@ -1170,7 +1245,7 @@ class MainActivity : AppCompatActivity() {
             val attempt = LukerCdpCapture.claimTraceStart() ?: return false
             try {
                 val target = File(captureDir(), "luker-trace-${captureStamp()}.json")
-                val origin = resolveAppOrigin()
+                val origin = resolveCurrentCaptureOrigin()
                 startCaptureThread("luker-trace-start") {
                     try {
                         LukerCdpCapture.runTraceStart(attempt, Process.myPid(), origin, target)
@@ -1243,6 +1318,23 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (this@MainActivity::webView.isInitialized) {
                     webView.reload()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getDataDirectory(): String {
+            val selection = LukerEndpointConfig.load(applicationContext)
+            return buildDataDirectoryBridgeJson(applicationContext, selection)
+        }
+
+        @JavascriptInterface
+        fun chooseDataDirectory() {
+            runOnUiThread {
+                if (this@MainActivity::dataLocationCoordinator.isInitialized && !isFinishing && !isDestroyed) {
+                    dataLocationCoordinator.startInAppChangeFlow()
+                } else {
+                    dispatchDataDirectoryResult(restarting = false, canceled = true, error = null)
                 }
             }
         }
@@ -1525,6 +1617,11 @@ class MainActivity : AppCompatActivity() {
         if (!hasFocus) {
             scheduleForceWebViewVisible()
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        streamSaveQueue.pump()
     }
 
     override fun onPause() {
@@ -1813,10 +1910,7 @@ class MainActivity : AppCompatActivity() {
             fileName = fileName,
             mimeType = resolvedMime,
         )
-        synchronized(streamQueueLock) {
-            streamRequestQueue.add(req)
-        }
-        pumpStreamQueue()
+        streamSaveQueue.enqueue(req)
     }
 
     private fun enqueueDownload(
@@ -1946,31 +2040,13 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun pumpStreamQueue() {
-        val next: StreamRequest?
-        synchronized(streamQueueLock) {
-            if (activeSafRequest != null || activeDownloadRequest != null) return
-            next = streamRequestQueue.pollFirst()
-            if (next == null) return
-            activeSafRequest = next
-        }
-        launchSafPickerFor(next!!)
-    }
-
     private fun launchSafPickerFor(req: StreamRequest) {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = req.mimeType.ifBlank { "application/octet-stream" }
             putExtra(Intent.EXTRA_TITLE, req.fileName)
         }
-        try {
-            saveFileStreamLauncher.launch(intent)
-        } catch (e: ActivityNotFoundException) {
-            Log.e(tag, "No activity can handle file save intent for stream download", e)
-            synchronized(streamQueueLock) { activeSafRequest = null }
-            Toast.makeText(this, getString(R.string.download_failed), Toast.LENGTH_SHORT).show()
-            pumpStreamQueue()
-        }
+        saveFileStreamLauncher.launch(intent)
     }
 
     private fun performStreamDownload(req: StreamRequest, targetUri: Uri) {
@@ -2070,8 +2146,7 @@ class MainActivity : AppCompatActivity() {
             showStreamDownloadFailure(req.fileName, reason)
         } finally {
             runCatching { connection?.disconnect() }
-            synchronized(streamQueueLock) { activeDownloadRequest = null }
-            runOnUiThread { pumpStreamQueue() }
+            runOnUiThread { streamSaveQueue.onTransferFinished() }
         }
     }
 
@@ -2099,8 +2174,7 @@ class MainActivity : AppCompatActivity() {
             deleteLocalFileOnSuccess = deleteOnSuccess,
         )
         runOnUiThread {
-            synchronized(streamQueueLock) { streamRequestQueue.add(req) }
-            pumpStreamQueue()
+            streamSaveQueue.enqueue(req)
         }
     }
 
@@ -2264,10 +2338,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val resolved = req.copy(url = resolvedUrl)
-        synchronized(streamQueueLock) {
-            streamRequestQueue.add(resolved)
-        }
-        pumpStreamQueue()
+        streamSaveQueue.enqueue(resolved)
     }
 
     private fun isWebViewSameOrigin(targetUri: Uri): Boolean {
@@ -2571,6 +2642,12 @@ class MainActivity : AppCompatActivity() {
     private fun resolveAppOrigin(): String =
         LukerExternalLinkPolicy.originOf(LukerEndpointConfig.load(applicationContext).resolveBaseUrlOrNull())
 
+    private fun resolveCurrentCaptureOrigin(): String =
+        resolveCaptureOrigin(
+            currentWebViewUrl = currentWebViewUrl,
+            configuredBaseUrl = LukerEndpointConfig.load(applicationContext).resolveBaseUrlOrNull(),
+        )
+
     private fun openInSystemBrowser(url: String?) {
         if (url.isNullOrBlank()) {
             return
@@ -2792,7 +2869,46 @@ class MainActivity : AppCompatActivity() {
         popupUrlText?.text = url.orEmpty()
     }
 
+    private fun dispatchDataDirectoryResult(
+        restarting: Boolean,
+        canceled: Boolean,
+        error: String?,
+    ) {
+        if (!this::webView.isInitialized || isDestroyed) {
+            return
+        }
+        val script = buildDataDirectoryResultScript(
+            restarting = restarting,
+            canceled = canceled,
+            error = error,
+        )
+        webView.post {
+            if (!isDestroyed && this::webView.isInitialized) {
+                webView.evaluateJavascript(script, null)
+            }
+        }
+    }
+
+    private fun startPendingDataLocationCleanup() {
+        val location = LukerDataLocation.resolveLocation(applicationContext)
+        if (location.state?.pendingDeleteFrom == null) {
+            return
+        }
+        Thread({
+            try {
+                LukerDataLocationBootGate.finishPendingCleanupSynchronized(applicationContext)
+            } catch (t: Throwable) {
+                Log.e(tag, "Failed to clean up previous data directory", t)
+            }
+        }, "luker-data-cleanup").apply {
+            isDaemon = true
+        }.start()
+    }
+
     private fun bootstrapConfiguredEndpoint() {
+        if (isFinishing || isDestroyed) {
+            return
+        }
         endpointFailureDialog?.dismiss()
         endpointFailureDialog = null
         endpointFailureDialogUrl = null
@@ -2804,6 +2920,11 @@ class MainActivity : AppCompatActivity() {
         LukerEndpointStatusNotification.sync(applicationContext, selection)
 
         if (selection.needsEndpointSetup) {
+            if (this::dataLocationCoordinator.isInitialized) {
+                dataLocationCoordinator.dismissDialogs()
+                dataLocationCoordinator.hideAllOverlays()
+            }
+            currentWebViewUrl = null
             backgroundKeepAliveEnabled = false
             webView.removeCallbacks(forceWebViewVisibleRunnable)
             LukerRuntimeForegroundService.stop(applicationContext)
@@ -2819,6 +2940,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        currentWebViewUrl = null
         LukerCdpCollector.updateAllowedOrigin(resolveAppOrigin())
         loadingOverlay.visibility = View.VISIBLE
         loadingProgress.visibility = View.VISIBLE
@@ -2826,6 +2948,10 @@ class MainActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         if (!selection.usesDefaultLocalRuntime) {
+            if (this::dataLocationCoordinator.isInitialized) {
+                dataLocationCoordinator.dismissDialogs()
+                dataLocationCoordinator.hideAllOverlays()
+            }
             val baseUrl = selection.resolveBaseUrlOrNull() ?: return
             syncRemoteKeepAliveService()
             loadingText.text = getString(R.string.loading_custom_endpoint, baseUrl)
@@ -2835,14 +2961,41 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (BuildConfig.IS_LITE) {
+            if (this::dataLocationCoordinator.isInitialized) {
+                dataLocationCoordinator.dismissDialogs()
+                dataLocationCoordinator.hideAllOverlays()
+            }
             return
         }
 
+        if (dataLocationCoordinator.holdBootIfAwaitingRestoredResult()) {
+            return
+        }
+
+        val bootAction = LukerDataLocationBootGate.evaluateBootAction(applicationContext, selection)
+        dataLocationCoordinator.executeBootAction(bootAction, bootstrapToken)
+    }
+
+    private fun proceedToLocalBoot(activeDataRoot: File, bootstrapToken: Int) {
+        if (!isBootstrapCurrent(bootstrapToken)) {
+            return
+        }
+        loadingOverlay.visibility = View.VISIBLE
+        loadingProgress.visibility = View.VISIBLE
+        configureEndpointButton.visibility = View.GONE
         loadingText.setText(R.string.loading_runtime)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        val defaultDataRoot = LukerDataLocation.defaultDataRoot(applicationContext)
+        runCatching {
+            LukerDataLocation.ensureNoMediaFile(activeDataRoot, defaultDataRoot)
+        }.onFailure { t ->
+            Log.w(tag, "Failed to ensure .nomedia in ${activeDataRoot.absolutePath}", t)
+        }
 
         val watchdogResult = LukerBootWatchdog.detectAndArm(
             applicationContext,
-            LukerRuntimeManager.dataRootFor(applicationContext),
+            activeDataRoot,
         )
         if (watchdogResult.tripped) {
             Log.w(
@@ -2867,7 +3020,10 @@ class MainActivity : AppCompatActivity() {
                     return@Thread
                 }
                 var lastDisplayedPercent = -1
-                val result = LukerRuntimeManager.startIfNeeded(applicationContext) { processed, total ->
+                val result = LukerRuntimeManager.startIfNeeded(
+                    applicationContext,
+                    resolvedDataRoot = activeDataRoot,
+                ) { processed, total ->
                     if (total <= 0L) return@startIfNeeded
                     val percent = ((processed * 100L) / total).toInt().coerceIn(0, 100)
                     if (percent == lastDisplayedPercent) return@startIfNeeded
@@ -2920,6 +3076,7 @@ class MainActivity : AppCompatActivity() {
         while (isBootstrapCurrent(bootstrapToken)) {
             if (LukerRuntimeManager.isServerReady()) {
                 LukerBootWatchdog.markBootSucceeded(applicationContext)
+                startPendingDataLocationCleanup()
                 runOnUiThread {
                     if (isBootstrapCurrent(bootstrapToken)) {
                         LukerCdpCollector.updateAllowedOrigin(resolveAppOrigin())
@@ -3318,7 +3475,17 @@ class MainActivity : AppCompatActivity() {
         }.getOrNull()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (this::dataLocationCoordinator.isInitialized) {
+            dataLocationCoordinator.saveInstanceState(outState)
+        }
+    }
+
     override fun onDestroy() {
+        if (this::dataLocationCoordinator.isInitialized) {
+            dataLocationCoordinator.dismissDialogs(tearingDown = true)
+        }
         LukerCdpCapture.setOnTraceStateChanged(null)
         if (this::webView.isInitialized) {
             webView.removeCallbacks(forceWebViewVisibleRunnable)
@@ -3357,6 +3524,43 @@ class MainActivity : AppCompatActivity() {
         const val FULL_REPORT_FILE_NAME = "luker-last-crash-full-report.txt"
         private const val SERVER_READY_TOTAL_BUDGET_MS: Long = 240_000L
         private const val SERVER_READY_POLL_DELAY_MS: Long = 100L
+
+        internal fun buildDataDirectoryBridgeJson(
+            context: Context,
+            selection: LukerEndpointConfig.Selection,
+        ): String = LukerDataLocationBootGate.buildDataDirectoryBridgeJson(context, selection)
+
+        internal fun buildDataDirectoryResultScript(
+            restarting: Boolean = false,
+            canceled: Boolean = false,
+            error: String? = null,
+        ): String = LukerDataLocationBootGate.buildDataDirectoryResultScript(restarting, canceled, error)
+
+        internal fun decideBootAction(
+            isLite: Boolean,
+            usesDefaultLocalRuntime: Boolean,
+            location: LukerDataLocation.ResolvedLocation,
+            needsFirstRun: Boolean,
+            pendingPickerFlow: LukerDataLocation.PendingPickerFlow?,
+            hasPermissionForActiveRoot: Boolean,
+            hasPermissionForPendingMoveTo: Boolean,
+            hasExternalStoragePermission: Boolean,
+            activeDirectoryStatus: DirectoryAccessStatus,
+            activeDirectoryDetail: String? = null,
+            canKeepPreviousOnPendingMove: Boolean = false,
+        ): BootAction = LukerDataLocationBootGate.decideBootAction(
+            isLite = isLite,
+            usesDefaultLocalRuntime = usesDefaultLocalRuntime,
+            location = location,
+            needsFirstRun = needsFirstRun,
+            pendingPickerFlow = pendingPickerFlow,
+            hasPermissionForActiveRoot = hasPermissionForActiveRoot,
+            hasPermissionForPendingMoveTo = hasPermissionForPendingMoveTo,
+            hasExternalStoragePermission = hasExternalStoragePermission,
+            activeDirectoryStatus = activeDirectoryStatus,
+            activeDirectoryDetail = activeDirectoryDetail,
+            canKeepPreviousOnPendingMove = canKeepPreviousOnPendingMove,
+        )
     }
 
     private data class StreamRequest(

@@ -11,18 +11,75 @@
 
 import { BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
-import { createExternalFieldFocuser, summaryModelToLines } from '../../lens-shared/behavior-summary.js';
-import { openBuiltinPresetViewer } from '../../lens-shared/preset-examples.js';
+import { createBehaviorSummary, createExternalFieldFocuser, summaryModelToLines } from '../../lens-shared/behavior-summary.js';
+import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
 import { confirmDialog } from '../../lens-shared/ui.js';
 import { createEmitter } from '../../lens-shared/settings-schema/core.js';
 import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
+import { onActivate } from '../../lens-shared/settings-schema/native.js';
+import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 import { buildSearchToolsLorebookSummary, buildSearchToolsMainSummary } from './behavior-summary-models.js';
 import { SEARCH_PROVIDERS } from './providers.js';
 import { createSearchToolsQuickTiers, wasSearchConfiguredAtStartup } from './quick-tiers.js';
+import { createSearchToolsWorkbenchHooks } from './workbench-hooks.js';
 
 const GEMINI_CHAT_COMPLETION_SOURCES = new Set(['makersuite', 'vertexai']);
 const VALID_SAFE_SEARCH = new Set(['off', 'moderate', 'strict']);
 const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const WATCHED_CHAT_SETTING_IDS = new Set([
+    'openai_function_calling',
+    'custom_prompt_post_processing',
+    'openai_enable_web_search',
+]);
+
+const MAIN_SUMMARY_FIELD_MAP = Object.freeze({
+    enabled: '__master__',
+    preRequestEnabled: 'preRequestEnabled',
+    provider: 'provider',
+    searxngBaseUrl: 'providers.searxng.baseUrl',
+    defaultMaxResults: 'defaultMaxResults',
+    defaultVisitMaxChars: 'defaultVisitMaxChars',
+    agentApiPresetName: 'agentApiPresetName',
+    agentPresetName: 'agentPresetName',
+    includeWorldInfoWithPreset: 'includeWorldInfoWithPreset',
+    toolCallRetryMax: 'toolCallRetryMax',
+    agentSystemPrompt: 'agentSystemPrompt',
+});
+
+const LOREBOOK_SUMMARY_FIELD_MAP = Object.freeze({
+    enabled: '__master__',
+    preRequestEnabled: 'preRequestEnabled',
+    lorebookPosition: 'lorebookPosition',
+    lorebookDepth: 'lorebookDepth',
+    lorebookRole: 'lorebookRole',
+    lorebookEntryOrder: 'lorebookEntryOrder',
+});
+
+function resolveSchemaFieldTarget(schemaKey, scopeEl) {
+    if (!scopeEl || !schemaKey) return [];
+    if (schemaKey === '__master__') {
+        const nativeMaster = scopeEl.querySelector('.lns-master');
+        if (nativeMaster) {
+            const input = nativeMaster.querySelector('input[type="checkbox"]') || nativeMaster;
+            return [{ control: input, highlight: nativeMaster }];
+        }
+        const wbMaster = scopeEl.querySelector('.lss-master');
+        if (wbMaster) {
+            const control = wbMaster.querySelector('[role="switch"], button, input') || wbMaster;
+            return [{ control, highlight: wbMaster }];
+        }
+        return [];
+    }
+    const escaped = typeof globalThis.CSS?.escape === 'function'
+        ? globalThis.CSS.escape(schemaKey)
+        : schemaKey.replace(/["\\]/g, '\\$&');
+    const rows = scopeEl.querySelectorAll(`[data-field-key="${escaped}"]`);
+    return Array.from(rows).map((row) => {
+        const control = row.querySelector('input:not([type="hidden"]), select, textarea, [role="switch"], button, [tabindex]:not([tabindex="-1"])') || row;
+        const highlight = row.querySelector('.checkbox_label') || row;
+        return { control, highlight };
+    });
+}
 
 export function createSearchToolsSettingsUi(deps) {
     const {
@@ -469,10 +526,41 @@ export function createSearchToolsSettingsUi(deps) {
             const events = [c?.eventTypes?.SETTINGS_UPDATED, c?.eventTypes?.MAIN_API_CHANGED, c?.eventTypes?.CHATCOMPLETION_SOURCE_CHANGED, c?.eventTypes?.SECRET_WRITTEN, c?.eventTypes?.SECRET_DELETED].filter(Boolean);
             for (const evt of events) c.eventSource?.on?.(evt, listener);
             const offDock = c?.runPanel?.subscribeRunDockPrefs?.(listener) || null;
+            const handledDomEvents = new WeakSet();
+            const onChatSettingDomEvent = (event) => {
+                if (handledDomEvents.has(event)) return;
+                const id = event?.target?.id;
+                if (id && WATCHED_CHAT_SETTING_IDS.has(id)) {
+                    handledDomEvents.add(event);
+                    listener();
+                }
+            };
+            const doc = globalThis.document;
+            const directTargets = [];
+            if (doc) {
+                for (const id of WATCHED_CHAT_SETTING_IDS) {
+                    const node = doc.getElementById(id);
+                    if (node) {
+                        node.addEventListener('change', onChatSettingDomEvent);
+                        node.addEventListener('input', onChatSettingDomEvent);
+                        directTargets.push(node);
+                    }
+                }
+                doc.addEventListener('change', onChatSettingDomEvent);
+                doc.addEventListener('input', onChatSettingDomEvent);
+            }
             return () => {
                 off();
                 for (const evt of events) c.eventSource?.removeListener?.(evt, listener);
                 if (typeof offDock === 'function') offDock();
+                for (const node of directTargets) {
+                    node.removeEventListener('change', onChatSettingDomEvent);
+                    node.removeEventListener('input', onChatSettingDomEvent);
+                }
+                if (doc) {
+                    doc.removeEventListener('change', onChatSettingDomEvent);
+                    doc.removeEventListener('input', onChatSettingDomEvent);
+                }
             };
         },
     });
@@ -527,6 +615,9 @@ export function createSearchToolsSettingsUi(deps) {
                 const label = document.createElement('span');
                 label.textContent = i18n('Manage API key');
                 btn.append(icon, label);
+                onActivate(btn, (event) => {
+                    if (event.type === 'keydown') btn.click();
+                });
                 host.append(btn);
                 const update = (s = state()) => {
                     btn.dataset.key = getProviderDefinition(normalizeProvider(s.provider))?.secretKey || '';
@@ -538,6 +629,63 @@ export function createSearchToolsSettingsUi(deps) {
     }
 
     const problems = () => runtimeProblems();
+    const hasWorkbench = () => Boolean(getWorkbenchApi(getContext()));
+
+    function behaviorSummaryField({ id, ariaLabel, fieldMap, buildModel }) {
+        return {
+            type: 'custom',
+            mount(host) {
+                let boundScope = null;
+                const summary = createBehaviorSummary({
+                    id,
+                    ariaLabel: ariaLabel(),
+                    resolveField: (fieldKey, scopeEl) => {
+                        const mapped = Object.hasOwn(fieldMap, fieldKey) ? fieldMap[fieldKey] : fieldKey;
+                        return resolveSchemaFieldTarget(mapped, scopeEl);
+                    },
+                    build: buildModel,
+                });
+                host.append(summary.el);
+                const syncScope = () => {
+                    const nextScope = host.closest('[data-settings-id]') || host.parentElement;
+                    if (nextScope && nextScope !== boundScope) {
+                        boundScope = nextScope;
+                        summary.bindScope(nextScope);
+                    }
+                };
+                syncScope();
+                return {
+                    update() {
+                        syncScope();
+                        summary.update();
+                    },
+                    destroy() {
+                        boundScope = null;
+                        summary.destroy();
+                        summary.el.remove();
+                    },
+                };
+            },
+        };
+    }
+
+    function focusPromptPostProcessingSetting() {
+        if (typeof document === 'undefined') return;
+        getWorkbenchApi(getContext())?.collapse?.();
+        const apiBlock = document.getElementById('rm_api_block');
+        if (apiBlock && apiBlock.classList.contains('closedDrawer')) {
+            const toggle = document.querySelector('#ai-config-button > .drawer-toggle > .drawer-icon')
+                || document.querySelector('#ai-config-button > .drawer-toggle')
+                || document.getElementById('ai-config-button');
+            toggle?.click?.();
+            if (apiBlock.classList.contains('closedDrawer')) {
+                apiBlock.classList.remove('closedDrawer');
+                apiBlock.classList.add('openDrawer');
+            }
+        }
+        const target = document.getElementById('custom_prompt_post_processing');
+        if (target) externalFieldFocuser.focus(target);
+    }
 
     function buildDef() {
         return {
@@ -563,6 +711,12 @@ export function createSearchToolsSettingsUi(deps) {
                     simple: true,
                     help: summaryText(buildSearchToolsMainSummary),
                     fields: [
+                        behaviorSummaryField({
+                            id: 'search-tools-main',
+                            ariaLabel: () => i18n('Search Tools main behavior summary'),
+                            fieldMap: MAIN_SUMMARY_FIELD_MAP,
+                            buildModel: () => buildSearchToolsMainSummary(summaryState()),
+                        }),
                         {
                             type: 'button',
                             label: T('Enable function calling'),
@@ -584,10 +738,7 @@ export function createSearchToolsSettingsUi(deps) {
                             visibleWhen: () => Boolean(problems().singlePostProcessing),
                             describe: () => i18n('Single user message mode disables tool calling'),
                             help: T('Prompt post-processing is set to "Single user message", which disables tool calling — switch it to None or Merge consecutive roles in API settings.'),
-                            run: () => {
-                                const target = document.getElementById('custom_prompt_post_processing');
-                                if (target) externalFieldFocuser.focus(target);
-                            },
+                            run: () => focusPromptPostProcessingSetting(),
                         },
                         {
                             type: 'button',
@@ -636,6 +787,15 @@ export function createSearchToolsSettingsUi(deps) {
                                 onCopied: (savedName) => store.set('agentPresetName', savedName),
                             }),
                         },
+                        {
+                            type: 'button',
+                            label: T('Derive from an existing preset'),
+                            visibleWhen: hasWorkbench,
+                            run: () => openPresetDerivation('jailbreak-only', {
+                                referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
+                                workbench: getWorkbenchApi(getContext()),
+                            }),
+                        },
                         { key: 'includeWorldInfoWithPreset', type: 'toggle', label: T('Include world info in agent requests') },
                         { key: 'toolCallRetryMax', type: 'number', label: T('Tool-call retries'), min: 0 },
                         { key: 'agentSystemPrompt', type: 'textarea', rows: 8, label: T('Agent system prompt') },
@@ -645,7 +805,10 @@ export function createSearchToolsSettingsUi(deps) {
                             run: async () => {
                                 const ok = await Popup?.show?.confirm?.(i18n('Reset agent prompt'), i18n('Reset agent prompt to default? This will overwrite the current agent system prompt.'))
                                     ?? globalThis.confirm?.(i18n('Reset agent prompt to default? This will overwrite the current agent system prompt.'));
-                                if (ok) store.set('agentSystemPrompt', DEFAULT_SETTINGS.agentSystemPrompt);
+                                if (ok) {
+                                    store.set('agentSystemPrompt', DEFAULT_SETTINGS.agentSystemPrompt);
+                                    globalThis.toastr?.success?.(i18n('Reset agent prompt'));
+                                }
                             },
                         },
                     ],
@@ -656,6 +819,12 @@ export function createSearchToolsSettingsUi(deps) {
                     collapsed: true,
                     help: summaryText(buildSearchToolsLorebookSummary),
                     fields: [
+                        behaviorSummaryField({
+                            id: 'search-tools-lorebook',
+                            ariaLabel: () => i18n('Search Tools lorebook injection summary'),
+                            fieldMap: LOREBOOK_SUMMARY_FIELD_MAP,
+                            buildModel: () => buildSearchToolsLorebookSummary(summaryState()),
+                        }),
                         {
                             key: 'lorebookPosition',
                             type: 'select',
@@ -693,29 +862,60 @@ export function createSearchToolsSettingsUi(deps) {
                     ],
                 },
             ],
-            hooks: {
-                runPanelProducer: () => Boolean(getSettings().preRequestEnabled),
-                // the pre-request agent searches even when the tools are not exposed to the main model
-                isActive: () => Boolean(getSettings().enabled || getSettings().preRequestEnabled),
-                wasConfiguredAtStartup: () => wasSearchConfiguredAtStartup({ getSettings, getContext }),
-                aiSlots: [{
-                    id: 'searchAgent',
-                    label: () => i18n('Web Search · Background organizer'),
-                    note: () => i18n('Organizes fetched web snippets or runs pre-request fact-checking'),
-                    connection: { key: 'agentApiPresetName', kind: 'chat' },
-                    preset: { key: 'agentPresetName' },
-                }],
-                askSnapshot: () => {
-                    const s = getSettings();
-                    return {
-                        enabled: Boolean(s.enabled),
-                        preRequestEnabled: Boolean(s.preRequestEnabled),
-                        provider: String(s.provider || ''),
-                        lorebookPosition: s.lorebookPosition ?? null,
-                        lorebookDepth: s.lorebookDepth ?? null,
-                    };
+            links: [
+                {
+                    id: 'search-preset-pack',
+                    label: T('Preset pack'),
+                    icon: 'box-archive',
+                    run: () => {
+                        const wb = getContext()?.getExtensionApi?.('workbench');
+                        if (typeof wb?.openPresetPackModal === 'function') {
+                            return wb.openPresetPackModal({ kind: 'search' });
+                        }
+                        globalThis.toastr?.info?.(i18n('Workbench is required to open the Preset Pack manager.'));
+                        return null;
+                    },
                 },
-            },
+            ],
+            hooks: (() => {
+                const wbHooks = createSearchToolsWorkbenchHooks({
+                    DEFAULT_SETTINGS,
+                    getContext,
+                    getSettings,
+                    i18n,
+                    i18nFormat,
+                    normalizeFieldValue,
+                    runSettingsBatch,
+                    syncSharedLorebookForCurrentChat,
+                    onChanged: () => emitter.emit(),
+                    world_info_position,
+                });
+                return {
+                    runPanelProducer: () => Boolean(getSettings().preRequestEnabled),
+                    // the pre-request agent searches even when the tools are not exposed to the main model
+                    isActive: () => Boolean(getSettings().enabled || getSettings().preRequestEnabled),
+                    wasConfiguredAtStartup: () => wasSearchConfiguredAtStartup({ getSettings, getContext }),
+                    backup: wbHooks.backup,
+                    presetPack: wbHooks.presetPack,
+                    aiSlots: [{
+                        id: 'searchAgent',
+                        label: () => i18n('Web Search · Background organizer'),
+                        note: () => i18n('Organizes fetched web snippets or runs pre-request fact-checking'),
+                        connection: { key: 'agentApiPresetName', kind: 'chat' },
+                        preset: { key: 'agentPresetName' },
+                    }],
+                    askSnapshot: () => {
+                        const s = getSettings();
+                        return {
+                            enabled: Boolean(s.enabled),
+                            preRequestEnabled: Boolean(s.preRequestEnabled),
+                            provider: String(s.provider || ''),
+                            lorebookPosition: s.lorebookPosition ?? null,
+                            lorebookDepth: s.lorebookDepth ?? null,
+                        };
+                    },
+                };
+            })(),
             quickTiers: createSearchToolsQuickTiers({
                 getSettings,
                 getContext,
@@ -749,6 +949,7 @@ export function createSearchToolsSettingsUi(deps) {
     }
 
     function destroy() {
+        externalFieldFocuser.clear();
         mounted?.destroy?.();
         mounted = null;
     }

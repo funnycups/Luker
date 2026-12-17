@@ -298,11 +298,19 @@ export class DataPages extends LukerWindow {
     }
 
     destroy() {
+        for (const page of this.stack.sync || []) {
+            this.abortPairAccept(page);
+        }
         this.unsubscribe?.();
         this.offJob?.();
         clearInterval(this.ticker);
         clearTimeout(this.finishTimer);
         this.finishTimer = null;
+    }
+
+    pop() {
+        this.abortPairAccept(this.top);
+        super.pop();
     }
 
     get snap() {
@@ -705,7 +713,7 @@ export class DataPages extends LukerWindow {
             </details>
             ${this.syncCats('pairExist', tp.cats)}
             ${tp.error ? `<div class="dw-err">${esc(tp.error)}</div>` : ''}
-            ${this.foot(`<button class="dw-btn primary big${tp.busy ? ' busy' : ''}" data-act="pair-accept">${tp.busy ? `${ic('sync', 'dw-spin')}${t`Pairing…`}` : `${ic('link')}${t`Pair and sync`}`}</button>`)}`;
+            ${this.foot(`${tp.busy ? `<button class="dw-btn big" data-act="pair-cancel">${t`Cancel`}</button>` : ''}<button class="dw-btn primary big${tp.busy ? ' busy' : ''}" data-act="pair-accept">${tp.busy ? `${ic('sync', 'dw-spin')}${t`Pairing…`}` : `${ic('link')}${t`Pair and sync`}`}</button>`)}`;
     }
 
     viewS3() {
@@ -1172,6 +1180,7 @@ export class DataPages extends LukerWindow {
             case 'copy': return this.copy(el.dataset.text);
             case 'pair-gen': return this.pairGen();
             case 'pair-accept': return this.pairAccept();
+            case 'pair-cancel': return this.pairCancel();
             case 'toggle-quotes':
                 this.top.form.stripQuotes = !this.top.form.stripQuotes;
                 el.classList.toggle('on', this.top.form.stripQuotes);
@@ -1404,8 +1413,23 @@ export class DataPages extends LukerWindow {
         this.root.querySelector('.dw-err')?.scrollIntoView({ block: 'nearest' });
     }
 
+    abortPairAccept(page = this.top) {
+        if (!page?.abort) return;
+        const ctrl = page.abort;
+        page.abort = null;
+        page.busy = false;
+        ctrl.abort();
+    }
+
+    pairCancel() {
+        if (!this.top?.abort) return;
+        this.abortPairAccept(this.top);
+        this.rerender();
+    }
+
     async pairAccept() {
         const tp = this.top;
+        if (tp.busy) return;
         const f = tp.form;
         if (!f.url || !f.peerId) {
             tp.manual = !f.link;
@@ -1414,15 +1438,28 @@ export class DataPages extends LukerWindow {
         if (!tp.cats.size) return this.formError(t`Select at least one item to sync`);
         const me = this.p.currentHandle();
         if (f.handle && f.handle !== me) return this.formError(t`This pairing link is for user "${f.handle}", but you are signed in as "${me}"`);
+        const abort = new AbortController();
+        tp.abort = abort;
         tp.busy = true;
         tp.error = null;
         this.rerender();
         try {
-            const b = await this.p.acceptPair({ ...f, label: f.label.trim() || f.peerId, categories: [...tp.cats] });
+            const b = await this.p.acceptPair({ ...f, label: f.label.trim() || f.peerId, categories: [...tp.cats], signal: abort.signal });
+            if (abort.signal.aborted) return;
+            tp.abort = null;
             this.stack.sync = [{ view: 'list' }];
             this.flash = { tone: 'success', text: f.user ? t`Paired and synced with "${b.label}". The other device's account is saved on this device and can be cleared from the device menu.` : t`Paired and synced with "${b.label}"` };
             this.render();
         } catch (err) {
+            if (abort.signal.aborted || err?.code === 'ABORTED') {
+                if (tp.abort === abort) {
+                    tp.abort = null;
+                    tp.busy = false;
+                    if (this.root.isConnected && this.top === tp) this.rerender();
+                }
+                return;
+            }
+            if (tp.abort === abort) tp.abort = null;
             tp.busy = false;
             if (err.paired) {
                 this.stack.sync = [{ view: 'list' }];

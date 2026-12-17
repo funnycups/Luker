@@ -32,7 +32,8 @@
     border-top: 1px dashed var(--wb-border);
     background: color-mix(in srgb, var(--wb-surface) 45%, var(--wb-surface-2));
 }
-.wbench .wb-api-preset-row .lw-select { width: 100%; }
+.wbench .wb-api-preset-row .lw-select,
+.wbench .wb-api-preset-row .luker-gpselect { width: 100%; }
 
 .wbench .wb-api-aux-details {
     border-top: 1px solid var(--wb-border);

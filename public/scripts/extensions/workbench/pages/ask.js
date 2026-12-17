@@ -502,6 +502,17 @@ export function createAskPage(app) {
                     err.code = preflight.errors[0]?.code || 'preflight_failed';
                     throw err;
                 }
+                if (
+                    typeof app.backups?.createAuto === 'function'
+                    && typeof liveCtx?.getGlobalState === 'function'
+                    && typeof liveCtx?.updateGlobalState === 'function'
+                ) {
+                    try {
+                        await app.backups.createAuto('auto-ask', i18nFormat('Before applying ${0} Q&A fix(es)', selected.length));
+                    } catch (backupErr) {
+                        app.toast?.(i18nFormat('Auto-backup skipped: ${0}', backupErr?.message || backupErr), { warn: true });
+                    }
+                }
                 return await executeAskProposals(selected, { ctx: liveCtx, registry: reg });
             });
 

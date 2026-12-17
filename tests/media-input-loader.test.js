@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
 
-import { loadManagedMediaInput, loadReferenceInputs } from '../src/media-input-loader.js';
+import { loadInlineMediaInput, loadManagedMediaInput, loadReferenceInputs } from '../src/media-input-loader.js';
 import { resolveAspectRatioDimensions } from '../public/scripts/extensions/stable-diffusion/aspect-ratio.js';
 
 const PNG_1X1 = Buffer.from(
@@ -84,6 +84,37 @@ describe('media-input-loader', () => {
         });
         await expect(loadReferenceInputs(directories, [{ imagePath: '/characters/Alice.png', role: 'unknown' }]))
             .rejects.toThrow(/invalid reference role/i);
+    });
+
+    test('loadInlineMediaInput and loadReferenceInputs support inline base64/data URLs, outfit role, and V5 metadata', async () => {
+        const inlineRaw = loadInlineMediaInput(PNG_1X1.toString('base64'));
+        expect(inlineRaw.mimeType).toBe('image/png');
+        expect(Buffer.compare(inlineRaw.buffer, PNG_1X1)).toBe(0);
+
+        const loaded = await loadReferenceInputs(directories, [
+            {
+                image: `data:image/png;base64,${PNG_1X1.toString('base64')}`,
+                role: 'outfit',
+                strength: 3.5,
+                preferSameOutfit: true,
+                informationExtracted: 0.9,
+            },
+        ]);
+        expect(loaded).toHaveLength(1);
+        expect(loaded[0]).toMatchObject({
+            role: 'outfit',
+            strength: 3.5,
+            preferSameOutfit: true,
+            informationExtracted: 0.9,
+            mimeType: 'image/png',
+        });
+
+        expect(() => loadInlineMediaInput('https://evil.example/a.png')).toThrow(/external URL/i);
+        expect(() => loadInlineMediaInput('not-base64!!!')).toThrow(/base64/i);
+        expect(() => loadInlineMediaInput(Buffer.from('hello world').toString('base64'))).toThrow(/supported image format/i);
+        await expect(loadReferenceInputs(directories, [
+            { imagePath: '/characters/Alice.png', image: PNG_1X1.toString('base64'), role: 'character' },
+        ])).rejects.toThrow(/both imagePath and inline/i);
     });
 });
 

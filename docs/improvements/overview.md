@@ -13,6 +13,7 @@ Luker changes how SillyTavern saves data, organizes presets, handles generation 
 | Feature | [Card-bound presets and personas](/improvements/card-bound-presets) | A card carries the generation setup its author recommends |
 | Feature | [Request inspector](/improvements/request-inspector) | See each request's input, output and token usage |
 | Feature | [Preset-associated World Info](/improvements/preset-world-info) | Switching a preset activates its world book |
+| Feature | [Impersonate](/improvements/impersonate) | Isolated tool-based reply drafting with multi-draft picking |
 | Feature | [Skills](/features/skills/) | Long prompts become knowledge packs read on demand |
 | Infrastructure | [Unified generation layer](/improvements/generation-layer) | Every backend shares one request pipeline |
 | Infrastructure | [Performance](/improvements/performance) | Faster startup, loading and daily use |
@@ -69,6 +70,12 @@ See [Card-bound presets and personas](/improvements/card-bound-presets).
 To see what a generation actually sent and how many tokens it used, open the request inspector. It records input, output, duration and token usage for streaming replies, image generation, embeddings and reranking. Token accounting is separate from storage quotas.
 
 See [Request inspector](/improvements/request-inspector).
+
+### Impersonate
+
+Luker runs Impersonate on an isolated Chat Completion request with structured tool output, its own global connection and preset settings, and a multi-draft picker when the model returns multiple candidates.
+
+See [Impersonate](/improvements/impersonate).
 
 ### Skills
 

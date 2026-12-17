@@ -202,6 +202,21 @@ const ZH_CN = {
     'API key not configured': '密钥未配置',
     'Instance URL not configured': '实例地址未配置',
     'Failed to save the settings': '保存设置失败',
+    'Preset pack': '预设包',
+    'Workbench is required to open the Preset Pack manager.': '需要启用工作台才能打开预设包管理器。',
+    'Field "${0}" must be a boolean.': '字段「${0}」必须是布尔值。',
+    'Field "${0}" must be a string.': '字段「${0}」必须是字符串。',
+    'Field "${0}" must be an integer >= ${1}.': '字段「${0}」必须是不少于 ${1} 的整数。',
+    'Invalid search backup section.': '搜索备份数据无效。',
+    'Preset bindings must be an object.': '预设绑定配置必须是对象。',
+    'Provider options must be an object.': '搜索引擎选项必须是对象。',
+    'Search payload exceeds maximum safe nesting depth.': '搜索数据嵌套层级超出安全上限。',
+    'Search settings payload must be an object.': '搜索配置数据必须是对象。',
+    'Unsafe property name detected in search payload.': '搜索数据中检测到不安全的属性名。',
+    'Unsafe search backup data.': '搜索备份数据包含不安全内容。',
+    'Unsupported lorebook injection position.': '不支持的世界书注入位置。',
+    'Unsupported safe search level "${0}".': '不支持的安全搜索等级「${0}」。',
+    'Unsupported search provider "${0}".': '不支持的搜索引擎「${0}」。',
 };
 
 const ZH_TW = {
@@ -403,6 +418,21 @@ const ZH_TW = {
     'API key not configured': '金鑰未設定',
     'Instance URL not configured': '實例網址未設定',
     'Failed to save the settings': '儲存設定失敗',
+    'Preset pack': '預設包',
+    'Workbench is required to open the Preset Pack manager.': '需要啟用工作臺才能開啟預設包管理器。',
+    'Field "${0}" must be a boolean.': '欄位「${0}」必須是布林值。',
+    'Field "${0}" must be a string.': '欄位「${0}」必須是字串。',
+    'Field "${0}" must be an integer >= ${1}.': '欄位「${0}」必須是不少於 ${1} 的整數。',
+    'Invalid search backup section.': '搜尋備份資料無效。',
+    'Preset bindings must be an object.': '預設綁定設定必須是物件。',
+    'Provider options must be an object.': '搜尋引擎選項必須是物件。',
+    'Search payload exceeds maximum safe nesting depth.': '搜尋資料巢狀層級超出安全上限。',
+    'Search settings payload must be an object.': '搜尋設定資料必須是物件。',
+    'Unsafe property name detected in search payload.': '搜尋資料中偵測到不安全的屬性名稱。',
+    'Unsafe search backup data.': '搜尋備份資料包含不安全內容。',
+    'Unsupported lorebook injection position.': '不支援的世界書注入位置。',
+    'Unsupported safe search level "${0}".': '不支援的安全搜尋等級「${0}」。',
+    'Unsupported search provider "${0}".': '不支援的搜尋引擎「${0}」。',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

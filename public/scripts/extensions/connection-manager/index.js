@@ -62,7 +62,7 @@ import {
     buildConnGeminiCacheSummary,
 } from './behavior-summary-models.js';
 import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
-import { createConnectionManagerWorkbenchApi } from './workbench-api.js';
+import { createConnectionManagerWorkbenchApi, serializePublicProfile } from './workbench-api.js';
 
 const MODULE_NAME = 'connection-manager';
 const NONE = '<None>';
@@ -74,48 +74,6 @@ const DEFAULT_SETTINGS = {
     auxiliaryProfile: '',
     auxiliaryPreset: '',
 };
-
-/**
- * 序列化对外暴露的连接配置摘要（覆盖 cc / embed / rerank，绝不暴露明文 API Key、proxy-password 或 secret-id）。
- * @param {ConnectionProfile | Record<string, any>} profile
- * @param {typeof DEFAULT_SETTINGS} [settings]
- */
-function serializePublicProfile(profile, settings = extension_settings.connectionManager) {
-    const selectedId = String(settings?.selectedProfile || '');
-    const auxiliaryName = String(settings?.auxiliaryProfile || '').trim();
-    const id = String(profile?.id || '');
-    const name = String(profile?.name || '').trim();
-    const mode = resolveProfileMode(profile);
-    const api = String(profile?.api || profile?.source || '').trim();
-    const source = String(profile?.source || profile?.api || '').trim();
-    const apiUrl = String(profile?.['api-url'] || profile?.['base-url'] || '').trim();
-    const model = String(profile?.model || '').trim();
-    const hasSecret = Boolean(
-        String(profile?.['secret-id'] || '').trim()
-        || String(profile?.['proxy-password'] || '').trim(),
-    );
-    const isChatMode = mode === 'cc' || mode === 'tc';
-    const isCc = mode === 'cc';
-    return {
-        id,
-        name,
-        mode,
-        api,
-        source,
-        apiUrl,
-        model,
-        hasSecret,
-        isMain: isChatMode && Boolean(id) && id === selectedId,
-        isAuxiliary: isChatMode && Boolean(name) && name === auxiliaryName,
-        plainTextFunctionCalling: isCc ? (parseProfileBoolean(profile?.['function-calling-plain-text']) ?? false) : false,
-        plainTextErrorRetry: isCc ? (parseProfileBoolean(profile?.['function-calling-plain-text-error-retry']) ?? false) : false,
-        plainTextRetryMaxAttempts: isCc ? clampPlainTextRetryAttempts(profile?.['function-calling-plain-text-error-retry-max-attempts']) : 3,
-        rpmLimit: isChatMode ? clampRpmLimit(profile?.['rpm-limit']) : 0,
-        maxRequestRetries: isChatMode ? clampMaxRetries(profile?.['max-request-retries']) : 0,
-        requestTimeout: isChatMode ? clampRequestTimeout(profile?.['request-timeout']) : 0,
-        networkProxy: isCc ? String(profile?.['network-proxy'] || '').trim() : '',
-    };
-}
 
 /**
  * 通知工作台刷新视图（用于顶栏插头与工作台连接状态双向实时同步）。
@@ -582,6 +540,7 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
     }
 
     await refresh();
+    notifyWorkbench();
 
     showUndoToast({
         message: t`Connection profiles deleted.`,
@@ -2377,15 +2336,15 @@ export async function init() {
             auxiliaryProfile: String(cm.auxiliaryProfile || '').trim(),
             auxiliaryPreset: String(cm.auxiliaryPreset || '').trim(),
             profiles: getChatCompletionConnectionProfiles()
-                .map((profile) => serializePublicProfile(profile, cm)),
+                .map((profile) => serializePublicProfile(profile, cm, { resolvedMode: resolveProfileMode(profile), proxyPresets: proxies })),
             embedProfiles: listEmbeddingProfiles()
                 .filter((p) => String(p?.name || '').trim())
                 .sort(sortByName)
-                .map((profile) => serializePublicProfile(profile, cm)),
+                .map((profile) => serializePublicProfile(profile, cm, { resolvedMode: 'embed' })),
             rerankProfiles: listRerankProfiles()
                 .filter((p) => String(p?.name || '').trim())
                 .sort(sortByName)
-                .map((profile) => serializePublicProfile(profile, cm)),
+                .map((profile) => serializePublicProfile(profile, cm, { resolvedMode: 'rerank' })),
         };
     }
 
@@ -2422,6 +2381,14 @@ export async function init() {
                 editingRerankId = targetId;
                 refreshRerankSelect();
             }
+        } else if (targetTab === 'chat' && targetId) {
+            const profilesEl = document.getElementById('connection_profiles');
+            if (profilesEl && getChatCompletionConnectionProfiles().some((p) => p && p.id === targetId)) {
+                const focusTarget = profilesEl.closest?.('.connection_profile_picker')?.querySelector?.('.select2-selection[tabindex]')
+                    || profilesEl;
+                profilesEl.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+                focusTarget.focus?.({ preventScroll: true });
+            }
         }
         return true;
     }
@@ -2449,6 +2416,7 @@ export async function init() {
         refreshEmbedSelect,
         refreshRerankSelect,
         notifyWorkbench,
+        getProxyPresets: () => proxies,
     });
 
     getContext()?.registerExtensionApi?.(MODULE_NAME, {

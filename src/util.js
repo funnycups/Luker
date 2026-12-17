@@ -1631,6 +1631,11 @@ function isTenNet(address) {
     return Boolean(octets && octets[0] === 10);
 }
 
+// IPv4 /30 (2 usable endpoints), /31 (RFC 3021 point-to-point), and /32 (single-host route)
+// represent point-to-point or host-only virtual tunnel links rather than broadcast LAN segments.
+const POINT_TO_POINT_IPV4_MIN_PREFIX = 30;
+const GENERIC_TUNNEL_IFACE_PATTERN = /\b(tun\d*|tap\d*|utun\d*|tunnel)\b/i;
+
 /**
  * Checks whether an interface name identifies a virtual, proxy TUN, container, or overlay adapter.
  * @param {string} iface Interface name
@@ -1638,19 +1643,41 @@ function isTenNet(address) {
  */
 function isVirtualOverlayIface(iface) {
     const ifaceName = String(iface || '');
-    return VIRTUAL_OVERLAY_IFACE_PATTERN.test(ifaceName) || VIRTUAL_OVERLAY_IFACE_SUBSTRING_PATTERN.test(ifaceName);
+    return VIRTUAL_OVERLAY_IFACE_PATTERN.test(ifaceName)
+        || VIRTUAL_OVERLAY_IFACE_SUBSTRING_PATTERN.test(ifaceName)
+        || GENERIC_TUNNEL_IFACE_PATTERN.test(ifaceName);
+}
+
+/**
+ * Checks whether an IPv4 CIDR string represents a point-to-point or host-only
+ * tunnel prefix (`/30`, `/31`, or `/32`).
+ * @param {string | undefined} cidr CIDR notation string
+ * @returns {boolean} True when prefix length is 30..32
+ */
+function isPointToPointIPv4Cidr(cidr) {
+    if (typeof cidr !== 'string' || !cidr) {
+        return false;
+    }
+    try {
+        const [addr, prefixLength] = ipaddr.parseCIDR(cidr);
+        return addr.kind() === 'ipv4' && prefixLength >= POINT_TO_POINT_IPV4_MIN_PREFIX;
+    } catch {
+        return false;
+    }
 }
 
 /**
  * Assigns a selection tier to an interface address pair.
  * @param {string} address IPv4 address
  * @param {string} iface Network interface name
+ * @param {string} [cidr] Optional CIDR notation for the interface address
  * @returns {'lan' | 'private' | 'other' | 'deprioritized'} Candidate tier
  */
-function classifyLanCandidate(address, iface) {
+function classifyLanCandidate(address, iface, cidr = undefined) {
     const ifaceName = String(iface || '');
     if (CELLULAR_WAN_IFACE_PATTERN.test(ifaceName)
         || isVirtualOverlayIface(ifaceName)
+        || isPointToPointIPv4Cidr(cidr)
         || isBenchmarkRange(address)
         || isCgnatRange(address)) {
         return 'deprioritized';
@@ -1720,8 +1747,8 @@ export function getLanAddressCandidates(interfaces = os.networkInterfaces()) {
             if (String(info.address).startsWith('169.254.')) {
                 continue;
             }
-            const tier = classifyLanCandidate(info.address, iface);
             const cidr = deriveCandidateCidr(info);
+            const tier = classifyLanCandidate(info.address, iface, cidr);
             const entry = { address: info.address, iface, tier };
             if (cidr) {
                 entry.cidr = cidr;
@@ -1831,7 +1858,7 @@ export function buildLanUrlCandidateDetails(primaryBaseUrl, cliArgs = {}, interf
             url: url.origin,
             address: pinned,
             iface: matchingIface,
-            tier: classifyLanCandidate(pinned, matchingIface),
+            tier: match?.tier ?? classifyLanCandidate(pinned, matchingIface, match?.cidr),
             autoSelect: true,
         }];
     }

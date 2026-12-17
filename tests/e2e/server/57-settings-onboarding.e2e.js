@@ -8,7 +8,7 @@ import { devices } from '@playwright/test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
-import { awaitMainUI, openUserSettingsDrawer, reloadAndAwait } from '../_lib/page.js';
+import { awaitMainUI, openUserSettingsDrawer, reloadAndAwait, selectUserSettingsCategory } from '../_lib/page.js';
 
 let server;
 
@@ -144,6 +144,7 @@ test.describe.serial('independent settings onboarding prompts', () => {
             });
 
             await openUserSettingsDrawer(page);
+            await selectUserSettingsCategory(page, 'notifications');
             await expect(page.locator('#message_complete_notification')).toBeChecked();
             await expect(page.locator('#message_complete_notification_detail_mode')).toHaveValue('status');
 
@@ -198,6 +199,7 @@ test.describe.serial('independent settings onboarding prompts', () => {
             });
 
             await openUserSettingsDrawer(harmonyPage);
+            await selectUserSettingsCategory(harmonyPage, 'notifications');
             await expect(harmonyPage.locator('#luker_mobile_keep_alive')).toBeChecked();
 
             await reloadAndAwaitStartupOnboardingSettled(harmonyPage);

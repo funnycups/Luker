@@ -4,7 +4,11 @@ import {
     clearBuiltinPresetCache,
     ensureBuiltinPresetLoaded,
 } from '../../public/scripts/lib/builtin-presets.js';
-import { flattenImpersonateWorldInfo } from '../../public/scripts/impersonate-core.js';
+import {
+    IMPERSONATE_REPLY_TOOL_NAME,
+    buildImpersonateTools,
+    flattenImpersonateWorldInfo,
+} from '../../public/scripts/impersonate-core.js';
 import { runIsolatedImpersonate } from '../../public/scripts/impersonate.js';
 
 function makeFetchForPluginOnly(overrides = {}) {
@@ -23,14 +27,33 @@ function makeFetchForPluginOnly(overrides = {}) {
     });
 }
 
+function makeToolResult(replies, assistantText = 'Sure, here is a draft:') {
+    return {
+        assistantText,
+        toolCalls: [
+            {
+                name: IMPERSONATE_REPLY_TOOL_NAME,
+                args: { replies },
+            },
+        ],
+    };
+}
+
 function createHarness(overrides = {}) {
     const textareaHistory = [];
     let currentTextarea = 'existing draft';
     const errors = [];
     const readyEvents = [];
+    const lifecycleOrder = [];
     let epoch = 1;
+    let focusCount = 0;
+    let sendCount = 0;
+    let leaseActive = false;
+    let leaseEnterCount = 0;
+    let leaseExitCount = 0;
     const generateTaskCalls = [];
     const generateTaskStreamCalls = [];
+    const pickerCalls = [];
 
     const context = {
         chat: [
@@ -62,18 +85,13 @@ function createHarness(overrides = {}) {
         ],
         generateTask: async (opts) => {
             generateTaskCalls.push(opts);
-            return { assistantText: 'Traveler: I step closer to the pier.' };
+            return makeToolResult([
+                { label: 'Direct', text: 'Traveler: I step closer to the pier.' },
+            ]);
         },
         generateTaskStream: (opts) => {
             generateTaskStreamCalls.push(opts);
-            return {
-                stream: (async function* () {
-                    yield { type: 'reasoning', delta: 'internal thinking should never show' };
-                    yield { type: 'text', delta: 'I step ' };
-                    yield { type: 'text', delta: 'closer.' };
-                })(),
-                result: Promise.resolve({ assistantText: 'I step closer.' }),
-            };
+            throw new Error('generateTaskStream should not be called by tool-based impersonate');
         },
         ...(overrides.context || {}),
     };
@@ -85,16 +103,6 @@ function createHarness(overrides = {}) {
         openai_max_tokens: 1024,
         stream_openai: false,
         ...(overrides.oaiSettings || {}),
-    };
-
-    const openAiRuntime = {
-        oai_settings: oaiSettings,
-        openai_settings: [
-            { openai_max_context: 64000, openai_max_tokens: 1024, stream_openai: false },
-            { openai_max_context: 64000, openai_max_tokens: 1024, stream_openai: true },
-        ],
-        openai_setting_names: { Default: 0, StreamPreset: 1 },
-        ...(overrides.openAiRuntime || {}),
     };
 
     const powerUser = {
@@ -116,7 +124,6 @@ function createHarness(overrides = {}) {
         getChatTransitionEpoch: () => epoch,
         mainApi: overrides.mainApi ?? 'openai',
         oaiSettings,
-        openAiRuntime,
         powerUser,
         cleanUpMessage: ({ getMessage }) => String(getMessage || '').replace(/^Traveler:\s*/, '').trim(),
         getStoppingStrings: () => ['\nSeraphina:'],
@@ -132,11 +139,41 @@ function createHarness(overrides = {}) {
         setTextareaValue: (val) => {
             currentTextarea = val;
             textareaHistory.push(val);
+            lifecycleOrder.push(`textarea:${val}`);
+        },
+        focusTextarea: () => {
+            focusCount += 1;
+            lifecycleOrder.push('focus');
         },
         emitImpersonateReady: async (text) => {
             readyEvents.push(text);
+            lifecycleOrder.push(`ready:${text}`);
         },
-        resolveModelCapabilities: overrides.resolveModelCapabilities,
+        runInGenerationLease: async (fn) => {
+            leaseEnterCount += 1;
+            leaseActive = true;
+            lifecycleOrder.push('lease:enter');
+            try {
+                return await fn();
+            } finally {
+                leaseActive = false;
+                leaseExitCount += 1;
+                lifecycleOrder.push('lease:exit');
+            }
+        },
+        canSendImmediately: overrides.canSendImmediately ?? (() => true),
+        sendMessage: async () => {
+            sendCount += 1;
+            lifecycleOrder.push(`send:leaseActive=${leaseActive}`);
+        },
+        pickCandidate: async (pickerArgs) => {
+            pickerCalls.push({ ...pickerArgs, leaseActiveAtOpen: leaseActive });
+            lifecycleOrder.push(`picker:leaseActive=${leaseActive}`);
+            if (typeof overrides.pickCandidate === 'function') {
+                return await overrides.pickCandidate(pickerArgs);
+            }
+            return { action: 'fill', text: pickerArgs.candidates[0].text };
+        },
         fetchImpl: overrides.fetchImpl ?? makeFetchForPluginOnly(),
     };
 
@@ -147,8 +184,15 @@ function createHarness(overrides = {}) {
         getTextarea: () => currentTextarea,
         errors,
         readyEvents,
+        lifecycleOrder,
+        getFocusCount: () => focusCount,
+        getSendCount: () => sendCount,
+        getLeaseEnterCount: () => leaseEnterCount,
+        getLeaseExitCount: () => leaseExitCount,
+        isLeaseActive: () => leaseActive,
         generateTaskCalls,
         generateTaskStreamCalls,
+        pickerCalls,
         bumpEpoch: () => { epoch += 1; },
     };
 }
@@ -158,13 +202,15 @@ describe('runIsolatedImpersonate', () => {
         clearBuiltinPresetCache();
     });
 
-    test('runs non-streaming built-in plugin-only task, cleans output, writes textarea, and emits IMPERSONATE_READY', async () => {
+    test('dispatches tool-based generateTask, ignores prose preamble, fills single reply directly without picker, and emits IMPERSONATE_READY', async () => {
         const h = createHarness({ quietPrompt: 'Check the lantern carefully.' });
         const result = await runIsolatedImpersonate(h.args);
 
         expect(h.errors).toEqual([]);
         expect(h.generateTaskStreamCalls).toHaveLength(0);
         expect(h.generateTaskCalls).toHaveLength(1);
+        expect(h.pickerCalls).toHaveLength(0);
+
         const call = h.generateTaskCalls[0];
         expect(call.llmPresetName).toBe(BUILTIN_PRESET_REFS.pluginOnly);
         expect(call.apiPresetName).toBe('');
@@ -172,39 +218,204 @@ describe('runIsolatedImpersonate', () => {
         expect(call.worldInfoType).toBe('impersonate');
         expect(call.includeCharacterCard).toBe(true);
         expect(call.postActivationHook).toBe(flattenImpersonateWorldInfo);
+        expect(call.tools).toEqual(buildImpersonateTools());
+        expect(call.toolChoice).toBe('auto');
+        expect(call.functionCallMode).toBe('auto');
+        expect(call.functionCallOptions).toEqual({
+            protocolStyle: 'json_schema',
+            requiredFunctionName: IMPERSONATE_REPLY_TOOL_NAME,
+        });
         expect(call.taskMessages).toHaveLength(2);
         expect(call.taskMessages[0].role).toBe('system');
         expect(call.taskMessages[0].substituteMacros).toBe(false);
         expect(call.taskMessages[1].content).toContain('[Seraphina]: The lantern flickers near the pier.');
         expect(call.taskMessages[1].content).toContain('<direction>\nCheck the lantern carefully.\n</direction>');
+        expect(call.taskMessages[1].content).toContain(IMPERSONATE_REPLY_TOOL_NAME);
+
         expect(result).toBe('I step closer to the pier.');
         expect(h.getTextarea()).toBe('I step closer to the pier.');
         expect(h.readyEvents).toEqual(['I step closer to the pier.']);
+        expect(h.getSendCount()).toBe(0);
     });
 
-    test('streams text deltas while ignoring reasoning deltas when preset & model support streaming', async () => {
+    test('skips picker when duplicate and empty replies collapse to a single unique candidate', async () => {
         const h = createHarness({
-            impersonate: { llm_preset: 'StreamPreset' },
-            resolveModelCapabilities: () => ({ streaming: true }),
+            context: {
+                generateTask: async () => makeToolResult([
+                    { label: 'Blank', text: 'Traveler:   ' },
+                    { label: '', text: 'Traveler: Hold steady.' },
+                    { label: 'Calm', text: 'Hold steady.' },
+                ]),
+            },
         });
 
         const result = await runIsolatedImpersonate(h.args);
 
         expect(h.errors).toEqual([]);
-        expect(h.generateTaskCalls).toHaveLength(0);
-        expect(h.generateTaskStreamCalls).toHaveLength(1);
-        expect(h.textareaHistory[0]).toBe('I step');
-        expect(h.textareaHistory.some(val => val.includes('internal thinking'))).toBe(false);
-        expect(h.textareaHistory).toContain('I step');
-        expect(h.getTextarea()).toBe('I step closer.');
-        expect(result).toBe('I step closer.');
-        expect(h.readyEvents).toEqual(['I step closer.']);
+        expect(h.pickerCalls).toHaveLength(0);
+        expect(result).toBe('Hold steady.');
+        expect(h.getTextarea()).toBe('Hold steady.');
+        expect(h.readyEvents).toEqual(['Hold steady.']);
     });
 
-    test('uses non-streaming generateTask when model capability reports streaming: false even if preset has stream_openai: true', async () => {
+    test('exits generation lease before opening picker for 2+ candidates, forwards signal, and handles Fill input', async () => {
+        const abortController = new AbortController();
+        const h = createHarness({
+            signal: abortController.signal,
+            context: {
+                generateTask: async () => makeToolResult([
+                    { label: 'Cautious', text: 'Traveler: Stay back from the lantern.' },
+                    { label: 'Direct', text: 'Traveler: Hand me that lantern.' },
+                ]),
+            },
+            pickCandidate: async (pickerArgs) => ({ action: 'fill', text: pickerArgs.candidates[1].text }),
+        });
+
+        const result = await runIsolatedImpersonate(h.args);
+
+        expect(h.errors).toEqual([]);
+        expect(h.getLeaseEnterCount()).toBe(1);
+        expect(h.getLeaseExitCount()).toBe(1);
+        expect(h.isLeaseActive()).toBe(false);
+        expect(h.pickerCalls).toHaveLength(1);
+        expect(h.pickerCalls[0].leaseActiveAtOpen).toBe(false);
+        expect(h.pickerCalls[0].signal).toBe(abortController.signal);
+        expect(h.pickerCalls[0].allowSend).toBe(true);
+        expect(h.pickerCalls[0].candidates).toEqual([
+            { label: 'Cautious', text: 'Stay back from the lantern.' },
+            { label: 'Direct', text: 'Hand me that lantern.' },
+        ]);
+        expect(h.lifecycleOrder).toEqual([
+            'lease:enter',
+            'lease:exit',
+            'picker:leaseActive=false',
+            'textarea:Hand me that lantern.',
+            'ready:Hand me that lantern.',
+            'focus',
+        ]);
+        expect(result).toBe('Hand me that lantern.');
+        expect(h.getFocusCount()).toBe(1);
+        expect(h.getSendCount()).toBe(0);
+    });
+
+    test('handles Fill & send outside the finished generation lease by filling textarea, awaiting IMPERSONATE_READY, then invoking sendMessage', async () => {
+        const h = createHarness({
+            context: {
+                generateTask: async () => makeToolResult([
+                    { label: 'Gentle', text: 'Traveler: Take your time.' },
+                    { label: 'Firm', text: 'Traveler: Answer me now.' },
+                ]),
+            },
+            pickCandidate: async (pickerArgs) => ({ action: 'send', text: pickerArgs.candidates[0].text }),
+        });
+
+        const result = await runIsolatedImpersonate(h.args);
+
+        expect(h.errors).toEqual([]);
+        expect(h.lifecycleOrder).toEqual([
+            'lease:enter',
+            'lease:exit',
+            'picker:leaseActive=false',
+            'textarea:Take your time.',
+            'ready:Take your time.',
+            'send:leaseActive=false',
+        ]);
+        expect(result).toBe('Take your time.');
+        expect(h.getSendCount()).toBe(1);
+        expect(h.getFocusCount()).toBe(0);
+    });
+
+    test('preserves existing textarea when picker is cancelled or chat switches while picker is open', async () => {
+        const cancelled = createHarness({
+            context: {
+                generateTask: async () => makeToolResult([
+                    { label: 'A', text: 'Draft one.' },
+                    { label: 'B', text: 'Draft two.' },
+                ]),
+            },
+            pickCandidate: async () => ({ action: 'cancel' }),
+        });
+
+        expect(await runIsolatedImpersonate(cancelled.args)).toBe('');
+        expect(cancelled.getTextarea()).toBe('existing draft');
+        expect(cancelled.readyEvents).toEqual([]);
+        expect(cancelled.getSendCount()).toBe(0);
+
+        let bump;
+        const staleWhilePicking = createHarness({
+            context: {
+                generateTask: async () => makeToolResult([
+                    { label: 'A', text: 'Draft one.' },
+                    { label: 'B', text: 'Draft two.' },
+                ]),
+            },
+            pickCandidate: async () => {
+                bump();
+                return { action: 'send', text: 'Draft one.' };
+            },
+        });
+        bump = staleWhilePicking.bumpEpoch;
+
+        expect(await runIsolatedImpersonate(staleWhilePicking.args)).toBe('');
+        expect(staleWhilePicking.getTextarea()).toBe('existing draft');
+        expect(staleWhilePicking.readyEvents).toEqual([]);
+        expect(staleWhilePicking.getSendCount()).toBe(0);
+    });
+
+    test('propagates allowSend: false during active chat-input slash commands and blocks sending', async () => {
+        const h = createHarness({
+            canSendImmediately: () => false,
+            context: {
+                generateTask: async () => makeToolResult([
+                    { label: 'A', text: 'Option A.' },
+                    { label: 'B', text: 'Option B.' },
+                ]),
+            },
+            pickCandidate: async (pickerArgs) => ({ action: 'send', text: pickerArgs.candidates[0].text }),
+        });
+
+        const result = await runIsolatedImpersonate(h.args);
+
+        expect(h.pickerCalls[0].allowSend).toBe(false);
+        expect(result).toBe('Option A.');
+        expect(h.getTextarea()).toBe('Option A.');
+        expect(h.getSendCount()).toBe(0);
+        expect(h.getFocusCount()).toBe(1);
+    });
+
+    test('fails fast without retry or assistantText fallback when model omits tool call or returns empty replies', async () => {
+        const plainTextOnly = createHarness({
+            context: {
+                generateTask: async (opts) => {
+                    plainTextOnly.generateTaskCalls.push(opts);
+                    return { assistantText: 'Plain text that must never leak into textarea.', toolCalls: [] };
+                },
+            },
+        });
+
+        expect(await runIsolatedImpersonate(plainTextOnly.args)).toBe('');
+        expect(plainTextOnly.generateTaskCalls).toHaveLength(1);
+        expect(plainTextOnly.errors).toHaveLength(1);
+        expect(plainTextOnly.errors[0]).toMatch(/reply tool/i);
+        expect(plainTextOnly.getTextarea()).toBe('existing draft');
+        expect(plainTextOnly.readyEvents).toEqual([]);
+
+        const emptyReplies = createHarness({
+            context: {
+                generateTask: async () => makeToolResult([{ label: 'Blank', text: '   ' }]),
+            },
+        });
+
+        expect(await runIsolatedImpersonate(emptyReplies.args)).toBe('');
+        expect(emptyReplies.errors).toHaveLength(1);
+        expect(emptyReplies.errors[0]).toMatch(/no usable replies/i);
+        expect(emptyReplies.getTextarea()).toBe('existing draft');
+        expect(emptyReplies.readyEvents).toEqual([]);
+    });
+
+    test('always dispatches via generateTask even when resolved preset has stream_openai: true', async () => {
         const h = createHarness({
             impersonate: { llm_preset: 'StreamPreset' },
-            resolveModelCapabilities: () => ({ streaming: false }),
         });
 
         const result = await runIsolatedImpersonate(h.args);
@@ -228,7 +439,7 @@ describe('runIsolatedImpersonate', () => {
             impersonate: { prompt: 'Reply as {{user}} to {{char}} only.' },
             powerUser: { persona_description: 'Harbor watchman.' },
             context: {
-                characterId: 2, // stale/peeked muted member must NOT leak via includeCharacterCard
+                characterId: 2,
                 groupId: 'grp-1',
                 name2: '',
                 groups: [{
@@ -294,23 +505,14 @@ describe('runIsolatedImpersonate', () => {
         expect(llmFail.readyEvents).toEqual([]);
     });
 
-    test('preserves partial streamed text on user abort without error toast or IMPERSONATE_READY', async () => {
+    test('preserves existing textarea on user abort without error toast or IMPERSONATE_READY', async () => {
         const abortController = new AbortController();
         const h = createHarness({
-            impersonate: { llm_preset: 'StreamPreset' },
             signal: abortController.signal,
-            resolveModelCapabilities: () => ({ streaming: true }),
             context: {
-                generateTaskStream: () => {
-                    const abortErr = Object.assign(new Error('request aborted'), { name: 'AbortError', code: 'aborted' });
-                    return {
-                        stream: (async function* () {
-                            yield { type: 'text', delta: 'Partial reply' };
-                            abortController.abort();
-                            throw abortErr;
-                        })(),
-                        result: Promise.reject(abortErr),
-                    };
+                generateTask: async () => {
+                    abortController.abort();
+                    throw Object.assign(new Error('request aborted'), { name: 'AbortError', code: 'aborted' });
                 },
             },
         });
@@ -318,7 +520,7 @@ describe('runIsolatedImpersonate', () => {
         const res = await runIsolatedImpersonate(h.args);
 
         expect(res).toBe('');
-        expect(h.getTextarea()).toBe('Partial reply');
+        expect(h.getTextarea()).toBe('existing draft');
         expect(h.errors).toEqual([]);
         expect(h.readyEvents).toEqual([]);
     });
@@ -329,7 +531,7 @@ describe('runIsolatedImpersonate', () => {
             context: {
                 generateTask: async () => {
                     bump();
-                    return { assistantText: 'Should not land in new chat' };
+                    return makeToolResult([{ text: 'Should not land in new chat' }]);
                 },
             },
         });
@@ -352,30 +554,6 @@ describe('runIsolatedImpersonate', () => {
         expect(await ensureBuiltinPresetLoaded(BUILTIN_PRESET_REFS.pluginOnly, { fetchImpl: fetchMock })).toBeTruthy();
     });
 
-    test('streaming error before first delta preserves existing textarea draft', async () => {
-        const h = createHarness({
-            impersonate: { llm_preset: 'StreamPreset' },
-            resolveModelCapabilities: () => ({ streaming: true }),
-            context: {
-                generateTaskStream: () => {
-                    const err = new Error('stream handshake failed');
-                    return {
-                        stream: (async function* () {
-                            throw err;
-                        })(),
-                        result: Promise.reject(err),
-                    };
-                },
-            },
-        });
-
-        await runIsolatedImpersonate(h.args);
-
-        expect(h.errors[0]).toContain('stream handshake failed');
-        expect(h.getTextarea()).toBe('existing draft');
-        expect(h.readyEvents).toEqual([]);
-    });
-
     test('pre-resolves runtimeWorldInfo once for budget overhead and forwards it to generateTask', async () => {
         const largeCorePacket = 'CORE_PACKET '.repeat(30);
         const resolveWorldInfoForMessages = jest.fn(async (_msgs, opts) => {
@@ -393,21 +571,6 @@ describe('runIsolatedImpersonate', () => {
 
         const h = createHarness({
             impersonate: { llm_preset: 'StreamPreset' },
-            resolveModelCapabilities: () => ({ streaming: false }),
-            openAiRuntime: {
-                oai_settings: {
-                    chat_completion_source: 'openai',
-                    openai_max_context: 1000,
-                    openai_max_tokens: 100,
-                    stream_openai: false,
-                },
-                openai_settings: [{
-                    openai_max_context: 600,
-                    openai_max_tokens: 100,
-                    stream_openai: false,
-                }],
-                openai_setting_names: { StreamPreset: 0 },
-            },
             context: {
                 resolveWorldInfoForMessages,
                 getPresetManager: () => ({
@@ -429,7 +592,6 @@ describe('runIsolatedImpersonate', () => {
                 ],
             },
         });
-        // Token counter = text.length so 500 budget minus ~400 overhead leaves room only for NEWEST_FLOOR.
         h.args.getTokenCountAsync = async (text) => String(text || '').length;
 
         await runIsolatedImpersonate(h.args);

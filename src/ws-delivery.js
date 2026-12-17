@@ -91,8 +91,23 @@ function eventToFrame(requestId, entry, job = null) {
     return null;
 }
 
-export function createDeliveryServer({ httpServer, verifyTicket, path = '/api/ws-delivery' }) {
+export function createDeliveryServer({
+    httpServer,
+    verifyTicket,
+    path = '/api/ws-delivery',
+    onKernelSocketShutdown = null,
+}) {
     const wss = new WebSocketServer({ noServer: true });
+
+    function handleTransportError(err) {
+        if (err?.code === 'ENOTCONN' && typeof onKernelSocketShutdown === 'function') {
+            Promise.resolve()
+                .then(() => onKernelSocketShutdown(err))
+                .catch((recoveryErr) => {
+                    console.error('[ws-delivery] kernel socket shutdown recovery failed:', recoveryErr);
+                });
+        }
+    }
 
     // Per-(user_handle, request_id) → { ws, unsub }. Enforces at most one
     // live server-side subscription per (user, job) tuple across ALL of that
@@ -138,6 +153,7 @@ export function createDeliveryServer({ httpServer, verifyTicket, path = '/api/ws
         // teardown proceed normally.
         socket.on('error', (err) => {
             console.warn('[ws-delivery] upgrade socket error:', err?.code || err?.message || err);
+            handleTransportError(err);
         });
         let userInfo;
         try { userInfo = verifyTicket(extractTicket(req)); } catch (err) {
@@ -171,6 +187,7 @@ export function createDeliveryServer({ httpServer, verifyTicket, path = '/api/ws
         // the uncaughtException path in server-main.js.
         ws.on('error', (err) => {
             console.warn('[ws-delivery] ws error for user', ws.userHandle, err?.code || err?.message || err);
+            handleTransportError(err);
         });
         ws.on('message', (raw) => {
             let msg;

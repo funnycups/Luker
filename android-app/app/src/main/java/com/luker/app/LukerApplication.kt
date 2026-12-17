@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Process
 import android.util.Log
 import android.webkit.WebView
+import androidx.annotation.VisibleForTesting
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.File
@@ -20,6 +21,9 @@ import java.util.Locale
 class LukerApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        if (isRestartProcessOverride ?: LukerRestartActivity.isRestartProcess(this)) {
+            return
+        }
         installUncaughtExceptionHandler()
         enableWebViewDebugging()
         initDebugRecording()
@@ -144,5 +148,8 @@ class LukerApplication : Application() {
     companion object {
         private const val TAG = "LukerApplication"
         const val JVM_CRASH_FILE_NAME = "luker-last-jvm-crash.txt"
+
+        @VisibleForTesting
+        internal var isRestartProcessOverride: Boolean? = null
     }
 }

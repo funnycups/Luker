@@ -39,7 +39,11 @@ export async function readCodeEditorText(root, { timeout = 15_000 } = {}) {
  */
 export async function replaceCodeEditorText(page, root, text, { timeout = 15_000 } = {}) {
     const content = await waitForCodeEditor(root, { timeout });
-    await content.click();
+    // Click the visible `.cm-scroller` viewport rather than `.cm-content`: a long
+    // document scrolled to the bottom gives `.cm-content` a negative-top 40kpx box,
+    // causing Playwright hit-testing inside nested scroll containers to miss.
+    await root.locator('.cm-editor .cm-scroller').first().click();
+    await expect(content).toBeFocused({ timeout });
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.press('Backspace');
     const next = String(text ?? '');

@@ -333,7 +333,7 @@ describe('NovelAI V4/V4.5 director references, vibe caching, and char_captions',
         ]);
     });
 
-    test('buildNovelGenerationPayload switches action="img2img" for role="source" and rejects unsupported character refs on V3 or >4 refs', async () => {
+    test('buildNovelGenerationPayload switches action="img2img" for role="source" and rejects unsupported character refs on V3 or >16 refs', async () => {
         const srcBuf = await makeSolidPngBuffer(128, 128);
         fs.writeFileSync(path.join(directories.userImages, 'draft.png'), srcBuf);
 
@@ -364,18 +364,18 @@ describe('NovelAI V4/V4.5 director references, vibe caching, and char_captions',
             fetchFn: fetch,
             key: 'nai-test-token',
             imageBaseUrl: upstreamUrl,
-        })).rejects.toThrow(/does not support character references/i);
+        })).rejects.toThrow(/does not support character or precise references/i);
 
         await expect(buildNovelGenerationPayload({
             directories,
             body: {
                 model: 'nai-diffusion-4-5-full',
                 prompt: 'group photo',
-                references: Array.from({ length: 5 }, () => ({ imagePath: '/user/images/draft.png', role: 'character' })),
+                references: Array.from({ length: 17 }, () => ({ imagePath: '/user/images/draft.png', role: 'character' })),
             },
             fetchFn: fetch,
             key: 'nai-test-token',
             imageBaseUrl: upstreamUrl,
-        })).rejects.toThrow(/at most 4 character references/i);
+        })).rejects.toThrow(/at most 16 character\/precise references/i);
     });
 });

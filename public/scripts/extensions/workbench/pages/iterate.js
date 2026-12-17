@@ -178,6 +178,7 @@ export function createIteratePage(app) {
     const detachDiffOverlay = attachZoomOverlay(previewPane, { namespace: '.workbench_iteration_diff', i18n });
 
     let ws = '';
+    let pinnedWs = '';
     let scope = 'character';
     let userPickedScope = false;
     let scopesByTarget = {};
@@ -220,7 +221,7 @@ export function createIteratePage(app) {
     }
 
     function restoreSessionDrafts(owner) {
-        const target = targetById(owner.ws);
+        const target = registeredTargetById(owner.ws) || targetById(owner.ws);
         if (!target) return;
         const restored = [];
         for (const [index, turn] of owner.turns.entries()) {
@@ -264,10 +265,19 @@ export function createIteratePage(app) {
     const hasNativeContext = () => typeof globalThis.Luker?.getContext === 'function' || Boolean(globalThis.lukerContext);
     const isSimpleMode = () => app.uiMode?.() === 'simple';
     const effectiveReviewChanges = () => (isSimpleMode() ? true : app.settings().reviewChanges !== false);
-    const getTargets = () => app.iterateTargets?.() || [];
-    const getAllTargets = () => app.iterateTargets?.({ enabledOnly: false }) || getTargets();
+    const getEnabledTargets = () => app.iterateTargets?.() || [];
+    const getAllTargets = () => app.allIterateTargets?.() || app.iterateTargets?.({ enabledOnly: false }) || getEnabledTargets();
+    const isTargetEnabledByDefault = (id) => getEnabledTargets().some(t => t.id === id);
+    const registeredTargetById = (id) => (id ? getAllTargets().find(t => t.id === id) || null : null);
+    const getTargets = () => {
+        const enabled = getEnabledTargets();
+        if (!pinnedWs || enabled.some(t => t.id === pinnedWs)) return enabled;
+        const pinned = registeredTargetById(pinnedWs);
+        return pinned ? [...enabled, pinned] : enabled;
+    };
+    const isTargetEnabledOverride = (t) => Boolean(t && pinnedWs && t.id === pinnedWs);
     const targetById = (id) => (id ? getTargets().find(t => t.id === id) || null : null);
-    const targetTone = (id) => getAllTargets().find(t => t.id === id)?.tone || id || 'other';
+    const targetTone = (id) => registeredTargetById(id)?.tone || id || 'other';
     const selectDefaultTarget = () => targetById(ws) || getTargets()[0] || null;
     const targetLabel = (t) => (typeof t?.label === 'function' ? t.label() : String(t?.label || t?.id || ''));
     const targetName = (id = ws) => {
@@ -378,7 +388,7 @@ export function createIteratePage(app) {
     const disabled = () => {
         const t = selectDefaultTarget();
         if (!t) return true;
-        if (typeof t.isEnabled === 'function') {
+        if (!isTargetEnabledOverride(t) && typeof t.isEnabled === 'function') {
             try { if (!t.isEnabled(getCtx())) return true; } catch { return true; }
         }
         return Boolean(scopesByTarget?.[ws]?.disabled);
@@ -623,12 +633,26 @@ export function createIteratePage(app) {
             return;
         }
         session = loaded;
-        if (loaded.ws && targetById(loaded.ws)) ws = loaded.ws;
+        let pinnedChanged = false;
+        if (loaded.ws) {
+            const sessTarget = registeredTargetById(loaded.ws);
+            if (sessTarget) {
+                const nextPinned = isTargetEnabledByDefault(sessTarget.id) ? '' : sessTarget.id;
+                if (nextPinned !== pinnedWs) {
+                    pinnedWs = nextPinned;
+                    pinnedChanged = true;
+                }
+                ws = sessTarget.id;
+            } else if (targetById(loaded.ws)) {
+                ws = loaded.ws;
+            }
+        }
         if (loaded.scope) {
             scope = loaded.scope;
             userPickedScope = true;
         }
         sessOpen = false;
+        if (pinnedChanged) await refreshScopes();
         paintAll();
     }
 
@@ -820,6 +844,7 @@ export function createIteratePage(app) {
                     void reviews.complete();
                     selectionVersion++;
                     const prevTarget = targetById(ws);
+                    if (pinnedWs && v !== pinnedWs) pinnedWs = '';
                     ws = v;
                     userPickedScope = false;
                     session = null;
@@ -2210,7 +2235,7 @@ export function createIteratePage(app) {
         const ctx = getCtx();
         const out = {};
         for (const t of getTargets()) {
-            if (typeof t.isEnabled === 'function') {
+            if (!isTargetEnabledOverride(t) && typeof t.isEnabled === 'function') {
                 try {
                     if (!t.isEnabled(ctx)) {
                         out[t.id] = { disabled: true };
@@ -2266,8 +2291,27 @@ export function createIteratePage(app) {
                 app.toast(i18n('The iteration target changed before the editor opened. Select the intended target and retry.'), { error: true });
                 paintAll();
             };
+            const reqWs = o.ws ? String(o.ws) : '';
+            const reqTarget = reqWs ? registeredTargetById(reqWs) : null;
+            if (reqWs && !reqTarget) {
+                if (!ws) {
+                    const fallback = getTargets();
+                    if (fallback.length) ws = fallback[0].id;
+                }
+                endTransition();
+                app.toast(i18nFormat('Module "${0}" is not registered.', reqWs), { error: true });
+                if (typeof o.onCancelWithoutApply === 'function') {
+                    try { await o.onCancelWithoutApply(); } catch { /* ignore */ }
+                }
+                await refreshScopes();
+                paintAll({ scroll: 'preserve' });
+                return undefined;
+            }
             const seed = typeof o.seedPrompt === 'string' ? o.seedPrompt.trim() : '';
             try {
+                if (reqTarget) {
+                    pinnedWs = isTargetEnabledByDefault(reqTarget.id) ? '' : reqTarget.id;
+                }
                 const targets = getTargets();
                 if (!ws && targets.length) ws = targets[0].id;
                 pendingLaunch = o.launch && typeof o.launch === 'object' ? o.launch : null;
@@ -2296,6 +2340,12 @@ export function createIteratePage(app) {
                     const s = store ? await store.get(o.sessionId, sOpts) : null;
                     if (version !== selectionVersion) return launchCompletion?.promise;
                     if (s) {
+                        if (s.ws) {
+                            const sTarget = registeredTargetById(s.ws);
+                            if (sTarget) {
+                                pinnedWs = isTargetEnabledByDefault(sTarget.id) ? '' : sTarget.id;
+                            }
+                        }
                         try {
                             restoreSessionDrafts(s);
                         } catch (err) {
@@ -2304,14 +2354,14 @@ export function createIteratePage(app) {
                             return;
                         }
                         session = s;
-                        if (s.ws) ws = s.ws;
+                        if (s.ws && registeredTargetById(s.ws)) ws = s.ws;
                         if (s.scope) {
                             scope = s.scope;
                             userPickedScope = true;
                         }
                     }
-                } else if (o.ws && o.ws !== ws) {
-                    ws = o.ws;
+                } else if (reqTarget && reqTarget.id !== ws) {
+                    ws = reqTarget.id;
                     session = null;
                     if (o.scope) {
                         scope = o.scope;
@@ -2319,7 +2369,7 @@ export function createIteratePage(app) {
                     } else {
                         userPickedScope = false;
                     }
-                } else if (o.ws) {
+                } else if (reqTarget) {
                     session = null;
                     if (o.scope) {
                         scope = o.scope;
@@ -2431,6 +2481,9 @@ export function createIteratePage(app) {
             });
         },
         onRegistryUpdate() {
+            if (pinnedWs && (!registeredTargetById(pinnedWs) || isTargetEnabledByDefault(pinnedWs))) {
+                pinnedWs = '';
+            }
             if (!isVisible()) {
                 loadedSessionsScopeKey = '';
                 return;

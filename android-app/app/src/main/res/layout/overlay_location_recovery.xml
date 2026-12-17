@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 FunnyCups (https://github.com/funnycups) -->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/locationRecoveryOverlay"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0F1117"
+    android:clickable="true"
+    android:clipToPadding="false"
+    android:fillViewport="true"
+    android:focusable="true"
+    android:visibility="gone">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="vertical"
+        android:padding="24dp">
+
+        <TextView
+            android:id="@+id/recoveryTitleText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/data_location_recovery_title"
+            android:textColor="#FFFFFF"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/recoveryMessageText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:lineSpacingMultiplier="1.3"
+            android:textColor="#D0D6E6"
+            android:textSize="14.5sp" />
+
+        <TextView
+            android:id="@+id/recoveryDetailText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_location_path_box"
+            android:lineSpacingMultiplier="1.25"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="10dp"
+            android:textColor="#AEB7CC"
+            android:textSize="12.5sp"
+            android:typeface="monospace"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/recoveryGrantPermissionButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:minHeight="48dp"
+            android:text="@string/data_location_recovery_grant_permission"
+            android:textColor="@color/btn_location_primary_text"
+            android:visibility="gone"
+            app:backgroundTint="@color/btn_location_primary_bg" />
+
+        <Button
+            android:id="@+id/recoveryRetryButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minHeight="48dp"
+            android:text="@string/data_location_recovery_retry"
+            android:textColor="@color/btn_location_primary_text"
+            android:visibility="gone"
+            app:backgroundTint="@color/btn_location_primary_bg" />
+
+        <Button
+            android:id="@+id/recoveryChooseAnotherButton"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minHeight="48dp"
+            android:text="@string/data_location_recovery_choose_another"
+            android:textColor="#E6EAF5"
+            app:backgroundTint="#1E2331"
+            app:strokeColor="#3A435C" />
+
+        <Button
+            android:id="@+id/recoveryKeepPreviousButton"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minHeight="48dp"
+            android:text="@string/data_location_recovery_keep_previous"
+            android:textColor="#E6EAF5"
+            android:visibility="gone"
+            app:backgroundTint="#1E2331"
+            app:strokeColor="#3A435C" />
+
+        <Button
+            android:id="@+id/recoveryQuitButton"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minHeight="48dp"
+            android:text="@string/data_location_recovery_quit"
+            android:textColor="#FFB4B4"
+            app:backgroundTint="#25171C"
+            app:strokeColor="#5A2F37" />
+    </LinearLayout>
+</ScrollView>

@@ -11,7 +11,7 @@ import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
+import { awaitMainUI, selectCharacterByName, selectUserSettingsCategory } from '../_lib/page.js';
 
 let server, mock;
 
@@ -51,6 +51,7 @@ test.describe('empty-input send with continue_on_send enabled', () => {
                 return el && !el.classList.contains('closedDrawer');
             }, { timeout: 5_000 });
         }
+        await selectUserSettingsCategory(page, 'chat');
         const continueOnSend = page.locator('#continue_on_send');
         await continueOnSend.check();
         await expect(continueOnSend).toBeChecked();

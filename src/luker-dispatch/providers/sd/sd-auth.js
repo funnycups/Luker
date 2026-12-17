@@ -76,6 +76,9 @@ export function formatReferenceCaption(ref) {
     if (ref?.role === 'style') {
         return label ? `[Style reference: ${label}]` : '[Style reference]';
     }
+    if (ref?.role === 'outfit') {
+        return label ? `[Outfit reference: ${label}]` : '[Outfit reference]';
+    }
     if (ref?.role === 'source') {
         return label ? `[Source image to edit: ${label}]` : '[Source image to edit]';
     }

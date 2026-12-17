@@ -1,7 +1,12 @@
 import { test, expect } from '../harness/frontend.js';
 import { testSetup } from './frontent-test-utils.js';
 import { expectCodeEditorReadOnly, replaceCodeEditorText } from '../e2e/_lib/code-editor.js';
-import { selectThemeOption } from '../e2e/_lib/page.js';
+import {
+    openUserSettingsDisclosure,
+    openUserSettingsDrawer,
+    selectThemeOption,
+    selectUserSettingsCategory,
+} from '../e2e/_lib/page.js';
 
 const customGridCss = `
 #nonQRFormItems {
@@ -37,13 +42,15 @@ test('expands long composer drafts via user preference across built-in and custo
     const rightControls = page.locator('#rightSendForm');
     const expanded = page.locator('#send_form[data-composer-draft-wrap]');
 
-    await page.locator('#user-settings-button .drawer-toggle').click();
+    await openUserSettingsDrawer(page);
+    await selectUserSettingsCategory(page, 'chat');
     const toggle = page.locator('#expand_composer_on_long_draft');
 
     // Enabled by default as a pure user preference.
     await expect(toggle).toBeChecked();
 
     // Built-in Lens theme expands long drafts on desktop and mobile viewports.
+    await selectUserSettingsCategory(page, 'appearance');
     await selectThemeOption(page, 'Lens');
     await input.fill('Short');
     await input.blur();
@@ -104,12 +111,15 @@ test('expands long composer drafts via user preference across built-in and custo
     await expect(expanded).toHaveCount(1);
 
     // Turning the user toggle off collapses layout and persists across theme switches.
+    await selectUserSettingsCategory(page, 'chat');
     await toggle.click();
     await expect(toggle).not.toBeChecked();
     await expect(expanded).toHaveCount(0);
     await expect(form).not.toHaveAttribute('data-composer-draft-layout', /.*/);
 
+    await selectUserSettingsCategory(page, 'appearance');
     await selectThemeOption(page, 'Dark Lite');
+    await selectUserSettingsCategory(page, 'chat');
     await expect(toggle).not.toBeChecked();
     await expect(expanded).toHaveCount(0);
 
@@ -120,6 +130,8 @@ test('expands long composer drafts via user preference across built-in and custo
     await expect(form).toHaveAttribute('data-composer-draft-layout', 'flex');
 
     // Custom 3-column grid themes receive data-composer-draft-wrap without flex layout overrides.
+    await selectUserSettingsCategory(page, 'appearance');
+    await openUserSettingsDisclosure(page, 'us_appearance_custom');
     await page.locator('#ui_preset_derive_button').click();
     const css = page.locator('#customCSS');
     await expectCodeEditorReadOnly(css, false);
@@ -174,6 +186,7 @@ test('expands long composer drafts via user preference across built-in and custo
     await input.blur();
     await expect(expanded).toHaveCount(1);
     await selectThemeOption(page, 'Dark Lite');
+    await selectUserSettingsCategory(page, 'chat');
     await expect(toggle).toBeChecked();
     await expect(expanded).toHaveCount(1);
     await expect(form).toHaveAttribute('data-composer-draft-layout', 'flex');

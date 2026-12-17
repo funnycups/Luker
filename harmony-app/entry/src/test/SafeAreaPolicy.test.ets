@@ -8,6 +8,7 @@ import {
   computeSafeAreaInsets,
   parseCssColor,
   prefersLightSystemBarIcons,
+  resolveDualSystemBarStyle,
   resolveSystemBarStyle,
 } from '../main/ets/SafeAreaPolicy';
 
@@ -147,6 +148,31 @@ export default function safeAreaPolicyTest(): void {
       expect(nativeStyle !== null).assertTrue();
       expect(nativeStyle!.backgroundHex).assertEqual('#15171a');
       expect(nativeStyle!.contentColor).assertEqual(SYSTEM_BAR_LIGHT_CONTENT);
+    });
+
+    it('resolves independent top and bottom bar colours and mirrors single-side reports', 0, () => {
+      const dual = resolveDualSystemBarStyle('rgb(255, 255, 235)', 'rgb(2, 64, 58)');
+      expect(dual !== null).assertTrue();
+      expect(dual!.topBackgroundHex).assertEqual('#ffffeb');
+      expect(dual!.bottomBackgroundHex).assertEqual('#02403a');
+      expect(dual!.statusBarContentColor).assertEqual(SYSTEM_BAR_DARK_CONTENT);
+      expect(dual!.navigationBarContentColor).assertEqual(SYSTEM_BAR_LIGHT_CONTENT);
+
+      const topOnly = resolveDualSystemBarStyle('#ffffeb', 'transparent');
+      expect(topOnly !== null).assertTrue();
+      expect(topOnly!.topBackgroundHex).assertEqual('#ffffeb');
+      expect(topOnly!.bottomBackgroundHex).assertEqual('#ffffeb');
+      expect(topOnly!.statusBarContentColor).assertEqual(SYSTEM_BAR_DARK_CONTENT);
+      expect(topOnly!.navigationBarContentColor).assertEqual(SYSTEM_BAR_DARK_CONTENT);
+
+      const bottomOnly = resolveDualSystemBarStyle('rgba(0, 0, 0, 0)', '#034f46');
+      expect(bottomOnly !== null).assertTrue();
+      expect(bottomOnly!.topBackgroundHex).assertEqual('#034f46');
+      expect(bottomOnly!.bottomBackgroundHex).assertEqual('#034f46');
+      expect(bottomOnly!.statusBarContentColor).assertEqual(SYSTEM_BAR_LIGHT_CONTENT);
+      expect(bottomOnly!.navigationBarContentColor).assertEqual(SYSTEM_BAR_LIGHT_CONTENT);
+
+      expect(resolveDualSystemBarStyle('transparent', '')).assertNull();
     });
 
     it('returns zero insets when layout is not full-screen', 0, () => {

@@ -194,15 +194,18 @@ describe('initAppEndpointControls', () => {
         expect(() => initAppEndpointControls({ win, doc })).not.toThrow();
     });
 
-    describe('UI Theme server address button', () => {
-        it('places #luker_endpoint_settings_button inside #UI-Theme-Block hidden by default', () => {
+    describe('Notifications & Runtime server address button', () => {
+        it('places #luker_endpoint_settings_button inside #us_panel_notifications hidden by default', () => {
             const doc = createIndexDoc();
-            const themeBlock = doc.getElementById('UI-Theme-Block');
+            const userSettingsBlock = doc.getElementById('user-settings-block');
+            const notificationsPanel = doc.getElementById('us_panel_notifications');
             const button = themeEndpointButton(doc);
 
-            expect(themeBlock).not.toBeNull();
+            expect(userSettingsBlock).not.toBeNull();
+            expect(notificationsPanel).not.toBeNull();
             expect(button).not.toBeNull();
-            expect(themeBlock.contains(button)).toBe(true);
+            expect(userSettingsBlock.contains(notificationsPanel)).toBe(true);
+            expect(notificationsPanel.contains(button)).toBe(true);
             expect(isThemeEndpointVisible(doc)).toBe(false);
             expect(button.title.length).toBeGreaterThan(0);
             expect(button.getAttribute('data-i18n')).toBeTruthy();
@@ -253,8 +256,11 @@ describe('initAppEndpointControls', () => {
                 for (const name of ['LukerAndroid', 'LukerHarmony', 'LukerIOS']) {
                     const doc = createIndexDoc();
                     const button = themeEndpointButton(doc);
+                    const desc = doc.getElementById('luker_endpoint_settings_desc');
                     const defaultTitle = button.title;
                     const defaultI18n = button.getAttribute('data-i18n');
+                    const defaultDescText = desc.textContent;
+                    const defaultDescI18n = desc.getAttribute('data-i18n');
                     const bridge = {
                         openEndpointSettings: jest.fn(),
                         getEndpoint: makeGetEndpoint(),
@@ -267,6 +273,11 @@ describe('initAppEndpointControls', () => {
                     expect(button.title.length).toBeGreaterThan(0);
                     expect(button.title).not.toMatch(/local service|本地服务|本地服務|本機服務/i);
                     expect(button.getAttribute('data-i18n')).not.toBe(defaultI18n);
+
+                    expect(desc.textContent).not.toBe(defaultDescText);
+                    expect(desc.textContent.length).toBeGreaterThan(0);
+                    expect(desc.textContent).not.toMatch(/local service|本地服务|本地服務|本機服務/i);
+                    expect(desc.getAttribute('data-i18n')).not.toBe(defaultDescI18n);
                 }
             });
         }
@@ -274,8 +285,11 @@ describe('initAppEndpointControls', () => {
         it('preserves the default switch tooltip when isLiteBuild is false or getEndpoint is absent', async () => {
             const fullDoc = createIndexDoc();
             const fullBtn = themeEndpointButton(fullDoc);
+            const fullDesc = fullDoc.getElementById('luker_endpoint_settings_desc');
             const defaultTitle = fullBtn.title;
             const defaultI18n = fullBtn.getAttribute('data-i18n');
+            const defaultDescText = fullDesc.textContent;
+            const defaultDescI18n = fullDesc.getAttribute('data-i18n');
 
             initAppEndpointControls({
                 win: makeWin('LukerIOS', {
@@ -288,9 +302,12 @@ describe('initAppEndpointControls', () => {
 
             expect(fullBtn.title).toBe(defaultTitle);
             expect(fullBtn.getAttribute('data-i18n')).toBe(defaultI18n);
+            expect(fullDesc.textContent).toBe(defaultDescText);
+            expect(fullDesc.getAttribute('data-i18n')).toBe(defaultDescI18n);
 
             const legacyDoc = createIndexDoc();
             const legacyBtn = themeEndpointButton(legacyDoc);
+            const legacyDesc = legacyDoc.getElementById('luker_endpoint_settings_desc');
             initAppEndpointControls({
                 win: makeWin('LukerAndroid', {
                     openEndpointSettings: jest.fn(),
@@ -301,6 +318,8 @@ describe('initAppEndpointControls', () => {
 
             expect(legacyBtn.title).toBe(defaultTitle);
             expect(legacyBtn.getAttribute('data-i18n')).toBe(defaultI18n);
+            expect(legacyDesc.textContent).toBe(defaultDescText);
+            expect(legacyDesc.getAttribute('data-i18n')).toBe(defaultDescI18n);
         });
     });
 });

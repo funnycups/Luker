@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.AssetManager
 import android.net.Uri
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -134,7 +135,11 @@ object LukerRuntimeManager {
     }
 
     @JvmOverloads
-    fun startIfNeeded(context: Context, onProgress: ((Long, Long) -> Unit)? = null): StartResult {
+    fun startIfNeeded(
+        context: Context,
+        resolvedDataRoot: File? = null,
+        onProgress: ((Long, Long) -> Unit)? = null,
+    ): StartResult {
         if (BuildConfig.IS_LITE) {
             return StartResult(
                 ok = false,
@@ -161,7 +166,7 @@ object LukerRuntimeManager {
             }
 
             return try {
-                val paths = prepareRuntime(context, context.assets, onProgress)
+                val paths = prepareRuntime(context, context.assets, resolvedDataRoot, onProgress)
                 runtimeDir = paths.runtimeRoot
                 dataRootDir = paths.dataRoot
                 val selectedPort = selectServerPort(context, DEFAULT_SERVER_PORT, MAX_PORT_PROBE_ATTEMPTS)
@@ -237,29 +242,40 @@ object LukerRuntimeManager {
         }
     }
 
-    private fun prepareRuntime(context: Context): RuntimePaths =
-        prepareRuntime(context, context.assets, null)
-
     internal fun prepareRuntime(
         context: Context,
         assetManager: AssetManager,
+        resolvedDataRoot: File? = null,
         onProgress: ((Long, Long) -> Unit)? = null,
     ): RuntimePaths {
         val runtimeRoot = File(context.filesDir, RUNTIME_DIR_NAME)
         // Detach before migration or recursive runtime cleanup can follow the alias.
         ServerPluginRuntime.detach(runtimeRoot)
-        val dataRoot = getPreferredDataRoot(context)
+        val defaultDataRoot = LukerDataLocation.defaultDataRoot(context)
+        val dataRoot = if (resolvedDataRoot != null) {
+            resolvedDataRoot
+        } else {
+            val location = LukerDataLocation.resolveLocation(context)
+            if (location.error != null) {
+                throw IllegalStateException(location.error.message)
+            }
+            location.activeDataRoot
+        }
+        val isDefaultDataRoot = LukerDataLocation.samePath(dataRoot, defaultDataRoot)
         val internalDataRoot = File(context.filesDir, PERSISTENT_DATA_DIR_NAME)
         val persistRoot = File(dataRoot, RUNTIME_PERSIST_DIR_NAME)
         val serverPluginsRoot = File(dataRoot, SERVER_PLUGINS_DIR_NAME)
         val globalExtensionsRoot = File(dataRoot, GLOBAL_EXTENSIONS_RELATIVE_PATH)
         val markerFile = File(runtimeRoot, RUNTIME_MARKER)
         val legacyDataRoot = File(runtimeRoot, "data")
-        migrateLegacyDataRoot(legacyDataRoot, internalDataRoot)
-        migrateInternalDataRootToPreferred(internalDataRoot, dataRoot)
+        if (isDefaultDataRoot) {
+            migrateLegacyDataRoot(legacyDataRoot, internalDataRoot)
+            migrateInternalDataRootToPreferred(internalDataRoot, dataRoot)
+        }
         if (!dataRoot.exists()) {
             dataRoot.mkdirs()
         }
+        LukerDataLocation.ensureNoMediaFile(dataRoot, defaultDataRoot)
         migrateRuntimeConfigToDataRoot(runtimeRoot, persistRoot, dataRoot)
         migrateLegacyRuntimePaths(runtimeRoot, persistRoot, serverPluginsRoot, globalExtensionsRoot)
         if (!serverPluginsRoot.exists()) {
@@ -388,18 +404,8 @@ object LukerRuntimeManager {
         }
     }
 
-    private fun getPreferredDataRoot(context: Context): File {
-        val externalBase = context.getExternalFilesDir(null)
-        if (externalBase != null) {
-            return File(externalBase, PERSISTENT_DATA_DIR_NAME)
-        }
-
-        Log.w(TAG, "External app files directory is unavailable. Falling back to internal data root.")
-        return File(context.filesDir, PERSISTENT_DATA_DIR_NAME)
-    }
-
     private fun migrateInternalDataRootToPreferred(internalDataRoot: File, preferredDataRoot: File) {
-        if (internalDataRoot.absolutePath == preferredDataRoot.absolutePath) {
+        if (LukerDataLocation.samePath(internalDataRoot, preferredDataRoot)) {
             return
         }
         if (!internalDataRoot.exists()) {
@@ -690,7 +696,8 @@ object LukerRuntimeManager {
             }
         }
         val dir = runtimeDir ?: File(context.filesDir, RUNTIME_DIR_NAME)
-        val dataRoot = dataRootDir ?: getPreferredDataRoot(context)
+        val location = LukerDataLocation.resolveLocation(context)
+        val dataRoot = dataRootDir ?: location.activeDataRoot
         val serverPluginsRoot = File(dataRoot, SERVER_PLUGINS_DIR_NAME)
         val globalExtensionsRoot = File(dataRoot, GLOBAL_EXTENSIONS_RELATIVE_PATH)
         val marker = File(dir, RUNTIME_MARKER)
@@ -701,9 +708,14 @@ object LukerRuntimeManager {
             .append(", nodeRunning=").append(isNodeRunningSafe())
             .append(", runtimeDir=").append(dir.absolutePath)
             .append(", dataRoot=").append(dataRoot.absolutePath)
+            .append(", defaultDataRoot=").append(location.defaultDataRoot.absolutePath)
+            .append(", customDataLocation=").append(LukerDataLocation.isCustomLocation(dataRoot, location.defaultDataRoot))
             .append(", serverPluginsRoot=").append(serverPluginsRoot.absolutePath)
             .append(", globalExtensionsRoot=").append(globalExtensionsRoot.absolutePath)
             .append('\n')
+        if (location.error != null) {
+            sb.append("dataLocationError=").append(location.error.message).append('\n')
+        }
         sb.append("exists(runtimeDir)=").append(dir.exists())
             .append(", exists(dataRoot)=").append(dataRoot.exists())
             .append(", exists(serverPluginsRoot)=").append(serverPluginsRoot.exists())
@@ -781,7 +793,17 @@ object LukerRuntimeManager {
     }
 
     fun dataRootFor(context: Context): File {
-        return dataRootDir ?: getPreferredDataRoot(context)
+        return dataRootDir ?: LukerDataLocation.resolveLocation(context).activeDataRoot
+    }
+
+    @VisibleForTesting
+    internal fun resetForTest() {
+        started.set(false)
+        runtimeDir = null
+        dataRootDir = null
+        serverPort = DEFAULT_SERVER_PORT
+        pingFailures = 0
+        lastPingFailureLogMs = 0L
     }
 
     private fun readTail(file: File, maxChars: Int): String {

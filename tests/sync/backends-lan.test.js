@@ -265,12 +265,20 @@ describe('LanBackend against a real peer router', () => {
         expect(peerErrorCode(403, {})).toBe('PEER_FORBIDDEN');
     });
 
-    test('LanBackend.openSession prepares listener for non-loopback peers, refreshes callback, and releases in finally', async () => {
+    test('LanBackend.openSession retains prepared listener hold across session requests until close and releases immediately on open failure', async () => {
         const seenCallbacks = [];
+        let failHealth = false;
         const stub = http.createServer((req, res) => {
             res.setHeader('Content-Type', 'application/json');
             if (req.url === '/api/sync/v1/health') {
+                if (failHealth) {
+                    res.statusCode = 503;
+                    return res.end('{"error":"unavailable"}');
+                }
                 return res.end('{"ok":true,"protocol":2}');
+            }
+            if (req.url === '/api/sync/v1/session/manifest') {
+                return res.end(JSON.stringify({ headOid: null, incomingOid: null }));
             }
             if (req.url === '/api/sync/v1/session/close') {
                 return res.end('{"ok":true}');
@@ -292,7 +300,7 @@ describe('LanBackend against a real peer router', () => {
         const prepareForPeer = jest.fn(async () => release);
         const refreshedCallback = { scheme: 'http', port: 8000, baseUrls: ['http://127.0.0.1:8000', 'http://192.168.43.2:8000'] };
         const getCallback = jest.fn(() => refreshedCallback);
-        const backend = new LanBackend({
+        const makeBackend = () => new LanBackend({
             id: PEER,
             owner,
             userRoot: bRoot,
@@ -303,12 +311,30 @@ describe('LanBackend against a real peer router', () => {
             prepareForPeer,
             network: { resolveAll: async () => [{ address: '127.0.0.1', family: 4 }] },
         });
+        const backend = makeBackend();
         try {
             await backend.openSession();
             expect(prepareForPeer).toHaveBeenCalledWith(`http://localhost.local:${port}`);
             expect(getCallback).toHaveBeenCalled();
             expect(seenCallbacks).toEqual([refreshedCallback]);
+            expect(release).not.toHaveBeenCalled();
+
+            await backend.readHead();
+            expect(release).not.toHaveBeenCalled();
+
+            await backend.close();
             expect(release).toHaveBeenCalledTimes(1);
+            // Second close is idempotent
+            await backend.close();
+            expect(release).toHaveBeenCalledTimes(1);
+
+            // Failure during openSession releases the hold immediately without waiting for close()
+            failHealth = true;
+            const failedBackend = makeBackend();
+            await expect(failedBackend.openSession()).rejects.toMatchObject({ code: 'PEER_ERROR' });
+            expect(release).toHaveBeenCalledTimes(2);
+            await failedBackend.close();
+            expect(release).toHaveBeenCalledTimes(2);
         } finally {
             await backend.close();
             await new Promise(resolve => stub.close(resolve));

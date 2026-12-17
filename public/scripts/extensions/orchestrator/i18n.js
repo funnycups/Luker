@@ -783,6 +783,21 @@ const ZH_CN = {
     'Use card mode': '切换为角色卡模式',
     'Character "${0}" uses its own orchestration preset override for "${1}".': '角色「${0}」在「${1}」模式下使用独立的角色卡预设。',
     'Custom · Memory conflict': '自定义 · 记忆双轨冲突',
+    'Preset pack': '预设包',
+    'Workbench is required to open the Preset Pack manager.': '需要启用工作台才能打开预设包管理器。',
+    'Field "${0}" must be a boolean.': '字段「${0}」必须是布尔值。',
+    'Field "${0}" must be a string.': '字段「${0}」必须是字符串。',
+    'Field "${0}" must be an integer >= ${1}.': '字段「${0}」必须是不少于 ${1} 的整数。',
+    'Invalid orchestration backup section.': '编排备份数据无效。',
+    'Orchestration payload exceeds maximum safe nesting depth.': '编排数据嵌套层级超出安全上限。',
+    'Orchestration payload must be an object.': '编排数据必须是对象。',
+    'Orchestration presetEntry must be an object.': '编排预设条目必须是对象。',
+    'Orchestration runtime settings must be an object.': '编排运行设置必须是对象。',
+    'Preset bindings must be an object.': '预设绑定配置必须是对象。',
+    'Stripped executable customTools for safety: ${0}': '出于安全原因已剥离可执行自定义工具：${0}',
+    'Unsafe orchestration backup data.': '编排备份数据包含不安全内容。',
+    'Unsafe property name detected in orchestration payload.': '编排数据中检测到不安全的属性名。',
+    'Unsupported orchestration mode "${0}".': '不支持的编排模式「${0}」。',
 };
 
 const ZH_TW = {
@@ -1565,6 +1580,21 @@ const ZH_TW = {
     'Use card mode': '切換為角色卡模式',
     'Character "${0}" uses its own orchestration preset override for "${1}".': '角色「${0}」在「${1}」模式下使用獨立的角色卡預設。',
     'Custom · Memory conflict': '自訂 · 記憶雙軌衝突',
+    'Preset pack': '預設包',
+    'Workbench is required to open the Preset Pack manager.': '需要啟用工作臺才能開啟預設包管理器。',
+    'Field "${0}" must be a boolean.': '欄位「${0}」必須是布林值。',
+    'Field "${0}" must be a string.': '欄位「${0}」必須是字串。',
+    'Field "${0}" must be an integer >= ${1}.': '欄位「${0}」必須是不少於 ${1} 的整數。',
+    'Invalid orchestration backup section.': '編排備份資料無效。',
+    'Orchestration payload exceeds maximum safe nesting depth.': '編排資料巢狀層級超出安全上限。',
+    'Orchestration payload must be an object.': '編排資料必須是物件。',
+    'Orchestration presetEntry must be an object.': '編排預設條目必須是物件。',
+    'Orchestration runtime settings must be an object.': '編排執行設定必須是物件。',
+    'Preset bindings must be an object.': '預設綁定設定必須是物件。',
+    'Stripped executable customTools for safety: ${0}': '基於安全考量已移除可執行自訂工具：${0}',
+    'Unsafe orchestration backup data.': '編排備份資料包含不安全內容。',
+    'Unsafe property name detected in orchestration payload.': '編排資料中偵測到不安全的屬性名稱。',
+    'Unsupported orchestration mode "${0}".': '不支援的編排模式「${0}」。',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

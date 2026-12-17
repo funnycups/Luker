@@ -1,7 +1,7 @@
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, openUserSettingsDrawer } from '../_lib/page.js';
+import { awaitMainUI, openUserSettingsDrawer, selectUserSettingsCategory } from '../_lib/page.js';
 
 test.use({ browserName: 'webkit', viewport: { width: 430, height: 932 }, isMobile: true, hasTouch: true });
 
@@ -26,6 +26,7 @@ test('the iOS shell receives the external link policy from the user setting', as
     });
     await awaitMainUI(page, server.baseURL);
     await openUserSettingsDrawer(page);
+    await selectUserSettingsCategory(page, 'notifications');
 
     const checkbox = page.locator('#luker_open_external_links_in_browser');
     await expect(checkbox).toBeVisible();

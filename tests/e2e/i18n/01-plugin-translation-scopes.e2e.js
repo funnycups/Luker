@@ -29,7 +29,7 @@ import { pathToFileURL } from 'node:url';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, openExtensionsDrawer, selectCharacterByName } from '../_lib/page.js';
+import { awaitMainUI, openExtensionsDrawer, selectCharacterByName, selectUserSettingsCategory } from '../_lib/page.js';
 import { openIterStudio, sendIterPrompt, closeIterStudio } from '../_lib/ui-iter-studio.js';
 import { normalizeIterStudioSettings } from '../preset/_helpers.js';
 import {
@@ -167,6 +167,7 @@ async function switchToZhCn(page, baseURL) {
 
 async function runDebugFunction(page, functionId) {
     await openUserSettings(page);
+    await selectUserSettingsCategory(page, 'advanced');
     const button = page.locator('#debug_menu');
     await button.scrollIntoViewIfNeeded();
     await button.click();

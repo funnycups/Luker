@@ -81,7 +81,17 @@ Proposed changes appear in a **Change list** with before/after diffs. Tick the c
 
 ### Change history
 
-Lists changes applied from **Quick Setup**, **Feature quick controls**, **Q&A** approval cards, **AI iteration**, or suggestion actions, filterable by target. Entries carry durable undo snapshots for Quick Setup, quick controls, and Q&A fixes so each item can be undone individually across page reloads while keeping newer independent edits intact. In **Easy** mode, the toolbar also provides **Restore recommended setup** to switch to **Long story memory** with all other helpers off while recording the change in history.
+At the top of the page, **Config snapshot backups** lets you save named server-backed configuration snapshots with **Save snapshot**, import sanitized JSON snapshots with **Import backup**, export any snapshot to JSON, or restore a snapshot in place with **Restore** while keeping local API keys, endpoint addresses, and connection profiles intact. Workbench also creates automatic pre-change safety snapshots before applying a scenario setup, applying a preset pack, applying Q&A modification proposals, or restoring another snapshot.
+
+Below snapshots, **Change history** lists changes applied from **Quick Setup**, **Feature quick controls**, **Q&A** approval cards, **AI iteration**, or suggestion actions, filterable by target. Entries carry durable undo snapshots for Quick Setup, quick controls, and Q&A fixes so each item can be undone individually across page reloads while keeping newer independent edits intact. In **Easy** mode, the toolbar also provides **Restore recommended setup** to switch to **Long story memory** with all other helpers off while recording the change in history.
+
+### Preset packs
+
+Click **Preset packs** from **Quick Setup**, **Overview**, or **Settings** — or click **Preset pack** inside Memory Graph, Multi-Agent Orchestrator, Web Search, or Image Generation settings — to open the unified **Preset Packs** dialog:
+
+- **Library** — browse saved server-backed packs filtered by scope, apply a pack with automatic pre-change backup and rollback protection, export it as `.json`, or delete it with two-step confirmation.
+- **Import** — drag-and-drop, pick a `.json` file, or paste pack JSON to preview modules, bundled feature presets, and stripped-field notices before saving or clicking **Apply now**. Dropping a full bundle inside a single-module entry extracts only that module and its referenced presets; colliding bundled preset names are saved under distinct names and remapped automatically.
+- **Export** — package a **Full bundle** or an individual module with metadata, tags, and referenced custom feature presets while automatically stripping API keys, backend URLs, local connection bindings, and executable custom tools.
 
 ![Workbench Change history](/images/workbench/04-change-history.png)
 
@@ -125,7 +135,7 @@ Manage your main chat connection, global background auxiliary model, saved conne
 
 - **Quick assignment** — set the **Main chat connection** or switch to **Unbound (use current manual connection)**, choose the **Global auxiliary model** or **Follow current main chat model**, and select the **Global auxiliary feature preset** across official built-in defaults, **Follow active main preset**, or any saved preset. Expand **Per-feature overrides** to assign models and presets individually for registered extension AI slots and **Workbench AI**.
 - **Saved connections** — filter saved profiles across **All**, **Chat**, **Embedding**, and **Rerank**, jump to the full drawer with **Open Connection Manager** or **Edit in Connection Manager**, or remove a profile with **Delete** while clearing references in extension and Workbench slots. Click **Add connection** to create a **Chat**, **Embedding**, or **Rerank** profile inline, probe available models via **Fetch models** with **Cancel** support and **Filter models…** search, and—for chat connections—choose **Set as main chat**, **Set as global auxiliary**, or **Save without assigning** under **Assign after saving**.
-- **Feature presets** — click **View** to open **Built-in plugin-only** or **Built-in agent-director** in the read-only viewer, or click **Import to preset library** to save an editable copy. Click **Upload local .json** to import a JSON preset file up to 2 MiB, or click **Import from link** to fetch a direct `.json` URL or GitHub file link; connection credentials are stripped automatically, and imported presets appear immediately in your preset library.
+- **Feature presets** — click **View** to open **Built-in plugin-only** or **Built-in agent-director** in the read-only viewer, click **Import to preset library** to save an editable copy, or click **Derive from an existing preset** to build a feature preset from an existing preset. Click **Upload local .json** to import a JSON preset file up to 2 MiB, or click **Import from link** to fetch a direct `.json` URL or GitHub file link; connection credentials are stripped automatically, and imported presets appear immediately in your preset library.
 
 ### Settings
 

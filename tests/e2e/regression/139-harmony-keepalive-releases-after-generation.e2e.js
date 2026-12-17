@@ -14,7 +14,7 @@ import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName, sendMessageAndAwaitReply } from '../_lib/page.js';
+import { awaitMainUI, selectCharacterByName, selectUserSettingsCategory, sendMessageAndAwaitReply } from '../_lib/page.js';
 
 const USER_TURN = 'Sound the lead before we lose the light.';
 const FINAL_REPLY = '*Ash pays the line out over the rail.* "Four fathoms, sand and shell — we can hold here."';
@@ -75,6 +75,7 @@ test('releases the HarmonyOS keep-alive after a tool-call turn ends', async ({ b
 
     // Enable the mobile keep-alive through its real checkbox.
     await openUserSettings(page);
+    await selectUserSettingsCategory(page, 'notifications');
     await page.locator('#luker_mobile_keep_alive').check();
     await page.waitForFunction(() => window.Luker.getContext().powerUserSettings.luker_mobile_keep_alive_harmony_enabled === true);
 

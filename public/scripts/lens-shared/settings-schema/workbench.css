@@ -124,6 +124,7 @@
 
 .lss-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     min-width: 0;
@@ -143,12 +144,24 @@
 .lss-desc {
     flex: 1 1 auto;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
     color: var(--lw-faint);
     font-size: 11.5px;
     text-align: right;
+}
+
+.lss-desc.is-error,
+.lss-status.is-error {
+    color: var(--lw-danger, #e05252);
+    opacity: 1;
+}
+
+.lss-desc.is-warn,
+.lss-status.is-warn {
+    color: var(--lw-amber, #d99b26);
+    opacity: 1;
 }
 
 .lss-desc:empty {
@@ -172,7 +185,8 @@
     flex: 0 0 auto;
 }
 
-.lss-inline > .lss-ctl .lss-select {
+.lss-inline > .lss-ctl .lss-select,
+.lss-inline > .lss-ctl .luker-gpselect {
     width: 100%;
 }
 

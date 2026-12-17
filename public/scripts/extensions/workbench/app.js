@@ -12,6 +12,8 @@ import { button, dot, simpleNavBar } from './ui/components.js';
 import { createWindow } from './ui/window.js';
 import { loadPrefs, savePrefs } from '../../lens-shared/prefs.js';
 import { createHistory } from './model/history.js';
+import { createConfigBackupManager } from './model/config-backups.js';
+import { openPresetPackModal as mountPresetPackModal } from './presets/preset-pack-modal.js';
 import { defaultRegistry } from './registry.js';
 import { createLukerSource } from './source-luker.js';
 import { createHomePage } from './pages/home.js';
@@ -120,6 +122,7 @@ export function mountWorkbench({
     let returnTo = null;
     let focusedWsHint = '';
     let focusedExplicitWs = '';
+    let explicitDisabledWs = '';
     let moreOpen = false;
     let preserveReturnToOnce = false;
     let lastRailSignature = '';
@@ -168,6 +171,11 @@ export function mountWorkbench({
     }
 
     function closeFloatingDialogs() {
+        if (activePresetPackModal) {
+            const modalToClose = activePresetPackModal;
+            activePresetPackModal = null;
+            modalToClose.close?.();
+        }
         const doc = container?.ownerDocument || globalThis.document;
         if (!doc?.querySelectorAll) return;
         for (const dlg of doc.querySelectorAll('dialog.wb-help-dialog, dialog.lw-pp-dialog, dialog.wb-fp-url-dialog')) {
@@ -299,6 +307,10 @@ export function mountWorkbench({
     }
 
     const storage = activeSource.historyStorage?.() ?? null;
+    const liveContext = () => activeSource.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+    const backups = createConfigBackupManager({ getContext: liveContext, registry });
+    let activePresetPackModal = null;
+    let presetPackModalSeq = 0;
     const history = createHistory(storage, {
         undoHandlers: {
             [WORKBENCH_MODULES_UNDO_KIND]: createWorkbenchModulesUndoHandler({
@@ -314,6 +326,7 @@ export function mountWorkbench({
         },
     });
     const workspaceViews = new Map();
+    const mountingWorkspaces = new Set();
     let exclusiveWriteBusy = false;
 
     async function runGuardedWrite(fn, busyFallback = null) {
@@ -337,7 +350,52 @@ export function mountWorkbench({
         source: activeSource,
         registry,
         history,
+        backups,
         sessions: activeSource.createSessions?.() ?? null,
+        openPresetPackModal: async (opts = {}) => {
+            const openSeq = ++presetPackModalSeq;
+            if (activePresetPackModal) {
+                const prev = activePresetPackModal;
+                activePresetPackModal = null;
+                prev.close?.();
+            }
+            const host = !win.isCollapsed() && win.layer?.isConnected
+                ? win.layer
+                : (container?.ownerDocument?.body || document.body);
+            let modalHandle = null;
+            const handle = await mountPresetPackModal({
+                host,
+                ctx: liveContext(),
+                registry,
+                backups,
+                history,
+                runExclusiveWrite: (fn) => app.runExclusiveWrite(fn),
+                toast: (msg, toastOpts) => showToast(msg, toastOpts),
+                reload: () => {
+                    computeSuggestions();
+                    paintRail();
+                    paintSimpleNav();
+                    corePages.simple?.onRegistryUpdate?.();
+                    corePages.hist?.onRegistryUpdate?.();
+                    void load();
+                },
+                onMount: (mounted) => {
+                    modalHandle = mounted;
+                    if (destroyed || openSeq !== presetPackModalSeq) {
+                        mounted.close?.();
+                        return;
+                    }
+                    activePresetPackModal = mounted;
+                },
+                onClose: () => {
+                    if (activePresetPackModal === modalHandle) {
+                        activePresetPackModal = null;
+                    }
+                },
+                ...(opts && typeof opts === 'object' ? opts : {}),
+            });
+            return handle;
+        },
         isWriteBusy: () => exclusiveWriteBusy,
         async runExclusiveWrite(fn) {
             if (exclusiveWriteBusy) return { busy: true, value: null };
@@ -416,6 +474,13 @@ export function mountWorkbench({
         /** Applies one of the 6 scenario bundles with durable history undo. */
         applySimplePreset: (bundleId) => runGuardedWrite(async () => {
             const liveCtx = activeSource.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+            if (typeof liveCtx?.getGlobalState === 'function' && typeof liveCtx?.updateGlobalState === 'function') {
+                try {
+                    await backups.createAuto('auto-bundle', i18nFormat('Before applying scenario "${0}"', bundleId));
+                } catch (backupErr) {
+                    showToast(i18nFormat('Auto-backup skipped: ${0}', backupErr?.message || backupErr), { warn: true });
+                }
+            }
             const res = await applySimplePresetBundle(bundleId, liveCtx, registry);
             let historyId = '';
             if (res.changes.length > 0) {
@@ -537,6 +602,7 @@ export function mountWorkbench({
         hasPage: (id) => Boolean(corePages[id]),
         workspaces: (opts = {}) => registry.getWorkspaces({ enabledOnly: true, ...opts }),
         iterateTargets: (opts = {}) => registry.getIterateTargets({ enabledOnly: true, ...opts }),
+        allIterateTargets: () => registry.getIterateTargets({ enabledOnly: false }),
         askProviders: (opts = {}) => registry.getAskProviders({ enabledOnly: true, ...opts }),
         suggestRuleProviders: (opts = {}) => registry.getSuggestRuleProviders({ enabledOnly: true, ...opts }),
         go(id, opts = {}) {
@@ -545,6 +611,9 @@ export function mountWorkbench({
             const prevTab = activeTab;
             if (!keepRet && prevTab !== id) {
                 returnTo = null;
+                if (id !== `ws:${explicitDisabledWs}`) {
+                    explicitDisabledWs = '';
+                }
                 if (chrome === 'focused' && !id.startsWith('ws:') && id !== 'ai') {
                     chrome = 'full';
                     focusedExplicitWs = '';
@@ -575,15 +644,22 @@ export function mountWorkbench({
         },
         open(opts = {}) {
             const target = resolveNavigationTarget(opts);
-            const nextChrome = opts?.chrome === 'focused' ? 'focused' : 'full';
+            const uiMode = registry.getUiMode();
+            const hasExplicitChrome = opts?.chrome === 'focused' || opts?.chrome === 'full';
+            const nextChrome = hasExplicitChrome
+                ? opts.chrome
+                : (uiMode === 'simple' && !SIMPLE_NAV_TABS.has(target) ? 'focused' : 'full');
             chrome = nextChrome;
-            if (opts && Object.hasOwn(opts, 'returnTo')) {
-                returnTo = opts.returnTo || null;
-            } else if (nextChrome === 'full') {
-                returnTo = null;
-            }
+            returnTo = opts && Object.hasOwn(opts, 'returnTo') ? (opts.returnTo || null) : null;
+            const reqPage = opts?.page ? String(opts.page) : '';
+            const targetWs = target.startsWith('ws:') ? target.slice(3) : '';
+            const isExplicitWs = Boolean(targetWs && (!reqPage || reqPage.startsWith('ws:')));
             focusedWsHint = opts?.ws ? String(opts.ws) : '';
-            focusedExplicitWs = opts?.chrome === 'focused' && opts?.ws && !opts?.page ? String(opts.ws) : '';
+            focusedExplicitWs = nextChrome === 'focused' && isExplicitWs ? targetWs : '';
+            const isTargetEnabled = targetWs
+                ? registry.getWorkspaces({ enabledOnly: true }).some(w => w.id === targetWs)
+                : false;
+            explicitDisabledWs = isExplicitWs && !isTargetEnabled ? targetWs : '';
             if (win.isCollapsed()) {
                 shown = true;
                 win.expand();
@@ -638,14 +714,8 @@ export function mountWorkbench({
         const reqWs = opts?.ws ? String(opts.ws) : '';
         if (reqPage && isKnownCore(reqPage)) return reqPage;
         if (reqPage && reqPage.startsWith('ws:')) return reqPage;
-        if (reqWs) {
-            if (registry.getWorkspaces({ enabledOnly: true }).some(w => w.id === reqWs)) {
-                return `ws:${reqWs}`;
-            }
-            // 聚焦态由扩展抽屉直达时，即使尚未开启总开关也允许挂载展示其内嵌引导开关
-            if (opts?.chrome === 'focused' && registry.getWorkspaces({ enabledOnly: false }).some(w => w.id === reqWs)) {
-                return `ws:${reqWs}`;
-            }
+        if (reqWs && registry.getWorkspaces({ enabledOnly: false }).some(w => w.id === reqWs)) {
+            return `ws:${reqWs}`;
         }
         return activeTab;
     }
@@ -915,7 +985,12 @@ export function mountWorkbench({
         const host = h('div', { class: 'wb-page wb-ws-host', dataset: { workspace: ws.id } });
         let instance = null;
         if (typeof ws.mount === 'function') {
-            instance = ws.mount(host, { app, opts });
+            mountingWorkspaces.add(ws.id);
+            try {
+                instance = ws.mount(host, { app, opts });
+            } finally {
+                mountingWorkspaces.delete(ws.id);
+            }
         }
         const view = {
             el: host,
@@ -943,7 +1018,7 @@ export function mountWorkbench({
         if (!next && activeTab.startsWith('ws:')) {
             const wsId = activeTab.slice(3);
             let ws = registry.getWorkspaces({ enabledOnly: true }).find(w => w.id === wsId);
-            if (!ws && chrome === 'focused' && focusedExplicitWs === wsId) {
+            if (!ws && ((chrome === 'focused' && focusedExplicitWs === wsId) || explicitDisabledWs === wsId)) {
                 ws = registry.getWorkspaces({ enabledOnly: false }).find(w => w.id === wsId);
             }
             if (ws) {
@@ -1019,8 +1094,12 @@ export function mountWorkbench({
         }
         const enabledWorkspaces = registry.getWorkspaces({ enabledOnly: true });
         const enabledById = new Map(enabledWorkspaces.map(w => [w.id, w]));
+        const isExplicitWsAllowed = (wsId) => (
+            (chrome === 'focused' && focusedExplicitWs === wsId)
+            || (explicitDisabledWs === wsId && activeTab === `ws:${wsId}`)
+        );
         for (const [wsId, entry] of [...workspaceViews.entries()]) {
-            const keepFocused = chrome === 'focused' && focusedExplicitWs === wsId;
+            const keepFocused = isExplicitWsAllowed(wsId);
             const currentDef = keepFocused
                 ? registry.getWorkspaces({ enabledOnly: false }).find(w => w.id === wsId)
                 : enabledById.get(wsId);
@@ -1030,12 +1109,12 @@ export function mountWorkbench({
         }
         if (activeTab.startsWith('ws:')) {
             const curWsId = activeTab.slice(3);
-            const keepFocused = chrome === 'focused' && focusedExplicitWs === curWsId
+            const keepFocused = isExplicitWsAllowed(curWsId)
                 && registry.getWorkspaces({ enabledOnly: false }).some(w => w.id === curWsId);
             if (!keepFocused && !enabledById.has(curWsId)) {
                 activeTab = registry.getUiMode() === 'simple' ? SIMPLE_PAGE.id : 'home';
                 if (shown) showPage();
-            } else if (!workspaceViews.has(curWsId) && shown) {
+            } else if (!workspaceViews.has(curWsId) && !mountingWorkspaces.has(curWsId) && shown) {
                 showPage();
             }
         }
@@ -1071,6 +1150,14 @@ export function mountWorkbench({
 
     function onKeydown(event) {
         if (event.key !== 'Escape' || event.isComposing) return;
+        if (activePresetPackModal) {
+            event.preventDefault();
+            event.stopPropagation();
+            const modalToClose = activePresetPackModal;
+            activePresetPackModal = null;
+            modalToClose.close?.();
+            return;
+        }
         if (win.isCollapsed() || !win.layer.contains(document.activeElement)) return;
         if (current?.onEscape?.()) {
             event.preventDefault();
@@ -1086,6 +1173,8 @@ export function mountWorkbench({
     function close() {
         if (destroyed) return;
         destroyed = true;
+        activePresetPackModal?.close?.();
+        activePresetPackModal = null;
         closeFloatingDialogs();
         clearTimeout(toastTimer);
         cancelRailScrollRaf();
@@ -1120,11 +1209,13 @@ export function mountWorkbench({
 
     return {
         history,
+        backups,
         close,
         toggle: () => win.toggle(),
         expand: () => win.expand(),
         collapse: () => win.collapse(),
         open: (opts = {}) => app.open(opts),
+        openPresetPackModal: (opts = {}) => app.openPresetPackModal(opts),
         focus: () => win.focus(),
         refresh: () => {
             const fresh = activeSource.readSettings?.();

@@ -34,12 +34,13 @@ const MS_PER_SECOND = 1000;
  *   makeIncomingBackend: (owner: SyncOwner, backendId: string, entry: object) => object | null,
  *   listOwners: () => Promise<SyncOwner[]>,
  *   getEngine: () => object,
+ *   canAutoTrigger?: (backendId: string, entry: object) => boolean,
  *   onBackendRemoved?: (owner: SyncOwner, backendId: string) => Promise<void> | void,
  *   timers?: { setTimeout: Function, clearTimeout: Function },
  *   now?: () => number,
  * }} deps
  */
-export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, getEngine, onBackendRemoved, timers = { setTimeout, clearTimeout }, now = Date.now }) {
+export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, getEngine, canAutoTrigger = () => true, onBackendRemoved, timers = { setTimeout, clearTimeout }, now = Date.now }) {
     const states = new Map();
     const locks = new Map();
     const owners = new Map();
@@ -404,7 +405,11 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
 
     async function triggerAll(owner, reason, options) {
         const { backends } = await readRegistry({ userRoot: owner.userRoot });
-        return Promise.all(Object.keys(backends).map(backendId => trigger(owner, backendId, reason, options)));
+        return Promise.all(
+            Object.entries(backends)
+                .filter(([backendId, entry]) => canAutoTrigger(backendId, entry))
+                .map(([backendId]) => trigger(owner, backendId, reason, options)),
+        );
     }
 
     /**

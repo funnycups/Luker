@@ -23,7 +23,13 @@ import {
     writeField,
     writeMaster,
 } from './core.js';
-import { fieldChoices } from './sources.js';
+import { fieldChoices, fieldGroupedPresetModel } from './sources.js';
+import {
+    destroyGroupedPresetSelect,
+    enhanceGroupedPresetSelect,
+    isGroupedPresetSelectActive,
+    syncGroupedPresetSelect,
+} from '../grouped-preset-select.js';
 
 const STYLE_ID = 'luker-settings-schema-workbench-css';
 
@@ -170,6 +176,26 @@ export function renderWorkbenchSettings(def, host, {
         const ctlHost = h('div', { class: 'lss-ctl' });
         let paint = () => {};
         let destroy = () => {};
+        let liveInputError = '';
+        let liveInputValidated = false;
+
+        const applyDesc = (s) => {
+            if (liveInputError) {
+                desc.textContent = liveInputError;
+                desc.classList.add('is-error');
+                desc.classList.remove('is-warn');
+                return;
+            }
+            const tone = typeof field.describeTone === 'function' ? String(field.describeTone(s) || '') : '';
+            if (liveInputValidated && tone === 'error') {
+                desc.textContent = '';
+                desc.classList.remove('is-error', 'is-warn');
+                return;
+            }
+            desc.textContent = typeof field.describe === 'function' ? resolveText(field.describe, s) : '';
+            desc.classList.toggle('is-error', tone === 'error');
+            desc.classList.toggle('is-warn', tone === 'warn');
+        };
 
         if (field.type === 'toggle') {
             row.classList.add('lss-inline');
@@ -226,6 +252,34 @@ export function renderWorkbenchSettings(def, host, {
                     if (lblNode && lblNode.textContent !== opt.label) lblNode.textContent = opt.label;
                 }
             };
+        } else if (field.type === 'preset-ref' && field.options === undefined) {
+            row.classList.add('lss-inline');
+            const sel = h('select', {
+                class: 'lw-select lss-select',
+                'aria-label': label,
+                onChange: () => {
+                    void commitField(field, sel.value, () => {
+                        const fresh = readState(def);
+                        paint(fresh, isDisabled(field, fresh));
+                    });
+                },
+            });
+            ctlHost.append(sel);
+            row.append(head, ctlHost);
+            enhanceGroupedPresetSelect(sel, {
+                resolveModel: (val) => fieldGroupedPresetModel(field, getState(), val),
+                syncBackingOptions: true,
+                follow: Boolean(field.builtin || field.allowEmpty !== false),
+                ariaLabel: label,
+                translate: (text) => resolveText(text),
+            });
+            paint = (s, disabled) => {
+                sel.disabled = Boolean(disabled);
+                if (isGroupedPresetSelectActive(sel)) return;
+                const desired = String(s[field.key] ?? '');
+                syncGroupedPresetSelect(sel, desired);
+            };
+            destroy = () => destroyGroupedPresetSelect(sel);
         } else if (['select', 'preset-ref', 'connection-profile'].includes(field.type)) {
             row.classList.add('lss-inline');
             const sel = h('select', {
@@ -256,6 +310,11 @@ export function renderWorkbenchSettings(def, host, {
             };
         } else if (field.type === 'number' || field.type === 'slider') {
             row.classList.add('lss-inline');
+            const formatNum = (val) => (
+                typeof field.formatDisplay === 'function' && val !== '' && val !== null && val !== undefined && Number.isFinite(Number(val))
+                    ? String(field.formatDisplay(Number(val)))
+                    : String(val ?? '')
+            );
             const num = h('input', {
                 type: 'number',
                 class: 'lss-input lss-number',
@@ -268,18 +327,29 @@ export function renderWorkbenchSettings(def, host, {
                 ? h('input', { type: 'range', class: 'lss-range', min: field.min, max: field.max, step: field.step ?? 1, 'aria-label': label })
                 : null;
             const forceSyncNum = () => {
-                const freshVal = String(readState(def)[field.key] ?? '');
-                num.value = freshVal;
-                if (range) range.value = freshVal;
+                const rawVal = readState(def)[field.key];
+                num.value = formatNum(rawVal);
+                if (range) range.value = String(rawVal ?? '');
             };
-            const binding = bindFieldTextCommit(num, { multiline: false, field, forceSync: forceSyncNum });
-            range?.addEventListener('input', () => { num.value = range.value; });
+            const binding = bindTextCommitControl(num, {
+                multiline: false,
+                readStoreString: () => formatNum(readState(def)[field.key]),
+                commitRaw: (raw) => commitField(field, raw, forceSyncNum, { skipForceSyncOnError: true }),
+                isDestroyed: () => destroyed,
+                registerLifecycle,
+            });
+            range?.addEventListener('input', () => {
+                num.value = formatNum(range.value);
+                if (field.liveCommit) {
+                    void binding.runCommit(range.value);
+                }
+            });
             range?.addEventListener('change', () => { void binding.runCommit(range.value); });
             ctlHost.append(...[range, num].filter(Boolean));
             row.append(head, ctlHost);
             paint = (s, disabled) => {
                 const doc = num.ownerDocument;
-                if (!binding.hasFailedDraft() && doc?.activeElement !== num) num.value = String(s[field.key] ?? '');
+                if (!binding.hasFailedDraft() && doc?.activeElement !== num) num.value = formatNum(s[field.key]);
                 if (!binding.hasFailedDraft() && range && doc?.activeElement !== range) range.value = String(s[field.key] ?? '');
                 num.disabled = disabled;
                 if (range) range.disabled = disabled;
@@ -298,11 +368,27 @@ export function renderWorkbenchSettings(def, host, {
                 field,
                 forceSync: forceSyncText,
             });
+            if (typeof field.validateInput === 'function') {
+                input.addEventListener('input', () => {
+                    liveInputValidated = true;
+                    liveInputError = String(field.validateInput(input.value, getState()) || '');
+                    applyDesc(getState());
+                });
+                input.addEventListener('blur', () => {
+                    if (!binding.hasFailedDraft()) {
+                        liveInputValidated = false;
+                        liveInputError = '';
+                        applyDesc(getState());
+                    }
+                });
+            }
             ctlHost.append(input);
             row.append(head, ctlHost);
             paint = (s, disabled) => {
                 if (!binding.hasFailedDraft() && input.ownerDocument?.activeElement !== input) {
                     input.value = String(s[field.key] ?? '');
+                    liveInputValidated = false;
+                    liveInputError = '';
                 }
                 input.disabled = disabled;
             };
@@ -364,7 +450,7 @@ export function renderWorkbenchSettings(def, host, {
                 const disabled = isDisabled(field, s);
                 row.classList.toggle('is-disabled', disabled);
                 paint(s, disabled);
-                desc.textContent = typeof field.describe === 'function' ? resolveText(field.describe, s) : '';
+                applyDesc(s);
             },
         };
     }
@@ -413,6 +499,9 @@ export function renderWorkbenchSettings(def, host, {
         if (destroyed) return;
         state = readState(def);
         statusEl.textContent = readStatus(def, state);
+        const sTone = typeof def.statusTone === 'function' ? String(def.statusTone(state) || '') : '';
+        statusEl.classList.toggle('is-error', sTone === 'error');
+        statusEl.classList.toggle('is-warn', sTone === 'warn');
         if (masterSwitch) {
             syncSwitchInPlace(masterSwitch, Boolean(readMaster(def)), false, resolveText(def.master.label, state));
         }

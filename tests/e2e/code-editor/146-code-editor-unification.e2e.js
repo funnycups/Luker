@@ -5,6 +5,7 @@ import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
 import {
     awaitMainUI,
+    openUserSettingsDisclosure,
     selectCharacterByName,
     selectThemeOption,
 } from '../_lib/page.js';
@@ -220,6 +221,7 @@ test.describe('#146 — unified CodeMirror 6 platform editor across Luker surfac
     test('theme #customCSS stays read-only on built-in Lens, supports Ctrl/Cmd+F after derive, and syncs with expand modal', async ({ page }) => {
         await awaitMainUI(page, server.baseURL);
         await openUserSettingsDrawer(page);
+        await openUserSettingsDisclosure(page, 'us_appearance_custom');
 
         const cssEditor = page.locator('#customCSS');
         await expectCodeEditorReadOnly(cssEditor, true);

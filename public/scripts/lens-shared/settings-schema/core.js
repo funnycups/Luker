@@ -74,7 +74,11 @@ const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
  * @property {string} type One of {@link FIELD_TYPES}.
  * @property {Text} label
  * @property {Text | ((state: SettingsState) => string)} [help] Explanation shown in the `?` popup (never under the control).
- * @property {(state: SettingsState) => string} [describe] Live one-line description shown on the label row and in the `?` popup.
+ * @property {(state: SettingsState) => string} [describe] Live description shown on the label row and in the `?` popup.
+ * @property {(state: SettingsState) => ('error'|'warn'|'')} [describeTone] Optional visual tone (`'error'` / `'warn'`) for `describe`.
+ * @property {(rawValue: string, state: SettingsState) => string} [validateInput] Optional live keystroke validator for `text` / `textarea`; returns an error message when invalid.
+ * @property {boolean} [liveCommit] For `slider`: commit values immediately during `input` drag instead of waiting for `change`.
+ * @property {(value: any) => string} [formatDisplay] For `number` / `slider`: formats the numeric input display string (e.g. `1.00`).
  * @property {(state: SettingsState) => boolean} [visibleWhen]
  * @property {(state: SettingsState) => boolean} [disabledWhen]
  * @property {boolean} [simple] Also shown in the Workbench Simple edition.
@@ -87,7 +91,7 @@ const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
  * @property {'chat'|'embedding'|'rerank'} [profileKind] For `connection-profile` (default `chat`).
  * @property {boolean} [allowEmpty] Offer an empty "use default" choice (default on for `preset-ref` / `connection-profile`).
  * @property {Text} [emptyLabel] Label of that empty choice.
- * @property {'plugin-only'|'agent-director'} [builtin] For `preset-ref`: the field is a plugin preset slot whose empty value runs this built-in preset; the list then offers the built-in presets and "follow the active main preset" too.
+ * @property {'plugin-only'|'agent-director'|((state: SettingsState) => ('plugin-only'|'agent-director'))} [builtin] For `preset-ref`: the field is a plugin preset slot whose empty value runs this built-in preset; the list then offers the built-in presets and "follow the active main preset" too.
  * @property {Text} [inheritLabel] For `preset-ref` with `builtin`: the empty value inherits from another slot, labelled with this text.
  * @property {(value: any) => any} [parse] Normalizes the control value before `store.set`.
  * @property {(ctx: { store: SettingsStore, state: SettingsState }) => (void|Promise<void>)} [run] For `button`.
@@ -370,9 +374,10 @@ function validateField(field, where, errors, seenKeys) {
     checkText(errors, `${where}.help`, field.help);
     checkText(errors, `${where}.emptyLabel`, field.emptyLabel);
     checkText(errors, `${where}.placeholder`, field.placeholder);
-    for (const name of ['describe', 'visibleWhen', 'disabledWhen', 'parse']) {
+    for (const name of ['describe', 'describeTone', 'validateInput', 'formatDisplay', 'visibleWhen', 'disabledWhen', 'parse']) {
         checkFn(errors, `${where}.${name}`, field[name]);
     }
+    if (field.liveCommit !== undefined && typeof field.liveCommit !== 'boolean') errors.push(`${where}.liveCommit must be a boolean`);
     if (field.simple !== undefined && typeof field.simple !== 'boolean') errors.push(`${where}.simple must be a boolean`);
     if (OPTION_TYPES.has(field.type) || field.options !== undefined) {
         if (Array.isArray(field.options)) {
@@ -397,8 +402,11 @@ function validateField(field, where, errors, seenKeys) {
             errors.push(`${where} (slider) needs numeric min and max`);
         }
     }
-    if (field.builtin !== undefined && (field.type !== 'preset-ref' || !['plugin-only', 'agent-director'].includes(field.builtin))) {
-        errors.push(`${where}.builtin must be plugin-only or agent-director on a preset-ref field`);
+    if (field.builtin !== undefined && (
+        field.type !== 'preset-ref'
+        || (!isFn(field.builtin) && !['plugin-only', 'agent-director'].includes(field.builtin))
+    )) {
+        errors.push(`${where}.builtin must be plugin-only, agent-director, or a function on a preset-ref field`);
     }
     checkText(errors, `${where}.inheritLabel`, field.inheritLabel);
     if (field.type === 'connection-profile' && field.profileKind !== undefined
@@ -528,6 +536,7 @@ export function validateSettingsDef(def, { maxApiVersion = SETTINGS_API_VERSION 
         }
     }
     checkFn(errors, 'status', def.status);
+    checkFn(errors, 'statusTone', def.statusTone);
     if (!Array.isArray(def.groups)) {
         errors.push('groups must be an array');
     } else {

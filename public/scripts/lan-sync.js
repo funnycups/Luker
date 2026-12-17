@@ -220,8 +220,8 @@ function syncErrorCodeMessage(code, body = {}) {
         case 'PEER_CALLBACK_UNREACHABLE': {
             const detail = String(body?.detail || '').trim();
             return detail
-                ? t`The other device cannot connect back to this device (${detail}). Check the firewall or hotspot client isolation and try again with the same pairing link.`
-                : t`The other device cannot connect back to this device. Check the firewall or hotspot client isolation and try again with the same pairing link.`;
+                ? t`The other device cannot connect back to this device (${detail}). Check the firewall, hotspot client isolation, or VPN LAN bypass settings, and try again with the same pairing link.`
+                : t`The other device cannot connect back to this device. Check the firewall, hotspot client isolation, or VPN LAN bypass settings, and try again with the same pairing link.`;
         }
         case 'SELF_LOOPBACK_LINK':
             return t`This pairing link points to this device's own local address. Make sure both devices are on the same Wi-Fi or hotspot, then generate a new link on the other device.`;
@@ -347,8 +347,8 @@ export function pairFailureMessage(body) {
     if (body.code === 'PEER_UNREACHABLE') {
         const cause = String(body.detail || '').trim();
         return cause
-            ? t`Could not reach the other device (${cause}). Check the base URL and that the device is online.`
-            : t`Could not reach the other device. Check the base URL and that the device is online.`;
+            ? t`Could not reach the other device (${cause}). Check the base URL, firewall, or VPN LAN bypass settings, and make sure the device is online.`
+            : t`Could not reach the other device. Check the base URL, firewall, or VPN LAN bypass settings, and make sure the device is online.`;
     }
     return null;
 }

@@ -97,6 +97,9 @@ export function createStudioView(app) {
     let draftInput = '';
     let busy = false;
     let abortController = null;
+    let lastSyncedGlobalPresetId = '';
+    let snapshotSyncSeq = 0;
+    let destroyed = false;
 
     const composerEl = h('div', { class: 'sdlens-studio-compose' });
     const composerRowEl = h('div', { class: 'sdlens-compose-row' });
@@ -189,15 +192,26 @@ export function createStudioView(app) {
 
     async function ensureSessionLoaded() {
         await Promise.all([refreshLists(), refreshCapabilities()]);
+        if (destroyed) return;
         const ill = getIllSettings();
+        const nextGlobalPresetId = String(ill?.currentPresetId || '');
         if (!session) {
             if (sessions.length > 0) {
                 session = JSON.parse(JSON.stringify(sessions[0]));
+                if (session.presetId && !getPresetById(ill, session.presetId)) {
+                    session.presetId = nextGlobalPresetId;
+                }
             } else {
-                session = createStudioSession({ presetId: ill?.currentPresetId || '' });
+                session = createStudioSession({ presetId: nextGlobalPresetId });
             }
             selectedImageId = session.images.at(-1)?.id || '';
+        } else {
+            const hasSessionPreset = Boolean(session.presetId && getPresetById(ill, session.presetId));
+            if (!hasSessionPreset || nextGlobalPresetId !== lastSyncedGlobalPresetId) {
+                session.presetId = nextGlobalPresetId;
+            }
         }
+        lastSyncedGlobalPresetId = nextGlobalPresetId;
         paint();
     }
 
@@ -221,12 +235,68 @@ export function createStudioView(app) {
     async function startNewSession(overrides = {}) {
         if (busy) return;
         const ill = getIllSettings();
+        const nextGlobalPresetId = String(ill?.currentPresetId || '');
+        lastSyncedGlobalPresetId = nextGlobalPresetId;
         session = createStudioSession({
-            presetId: ill?.currentPresetId || '',
+            presetId: nextGlobalPresetId,
             ...overrides,
         });
         selectedImageId = '';
         await refreshLists();
+        paint();
+    }
+
+    function resolvePresetSelectOptions(ill) {
+        const opts = (ill?.presets || []).map(p => ({ value: p.id, label: p.name || p.id }));
+        return opts.length > 0 ? opts : [{ value: '', label: '—' }];
+    }
+
+    function syncPresetSelectInPlace(selectEl, ill, preferredId) {
+        const items = resolvePresetSelectOptions(ill);
+        const resolved = items.some(opt => opt.value === preferredId) ? preferredId : items[0].value;
+        clear(selectEl);
+        for (const opt of items) {
+            selectEl.appendChild(h('option', { value: opt.value, text: opt.label }));
+        }
+        selectEl.value = resolved;
+        selectEl.disabled = busy;
+    }
+
+    async function onSnapshot() {
+        if (destroyed) return;
+        const seq = ++snapshotSyncSeq;
+        await Promise.all([refreshLists(), refreshCapabilities()]);
+        if (destroyed || seq !== snapshotSyncSeq) return;
+
+        const ill = getIllSettings();
+        const nextGlobalPresetId = String(ill?.currentPresetId || '');
+        if (session) {
+            const hasSessionPreset = Boolean(session.presetId && getPresetById(ill, session.presetId));
+            if (!hasSessionPreset || nextGlobalPresetId !== lastSyncedGlobalPresetId) {
+                session.presetId = nextGlobalPresetId;
+            }
+        }
+        lastSyncedGlobalPresetId = nextGlobalPresetId;
+
+        if (busy || !session) return;
+
+        const active = el.ownerDocument?.activeElement || document.activeElement;
+        const isFocusedInside = Boolean(active && el.contains(active));
+        if (isFocusedInside) {
+            const activeTag = String(active.tagName || '').toUpperCase();
+            if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') {
+                const presetSelect = el.querySelector('[data-sd-role="studio-preset"]');
+                if (presetSelect && active !== presetSelect) {
+                    syncPresetSelectInPlace(presetSelect, ill, session.presetId || nextGlobalPresetId);
+                }
+                const sendBtn = el.querySelector('[data-sd-role="studio-send"]');
+                if (sendBtn) {
+                    sendBtn.disabled = busy;
+                }
+                return;
+            }
+        }
+
         paint();
     }
 
@@ -947,9 +1017,9 @@ export function createStudioView(app) {
 
     function renderCenterPane() {
         const ill = getIllSettings();
-        const presetOpts = (ill?.presets || []).map(p => ({ value: p.id, label: p.name || p.id }));
+        const presetOpts = resolvePresetSelectOptions(ill);
         const presetSelect = selectInput(
-            presetOpts.length > 0 ? presetOpts : [{ value: '', label: '—' }],
+            presetOpts,
             session?.presetId || ill?.currentPresetId || '',
             async (nextId) => {
                 if (!ill || busy) return;
@@ -957,6 +1027,7 @@ export function createStudioView(app) {
                     selectPreset(ill, nextId);
                     getCtx()?.saveSettingsDebounced?.();
                     if (session) session.presetId = nextId;
+                    lastSyncedGlobalPresetId = String(nextId || '');
                     await Promise.all([persistCurrentSession(), refreshCapabilities()]);
                     paint();
                 } catch (err) {
@@ -1144,7 +1215,12 @@ export function createStudioView(app) {
         show() {
             void ensureSessionLoaded();
         },
+        onSnapshot() {
+            return onSnapshot();
+        },
         destroy() {
+            destroyed = true;
+            snapshotSyncSeq++;
             attachmentTray.destroy();
             abortController?.abort('Studio closed');
         },

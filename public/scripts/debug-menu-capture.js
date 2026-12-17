@@ -25,6 +25,7 @@ const RECORDING_INDICATOR = 'Recording performance';
 
 let heapCaptureInFlight = false;
 let nodeHeapCaptureInFlight = false;
+let traceStopInFlight = false;
 
 function hasTraceMethods(candidate) {
     return typeof candidate.startPerformanceTrace === 'function'
@@ -130,6 +131,10 @@ function togglePerformanceTrace() {
     if (!bridge) {
         return;
     }
+    if (traceStopInFlight) {
+        toastr.warning(translate('A capture is already running.'), translate('Diagnostics'));
+        return;
+    }
 
     try {
         const recording = isRecording();
@@ -142,9 +147,14 @@ function togglePerformanceTrace() {
             toastr.error(translate('Failed to change the recording state.'), translate('Diagnostics'));
             return;
         }
+        if (recording) {
+            traceStopInFlight = true;
+        }
         renderRecordingState(!recording);
         toastr.success(
-            recording ? translate('Performance recording stopped.') : translate('Performance recording started.'),
+            recording
+                ? translate('Stopping performance recording. The file will be saved when ready.')
+                : translate('Performance recording started.'),
             translate('Diagnostics'),
         );
     } catch (error) {
@@ -178,6 +188,7 @@ function onCaptureReady(kind) {
     if (kind === 'heap') {
         heapCaptureInFlight = false;
     } else if (kind === 'trace') {
+        traceStopInFlight = false;
         renderRecordingState(isRecording());
     }
     toastr.success(translate('The capture is ready.'), translate('Diagnostics'));
@@ -187,13 +198,18 @@ function onCaptureFailed(kind, message) {
     if (kind === 'heap') {
         heapCaptureInFlight = false;
     } else if (kind === 'trace') {
+        traceStopInFlight = false;
         renderRecordingState(isRecording());
     }
     toastr.error(message || translate('The capture failed.'), translate('Diagnostics'));
 }
 
 function onCaptureStateChanged() {
-    renderRecordingState(isRecording());
+    const recording = isRecording();
+    if (!recording) {
+        traceStopInFlight = false;
+    }
+    renderRecordingState(recording);
 }
 
 function initBridgeCapture(bridge) {

@@ -488,4 +488,20 @@ describe('PresetManager preset group fixes', () => {
             globalThis.requestAnimationFrame = origRaf;
         }
     });
+
+    test('updateList with { select: false } emits PRESET_GROUPS_CHANGED without changing active selection', () => {
+        const pm = getPresetManager('openai');
+        const select = document.getElementById('settings_preset_openai');
+        expect(select.value).toBe('0');
+        eventSourceMock.emit.mockClear();
+
+        pm.updateList('SilentImported', { temp: 1 }, { select: false });
+
+        expect(select.value).toBe('0');
+        expect(pm.getAllPresets()).toContain('SilentImported');
+        expect(eventSourceMock.emit).toHaveBeenCalledWith('preset_groups_changed', {
+            apiId: 'openai',
+            name: 'SilentImported',
+        });
+    });
 });

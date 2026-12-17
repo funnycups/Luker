@@ -4,6 +4,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import fs from 'node:fs';
+import path from 'node:path';
 import { TextEncoder } from 'node:util';
 import {
     createFeaturePresetsSection,
@@ -13,7 +15,7 @@ import {
     translateImportErrorCode,
 } from '../../public/scripts/extensions/workbench/pages/feature-presets.js';
 import { registerWorkbenchLocaleData } from '../../public/scripts/extensions/workbench/locale-data.js';
-import { CURRENT_PRESET_SENTINEL } from '../../public/scripts/lib/builtin-presets.js';
+import { CURRENT_PRESET_SENTINEL, BUILTIN_PRESET_REFS } from '../../public/scripts/lib/builtin-presets.js';
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -456,5 +458,48 @@ describe('workbench feature presets section & helpers', () => {
 
         await expect(importPromise).rejects.toMatchObject({ name: 'AbortError' });
         expect(savePreset).not.toHaveBeenCalled();
+    });
+
+    test('renders "Derive from an existing preset" button, invokes openPresetDerivation with plugin-only ref, and refreshes after completion', async () => {
+        const userPresets = ['plugin-only'];
+        const zhCnCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-cn.json'), 'utf8'));
+        const zhTwCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-tw.json'), 'utf8'));
+        expect(zhCnCore['Derive from an existing preset']).toBe('从现有预设派生');
+        expect(zhTwCore['Derive from an existing preset']).toBe('從現有預設派生');
+
+        const ctx = makeLocaleContext('en', { existingPresets: userPresets });
+        globalThis.Luker = { getContext: () => ctx };
+        const onImported = jest.fn();
+        const openDerivation = jest.fn(async () => {
+            userPresets.push('Derived Clean');
+            return { opened: true };
+        });
+        const app = {
+            toast: jest.fn(),
+            listOpenAIPresetNames: () => [...userPresets],
+        };
+
+        const sec = createFeaturePresetsSection(app, { onImported, openDerivation });
+        document.body.appendChild(sec.el);
+
+        const deriveBtn = sec.el.querySelector('[data-fp-action="derive-existing"]');
+        expect(deriveBtn).not.toBeNull();
+        expect(deriveBtn.textContent).toContain('Derive from an existing preset');
+        expect(sec.el.querySelector('.wb-fp-sources').contains(deriveBtn)).toBe(true);
+
+        deriveBtn.click();
+        await flush();
+
+        expect(openDerivation).toHaveBeenCalledTimes(1);
+        expect(openDerivation).toHaveBeenCalledWith('jailbreak-only', { referencePreset: BUILTIN_PRESET_REFS.pluginOnly });
+        expect(onImported).toHaveBeenCalledTimes(1);
+
+        // Error from openDerivation surfaces via toast error instead of unhandled rejection
+        openDerivation.mockRejectedValueOnce(new Error('Workbench unavailable'));
+        deriveBtn.click();
+        await flush();
+        expect(app.toast).toHaveBeenCalledWith('Workbench unavailable', { error: true });
+
+        sec.destroy();
     });
 });

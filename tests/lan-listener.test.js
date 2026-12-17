@@ -130,9 +130,32 @@ describe('resolveLocalRouteAddress', () => {
         });
     });
 
-    test('rejects off-link Tier 3 default routes while accepting on-link CIDR and 100.64/10 overlay matches', async () => {
-        await expect(resolveLocalRouteAddress('192.168.1.50', 8000, sampleInterfaces, async () => '10.8.0.2')).resolves.toBeNull();
+    test('falls back to on-link managed LAN interfaces when tunnel or cellular default routes override OS route probing', async () => {
+        const expectedWlan = {
+            address: '192.168.1.10',
+            iface: 'wlan0',
+            cidr: '192.168.1.10/24',
+            tier: 'lan',
+        };
+        await expect(resolveLocalRouteAddress('192.168.1.50', 8000, sampleInterfaces, async () => '198.18.0.1')).resolves.toEqual(expectedWlan);
+        await expect(resolveLocalRouteAddress('192.168.1.50', 8000, sampleInterfaces, async () => '10.8.0.2')).resolves.toEqual(expectedWlan);
+        await expect(resolveLocalRouteAddress('192.168.1.50', 8000, sampleInterfaces, async () => '100.64.1.2')).resolves.toEqual(expectedWlan);
+        await expect(resolveLocalRouteAddress('192.168.1.50', 8000, sampleInterfaces, async () => '10.5.6.7')).resolves.toEqual(expectedWlan);
+        await expect(resolveLocalRouteAddress('192.168.1.50', 8000, sampleInterfaces, async () => null)).resolves.toEqual(expectedWlan);
+        await expect(resolveLocalRouteAddress('192.168.1.50', 8000, sampleInterfaces, async () => { throw new Error('ENETUNREACH'); })).resolves.toEqual(expectedWlan);
+        // Even if an off-link private adapter won the probe, an attached on-link CIDR wins for that subnet.
+        await expect(resolveLocalRouteAddress('192.168.1.50', 8000, sampleInterfaces, async () => '192.168.42.129')).resolves.toEqual(expectedWlan);
+    });
+
+    test('rejects off-link Tier 3 default routes when no local interface is on-link while accepting on-link CIDR and 100.64/10 overlay matches', async () => {
+        await expect(resolveLocalRouteAddress('192.168.99.50', 8000, sampleInterfaces, async () => '10.8.0.2')).resolves.toBeNull();
         await expect(resolveLocalRouteAddress('10.8.0.5', 8000, sampleInterfaces, async () => '10.8.0.2')).resolves.toEqual({
+            address: '10.8.0.2',
+            iface: 'wg0',
+            cidr: '10.8.0.2/24',
+            tier: 'deprioritized',
+        });
+        await expect(resolveLocalRouteAddress('10.8.0.5', 8000, sampleInterfaces, async () => '198.18.0.1')).resolves.toEqual({
             address: '10.8.0.2',
             iface: 'wg0',
             cidr: '10.8.0.2/24',
@@ -144,12 +167,12 @@ describe('resolveLocalRouteAddress', () => {
             cidr: null,
             tier: 'deprioritized',
         });
-        await expect(resolveLocalRouteAddress('192.168.1.50', 8000, sampleInterfaces, async () => '100.64.1.2')).resolves.toBeNull();
+        await expect(resolveLocalRouteAddress('192.168.99.50', 8000, sampleInterfaces, async () => '100.64.1.2')).resolves.toBeNull();
     });
 
-    test('rejects cellular WAN, 198.18/15, public IPv4, loopback, and invalid target inputs', async () => {
-        await expect(resolveLocalRouteAddress('192.168.1.50', 8000, sampleInterfaces, async () => '10.5.6.7')).resolves.toBeNull();
-        await expect(resolveLocalRouteAddress('192.168.1.50', 8000, sampleInterfaces, async () => '198.18.0.1')).resolves.toBeNull();
+    test('rejects off-link cellular WAN, 198.18/15, public IPv4, loopback, and invalid target inputs', async () => {
+        await expect(resolveLocalRouteAddress('192.168.99.50', 8000, sampleInterfaces, async () => '10.5.6.7')).resolves.toBeNull();
+        await expect(resolveLocalRouteAddress('192.168.99.50', 8000, sampleInterfaces, async () => '198.18.0.1')).resolves.toBeNull();
         await expect(resolveLocalRouteAddress('203.0.113.10', 8000, sampleInterfaces, async () => '203.0.113.9')).resolves.toBeNull();
         await expect(resolveLocalRouteAddress('127.0.0.1', 8000, sampleInterfaces, async () => '127.0.0.1')).resolves.toBeNull();
         await expect(resolveLocalRouteAddress('not-an-ip', 8000, sampleInterfaces, async () => '192.168.1.10')).resolves.toBeNull();
@@ -673,9 +696,17 @@ describe('createManagedLanListener demand lifecycle and guards', () => {
         expect(listener.getBoundUrls()).toEqual([]);
         expect(servers[0].closeIdleConnections).toHaveBeenCalledTimes(1);
 
-        // Off-link Tier 3 default route rejected
+        // Tunnel default route hijacking an on-link LAN peer still binds the on-link LAN interface
         routedIp = '10.8.0.2';
-        const h2 = await listener.acquireAcceptHold({ peerBaseUrl: 'http://192.168.1.50:8001' });
+        const h2OnLink = await listener.acquireAcceptHold({ peerBaseUrl: 'http://192.168.1.50:8001' });
+        expect(h2OnLink.address).toBe('192.168.1.10');
+        expect(h2OnLink.error).toBeNull();
+        expect(listener.getBoundUrls()).toEqual(['http://192.168.1.10:8000']);
+        await h2OnLink.release();
+        expect(listener.getBoundUrls()).toEqual([]);
+
+        // Off-link Tier 3 default route rejected when no local interface is on-link
+        const h2 = await listener.acquireAcceptHold({ peerBaseUrl: 'http://192.168.99.50:8001' });
         expect(h2.address).toBeNull();
         expect(h2.error).toBeNull();
         await h2.release();
@@ -924,5 +955,50 @@ describe('createManagedLanListener demand lifecycle and guards', () => {
         } finally {
             await fs.rm(tmpDir, { recursive: true, force: true });
         }
+    });
+
+    test('ensureListening leaves healthy endpoints untouched and rebinds defunct endpoints after suspend', async () => {
+        const { createHttpServer, servers } = makeFakeServerFactory();
+        let reachable = true;
+
+        const listener = createManagedLanListener({
+            getCliArgs: () => ({ listen: false, port: 8000 }),
+            createHttpServer,
+            getInterfaces: () => ({
+                wlan0: [{ address: '192.168.1.10', family: 'IPv4', internal: false, cidr: '192.168.1.10/24' }],
+            }),
+            probeListener: async () => reachable,
+        });
+        instances.push(listener);
+
+        await listener.registerPairingHold({
+            peerId: 'alice@p1',
+            handle: 'alice',
+            address: '192.168.1.10',
+        });
+        expect(servers).toHaveLength(1);
+        expect(listener.getBoundUrls()).toEqual(['http://192.168.1.10:8000']);
+
+        // Healthy listener stays untouched.
+        await listener.ensureListening();
+        expect(servers).toHaveLength(1);
+        expect(servers[0].close).not.toHaveBeenCalled();
+
+        // Simulate kernel socket shutdown (LISTEN -> CLOSED): ensureListening tears down old server and binds a fresh one.
+        reachable = false;
+        const status = await listener.ensureListening();
+        expect(servers[0].close).toHaveBeenCalledTimes(1);
+        expect(servers[0].closeAllConnections).toHaveBeenCalledTimes(1);
+        expect(servers).toHaveLength(2);
+        expect(servers[1].listeningHost).toBe('192.168.1.10');
+        expect(servers[1].listeningPort).toBe(8000);
+        expect(status.endpoints).toEqual([
+            {
+                url: 'http://192.168.1.10:8000',
+                address: '192.168.1.10',
+                port: 8000,
+                iface: 'wlan0',
+            },
+        ]);
     });
 });

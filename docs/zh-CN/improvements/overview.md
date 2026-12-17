@@ -13,6 +13,7 @@ Luker 在 SillyTavern 的基础上改造了数据保存、预设组织、生成�
 | 功能 | [角色卡绑定预设与人设](/zh-CN/improvements/card-bound-presets) | 角色卡携带作者推荐的生成配置 |
 | 功能 | [请求检查器](/zh-CN/improvements/request-inspector) | 查看每次请求的输入、输出与 Token 用量 |
 | 功能 | [预设关联世界书](/zh-CN/improvements/preset-world-info) | 切换预设时自动激活对应世界书 |
+| 功能 | [AI 帮答](/zh-CN/improvements/impersonate) | 独立预设与工具调用起草回复，支持多候选草稿选择 |
 | 功能 | [Skills](/zh-CN/features/skills/) | 把长提示词拆成按需读取的知识包 |
 | 基础设施 | [统一生成层](/zh-CN/improvements/generation-layer) | 不同后端共享同一套请求处理 |
 | 基础设施 | [性能优化](/zh-CN/improvements/performance) | 更快的启动、加载与日常操作 |
@@ -69,6 +70,12 @@ Luker 提供统一的函数调用运行时：原生支持时使用模型自带�
 想知道一次生成到底发送了什么、消耗了多少 Token，可以打开请求检查器。它记录请求的输入、输出、耗时和 Token 用量，覆盖流式回复、图像生成、向量嵌入和重排。Token 统计与存储配额彼此独立。
 
 详见[请求检查器](/zh-CN/improvements/request-inspector)。
+
+### AI 帮答
+
+AI 帮答使用独立的聊天补全配置与内置 `plugin-only` 预设，通过工具调用提交起草内容，并在返回多条候选时弹出草稿选择窗口。
+
+详见[AI 帮答](/zh-CN/improvements/impersonate)。
 
 ### Skills
 

@@ -103,4 +103,77 @@
     <string name="safe_mode_tripped_toast">The previous launch failed before the service became ready. All third-party extensions have been disabled for this launch — re-enable them one by one in Extensions to find the offender.</string>
     <string name="debug_export_share_subject">Luker diagnostics bundle</string>
     <string name="crash_dialog_debug_hint">\n\nTip: enable “Android debug recording” in User Settings and reproduce the issue for more detailed diagnostics.</string>
+
+    <string name="first_run_data_location_title">Luker</string>
+    <string name="first_run_data_location_subtitle">Choose where Luker stores its data</string>
+    <string name="first_run_private_title">App private storage</string>
+    <string name="first_run_private_description">Ready to use right away with no extra storage permission. Data is removed when the app is uninstalled.</string>
+    <string name="first_run_custom_title">Custom folder</string>
+    <string name="first_run_custom_description">Files are directly visible in your file manager for manual management and editing, and remain on disk after uninstall. Requires file access permission.</string>
+    <string name="first_run_choose_folder">Choose folder…</string>
+    <string name="first_run_start_button">Start Luker</string>
+    <string name="first_run_path_placeholder">No folder selected yet</string>
+    <string name="first_run_custom_empty_hint">Select an empty folder or an existing Luker data directory.</string>
+    <string name="first_run_custom_ready_empty">This folder is empty and ready to use as a new Luker data directory.</string>
+    <string name="first_run_custom_adopt_notice">Existing Luker data was detected in this folder. Luker will load it directly and manage this folder exclusively.</string>
+
+    <string name="data_location_error_same">That folder is already the current Luker data directory.</string>
+    <string name="data_location_error_nested">The chosen folder cannot be inside or contain the current data directory.</string>
+    <string name="data_location_error_default_ancestor">The chosen folder cannot contain Luker\'s app private data directory.</string>
+    <string name="data_location_error_app_internal">The chosen folder cannot overlap Luker\'s internal app files.</string>
+    <string name="data_location_error_system_folder">Top-level shared folders and system directories cannot be selected directly. Please choose or create a subfolder such as Documents/Luker.</string>
+    <string name="data_location_error_not_directory">The chosen path is not a folder.</string>
+    <string name="data_location_error_unrecognized">Please choose an empty folder or an existing Luker data directory.</string>
+    <string name="data_location_error_unsupported_provider">Please choose a folder from your device\'s internal shared storage.</string>
+    <string name="data_location_error_unsupported_volume">Removable SD cards and external drives are not supported. Please choose a folder on internal shared storage.</string>
+    <string name="data_location_error_root_not_allowed">The root of shared storage cannot be selected directly. Please choose or create a subfolder such as Documents/Luker.</string>
+    <string name="data_location_error_invalid_path">The selected folder path is invalid.</string>
+    <string name="data_location_error_no_space">This folder does not have enough free space for your Luker data.</string>
+    <string name="data_location_error_no_space_detail">Required: %1$s, available: %2$s.</string>
+    <string name="data_location_error_not_writable">Luker cannot write to this folder.</string>
+    <string name="data_location_error_not_writable_detail">Luker cannot write to this folder: %1$s</string>
+    <string name="data_location_invalid_dialog_title">Cannot use this folder</string>
+
+    <string name="data_location_permission_rationale_title">Allow file access</string>
+    <string name="data_location_permission_rationale_message">To read and write Luker data in a custom folder outside app private storage, Luker needs file access permission. Without it, the local service cannot access your chosen folder.</string>
+    <string name="data_location_permission_rationale_continue">Continue</string>
+    <string name="data_location_permission_denied_toast">File access permission was not granted.</string>
+    <string name="data_location_picker_unavailable">No system folder picker or settings screen is available on this device.</string>
+
+    <string name="data_location_change_dialog_title">Change data directory</string>
+    <string name="data_location_choose_another_folder">Choose another folder…</string>
+    <string name="data_location_choose_custom_folder">Choose custom folder…</string>
+    <string name="data_location_use_private_storage">Use app private storage</string>
+    <string name="data_location_move_to_private">Move back to app private storage</string>
+    <string name="data_location_validating">Checking folder…</string>
+    <string name="data_location_move_confirm_title">Move Luker data?</string>
+    <string name="data_location_move_confirm_message">Luker will move its data to %1$s and restart. The previous data folder will be removed after the move completes.</string>
+    <string name="data_location_move_confirm_inplace_message">Luker will move its data to %1$s before starting the local service. The previous data folder will be removed after the move completes.</string>
+    <string name="data_location_move_confirm_button">Move and Restart</string>
+    <string name="data_location_move_confirm_now_button">Move Data</string>
+    <string name="data_location_adopt_confirm_title">Use this data directory?</string>
+    <string name="data_location_adopt_confirm_message">Existing Luker data was detected at %1$s. Luker will switch to it and restart without deleting your current folder. The chosen folder is used exclusively by Luker.</string>
+    <string name="data_location_adopt_confirm_inplace_message">Luker will use the existing data in %1$s. The previous data folder stays in place. The chosen folder is used exclusively by Luker.</string>
+    <string name="data_location_adopt_confirm_button">Use and Restart</string>
+    <string name="data_location_adopt_confirm_now_button">Use This Folder</string>
+    <string name="data_location_empty_confirm_title">Start with an empty data folder?</string>
+    <string name="data_location_empty_confirm_message">Luker will use %1$s as an empty data folder. Existing data in any previous folder stays in place.</string>
+    <string name="data_location_moving_progress">Moving data… %1$d%%</string>
+    <string name="data_location_move_failed_title">Luker could not move its data</string>
+    <string name="data_location_move_failed_message">Luker could not move its data to %1$s. Your original data remains untouched.</string>
+
+    <string name="data_location_recovery_title">Luker cannot open its data directory</string>
+    <string name="data_location_recovery_pointer_invalid">Luker could not read its saved data location record.</string>
+    <string name="data_location_recovery_permission_missing">File access permission is required to open your data directory:\n%1$s</string>
+    <string name="data_location_recovery_pending_move_permission">File access permission is required to complete the pending data move to:\n%1$s</string>
+    <string name="data_location_recovery_pending_move_source_detail">Current folder: %1$s</string>
+    <string name="data_location_recovery_missing">The configured data directory does not exist:\n%1$s</string>
+    <string name="data_location_recovery_not_directory">The configured data path is not a folder:\n%1$s</string>
+    <string name="data_location_recovery_not_writable">Luker cannot write to the configured data directory:\n%1$s</string>
+    <string name="data_location_recovery_grant_permission">Grant permission</string>
+    <string name="data_location_recovery_retry">Retry</string>
+    <string name="data_location_recovery_choose_another">Choose another folder</string>
+    <string name="data_location_recovery_keep_previous">Keep previous folder</string>
+    <string name="data_location_recovery_quit">Quit</string>
+    <string name="data_location_choose_recovery_target_title">Choose another folder</string>
 </resources>

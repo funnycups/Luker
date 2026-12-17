@@ -94,6 +94,7 @@ export const syncService = createScheduler({
     makeIncomingBackend: (owner, id, entry) => entry.kind === 'lan' ? new IncomingRefBackend({ id, userRoot: owner.userRoot }) : null,
     listOwners,
     getEngine: getStorageEngine,
+    canAutoTrigger: (_id, entry) => entry.kind !== 'lan' || Boolean(entry.lan?.peerBaseUrl && entry.lan?.syncSecret),
     onBackendRemoved: async (_owner, backendId) => {
         await managedLanListener.releasePairingHold(backendId);
         await managedLanListener.reconcile();
