@@ -3,7 +3,8 @@
 import { resolveAspectRatioDimensions } from './aspect-ratio.js';
 import { CHARACTER_REFERENCE_MODES, normalizeReferenceSettings } from './generation-presets.js';
 
-const NOVEL_PROTOCOL_CHANNEL_CAP = 4; // cap-ok: upstream director_reference_images and reference_image_multiple arrays accept at most 4 items
+const NOVEL_PROTOCOL_PRECISE_CAP = 16; // cap-ok: NovelAI API rejects requests with more than 16 director_reference entries
+const NOVEL_PROTOCOL_VIBE_CAP = 16; // cap-ok: NovelAI API accepts at most 16 reference_image_multiple entries
 
 function isGeminiNativeImageModel(model) {
     const m = String(model || '').trim().toLowerCase();
@@ -47,11 +48,14 @@ export function computeProtocolCapabilities(sdSettings = {}, runtimeInfo = {}) {
         maxCharacterReferences: 0,
         supportsStyleReference: false,
         maxStyleReferences: 0,
+        supportsOutfitReference: false,
         supportsSourceImage: false,
         supportsMultiCharacterPrompts: false,
         supportsDynamicAspectRatio: true,
         sharedReferenceSlots: false,
         maxTotalReferences: null,
+        sharedPreciseReferenceSlots: false,
+        maxPreciseReferences: null,
         comfyReferenceSlotCount,
         comfyWorkflowError: isStandardComfy ? comfyWorkflowError : '',
     };
@@ -65,6 +69,7 @@ export function computeProtocolCapabilities(sdSettings = {}, runtimeInfo = {}) {
                     maxCharacterReferences: null,
                     supportsStyleReference: true,
                     maxStyleReferences: null,
+                    supportsOutfitReference: true,
                     supportsSourceImage: true,
                 };
             }
@@ -79,6 +84,7 @@ export function computeProtocolCapabilities(sdSettings = {}, runtimeInfo = {}) {
                 maxCharacterReferences: null,
                 supportsStyleReference: true,
                 maxStyleReferences: null,
+                supportsOutfitReference: true,
                 supportsSourceImage: true,
             };
         case 'openai': {
@@ -89,6 +95,7 @@ export function computeProtocolCapabilities(sdSettings = {}, runtimeInfo = {}) {
                     maxCharacterReferences: 1,
                     supportsStyleReference: true,
                     maxStyleReferences: 1,
+                    supportsOutfitReference: true,
                     supportsSourceImage: true,
                     supportsDynamicAspectRatio: false,
                     sharedReferenceSlots: true,
@@ -102,23 +109,34 @@ export function computeProtocolCapabilities(sdSettings = {}, runtimeInfo = {}) {
                     maxCharacterReferences: null,
                     supportsStyleReference: true,
                     maxStyleReferences: null,
+                    supportsOutfitReference: true,
                     supportsSourceImage: true,
                 };
             }
             return base;
         }
         case 'novel': {
-            const isV45 = lowerModel.startsWith('nai-diffusion-4-5');
-            const isV4Plus = lowerModel.startsWith('nai-diffusion-4');
-            const isV3 = lowerModel.startsWith('nai-diffusion-3') || lowerModel.startsWith('nai-diffusion-furry-3');
+            const isV5 = /^nai-diffusion-5\b/.test(lowerModel);
+            const isV5Medium = /^nai-diffusion-5-full-medium\b/.test(lowerModel);
+            const isV5Precise = isV5 && !isV5Medium && !/-inpainting$/.test(lowerModel);
+            const isV45 = /^nai-diffusion-4-5\b/.test(lowerModel);
+            const isV4 = /^nai-diffusion-4\b/.test(lowerModel);
+            const isV3 = /^nai-diffusion-(?:furry-)?3\b/.test(lowerModel);
+            const supportsPrecise = isV45 || isV5Precise;
+            const supportsVibe = isV4 || isV3;
             return {
                 ...base,
-                supportsCharacterReference: isV45,
-                maxCharacterReferences: isV45 ? NOVEL_PROTOCOL_CHANNEL_CAP : 0,
-                supportsStyleReference: isV4Plus || isV3,
-                maxStyleReferences: (isV4Plus || isV3) ? NOVEL_PROTOCOL_CHANNEL_CAP : 0,
+                supportsCharacterReference: supportsPrecise,
+                maxCharacterReferences: supportsPrecise ? NOVEL_PROTOCOL_PRECISE_CAP : 0,
+                supportsStyleReference: supportsVibe || isV5Precise,
+                maxStyleReferences: supportsVibe
+                    ? NOVEL_PROTOCOL_VIBE_CAP
+                    : (isV5Precise ? NOVEL_PROTOCOL_PRECISE_CAP : 0),
+                supportsOutfitReference: isV5Precise,
                 supportsSourceImage: true,
-                supportsMultiCharacterPrompts: isV4Plus,
+                supportsMultiCharacterPrompts: isV4 || isV5,
+                sharedPreciseReferenceSlots: isV5Precise,
+                maxPreciseReferences: isV5Precise ? NOVEL_PROTOCOL_PRECISE_CAP : null,
             };
         }
         case 'comfy': {
@@ -215,7 +233,7 @@ function buildReferenceConfigWarnings(sdSettings, refSettings, protocol) {
         if (wantsCharacterImage && !protocol.supportsCharacterReference) {
             warnings.push({
                 code: 'novel_char_ref_requires_v45',
-                message: 'NovelAI character reference images require a V4.5 model. Switch to a V4.5 model or use text-only character descriptions.',
+                message: 'NovelAI character reference images require a V4.5 or V5 Full/Curated model. Switch to a supported model or use text-only character descriptions.',
                 affects: ['character_image'],
             });
         }
@@ -228,8 +246,20 @@ function buildReferenceConfigWarnings(sdSettings, refSettings, protocol) {
         } else if (wantsStyle && protocol.supportsStyleReference && protocol.maxStyleReferences !== null && activeStyleCount > protocol.maxStyleReferences) {
             warnings.push({
                 code: 'novel_style_exceeds_cap',
-                message: 'NovelAI supports at most 4 style references, so generation will fail.',
+                message: 'NovelAI supports at most 16 style references, so generation will fail.',
                 affects: ['style'],
+            });
+        }
+        if (
+            protocol.sharedPreciseReferenceSlots
+            && protocol.maxPreciseReferences !== null
+            && activeStyleCount >= protocol.maxPreciseReferences
+            && wantsCharacterImage
+        ) {
+            warnings.push({
+                code: 'shared_slots_exhausted_by_style',
+                message: 'Enabled style references occupy all available reference slots, leaving no room for character reference images or img2img.',
+                affects: ['character_image'],
             });
         }
         return warnings;
@@ -328,6 +358,8 @@ export function computeImageCapabilities(sdSettings = {}, runtimeInfo = {}) {
     if (supportsCharacterReference) {
         if (protocol.sharedReferenceSlots && protocol.maxTotalReferences !== null) {
             maxCharacterReferences = Math.max(0, protocol.maxTotalReferences - activeStyleCount);
+        } else if (protocol.sharedPreciseReferenceSlots && protocol.maxPreciseReferences !== null) {
+            maxCharacterReferences = Math.max(0, protocol.maxPreciseReferences - activeStyleCount);
         } else {
             maxCharacterReferences = protocol.maxCharacterReferences;
         }
@@ -427,7 +459,7 @@ export function assertReferencesSupportedByProtocol(references = [], protocol, {
 
     const unknownRole = references.find(r => {
         const role = r?.role || 'character';
-        return role !== 'character' && role !== 'style' && role !== 'source';
+        return role !== 'character' && role !== 'style' && role !== 'outfit' && role !== 'source';
     });
     if (unknownRole) {
         throw createRefError('ref_role_unsupported', `Unsupported reference image role "${unknownRole.role}".`);
@@ -435,6 +467,7 @@ export function assertReferencesSupportedByProtocol(references = [], protocol, {
 
     const charRefs = references.filter(r => (r?.role || 'character') === 'character');
     const styleRefs = references.filter(r => r?.role === 'style');
+    const outfitRefs = references.filter(r => r?.role === 'outfit');
     const sourceRefs = references.filter(r => r?.role === 'source');
 
     if (charRefs.length > 0 && !protocol.supportsCharacterReference) {
@@ -449,8 +482,22 @@ export function assertReferencesSupportedByProtocol(references = [], protocol, {
     if (protocol.maxStyleReferences !== null && protocol.maxStyleReferences !== undefined && styleRefs.length > protocol.maxStyleReferences) {
         throw createRefError('ref_limit_exceeded', `Image backend "${backendSource}" supports at most ${protocol.maxStyleReferences} style reference image(s); received ${styleRefs.length}.`);
     }
+    if (outfitRefs.length > 0 && !protocol.supportsOutfitReference) {
+        throw createRefError('ref_role_unsupported', `Image backend "${backendSource}" (model "${backendModel}") does not support outfit reference images.`);
+    }
     if (sourceRefs.length > 0 && !protocol.supportsSourceImage) {
         throw createRefError('ref_role_unsupported', `Image backend "${backendSource}" (model "${backendModel}") does not support source image editing.`);
+    }
+    if (
+        protocol.sharedPreciseReferenceSlots
+        && protocol.maxPreciseReferences !== null
+        && protocol.maxPreciseReferences !== undefined
+        && (charRefs.length + styleRefs.length + outfitRefs.length) > protocol.maxPreciseReferences
+    ) {
+        throw createRefError(
+            'ref_limit_exceeded',
+            `Image backend "${backendSource}" (model "${backendModel}") supports at most ${protocol.maxPreciseReferences} precise reference image(s); received ${charRefs.length + styleRefs.length + outfitRefs.length}.`,
+        );
     }
     if (
         protocol.sharedReferenceSlots
@@ -572,6 +619,8 @@ export function filterReplayReferences(savedReferences, capabilities) {
             allowed = Boolean(capabilities.supportsSourceImage);
         } else if (role === 'style') {
             allowed = Boolean(capabilities.supportsStyleReference);
+        } else if (role === 'outfit') {
+            allowed = Boolean(capabilities.protocol?.supportsOutfitReference);
         }
         if (allowed) {
             references.push(ref);

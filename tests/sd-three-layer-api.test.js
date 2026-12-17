@@ -30,6 +30,8 @@ describe('SD capabilities, attribution isolation, and three-layer imageGeneratio
             [{ source: 'openrouter', model: 'google/gemini-2.5-flash-image' }, {}],
             [{ source: 'chat_image', model: 'gpt-image-relay' }, {}],
             [{ source: 'novel', model: 'nai-diffusion-4-5-full' }, {}],
+            [{ source: 'novel', model: 'nai-diffusion-5-full' }, {}],
+            [{ source: 'novel', model: 'nai-diffusion-5-curated' }, {}],
             [{ source: 'comfy', comfy_type: 'standard', model: 'flux.safetensors' }, { comfyReferenceSlotCount: 2 }],
         ]) {
             const caps = await getCapabilities(settings, null, runtimeInfo);
@@ -271,9 +273,20 @@ describe('SD capabilities, attribution isolation, and three-layer imageGeneratio
             source: 'novel',
             model: 'nai-diffusion-4-5-full',
             style_references_enabled: true,
-            style_references: Array.from({ length: 5 }, (_, i) => ({ imagePath: `/user/images/_style_references/s${i}.png` })),
+            style_references: Array.from({ length: 17 }, (_, i) => ({ imagePath: `/user/images/_style_references/s${i}.png` })),
         })).toEqual([
             expect.objectContaining({ code: 'novel_style_exceeds_cap', affects: ['style'] }),
+        ]);
+
+        expect(computeReferenceConfigWarnings({
+            source: 'novel',
+            model: 'nai-diffusion-5-full-medium',
+            character_reference_enabled: true,
+            character_reference_mode: 'image_only',
+            style_references_enabled: true,
+        })).toEqual([
+            expect.objectContaining({ code: 'novel_char_ref_requires_v45', affects: ['character_image'] }),
+            expect.objectContaining({ code: 'novel_style_ref_unsupported', affects: ['style'] }),
         ]);
 
         expect(computeReferenceConfigWarnings({
@@ -311,8 +324,8 @@ describe('SD capabilities, attribution isolation, and three-layer imageGeneratio
         ]);
 
         // No silent truncation when style references exceed backend cap
-        const fiveStyles = Array.from({ length: 5 }, (_, i) => ({ imagePath: `/user/images/_style_references/v${i}.png`, strength: 0.5 }));
-        expect(mergePresetStyleReferences([], fiveStyles, naiCaps)).toHaveLength(5);
+        const seventeenStyles = Array.from({ length: 17 }, (_, i) => ({ imagePath: `/user/images/_style_references/v${i}.png`, strength: 0.5 }));
+        expect(mergePresetStyleReferences([], seventeenStyles, naiCaps)).toHaveLength(17);
 
         const offCaps = computeImageCapabilities({ source: 'google', model: 'gemini-3-pro-image', style_references_enabled: false });
         expect(mergePresetStyleReferences([], [{ imagePath: '/user/images/_style_references/vibe1.png', strength: 0.5 }], offCaps)).toEqual([]);
@@ -355,16 +368,16 @@ describe('SD capabilities, attribution isolation, and three-layer imageGeneratio
             )).toThrow(/does not support character reference/i);
         }
 
-        // Rejects NovelAI >4 merged style references rather than truncating
+        // Rejects NovelAI >16 merged style references rather than truncating
         expect(() => prepareGenerationExtraOptions(
             {
                 source: 'novel',
                 model: 'nai-diffusion-4-5-full',
                 style_references_enabled: true,
-                style_references: fiveStyles,
+                style_references: seventeenStyles,
             },
             {},
-        )).toThrow(/at most 4 style reference/i);
+        )).toThrow(/at most 16 style reference/i);
 
         // Enforces combined shared-slot total cap on ComfyUI standard and OpenAI dall-e-2
         expect(() => prepareGenerationExtraOptions(
@@ -411,10 +424,48 @@ describe('SD capabilities, attribution isolation, and three-layer imageGeneratio
 
         const naiProtocol = computeProtocolCapabilities({ source: 'novel', model: 'nai-diffusion-4-5-full' });
         expect(() => assertReferencesSupportedByProtocol(
-            Array.from({ length: 5 }, (_, i) => ({ imagePath: `/user/images/_references/c${i}.png`, role: 'character' })),
+            Array.from({ length: 17 }, (_, i) => ({ imagePath: `/user/images/_references/c${i}.png`, role: 'character' })),
             naiProtocol,
             { source: 'novel', model: 'nai-diffusion-4-5-full' },
-        )).toThrow(/at most 4 character reference/i);
+        )).toThrow(/at most 16 character reference/i);
+        expect(() => assertReferencesSupportedByProtocol(
+            [{ imagePath: '/user/images/_references/o1.png', role: 'outfit' }],
+            naiProtocol,
+            { source: 'novel', model: 'nai-diffusion-4-5-full' },
+        )).toThrow(/does not support outfit reference/i);
+
+        const naiV5Protocol = computeProtocolCapabilities({ source: 'novel', model: 'nai-diffusion-5-full' });
+        expect(naiV5Protocol).toMatchObject({
+            supportsCharacterReference: true,
+            maxCharacterReferences: 16,
+            supportsStyleReference: true,
+            maxStyleReferences: 16,
+            supportsOutfitReference: true,
+            supportsSourceImage: true,
+            supportsMultiCharacterPrompts: true,
+            sharedPreciseReferenceSlots: true,
+            maxPreciseReferences: 16,
+        });
+        // 16 precise references + 1 source image is valid on V5 (source uses img2img, not precise slots)
+        expect(() => assertReferencesSupportedByProtocol(
+            [
+                ...Array.from({ length: 10 }, (_, i) => ({ imagePath: `/user/images/_references/c${i}.png`, role: 'character' })),
+                ...Array.from({ length: 4 }, (_, i) => ({ imagePath: `/user/images/_style_references/s${i}.png`, role: 'style' })),
+                ...Array.from({ length: 2 }, (_, i) => ({ imagePath: `/user/images/_references/o${i}.png`, role: 'outfit' })),
+                { imagePath: '/user/images/src.png', role: 'source' },
+            ],
+            naiV5Protocol,
+            { source: 'novel', model: 'nai-diffusion-5-full' },
+        )).not.toThrow();
+        // Combined character + style + outfit > 16 is rejected on V5
+        expect(() => assertReferencesSupportedByProtocol(
+            [
+                ...Array.from({ length: 10 }, (_, i) => ({ imagePath: `/user/images/_references/c${i}.png`, role: 'character' })),
+                ...Array.from({ length: 7 }, (_, i) => ({ imagePath: `/user/images/_style_references/s${i}.png`, role: 'style' })),
+            ],
+            naiV5Protocol,
+            { source: 'novel', model: 'nai-diffusion-5-full' },
+        )).toThrow(/at most 16 precise reference/i);
 
         const fakeContext = {
             chatId: 'Heroine - 2026-11-17',
@@ -598,14 +649,14 @@ describe('SD capabilities, attribution isolation, and three-layer imageGeneratio
         expect(unsupportedSourceErr.code).toBe('ref_role_unsupported');
 
         const charCapErr = catchError(() => assertReferencesSupportedByProtocol(
-            Array.from({ length: 5 }, (_, i) => ({ imagePath: `/user/images/_references/c${i}.png`, role: 'character' })),
+            Array.from({ length: 17 }, (_, i) => ({ imagePath: `/user/images/_references/c${i}.png`, role: 'character' })),
             computeProtocolCapabilities({ source: 'novel', model: 'nai-diffusion-4-5-full' }),
             { source: 'novel', model: 'nai-diffusion-4-5-full' },
         ));
         expect(charCapErr.code).toBe('ref_limit_exceeded');
 
         const styleCapErr = catchError(() => assertReferencesSupportedByProtocol(
-            Array.from({ length: 5 }, (_, i) => ({ imagePath: `/user/images/_style_references/s${i}.png`, role: 'style' })),
+            Array.from({ length: 17 }, (_, i) => ({ imagePath: `/user/images/_style_references/s${i}.png`, role: 'style' })),
             computeProtocolCapabilities({ source: 'novel', model: 'nai-diffusion-4-5-full' }),
             { source: 'novel', model: 'nai-diffusion-4-5-full' },
         ));

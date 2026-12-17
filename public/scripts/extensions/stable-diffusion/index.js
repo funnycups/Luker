@@ -748,9 +748,9 @@ const REFERENCE_WARNING_TEXT_BY_CODE = Object.freeze({
     shared_slots_exhausted_by_style: 'Enabled style references occupy all available reference slots, leaving no room for character reference images or img2img.',
     backend_no_image_input: 'The selected image backend does not support image inputs. Switch character reference mode to text-only or disable reference images and img2img.',
     webui_source_only: 'The selected WebUI backend only supports source image editing (img2img) and does not support character or style reference images.',
-    novel_char_ref_requires_v45: 'NovelAI character reference images require a V4.5 model. Switch to a V4.5 model or use text-only character descriptions.',
+    novel_char_ref_requires_v45: 'NovelAI character reference images require a V4.5 or V5 Full/Curated model. Switch to a supported model or use text-only character descriptions.',
     novel_style_ref_unsupported: 'The selected NovelAI model does not support style/vibe references.',
-    novel_style_exceeds_cap: 'NovelAI supports at most 4 style references, so generation will fail.',
+    novel_style_exceeds_cap: 'NovelAI supports at most 16 style references, so generation will fail.',
     google_model_no_image_input: 'The selected Google model uses :predict or video generation and does not support reference images or img2img.',
     openai_model_no_image_input: 'The selected OpenAI model does not support image edits or reference image inputs.',
 });
@@ -3356,6 +3356,18 @@ async function loadVladModels() {
 async function loadNovelModels() {
     return [
         {
+            value: 'nai-diffusion-5-full',
+            text: 'NAI Diffusion Anime V5 (Full)',
+        },
+        {
+            value: 'nai-diffusion-5-curated',
+            text: 'NAI Diffusion Anime V5 (Curated)',
+        },
+        {
+            value: 'nai-diffusion-5-full-medium',
+            text: 'NAI Diffusion Anime V5 (Full - Medium Effort)',
+        },
+        {
             value: 'nai-diffusion-4-5-full',
             text: 'NAI Diffusion Anime V4.5 (Full)',
         },
@@ -5049,8 +5061,10 @@ function getNovelParams(extraOptions = {}) {
         extension_settings.sd.scheduler = 'karras';
     }
 
+    const novelModelName = String(extension_settings.sd.model || '');
     if (extension_settings.sd.sampler === 'ddim' ||
-        String(extension_settings.sd.model || '').startsWith('nai-diffusion-4')) {
+        novelModelName.startsWith('nai-diffusion-4') ||
+        novelModelName.startsWith('nai-diffusion-5')) {
         sm = false;
         sm_dyn = false;
     }

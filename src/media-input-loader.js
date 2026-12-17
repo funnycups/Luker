@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,7 +8,88 @@ import mime from 'mime-types';
 
 import { isPathUnderParent } from './util.js';
 
-export const ALLOWED_REFERENCE_ROLES = Object.freeze(new Set(['character', 'style', 'source']));
+export const ALLOWED_REFERENCE_ROLES = Object.freeze(new Set(['character', 'style', 'outfit', 'source']));
+
+function detectImageMimeFromBuffer(buffer) {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 4) {
+        return null;
+    }
+    if (
+        buffer.length >= 8
+        && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47
+        && buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a
+    ) {
+        return 'image/png';
+    }
+    if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+        return 'image/jpeg';
+    }
+    if (
+        buffer.length >= 12
+        && buffer.subarray(0, 4).toString('ascii') === 'RIFF'
+        && buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+        return 'image/webp';
+    }
+    if (buffer.length >= 6) {
+        const sig6 = buffer.subarray(0, 6).toString('ascii');
+        if (sig6 === 'GIF87a' || sig6 === 'GIF89a') {
+            return 'image/gif';
+        }
+    }
+    if (buffer[0] === 0x42 && buffer[1] === 0x4d) {
+        return 'image/bmp';
+    }
+    return null;
+}
+
+/**
+ * Validates and decodes an inline base64 string or image data URL.
+ * @param {string} rawInput
+ */
+export function loadInlineMediaInput(rawInput) {
+    if (typeof rawInput !== 'string') {
+        throw new Error('Inline media input must be a base64 string or image data URL.');
+    }
+    const trimmed = rawInput.trim();
+    if (!trimmed) {
+        throw new Error('Inline media input cannot be empty.');
+    }
+
+    let payload = trimmed;
+    const dataUrlMatch = /^data:(image\/[a-zA-Z0-9+.-]+);base64,([\s\S]+)$/i.exec(trimmed);
+    if (dataUrlMatch) {
+        payload = dataUrlMatch[2];
+    } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) || trimmed.startsWith('//')) {
+        throw new Error(`External URL is not allowed as an inline media input: ${trimmed}`);
+    }
+
+    const normalizedBase64 = payload.replace(/\s+/g, '');
+    if (
+        !normalizedBase64
+        || normalizedBase64.length % 4 !== 0
+        || !/^[A-Za-z0-9+/]+={0,2}$/.test(normalizedBase64)
+    ) {
+        throw new Error('Inline media input is not valid base64 data.');
+    }
+
+    const buffer = Buffer.from(normalizedBase64, 'base64');
+    const detectedMime = detectImageMimeFromBuffer(buffer);
+    if (!detectedMime) {
+        throw new Error('Inline media input is not a supported image format.');
+    }
+
+    const base64 = buffer.toString('base64');
+    const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+    return {
+        diskPath: null,
+        buffer,
+        base64,
+        sha256,
+        mimeType: detectedMime,
+        dataUrl: `data:${detectedMime};base64,${base64}`,
+    };
+}
 
 function stripQueryAndHash(rawPath) {
     return rawPath.split(/[?#]/, 1)[0];
@@ -127,17 +209,29 @@ export async function loadReferenceInputs(directories, references = []) {
         }
         const role = String(entry.role || 'character').trim();
         if (!ALLOWED_REFERENCE_ROLES.has(role)) {
-            throw new Error(`Invalid reference role "${role}" at references[${index}]; expected character, style, or source.`);
+            throw new Error(`Invalid reference role "${role}" at references[${index}]; expected character, style, outfit, or source.`);
         }
         const imagePath = String(entry.imagePath || '').trim();
-        const media = await loadManagedMediaInput(directories, imagePath);
+        const inlineRaw = entry.image ?? entry.imageBase64 ?? entry.dataUrl;
+        const hasInline = typeof inlineRaw === 'string' && inlineRaw.trim().length > 0;
+        if (imagePath && hasInline) {
+            throw new Error(`references[${index}] cannot specify both imagePath and inline image data.`);
+        }
+        const media = hasInline
+            ? loadInlineMediaInput(inlineRaw)
+            : await loadManagedMediaInput(directories, imagePath);
         const strength = entry.strength === undefined || entry.strength === null ? undefined : Number(entry.strength);
-        if (strength !== undefined && (!Number.isFinite(strength) || strength < 0 || strength > 2)) {
+        if (strength !== undefined && !Number.isFinite(strength)) {
             throw new Error(`Invalid reference strength at references[${index}]: ${entry.strength}`);
         }
         const fidelity = entry.fidelity === undefined || entry.fidelity === null ? undefined : Number(entry.fidelity);
         if (fidelity !== undefined && (!Number.isFinite(fidelity) || fidelity < 0 || fidelity > 1)) {
             throw new Error(`Invalid reference fidelity at references[${index}]: ${entry.fidelity}`);
+        }
+        const rawInfoExtracted = entry.informationExtracted ?? entry.information_extracted;
+        const informationExtracted = rawInfoExtracted === undefined || rawInfoExtracted === null ? undefined : Number(rawInfoExtracted);
+        if (informationExtracted !== undefined && (!Number.isFinite(informationExtracted) || informationExtracted < 0 || informationExtracted > 1)) {
+            throw new Error(`Invalid reference informationExtracted at references[${index}]: ${rawInfoExtracted}`);
         }
         loaded.push({
             imagePath,
@@ -145,7 +239,10 @@ export async function loadReferenceInputs(directories, references = []) {
             label: String(entry.label || '').trim(),
             strength,
             fidelity,
+            informationExtracted,
             styleAware: Boolean(entry.styleAware),
+            preferSameOutfit: Boolean(entry.preferSameOutfit ?? entry.prefer_same_outfit),
+            referenceType: String(entry.referenceType ?? entry.reference_type ?? '').trim(),
             ...media,
         });
     }
