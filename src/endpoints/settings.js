@@ -12,7 +12,7 @@ import { getSettingsRepo, getPresetRepo, getNamedDocRepo, getWorldInfoRepo } fro
 import { applyJsonPatch } from '../storage/repositories/json-patch.js';
 import { ConflictError, NotFoundError, PatchTestFailedError, PatchMissingParentError, StorageReadOnlyError, UnsupportedPatchOpError } from '../storage/errors.js';
 import { buildSettingsFieldStructure, decodeResourcePointer } from '../../public/scripts/util/resource-fields.js';
-import { resolveJsonResourceRepresentation, sendPrivateRepresentation, sendResourceReadError } from '../http-resource-cache.js';
+import { createPrivateRepresentation, resolveJsonResourceValidator, sendJsonResource, sendPrivateRepresentation, sendResourceReadError } from '../http-resource-cache.js';
 import { getBuiltinTheme, isBuiltinThemeName, listBuiltinThemeNames, listBuiltinThemes, stripInternalThemeFields } from '../themes/builtin-themes.js';
 import { ensureLegacyThemesMigrated, invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
 
@@ -346,18 +346,18 @@ function buildSettingsDirectoryRepresentation({ account, document, cacheEntry })
         .sort((a, b) => a.localeCompare(b))
         .map((fieldPath) => ({
             path: fieldPath,
-            etag: resolveJsonResourceRepresentation({
+            etag: resolveJsonResourceValidator({
                 account,
                 resource: `settings:field:${fieldPath}`,
                 value: values.get(fieldPath),
                 cacheEntry,
-            }).etag,
+            }),
         }));
-    const directoryRepresentation = resolveJsonResourceRepresentation({
+    const directoryRepresentation = createPrivateRepresentation({
         account,
         resource: 'settings:fields',
-        value: { containers, fields },
-        cacheEntry,
+        text: JSON.stringify({ containers, fields }),
+        contentType: 'application/json; charset=utf-8',
     });
     if (cacheEntry?.derived instanceof Map) {
         cacheEntry.derived.set(derivedKey, directoryRepresentation);
@@ -604,13 +604,12 @@ router.get('/field', async function (request, response) {
                 status: 404,
             });
         }
-        const representation = resolveJsonResourceRepresentation({
-            account: handle,
+        return sendJsonResource(request, response, {
             resource: `settings:field:${pointer}`,
             value: field.value,
             cacheEntry: field.cacheEntry ?? null,
+            retainText: false,
         });
-        return sendPrivateRepresentation(request, response, representation);
     } catch (error) {
         if (error instanceof SyntaxError) {
             return sendResourceReadError(response, {

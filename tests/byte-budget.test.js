@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { estimateHeapBytes, ByteBudgetLedger } from '../src/util/byte-budget.js';
+import { estimateHeapBytes, ByteBudgetLedger, createTrackedDerivedMap } from '../src/util/byte-budget.js';
 
 describe('estimateHeapBytes', () => {
     test('primitives carry a bounded flat cost', () => {
@@ -97,5 +97,33 @@ describe('ByteBudgetLedger', () => {
         // previously tracked objects are gone from the WeakMap
         const old = { data: 'abc' };
         expect(ledger.track(old)).toBe(estimateHeapBytes(old));
+    });
+});
+
+describe('createTrackedDerivedMap', () => {
+    test('maintains incremental estimatedBytes across set, overwrite, delete, and clear', () => {
+        let notifications = 0;
+        const map = createTrackedDerivedMap(() => { notifications += 1; });
+
+        expect(map.estimatedBytes).toBe(64);
+        map.set('k1', 'a'.repeat(100));
+        expect(map.estimatedBytes).toBe(estimateHeapBytes(map));
+        expect(notifications).toBe(1);
+
+        map.set('k1', 'b'.repeat(250));
+        expect(map.estimatedBytes).toBe(estimateHeapBytes(map));
+        expect(notifications).toBe(2);
+
+        map.set('k2', { etag: 'W/"abc"' });
+        expect(map.estimatedBytes).toBe(estimateHeapBytes(map));
+        expect(notifications).toBe(3);
+
+        expect(map.delete('k1')).toBe(true);
+        expect(map.estimatedBytes).toBe(estimateHeapBytes(map));
+        expect(notifications).toBe(4);
+
+        map.clear();
+        expect(map.estimatedBytes).toBe(64);
+        expect(notifications).toBe(5);
     });
 });

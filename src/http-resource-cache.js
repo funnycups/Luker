@@ -1,12 +1,16 @@
 import crypto from 'node:crypto';
 
-/**
- * Builds the private, revalidated representation shared by account-scoped GET resources.
- *
- * The validator is derived from the current bytes and the account. It is a
- * representation identifier, not a stored revision.
- */
-export function createPrivateRepresentation({ account, resource, text, contentType = 'application/json; charset=utf-8' }) {
+const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
+
+function derivedRepresentationKey(account, resource) {
+    return `repr:${account}\0${resource}`;
+}
+
+function derivedValidatorKey(account, resource) {
+    return `etag:${account}\0${resource}`;
+}
+
+function computePrivateEtag({ account, resource, text }) {
     const accountStr = String(account);
     const resourceStr = String(resource);
     const textStr = String(text);
@@ -21,12 +25,39 @@ export function createPrivateRepresentation({ account, resource, text, contentTy
         .update('\0')
         .update(textStr)
         .digest('hex');
+    return `W/"${digest}"`;
+}
+
+function getAccountMismatchResponse(request, response, { account, resource }) {
+    const authenticated = String(request.user?.profile?.handle || '');
+    const requested = String(request.query?.account || '');
+    if (!authenticated || requested !== authenticated || account !== authenticated) {
+        return sendResourceReadError(response, {
+            code: 'forbidden',
+            resource,
+            detail: 'Resource account does not match the authenticated account.',
+            status: 403,
+        });
+    }
+    return null;
+}
+
+/**
+ * Builds the private, revalidated representation shared by account-scoped GET resources.
+ *
+ * The validator is derived from the current bytes and the account. It is a
+ * representation identifier, not a stored revision.
+ */
+export function createPrivateRepresentation({ account, resource, text, contentType = JSON_CONTENT_TYPE }) {
+    const accountStr = String(account);
+    const resourceStr = String(resource);
+    const textStr = String(text);
     return {
         account: accountStr,
         resource: resourceStr,
         text: textStr,
         contentType,
-        etag: `W/"${digest}"`,
+        etag: computePrivateEtag({ account: accountStr, resource: resourceStr, text: textStr }),
     };
 }
 
@@ -35,15 +66,9 @@ export function createPrivateRepresentation({ account, resource, text, contentTy
  * answer matching conditional requests with 304.
  */
 export function sendPrivateRepresentation(request, response, representation) {
-    const authenticated = String(request.user?.profile?.handle || '');
-    const requested = String(request.query?.account || '');
-    if (!authenticated || requested !== authenticated || representation.account !== authenticated) {
-        return sendResourceReadError(response, {
-            code: 'forbidden',
-            resource: representation.resource,
-            detail: 'Resource account does not match the authenticated account.',
-            status: 403,
-        });
+    const forbidden = getAccountMismatchResponse(request, response, representation);
+    if (forbidden) {
+        return forbidden;
     }
 
     // no-cache requires validation before each reuse; max-age=1 is the
@@ -55,6 +80,39 @@ export function sendPrivateRepresentation(request, response, representation) {
 }
 
 /**
+ * Resolves only the lightweight private ETag validator for a JSON resource,
+ * caching the short validator string on `cacheEntry.derived` without retaining
+ * the serialized JSON body in memory.
+ */
+export function resolveJsonResourceValidator({ account, resource, value, cacheEntry = null }) {
+    const normalizedAccount = String(account || '');
+    const normalizedResource = String(resource);
+    if (cacheEntry?.derived instanceof Map) {
+        const existingRepr = cacheEntry.derived.get(derivedRepresentationKey(normalizedAccount, normalizedResource));
+        if (existingRepr?.etag) {
+            return existingRepr.etag;
+        }
+        const validatorKey = derivedValidatorKey(normalizedAccount, normalizedResource);
+        const cachedEtag = cacheEntry.derived.get(validatorKey);
+        if (typeof cachedEtag === 'string' && cachedEtag) {
+            return cachedEtag;
+        }
+        const etag = computePrivateEtag({
+            account: normalizedAccount,
+            resource: normalizedResource,
+            text: JSON.stringify(value),
+        });
+        cacheEntry.derived.set(validatorKey, etag);
+        return etag;
+    }
+    return computePrivateEtag({
+        account: normalizedAccount,
+        resource: normalizedResource,
+        text: JSON.stringify(value),
+    });
+}
+
+/**
  * Resolves a serialized JSON representation, reusing a fingerprint-bound cache
  * entry when available so unchanged resources avoid repeat serialization and
  * digest computation.
@@ -63,7 +121,7 @@ export function resolveJsonResourceRepresentation({ account, resource, value, ca
     const normalizedAccount = String(account || '');
     const normalizedResource = String(resource);
     if (cacheEntry?.derived instanceof Map) {
-        const derivedKey = `repr:${normalizedAccount}\0${normalizedResource}`;
+        const derivedKey = derivedRepresentationKey(normalizedAccount, normalizedResource);
         const cached = cacheEntry.derived.get(derivedKey);
         if (cached) {
             return cached;
@@ -72,7 +130,7 @@ export function resolveJsonResourceRepresentation({ account, resource, value, ca
             account: normalizedAccount,
             resource: normalizedResource,
             text: JSON.stringify(value),
-            contentType: 'application/json; charset=utf-8',
+            contentType: JSON_CONTENT_TYPE,
         });
         cacheEntry.derived.set(derivedKey, created);
         return created;
@@ -81,21 +139,58 @@ export function resolveJsonResourceRepresentation({ account, resource, value, ca
         account: normalizedAccount,
         resource: normalizedResource,
         text: JSON.stringify(value),
-        contentType: 'application/json; charset=utf-8',
+        contentType: JSON_CONTENT_TYPE,
     });
 }
 
 /**
  * Serializes a JSON value as an account-scoped private representation.
+ *
+ * Pass `retainText: false` for sub-fields of large documents whose validators
+ * are computed separately: 304 revalidations return without serializing, and
+ * 200 responses serialize transiently instead of pinning duplicate copies of
+ * the payload inside `cacheEntry.derived`.
  */
-export function sendJsonResource(request, response, { resource, value, cacheEntry = null }) {
-    const representation = resolveJsonResourceRepresentation({
-        account: request.user?.profile?.handle || '',
-        resource,
+export function sendJsonResource(request, response, { resource, value, cacheEntry = null, retainText = true }) {
+    const account = String(request.user?.profile?.handle || '');
+    const normalizedResource = String(resource);
+    if (retainText) {
+        const representation = resolveJsonResourceRepresentation({
+            account,
+            resource: normalizedResource,
+            value,
+            cacheEntry,
+        });
+        return sendPrivateRepresentation(request, response, representation);
+    }
+
+    const forbidden = getAccountMismatchResponse(request, response, { account, resource: normalizedResource });
+    if (forbidden) {
+        return forbidden;
+    }
+
+    const etag = resolveJsonResourceValidator({
+        account,
+        resource: normalizedResource,
         value,
         cacheEntry,
     });
-    return sendPrivateRepresentation(request, response, representation);
+
+    // no-cache requires validation before each reuse; max-age=1 is the
+    // positive freshness bound Chromium needs in order to retain the entry.
+    response.set('Cache-Control', 'private, no-cache, max-age=1');
+    response.set('ETag', etag);
+
+    if (request.fresh) {
+        return response.status(304).end();
+    }
+
+    response.set('Content-Type', JSON_CONTENT_TYPE);
+    const cachedRepr = cacheEntry?.derived instanceof Map
+        ? cacheEntry.derived.get(derivedRepresentationKey(account, normalizedResource))
+        : null;
+    const text = cachedRepr?.text ?? JSON.stringify(value);
+    return response.send(text);
 }
 
 /**

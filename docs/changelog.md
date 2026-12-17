@@ -27,6 +27,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Added cancellation support for in-flight LAN pairing requests.
 - Fixed LAN sync pairing and outbound sync failing when VPN or virtual tunnel interfaces override local routing or outrank broadcast LAN interfaces, and prevented scheduled sync runs from marking unaccepted pending pairings as failed.
+- Fixed severe startup stalls and high server memory usage on Android when loading large settings files.
 
 ### Client Apps
 

@@ -141,24 +141,37 @@ export class ByteBudgetLedger {
 }
 
 /**
- * Creates a native `Map` that notifies its owner whenever entries are added,
- * replaced, deleted, or cleared so byte-bounded caches stay accurate as
- * derived representations (e.g. serialized HTTP bodies) are attached lazily.
+ * Creates a native `Map` that tracks its estimated heap bytes incrementally
+ * and notifies its owner whenever entries are added, replaced, deleted, or
+ * cleared so byte-bounded caches stay accurate as derived representations
+ * (e.g. validators or serialized HTTP bodies) are attached lazily.
  *
  * Uses a real `Map` instance (rather than a subclass) so cross-realm checks
  * and serializers see native `Map` behavior.
  * @param {() => void} [onChange]
- * @returns {Map<any, any>}
+ * @returns {Map<any, any> & { readonly estimatedBytes: number }}
  */
 export function createTrackedDerivedMap(onChange) {
     const map = new Map();
     const nativeSet = Map.prototype.set;
     const nativeDelete = Map.prototype.delete;
     const nativeClear = Map.prototype.clear;
+    const entryBytes = new Map();
+    let totalBytes = 64;
 
     Object.defineProperties(map, {
+        estimatedBytes: {
+            get() {
+                return totalBytes;
+            },
+            configurable: true,
+        },
         set: {
             value(key, value) {
+                const previous = entryBytes.get(key) ?? 0;
+                const next = estimateHeapBytes(key) + estimateHeapBytes(value);
+                entryBytes.set(key, next);
+                totalBytes += next - previous;
                 nativeSet.call(this, key, value);
                 onChange?.();
                 return this;
@@ -170,6 +183,9 @@ export function createTrackedDerivedMap(onChange) {
             value(key) {
                 const removed = nativeDelete.call(this, key);
                 if (removed) {
+                    const previous = entryBytes.get(key) ?? 0;
+                    entryBytes.delete(key);
+                    totalBytes -= previous;
                     onChange?.();
                 }
                 return removed;
@@ -181,6 +197,8 @@ export function createTrackedDerivedMap(onChange) {
             value() {
                 if (this.size === 0) return;
                 nativeClear.call(this);
+                entryBytes.clear();
+                totalBytes = 64;
                 onChange?.();
             },
             configurable: true,

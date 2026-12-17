@@ -493,13 +493,13 @@ function registerSettingsHandler(tx) {
             return JSON.parse(fs.readFileSync(fp, 'utf-8'));
         },
         read(key) {
-            const entry = readCurrentJsonFileEntry(filePath(key));
+            const entry = readCurrentJsonFileEntry(filePath(key), { retainOversized: true });
             if (entry == null) return { exists: false };
             return { exists: true, valid: true, value: entry.value, cacheEntry: entry };
         },
         getResourceField(key, segments) {
             const fp = filePath(key);
-            const entry = readCurrentJsonFileEntry(fp);
+            const entry = readCurrentJsonFileEntry(fp, { retainOversized: true });
             if (entry == null) {
                 return { exists: false };
             }
@@ -517,7 +517,7 @@ function registerSettingsHandler(tx) {
         },
         getResourceFieldType(key, segments) {
             const fp = filePath(key);
-            const doc = readCurrentJsonFile(fp);
+            const doc = readCurrentJsonFile(fp, { retainOversized: true });
             if (doc == null) {
                 return { exists: false };
             }

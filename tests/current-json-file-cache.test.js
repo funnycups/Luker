@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { resolveJsonResourceRepresentation } from '../src/http-resource-cache.js';
-import { createCurrentJsonFileCache } from '../src/storage/engines/current-json-file.js';
+import { resolveJsonResourceRepresentation, resolveJsonResourceValidator } from '../src/http-resource-cache.js';
+import { createCurrentJsonFileCache, resolveDefaultJsonFileCacheBytes } from '../src/storage/engines/current-json-file.js';
 
 describe('current-json-file byte-bounded LRU cache', () => {
     let tempDir;
@@ -86,5 +86,57 @@ describe('current-json-file byte-bounded LRU cache', () => {
         expect(hugeEntry1.value.text).toBe('h'.repeat(5000));
         expect(hugeEntry2).not.toBe(hugeEntry1);
         expect(bounded.readCurrentJsonFileEntry(smallFile)).toBe(smallEntry);
+    });
+
+    test('retains a single active oversized document when retainOversized is requested without evicting LRU entries', () => {
+        const smallFile = writeJson('small.json', { text: 's'.repeat(100) });
+        const hugeA = writeJson('huge-a.json', { text: 'a'.repeat(5000) });
+        const hugeB = writeJson('huge-b.json', { text: 'b'.repeat(5000) });
+
+        const bounded = createCurrentJsonFileCache(1200);
+        const smallEntry = bounded.readCurrentJsonFileEntry(smallFile);
+
+        const firstA = bounded.readCurrentJsonFileEntry(hugeA, { retainOversized: true });
+        const secondA = bounded.readCurrentJsonFileEntry(hugeA, { retainOversized: true });
+        expect(secondA).toBe(firstA);
+        expect(bounded.readCurrentJsonFileEntry(smallFile)).toBe(smallEntry);
+
+        // Invalidation drops the pinned oversized slot so subsequent reads re-parse disk state.
+        bounded.invalidateCurrentJsonFile(hugeA);
+        const reloadedA = bounded.readCurrentJsonFileEntry(hugeA, { retainOversized: true });
+        expect(reloadedA).not.toBe(firstA);
+
+        // A second distinct oversized document replaces the single pinned slot instead of accumulating.
+        const firstB = bounded.readCurrentJsonFileEntry(hugeB, { retainOversized: true });
+        expect(bounded.readCurrentJsonFileEntry(hugeB, { retainOversized: true })).toBe(firstB);
+        expect(bounded.readCurrentJsonFileEntry(hugeA, { retainOversized: true })).not.toBe(reloadedA);
+        expect(bounded.readCurrentJsonFileEntry(smallFile)).toBe(smallEntry);
+    });
+
+    test('validator-only caching avoids doubling entry bytes and self-evicting large documents', () => {
+        const docFile = writeJson('settings.json', {
+            large: 'x'.repeat(800),
+            other: { flag: true },
+        });
+
+        // Parsed entry is ~1900 bytes: fits inside 3000 bytes, but caching full serialized
+        // representations (~1800+ bytes) would exceed 3000 bytes and self-evict.
+        const bounded = createCurrentJsonFileCache(3000);
+        const entry = bounded.readCurrentJsonFileEntry(docFile);
+        const etag = resolveJsonResourceValidator({
+            account: 'u1',
+            resource: 'settings:field:/large',
+            value: entry.value.large,
+            cacheEntry: entry,
+        });
+
+        expect(etag).toMatch(/^W\/"[0-9a-f]{64}"$/);
+        expect(bounded.readCurrentJsonFileEntry(docFile)).toBe(entry);
+    });
+
+    test('selects runtime-appropriate default cache budgets for jitless mobile, Android, and desktop', () => {
+        expect(resolveDefaultJsonFileCacheBytes({ platform: 'ios', hasWasm: false })).toBe(16 * 1024 * 1024);
+        expect(resolveDefaultJsonFileCacheBytes({ platform: 'android', hasWasm: true })).toBe(32 * 1024 * 1024);
+        expect(resolveDefaultJsonFileCacheBytes({ platform: 'linux', hasWasm: true })).toBe(64 * 1024 * 1024);
     });
 });
