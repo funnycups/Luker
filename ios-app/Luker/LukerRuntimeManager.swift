@@ -20,7 +20,9 @@ final class LukerRuntimeManager {
     private static let persistentDataDirName = "luker-data"
     private static let diagnosticsDirName = "luker-diagnostics"
     private static let configFileName = "config.yaml"
-    private static let runtimePersistDirName = "_runtime-persist"
+    private static let runtimePersistDirName = "luker-runtime-persist"
+    private static let documentsMigrationMarkerName = ".luker-documents-migration-in-progress"
+    private static let legacyRuntimeDataMigrationMarkerName = ".luker-runtime-data-migration-in-progress"
     private static let serverPluginsDirName = "plugins"
     private static let globalExtensionsRelativePath = "extensions/third-party"
     private static let serverPluginsAliasName = "_server-plugins"
@@ -96,12 +98,106 @@ final class LukerRuntimeManager {
         return base
     }
 
+    private var documentsRoot: URL {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base
+    }
+
     private var runtimeRoot: URL {
         applicationSupportRoot.appendingPathComponent(Self.runtimeDirName, isDirectory: true)
     }
 
-    private var dataRoot: URL {
+    private var runtimePersistRoot: URL {
+        applicationSupportRoot.appendingPathComponent(Self.runtimePersistDirName, isDirectory: true)
+    }
+
+    private var legacyApplicationSupportDataRoot: URL {
         applicationSupportRoot.appendingPathComponent(Self.persistentDataDirName, isDirectory: true)
+    }
+
+    private var documentsMigrationMarkerURL: URL {
+        applicationSupportRoot.appendingPathComponent(Self.documentsMigrationMarkerName, isDirectory: false)
+    }
+
+    private var legacyRuntimeDataMigrationMarkerURL: URL {
+        applicationSupportRoot.appendingPathComponent(Self.legacyRuntimeDataMigrationMarkerName, isDirectory: false)
+    }
+
+    private var dataRoot: URL {
+        documentsRoot
+    }
+
+    var hasLegacyApplicationSupportData: Bool {
+        let manager = FileManager.default
+        let legacy = legacyApplicationSupportDataRoot
+        guard manager.fileExists(atPath: legacy.path) else {
+            return false
+        }
+        guard let entries = try? manager.contentsOfDirectory(
+            at: legacy,
+            includingPropertiesForKeys: nil,
+            options: []
+        ) else {
+            return true
+        }
+        return !entries.isEmpty
+    }
+
+    /// Relocates pre-Files `Application Support/luker-data` into `Documents/` (and any
+    /// `_runtime-persist` folder into `Application Support/luker-runtime-persist`).
+    /// Safe to call repeatedly before `LukerBootWatchdog` and inside `prepareRuntime`.
+    @discardableResult
+    func migrateLegacyDataIfNeeded() throws -> LukerDataMigrationOutcome {
+        lock.lock()
+        defer { lock.unlock() }
+        return try migrateLegacyDataIfNeededLocked()
+    }
+
+    private func migrateLegacyDataIfNeededLocked() throws -> LukerDataMigrationOutcome {
+        guard !LukerBuildFlavor.isLite else { return .notNeeded }
+        do {
+            let outcome = try LukerDataDirectoryMigration.migrateLegacyDataIfNeeded(
+                legacyDataRoot: legacyApplicationSupportDataRoot,
+                targetDataRoot: dataRoot,
+                runtimePersistRoot: runtimePersistRoot,
+                markerFile: documentsMigrationMarkerURL
+            )
+            switch outcome {
+            case .notNeeded:
+                LukerDebugTrail.shared.append(
+                    category: "native",
+                    text: "documents data migration outcome=notNeeded"
+                )
+            case .migrated(let movedCount):
+                NSLog(
+                    "[LukerRuntime] Migrated %d entries from legacy Application Support data root to %@",
+                    movedCount,
+                    dataRoot.path
+                )
+                LukerDebugTrail.shared.append(
+                    category: "native",
+                    text: "documents data migration outcome=migrated movedCount=\(movedCount)"
+                )
+            case .skippedTargetAlreadyPopulated:
+                NSLog(
+                    "[LukerRuntime] Skipped legacy data migration; Documents already contains live Luker data at %@",
+                    dataRoot.path
+                )
+                LukerDebugTrail.shared.append(
+                    category: "native",
+                    text: "documents data migration outcome=skippedTargetAlreadyPopulated"
+                )
+            }
+            return outcome
+        } catch {
+            NSLog("[LukerRuntime] Legacy data migration failed: %@", String(describing: error))
+            LukerDebugTrail.shared.append(
+                category: "native",
+                text: "documents data migration failed: \(error)"
+            )
+            throw error
+        }
     }
 
     // MARK: - Start
@@ -248,8 +344,10 @@ final class LukerRuntimeManager {
         let runtimeRoot = self.runtimeRoot
         try detachServerPluginsAlias(at: runtimeRoot)
 
+        _ = try migrateLegacyDataIfNeededLocked()
+
         let dataRoot = self.dataRoot
-        let persistRoot = dataRoot.appendingPathComponent(Self.runtimePersistDirName, isDirectory: true)
+        let persistRoot = self.runtimePersistRoot
         let serverPluginsRoot = dataRoot.appendingPathComponent(Self.serverPluginsDirName, isDirectory: true)
         let globalExtensionsRoot = dataRoot.appendingPathComponent(
             Self.globalExtensionsRelativePath,
@@ -440,15 +538,31 @@ final class LukerRuntimeManager {
     private func migrateLegacyDataRoot(legacy: URL, target: URL) throws {
         let manager = FileManager.default
         guard !isSymbolicLink(legacy), manager.fileExists(atPath: legacy.path) else { return }
-        guard !manager.fileExists(atPath: target.path) else { return }
-        try? manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-        do {
-            try manager.moveItem(at: legacy, to: target)
-            NSLog("[LukerRuntime] Migrated legacy data root to %@", target.path)
-        } catch {
-            try manager.copyItem(at: legacy, to: target)
-            try manager.removeItem(at: legacy)
-            NSLog("[LukerRuntime] Copied legacy data root to %@", target.path)
+        let outcome = try LukerDataDirectoryMigration.migrateLegacyDataIfNeeded(
+            legacyDataRoot: legacy,
+            targetDataRoot: target,
+            runtimePersistRoot: runtimePersistRoot,
+            markerFile: legacyRuntimeDataMigrationMarkerURL,
+            fileManager: manager
+        )
+        switch outcome {
+        case .migrated(let movedCount):
+            NSLog("[LukerRuntime] Migrated %d entries from legacy runtime data root to %@", movedCount, target.path)
+            LukerDebugTrail.shared.append(
+                category: "native",
+                text: "legacy runtime data migration outcome=migrated movedCount=\(movedCount)"
+            )
+        case .skippedTargetAlreadyPopulated:
+            NSLog(
+                "[LukerRuntime] Skipped legacy runtime data migration; Documents already contains live Luker data at %@",
+                target.path
+            )
+            LukerDebugTrail.shared.append(
+                category: "native",
+                text: "legacy runtime data migration outcome=skippedTargetAlreadyPopulated"
+            )
+        case .notNeeded:
+            break
         }
     }
 
@@ -734,9 +848,12 @@ final class LukerRuntimeManager {
             return lines.joined(separator: "\n")
         }
         lines.append("runtimeDir=\(runtimeRoot.path)")
+        lines.append("runtimePersistDir=\(runtimePersistRoot.path)")
         lines.append(
             "exists(runtimeDir)=\(manager.fileExists(atPath: runtimeRoot.path))"
                 + ", exists(dataRoot)=\(manager.fileExists(atPath: dataRoot.path))"
+                + ", exists(legacyDataRoot)=\(manager.fileExists(atPath: legacyApplicationSupportDataRoot.path))"
+                + ", exists(migrationMarker)=\(manager.fileExists(atPath: documentsMigrationMarkerURL.path))"
                 + ", exists(bootstrap.js)=\(manager.fileExists(atPath: runtimeRoot.appendingPathComponent("bootstrap.js").path))"
                 + ", exists(bootstrap.log)=\(manager.fileExists(atPath: logFile.path))"
         )

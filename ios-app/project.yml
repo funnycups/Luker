@@ -179,6 +179,8 @@ targets:
       properties:
         CFBundleDisplayName: Luker
         CFBundleName: Luker
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         CFBundleURLTypes:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
             CFBundleURLSchemes:
@@ -259,6 +261,7 @@ targets:
       - path: Luker/LukerOSLogTail.swift
       - path: Luker/LukerForegroundRecovery.swift
       - path: Luker/LukerSafeAreaLayout.swift
+      - path: Luker/LukerDataDirectoryMigration.swift
       - path: Tests
 
 schemes:

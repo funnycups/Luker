@@ -454,16 +454,57 @@ final class ViewController: UIViewController {
             return
         }
 
-        if armWatchdog {
-            let watchdog = LukerBootWatchdog.shared.detectAndArm(dataRoot: runtime.dataRootURL)
-            safeModeTripped = watchdog.tripped
-            LukerDebugTrail.shared.append(
-                category: "native",
-                text: "boot watchdog armed tripped=\(watchdog.tripped) streak=\(watchdog.failedStreak)"
-            )
-        }
+        guard !LukerBuildFlavor.isLite else { return }
 
-        startLocalRuntimeAndWait(generation: generation)
+        // Migrate pre-Files `Application Support/luker-data` into `Documents/`
+        // before arming the boot watchdog or starting Node so `.luker-safe-mode.json`
+        // never prematurely populates an empty `Documents/` directory.
+        UIApplication.shared.isIdleTimerDisabled = true
+        beginRuntimePrepareTask()
+        runtimeQueue.async { [weak self] in
+            guard let self else { return }
+            let hadLegacyData = self.runtime.hasLegacyApplicationSupportData
+            if hadLegacyData {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, generation == self.bootGeneration else { return }
+                    guard case .startingRuntime = self.currentBootState else { return }
+                    self.statusLabel.text = NSLocalizedString("migrating_data_directory", comment: "")
+                }
+            }
+
+            do {
+                _ = try self.runtime.migrateLegacyDataIfNeeded()
+            } catch {
+                let reason = error.localizedDescription.isEmpty
+                    ? String(describing: error)
+                    : error.localizedDescription
+                LukerDebugTrail.shared.append(
+                    category: "native",
+                    text: "pre-watchdog legacy data migration failed: \(error)"
+                )
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, generation == self.bootGeneration else { return }
+                    self.setBootState(.failed(reason: reason))
+                }
+                return
+            }
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self, generation == self.bootGeneration else { return }
+                if hadLegacyData, case .startingRuntime = self.currentBootState {
+                    self.statusLabel.text = NSLocalizedString("loading_runtime", comment: "")
+                }
+                if armWatchdog {
+                    let watchdog = LukerBootWatchdog.shared.detectAndArm(dataRoot: self.runtime.dataRootURL)
+                    self.safeModeTripped = watchdog.tripped
+                    LukerDebugTrail.shared.append(
+                        category: "native",
+                        text: "boot watchdog armed tripped=\(watchdog.tripped) streak=\(watchdog.failedStreak)"
+                    )
+                }
+                self.startLocalRuntimeAndWait(generation: generation)
+            }
+        }
     }
 
     private func startLocalRuntimeAndWait(generation: Int) {
@@ -487,9 +528,9 @@ final class ViewController: UIViewController {
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
+                guard generation == self.bootGeneration else { return }
                 self.endRuntimePrepareTask()
                 guard let result else { return }
-                guard generation == self.bootGeneration else { return }
                 if result.ok {
                     LukerDebugTrail.shared.append(category: "native", text: "runtime start ok; waiting for server")
                     self.setBootState(.waitingForServer)

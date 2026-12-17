@@ -3,6 +3,10 @@
 
 "loading_runtime" = "Starting local Luker service...";
 "loading_runtime_progress" = "Preparing bundled service files... %ld%%\nThe first launch after an update can take a few minutes.";
+"migrating_data_directory" = "Migrating data to the Files folder...";
+"data_directory_display_iphone" = "Files → On My iPhone → Luker";
+"data_directory_display_ipad" = "Files → On My iPad → Luker";
+"data_directory_open_failed" = "Could not open the Luker folder in the Files app.";
 "loading_webview" = "Service is ready. Loading interface...";
 "loading_failed_with_reason" = "Failed to start the service: %@";
 "loading_failed_timeout" = "Service startup timed out: the local service did not become ready in time.";
