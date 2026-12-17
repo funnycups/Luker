@@ -7121,6 +7121,7 @@
     "The data directory is where Luker stores chats, backups, plugins, and extensions on this device.": "Luker 在本机存放聊天、备份、插件与扩展的目录。",
     "Unavailable": "不可用",
     "Change": "更改",
+    "Open in Files": "在文件 App 中打开",
     "Restarting Luker to apply the new data directory…": "正在重启 Luker 以应用新的数据目录……",
     "Managed by the launch environment.": "由启动环境管理。",
     "WebSocket delivery failed to start. Chat and plugin generation will not work. Check console for details.": "WebSocket 传输启动失败。聊天与插件生成将无法工作。请检查控制台了解详情。",
