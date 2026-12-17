@@ -1824,16 +1824,24 @@ class MainActivity : AppCompatActivity() {
                 };
               };
 
+              const observedIframes = new WeakSet();
+
+              const applyToIframeContent = (iframe) => {
+                try {
+                  const childWin = iframe.contentWindow;
+                  if (!childWin) return;
+                  applyToWindow(childWin);
+                } catch (_) {}
+              };
+
               const tryApplyToIframe = (iframe) => {
-                const apply = () => {
-                  try {
-                    const childWin = iframe.contentWindow;
-                    if (!childWin) return;
-                    applyToWindow(childWin);
-                  } catch (_) {}
-                };
-                apply();
-                try { iframe.addEventListener('load', apply, false); } catch (_) {}
+                if (!iframe) return;
+                applyToIframeContent(iframe);
+                if (observedIframes.has(iframe)) return;
+                try {
+                  iframe.addEventListener('load', () => applyToIframeContent(iframe), false);
+                  observedIframes.add(iframe);
+                } catch (_) {}
               };
 
               const scanAllIframes = (root) => {
