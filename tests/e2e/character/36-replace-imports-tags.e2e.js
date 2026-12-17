@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { write as writePngCard } from '../../../src/character-card-parser.js';
 import { writeEmbeddedCharacter } from './_helpers.js';
 import { writeWorldBook } from '../_lib/fixtures.js';
-import { awaitMainUI, closeTopDrawer, openUserSettingsDrawer, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
+import { awaitMainUI, closeTopDrawer, openUserSettingsDrawer, selectCharacterByName, selectThemeOption, selectUserSettingsCategory } from '../_lib/page.js';
 import { startServer } from '../../harness/server.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
@@ -73,6 +73,7 @@ for (const rename of [false, true]) {
             await awaitMainUI(page, server.baseURL);
             await openUserSettingsDrawer(page);
             await selectThemeOption(page, 'Dark Lite');
+            await selectUserSettingsCategory(page, 'characters');
             await page.locator('#tag_import_setting').selectOption('3');
             await closeTopDrawer(page, 'user-settings-button');
             await selectCharacterByName(page, ORIGINAL_NAME);

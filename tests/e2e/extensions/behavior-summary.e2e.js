@@ -12,6 +12,7 @@ import {
     openExtensionsDrawer,
     openInlineDrawer,
     openTopDrawer,
+    openUserSettingsDisclosure,
     selectThemeOption,
 } from '../_lib/page.js';
 import {
@@ -77,6 +78,7 @@ async function ensureOrchestratorPipelineMode(lens) {
 
 async function ensureEditableDarkLiteTheme(page) {
     await selectThemeOption(page, 'Dark Lite');
+    await openUserSettingsDisclosure(page, 'us_appearance_custom');
     const customCssInput = page.locator('#customCSS');
     await waitForCodeEditor(customCssInput, { timeout: 10_000 });
     if (await isCodeEditorReadOnly(customCssInput)) {
@@ -433,6 +435,7 @@ test.describe('live behavior summary UI', () => {
         await closeExtensionsDrawer(page);
         await openTopDrawer(page, 'user-settings-button');
         const customCssInput = await ensureEditableDarkLiteTheme(page);
+        await openUserSettingsDisclosure(page, 'us_appearance_more');
         await ensureCheckboxUnchecked(page.locator('#fast_ui_mode'));
 
         const blurSlider = page.locator('#blur_strength');

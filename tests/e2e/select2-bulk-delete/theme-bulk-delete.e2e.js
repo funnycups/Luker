@@ -13,7 +13,7 @@ import AdmZip from 'adm-zip';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, selectThemeOption } from '../_lib/page.js';
+import { awaitMainUI, openUserSettingsDisclosure, selectThemeOption } from '../_lib/page.js';
 import { readCodeEditorText, replaceCodeEditorText } from '../_lib/code-editor.js';
 
 const RESULTS_ID = '#select2-themes-results';
@@ -216,6 +216,7 @@ test('Luker.getContext().themes API deletes unused user themes without switching
     // then switch back to built-in Lens before deleting Harbor Dusk via context.themes.delete().
     await selectThemeOption(page, 'Harbor Dusk');
     await expect(page.locator('#themes')).toHaveValue('Harbor Dusk');
+    await openUserSettingsDisclosure(page, 'us_appearance_custom');
     const customCssEditor = page.locator('#customCSS');
     const originalHarborCss = await readCodeEditorText(customCssEditor);
     await replaceCodeEditorText(page, customCssEditor, `${originalHarborCss}\n/* unsaved draft */`);

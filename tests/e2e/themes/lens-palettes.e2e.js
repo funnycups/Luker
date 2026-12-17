@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
+import { awaitMainUI, openUserSettingsDisclosure, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
 import { expectCodeEditorReadOnly, readCodeEditorText, replaceCodeEditorText } from '../_lib/code-editor.js';
 
 let server;
@@ -353,6 +353,7 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     // Select built-in Lens via real UI
     await selectTheme(page, 'Lens');
     await openUserSettingsDrawer(page);
+    await openUserSettingsDisclosure(page, 'us_appearance_custom');
 
     // Built-in Lens mounts managed static <link> before <style id="custom-style"> (no version query param)
     const builtinState = await page.evaluate(() => {
@@ -453,6 +454,7 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     await popupInput.fill('Lens Independent Fork');
     await page.locator('.popup-button-ok').click();
     await expect(page.locator('#themes')).toHaveValue('Lens Independent Fork');
+    await openUserSettingsDisclosure(page, 'us_appearance_custom');
 
     await replaceCodeEditorText(page, customCssEditor, '/* fork only */ #send_form { --e2e-fork-only: 99px; }');
     await expect(page.locator('#customCSS_draft_notice')).toBeVisible();

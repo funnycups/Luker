@@ -16,7 +16,7 @@ import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { expectCodeEditorReadOnly, replaceCodeEditorText } from '../_lib/code-editor.js';
 import { markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
+import { awaitMainUI, openUserSettingsDisclosure, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
 import { accountWindow, openAccountWindow } from '../_lib/account-window.js';
 
 async function sendSlashCommand(page, commandText) {
@@ -475,6 +475,7 @@ test.describe('modern toast system', () => {
 
         // 1. Derive an editable user theme through real User Settings UI and apply third-party !important CSS via #customCSS.
         await openUserSettingsDrawer(page);
+        await openUserSettingsDisclosure(page, 'us_appearance_custom');
         await expect(page.locator('#ui_preset_derive_button')).toBeVisible({ timeout: 10_000 });
         await page.locator('#ui_preset_derive_button').click();
         const customCssEditor = page.locator('#customCSS');
@@ -700,6 +701,7 @@ test.describe('modern toast system', () => {
         await openUserSettingsDrawer(page);
         await selectThemeOption(page, 'Dark Lite');
         await expect(page.locator('#themes')).toHaveValue('Dark Lite');
+        await openUserSettingsDisclosure(page, 'us_appearance_custom');
         await expect(page.locator('#ui_preset_derive_button')).toBeVisible({ timeout: 10_000 });
         await page.locator('#ui_preset_derive_button').click();
         const customCssEditor = page.locator('#customCSS');

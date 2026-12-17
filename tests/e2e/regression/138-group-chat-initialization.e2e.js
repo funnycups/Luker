@@ -9,7 +9,7 @@ import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { onboardS3Page, reloadS3Page, awaitS3Page } from '../_lib/sync-s3.js';
 import { openCharacterList } from '../_lib/ui-character.js';
-import { closeAnyOpenTopSettingsDrawer, editMessageViaUI, openTopDrawer } from '../_lib/page.js';
+import { closeAnyOpenTopSettingsDrawer, editMessageViaUI, openTopDrawer, selectUserSettingsCategory } from '../_lib/page.js';
 import { openChatByName } from '../_lib/sync.js';
 
 let fileScope;
@@ -829,10 +829,8 @@ for (const kind of ['success', 'non-array']) {
 async function nativeDisplayReload(page) {
     await closeAnyOpenTopSettingsDrawer(page);
     await openTopDrawer(page, 'user-settings-button');
+    await selectUserSettingsCategory(page, 'advanced');
     const input = page.locator('#allow_name1_display');
-    if (!await input.isVisible()) {
-        await input.locator('xpath=ancestor::div[contains(@class,"inline-drawer")][1]').locator('.inline-drawer-toggle').first().click();
-    }
     await input.setChecked(!await input.isChecked());
     await closeAnyOpenTopSettingsDrawer(page);
 }

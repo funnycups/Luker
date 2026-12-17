@@ -14,6 +14,7 @@ import {
     awaitMainUI,
     reloadAndAwait,
     selectCharacterByName,
+    selectUserSettingsCategory,
     sendMessageAndAwaitReply,
     deleteMessageViaUI,
     closeAnyOpenTopSettingsDrawer,
@@ -46,6 +47,7 @@ test.describe('#6b — delete without the confirmation dialog', () => {
         expect(text).toContain('One lantern is enough');
 
         await page.locator('#user-settings-button .drawer-toggle').click();
+        await selectUserSettingsCategory(page, 'chat');
         const confirmToggle = page.locator('#confirm_message_delete');
         await expect(confirmToggle).toBeChecked();
         await confirmToggle.uncheck();

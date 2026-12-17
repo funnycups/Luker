@@ -13,7 +13,7 @@ import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, reloadAndAwait } from '../_lib/page.js';
+import { awaitMainUI, reloadAndAwait, selectUserSettingsCategory } from '../_lib/page.js';
 
 let server, mock;
 
@@ -40,11 +40,13 @@ const PANEL_TOGGLES = [
         panel: 'User Settings (UI behaviour)',
         toggleId: 'messageTimestampsEnabled',
         drawerButtonId: 'user-settings-button',
+        userSettingsCategory: 'chat',
     },
     {
         panel: 'Power User (auto-load chat)',
         toggleId: 'auto-load-chat-checkbox',
         drawerButtonId: 'user-settings-button',
+        userSettingsCategory: 'chat',
     },
     {
         panel: 'AI Response Formatting (Trim Incomplete Sentences)',
@@ -78,7 +80,7 @@ test.afterAll(async () => {
  * top-bar button has a `.drawer-toggle` child that flips a sibling
  * `.drawer-content` block from `closedDrawer` to open.
  */
-async function ensureDrawerOpen(page, drawerButtonId) {
+async function ensureDrawerOpen(page, drawerButtonId, userSettingsCategory = null) {
     const button = page.locator(`#${drawerButtonId}`);
     await button.waitFor({ state: 'attached', timeout: 5000 });
     // Find the drawer-icon; if `.closedIcon`, click the toggle to open.
@@ -92,6 +94,9 @@ async function ensureDrawerOpen(page, drawerButtonId) {
             return icon && icon.classList.contains('openIcon');
         }, drawerButtonId, { timeout: 5000 }).catch(() => {});
     }
+    if (userSettingsCategory) {
+        await selectUserSettingsCategory(page, userSettingsCategory);
+    }
 }
 
 test.describe('#102 — each major settings panel persists across restart (real check/uncheck)', () => {
@@ -100,7 +105,7 @@ test.describe('#102 — each major settings panel persists across restart (real 
             await awaitMainUI(page, server.baseURL);
 
             // Open the parent drawer so the target checkbox is visible.
-            await ensureDrawerOpen(page, tc.drawerButtonId);
+            await ensureDrawerOpen(page, tc.drawerButtonId, tc.userSettingsCategory);
 
             const cb = page.locator(`#${tc.toggleId}`);
             const exists = await cb.count();
@@ -131,7 +136,7 @@ test.describe('#102 — each major settings panel persists across restart (real 
             await reloadAndAwait(page, server.baseURL);
 
             // Re-open the parent drawer (drawer state is not persisted).
-            await ensureDrawerOpen(page, tc.drawerButtonId);
+            await ensureDrawerOpen(page, tc.drawerButtonId, tc.userSettingsCategory);
 
             const after = await page.locator(`#${tc.toggleId}`).isChecked().catch(() => null);
             expect(after, `#${tc.toggleId} did not persist across restart`).toBe(desired);

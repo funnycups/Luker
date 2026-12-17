@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
-import { selectThemeOption } from '../_lib/page.js';
+import { openUserSettingsDisclosure, selectThemeOption } from '../_lib/page.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
 import { expectCodeEditorReadOnly, replaceCodeEditorText } from '../_lib/code-editor.js';
@@ -84,6 +86,7 @@ test('the iOS shell syncs top and bottom bar colors and keeps layout inside the 
 
     // Opening User Settings -> Custom CSS updates top and bottom bar colors
     // independently and preserves safe-area geometry even when CSS uses !important.
+    await openUserSettingsDisclosure(page, 'us_appearance_custom');
     await page.locator('#ui_preset_derive_button').click();
     const customCssEditor = page.locator('#customCSS');
     await expectCodeEditorReadOnly(customCssEditor, false, { timeout: 10_000 });
@@ -162,6 +165,7 @@ test('iOS bars re-sync after custom CSS @import stylesheets settle and color sch
     await selectThemeOption(page, 'Dark Lite');
     await expect(page.locator('#themes')).toHaveValue('Dark Lite');
 
+    await openUserSettingsDisclosure(page, 'us_appearance_custom');
     await page.locator('#ui_preset_derive_button').click();
     const customCssEditor = page.locator('#customCSS');
     await expectCodeEditorReadOnly(customCssEditor, false, { timeout: 10_000 });
@@ -186,9 +190,12 @@ test('iOS bars re-sync after custom CSS @import stylesheets settle and color sch
 
     // Persist the theme and reload to verify cold startup sync after @import settles.
     const themeSavePromise = page.waitForResponse((res) => res.url().includes('/api/themes/save') && res.status() === 200);
-    const settingsSavePromise = page.waitForResponse((res) => res.url().includes('/api/settings/save') && res.status() === 200);
     await page.locator('#ui-preset-update-button').click();
-    await Promise.all([themeSavePromise, settingsSavePromise]);
+    await themeSavePromise;
+    await expect.poll(() => {
+        const settingsPath = resolve(isolatedServer.dataRoot, 'default-user', 'settings.json');
+        return JSON.parse(readFileSync(settingsPath, 'utf8')).power_user?.theme;
+    }, { timeout: 10_000 }).toBe('Dark Lite (Custom)');
 
     await page.reload();
     await page.waitForFunction(() => !document.getElementById('preloader') && !!window.Luker?.getContext);
@@ -212,6 +219,7 @@ test('iOS bars re-sync after custom CSS @import stylesheets settle and color sch
     // Failing @import stylesheets fire an error event on <style> in WebKit and must also re-sync.
     await page.locator('#user-settings-button').click();
     await expect(page.locator('#user-settings-block')).toHaveClass(/openDrawer/);
+    await openUserSettingsDisclosure(page, 'us_appearance_custom');
     await replaceCodeEditorText(page, customCssEditor, [
         '@import url("https://theme-fonts.test/missing.css");',
         '#top-bar, #top-settings-holder, #form_sheld { background-color: rgb(18, 52, 86) !important; }',
@@ -262,6 +270,7 @@ test('Android and HarmonyOS bridges sync rendered top and bottom bars across @im
     await expect(page.locator('#user-settings-block')).toHaveClass(/openDrawer/);
     await page.locator('#themes').selectOption('Dark Lite');
     await expect(page.locator('#themes')).toHaveValue('Dark Lite');
+    await openUserSettingsDisclosure(page, 'us_appearance_custom');
     await page.locator('#ui_preset_derive_button').click();
     const customCssEditor = page.locator('#customCSS');
     await expectCodeEditorReadOnly(customCssEditor, false, { timeout: 10_000 });

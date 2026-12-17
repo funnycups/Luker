@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { startMockLLM } from '../_lib/mockLLM.js';
-import { awaitMainUI, openExtensionsDrawer, openInlineDrawer, openTopDrawer, closeTopDrawer } from '../_lib/page.js';
+import { awaitMainUI, openExtensionsDrawer, openInlineDrawer, openTopDrawer, closeTopDrawer, openUserSettingsDisclosure } from '../_lib/page.js';
 import { openPersonaPanel } from '../_lib/ui-persona-preset.js';
 import { writeCharacterPng } from '../groups/_helpers.js';
 import {
@@ -188,6 +188,7 @@ test('a UI edit in each settings, preset, media and extension category reaches t
         prepare: async () => {
             await openTopDrawer(pageA, 'user-settings-button');
             await answerInput(pageA, '#ui-preset-save-button', 'Glade Dusk');
+            await openUserSettingsDisclosure(pageA, 'us_appearance_more');
         },
         edit: () => pageA.locator('#fast_ui_mode').click(),
         arrived: () => readJson(B, 'settings.json').power_user.fast_ui_mode === !fastUiBefore,
@@ -202,6 +203,7 @@ test('a UI edit in each settings, preset, media and extension category reaches t
     await step('movingUI', {
         ownRoute: /^\/api\/moving-ui\/save\/?$/,
         prepare: async () => {
+            await openUserSettingsDisclosure(pageA, 'us_appearance_custom');
             await pageA.locator('#movingUImode').check();
             await answerInput(pageA, '#movingui-preset-save-button', 'Glade Layout');
             await closeTopDrawer(pageA, 'user-settings-button');

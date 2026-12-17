@@ -138,6 +138,7 @@ import { registerDebugMenuAction, setDebugMenuToggleState } from './debug-export
 import { isSummaryResourceEntry, readNamedDocument, readPresetDocument } from './named-resource-read.js';
 import { hydrateSummaryTemplateList, trackPresetApplication } from './util/preset-hydration.js';
 import { persona_description_positions as _persona_description_positions } from './personas.js';
+import { registerCustomCssVisibleCallback, revealUserSettingsControl } from './user-settings-ui.js';
 
 export const toastPositionClasses = [
     'toast-top-left',
@@ -633,6 +634,7 @@ const customCssEditorController = {
     },
 
     async focus() {
+        revealUserSettingsControl('CustomCSS-block', { switchTab: true, scroll: true });
         const handle = await this.ensureMounted();
         handle?.focus();
     },
@@ -934,6 +936,7 @@ function renderCustomCssDraftNotice() {
         }
     }
     notice.classList.remove('displayNone');
+    revealUserSettingsControl('CustomCSS-block', { switchTab: false, scroll: false });
 }
 
 function reconcileActiveThemeCssDraft() {
@@ -2047,13 +2050,18 @@ function switchReducedMotion() {
     jQuery.fx.off = power_user.reduced_motion;
     const overrideDuration = power_user.reduced_motion ? 0 : ANIMATION_DURATION_DEFAULT;
     setAnimationDuration(overrideDuration);
+    const descKey = osReduced
+        ? 'Controlled by your operating system\'s reduced motion setting'
+        : 'Disable animations and transitions';
+    const descText = translate(descKey);
     $('#reduced_motion').prop('checked', power_user.reduced_motion);
     $('#reduced_motion').prop('disabled', osReduced);
-    $('#reduced_motion').closest('label').attr('title',
-        osReduced
-            ? t`Controlled by your operating system's reduced motion setting`
-            : t`Disable animations and transitions`,
-    );
+    $('#reduced_motion').closest('label').attr('title', descText);
+    const reducedMotionDesc = document.getElementById('reduced_motion_desc');
+    if (reducedMotionDesc) {
+        reducedMotionDesc.setAttribute('data-i18n', descKey);
+        reducedMotionDesc.textContent = descText;
+    }
     $('body').toggleClass('reduced-motion', power_user.reduced_motion);
 }
 
@@ -5534,23 +5542,7 @@ jQuery(() => {
     });
 
     customCssEditorController.syncHostAttrs();
-    const userSettingsBlock = document.getElementById('user-settings-block');
-    if (userSettingsBlock) {
-        if (userSettingsBlock.classList.contains('openDrawer')) {
-            customCssEditorController.onDrawerOpened();
-        }
-        if (typeof MutationObserver === 'function') {
-            let wasOpen = userSettingsBlock.classList.contains('openDrawer');
-            const drawerObserver = new MutationObserver(() => {
-                const isOpen = userSettingsBlock.classList.contains('openDrawer');
-                if (isOpen && !wasOpen) {
-                    customCssEditorController.onDrawerOpened();
-                }
-                wasOpen = isOpen;
-            });
-            drawerObserver.observe(userSettingsBlock, { attributes: true, attributeFilter: ['class'] });
-        }
-    }
+    registerCustomCssVisibleCallback(() => customCssEditorController.onDrawerOpened());
 
     $('#customCSS_maximize').on('click', (e) => {
         e.preventDefault();

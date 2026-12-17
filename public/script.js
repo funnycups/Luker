@@ -384,6 +384,7 @@ import { describeCharacterExportWarnings } from './scripts/character/export-warn
 import { addShowdownPatch } from './scripts/util/showdown-patch.js';
 import { applyBrowserFixes } from './scripts/browser-fixes.js';
 import { initServerHistory } from './scripts/server-history.js';
+import { initUserSettingsUi } from './scripts/user-settings-ui.js';
 import { initSettingsSearch } from './scripts/setting-search.js';
 import { initBulkEdit } from './scripts/bulk-edit.js';
 import { getContext } from './scripts/st-context.js';
@@ -2214,6 +2215,7 @@ async function firstLoadInit() {
         { name: 'initLogprobs', run: () => initLogprobs() },
         { name: 'initInputMarkdown', run: () => initInputMarkdown() },
         { name: 'initServerHistory', run: () => initServerHistory() },
+        { name: 'initUserSettingsUi', run: () => initUserSettingsUi() },
         { name: 'initSettingsSearch', run: () => initSettingsSearch() },
         { name: 'initBulkEdit', run: () => initBulkEdit() },
         { name: 'initReasoning', run: () => initReasoning() },

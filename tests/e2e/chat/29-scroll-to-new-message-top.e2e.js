@@ -14,7 +14,7 @@ import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, reloadAndAwait, selectCharacterByName, sendMessageAndAwaitReply } from '../_lib/page.js';
+import { awaitMainUI, reloadAndAwait, selectCharacterByName, selectUserSettingsCategory, sendMessageAndAwaitReply } from '../_lib/page.js';
 
 function buildLongReply(label, paragraphCount = 32) {
     const paragraphs = [];
@@ -176,6 +176,7 @@ test.describe('#29 — scroll to start of new messages setting', () => {
 
             // Open User Settings, verify coupling with Auto-scroll Chat, enable the new option, and reload.
             await openUserSettings(page);
+            await selectUserSettingsCategory(page, 'chat');
             const autoScroll = page.locator('#auto_scroll_chat_to_bottom');
             const scrollToTop = page.locator('#auto_scroll_to_new_message_top');
             await expect(autoScroll).toBeChecked();
@@ -201,6 +202,7 @@ test.describe('#29 — scroll to start of new messages setting', () => {
             await selectCharacterByName(page, 'Seraphina');
             await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 3, { timeout: 15_000 });
             await openUserSettings(page);
+            await selectUserSettingsCategory(page, 'chat');
             await expect(page.locator('#auto_scroll_to_new_message_top')).toBeChecked();
             await closeOpenDrawers(page);
 
@@ -270,6 +272,7 @@ test.describe('#29 — scroll to start of new messages setting', () => {
             await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 1, { timeout: 10_000 });
 
             await openUserSettings(page);
+            await selectUserSettingsCategory(page, 'chat');
             await page.locator('#auto_scroll_to_new_message_top').check();
             await closeOpenDrawers(page);
 

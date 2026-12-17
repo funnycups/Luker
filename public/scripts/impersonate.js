@@ -797,7 +797,7 @@ export async function openImpersonateSettingsPopup({ context, powerUser, saveSet
                 <small>${escapeHtml(translate('Quick \'Impersonate\' button'))}</small>
             </label>
             <div class="impersonate_settings_field flex-container flexFlowColumn">
-                <label for="impersonate_popup_api_preset"><small>${escapeHtml(translate('Connection profile'))}</small></label>
+                <label for="impersonate_popup_api_preset"><small>${escapeHtml(translate('Connection profile', 'impersonate_connection_profile'))}</small></label>
                 <select id="impersonate_popup_api_preset" class="text_pole"></select>
             </div>
             <div class="impersonate_settings_field flex-container flexFlowColumn">

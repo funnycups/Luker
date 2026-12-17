@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { launchLukerDesktop } from '../_lib/desktop.js';
-import { awaitMainUI } from '../_lib/page.js';
+import { awaitMainUI, selectUserSettingsCategory } from '../_lib/page.js';
 
 // Chromium hands `window.open` and `target="_blank"` to the embedder, and the
 // default is a bare BrowserWindow: no address bar, no back button, nothing the
@@ -105,6 +105,7 @@ test('turning the setting off keeps an external link inside the app', async ({ r
         if (drawerClosed) {
             await desktop.page.locator('#user-settings-button .drawer-toggle').click();
         }
+        await selectUserSettingsCategory(desktop.page, 'notifications');
         await desktop.page.locator('#luker_open_external_links_in_browser').uncheck();
 
         const windowsBefore = desktop.electronApp.windows().length;

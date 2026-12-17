@@ -15,7 +15,7 @@ import {
     markOnboarded,
     writeWorldBook,
 } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
+import { awaitMainUI, openUserSettingsDisclosure, selectCharacterByName } from '../_lib/page.js';
 import { writeEmbeddedCharacter, disableTagImportPopup } from '../character/_helpers.js';
 import {
     closeWorkbench,
@@ -545,6 +545,7 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         // Workbench on the rightmost Settings tab (normal and maximised) must scroll only
         // .wb-rail locally and never drift documentElement or #top-bar horizontally.
         await page.locator('#user-settings-button .drawer-toggle').click();
+        await openUserSettingsDisclosure(page, 'us_appearance_custom');
         const customCssEditor = page.locator('#customCSS');
         await waitForCodeEditor(customCssEditor, { timeout: 10_000 });
         if (await isCodeEditorReadOnly(customCssEditor)) {

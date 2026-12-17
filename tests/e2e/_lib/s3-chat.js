@@ -9,6 +9,7 @@ import { awaitS3Page, reloadS3Page } from './sync-s3.js';
 import { closeAllPopups, openChatByName, waitForStatusChecks, userRootOf } from './sync.js';
 import { accountWindow, answerWindowConfirm, closeAccountWindow, openAccountTab } from './account-window.js';
 import { registryOf } from './sync-s3.js';
+import { selectUserSettingsCategory } from './page.js';
 import { readCommitFiles, readBlobBytes } from '../../../src/sync/pipeline/git-tree.js';
 import { normalizeLog, computeTargetState, buildSwipeMapFromChat } from '../../../public/scripts/floor-state/core.js';
 import { buildRuntimeStoreFromGraphPayloadAndMeta } from '../../../public/scripts/extensions/memory-graph/persistence.js';
@@ -274,6 +275,7 @@ export async function openCorpusChat(page, rel) {
 export async function mountCharacterCorpusChat(device, rel, { drift = false } = {}) {
     await reloadS3Page(device.page); await waitForStatusChecks(device.page); await openCorpusChat(device.page, rel);
     if (await device.page.locator('#user-settings-button .drawer-content').evaluate(element => element.classList.contains('closedDrawer'))) await device.page.locator('#user-settings-button .drawer-toggle').click();
+    await selectUserSettingsCategory(device.page, 'chat');
     const autoLoad = device.page.locator('#auto-load-chat-checkbox');
     if (!await autoLoad.isChecked()) {
         const [saved] = await Promise.all([

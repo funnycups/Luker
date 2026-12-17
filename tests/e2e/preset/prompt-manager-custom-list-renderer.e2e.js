@@ -4,7 +4,7 @@ import { test, expect } from '../../harness/playwright.js';
 
 import { startServer } from '../../harness/server.js';
 import { bootstrapCustomBackend, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, reloadAndAwait } from '../_lib/page.js';
+import { awaitMainUI, openUserSettingsDrawer, reloadAndAwait, selectUserSettingsCategory } from '../_lib/page.js';
 import { ensureOaiDrawerOpen, savePresetAsViaButton, selectPresetByName } from './_helpers.js';
 
 test.use({ viewport: { width: 1280, height: 1400 } });
@@ -176,7 +176,8 @@ test('keeps overridden renderPromptManagerListItems active across chat load, pre
 
     // Enable auto_load_chat via UI settings and reload: startup autoload emits
     // CHAT_LOADED right after extensions activate.
-    await page.locator('#user-settings-button .drawer-icon').click();
+    await openUserSettingsDrawer(page);
+    await selectUserSettingsCategory(page, 'chat');
     const autoLoadCheckbox = page.locator('#auto-load-chat-checkbox');
     await expect(autoLoadCheckbox).toBeVisible();
     await autoLoadCheckbox.check();

@@ -21,6 +21,7 @@
 @import url(css/chat-backups.css);
 @import url(css/streaming-display.css);
 @import url(css/theme-palettes.css);
+@import url(css/user-settings.css);
 
 :root {
     interpolate-size: allow-keywords;
@@ -4888,31 +4889,18 @@ body:is([data-generating="true"], [data-swiping="true"]) :is(
     margin-bottom: 15px;
 }
 
-#anchor_checkbox,
-#power-user-option-checkboxes {
+#anchor_checkbox {
     display: flex;
     flex-direction: column;
     flex-grow: 1;
 }
 
 #anchor_checkbox label,
-#power-user-option-checkboxes label,
-.checkbox_label,
-.auto_continue_settings_block {
+.checkbox_label {
     display: flex;
     flex-direction: row;
     column-gap: 5px;
     align-items: baseline;
-}
-
-.auto_continue_settings_block {
-    margin-top: 10px;
-}
-
-.auto_continue_settings_block label {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
 }
 
 #shadow_character_popup {
@@ -5762,7 +5750,6 @@ body:not(.caption) .mes_img_caption {
 
 #extensions_settings .inline-drawer-toggle.inline-drawer-header,
 #extensions_settings2 .inline-drawer-toggle.inline-drawer-header,
-#user-settings-block h4,
 .standoutHeader {
     background-image: linear-gradient(348deg, var(--white30a)2%, var(--grey30a)10%, var(--black70a)95%, var(--SmartThemeQuoteColor)100%);
     margin-bottom: 5px;
@@ -5786,7 +5773,6 @@ body:not(.caption) .mes_img_caption {
     margin-top: -1px;
 }
 
-#user-settings-block [name="MiscellaneousToggles"],
 #CustomCSS-block,
 #CustomCSS-textAreaBlock {
     display: contents;

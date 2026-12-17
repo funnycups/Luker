@@ -14,6 +14,7 @@ import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '
 import {
     awaitMainUI,
     selectCharacterByName,
+    selectUserSettingsCategory,
     openOptionsAndClick,
     impersonateViaUI,
 } from '../_lib/page.js';
@@ -212,6 +213,7 @@ test.describe('#10 — Tool-Based Impersonate & Multi-Draft Picker', () => {
         await expect(popupPresetTrigger).toBeHidden({ timeout: 5000 });
 
         await page.locator('#user-settings-button .drawer-toggle').click();
+        await selectUserSettingsCategory(page, 'chat');
         const impersonateDrawer = page.locator('#impersonate_settings_block');
         await expect(impersonateDrawer).toBeVisible({ timeout: 5000 });
         await impersonateDrawer.locator('.inline-drawer-toggle').click();

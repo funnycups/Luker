@@ -80,14 +80,24 @@ export async function readNativeEndpointInfo(win = window) {
 }
 
 /**
- * Updates the Server Address button's tooltip and `data-i18n` attribute for Full vs Lite builds.
+ * Updates the Server Address button's tooltip, visible row subtitle, and `data-i18n` attributes for Full vs Lite builds.
  * @param {Element} button Target endpoint settings button.
  * @param {boolean} isLiteBuild Whether the native shell is a Lite build.
+ * @param {Document | null | undefined} [doc] Document to fall back to when resolving the row subtitle.
  */
-function applyEndpointButtonTooltip(button, isLiteBuild) {
+function applyEndpointButtonTooltip(button, isLiteBuild, doc = button?.ownerDocument) {
     const key = isLiteBuild ? LITE_ENDPOINT_TOOLTIP_KEY : DEFAULT_ENDPOINT_TOOLTIP_KEY;
     button.setAttribute('data-i18n', `[title]${key}`);
     button.title = translate(key);
+
+    const row = button.closest?.('#luker_endpoint_settings_row') ?? null;
+    const desc = row?.querySelector?.('#luker_endpoint_settings_desc')
+        ?? doc?.getElementById?.('luker_endpoint_settings_desc')
+        ?? null;
+    if (desc) {
+        desc.setAttribute('data-i18n', key);
+        desc.textContent = translate(key);
+    }
 }
 
 /**
@@ -125,7 +135,7 @@ export function syncEndpointSettingsUi({ win = window, doc = document } = {}) {
                         }
                         const info = normalizeEndpointInfo(resolved);
                         if (info) {
-                            applyEndpointButtonTooltip(button, info.isLiteBuild);
+                            applyEndpointButtonTooltip(button, info.isLiteBuild, doc);
                         }
                     }).catch((error) => {
                         console.error('[app-endpoint-controls] Failed to read native endpoint info:', error);
@@ -133,7 +143,7 @@ export function syncEndpointSettingsUi({ win = window, doc = document } = {}) {
                 } else {
                     const info = normalizeEndpointInfo(raw);
                     if (info) {
-                        applyEndpointButtonTooltip(button, info.isLiteBuild);
+                        applyEndpointButtonTooltip(button, info.isLiteBuild, doc);
                     }
                 }
             } catch (error) {

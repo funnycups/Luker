@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { startMockLLM } from '../_lib/mockLLM.js';
-import { awaitMainUI, selectCharacterByName, openExtensionsDrawer, openInlineDrawer, openUserSettingsDrawer, openTopDrawer, closeTopDrawer } from '../_lib/page.js';
+import { awaitMainUI, selectCharacterByName, openExtensionsDrawer, openInlineDrawer, openUserSettingsDrawer, openTopDrawer, closeTopDrawer, selectUserSettingsCategory } from '../_lib/page.js';
 import { createWorldBook, addWorldEntry } from '../_lib/ui-worldinfo.js';
 import { importCharacterFile, openCharacterList } from '../_lib/ui-character.js';
 import { openOrchWorkspace, closeWorkbench } from '../_lib/ui-workbench.js';
@@ -193,6 +193,7 @@ test('a UI edit in each covered category reaches the other device after the idle
         ownRoute: /^\/api\/stats\/recreate\/?$/,
         prepare: async () => {
             await openUserSettingsDrawer(pageA);
+            await selectUserSettingsCategory(pageA, 'advanced');
             await pageA.locator('#debug_menu').click();
         },
         edit: () => pageA.locator('#debug_table [data-debug-function="refreshStats"]').click(),

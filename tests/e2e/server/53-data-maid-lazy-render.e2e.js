@@ -9,7 +9,7 @@ import { readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI } from '../_lib/page.js';
+import { awaitMainUI, selectUserSettingsCategory } from '../_lib/page.js';
 
 let server;
 
@@ -48,8 +48,9 @@ test('#53 — data-maid renders category items lazily', async ({ page }) => {
         writeFileSync(resolve(thumbsDir, `orphan-lazy-${i}.png`), realCharBytes);
     }
 
-    // Open User Settings → Miscellaneous → Clean-Up through the real UI.
+    // Open User Settings → Notifications & Runtime → Clean-Up through the real UI.
     await openUserSettingsDrawer(page);
+    await selectUserSettingsCategory(page, 'notifications');
     const cleanUp = page.locator('#data_maid_button');
     await cleanUp.waitFor({ state: 'visible', timeout: 10_000 });
     await cleanUp.click();

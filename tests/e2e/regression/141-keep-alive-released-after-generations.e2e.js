@@ -18,6 +18,7 @@ import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '
 import {
     awaitMainUI,
     selectCharacterByName,
+    selectUserSettingsCategory,
     sendMessageViaUI,
     sendMessageAndAwaitReply,
     closeAnyOpenTopSettingsDrawer,
@@ -55,6 +56,7 @@ function readGenerationInFlight(page) {
 async function enableAudioKeepAlive(page) {
     await closeAnyOpenTopSettingsDrawer(page);
     await page.locator('#user-settings-button .drawer-toggle').click();
+    await selectUserSettingsCategory(page, 'notifications');
     const checkbox = page.locator('#luker_mobile_keep_alive');
     await checkbox.scrollIntoViewIfNeeded();
     await checkbox.click();
