@@ -223,17 +223,29 @@ const loraCatalog = createLoraCatalog({
 let currentComfyReferenceSlotCount = 0;
 let currentComfyWorkflowError = '';
 
+function updateComfyReferenceSlotState(nextSlotCount, nextWorkflowError) {
+    const normalizedCount = Number.isFinite(Number(nextSlotCount)) ? Number(nextSlotCount) : 0;
+    const normalizedError = String(nextWorkflowError || '');
+    if (
+        currentComfyReferenceSlotCount === normalizedCount
+        && currentComfyWorkflowError === normalizedError
+    ) {
+        return false;
+    }
+    currentComfyReferenceSlotCount = normalizedCount;
+    currentComfyWorkflowError = normalizedError;
+    return true;
+}
+
 async function refreshComfyReferenceSlots() {
+    let nextSlotCount = 0;
+    let nextWorkflowError = '';
     try {
         if (extension_settings.sd.source !== sources.comfy || extension_settings.sd.comfy_type !== comfyTypes.standard) {
-            currentComfyReferenceSlotCount = 0;
-            currentComfyWorkflowError = '';
             return;
         }
         const wfName = extension_settings.sd.comfy_workflow;
         if (!wfName) {
-            currentComfyReferenceSlotCount = 0;
-            currentComfyWorkflowError = '';
             return;
         }
         const response = await fetch('/api/sd/comfy/workflow', {
@@ -242,18 +254,17 @@ async function refreshComfyReferenceSlots() {
             body: JSON.stringify({ file_name: wfName }),
         });
         if (!response.ok) {
-            currentComfyReferenceSlotCount = 0;
-            currentComfyWorkflowError = '';
             return;
         }
         const rawWf = await response.json();
-        currentComfyReferenceSlotCount = inspectReferenceSlots(rawWf).slotCount;
-        currentComfyWorkflowError = '';
+        nextSlotCount = inspectReferenceSlots(rawWf).slotCount;
     } catch (error) {
-        currentComfyReferenceSlotCount = 0;
-        currentComfyWorkflowError = String(error?.message || error || 'Invalid ComfyUI workflow JSON.');
+        nextSlotCount = 0;
+        nextWorkflowError = String(error?.message || error || 'Invalid ComfyUI workflow JSON.');
     } finally {
-        renderReferenceConfigWarnings();
+        if (updateComfyReferenceSlotState(nextSlotCount, nextWorkflowError)) {
+            renderReferenceConfigWarnings();
+        }
     }
 }
 

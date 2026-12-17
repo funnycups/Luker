@@ -765,4 +765,212 @@ describe('Workbench regression sweep: deep links, iterate cross-target guards, S
             unsubSettings();
         }
     });
+
+    test('5. opening SD Studio in Workbench on a non-ComfyUI backend does not trigger sd:capabilities-updated recursion', async () => {
+        document.body.innerHTML = '<div id="sd_container"></div><div id="sd_wand_container"></div><div id="extensionsMenu"></div>';
+        hostState.extensionSettings.workbench = { uiMode: 'advanced' };
+        hostState.extensionSettings.sd = {
+            source: 'auto',
+            auto_url: 'http://127.0.0.1:7860',
+            model: 'checkpoint_a',
+            illustration: {
+                enabled: true,
+                autoGenerate: false,
+                initialized: true,
+                currentPresetId: 'p1',
+                presets: [{ id: 'p1', name: 'P1', illustrationPrompt: 'ill', studioPrompt: 'stu', llm: {}, explorationLlm: {} }],
+            },
+        };
+
+        const prevFetch = globalThis.fetch;
+        globalThis.fetch = jest.fn(async () => ({
+            ok: true,
+            json: async () => [],
+            text: async () => '',
+        }));
+
+        const reg = createWorkbenchRegistry();
+        hostState.activeWbRegistry = reg;
+        const wb = mountWorkbench({
+            registry: reg,
+            source: {
+                getContext: () => liveCtx,
+                readSettings: () => hostState.extensionSettings.workbench,
+                writeSettings: (next) => { hostState.extensionSettings.workbench = next; },
+                loadSnapshot: async () => ({ chat: null, preset: null, card: null, world: null, budget: null, providers: {} }),
+                subscribe: () => () => {},
+                historyStorage: () => null,
+                listQuickFeatures: () => [],
+                describeModules: () => ({}),
+                readSimpleControls: () => ({ functionCalling: false, auxiliaryProfile: '', auxiliaryPreset: '' }),
+                setFunctionCalling: () => true,
+                hasEnabledRunPanelProducer: () => false,
+                moduleAlerts: () => [],
+            },
+            container: document.body,
+        });
+        reg.setOpenHandler((opts) => wb.open(opts));
+
+        try {
+            await sdMainMod.init();
+            await flush();
+
+            const sdContainer = document.getElementById('sd_container');
+            let capEventCount = 0;
+            const origDispatch = sdContainer.dispatchEvent.bind(sdContainer);
+            jest.spyOn(sdContainer, 'dispatchEvent').mockImplementation((event) => {
+                if (event?.type === 'sd:capabilities-updated') {
+                    capEventCount += 1;
+                    if (capEventCount > 20) {
+                        throw new Error(`Runaway sd:capabilities-updated loop (${capEventCount} dispatches)`);
+                    }
+                }
+                return origDispatch(event);
+            });
+
+            await wb.open({ ws: 'sd', subview: 'studio' });
+            await flush();
+
+            expect(capEventCount).toBe(0);
+            expect(document.querySelector('.wbench [data-workspace="sd"]')).not.toBeNull();
+            expect(document.querySelector('.wbench [data-sd-view="studio"]')).not.toBeNull();
+
+            // External SETTINGS_UPDATED still syncs Studio presets once without re-entering capability broadcasts
+            hostState.extensionSettings.sd.illustration.presets.push({
+                id: 'p2',
+                name: 'Synced Preset',
+                illustrationPrompt: 'ill2',
+                studioPrompt: 'stu2',
+                llm: {},
+                explorationLlm: {},
+            });
+            hostState.extensionSettings.sd.illustration.currentPresetId = 'p2';
+            hostEventSource.emit(hostEventTypes.SETTINGS_UPDATED);
+            await flush();
+
+            expect(capEventCount).toBe(1);
+            expect(document.querySelector('.wbench [data-sd-role="studio-preset"]')?.value).toBe('p2');
+        } finally {
+            wb.close();
+            reg.reset();
+            hostState.activeWbRegistry = null;
+            if (prevFetch === undefined) delete globalThis.fetch;
+            else globalThis.fetch = prevFetch;
+        }
+    });
+
+    test('6. opening SD Studio on ComfyUI avoids workflow fetch storms and still broadcasts when slot count genuinely changes', async () => {
+        document.body.innerHTML = '<div id="sd_container"></div><div id="sd_wand_container"></div><div id="extensionsMenu"></div>';
+        hostState.extensionSettings.workbench = { uiMode: 'advanced' };
+        hostState.extensionSettings.sd = {
+            source: 'comfy',
+            comfy_type: 'standard',
+            comfy_url: 'http://127.0.0.1:8188',
+            comfy_workflow: 'ref-flow.json',
+            character_reference_enabled: true,
+            character_reference_mode: 'text_and_image',
+            illustration: {
+                enabled: true,
+                autoGenerate: false,
+                initialized: true,
+                currentPresetId: 'p1',
+                presets: [{ id: 'p1', name: 'P1', illustrationPrompt: 'ill', studioPrompt: 'stu', llm: {}, explorationLlm: {} }],
+            },
+        };
+
+        let workflowJson = JSON.stringify({
+            1: { class_type: 'LoadImage', inputs: { image: '%ref_image_1%' } },
+            2: { class_type: 'LoadImage', inputs: { image: '%ref_image_2%' } },
+        });
+        let workflowFetchCount = 0;
+
+        const prevFetch = globalThis.fetch;
+        globalThis.fetch = jest.fn(async (url) => {
+            if (String(url) === '/api/sd/comfy/workflow') {
+                workflowFetchCount += 1;
+                if (workflowFetchCount > 20) {
+                    throw new Error(`Runaway /api/sd/comfy/workflow fetch loop (${workflowFetchCount} calls)`);
+                }
+                return {
+                    ok: true,
+                    json: async () => workflowJson,
+                    text: async () => workflowJson,
+                };
+            }
+            return {
+                ok: true,
+                json: async () => [],
+                text: async () => '',
+            };
+        });
+
+        const reg = createWorkbenchRegistry();
+        hostState.activeWbRegistry = reg;
+        const wb = mountWorkbench({
+            registry: reg,
+            source: {
+                getContext: () => liveCtx,
+                readSettings: () => hostState.extensionSettings.workbench,
+                writeSettings: (next) => { hostState.extensionSettings.workbench = next; },
+                loadSnapshot: async () => ({ chat: null, preset: null, card: null, world: null, budget: null, providers: {} }),
+                subscribe: () => () => {},
+                historyStorage: () => null,
+                listQuickFeatures: () => [],
+                describeModules: () => ({}),
+                readSimpleControls: () => ({ functionCalling: false, auxiliaryProfile: '', auxiliaryPreset: '' }),
+                setFunctionCalling: () => true,
+                hasEnabledRunPanelProducer: () => false,
+                moduleAlerts: () => [],
+            },
+            container: document.body,
+        });
+        reg.setOpenHandler((opts) => wb.open(opts));
+
+        try {
+            await sdMainMod.init();
+            await flush();
+
+            expect(document.querySelector('#sd_reference_warnings [data-warning-code="comfy_missing_ref_slots"]')).toBeNull();
+
+            const sdContainer = document.getElementById('sd_container');
+            let capEventCount = 0;
+            const origDispatch = sdContainer.dispatchEvent.bind(sdContainer);
+            jest.spyOn(sdContainer, 'dispatchEvent').mockImplementation((event) => {
+                if (event?.type === 'sd:capabilities-updated') {
+                    capEventCount += 1;
+                    if (capEventCount > 20) {
+                        throw new Error(`Runaway sd:capabilities-updated loop (${capEventCount} dispatches)`);
+                    }
+                }
+                return origDispatch(event);
+            });
+
+            workflowFetchCount = 0;
+            await wb.open({ ws: 'sd', subview: 'studio' });
+            await flush();
+            await flush();
+
+            expect(capEventCount).toBe(0);
+            expect(workflowFetchCount).toBeLessThanOrEqual(2);
+
+            // When the workflow actually loses its reference slots, a single update is broadcast and warnings render
+            workflowFetchCount = 0;
+            workflowJson = JSON.stringify({
+                1: { class_type: 'KSampler', inputs: {} },
+            });
+            await liveCtx.getExtensionApi('sd').getCapabilities();
+            await flush();
+            await flush();
+
+            expect(capEventCount).toBe(1);
+            expect(workflowFetchCount).toBeLessThanOrEqual(2);
+            expect(document.querySelector('#sd_reference_warnings [data-warning-code="comfy_missing_ref_slots"]')).not.toBeNull();
+        } finally {
+            wb.close();
+            reg.reset();
+            hostState.activeWbRegistry = null;
+            if (prevFetch === undefined) delete globalThis.fetch;
+            else globalThis.fetch = prevFetch;
+        }
+    });
 });

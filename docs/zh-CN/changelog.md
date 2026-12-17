@@ -11,6 +11,7 @@
 ### 图像生成
 
 - 新增了 NovelAI Diffusion V5 支持，涵盖 V5 Full、V5 Curated、V5 Full Medium Effort 模型以及支持角色、画风与服装参考的多图精准参考。
+- 修复了在工作台打开图像生成时界面卡死或重复请求 ComfyUI 工作流的问题。
 
 ### 平台
 

@@ -126,14 +126,21 @@ export function mountSdLens({
     renderShell(opts || {});
 
     let destroyed = false;
+    let syncQueued = false;
     const cleanups = [];
-    function syncFromSnapshot() {
+    function runSyncFromSnapshot() {
+        syncQueued = false;
         if (destroyed) return;
         void views.studio.onSnapshot?.();
         const active = root.ownerDocument?.activeElement || globalThis.document?.activeElement;
         if (!active || !topBar.contains(active)) {
             renderTopBar();
         }
+    }
+    function syncFromSnapshot() {
+        if (destroyed || syncQueued) return;
+        syncQueued = true;
+        queueMicrotask(runSyncFromSnapshot);
     }
 
     const hostCtx = getContext?.();
