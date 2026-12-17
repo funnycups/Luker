@@ -234,6 +234,55 @@ dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader))::before {
     background-color: var(--lt-fill-2);
 }
 
+.impersonate_candidate_picker_title {
+    color: var(--lt-ink);
+    font-weight: 600;
+}
+
+.impersonate_candidate_card {
+    background-color: var(--lt-field);
+    border: 1px solid var(--lt-hair);
+    border-radius: var(--lt-radius);
+    transition: border-color 0.16s var(--lt-ease), background-color 0.16s var(--lt-ease);
+}
+
+.impersonate_candidate_card:hover {
+    border-color: var(--lt-hair-strong);
+}
+
+.impersonate_candidate_label {
+    color: var(--lt-accent);
+    background-color: var(--lt-accent-soft);
+    border: 1px solid var(--lt-accent-line);
+    font-weight: 600;
+}
+
+.impersonate_candidate_index {
+    color: var(--lt-dim);
+    opacity: 1;
+}
+
+.impersonate_candidate_text {
+    color: var(--lt-ink);
+    line-height: 1.75;
+}
+
+.impersonate_candidate_actions .impersonate_candidate_fill {
+    background-color: var(--lt-accent) !important;
+    color: var(--lt-on-accent, #ffffff) !important;
+    border-color: transparent !important;
+}
+
+.impersonate_candidate_actions .impersonate_candidate_send {
+    background-color: var(--lt-fill) !important;
+    color: var(--lt-ink) !important;
+    border: 1px solid var(--lt-hair-strong) !important;
+}
+
+.impersonate_candidate_actions .impersonate_candidate_send:hover {
+    background-color: var(--lt-fill-2) !important;
+}
+
 dialog::backdrop,
 .popup[open]::backdrop,
 #shadow_select_chat_popup {

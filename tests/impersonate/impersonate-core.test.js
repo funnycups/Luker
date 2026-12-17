@@ -5,6 +5,11 @@ import {
 } from '../../public/scripts/lib/builtin-presets.js';
 import { applyPluginLaneRegex } from '../../public/scripts/lib/plugin-prompt-regex.js';
 import {
+    buildClaudeTool,
+    buildGeminiFunctionDeclaration,
+} from '../../src/util.js';
+import {
+    IMPERSONATE_REPLY_TOOL_NAME,
     DEFAULT_IMPERSONATION_PROMPT,
     DEFAULT_IMPERSONATE_SETTINGS,
     normalizeImpersonateSettings,
@@ -14,8 +19,9 @@ import {
     flattenImpersonateWorldInfo,
     formatGroupCharactersBlock,
     buildImpersonateTranscript,
+    buildImpersonateTools,
     buildImpersonateTaskMessages,
-    shouldStreamImpersonate,
+    extractImpersonateCandidates,
 } from '../../public/scripts/impersonate-core.js';
 
 describe('impersonate-core settings & prompt override', () => {
@@ -376,7 +382,8 @@ describe('buildImpersonateTaskMessages', () => {
         expect(messages[1].content).toContain('<group_characters>\n### Seraphina\nDescription: Lantern keeper.\n</group_characters>');
         expect(messages[1].content).toContain('<chat_transcript>\n[Seraphina]: Hold {{setvar::x::1}} steady.\n</chat_transcript>');
         expect(messages[1].content).toContain('<direction>\nRefuse politely and mention {{char}}.\n</direction>');
-        expect(messages[1].content).toContain('Write only Traveler\'s next reply.');
+        expect(messages[1].content).toContain(IMPERSONATE_REPLY_TOOL_NAME);
+        expect(messages[1].content).toContain('Do not output the reply as plain text.');
 
         // Integration check with real applyPluginLaneRegex: USER_INPUT regex must NOT run over transcript/XML.
         const cooked = applyPluginLaneRegex(messages, {
@@ -400,35 +407,103 @@ describe('buildImpersonateTaskMessages', () => {
         expect(messages[1].content).not.toContain('<group_characters>');
         expect(messages[1].content).not.toContain('<direction>');
     });
+    test('keeps tool submission protocol independent of custom user prompt', () => {
+        const messages = buildImpersonateTaskMessages({
+            systemPrompt: 'Write one terse sarcastic reply.',
+            transcript: '[Seraphina]: Keep your voice down.',
+            userName: 'Traveler',
+        });
+        expect(messages[0].content).toBe('Write one terse sarcastic reply.');
+        expect(messages[1].content).toContain(IMPERSONATE_REPLY_TOOL_NAME);
+        expect(messages[1].content).toContain('Do not output the reply as plain text.');
+    });
 });
 
-describe('shouldStreamImpersonate', () => {
-    test('returns true only when preset enables streaming AND model supports streaming', () => {
-        expect(shouldStreamImpersonate({
-            resolvedPresetRef: 'MyStreamPreset',
-            openAiRuntime: {},
-            resolvedModel: 'gpt-4o',
-            resolvedSource: 'openai',
-            resolveOpenAiStreamFlag: () => true,
-            resolveModelCapabilities: () => ({ streaming: true }),
-        })).toBe(true);
+describe('buildImpersonateTools & extractImpersonateCandidates', () => {
+    test('buildImpersonateTools defines provider-safe array schema compatible with Gemini and Claude', () => {
+        const tools = buildImpersonateTools();
+        expect(tools).toHaveLength(1);
+        expect(tools[0].function.name).toBe(IMPERSONATE_REPLY_TOOL_NAME);
+        const params = tools[0].function.parameters;
+        expect(params.properties.replies.type).toBe('array');
+        expect(params.properties.replies.items.type).toBe('object');
+        expect(params.properties.replies.items.required).toEqual(['text']);
 
-        expect(shouldStreamImpersonate({
-            resolvedPresetRef: 'MyStreamPreset',
-            openAiRuntime: {},
-            resolvedModel: 'o1-mini',
-            resolvedSource: 'openai',
-            resolveOpenAiStreamFlag: () => true,
-            resolveModelCapabilities: () => ({ streaming: false }),
-        })).toBe(false);
+        const geminiDecl = buildGeminiFunctionDeclaration(tools[0].function);
+        expect(geminiDecl.parameters.properties.replies.type).toBe('ARRAY');
+        expect(geminiDecl.parameters.properties.replies.items.type).toBe('OBJECT');
+        expect(geminiDecl.parameters.properties.replies.items.properties.label.type).toBe('STRING');
+        expect(geminiDecl.parameters.properties.replies.items.properties.text.type).toBe('STRING');
 
-        expect(shouldStreamImpersonate({
-            resolvedPresetRef: BUILTIN_PRESET_REFS.pluginOnly,
-            openAiRuntime: {},
-            resolvedModel: 'gpt-4o',
-            resolvedSource: 'openai',
-            resolveOpenAiStreamFlag: () => false,
-            resolveModelCapabilities: () => ({ streaming: true }),
-        })).toBe(false);
+        const claudeTool = buildClaudeTool(tools[0]);
+        expect(claudeTool.name).toBe(IMPERSONATE_REPLY_TOOL_NAME);
+        expect(claudeTool.input_schema.properties.replies.type).toBe('array');
+    });
+
+    test('extractImpersonateCandidates parses object arrays, parallel calls, optional labels, and boundary string shapes', () => {
+        const res = extractImpersonateCandidates([
+            {
+                name: IMPERSONATE_REPLY_TOOL_NAME,
+                args: {
+                    replies: [
+                        { label: '  Calm\n\treassuring  ', text: 'Traveler: Take a breath first.' },
+                        { text: 'Traveler: Tell me everything.' },
+                    ],
+                },
+            },
+            {
+                name: IMPERSONATE_REPLY_TOOL_NAME,
+                args: JSON.stringify({ replies: ['Traveler: Bare string item.'] }),
+            },
+        ], { cleanText: s => s.replace(/^Traveler:\s*/, '').trim() });
+
+        expect(res).toEqual({
+            ok: true,
+            candidates: [
+                { label: 'Calm reassuring', text: 'Take a breath first.' },
+                { label: '', text: 'Tell me everything.' },
+                { label: '', text: 'Bare string item.' },
+            ],
+        });
+
+        const bareStringRes = extractImpersonateCandidates([
+            { name: IMPERSONATE_REPLY_TOOL_NAME, args: { replies: 'Single bare string.' } },
+        ]);
+        expect(bareStringRes).toEqual({
+            ok: true,
+            candidates: [{ label: '', text: 'Single bare string.' }],
+        });
+    });
+
+    test('extractImpersonateCandidates drops empty cleaned items and deduplicates identical texts keeping first non-empty label', () => {
+        const res = extractImpersonateCandidates([
+            {
+                name: IMPERSONATE_REPLY_TOOL_NAME,
+                args: {
+                    replies: [
+                        { label: 'Empty', text: 'Traveler:   ' },
+                        { label: '', text: 'Traveler: Hold steady.' },
+                        { label: 'Firm', text: 'Hold steady.' },
+                    ],
+                },
+            },
+        ], { cleanText: s => s.replace(/^Traveler:\s*/, '').trim() });
+
+        expect(res).toEqual({
+            ok: true,
+            candidates: [{ label: 'Firm', text: 'Hold steady.' }],
+        });
+    });
+
+    test('extractImpersonateCandidates reports missing_tool_call and empty_replies cleanly', () => {
+        expect(extractImpersonateCandidates([])).toEqual({ ok: false, code: 'missing_tool_call', candidates: [] });
+        expect(extractImpersonateCandidates([{ name: 'other_tool', args: { replies: [{ text: 'hi' }] } }]))
+            .toEqual({ ok: false, code: 'missing_tool_call', candidates: [] });
+        expect(extractImpersonateCandidates([{ name: IMPERSONATE_REPLY_TOOL_NAME, args: '{bad json' }]))
+            .toEqual({ ok: false, code: 'empty_replies', candidates: [] });
+        expect(extractImpersonateCandidates([{ name: IMPERSONATE_REPLY_TOOL_NAME, args: { replies: [] } }]))
+            .toEqual({ ok: false, code: 'empty_replies', candidates: [] });
+        expect(extractImpersonateCandidates([{ name: IMPERSONATE_REPLY_TOOL_NAME, args: { replies: [{ label: 'X', text: '   ' }] } }]))
+            .toEqual({ ok: false, code: 'empty_replies', candidates: [] });
     });
 });

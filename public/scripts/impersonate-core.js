@@ -6,9 +6,12 @@ import {
     resolvePluginPresetRef,
 } from './lib/builtin-presets.js';
 
+export const IMPERSONATE_REPLY_TOOL_NAME = 'submit_impersonate_replies';
+
 export const DEFAULT_IMPERSONATION_PROMPT = [
-    'Write the next reply strictly from {{user}}\'s perspective, matching {{user}}\'s established persona, language, and writing style in the transcript.',
-    'Output only {{user}}\'s message content: no {{user}}: name prefix, no dialogue or actions for {{charIfNotGroup}}, no story continuation past {{user}}\'s turn, and no OOC commentary.',
+    'Write 2–3 distinct candidate replies strictly from {{user}}\'s perspective, matching {{user}}\'s established persona, language, and writing style in the transcript.',
+    'Give each candidate a noticeably different tone, angle, or action, with an optional short label summarizing its approach.',
+    'Include only {{user}}\'s message content: no {{user}}: name prefix, no dialogue or actions for {{charIfNotGroup}}, no story continuation past {{user}}\'s turn, and no OOC commentary.',
 ].join('\n');
 
 export const DEFAULT_IMPERSONATE_SETTINGS = Object.freeze({
@@ -376,7 +379,9 @@ export function buildImpersonateTaskMessages({
         sections.push(`<direction>\n${directionText}\n</direction>`);
     }
 
-    sections.push(`Write only ${safeUserName}'s next reply.`);
+    sections.push(
+        `Submit ${safeUserName}'s drafted reply or replies by calling the \`${IMPERSONATE_REPLY_TOOL_NAME}\` tool with a \`replies\` array of \`{ text, label? }\` items. Do not output the reply as plain text.`,
+    );
 
     return [
         {
@@ -395,32 +400,131 @@ export function buildImpersonateTaskMessages({
 }
 
 /**
- * Decide whether impersonation should use `generateTaskStream` or one-shot `generateTask`.
- * @param {object} args
- * @param {string} args.resolvedPresetRef
- * @param {object | null} args.openAiRuntime
- * @param {string} [args.resolvedModel]
- * @param {string} [args.resolvedSource]
- * @param {(openAiRuntime: object | null, presetRef: string) => boolean} args.resolveOpenAiStreamFlag
- * @param {(model: string, opts?: { source?: string }) => { streaming?: boolean }} args.resolveModelCapabilities
- * @returns {boolean}
+ * Build the single provider-safe tool definition used by isolated AI Impersonate.
+ * Uses a single concrete `array` type for `replies` so OpenAI, Claude, Gemini,
+ * DeepSeek, Cohere, and plain-text tool runtimes all receive an unambiguous schema.
+ * @returns {Array<{ type: 'function', function: { name: string, description: string, parameters: object } }>}
  */
-export function shouldStreamImpersonate({
-    resolvedPresetRef = '',
-    openAiRuntime = null,
-    resolvedModel = '',
-    resolvedSource = '',
-    resolveOpenAiStreamFlag,
-    resolveModelCapabilities,
-} = {}) {
-    if (typeof resolveOpenAiStreamFlag !== 'function' || !resolveOpenAiStreamFlag(openAiRuntime, resolvedPresetRef)) {
-        return false;
+export function buildImpersonateTools() {
+    return [
+        {
+            type: 'function',
+            function: {
+                name: IMPERSONATE_REPLY_TOOL_NAME,
+                description: 'Submit one or more drafted replies written strictly from the user character perspective.',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        replies: {
+                            type: 'array',
+                            minItems: 1,
+                            description: 'Candidate replies for the user character. Provide one entry for a single reply or multiple entries for distinct options.',
+                            items: {
+                                type: 'object',
+                                properties: {
+                                    label: {
+                                        type: 'string',
+                                        description: 'Optional short tag summarizing the tone, stance, or narrative direction of this draft.',
+                                    },
+                                    text: {
+                                        type: 'string',
+                                        description: 'Message body to send as the user character. No speaker prefix or OOC commentary.',
+                                    },
+                                },
+                                required: ['text'],
+                            },
+                        },
+                    },
+                    required: ['replies'],
+                },
+            },
+        },
+    ];
+}
+
+function normalizeCandidateLabel(rawLabel) {
+    if (typeof rawLabel !== 'string') return '';
+    return rawLabel.replace(/\s+/g, ' ').trim();
+}
+
+function parseToolCallArgs(rawArgs) {
+    if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+        return rawArgs;
     }
-    if (typeof resolveModelCapabilities === 'function') {
-        const caps = resolveModelCapabilities(resolvedModel, { source: resolvedSource });
-        if (caps?.streaming === false) {
-            return false;
+    if (typeof rawArgs === 'string') {
+        const trimmed = rawArgs.trim();
+        if (!trimmed) return null;
+        try {
+            const parsed = JSON.parse(trimmed);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+        } catch {
+            return null;
         }
     }
-    return true;
+    return null;
+}
+
+/**
+ * Extract, clean, and deduplicate candidate replies from normalized `generateTask` toolCalls.
+ * Never falls back to plain assistant text.
+ * @param {unknown} toolCalls
+ * @param {{ cleanText?: (raw: string) => string }} [options]
+ * @returns {{ ok: true, candidates: Array<{ label: string, text: string }> } | { ok: false, code: 'missing_tool_call' | 'empty_replies', candidates: [] }}
+ */
+export function extractImpersonateCandidates(toolCalls, { cleanText = null } = {}) {
+    const calls = Array.isArray(toolCalls) ? toolCalls : [];
+    const matchingCalls = calls.filter(call => String(call?.name || '').trim() === IMPERSONATE_REPLY_TOOL_NAME);
+    if (matchingCalls.length === 0) {
+        return { ok: false, code: 'missing_tool_call', candidates: [] };
+    }
+
+    const clean = typeof cleanText === 'function'
+        ? (value) => String(cleanText(value) ?? '').trim()
+        : (value) => String(value ?? '').trim();
+
+    const rawCandidates = [];
+    for (const call of matchingCalls) {
+        const parsedArgs = parseToolCallArgs(call?.args);
+        if (!parsedArgs) continue;
+        const rawReplies = parsedArgs.replies;
+        if (Array.isArray(rawReplies)) {
+            for (const item of rawReplies) {
+                if (typeof item === 'string') {
+                    rawCandidates.push({ label: '', rawText: item });
+                } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+                    rawCandidates.push({
+                        label: normalizeCandidateLabel(item.label),
+                        rawText: typeof item.text === 'string' ? item.text : '',
+                    });
+                }
+            }
+        } else if (typeof rawReplies === 'string') {
+            rawCandidates.push({ label: '', rawText: rawReplies });
+        }
+    }
+
+    const candidates = [];
+    const indexByText = new Map();
+    for (const entry of rawCandidates) {
+        const cleanedText = clean(entry.rawText);
+        if (!cleanedText) continue;
+        const existingIndex = indexByText.get(cleanedText);
+        if (existingIndex !== undefined) {
+            if (!candidates[existingIndex].label && entry.label) {
+                candidates[existingIndex].label = entry.label;
+            }
+            continue;
+        }
+        indexByText.set(cleanedText, candidates.length);
+        candidates.push({
+            label: entry.label,
+            text: cleanedText,
+        });
+    }
+
+    if (candidates.length === 0) {
+        return { ok: false, code: 'empty_replies', candidates: [] };
+    }
+
+    return { ok: true, candidates };
 }

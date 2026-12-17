@@ -8069,6 +8069,100 @@ async function generateInternal(type, { automatic_trigger, force_name2, quiet_pr
         exitAbortedGenerationIfNeeded,
     };
 
+    if (type === 'impersonate') {
+        const isStaleImpersonateEpoch = () => !dryRun && getChatTransitionEpoch() !== genEpoch;
+        if (isStaleImpersonateEpoch()) {
+            return Promise.resolve();
+        }
+        await eventSource.emit(event_types.GENERATION_AFTER_COMMANDS, type, generationEventParams, dryRun);
+        if (isStaleImpersonateEpoch()) {
+            return Promise.resolve();
+        }
+        processChatSlashCommands();
+        if (dryRun) {
+            return Promise.resolve();
+        }
+
+        let impersonateLeaseEntered = false;
+        try {
+            return await runIsolatedImpersonate({
+                context: getContext(),
+                quietPrompt: quiet_prompt || '',
+                signal: generationAbortController.signal,
+                genEpoch,
+                getChatTransitionEpoch,
+                mainApi: main_api,
+                oaiSettings: oai_settings,
+                powerUser: power_user,
+                cleanUpMessage,
+                getStoppingStrings,
+                getTokenCountAsync,
+                getTokenCountsAsync,
+                substituteParams,
+                notifyError: (message) => toastr.error(message),
+                setTextareaValue: (value) => {
+                    $('#send_textarea').val(value)[0]?.dispatchEvent(new Event('input', { bubbles: true }));
+                },
+                focusTextarea: () => {
+                    $('#send_textarea')[0]?.focus();
+                },
+                emitImpersonateReady: async (text) => {
+                    await eventSource.emit(event_types.IMPERSONATE_READY, text);
+                },
+                runInGenerationLease: async (fn) => {
+                    impersonateLeaseEntered = true;
+                    return await chatTransitionCoordinator.runWithGenerationLease(
+                        { type, dryRun, abortController: generationAbortController },
+                        async () => {
+                            const pingResult = await pingServer();
+                            if (isStaleImpersonateEpoch()) {
+                                return null;
+                            }
+                            if (!pingResult) {
+                                unblockThisGeneration(type);
+                                toastr.error(t`Verify that the server is running and accessible.`, t`ST Server cannot be reached`);
+                                notifyMessageFailure(t`Server cannot be reached.`, String(name2 || ''));
+                                throw new Error('Server unreachable');
+                            }
+
+                            const hasExplicitApiPreset = Boolean(String(power_user.impersonate?.api_preset || '').trim());
+                            const hasImpersonateConnection = hasExplicitApiPreset
+                                || main_api !== 'openai'
+                                || online_status !== 'no_connection';
+                            if (!hasImpersonateConnection) {
+                                unblockThisGeneration(type);
+                                return null;
+                            }
+
+                            if (!sharesInFlightController) {
+                                is_send_press = true;
+                                hideSwipeButtons();
+                                deactivateSendButtons();
+                                showStopButton('impersonate');
+                            }
+
+                            try {
+                                return await fn();
+                            } finally {
+                                if (!isStaleImpersonateEpoch() && (!abortController || abortController === generationAbortController)) {
+                                    unblockThisGeneration('impersonate');
+                                }
+                            }
+                        },
+                    );
+                },
+                canSendImmediately: () => !isExecutingCommandsFromChatInput,
+                sendMessage: sendTextareaMessage,
+                eventSource,
+                eventTypes: event_types,
+            });
+        } finally {
+            if (!impersonateLeaseEntered && !isStaleImpersonateEpoch() && (!abortController || abortController === generationAbortController)) {
+                unblockThisGeneration('impersonate');
+            }
+        }
+    }
+
     return await chatTransitionCoordinator.runWithGenerationLease(
         { type, dryRun, abortController: generationAbortController },
         () => generateInternalAfterCommands(generationPayload),
@@ -8083,7 +8177,6 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
 
     // OpenAI doesn't need instruct mode. Use OAI main prompt instead.
     const isInstruct = power_user.instruct.enabled && main_api !== 'openai';
-    const isImpersonate = type == 'impersonate';
 
     // Occurs only if the generation is not aborted due to slash commands execution
     await eventSource.emit(event_types.GENERATION_AFTER_COMMANDS, type, generationEventParams, dryRun);
@@ -8118,7 +8211,7 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
     // Compatibility bridge for scripts that rewrite #send_textarea during GENERATION_AFTER_COMMANDS.
     // v1.4.0 snapshots textarea early to protect IME input; if a listener intentionally rewrites the
     // textarea text in this phase, sync the one-shot pending input with the rewritten value.
-    if (!dryRun && type !== 'regenerate' && type !== 'swipe' && type !== 'quiet' && !isImpersonate) {
+    if (!dryRun && type !== 'regenerate' && type !== 'swipe' && type !== 'quiet') {
         const currentTextareaText = String($('#send_textarea').val());
         const textareaChangedAfterSnapshot = typeof pendingUserInputText === 'string'
             && currentTextareaText !== pendingUserInputText;
@@ -8131,74 +8224,6 @@ async function generateInternalAfterCommands({ type, automatic_trigger, force_na
     // Script injects persist in chat metadata, but the live prompt cache is extension_prompts.
     // Re-sync before every generation so the final request body cannot drift from /inject state.
     processChatSlashCommands();
-
-    if (isImpersonate) {
-        if (dryRun) {
-            return Promise.resolve();
-        }
-
-        const pingResult = await pingServer();
-        if (isStaleEpoch()) {
-            return Promise.resolve();
-        }
-        if (!pingResult) {
-            unblockThisGeneration(type);
-            toastr.error(t`Verify that the server is running and accessible.`, t`ST Server cannot be reached`);
-            notifyMessageFailure(t`Server cannot be reached.`, String(name2 || ''));
-            throw new Error('Server unreachable');
-        }
-
-        const hasExplicitApiPreset = Boolean(String(power_user.impersonate?.api_preset || '').trim());
-        const hasImpersonateConnection = hasExplicitApiPreset
-            || main_api !== 'openai'
-            || online_status !== 'no_connection';
-        if (!hasImpersonateConnection) {
-            unblockThisGeneration(type);
-            return Promise.resolve();
-        }
-
-        if (!sharesInFlightController) {
-            is_send_press = true;
-            hideSwipeButtons();
-            deactivateSendButtons();
-            showStopButton('impersonate');
-        }
-
-        try {
-            return await runIsolatedImpersonate({
-                context: getContext(),
-                quietPrompt: quiet_prompt || '',
-                signal: generationAbortController.signal,
-                genEpoch,
-                getChatTransitionEpoch,
-                mainApi: main_api,
-                oaiSettings: oai_settings,
-                openAiRuntime: {
-                    oai_settings,
-                    openai_settings,
-                    openai_setting_names,
-                },
-                powerUser: power_user,
-                cleanUpMessage,
-                getStoppingStrings,
-                getTokenCountAsync,
-                getTokenCountsAsync,
-                substituteParams,
-                getChatCompletionModel,
-                notifyError: (message) => toastr.error(message),
-                setTextareaValue: (value) => {
-                    $('#send_textarea').val(value)[0]?.dispatchEvent(new Event('input', { bubbles: true }));
-                },
-                emitImpersonateReady: async (text) => {
-                    await eventSource.emit(event_types.IMPERSONATE_READY, text);
-                },
-            });
-        } finally {
-            if (!isStaleEpoch() && (!abortController || abortController === generationAbortController)) {
-                unblockThisGeneration('impersonate');
-            }
-        }
-    }
 
     if (main_api == 'kobold' && kai_settings.streaming_kobold && !kai_flags.can_use_streaming) {
         toastr.error(t`Streaming is enabled, but the version of Kobold used does not support token streaming.`, undefined, { timeOut: 10000, preventDuplicates: true });

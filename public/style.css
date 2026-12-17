@@ -1361,6 +1361,102 @@ body .panelControlBar {
     text-align: left;
 }
 
+.impersonate_candidate_picker {
+    gap: 12px;
+    width: min(680px, 88vw);
+    max-width: 100%;
+    text-align: left;
+}
+
+.impersonate_candidate_list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+}
+
+.impersonate_candidate_card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    background-color: var(--SmartThemeBlurTintColor);
+}
+
+.impersonate_candidate_header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.impersonate_candidate_label_wrap {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+
+.impersonate_candidate_label {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.82em;
+    font-weight: 600;
+    color: var(--SmartThemeQuoteColor);
+    border: 1px solid var(--SmartThemeBorderColor);
+    background-color: var(--black30a);
+}
+
+.impersonate_candidate_index {
+    flex: 0 0 auto;
+    font-size: 0.8em;
+    opacity: 0.65;
+    font-variant-numeric: tabular-nums;
+}
+
+.impersonate_candidate_text {
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.6;
+    font-size: 0.95em;
+    color: var(--SmartThemeBodyColor);
+}
+
+.impersonate_candidate_actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 4px;
+}
+
+@media (max-width: 720px) {
+    .impersonate_candidate_picker {
+        width: 100%;
+        gap: 10px;
+    }
+
+    .impersonate_candidate_card {
+        padding: 11px 12px;
+    }
+
+    .impersonate_candidate_actions {
+        justify-content: stretch;
+    }
+
+    .impersonate_candidate_actions .menu_button {
+        flex: 1 1 auto;
+        justify-content: center;
+        padding: 8px 12px;
+    }
+}
+
 .auto_hide {
     content-visibility: auto;
 }
