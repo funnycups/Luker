@@ -13,6 +13,7 @@ Luker 在 SillyTavern 的基礎上改造了資料儲存、預設組織、生成�
 | 功能 | [角色卡綁定預設與人設](/zh-TW/improvements/card-bound-presets) | 角色卡攜帶作者推薦的生成設定 |
 | 功能 | [請求檢查器](/zh-TW/improvements/request-inspector) | 查看每次請求的輸入、輸出與 Token 用量 |
 | 功能 | [預設關聯世界書](/zh-TW/improvements/preset-world-info) | 切換預設時自動啟用對應世界書 |
+| 功能 | [AI 扮演](/zh-TW/improvements/impersonate) | 獨立預設與工具呼叫起草回覆，支援多候選草稿選擇 |
 | 功能 | [Skills](/zh-TW/features/skills/) | 把長提示詞拆成依需要讀取的知識包 |
 | 基礎設施 | [統一生成層](/zh-TW/improvements/generation-layer) | 不同後端共享同一套請求處理 |
 | 基礎設施 | [效能最佳化](/zh-TW/improvements/performance) | 更快的啟動、載入與日常操作 |
@@ -69,6 +70,12 @@ Luker 提供統一的函式呼叫執行環境：原生支援時使用模型自�
 想知道一次生成到底傳送了什麼、消耗了多少 Token，可以開啟請求檢查器。它記錄請求的輸入、輸出、耗時和 Token 用量，涵蓋串流回覆、圖像生成、向量嵌入和重排。Token 統計與儲存配額彼此獨立。
 
 詳見[請求檢查器](/zh-TW/improvements/request-inspector)。
+
+### AI 扮演
+
+AI 扮演使用獨立的聊天補全設定與內建 `plugin-only` 預設，透過工具呼叫提交起草內容，並在傳回多則候選時彈出草稿選擇視窗。
+
+詳見[AI 扮演](/zh-TW/improvements/impersonate)。
 
 ### Skills
 

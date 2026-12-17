@@ -4,6 +4,10 @@
 
 ## 未发布
 
+### 文档
+
+- 新增了[AI 帮答](/zh-CN/improvements/impersonate)文档，介绍独立配置、工具化起草与多候选草稿选择。
+
 ### 图像生成
 
 - 新增了 NovelAI Diffusion V5 支持，涵盖 V5 Full、V5 Curated、V5 Full Medium Effort 模型以及支持角色、画风与服装参考的多图精准参考。

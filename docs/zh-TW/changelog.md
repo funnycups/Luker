@@ -4,6 +4,10 @@
 
 ## 未發布
 
+### 文件
+
+- 新增了[AI 扮演](/zh-TW/improvements/impersonate)文件，介紹獨立設定、工具化起草與多候選草稿選擇。
+
 ### 圖像生成
 
 - 新增了 NovelAI Diffusion V5 支援，涵蓋 V5 Full、V5 Curated、V5 Full Medium Effort 模型以及支援角色、畫風與服裝參考的多圖精準參考。
