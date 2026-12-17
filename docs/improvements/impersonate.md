@@ -27,7 +27,7 @@ When `/impersonate await=true` is invoked inside a slash-command script, the dia
 
 ## Configuration
 
-Impersonate settings are global and accessible from either **User Settings** → **Chat/Message Handling** → **Impersonate**, or the **Impersonate settings** gear button next to **Impersonate** in the chat options menu.
+Impersonate settings are global and accessible from either **User Settings** → **Chat & Input** → **Impersonate**, or the **Impersonate settings** gear button next to **Impersonate** in the chat options menu.
 
 ![Impersonate settings dialog showing connection profile, built-in plugin-only preset, and prompt](/images/impersonate/02-impersonate-settings.png)
 

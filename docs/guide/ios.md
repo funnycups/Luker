@@ -42,7 +42,7 @@ A free Apple ID signature expires after 7 days and allows up to 3 self-signed ap
 - **Full**: starts the local Luker server and opens the interface. The first launch takes longer while local files are prepared. Configure API connections and import character cards as on desktop.
 - **Lite**: opens a setup screen and prompts for your remote or LAN `http://` or `https://` Luker server URL on first launch. Subsequent launches connect directly to the saved server.
 
-To switch servers or edit the saved server address at any time, open **User Settings** → **UI Theme** → **Server Address**, tap **Endpoint** in the top row of **User Settings**, long-press the app icon on the Home Screen, or press `Cmd+Shift+E` or `Cmd+,` on a hardware keyboard.
+To switch servers or edit the saved server address at any time, open **User Settings** → **Notifications & Runtime** → **App & Background Execution** → **Server Address**, tap **Endpoint** in the top row of **User Settings**, long-press the app icon on the Home Screen, or press `Cmd+Shift+E` or `Cmd+,` on a hardware keyboard.
 
 ## Data directory
 
@@ -63,13 +63,13 @@ Luker supports both iPhone and iPad across all four orientations and iPad multit
 
 ## Background generation, Live Activities, and notifications
 
-Turn on **Background keep-alive on mobile** under **User Settings** → **UI Theme** to keep AI requests running while Luker is in the background:
+Turn on **Background keep-alive on mobile** under **User Settings** → **Notifications & Runtime** → **App & Background Execution** to keep AI requests running while Luker is in the background:
 
 - Silent audio mixes alongside other audio playback to keep active requests running in the background, subject to iOS resource scheduling.
 - A Live Activity on the Lock Screen and Dynamic Island displays the character name, elapsed time, character count, and a live reply preview.
 - When generation finishes, stops, or fails, the Live Activity shows the final status briefly before closing automatically.
 
-Turn on **Generation Complete Notification** under **User Settings** → **Miscellaneous** to receive a local notification when a reply finishes while Luker is in the background, and use **Notification Detail** to choose **Status only** or **Include message content**. Enabling the setting requests notification permission, and notifications are delivered while the app remains running.
+Turn on **Generation Complete Notification** under **User Settings** → **Notifications & Runtime** → **Notifications & Sounds** to receive a local notification when a reply finishes while Luker is in the background, and use **Notification Detail** to choose **Status only** or **Include message content**. Enabling the setting requests notification permission, and notifications are delivered while the app remains running.
 
 If startup fails or the app exits unexpectedly, Luker offers to export a diagnostics bundle containing native logs, crash reports, performance metrics, the web console trail, and, for Full, the local service log.
 

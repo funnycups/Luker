@@ -1,18 +1,18 @@
 # Themes
 
-Luker extends the **User Settings → UI Theme** panel with read-only built-in theme hosting, declarative multi-palette switching, per-theme font and reading typography overrides, and explicit Custom CSS draft management.
+Luker extends **User Settings → Appearance & Reading** with read-only built-in theme hosting, declarative multi-palette switching, per-theme font and reading typography overrides, and explicit Custom CSS draft management.
 
 ## Built-in themes and editable copies
 
 Built-in themes such as `Lens` are hosted as read-only themes and update together with Luker. Selecting a built-in theme loads its stylesheet on demand.
 
-To customize a built-in theme's styles, open **User Settings → UI Theme → Custom CSS** and click **Create editable copy**. Luker creates an independent user theme copy that supports full editing, saving, exporting, and deletion.
+To customize a built-in theme's styles, open **User Settings → Appearance & Reading → Custom Colors, CSS & Panel Layout → Custom CSS** and click **Create editable copy**. Luker creates an independent user theme copy that supports full editing, saving, exporting, and deletion.
 
 User themes and built-in themes can share the same name. Both entries appear separately in the theme selector, with built-in entries marked as **Built-in**.
 
 ## Theme palettes
 
-When the active theme defines multiple palettes, the **Theme palette** selector appears directly under **User Settings → UI Theme**. The header displays the active palette name, and each swatch button switches palettes immediately.
+When the active theme defines multiple palettes, the **Theme palette** selector appears under **User Settings → Appearance & Reading → Theme & Typography**. The header displays the active palette name, and each swatch button switches palettes immediately.
 
 The built-in `Lens` theme includes the following palettes:
 
@@ -26,7 +26,7 @@ Third-party themes can declare their own palette set and automatic day/night map
 
 ## Fonts and reading typography
 
-Open **User Settings → UI Theme → Reading & Appearance** to adjust fonts and chat reading layout for the active theme. A dot next to the drawer title indicates active overrides for the current theme.
+Open **User Settings → Appearance & Reading → Theme & Typography → Reading & Appearance** to adjust fonts and chat reading layout for the active theme. A dot next to the drawer title indicates active overrides for the current theme.
 
 ### Fonts
 
@@ -48,7 +48,7 @@ All font and reading typography overrides are stored per theme and synchronize a
 
 ## Custom CSS editing and drafts
 
-User themes use a code editor under **User Settings → UI Theme → Custom CSS** with syntax highlighting, code folding, search and replace, and an **Expand the editor** button for full-screen editing.
+User themes use a code editor under **User Settings → Appearance & Reading → Custom Colors, CSS & Panel Layout → Custom CSS** with syntax highlighting, code folding, search and replace, and an **Expand the editor** button for full-screen editing.
 
 Edits to a user theme's Custom CSS preview immediately in the active session and are saved locally as a draft until you explicitly write them back to the theme file:
 
