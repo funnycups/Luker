@@ -39,6 +39,137 @@ function normalizeWorldInfoSaveOptions(options = null) {
     };
 }
 
+const MAX_WORLD_BOOK_NAME_BYTES = 128; // cap-ok: MySQL/Postgres VARCHAR(128) PK limit enforced by `assertSafeRepoName` in `src/storage/name-validation.js`
+const ILLEGAL_FILENAME_CHARS = /[/?<>\\:*|"]/g;
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
+const FORBIDDEN_BOOK_SUFFIXES = ['.json', '.jsonl'];
+
+function utf8CodePointByteLength(codePoint) {
+    if (codePoint <= 0x7f) return 1;
+    if (codePoint <= 0x7ff) return 2;
+    if (codePoint <= 0xffff) return 3;
+    return 4;
+}
+
+function stripControlChars(value) {
+    let out = '';
+    for (const ch of value) {
+        const code = ch.codePointAt(0);
+        if (code <= 0x1f || (code >= 0x80 && code <= 0x9f)) {
+            continue;
+        }
+        out += ch;
+    }
+    return out;
+}
+
+function stripForbiddenBookSuffixes(value) {
+    let name = value;
+    let changed = true;
+    while (changed && name) {
+        changed = false;
+        const lower = name.toLowerCase();
+        for (const suffix of FORBIDDEN_BOOK_SUFFIXES) {
+            if (lower.endsWith(suffix)) {
+                name = name.slice(0, -suffix.length).trim();
+                changed = true;
+                break;
+            }
+        }
+    }
+    return name;
+}
+
+function truncateUtf8Bytes(value, maxBytes) {
+    let out = '';
+    let used = 0;
+    for (const ch of value) {
+        const len = utf8CodePointByteLength(ch.codePointAt(0));
+        if (used + len > maxBytes) {
+            break;
+        }
+        out += ch;
+        used += len;
+    }
+    return out;
+}
+
+function sanitizeEmbeddedBookCandidate(raw) {
+    let name = stripControlChars(String(raw ?? '').replace(ILLEGAL_FILENAME_CHARS, '')).trim();
+    if (!name) {
+        return '';
+    }
+    name = stripForbiddenBookSuffixes(name);
+    name = truncateUtf8Bytes(name, MAX_WORLD_BOOK_NAME_BYTES).trim();
+    name = stripForbiddenBookSuffixes(name);
+    if (!name || /^\.+$/.test(name) || WINDOWS_RESERVED_NAME.test(name)) {
+        return '';
+    }
+    return name;
+}
+
+/**
+ * Normalizes a third-party card's embedded `character_book.name` so it satisfies
+ * repo storage rules (`assertSafeRepoName` with `.json` extension) while keeping
+ * valid names — including names ending in `.` / `...` — verbatim.
+ *
+ * @param {unknown} rawName
+ * @param {string} [fallbackName='Lorebook']
+ * @returns {string}
+ */
+export function normalizeEmbeddedWorldBookName(rawName, fallbackName = 'Lorebook') {
+    return sanitizeEmbeddedBookCandidate(rawName)
+        || sanitizeEmbeddedBookCandidate(fallbackName)
+        || 'Lorebook';
+}
+
+/**
+ * Extracts a human-readable error message from a failed world-info HTTP response,
+ * supporting JSON `{ message | error | detail }` payloads as well as plain text.
+ *
+ * @param {Response | { text?: () => Promise<string>, json?: () => Promise<unknown> } | null | undefined} response
+ * @returns {Promise<string>}
+ */
+export async function readWorldInfoErrorDetail(response) {
+    if (!response) {
+        return '';
+    }
+    const extractFromParsed = (parsed) => {
+        if (!parsed || typeof parsed !== 'object') {
+            return '';
+        }
+        const detail = parsed.message || parsed.error || parsed.detail;
+        return typeof detail === 'string' ? detail.trim() : '';
+    };
+    if (typeof response.text === 'function') {
+        try {
+            const raw = String(await response.text() || '').trim();
+            if (!raw) {
+                return '';
+            }
+            try {
+                const detail = extractFromParsed(JSON.parse(raw));
+                if (detail) {
+                    return detail;
+                }
+            } catch {
+                // Plain-text error response body.
+            }
+            return raw;
+        } catch {
+            return '';
+        }
+    }
+    if (typeof response.json === 'function') {
+        try {
+            return extractFromParsed(await response.json());
+        } catch {
+            return '';
+        }
+    }
+    return '';
+}
+
 /**
  * @param {object} deps
  * @param {Map<string, object>} deps.worldInfoCache
@@ -228,7 +359,10 @@ export function createWorldInfoPersistenceCoordinator({
                     : JSON.stringify({ name, data: payload }),
             });
             if (!fullSaveResult.ok) {
-                throw new Error(`Failed to save world info: ${fullSaveResult.status}`);
+                const detail = await readWorldInfoErrorDetail(fullSaveResult);
+                throw new Error(detail
+                    ? `Failed to save world info: ${fullSaveResult.status} - ${detail}`
+                    : `Failed to save world info: ${fullSaveResult.status}`);
             }
             normalizedOptions.onSaved?.(fullSaveResult);
         }

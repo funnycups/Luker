@@ -23273,7 +23273,12 @@ jQuery(async function () {
                 await renameCharacter();
                 break;
             case 'import_character_info':
-                await importEmbeddedWorldInfo();
+                try {
+                    await importEmbeddedWorldInfo();
+                } catch (error) {
+                    console.error('Failed to import embedded World/Lorebook', error);
+                    toastr.error(String(error?.message || error), t`Failed to import World Info`);
+                }
                 break;
             case 'character_source': {
                 const source = getCharacterSource(this_chid);

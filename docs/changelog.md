@@ -19,6 +19,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Updated Impersonate to submit replies through tool calls and open a draft picker modal with optional labels, fill, and fill-and-send actions when multiple candidates are returned.
 - Added a "Scroll to start of new messages" option under User Settings to align new replies and swipes to the start of the message instead of the bottom.
 
+### World Info
+
+- Fixed importing and saving World Info and presets whose names end with periods, normalized unsupported filename characters in embedded character card lorebooks, and surfaced server error details when saving or importing World Info fails.
+
 ### Storage & Sync
 
 - Added cancellation support for in-flight LAN pairing requests.

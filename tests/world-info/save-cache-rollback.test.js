@@ -2,7 +2,10 @@
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { StructuredCloneMap } from '../../public/scripts/util/StructuredCloneMap.js';
-import { createWorldInfoPersistenceCoordinator } from '../../public/scripts/lib/world-info-cache-coordinator.js';
+import {
+    createWorldInfoPersistenceCoordinator,
+    normalizeEmbeddedWorldBookName,
+} from '../../public/scripts/lib/world-info-cache-coordinator.js';
 import { prepareWorldInfoEntriesFromBook } from '../../public/scripts/lib/world-info-entry-prep.js';
 
 describe('world-info-cache-coordinator saveWorldInfo cache rollback and delete fencing', () => {
@@ -550,5 +553,47 @@ describe('world-info-cache-coordinator saveWorldInfo cache rollback and delete f
         expect(await immediateRead).toEqual({ entries: { 0: { uid: 0, content: 'from-prefetch-a' } } });
         expect(readCalls).toEqual(['BookA', 'BookB']);
         expect(cache.get('BookB')).toEqual(savedBookB);
+    });
+
+    test('surfaces server JSON error, JSON message, and plain-text error details on failed save', async () => {
+        globalThis.fetch = jest.fn(async () => ({
+            ok: false,
+            status: 400,
+            text: async () => JSON.stringify({ error: 'name exceeds 128 bytes' }),
+        }));
+        await expect(saveWorldInfo('TooLongBook', { entries: {} }, true))
+            .rejects.toThrow('Failed to save world info: 400 - name exceeds 128 bytes');
+
+        globalThis.fetch = jest.fn(async () => ({
+            ok: false,
+            status: 503,
+            text: async () => JSON.stringify({ error: 'storage_read_only', message: 'Storage is read-only' }),
+        }));
+        await expect(saveWorldInfo('ReadOnlyBook', { entries: {} }, true))
+            .rejects.toThrow('Failed to save world info: 503 - Storage is read-only');
+
+        globalThis.fetch = jest.fn(async () => ({
+            ok: false,
+            status: 400,
+            text: async () => 'Is not a valid world info file',
+        }));
+        await expect(saveWorldInfo('BadPayloadBook', { entries: {} }, true))
+            .rejects.toThrow('Failed to save world info: 400 - Is not a valid world info file');
+    });
+});
+
+describe('normalizeEmbeddedWorldBookName', () => {
+    test('preserves trailing dots verbatim while normalizing unsafe embedded book names', () => {
+        const fallback = 'Alice\'s Lorebook';
+        expect(normalizeEmbeddedWorldBookName('Story...', fallback)).toBe('Story...');
+        expect(normalizeEmbeddedWorldBookName('  Chapter 1.  ', fallback)).toBe('Chapter 1.');
+        expect(normalizeEmbeddedWorldBookName('World: Part 1?', fallback)).toBe('World Part 1');
+        expect(normalizeEmbeddedWorldBookName('MyBook.json', fallback)).toBe('MyBook');
+        expect(normalizeEmbeddedWorldBookName('...', fallback)).toBe(fallback);
+        expect(normalizeEmbeddedWorldBookName('CON', fallback)).toBe(fallback);
+        const tooLong = '字'.repeat(50);
+        const normalizedLong = normalizeEmbeddedWorldBookName(tooLong, fallback);
+        expect(Buffer.byteLength(normalizedLong, 'utf8')).toBeLessThanOrEqual(128);
+        expect(normalizedLong.length).toBeGreaterThan(0);
     });
 });

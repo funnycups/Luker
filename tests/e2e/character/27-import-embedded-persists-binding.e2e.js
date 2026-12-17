@@ -35,7 +35,7 @@
 
 import { test, expect } from '../../harness/playwright.js';
 import { resolve } from 'node:path';
-import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
@@ -75,7 +75,7 @@ function readCardDataFromDisk(charsDir, expectedName) {
 }
 
 test.describe('#27 — import-embedded persists the binding', () => {
-    let mock, tmpDir, cardAPath, cardBPath;
+    let mock, tmpDir, cardAPath, cardBPath, cardEllipsisPath;
 
     test.beforeAll(async ({ workerResources }, testInfo) => {
         const scope = await workerResources.scenario(testInfo.file);
@@ -84,8 +84,10 @@ test.describe('#27 — import-embedded persists the binding', () => {
         const seed = readFileSync(resolve(REPO_ROOT, 'default/content/default_Seraphina.png'));
         cardAPath = resolve(tmpDir, 'card-a.png');
         cardBPath = resolve(tmpDir, 'card-b.png');
+        cardEllipsisPath = resolve(tmpDir, 'card-ellipsis.png');
         writeFileSync(cardAPath, buildCardPng(seed, { name: 'Card A', bookName: 'book-a' }));
         writeFileSync(cardBPath, buildCardPng(seed, { name: 'Card B', bookName: 'book-b' }));
+        writeFileSync(cardEllipsisPath, buildCardPng(seed, { name: 'Card Ellipsis', bookName: 'Epilogue...' }));
     });
 
     test.afterAll(async () => {
@@ -196,5 +198,45 @@ test.describe('#27 — import-embedded persists the binding', () => {
                 return String(ch?.data?.extensions?.world || '').trim() === 'book-a';
             }, null, { timeout: 10_000 });
         }
+    });
+
+    test('imports embedded world book whose name ends in ellipsis (...) and binds it on disk', async ({ resources, page }) => {
+        const server = await startServer({ scope: resources, batchKey: 'character', scenarioId: '27-ellipsis-book' });
+        markOnboarded({ dataRoot: server.dataRoot });
+        disableTagImportPopup({ dataRoot: server.dataRoot });
+        bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+        appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+        await awaitMainUI(page, server.baseURL);
+
+        await importCharacterFile(page, { filePath: cardEllipsisPath, expectedName: 'Card Ellipsis' });
+        await clickCharacterCard(page, 'Card Ellipsis');
+        await openCharacterEditPanel(page);
+
+        const saveResponsePromise = page.waitForResponse(
+            (res) => new URL(res.url()).pathname === '/api/worldinfo/edit' && res.request().method() === 'POST',
+        );
+        const legacyPopup = page.locator('dialog.popup[open]', { hasText: /character has an embedded/ }).last();
+        await legacyPopup.waitFor({ state: 'visible', timeout: 5000 });
+        await legacyPopup.locator('.popup-button-ok').first().click();
+
+        const saveResponse = await saveResponsePromise;
+        expect(saveResponse.status(), 'POST /api/worldinfo/edit accepts trailing-ellipsis book name').toBe(200);
+
+        await page.waitForFunction(() => {
+            const ctx = window.Luker?.getContext?.();
+            const idx = ctx?.characterId;
+            const ch = idx !== undefined ? ctx.characters[idx] : null;
+            return ch?.data?.extensions?.world === 'Epilogue...';
+        }, null, { timeout: 10_000 });
+
+        const worldsDir = resolve(server.dataRoot, 'default-user', 'worlds');
+        const expectedWorldPath = resolve(worldsDir, 'Epilogue....json');
+        expect(existsSync(expectedWorldPath), 'Epilogue....json written to worlds directory').toBe(true);
+        const savedBook = JSON.parse(readFileSync(expectedWorldPath, 'utf8'));
+        expect(Object.values(savedBook.entries)[0]?.content).toBe('Epilogue... entry.');
+
+        const charsDir = resolve(server.dataRoot, 'default-user', 'characters');
+        const onDisk = readCardDataFromDisk(charsDir, 'Card Ellipsis');
+        expect(onDisk?.meta?.data?.extensions?.world).toBe('Epilogue...');
     });
 });
