@@ -553,6 +553,9 @@ router.post('/patch', async (request, response) => {
         if (error instanceof PatchTestFailedError || error instanceof PatchMissingParentError) {
             return response.status(409).send({ error: 'World info patch test conflict.', code: 'patch_test_failed', details: String(error?.message || '') });
         }
+        if (error instanceof InvalidArgumentError) {
+            return response.status(400).send({ error: error.message });
+        }
         if (error instanceof UnsupportedPatchOpError) {
             return response.status(400).send({ error: 'Invalid world info patch payload.', code: 'patch_payload_invalid', details: String(error?.message || '') });
         }

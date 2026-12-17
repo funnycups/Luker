@@ -29,24 +29,37 @@ import { InvalidArgumentError } from './errors.js';
 const MAX_NAME_LEN = 128;
 const FORBIDDEN_SUFFIXES = ['.json', '.jsonl'];
 
-// Shape-only check: trims, then rejects empty / filename-shaped / character-
-// unsafe names. Returns the canonical (trimmed) form. Engine put paths call
-// this so pre-validation legacy names (which may exceed 128 bytes) still
-// migrate/append/patch/rename, while a fresh write of `Foo/Bar` or `Foo.json`
-// is still refused before it can silently corrupt storage.
-export function assertSafeRepoNameShape(raw, { field = 'name' } = {}) {
+// Shape-only check: trims, then rejects empty / dot-only / filename-shaped /
+// character-unsafe names. Returns the canonical (trimmed) form. Engine put
+// paths call this so pre-validation legacy names (which may exceed 128 bytes)
+// still migrate/append/patch/rename, while a fresh write of `Foo/Bar` or
+// `Foo.json` is still refused before it can silently corrupt storage.
+//
+// `extension` defaults to `.json` because file-backed repo records are stored
+// with an extension (`<name>.json`, `<name>.jsonl`) where trailing dots before
+// the extension (e.g. `Story....json`) are valid across Windows/POSIX/SQL.
+// Pass `extension: ''` for extensionless directory names (`chat.charDir`) or
+// dot-delimited namespaces where trailing dots remain forbidden.
+export function assertSafeRepoNameShape(raw, { field = 'name', extension = '.json' } = {}) {
     const trimmed = String(raw ?? '').trim();
     if (!trimmed) {
         throw new InvalidArgumentError(`${field} is required`);
+    }
+    if (/^\.+$/.test(trimmed)) {
+        throw new InvalidArgumentError(`${field} must not consist solely of dots`);
     }
     for (const suffix of FORBIDDEN_SUFFIXES) {
         if (trimmed.toLowerCase().endsWith(suffix)) {
             throw new InvalidArgumentError(`${field} must not end with "${suffix}" (use the bare name without the extension)`);
         }
     }
-    const sanitized = sanitizeFilename(trimmed);
-    if (sanitized !== trimmed) {
-        throw new InvalidArgumentError(`${field} contains characters that cannot appear in a stored name (sanitize-filename would rewrite to "${sanitized}")`);
+    const candidate = extension ? `${trimmed}${extension}` : trimmed;
+    const sanitized = sanitizeFilename(candidate);
+    if (sanitized !== candidate) {
+        const rewritten = extension && sanitized.endsWith(extension)
+            ? sanitized.slice(0, -extension.length)
+            : sanitized;
+        throw new InvalidArgumentError(`${field} contains characters that cannot appear in a stored name (sanitize-filename would rewrite to "${rewritten}")`);
     }
     return trimmed;
 }
@@ -56,8 +69,8 @@ export function assertSafeRepoNameShape(raw, { field = 'name' } = {}) {
 // engines. Do NOT push this to the engine put layer — legacy data written
 // before the length limit existed must still flow through save/append/patch/
 // rename without hitting a 400.
-export function assertSafeRepoName(raw, { field = 'name' } = {}) {
-    const trimmed = assertSafeRepoNameShape(raw, { field });
+export function assertSafeRepoName(raw, { field = 'name', extension = '.json' } = {}) {
+    const trimmed = assertSafeRepoNameShape(raw, { field, extension });
     if (Buffer.byteLength(trimmed, 'utf8') > MAX_NAME_LEN) {
         throw new InvalidArgumentError(`${field} exceeds ${MAX_NAME_LEN} bytes`);
     }

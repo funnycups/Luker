@@ -364,7 +364,7 @@ router.post('/save', validateAvatarUrlMiddleware, async function (request, respo
     try {
         const cardName = resolveAvatarDirectoryName(request.body?.avatar_url);
         const fileNameKey = stripJsonlExt(request.body?.file_name);
-        assertSafeRepoName(fileNameKey, { field: 'file_name' });
+        assertSafeRepoName(fileNameKey, { field: 'file_name', extension: '.jsonl' });
         if (!isCharacterPathSafe(request, cardName, sanitize(`${fileNameKey}.jsonl`))) {
             return response.sendStatus(400);
         }

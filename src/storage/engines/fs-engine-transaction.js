@@ -261,10 +261,10 @@ function registerChatHandler(tx) {
     };
     const assertChatKey = key => {
         if (key.isGroup) {
-            assertSafeRepoNameShape(key.groupId ?? key.name, { field: 'chat.groupId' });
+            assertSafeRepoNameShape(key.groupId ?? key.name, { field: 'chat.groupId', extension: '.jsonl' });
         } else {
-            assertSafeRepoNameShape(key.charDir, { field: 'chat.charDir' });
-            assertSafeRepoNameShape(key.name, { field: 'chat.name' });
+            assertSafeRepoNameShape(key.charDir, { field: 'chat.charDir', extension: '' });
+            assertSafeRepoNameShape(key.name, { field: 'chat.name', extension: '.jsonl' });
         }
     };
     const snapshots = new WeakMap();
@@ -661,9 +661,13 @@ function worldStatFingerprint(stat) {
 function registerWorldInfoHandler(tx) {
     const worldsDir = (handle) => tx._directoriesByHandle(handle).worlds;
 
-    const sanitizeName = (name) => {
+    const sanitizeWorldFilename = (name) => {
         const requested = String(name || '').trim();
-        return requested ? sanitizeFilename(requested) : '';
+        if (!requested || /^\.+$/.test(requested)) return '';
+        const filename = sanitizeFilename(`${requested}.json`);
+        return filename.toLowerCase().endsWith('.json') && filename.length > '.json'.length
+            ? filename
+            : '';
     };
 
     const detectCaseInsensitive = (dir, files) => {
@@ -694,8 +698,7 @@ function registerWorldInfoHandler(tx) {
 
     const resolveCanonicalFilename = (key, catalog = readWorldCatalog(key.handle)) => {
         const requested = String(key.name || '').trim();
-        const safe = sanitizeName(requested);
-        const exactName = safe ? `${safe}.json` : '';
+        const exactName = sanitizeWorldFilename(requested);
         const jsonFiles = catalog.files;
         if (exactName && jsonFiles.includes(exactName)) return exactName;
         if (requested) {
@@ -726,9 +729,9 @@ function registerWorldInfoHandler(tx) {
     };
 
     const exactFilePath = (key) => {
-        const safe = sanitizeName(key.name);
-        if (!safe) return null;
-        return path.join(worldsDir(key.handle), `${safe}.json`);
+        const filename = sanitizeWorldFilename(key.name);
+        if (!filename) return null;
+        return path.join(worldsDir(key.handle), filename);
     };
 
     tx._handlers.set('world', {
@@ -966,9 +969,13 @@ function registerNamedDocHandler(tx) {
 function registerGroupHandler(tx) {
     const folderPath = (handle) => tx._directoriesByHandle(handle).groups;
     const filePath = (key) => {
-        const sanitized = sanitizeFilename(String(key.id || '').trim());
-        if (!sanitized) throw new Error(`group: invalid id ${key.id}`);
-        return path.join(folderPath(key.handle), `${sanitized}.json`);
+        const requested = String(key.id || '').trim();
+        if (!requested || /^\.+$/.test(requested)) throw new Error(`group: invalid id ${key.id}`);
+        const filename = sanitizeFilename(`${requested}.json`);
+        if (!filename.toLowerCase().endsWith('.json') || filename.length <= '.json'.length) {
+            throw new Error(`group: invalid id ${key.id}`);
+        }
+        return path.join(folderPath(key.handle), filename);
     };
 
     tx._handlers.set('group', {

@@ -337,7 +337,7 @@ function createRepoFacade({ getRepo, readMethods, writeMethods, extra = {} }) {
 
 function resolvePluginStateKey(pluginId, subKey) {
     if (subKey === undefined || subKey === null || subKey === '') {
-        return assertSafeRepoName(`plugin.${pluginId}`, { field: 'namespace' });
+        return assertSafeRepoName(`plugin.${pluginId}`, { field: 'namespace', extension: '' });
     }
     if (typeof subKey !== 'string') {
         throw new InvalidArgumentError('subKey must be a string');
@@ -349,8 +349,8 @@ function resolvePluginStateKey(pluginId, subKey) {
     if (trimmed.startsWith('.') || trimmed.includes('..') || /[/\\\0]/.test(trimmed)) {
         throw new InvalidArgumentError('subKey contains forbidden path characters');
     }
-    const safeSubKey = assertSafeRepoName(trimmed, { field: 'subKey' });
-    return assertSafeRepoName(`plugin.${pluginId}.${safeSubKey}`, { field: 'namespace' });
+    const safeSubKey = assertSafeRepoName(trimmed, { field: 'subKey', extension: '' });
+    return assertSafeRepoName(`plugin.${pluginId}.${safeSubKey}`, { field: 'namespace', extension: '' });
 }
 
 function createPluginStateFacade(pluginId, namedDocs) {

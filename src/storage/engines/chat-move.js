@@ -34,10 +34,10 @@ export function registerSqlChatMove(tx, { readParent, readStates, insertParent, 
     tx.publishChatMove = async (key, token) => {
         const snapshot = snapshots.get(token);
         if (key.isGroup) {
-            assertSafeRepoNameShape(key.groupId ?? key.name, { field: 'chat.groupId' });
+            assertSafeRepoNameShape(key.groupId ?? key.name, { field: 'chat.groupId', extension: '.jsonl' });
         } else {
-            assertSafeRepoNameShape(key.charDir, { field: 'chat.charDir' });
-            assertSafeRepoNameShape(key.name, { field: 'chat.name' });
+            assertSafeRepoNameShape(key.charDir, { field: 'chat.charDir', extension: '' });
+            assertSafeRepoNameShape(key.name, { field: 'chat.name', extension: '.jsonl' });
         }
         await assertSourceUnchanged(snapshot);
         if (!await insertParent(key, snapshot.row)) return { updated: false };

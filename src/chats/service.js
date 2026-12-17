@@ -561,7 +561,7 @@ export async function saveChat(
     { chatData, force = false, checkIntegrity = true, allowHeaderless = false, syncGate = true } = {},
 ) {
     const resolved = resolveChatTarget(owner, target);
-    assertSafeRepoName(resolved.name, { field: resolved.isGroup ? 'id' : 'file_name' });
+    assertSafeRepoName(resolved.name, { field: resolved.isGroup ? 'id' : 'file_name', extension: '.jsonl' });
 
     if (!Array.isArray(chatData)) {
         throw new ChatValidationError('chat_not_array', 400);

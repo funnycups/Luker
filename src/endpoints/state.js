@@ -35,7 +35,7 @@ export function normalizeGlobalStateNamespace(raw, { requireLengthBound = false 
     }
     try {
         const validate = requireLengthBound ? assertSafeRepoName : assertSafeRepoNameShape;
-        return validate(trimmed, { field: 'namespace' });
+        return validate(trimmed, { field: 'namespace', extension: '' });
     } catch (err) {
         if (err instanceof InvalidArgumentError) {
             return '';

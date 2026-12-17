@@ -19,13 +19,23 @@ import sanitizeFilename from 'sanitize-filename';
 const MAX_NAME_LEN = 128;
 const SUFFIX_HINTS = ['.json', '.jsonl'];
 
-function classify(name) {
+function classify(name, extension = '.json') {
     const reasons = [];
     const trimmed = String(name || '').trim();
     if (trimmed !== name) reasons.push('leading/trailing whitespace');
 
-    const sanitized = sanitizeFilename(trimmed);
-    if (sanitized !== trimmed) reasons.push(`sanitize-filename rewrites "${trimmed}" → "${sanitized}"`);
+    if (/^\.+$/.test(trimmed)) {
+        reasons.push('consists solely of dots');
+    } else {
+        const candidate = extension ? `${trimmed}${extension}` : trimmed;
+        const sanitized = sanitizeFilename(candidate);
+        if (sanitized !== candidate) {
+            const rewritten = extension && sanitized.endsWith(extension)
+                ? sanitized.slice(0, -extension.length)
+                : sanitized;
+            reasons.push(`sanitize-filename rewrites "${trimmed}" → "${rewritten}"`);
+        }
+    }
 
     for (const suffix of SUFFIX_HINTS) {
         if (trimmed.toLowerCase().endsWith(suffix)) {
@@ -198,12 +208,12 @@ async function auditHandle(handle, ctx) {
             const key = entry?.key;
             if (!key?.name) continue;
             const label = key.isGroup ? `chat/group/${key.groupId || ''}` : `chat/${key.charDir || '(none)'}`;
-            record(label, key.name, classify(key.name));
+            record(label, key.name, classify(key.name, '.jsonl'));
             if (!key.isGroup && key.charDir) {
                 // charDir is the per-character folder name, also a name we
                 // round-trip through FS / DB. Audit it once per chat row so
                 // we surface dir-level damage too.
-                record('chat-dir', key.charDir, classify(key.charDir));
+                record('chat-dir', key.charDir, classify(key.charDir, ''));
             }
         }
     } catch (err) {

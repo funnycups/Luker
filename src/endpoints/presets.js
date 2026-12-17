@@ -17,6 +17,17 @@ function isValidApiId(apiId) {
     return Object.prototype.hasOwnProperty.call(PRESET_FOLDER_BY_API_ID, apiId);
 }
 
+function sanitizePresetName(raw) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed || /^\.+$/.test(trimmed)) {
+        return '';
+    }
+    const sanitized = sanitize(`${trimmed}.json`);
+    return sanitized.toLowerCase().endsWith('.json') && sanitized.length > '.json'.length
+        ? sanitized.slice(0, -'.json'.length)
+        : '';
+}
+
 function normalizePresetStateNamespace(namespace) {
     const raw = String(namespace || '').trim().toLowerCase();
     if (!raw) {
@@ -166,7 +177,7 @@ router.post('/save', async function (request, response) {
 
 router.get('/state/get', async function (request, response) {
     const apiId = String(request.query?.apiId || '');
-    const name = sanitize(String(request.query?.name || ''));
+    const name = sanitizePresetName(request.query?.name);
     const namespace = normalizePresetStateNamespace(request.query?.namespace);
     const resource = `preset-state:${apiId}:${name}:${namespace}`;
     if (!isValidApiId(apiId) || !name) {
@@ -205,7 +216,7 @@ router.get('/state/get', async function (request, response) {
 router.post('/state/get', async function (request, response) {
     try {
         const apiId = request.body?.apiId;
-        const name = sanitize(String(request.body?.name || ''));
+        const name = sanitizePresetName(request.body?.name);
         const namespace = normalizePresetStateNamespace(request.body?.namespace);
         if (!isValidApiId(apiId) || !name) {
             return response.status(400).send({ error: 'Invalid preset target payload.' });
@@ -226,7 +237,7 @@ router.post('/state/get', async function (request, response) {
 router.post('/state/get-batch', async function (request, response) {
     try {
         const apiId = request.body?.apiId;
-        const name = sanitize(String(request.body?.name || ''));
+        const name = sanitizePresetName(request.body?.name);
         if (!isValidApiId(apiId) || !name) {
             return response.status(400).send({ error: 'Invalid preset target payload.' });
         }
@@ -255,7 +266,7 @@ router.post('/state/get-batch', async function (request, response) {
 router.post('/state/patch', async function (request, response) {
     try {
         const apiId = request.body?.apiId;
-        const name = sanitize(String(request.body?.name || ''));
+        const name = sanitizePresetName(request.body?.name);
         const namespace = normalizePresetStateNamespace(request.body?.namespace);
         if (!isValidApiId(apiId) || !name) {
             return response.status(400).send({ error: 'Invalid preset target payload.' });
@@ -302,7 +313,7 @@ router.post('/state/patch', async function (request, response) {
 router.post('/state/delete', async function (request, response) {
     try {
         const apiId = request.body?.apiId;
-        const name = sanitize(String(request.body?.name || ''));
+        const name = sanitizePresetName(request.body?.name);
         const namespace = normalizePresetStateNamespace(request.body?.namespace);
         if (!isValidApiId(apiId) || !name) {
             return response.status(400).send({ error: 'Invalid preset target payload.' });
@@ -323,7 +334,7 @@ router.post('/state/delete', async function (request, response) {
 router.post('/state/delete-all', async function (request, response) {
     try {
         const apiId = request.body?.apiId;
-        const name = sanitize(String(request.body?.name || ''));
+        const name = sanitizePresetName(request.body?.name);
         if (!isValidApiId(apiId) || !name) {
             return response.status(400).send({ error: 'Invalid preset target payload.' });
         }
@@ -340,7 +351,7 @@ router.post('/state/delete-all', async function (request, response) {
 router.post('/state/rename', async function (request, response) {
     try {
         const apiId = request.body?.apiId;
-        const oldName = sanitize(String(request.body?.oldName || ''));
+        const oldName = sanitizePresetName(request.body?.oldName);
         if (!isValidApiId(apiId) || !oldName) {
             return response.status(400).send({ error: 'Invalid preset state rename payload.' });
         }
@@ -372,7 +383,7 @@ router.post('/state/rename', async function (request, response) {
 router.post('/patch', async function (request, response) {
     try {
         const apiId = request.body?.apiId;
-        const name = sanitize(String(request.body?.name || ''));
+        const name = sanitizePresetName(request.body?.name);
         const operations = Array.isArray(request.body?.operations)
             ? request.body.operations
             : (request.body?.operation ? [request.body.operation] : []);
@@ -410,7 +421,7 @@ router.post('/patch', async function (request, response) {
 
 router.post('/delete', async function (request, response) {
     const apiId = request.body?.apiId;
-    const name = sanitize(String(request.body?.name || ''));
+    const name = sanitizePresetName(request.body?.name);
     if (!name) {
         return response.sendStatus(400);
     }
@@ -436,7 +447,7 @@ router.post('/restore', function (request, response) {
     try {
         const apiId = request.body.apiId;
         const directories = request.user.directories;
-        const name = sanitize(request.body.name);
+        const name = sanitizePresetName(request.body?.name);
         const defaultPresets = getDefaultPresets(directories);
 
         const folder = presetFolderForApiId(apiId, directories);

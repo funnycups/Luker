@@ -51,6 +51,20 @@ describe('assertSafeRepoName', () => {
         expect(() => assertSafeRepoName(utf8Heavy)).toThrow(/exceeds 128 bytes/);
     });
 
+    test('accepts trailing dots for file-backed names while rejecting dot-only and extensionless directory trailing dots', () => {
+        expect(assertSafeRepoName('Story...')).toBe('Story...');
+        expect(assertSafeRepoName('Chapter 1.')).toBe('Chapter 1.');
+        expect(assertSafeRepoName('Hello ...')).toBe('Hello ...');
+        expect(assertSafeRepoName('Chat...', { extension: '.jsonl' })).toBe('Chat...');
+        expect(() => assertSafeRepoName('.')).toThrow(InvalidArgumentError);
+        expect(() => assertSafeRepoName('..')).toThrow(InvalidArgumentError);
+        expect(() => assertSafeRepoName('...')).toThrow(InvalidArgumentError);
+        expect(() => assertSafeRepoName('Story...', { field: 'chat.charDir', extension: '' })).toThrow(InvalidArgumentError);
+        expect(() => assertSafeRepoName('CON...')).toThrow(InvalidArgumentError);
+        expect(() => assertSafeRepoName('NUL.')).toThrow(InvalidArgumentError);
+        expect(() => assertSafeRepoName('Foo:Bar...')).toThrow(InvalidArgumentError);
+    });
+
     test('uses custom field name in error', () => {
         expect(() => assertSafeRepoName('', { field: 'newName' })).toThrow(/newName is required/);
         expect(() => assertSafeRepoName('Foo/Bar', { field: 'newName' })).toThrow(/newName contains characters/);
@@ -101,6 +115,16 @@ describe('assertSafeRepoNameShape', () => {
         expect(() => assertSafeRepoNameShape('Foo\\Bar')).toThrow(InvalidArgumentError);
         expect(() => assertSafeRepoNameShape('Foo:Bar')).toThrow(InvalidArgumentError);
         expect(() => assertSafeRepoNameShape('Foo\x00Bar')).toThrow(InvalidArgumentError);
+    });
+
+    test('accepts trailing dots for file-backed names while rejecting dot-only and extensionless directory trailing dots', () => {
+        expect(assertSafeRepoNameShape('Story...')).toBe('Story...');
+        expect(assertSafeRepoNameShape('Chapter 1.')).toBe('Chapter 1.');
+        expect(assertSafeRepoNameShape('Chat...', { extension: '.jsonl' })).toBe('Chat...');
+        expect(() => assertSafeRepoNameShape('.')).toThrow(InvalidArgumentError);
+        expect(() => assertSafeRepoNameShape('..')).toThrow(InvalidArgumentError);
+        expect(() => assertSafeRepoNameShape('...')).toThrow(InvalidArgumentError);
+        expect(() => assertSafeRepoNameShape('Story...', { field: 'chat.charDir', extension: '' })).toThrow(InvalidArgumentError);
     });
 
     test('propagates custom field name in error', () => {

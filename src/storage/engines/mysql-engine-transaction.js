@@ -124,10 +124,10 @@ export function registerChatHandler(tx) {
         },
         async put(key, record, { ifAbsent = false } = {}) {
             if (key.isGroup) {
-                assertSafeRepoNameShape(key.groupId ?? key.name, { field: 'chat.groupId' });
+                assertSafeRepoNameShape(key.groupId ?? key.name, { field: 'chat.groupId', extension: '.jsonl' });
             } else {
-                assertSafeRepoNameShape(key.charDir, { field: 'chat.charDir' });
-                assertSafeRepoNameShape(key.name, { field: 'chat.name' });
+                assertSafeRepoNameShape(key.charDir, { field: 'chat.charDir', extension: '' });
+                assertSafeRepoNameShape(key.name, { field: 'chat.name', extension: '.jsonl' });
             }
             const p = chatKeyToParams(key);
             const headerWithIntegrity = chatHeaderWithIntegrity(record);

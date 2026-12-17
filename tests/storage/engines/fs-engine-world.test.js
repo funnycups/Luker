@@ -139,6 +139,7 @@ describe('FsEngine world handler', () => {
             { label: 'colon', name: 'foo:bar' },
             { label: 'trailing .json', name: 'foo.json' },
             { label: 'trailing .jsonl', name: 'foo.jsonl' },
+            { label: 'dot only', name: '...' },
             { label: 'empty', name: '' },
             { label: 'whitespace only', name: '   ' },
         ];
@@ -160,6 +161,8 @@ describe('FsEngine world handler', () => {
             { label: 'emoji', name: '🔥World' },
             { label: 'NFC café', name: 'café' },
             { label: 'NFD café', name: 'café' },
+            { label: 'trailing ellipsis', name: 'Story...' },
+            { label: 'single trailing dot', name: 'Note.' },
             { label: 'exactly 128 bytes', name: 'a'.repeat(128) },
             // Legacy pre-limit data: FS engine must accept names longer than
             // the endpoint's 128-byte cap so old worlds still round-trip
@@ -183,6 +186,23 @@ describe('FsEngine world handler', () => {
                 expect(file?.entries?.['0']?.content).toBe(label);
             });
         }
+    });
+
+    test('trailing-dot world book writes distinct filename and does not collide with stripped sibling', async () => {
+        await h.engine.withTransaction(h.handle, async (tx) => {
+            await tx.putResource({ kind: 'world', handle: h.handle, name: 'Story' }, { doc: { entries: { '0': { uid: 0, content: 'plain' } } } });
+            await tx.putResource({ kind: 'world', handle: h.handle, name: 'Story...' }, { doc: { entries: { '0': { uid: 0, content: 'ellipsis' } } } });
+        });
+
+        expect(fs.existsSync(path.join(h.dirs.worlds, 'Story.json'))).toBe(true);
+        expect(fs.existsSync(path.join(h.dirs.worlds, 'Story....json'))).toBe(true);
+
+        const plain = await h.engine.withTransaction(h.handle, (tx) =>
+            tx.getResource({ kind: 'world', handle: h.handle, name: 'Story' }));
+        const ellipsis = await h.engine.withTransaction(h.handle, (tx) =>
+            tx.getResource({ kind: 'world', handle: h.handle, name: 'Story...' }));
+        expect(plain?.entries?.['0']?.content).toBe('plain');
+        expect(ellipsis?.entries?.['0']?.content).toBe('ellipsis');
     });
 
     test('case-variant lookup matches host filesystem case semantics consistently across identity and conditional delete', async () => {
