@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterAll, afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -22,6 +22,9 @@ import { router as presetsRouter } from '../src/endpoints/presets.js';
 import { router as themesRouter } from '../src/endpoints/themes.js';
 import { router as quickRepliesRouter } from '../src/endpoints/quick-replies.js';
 import { router as movingUIRouter } from '../src/endpoints/moving-ui.js';
+import { router as charactersRouter } from '../src/endpoints/characters.js';
+import { diskCache } from '../src/characters/cache.js';
+import { write as writeCardChunk } from '../src/character-card-parser.js';
 
 function listenOnLoopback(app) {
     return new Promise((resolve, reject) => {
@@ -647,7 +650,24 @@ describe('StorageReadOnlyError propagation across write endpoints', () => {
         fs.rmSync(tempRoot, { recursive: true, force: true });
     });
 
-    function buildEndpointApp() {
+    afterAll(() => {
+        diskCache.dispose();
+    });
+
+    function seedCharacterPng(charactersDir, avatarFile, name) {
+        const seedPng = fileURLToPath(new URL('../default/content/default_Seraphina.png', import.meta.url));
+        const seedBuffer = fs.readFileSync(seedPng);
+        const payload = {
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            name,
+            description: `Seed ${name}`,
+            data: { name, description: `Seed ${name}`, extensions: {} },
+        };
+        fs.writeFileSync(path.join(charactersDir, avatarFile), writeCardChunk(seedBuffer, JSON.stringify(payload)));
+    }
+
+    function buildEndpointApp({ onUpload } = {}) {
         const directories = makeUserDirs(tempRoot);
         const app = express();
         app.use(express.json());
@@ -656,6 +676,7 @@ describe('StorageReadOnlyError propagation across write endpoints', () => {
                 profile: { handle: 'alice', admin: true },
                 directories,
             };
+            onUpload?.(req);
             next();
         });
         app.use(syncWriteGateMiddleware());
@@ -665,6 +686,7 @@ describe('StorageReadOnlyError propagation across write endpoints', () => {
         app.use('/api/themes', themesRouter);
         app.use('/api/quick-replies', quickRepliesRouter);
         app.use('/api/moving-ui', movingUIRouter);
+        app.use('/api/characters', charactersRouter);
         app.use(storageErrorHandler);
         return app;
     }
@@ -732,6 +754,73 @@ describe('StorageReadOnlyError propagation across write endpoints', () => {
                 error: 'storage_read_only',
             });
         }
+    });
+
+    test('legacy character write routes propagate StorageReadOnlyError as 503 while preserving legacy non-readonly error statuses', async () => {
+        const directories = makeUserDirs(tempRoot);
+        const uploadDir = path.join(tempRoot, 'uploads');
+        fs.mkdirSync(uploadDir, { recursive: true });
+        const seedPng = fileURLToPath(new URL('../default/content/default_Seraphina.png', import.meta.url));
+        let nextUploadedFile = null;
+
+        const app = buildEndpointApp({
+            onUpload: (req) => {
+                if (nextUploadedFile) {
+                    req.file = nextUploadedFile;
+                    nextUploadedFile = null;
+                }
+            },
+        });
+
+        seedCharacterPng(directories.characters, 'Alice.png', 'Alice');
+
+        // Verify legacy non-readonly error statuses stay unchanged.
+        await request(app).post('/api/characters/rename').send({ avatar_url: 'Missing.png', new_name: 'Other' }).expect(404);
+        await request(app).post('/api/characters/duplicate').send({ avatar_url: 'Missing.png' }).expect(404);
+        await request(app).post('/api/characters/delete').send({ avatar_url: 'Missing.png' }).expect(400);
+        await request(app).post('/api/characters/state/set').send({ avatar_url: 'Missing.png', namespace: 'ns', data: {} }).expect(404);
+
+        setReadOnly(true);
+
+        const jsonWriteCases = [
+            ['/api/characters/create', { ch_name: 'CreatedRO', file_name: 'CreatedRO' }],
+            ['/api/characters/rename', { avatar_url: 'Alice.png', new_name: 'AliceRO' }],
+            ['/api/characters/patch', { avatar_url: 'Alice.png', operations: [{ op: 'replace', path: '/data/description', value: 'x' }] }],
+            ['/api/characters/edit', { avatar_url: 'Alice.png', ch_name: 'Alice' }],
+            ['/api/characters/edit-attribute', { avatar_url: 'Alice.png', ch_name: 'Alice', field: 'description', value: 'Updated' }],
+            ['/api/characters/delete', { avatar_url: 'Alice.png' }],
+            ['/api/characters/duplicate', { avatar_url: 'Alice.png' }],
+            ['/api/characters/state/set', { avatar_url: 'Alice.png', namespace: 'ns', data: { x: 1 } }],
+            ['/api/characters/state/patch', { avatar_url: 'Alice.png', namespace: 'ns', operation: { op: 'add', path: '/x', value: 1 } }],
+            ['/api/characters/state/delete', { avatar_url: 'Alice.png', namespace: 'ns' }],
+        ];
+
+        for (const [routePath, payload] of jsonWriteCases) {
+            const res = await request(app).post(routePath).send(payload);
+            expect({ routePath, status: res.status, error: res.body?.error }).toEqual({
+                routePath,
+                status: 503,
+                error: 'storage_read_only',
+            });
+        }
+
+        fs.copyFileSync(seedPng, path.join(uploadDir, 'avatar-up.png'));
+        nextUploadedFile = { destination: uploadDir, filename: 'avatar-up.png' };
+        const editAvatarRes = await request(app).post('/api/characters/edit-avatar').send({ avatar_url: 'Alice.png' });
+        expect({ routePath: '/api/characters/edit-avatar', status: editAvatarRes.status, error: editAvatarRes.body?.error }).toEqual({
+            routePath: '/api/characters/edit-avatar',
+            status: 503,
+            error: 'storage_read_only',
+        });
+
+        fs.copyFileSync(seedPng, path.join(uploadDir, 'import-up.png'));
+        nextUploadedFile = { destination: uploadDir, filename: 'import-up.png' };
+        const importRes = await request(app).post('/api/characters/import').send({ file_type: 'png' });
+        expect({ routePath: '/api/characters/import', status: importRes.status, error: importRes.body?.error }).toEqual({
+            routePath: '/api/characters/import',
+            status: 503,
+            error: 'storage_read_only',
+        });
     });
 });
 

@@ -1494,7 +1494,7 @@ export async function renameCharacterChats(
                         chatName,
                         existing.header,
                         nextBody,
-                        existing.integrity ?? null,
+                        existing.integrity || null,
                         { isGroup: false },
                     );
                     savedIntegrity = saved.integrity;

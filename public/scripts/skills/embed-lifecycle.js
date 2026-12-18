@@ -230,9 +230,9 @@ export async function onCharacterDeletedCascade(event, { context } = {}) {
 }
 
 /**
- * Character rename handler. Migrates the per-character prompt flag and moves
- * character-scope skills to the new avatar filename so renaming or replacing
- * a card with a new display name keeps installed skills and does not re-prompt.
+ * Character rename handler. Migrates the per-character prompt flag synchronously
+ * without issuing a redundant network scope rename (the server atomic rename
+ * already moves character-scope skills and invalidates the skill memory index).
  *
  * @param {string} oldAvatar
  * @param {string} newAvatar
@@ -250,15 +250,6 @@ export async function onCharacterRenamedCascade(oldAvatar, newAvatar, { context 
         if (existing !== null) {
             accountStorage.setItem(newKey, existing);
             accountStorage.removeItem(oldKey);
-        }
-    }
-    if (!context.skills?.renameScope) return;
-    try {
-        await context.skills.renameScope({ kind: 'character', characterFile: from }, to);
-    } catch (e) {
-        if (e?.status !== 404) {
-            // eslint-disable-next-line no-console
-            console.warn('[skill-embed-lifecycle] character skills rename failed:', e?.message || e);
         }
     }
 }

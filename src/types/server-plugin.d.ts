@@ -745,6 +745,40 @@ export interface ServerPluginCharactersApi {
         owner: PluginUserOwner,
         options: { avatarUrl: string; newName: string; syncGate?: boolean },
     ): Promise<{ avatar: string }>;
+    renameCharacterAtomic(
+        owner: PluginUserOwner,
+        options: {
+            avatarUrl: string;
+            newName: string;
+            renameChats?: boolean;
+            renameSprites?: boolean;
+            previousDisplayName?: string;
+            renameChatFiles?: boolean;
+            activeChat?: string;
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        oldAvatar: string;
+        newAvatar: string;
+        character: PluginCharacterRecord;
+        updatedGroups: Array<{
+            id: string;
+            members: string[];
+            disabled_members: string[];
+            chats: string[];
+            chat_id: string;
+        }>;
+        settingsDelta: { operations: Array<Record<string, unknown>> };
+        renamedSpriteFolder: string | null;
+        renamedChatFiles?: Array<{
+            oldBase: string;
+            newBase: string;
+            oldFileName: string;
+            newFileName: string;
+        }>;
+        failedChatFiles?: Array<{ file_name: string; error: string }>;
+    }>;
     patchCharacter(
         owner: PluginUserOwner,
         options: { avatarUrl: string; operations: JsonPatchOperation[]; syncGate?: boolean },
@@ -837,6 +871,18 @@ export interface ServerPluginCharactersApi {
         owner: PluginUserOwner,
         options: { avatarUrl: string; syncGate?: boolean },
     ): Promise<{ path: string }>;
+    batchDuplicateCharacters(
+        owner: PluginUserOwner,
+        options: { avatars: string[]; syncGate?: boolean },
+    ): Promise<{
+        ok: true;
+        created: Array<{
+            sourceAvatar: string;
+            avatar: string;
+            character: PluginCharacterRecord;
+        }>;
+        failed: Array<{ avatar: string; code: string; error: string }>;
+    }>;
     importCharacter(
         owner: PluginUserOwner,
         options: {

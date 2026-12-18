@@ -1020,92 +1020,112 @@ async function saveGroupChat(groupId, shouldSaveGroup, force = false, retryAttem
 }
 
 /**
- * Renames a group member across all groups and their chats.
+ * Updates in-memory group memberships and active group chat messages when a member character is renamed.
+ * Persistent group and group chat updates are handled server-side by `/api/characters/rename-atomic`.
  * @param {string} oldAvatar Old avatar name
  * @param {string} newAvatar New avatar name
  * @param {string} newName New character name
+ * @param {object} [options]
+ * @param {Array<object>|null} [options.updatedGroups=null] Server-authoritative updated group summaries from `/api/characters/rename-atomic`
  */
-export async function renameGroupMember(oldAvatar, newAvatar, newName) {
-    // Scan every group for our renamed character
-    for (const group of groups) {
-        try {
-            // Try finding the member by old avatar link
-            const memberIndex = group.members.findIndex(x => x == oldAvatar);
+export async function renameGroupMember(oldAvatar, newAvatar, newName, { updatedGroups = null } = {}) {
+    if (!oldAvatar || !newAvatar) {
+        return;
+    }
 
-            // Character was not present in the group...
-            if (memberIndex == -1) {
+    const encodedOld = encodeURIComponent(oldAvatar);
+    const encodedNew = encodeURIComponent(newAvatar);
+    const affectedGroupIds = new Set();
+
+    if (Array.isArray(updatedGroups)) {
+        for (const updated of updatedGroups) {
+            const existing = groups.find(g => String(g?.id) === String(updated?.id));
+            if (!existing) {
                 continue;
             }
-
-            // Replace group member avatar id and save the changes
-            group.members[memberIndex] = newAvatar;
-            await editGroup(group.id, true, false);
-            console.log(`Renamed character ${newName} in group: ${group.name}`);
-
-            // Load all chats from this group
-            for (const chatId of group.chats) {
-                const messages = await loadGroupChat(chatId);
-
-                // Only save the chat if there were any changes to the chat content
-                let hadChanges = false;
-                const previousMessages = Array.isArray(messages) && messages.length > 1
-                    ? JSON.parse(JSON.stringify(messages.slice(1)))
-                    : [];
-                // Chat shouldn't be empty
-                if (Array.isArray(messages) && messages.length) {
-                    // Iterate over every chat message
-                    for (const message of messages) {
-                        // Skip the chat header
-                        if (Object.hasOwn(message, 'chat_metadata')) {
-                            continue;
-                        }
-
-                        // Only look at character messages
-                        if (message.is_user || message.is_system) {
-                            continue;
-                        }
-
-                        // Message belonged to the old-named character:
-                        // Update name, avatar thumbnail URL and original avatar link
-                        if (message.force_avatar && message.force_avatar.indexOf(encodeURIComponent(oldAvatar)) !== -1) {
-                            message.name = newName;
-                            message.force_avatar = message.force_avatar.replace(encodeURIComponent(oldAvatar), encodeURIComponent(newAvatar));
-                            message.original_avatar = newAvatar;
-                            hadChanges = true;
-                        }
-                    }
-
-                    if (hadChanges) {
-                        await eventSource.emit(event_types.CHARACTER_RENAMED_IN_PAST_CHAT, messages, oldAvatar, newAvatar);
-                        const operations = await buildChatMessagePatchOperations(previousMessages, messages.slice(1));
-                        if (operations.length === 0) {
-                            continue;
-                        }
-
-                        const patchResponse = await fetch('/api/chats/group/patch', {
-                            method: 'POST',
-                            headers: getRequestHeaders(),
-                            body: JSON.stringify({
-                                id: chatId,
-                                operations,
-                                chat_metadata: messages?.[0]?.chat_metadata || {},
-                                integrity: messages?.[0]?.chat_metadata?.integrity,
-                            }),
-                        });
-
-                        if (!patchResponse.ok) {
-                            throw new Error('Group member could not be renamed');
-                        }
-
-                        console.log(`Renamed character ${newName} in group chat: ${chatId}`);
+            existing.members = Array.isArray(updated.members) ? [...updated.members] : [];
+            existing.disabled_members = Array.isArray(updated.disabled_members) ? [...updated.disabled_members] : [];
+            if (Array.isArray(updated.chats)) {
+                existing.chats = [...updated.chats];
+            }
+            if (updated.chat_id !== undefined) {
+                existing.chat_id = updated.chat_id;
+            }
+            affectedGroupIds.add(String(existing.id));
+        }
+    } else {
+        for (const group of groups) {
+            let groupMatches = false;
+            if (Array.isArray(group?.members)) {
+                for (let i = 0; i < group.members.length; i++) {
+                    if (group.members[i] === oldAvatar) {
+                        group.members[i] = newAvatar;
+                        groupMatches = true;
                     }
                 }
             }
-        } catch (error) {
-            console.log(`An error during renaming the character ${newName} in group: ${group.name}`);
-            console.error(error);
+            if (Array.isArray(group?.disabled_members)) {
+                for (let i = 0; i < group.disabled_members.length; i++) {
+                    if (group.disabled_members[i] === oldAvatar) {
+                        group.disabled_members[i] = newAvatar;
+                        groupMatches = true;
+                    }
+                }
+            }
+            if (groupMatches) {
+                affectedGroupIds.add(String(group.id));
+            }
         }
     }
+
+    if (affectedGroupIds.size === 0) {
+        return;
+    }
+
+    if (selected_group && affectedGroupIds.has(String(selected_group)) && Array.isArray(chat)) {
+        let chatChanged = false;
+        for (const message of chat) {
+            if (!message || typeof message !== 'object' || Object.hasOwn(message, 'chat_metadata')) {
+                continue;
+            }
+            if (message.is_user || message.is_system) {
+                continue;
+            }
+            if (typeof message.original_avatar === 'string' && message.original_avatar.length > 0 && message.original_avatar !== oldAvatar) {
+                continue;
+            }
+            const hasForceAvatar = typeof message.force_avatar === 'string' && message.force_avatar.length > 0;
+            const matchesEncoded = hasForceAvatar && message.force_avatar.includes(encodedOld);
+            const matchesRaw = hasForceAvatar && encodedOld !== oldAvatar && message.force_avatar.includes(oldAvatar);
+            const matchesOriginal = message.original_avatar === oldAvatar;
+            if (!matchesEncoded && !matchesRaw && !matchesOriginal) {
+                continue;
+            }
+            let nextForceAvatar = message.force_avatar;
+            if (matchesEncoded) {
+                nextForceAvatar = message.force_avatar.replace(encodedOld, encodedNew);
+            } else if (matchesRaw) {
+                nextForceAvatar = message.force_avatar.replace(oldAvatar, newAvatar);
+            }
+            const resolvedName = newName || message.name;
+            if (resolvedName === message.name && nextForceAvatar === message.force_avatar && message.original_avatar === newAvatar) {
+                continue;
+            }
+            if (newName) {
+                message.name = newName;
+            }
+            if (nextForceAvatar !== undefined) {
+                message.force_avatar = nextForceAvatar;
+            }
+            message.original_avatar = newAvatar;
+            chatChanged = true;
+        }
+        if (chatChanged) {
+            await eventSource.emit(event_types.CHARACTER_RENAMED_IN_PAST_CHAT, chat, oldAvatar, newAvatar);
+        }
+    }
+
+    await eventSource.emit(event_types.GROUP_UPDATED);
 }
 
 /**

@@ -9048,5 +9048,8 @@
     "Cannot undo deletion because ${0} already exists.": "無法撤銷刪除，因為「${0}」已存在。",
     "Cannot undo deletion because a target with the same name already exists.": "無法撤銷刪除，因為同名目標已存在。",
     "Undo window expired or deleted data is no longer available.": "撤銷時限已過或已刪除的資料不再可用。",
-    "Storage is currently read-only.": "目前儲存空間處於唯讀模式。"
+    "Storage is currently read-only.": "目前儲存空間處於唯讀模式。",
+    "Failed to update character favorite state.": "更新角色收藏狀態失敗。",
+    "Character ${0} could not be updated.": "角色 ${0} 無法更新。",
+    "Character ${0} could not be duplicated.": "角色 ${0} 無法複製。"
 }

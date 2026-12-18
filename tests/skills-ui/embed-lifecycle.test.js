@@ -546,21 +546,19 @@ describe('embed-lifecycle — registerSkillEmbedLifecycle', () => {
         expect(api.deleteScope).not.toHaveBeenCalled();
     });
 
-    test('CHARACTER_RENAMED migrates AlertSkills flag and renames character-scope skills directory', async () => {
+    test('CHARACTER_RENAMED migrates AlertSkills flag synchronously without calling skills.renameScope', async () => {
         const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
         const { repo, api, seed } = await createRealSkillsAdapter();
         const oldScope = { kind: 'character', characterFile: 'Ash v1.png' };
-        const newScope = { kind: 'character', characterFile: 'Ash v2.png' };
         await seed(oldScope, ['tide-rule']);
         const ctx = makeContext({ skills: api });
         ctx.accountStorage.setItem('AlertSkills_Ash v1.png', 'true');
         mod.registerSkillEmbedLifecycle({ context: ctx });
         await ctx.eventSource.emit('character_renamed', 'Ash v1.png', 'Ash v2.png');
-        await waitUntil(async () => (await repo.list({ scope: newScope })).length === 1);
         expect(ctx.accountStorage.getItem('AlertSkills_Ash v1.png')).toBeNull();
         expect(ctx.accountStorage.getItem('AlertSkills_Ash v2.png')).toBe('true');
-        expect((await repo.list({ scope: oldScope }))).toEqual([]);
-        expect((await repo.list({ scope: newScope })).map(s => s.name)).toEqual(['tide-rule']);
+        expect(api.renameScope).not.toHaveBeenCalled();
+        expect((await repo.list({ scope: oldScope })).map(s => s.name)).toEqual(['tide-rule']);
     });
 
     test('CHARACTER_RENAMED migrates AlertSkills flag cleanly when character has no installed skills', async () => {
@@ -572,5 +570,6 @@ describe('embed-lifecycle — registerSkillEmbedLifecycle', () => {
         await ctx.eventSource.emit('character_renamed', 'Plain v1.png', 'Plain v2.png');
         expect(ctx.accountStorage.getItem('AlertSkills_Plain v1.png')).toBeNull();
         expect(ctx.accountStorage.getItem('AlertSkills_Plain v2.png')).toBe('true');
+        expect(api.renameScope).not.toHaveBeenCalled();
     });
 });

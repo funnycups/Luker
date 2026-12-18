@@ -821,6 +821,9 @@ function addGalleryWandButton() {
 export async function init() {
     initSettings();
     eventSource.on(event_types.CHARACTER_RENAMED, (oldAvatar, newAvatar) => {
+        if (!oldAvatar || !newAvatar || oldAvatar === newAvatar) {
+            return;
+        }
         const context = Luker.getContext();
         const galleryFolder = context.extensionSettings.gallery.folders[oldAvatar];
         if (galleryFolder) {

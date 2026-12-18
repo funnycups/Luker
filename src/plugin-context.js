@@ -10,6 +10,7 @@ import {
     CharacterValidationError,
 } from './characters/errors.js';
 import {
+    batchDuplicateCharacters,
     bulkMergeCharacterAttributes,
     createCharacter,
     deleteCharacter,
@@ -33,6 +34,7 @@ import {
     patchCharacter,
     patchCharacterState,
     renameCharacter,
+    renameCharacterAtomic,
     resolveUniqueCharacterName,
     setCharacterState,
     writeCharacterCard,
@@ -248,6 +250,7 @@ const CHARACTERS_API = Object.freeze({
     exportCharacter,
     createCharacter,
     renameCharacter,
+    renameCharacterAtomic,
     patchCharacter,
     editCharacter,
     editCharacterAvatar,
@@ -257,6 +260,7 @@ const CHARACTERS_API = Object.freeze({
     deleteCharacter,
     deleteCharactersBatch,
     duplicateCharacter,
+    batchDuplicateCharacters,
     importCharacter,
     setCharacterState,
     patchCharacterState,

@@ -17,6 +17,7 @@ import {
     CharacterValidationError,
 } from '../characters/errors.js';
 import {
+    batchDuplicateCharacters,
     bulkMergeCharacterAttributes,
     createCharacter,
     deleteCharacter,
@@ -40,6 +41,7 @@ import {
     patchCharacter,
     patchCharacterState,
     renameCharacter,
+    renameCharacterAtomic,
     setCharacterState,
 } from '../characters/service.js';
 import { normalizeCharacterStateNamespace } from '../characters/state.js';
@@ -154,7 +156,7 @@ function requireSanitizedStateTarget(request, response, { requireNamespace = tru
     return { avatarUrl, namespace };
 }
 
-router.post('/create', getFileNameValidationFunction('file_name'), characterWrite(async function (request, response) {
+router.post('/create', getFileNameValidationFunction('file_name'), characterWrite(async function (request, response, next) {
     const uploadPath = getUploadPath(request);
     try {
         if (!request.body) return response.sendStatus(400);
@@ -167,6 +169,9 @@ router.post('/create', getFileNameValidationFunction('file_name'), characterWrit
         });
         return response.send(avatarName);
     } catch (err) {
+        if (err instanceof StorageReadOnlyError) {
+            return next(err);
+        }
         if (err instanceof ConflictError) {
             return response.status(409).send({ code: err.code, details: err.details });
         }
@@ -180,7 +185,7 @@ router.post('/create', getFileNameValidationFunction('file_name'), characterWrit
     }
 }));
 
-router.post('/rename', validateAvatarUrlMiddleware, characterWrite(async function (request, response) {
+router.post('/rename', validateAvatarUrlMiddleware, characterWrite(async function (request, response, next) {
     if (!request.body?.avatar_url || !request.body?.new_name) {
         return response.sendStatus(400);
     }
@@ -193,6 +198,9 @@ router.post('/rename', validateAvatarUrlMiddleware, characterWrite(async functio
         });
         return response.send(result);
     } catch (err) {
+        if (err instanceof StorageReadOnlyError) {
+            return next(err);
+        }
         if (err instanceof ConflictError) {
             return response.status(409).send({ code: err.code, details: err.details });
         }
@@ -207,7 +215,67 @@ router.post('/rename', validateAvatarUrlMiddleware, characterWrite(async functio
     }
 }));
 
-router.post('/patch', validateAvatarUrlMiddleware, characterWrite(async function (request, response) {
+router.post('/rename-atomic', characterWrite(async function (request, response, next) {
+    const body = request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return response.status(400).send({ error: 'Request body must be a JSON object.' });
+    }
+
+    const avatarUrl = body.avatarUrl ?? body.avatar_url;
+    const newName = body.newName ?? body.new_name;
+    const renameChats = body.renameChats ?? body.rename_chats ?? true;
+    const renameSprites = body.renameSprites ?? body.rename_sprites ?? true;
+    const previousDisplayName = body.previousDisplayName ?? body.previous_display_name ?? '';
+    const renameChatFiles = body.renameChatFiles ?? body.rename_chat_files ?? false;
+    const activeChat = body.activeChat ?? body.active_chat ?? '';
+
+    if (typeof avatarUrl !== 'string' || !avatarUrl.trim() || typeof newName !== 'string' || !newName) {
+        return response.status(400).send({ error: 'Both avatarUrl and newName are required.' });
+    }
+    for (const [flagName, flagVal] of [
+        ['renameChats', renameChats],
+        ['renameSprites', renameSprites],
+        ['renameChatFiles', renameChatFiles],
+    ]) {
+        if (typeof flagVal !== 'boolean') {
+            return response.status(400).send({ error: `${flagName} must be a boolean.` });
+        }
+    }
+    if (typeof previousDisplayName !== 'string' || typeof activeChat !== 'string') {
+        return response.status(400).send({ error: 'previousDisplayName and activeChat must be strings.' });
+    }
+
+    try {
+        const result = await renameCharacterAtomic(ownerFromRequest(request), {
+            avatarUrl,
+            newName,
+            renameChats,
+            renameSprites,
+            previousDisplayName,
+            renameChatFiles,
+            activeChat,
+            syncGate: false,
+        });
+        return response.send(result);
+    } catch (err) {
+        if (err instanceof StorageReadOnlyError) {
+            return next(err);
+        }
+        if (err instanceof ConflictError) {
+            return response.status(409).send({ code: err.code, details: err.details, error: err.message });
+        }
+        if (err instanceof CharacterNotFoundError) {
+            return response.status(404).send({ code: 'not_found', error: err.message });
+        }
+        if (err instanceof CharacterForbiddenError || err instanceof CharacterValidationError || err instanceof InvalidArgumentError) {
+            return response.status(400).send({ error: err.message });
+        }
+        console.error(err);
+        return response.status(500).send({ error: String(err?.message || err) });
+    }
+}));
+
+router.post('/patch', validateAvatarUrlMiddleware, characterWrite(async function (request, response, next) {
     if (typeof request.body?.avatar_url !== 'string' || !request.body.avatar_url
         || request.body.avatar_url === '.' || request.body.avatar_url === '..') {
         return response.status(400).send('Error: invalid avatar.');
@@ -221,6 +289,9 @@ router.post('/patch', validateAvatarUrlMiddleware, characterWrite(async function
         });
         return response.send(result);
     } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return next(error);
+        }
         if (error instanceof ConflictError) {
             return response.status(409).send({ code: error.code, details: error.details });
         }
@@ -241,7 +312,7 @@ router.post('/patch', validateAvatarUrlMiddleware, characterWrite(async function
     }
 }));
 
-router.post('/edit', validateAvatarUrlMiddleware, characterWrite(async function (request, response) {
+router.post('/edit', validateAvatarUrlMiddleware, characterWrite(async function (request, response, next) {
     const uploadPath = getUploadPath(request);
     try {
         if (!request.body) {
@@ -262,6 +333,9 @@ router.post('/edit', validateAvatarUrlMiddleware, characterWrite(async function 
         });
         return response.sendStatus(200);
     } catch (err) {
+        if (err instanceof StorageReadOnlyError) {
+            return next(err);
+        }
         if (err instanceof ConflictError) {
             return response.status(409).send({ code: err.code, details: err.details });
         }
@@ -275,7 +349,7 @@ router.post('/edit', validateAvatarUrlMiddleware, characterWrite(async function 
     }
 }));
 
-router.post('/edit-avatar', validateAvatarUrlMiddleware, characterWrite(async function (request, response) {
+router.post('/edit-avatar', validateAvatarUrlMiddleware, characterWrite(async function (request, response, next) {
     const uploadPath = getUploadPath(request);
     try {
         if (!request.file) {
@@ -294,6 +368,9 @@ router.post('/edit-avatar', validateAvatarUrlMiddleware, characterWrite(async fu
         });
         return response.sendStatus(200);
     } catch (err) {
+        if (err instanceof StorageReadOnlyError) {
+            return next(err);
+        }
         if (err instanceof ConflictError) {
             return response.status(409).send({ code: err.code, details: err.details });
         }
@@ -307,7 +384,7 @@ router.post('/edit-avatar', validateAvatarUrlMiddleware, characterWrite(async fu
     }
 }));
 
-router.post('/edit-attribute', validateAvatarUrlMiddleware, characterWrite(async function (request, response) {
+router.post('/edit-attribute', validateAvatarUrlMiddleware, characterWrite(async function (request, response, next) {
     if (!request.body) {
         console.warn('Error: no response body detected');
         return response.status(400).send('Error: no response body detected');
@@ -333,6 +410,9 @@ router.post('/edit-attribute', validateAvatarUrlMiddleware, characterWrite(async
         });
         return response.sendStatus(200);
     } catch (err) {
+        if (err instanceof StorageReadOnlyError) {
+            return next(err);
+        }
         if (err instanceof ConflictError) {
             return response.status(409).send({ code: err.code, details: err.details });
         }
@@ -344,7 +424,7 @@ router.post('/edit-attribute', validateAvatarUrlMiddleware, characterWrite(async
     }
 }));
 
-router.post('/merge-attributes', getFileNameValidationFunction('avatar'), characterWrite(async function (request, response) {
+router.post('/merge-attributes', getFileNameValidationFunction('avatar'), characterWrite(async function (request, response, next) {
     try {
         if (Array.isArray(request.body?.avatars)) {
             const result = await bulkMergeCharacterAttributes(ownerFromRequest(request), {
@@ -364,6 +444,9 @@ router.post('/merge-attributes', getFileNameValidationFunction('avatar'), charac
         response.setHeader('X-Character-Version', result.version);
         return response.sendStatus(200);
     } catch (exception) {
+        if (exception instanceof StorageReadOnlyError) {
+            return next(exception);
+        }
         if (exception instanceof ConflictError) {
             return response.status(409).send({ code: exception.code, details: exception.details });
         }
@@ -381,7 +464,7 @@ router.post('/merge-attributes', getFileNameValidationFunction('avatar'), charac
     }
 }));
 
-router.post('/delete', validateAvatarUrlMiddleware, async function (request, response) {
+router.post('/delete', validateAvatarUrlMiddleware, async function (request, response, next) {
     if (!request.body || !request.body.avatar_url) {
         return response.sendStatus(400);
     }
@@ -395,6 +478,9 @@ router.post('/delete', validateAvatarUrlMiddleware, async function (request, res
         });
         return response.sendStatus(200);
     } catch (err) {
+        if (err instanceof StorageReadOnlyError) {
+            return next(err);
+        }
         if (err instanceof CharacterForbiddenError) {
             return response.sendStatus(403);
         }
@@ -658,7 +744,7 @@ router.post('/state/get-batch', validateAvatarUrlMiddleware, async function (req
     }
 });
 
-router.post('/state/set', validateAvatarUrlMiddleware, async function (request, response) {
+router.post('/state/set', validateAvatarUrlMiddleware, async function (request, response, next) {
     const target = requireSanitizedStateTarget(request, response);
     if (!target) return;
     const state = request.body?.data;
@@ -674,6 +760,9 @@ router.post('/state/set', validateAvatarUrlMiddleware, async function (request, 
         });
         return response.send({ ok: true });
     } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return next(error);
+        }
         if (error instanceof CharacterNotFoundError) {
             return response.status(404).send({ error: 'Character not found.' });
         }
@@ -685,7 +774,7 @@ router.post('/state/set', validateAvatarUrlMiddleware, async function (request, 
     }
 });
 
-router.post('/state/patch', validateAvatarUrlMiddleware, async function (request, response) {
+router.post('/state/patch', validateAvatarUrlMiddleware, async function (request, response, next) {
     const target = requireSanitizedStateTarget(request, response);
     if (!target) return;
     const operations = Array.isArray(request.body?.operations)
@@ -708,6 +797,9 @@ router.post('/state/patch', validateAvatarUrlMiddleware, async function (request
             created: result.created,
         });
     } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return next(error);
+        }
         if (error instanceof PatchTestFailedError || error instanceof PatchMissingParentError) {
             return response.status(409).send({ error: 'Character state patch conflict.' });
         }
@@ -725,7 +817,7 @@ router.post('/state/patch', validateAvatarUrlMiddleware, async function (request
     }
 });
 
-router.post('/state/delete', validateAvatarUrlMiddleware, async function (request, response) {
+router.post('/state/delete', validateAvatarUrlMiddleware, async function (request, response, next) {
     const target = requireSanitizedStateTarget(request, response);
     if (!target) return;
     try {
@@ -736,6 +828,9 @@ router.post('/state/delete', validateAvatarUrlMiddleware, async function (reques
         });
         return response.send({ ok: true, deleted });
     } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return next(error);
+        }
         if (error instanceof CharacterValidationError) {
             return response.status(400).send({ error: error.message });
         }
@@ -761,7 +856,7 @@ router.post('/chats', validateAvatarUrlMiddleware, async function (request, resp
     }
 });
 
-router.post('/import', characterWrite(async function (request, response) {
+router.post('/import', characterWrite(async function (request, response, next) {
     const uploadPath = getUploadPath(request);
     try {
         if (!request.body || !request.file) return response.sendStatus(400);
@@ -776,6 +871,9 @@ router.post('/import', characterWrite(async function (request, response) {
         });
         return response.send({ file_name: fileName });
     } catch (err) {
+        if (err instanceof StorageReadOnlyError) {
+            return next(err);
+        }
         if (err instanceof ConflictError) {
             return response.status(409).send({ code: err.code, details: err.details });
         }
@@ -790,7 +888,7 @@ router.post('/import', characterWrite(async function (request, response) {
     }
 }));
 
-router.post('/duplicate', validateAvatarUrlMiddleware, characterWrite(async function (request, response) {
+router.post('/duplicate', validateAvatarUrlMiddleware, characterWrite(async function (request, response, next) {
     try {
         if (!request.body?.avatar_url) {
             console.warn('avatar URL not found in request body');
@@ -807,6 +905,9 @@ router.post('/duplicate', validateAvatarUrlMiddleware, characterWrite(async func
         });
         return response.send(result);
     } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return next(error);
+        }
         if (error instanceof ConflictError) {
             return response.status(409).send({ code: error.code, details: error.details });
         }
@@ -818,6 +919,90 @@ router.post('/duplicate', validateAvatarUrlMiddleware, characterWrite(async func
         }
         console.error(error);
         return response.send({ error: true });
+    }
+}));
+
+router.post('/batch-favorite', characterWrite(async function (request, response, next) {
+    const body = request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return response.status(400).send({ error: 'Request body must be a JSON object.' });
+    }
+
+    const { avatars, fav } = body;
+    if (!Array.isArray(avatars) || avatars.length === 0) {
+        return response.status(400).send({ error: 'avatars must be a non-empty array.' });
+    }
+    if (typeof fav !== 'boolean') {
+        return response.status(400).send({ error: 'fav must be a boolean.' });
+    }
+
+    const seen = new Set();
+    const uniqueAvatars = [];
+    for (const raw of avatars) {
+        if (typeof raw !== 'string' || !raw.trim()) {
+            return response.status(400).send({ error: 'Each avatar entry must be a non-empty string.' });
+        }
+        if (!seen.has(raw)) {
+            seen.add(raw);
+            uniqueAvatars.push(raw);
+        }
+    }
+
+    try {
+        const result = await bulkMergeCharacterAttributes(ownerFromRequest(request), {
+            avatars: uniqueAvatars,
+            data: { data: { extensions: { fav } } },
+            syncGate: false,
+        });
+        return response.send({
+            ok: true,
+            fav,
+            ...result,
+        });
+    } catch (err) {
+        if (err instanceof StorageReadOnlyError) {
+            return next(err);
+        }
+        if (err instanceof ConflictError) {
+            return response.status(409).send({ code: err.code, details: err.details, error: err.message });
+        }
+        if (err instanceof CharacterForbiddenError || err instanceof CharacterValidationError || err instanceof InvalidArgumentError) {
+            return response.status(400).send({ error: err.message });
+        }
+        console.error(err);
+        return response.status(500).send({ error: String(err?.message || err) });
+    }
+}));
+
+router.post('/batch-duplicate', characterWrite(async function (request, response, next) {
+    const body = request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return response.status(400).send({ error: 'Request body must be a JSON object.' });
+    }
+
+    const { avatars } = body;
+    if (!Array.isArray(avatars) || avatars.length === 0) {
+        return response.status(400).send({ error: 'avatars must be a non-empty array.' });
+    }
+
+    try {
+        const result = await batchDuplicateCharacters(ownerFromRequest(request), {
+            avatars,
+            syncGate: false,
+        });
+        return response.send(result);
+    } catch (err) {
+        if (err instanceof StorageReadOnlyError) {
+            return next(err);
+        }
+        if (err instanceof ConflictError) {
+            return response.status(409).send({ code: err.code, details: err.details, error: err.message });
+        }
+        if (err instanceof CharacterForbiddenError || err instanceof CharacterValidationError || err instanceof InvalidArgumentError) {
+            return response.status(400).send({ error: err.message });
+        }
+        console.error(err);
+        return response.status(500).send({ error: String(err?.message || err) });
     }
 }));
 

@@ -183,6 +183,7 @@ import {
     shouldSkipIntermediaryFinalizeForToolPreview,
 } from './scripts/lib/streaming-tool-reply.js';
 import { compactNativePartsWithSavedImages } from './scripts/lib/native-parts-media.js';
+import { executeCharacterRename } from './scripts/character/rename-character-flow.js';
 
 import {
     ensureNovelPresetHydrated,
@@ -287,7 +288,6 @@ import {
     getTagKeyForEntity,
     printTagList,
     createTagMapFromList,
-    renameTagKey,
     importTags,
     tag_filter_type,
     compareTagsForSort,
@@ -12323,121 +12323,34 @@ export async function renameCharacter(name = null, { silent = false, renameChats
  * @returns {Promise<string>} New avatar file name.
  */
 async function performCharacterRename(characterId, newValue, { silent = false, renameChats = null, previousDisplayName = '', renameChatFiles = false, deferSelection = false } = {}) {
-    const oldAvatar = characters[characterId].avatar;
-    const previousChatPointer = String(characters[characterId]?.chat || '');
-    const body = JSON.stringify({ avatar_url: oldAvatar, new_name: newValue });
-    const response = await fetch('/api/characters/rename', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body,
-    });
-
-    if (!response.ok) {
-        throw new Error('Could not rename the character');
-    }
-
-    const data = await response.json();
-    const newAvatar = data.avatar;
-
-    const oldAvatarName = getCharaFilename(null, { manualAvatarKey: oldAvatar });
-    const newAvatarName = getCharaFilename(null, { manualAvatarKey: newAvatar });
-
-    // Replace other auxiliary fields where was referenced by avatar key
-    // Tag List
-    renameTagKey(oldAvatar, newAvatar);
-
-    // Additional lore books
-    const charLore = world_info.charLore?.find(x => x.name == oldAvatarName);
-    if (charLore) {
-        charLore.name = newAvatarName;
-        saveSettingsDebounced();
-    }
-
-    // Char-bound Author's Notes
-    const charNote = extension_settings.note.chara?.find(x => x.name == oldAvatarName);
-    if (charNote) {
-        charNote.name = newAvatarName;
-        saveSettingsDebounced();
-    }
-
-    // Update active character, if the current one was the currently active one
-    if (active_character === oldAvatar) {
-        active_character = newAvatar;
-        saveSettingsDebounced();
-    }
-
-    // Migrate per-character alert flags keyed by avatar filename so renaming
-    // or replacing with a new name does not re-trigger first-open alerts.
-    if (oldAvatar && newAvatar && oldAvatar !== newAvatar) {
-        for (const [oldKey, newKey] of [
-            [`AlertWI_${oldAvatar}`, `AlertWI_${newAvatar}`],
-            [`mediaWarningShown:${oldAvatar}`, `mediaWarningShown:${newAvatar}`],
-        ]) {
-            const existing = accountStorage.getItem(oldKey);
-            if (existing !== null) {
-                accountStorage.setItem(newKey, existing);
-                accountStorage.removeItem(oldKey);
-            }
-        }
-    }
-
-    await eventSource.emit(event_types.CHARACTER_RENAMED, oldAvatar, newAvatar);
-
-    // Unload current character and reload the characters list without firing
-    // an intermediate chat load before past chats and bindings settle.
-    setCharacterId(undefined);
-    await getCharacters({ selectActiveCharacter: false });
-
-    // Find newly renamed character
-    const newChId = characters.findIndex(c => c.avatar == newAvatar);
-
-    if (newChId === -1) {
-        throw new Error('Newly renamed character was lost?');
-    }
-
-    if (previousChatPointer && !characters[newChId].chat) {
-        characters[newChId].chat = previousChatPointer;
-    }
-
-    setCharacterId(newChId);
-
-    // Also rename as a group member
-    await renameGroupMember(oldAvatar, newAvatar, newValue.toString());
-    const renamePastChatsConfirm = renameChats !== null
-        ? renameChats
-        : silent
-            ? false
-            : await Popup.show.confirm(
-                t`Character renamed!`,
-                `<p>${t`Past chats will still contain the old character name. Would you like to update the character name in previous chats as well?`}</p>
-                <i><b>${t`Sprites folder (if any) should be renamed manually.`}</b></i>`,
-            ) == POPUP_RESULT.AFFIRMATIVE;
-
-    if (renamePastChatsConfirm) {
-        await renamePastChats(oldAvatar, newAvatar, newValue, previousDisplayName, { renameChatFiles });
-    }
-
-    if (!deferSelection) {
-        // Clear this_chid briefly so selectCharacterById loads the renamed
-        // character's chat cleanly once.
-        setCharacterId(undefined);
-        await selectCharacterById(newChId, { skipSwitchGuard: true });
-        await delay(1);
-
-        if (this_chid === undefined) {
-            throw new Error('New character not selected');
-        }
-    }
-
-    if (!silent) {
-        if (renamePastChatsConfirm) {
-            toastr.success(t`Character renamed and past chats updated!`, t`Rename Character`);
-        } else {
-            toastr.success(t`Character renamed!`, t`Rename Character`);
-        }
-    }
-
-    return newAvatar;
+    return executeCharacterRename(
+        characterId,
+        newValue,
+        { silent, renameChats, previousDisplayName, renameChatFiles, deferSelection },
+        {
+            characters,
+            getCharacterName,
+            sanitizeDisplayName: (value) => DOMPurify.sanitize(value),
+            getRequestHeaders,
+            flushPendingSettingsSave,
+            reconcileServerSettingsDelta,
+            renameGroupMember,
+            accountStorage,
+            invalidateCharacterResource,
+            eventSource,
+            event_types,
+            toastr,
+            Popup,
+            POPUP_RESULT,
+            t,
+            setCharacterId,
+            printCharacters,
+            selectCharacterById,
+            updateSelectedChatPole: (chatName) => $('#selected_chat_pole').val(chatName),
+            delay,
+            getThisChid: () => this_chid,
+        },
+    );
 }
 
 /**
@@ -12469,56 +12382,6 @@ async function renameReplacedCharacter(oldAvatar, newValue, previousDisplayName)
         console.error('Renaming replaced character error:', error);
         toastr.error(String(error?.message || error || ''), t`Rename Character`);
         return null;
-    }
-}
-
-async function renamePastChats(oldAvatar, newAvatar, newName, previousDisplayName = '', { renameChatFiles = false } = {}) {
-    const activeChatBefore = String(characters[this_chid]?.chat || '').replace(/\.jsonl$/i, '');
-    const response = await fetch('/api/chats/rename-character', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({
-            avatar_url: newAvatar,
-            new_name: newName,
-            previous_display_name: previousDisplayName,
-            rename_chat_files: Boolean(renameChatFiles),
-            active_chat: activeChatBefore,
-        }),
-        cache: 'no-cache',
-    });
-
-    if (!response.ok) {
-        throw new Error('Could not update past chats for renamed character');
-    }
-
-    const payload = await response.json();
-    const failedFiles = Array.isArray(payload?.failedFiles) ? payload.failedFiles : [];
-    for (const failed of failedFiles) {
-        const fileName = String(failed?.file_name || '');
-        if (fileName) {
-            toastr.error(t`Past chat could not be updated: ${fileName}`);
-        }
-    }
-
-    const renamedFiles = Array.isArray(payload?.renamedFiles) ? payload.renamedFiles : [];
-    for (const entry of renamedFiles) {
-        const oldBase = String(entry?.oldBase || '').replace(/\.jsonl$/i, '');
-        const newBase = String(entry?.newBase || '').replace(/\.jsonl$/i, '');
-        if (!oldBase || !newBase) {
-            continue;
-        }
-
-        if (String(characters[this_chid]?.chat || '').replace(/\.jsonl$/i, '') === oldBase) {
-            characters[this_chid].chat = newBase;
-            $('#selected_chat_pole').val(newBase);
-        }
-
-        await eventSource.emit(event_types.CHAT_RENAMED, {
-            avatarId: newAvatar,
-            groupId: null,
-            oldFileName: `${oldBase}.jsonl`,
-            newFileName: `${newBase}.jsonl`,
-        });
     }
 }
 
