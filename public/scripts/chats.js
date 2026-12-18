@@ -61,6 +61,7 @@ import { t } from './i18n.js';
 import { humanizedDateTime } from './RossAscends-mods.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { MEDIA_DISPLAY, MEDIA_SOURCE, MEDIA_TYPE, SCROLL_BEHAVIOR, SWIPE_DIRECTION } from './constants.js';
+import { createIdempotencyHeaders } from './lib/idempotency.js';
 
 /**
  * @typedef {Object} FileAttachment
@@ -1385,9 +1386,112 @@ function isAttachmentDisabled(attachment) {
 }
 
 /**
+ * Batch-deletes multiple Data Bank attachments on the server and reconciles local metadata.
+ * @param {Array<{ attachment: FileAttachment, source: string }>} items Selected attachment items
+ * @returns {Promise<{ ok: boolean, deleted: string[], failed: Array<{ path: string, code: string, error: string }> }>}
+ */
+export async function deleteAttachmentsBatch(items) {
+    if (!Array.isArray(items) || items.length === 0) {
+        return { ok: true, deleted: [], failed: [] };
+    }
+
+    const paths = [...new Set(items.map(item => item?.attachment?.url).filter(Boolean))];
+    if (paths.length === 0) {
+        return { ok: true, deleted: [], failed: [] };
+    }
+
+    try {
+        const response = await fetch('/api/files/delete-batch', {
+            method: 'POST',
+            headers: createIdempotencyHeaders(getRequestHeaders()),
+            body: JSON.stringify({ paths }),
+        });
+
+        if (!response.ok) {
+            const rawError = await response.text().catch(() => '');
+            let errorMessage = rawError;
+            try {
+                const parsed = JSON.parse(rawError);
+                if (parsed?.error) errorMessage = parsed.error;
+            } catch {
+                // Plain text error body
+            }
+            const message = errorMessage || response.statusText || `HTTP ${response.status}`;
+            toastr.error(message, t`Could not delete file`);
+            console.error('Could not batch delete attachments:', message);
+            return { ok: false, deleted: [], failed: paths.map(p => ({ path: p, code: 'request_failed', error: message })) };
+        }
+
+        const result = await response.json();
+        const deleted = Array.isArray(result?.deleted) ? result.deleted : [];
+        const failed = Array.isArray(result?.failed) ? result.failed : [];
+        const deletedSet = new Set(deleted);
+
+        if (deletedSet.size > 0) {
+            ensureAttachmentsExist();
+            let globalChanged = false;
+            let chatChanged = false;
+
+            const prevGlobalLen = extension_settings.attachments.length;
+            extension_settings.attachments = extension_settings.attachments.filter(a => !deletedSet.has(a.url));
+            if (extension_settings.attachments.length !== prevGlobalLen) {
+                globalChanged = true;
+            }
+
+            const prevChatLen = chat_metadata.attachments.length;
+            chat_metadata.attachments = chat_metadata.attachments.filter(a => !deletedSet.has(a.url));
+            if (chat_metadata.attachments.length !== prevChatLen) {
+                chatChanged = true;
+            }
+
+            const charAvatar = characters[this_chid]?.avatar;
+            if (charAvatar && Array.isArray(extension_settings.character_attachments?.[charAvatar])) {
+                const prevCharLen = extension_settings.character_attachments[charAvatar].length;
+                extension_settings.character_attachments[charAvatar] = extension_settings.character_attachments[charAvatar].filter(a => !deletedSet.has(a.url));
+                if (extension_settings.character_attachments[charAvatar].length !== prevCharLen) {
+                    globalChanged = true;
+                }
+            }
+
+            if (Array.isArray(extension_settings.disabled_attachments)) {
+                const prevDisabledLen = extension_settings.disabled_attachments.length;
+                extension_settings.disabled_attachments = extension_settings.disabled_attachments.filter(url => !deletedSet.has(url));
+                if (extension_settings.disabled_attachments.length !== prevDisabledLen) {
+                    globalChanged = true;
+                }
+            }
+
+            if (globalChanged) {
+                saveSettingsDebounced();
+            }
+            if (chatChanged) {
+                saveMetadataDebounced();
+            }
+
+            for (const deletedUrl of deleted) {
+                await eventSource.emit(event_types.FILE_ATTACHMENT_DELETED, deletedUrl);
+            }
+        }
+
+        if (failed.length > 0) {
+            const detail = failed.map(entry => `${entry.path}: ${entry.error || entry.code || 'failed'}`).join('\n');
+            toastr.error(detail, t`Could not delete file`);
+            console.error('Some attachments could not be deleted:', failed);
+        }
+
+        return { ok: failed.length === 0, deleted, failed };
+    } catch (error) {
+        const message = String(error?.message || error);
+        toastr.error(message, t`Could not delete file`);
+        console.error('Could not batch delete attachments:', error);
+        return { ok: false, deleted: [], failed: paths.map(p => ({ path: p, code: 'network_error', error: message })) };
+    }
+}
+
+/**
  * Opens the attachment manager.
  */
-async function openAttachmentManager() {
+export async function openAttachmentManager() {
     /**
      * Renders a list of attachments.
      * @param {FileAttachment[]} attachments List of attachments
@@ -1621,19 +1725,29 @@ async function openAttachmentManager() {
 
             const includeDisabled = true;
             const attachments = getDataBankAttachments(includeDisabled);
-            selectedAttachments.forEach(async (checkbox) => {
+            const selectedItems = [];
+            for (const checkbox of selectedAttachments) {
                 const listItem = checkbox.closest('.attachmentListItem');
                 if (!(listItem instanceof HTMLElement)) {
-                    return;
+                    continue;
                 }
                 const url = listItem.dataset.attachmentUrl;
                 const source = listItem.dataset.attachmentSource;
-                const attachment = attachments.find(a => a.url === url);
+                const attachment = getDataBankAttachmentsForSource(source, true).find(a => a.url === url)
+                    ?? attachments.find(a => a.url === url);
                 if (!attachment) {
-                    return;
+                    continue;
                 }
-                await action.perform(attachment, source);
-            });
+                selectedItems.push({ attachment, source });
+            }
+
+            if (typeof action.performBatch === 'function') {
+                await action.performBatch(selectedItems);
+            } else {
+                for (const { attachment, source } of selectedItems) {
+                    await action.perform(attachment, source);
+                }
+            }
 
             document.querySelectorAll('.attachmentListItemCheckbox, .attachmentsBulkEditCheckbox').forEach(checkbox => {
                 if (checkbox instanceof HTMLInputElement) {
@@ -1655,7 +1769,7 @@ async function openAttachmentManager() {
 
     template.find('.bulkActionDelete').on('click', handleBulkAction({
         confirmMessage: 'Are you sure you want to delete the selected attachments?',
-        perform: async (attachment, source) => await deleteAttachment(attachment, source, () => { }, false),
+        performBatch: async (items) => await deleteAttachmentsBatch(items),
     }));
 
     template.find('.bulkActionSelectAll').on('click', () => {

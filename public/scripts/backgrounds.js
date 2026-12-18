@@ -10,6 +10,7 @@ import { callGenericPopup, Popup, POPUP_TYPE } from './popup.js';
 import { groups, selected_group } from './group-chats.js';
 import { humanizedDateTime } from './RossAscends-mods.js';
 import { deleteMediaFromServer } from './chats.js';
+import { createIdempotencyHeaders } from './lib/idempotency.js';
 
 const BG_METADATA_KEY = 'custom_background';
 const LIST_METADATA_KEY = 'chat_backgrounds';
@@ -450,25 +451,47 @@ async function onCopyToSystemBackgroundClick(e) {
         return;
     }
 
-    const bgFile = await fetch(bgNames.oldBg);
+    try {
+        const response = await fetch('/api/backgrounds/copy', {
+            method: 'POST',
+            headers: createIdempotencyHeaders(getRequestHeaders()),
+            body: JSON.stringify({
+                sourcePath: bgNames.oldBg,
+                targetName: bgNames.newBg,
+            }),
+            cache: 'no-cache',
+        });
 
-    if (!bgFile.ok) {
-        toastr.warning('Failed to copy background');
-        return;
+        if (!response.ok) {
+            const rawError = await response.text().catch(() => '');
+            let errorMessage = rawError;
+            try {
+                const parsed = JSON.parse(rawError);
+                if (parsed?.error) errorMessage = parsed.error;
+            } catch {
+                // Plain text error body
+            }
+            toastr.warning(errorMessage || t`Failed to copy background`, t`Failed to copy background`);
+            return;
+        }
+
+        const result = await response.json();
+        const copiedName = result?.name || bgNames.newBg;
+        setBackground(copiedName, generateUrlParameter(copiedName, false));
+        await refreshBackgrounds();
+        highlightNewBackground(copiedName);
+
+        const list = chat_metadata[LIST_METADATA_KEY] || [];
+        const index = list.indexOf(bgNames.oldBg);
+        if (index !== -1) {
+            list.splice(index, 1);
+        }
+        saveMetadataDebounced();
+        renderChatBackgrounds();
+    } catch (error) {
+        console.error('Failed to copy background:', error);
+        toastr.warning(String(error?.message || error), t`Failed to copy background`);
     }
-
-    const blob = await bgFile.blob();
-    const file = new File([blob], bgNames.newBg);
-    const formData = new FormData();
-    formData.set('avatar', file);
-
-    await uploadBackground(formData);
-
-    const list = chat_metadata[LIST_METADATA_KEY] || [];
-    const index = list.indexOf(bgNames.oldBg);
-    list.splice(index, 1);
-    saveMetadataDebounced();
-    renderChatBackgrounds();
 }
 
 /**
@@ -602,7 +625,12 @@ async function onDeleteBackgroundClick(e) {
     if (confirm) {
         // If it's not custom, it's a built-in background. Delete it from the server
         if (!isCustom) {
-            await delBackground(bg);
+            try {
+                await delBackground(bg);
+            } catch (error) {
+                console.error('Failed to delete background:', error);
+                return;
+            }
             // Remove from cache to prevent reappearing on sort change
             const cacheIndex = cachedSystemBackgrounds.findIndex(s => s.filename === bg);
             if (cacheIndex !== -1) {
@@ -611,7 +639,9 @@ async function onDeleteBackgroundClick(e) {
         } else {
             const list = chat_metadata[LIST_METADATA_KEY] || [];
             const index = list.indexOf(bg);
-            list.splice(index, 1);
+            if (index !== -1) {
+                list.splice(index, 1);
+            }
         }
 
         if (bg === background_settings.name || url === chat_metadata[BG_METADATA_KEY]) {
@@ -1570,14 +1600,28 @@ async function setBackground(bg, url) {
     saveSettingsDebounced();
 }
 
-async function delBackground(bg) {
-    await fetch('/api/backgrounds/delete', {
+export async function delBackground(bg) {
+    const response = await fetch('/api/backgrounds/delete', {
         method: 'POST',
         headers: getRequestHeaders(),
         body: JSON.stringify({
             bg: bg,
         }),
     });
+
+    if (!response.ok) {
+        const rawError = await response.text().catch(() => '');
+        let errorMessage = rawError;
+        try {
+            const parsed = JSON.parse(rawError);
+            if (parsed?.error) errorMessage = parsed.error;
+        } catch {
+            // Plain text error body
+        }
+        const message = errorMessage || response.statusText || `HTTP ${response.status}`;
+        toastr.error(message, t`Failed to delete background`);
+        throw new Error(`Failed to delete background: ${message}`);
+    }
 
     await THUMBNAIL_STORAGE.removeItem(bg);
     if (THUMBNAIL_BLOBS.has(bg)) {

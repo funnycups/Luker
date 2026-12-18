@@ -6,9 +6,62 @@ import sanitize from 'sanitize-filename';
 import { sync as writeFileSyncAtomic } from 'write-file-atomic';
 
 import { validateAssetFileName } from './assets.js';
-import { clientRelativePath } from '../util.js';
+import { StorageReadOnlyError } from '../storage/errors.js';
+import { assertWritable } from '../storage/read-only-mode.js';
+import { clientRelativePath, isPathUnderParent } from '../util.js';
 
 export const router = express.Router();
+
+async function resolveFileTargetInFilesDir(filesDir, userRoot, rawPath) {
+    if (typeof rawPath !== 'string') {
+        return { ok: false, reason: 'Invalid path' };
+    }
+    const trimmed = rawPath.trim();
+    if (!trimmed || trimmed.includes('\0') || trimmed.includes('\\')) {
+        return { ok: false, reason: 'Invalid path' };
+    }
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) || trimmed.startsWith('//')) {
+        return { ok: false, reason: 'Invalid path' };
+    }
+
+    const normalizedRel = trimmed.replace(/^\/+/, '');
+    if (!normalizedRel) {
+        return { ok: false, reason: 'Invalid path' };
+    }
+
+    const resolvedFilesDir = path.resolve(filesDir);
+    const resolvedUserRoot = path.resolve(userRoot);
+    const candidate = path.resolve(resolvedUserRoot, normalizedRel);
+
+    if (!isPathUnderParent(resolvedFilesDir, candidate) || candidate === resolvedFilesDir) {
+        return { ok: false, reason: 'Path escapes files directory' };
+    }
+
+    let lstat;
+    try {
+        lstat = await fs.promises.lstat(candidate);
+    } catch (err) {
+        if (err?.code === 'ENOENT') {
+            return { ok: true, exists: false, candidate };
+        }
+        if (err?.code === 'ENOTDIR') {
+            return { ok: false, reason: 'Invalid path' };
+        }
+        throw err;
+    }
+
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+        return { ok: false, reason: 'Target must be a regular file' };
+    }
+
+    const realFilesDir = await fs.promises.realpath(resolvedFilesDir);
+    const realTarget = await fs.promises.realpath(candidate);
+    if (!isPathUnderParent(realFilesDir, realTarget) || realTarget === realFilesDir) {
+        return { ok: false, reason: 'Path escapes files directory' };
+    }
+
+    return { ok: true, exists: true, candidate, realTarget };
+}
 
 router.post('/sanitize-filename', async (request, response) => {
     try {
@@ -25,8 +78,9 @@ router.post('/sanitize-filename', async (request, response) => {
     }
 });
 
-router.post('/upload', async (request, response) => {
+router.post('/upload', async (request, response, next) => {
     try {
+        assertWritable();
         if (!request.body.name) {
             return response.status(400).send('No upload name specified');
         }
@@ -46,51 +100,142 @@ router.post('/upload', async (request, response) => {
         console.info(`Uploaded file: ${url} from ${request.user.profile.handle}`);
         return response.send({ path: url });
     } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return next(error);
+        }
         console.error(error);
         return response.sendStatus(500);
     }
 });
 
-router.post('/delete', async (request, response) => {
+router.post('/delete', async (request, response, next) => {
     try {
-        if (!request.body.path) {
+        assertWritable();
+        if (!request.body?.path) {
             return response.status(400).send('No path specified');
         }
 
-        const pathToDelete = path.join(request.user.directories.root, request.body.path);
-        if (!pathToDelete.startsWith(request.user.directories.files)) {
+        const resolved = await resolveFileTargetInFilesDir(
+            request.user.directories.files,
+            request.user.directories.root,
+            request.body.path,
+        );
+        if (!resolved.ok) {
             return response.status(400).send('Invalid path');
         }
 
-        if (!fs.existsSync(pathToDelete)) {
+        if (!resolved.exists) {
             return response.status(404).send('File not found');
         }
 
-        fs.unlinkSync(pathToDelete);
+        await fs.promises.unlink(resolved.realTarget);
         console.info(`Deleted file: ${request.body.path} from ${request.user.profile.handle}`);
         return response.sendStatus(200);
     } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return next(error);
+        }
         console.error(error);
         return response.sendStatus(500);
+    }
+});
+
+router.post('/delete-batch', async (request, response, next) => {
+    try {
+        assertWritable();
+        const body = request.body;
+        if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray(body.paths)) {
+            return response.status(400).json({ error: 'paths must be an array.' });
+        }
+
+        const uniquePaths = [];
+        const seenRawPaths = new Set();
+        for (const raw of body.paths) {
+            if (typeof raw !== 'string' || !raw.trim()) {
+                return response.status(400).json({ error: 'Each path must be a non-empty string.' });
+            }
+            const trimmed = raw.trim();
+            if (!seenRawPaths.has(trimmed)) {
+                seenRawPaths.add(trimmed);
+                uniquePaths.push(trimmed);
+            }
+        }
+
+        if (uniquePaths.length === 0) {
+            return response.json({ ok: true, deleted: [], failed: [] });
+        }
+
+        const validatedTargets = [];
+        const failed = [];
+        const seenRealTargets = new Set();
+
+        for (const rawPath of uniquePaths) {
+            const resolved = await resolveFileTargetInFilesDir(
+                request.user.directories.files,
+                request.user.directories.root,
+                rawPath,
+            );
+            if (!resolved.ok) {
+                return response.status(400).json({ error: `Invalid file path: ${rawPath}` });
+            }
+            if (!resolved.exists) {
+                failed.push({ path: rawPath, code: 'not_found', error: 'File not found' });
+                continue;
+            }
+            if (seenRealTargets.has(resolved.realTarget)) {
+                continue;
+            }
+            seenRealTargets.add(resolved.realTarget);
+            validatedTargets.push({ rawPath, realTarget: resolved.realTarget });
+        }
+
+        const deleted = [];
+        for (const { rawPath, realTarget } of validatedTargets) {
+            try {
+                await fs.promises.unlink(realTarget);
+                deleted.push(rawPath);
+            } catch (err) {
+                if (err?.code === 'ENOENT') {
+                    failed.push({ path: rawPath, code: 'not_found', error: 'File not found' });
+                } else {
+                    failed.push({
+                        path: rawPath,
+                        code: err?.code || 'delete_failed',
+                        error: String(err?.message || err),
+                    });
+                }
+            }
+        }
+
+        return response.json({ ok: true, deleted, failed });
+    } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return next(error);
+        }
+        console.error('Batch file deletion failed:', error);
+        return response.status(500).json({ error: 'Failed to delete files.' });
     }
 });
 
 router.post('/verify', async (request, response) => {
     try {
-        if (!Array.isArray(request.body.urls)) {
+        if (!Array.isArray(request.body?.urls)) {
             return response.status(400).send('No URLs specified');
         }
 
         const verified = {};
 
         for (const url of request.body.urls) {
-            const pathToVerify = path.join(request.user.directories.root, url);
-            if (!pathToVerify.startsWith(request.user.directories.files)) {
-                console.warn(`File verification: Invalid path: ${pathToVerify}`);
+            const resolved = await resolveFileTargetInFilesDir(
+                request.user.directories.files,
+                request.user.directories.root,
+                url,
+            );
+            if (!resolved.ok) {
+                console.warn(`File verification: Invalid path: ${url}`);
                 continue;
             }
-            const fileExists = fs.existsSync(pathToVerify);
-            verified[url] = fileExists;
+            verified[url] = resolved.exists;
         }
 
         return response.send(verified);

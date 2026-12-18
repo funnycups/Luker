@@ -4,7 +4,6 @@ import {
     characters,
     chat,
     chat_metadata,
-    default_user_avatar,
     eventSource,
     event_types,
     getRequestHeaders,
@@ -67,6 +66,7 @@ import { SlashCommandEnumValue, enumTypes } from './slash-commands/SlashCommandE
 import { SlashCommandParser } from './slash-commands/SlashCommandParser.js';
 import { isFirefox } from './browser-fixes.js';
 import { slashCommandReturnHelper } from './slash-commands/SlashCommandReturnHelper.js';
+import { createIdempotencyHeaders } from './lib/idempotency.js';
 
 /**
  * @typedef {object} PersonaConnection A connection between a character and a character or group entity
@@ -933,7 +933,7 @@ export async function setCharacterDedicatedPersonaEntries(characterAvatar, entri
     return true;
 }
 
-async function ensureGlobalPersonaAvatarExists(avatarId, existingAvatars = null) {
+export async function ensureGlobalPersonaAvatarExists(avatarId, existingAvatars = null) {
     const targetAvatarId = String(avatarId || '').trim();
     if (!targetAvatarId) {
         return false;
@@ -946,16 +946,15 @@ async function ensureGlobalPersonaAvatarExists(avatarId, existingAvatars = null)
         return false;
     }
 
-    const sources = [
-        getUserAvatar(targetAvatarId),
-        getThumbnailUrl('persona', targetAvatarId, true),
-        default_user_avatar,
+    const copyAttempts = [
+        { sourceFileName: targetAvatarId, sourceType: 'thumbnail', targetBaseName: targetAvatarId },
+        { sourceType: 'default', targetBaseName: targetAvatarId },
     ];
 
-    for (const source of sources) {
+    for (const attempt of copyAttempts) {
         try {
-            await uploadUserAvatar(source, targetAvatarId, { render: false });
-            knownAvatars.add(targetAvatarId);
+            const copied = await copyServerAvatar({ ...attempt, render: false });
+            knownAvatars.add(copied?.fileName || targetAvatarId);
             return true;
         } catch {
             // Try the next available source.
@@ -1067,7 +1066,7 @@ async function ensureDedicatedPersonasFromCharacter(character) {
             // the file already exists. Only synthesize a default avatar for newly generated ids.
             if (!existingAvatars.has(avatarId) && !hasStoredAvatar) {
                 try {
-                    await uploadUserAvatar(default_user_avatar, avatarId, { render: false });
+                    await copyServerAvatar({ sourceType: 'default', targetBaseName: avatarId, render: false });
                     existingAvatars.add(avatarId);
                 } catch (error) {
                     console.warn('Failed to create dedicated persona avatar. Skipping.', error);
@@ -1270,41 +1269,39 @@ export async function getUserAvatars(doRender = true, openPageAt = '') {
 }
 
 /**
- * Uploads an avatar file to the server
- * @param {string} url URL for the avatar file
- * @param {string} [name] Optional name for the avatar file
- * @param {object} [options]
- * @param {boolean} [options.render=true] Whether to re-render persona list after upload
- * @returns {Promise} Promise that resolves when the avatar is uploaded
+ * Copies a server-local avatar or character/default image into user avatars on disk.
+ * @param {object} options
+ * @param {string} [options.sourceFileName] Source file name
+ * @param {'avatar' | 'character' | 'thumbnail' | 'default'} [options.sourceType='avatar'] Source root
+ * @param {string} [options.targetBaseName] Target avatar file or base name
+ * @param {boolean} [options.overwrite=false] Whether to overwrite an existing target avatar
+ * @param {boolean} [options.render=true] Whether to re-render persona list after copy
+ * @returns {Promise<{ ok: boolean, fileName: string }>} Copy result
  */
-async function uploadUserAvatar(url, name, { render = true } = {}) {
-    const fetchResult = await fetch(url);
-    if (!fetchResult.ok) {
-        throw new Error(`Failed to fetch avatar source: ${fetchResult.status} ${fetchResult.statusText}`);
+async function copyServerAvatar({ sourceFileName, sourceType = 'avatar', targetBaseName, overwrite = false, render = true }) {
+    const payload = { sourceType, overwrite };
+    if (sourceFileName !== undefined) {
+        payload.sourceFileName = sourceFileName;
     }
-    const blob = await fetchResult.blob();
-    const file = new File([blob], 'avatar.png', { type: 'image/png' });
-    const formData = new FormData();
-    formData.append('avatar', file);
-
-    if (name) {
-        formData.append('overwrite_name', name);
+    if (targetBaseName !== undefined) {
+        payload.targetBaseName = targetBaseName;
     }
 
-    const response = await fetch('/api/avatars/upload', {
+    const response = await fetch('/api/avatars/copy', {
         method: 'POST',
-        headers: getRequestHeaders({ omitContentType: true }),
+        headers: createIdempotencyHeaders(getRequestHeaders()),
         cache: 'no-cache',
-        body: formData,
+        body: JSON.stringify(payload),
     });
 
     if (!response.ok) {
-        throw new Error(`Failed to upload avatar: ${response.statusText}`);
+        const errorText = await response.text().catch(() => '');
+        throw new Error(`Failed to copy avatar: ${errorText || response.statusText || response.status}`);
     }
 
-    // Get the actual path from the response
     const data = await response.json();
-    await getUserAvatars(render, data?.path || name);
+    await getUserAvatars(render, data?.fileName || targetBaseName);
+    return data;
 }
 
 async function changeUserAvatar(e) {
@@ -1419,7 +1416,7 @@ async function createDummyPersona() {
     // Date + name (only ASCII) to make it unique
     const avatarId = `${Date.now()}-${personaName.replace(/[^a-zA-Z0-9]/g, '')}.png`;
     await initPersona(avatarId, personaName, '', personaTitle);
-    await uploadUserAvatar(default_user_avatar, avatarId);
+    await copyServerAvatar({ sourceType: 'default', targetBaseName: avatarId });
 }
 
 /**
@@ -1506,11 +1503,17 @@ export async function convertCharacterToPersona(characterId = null) {
         }
     }
 
-    const thumbnailAvatar = getThumbnailUrl('avatar', avatarUrl);
-    await uploadUserAvatar(thumbnailAvatar, overwriteName);
+    const copyResult = await copyServerAvatar({
+        sourceFileName: avatarUrl,
+        sourceType: 'character',
+        targetBaseName: overwriteName,
+        overwrite: true,
+        render: false,
+    });
+    const targetAvatarId = copyResult?.fileName || overwriteName;
 
-    power_user.personas[overwriteName] = name;
-    power_user.persona_descriptions[overwriteName] = {
+    power_user.personas[targetAvatarId] = name;
+    power_user.persona_descriptions[targetAvatarId] = {
         description: description,
         position: persona_description_positions.IN_PROMPT,
         depth: DEFAULT_DEPTH,
@@ -1520,18 +1523,18 @@ export async function convertCharacterToPersona(characterId = null) {
     };
 
     // If the user is currently using this persona, update the description
-    if (user_avatar === overwriteName) {
+    if (user_avatar === targetAvatarId) {
         power_user.persona_description = description;
     }
 
     saveSettingsDebounced();
-    await eventSource.emit(event_types.PERSONA_CREATED, { avatarId: overwriteName, name, description, title: '' });
+    await eventSource.emit(event_types.PERSONA_CREATED, { avatarId: targetAvatarId, name, description, title: '' });
 
     console.log('Persona for character created');
     toastr.success(t`You can now pick ${name} as a persona in the Persona Management menu.`, t`Persona Created`);
 
     // Refresh the persona selector
-    await getUserAvatars(true, overwriteName);
+    await getUserAvatars(true, targetAvatarId);
     // Reload the persona description
     setPersonaDescription();
     return true;
@@ -2995,7 +2998,7 @@ async function onPersonasRestoreInput(e) {
         // If the avatar is missing, upload it
         if (!avatarsList.includes(key)) {
             warnings.push(`Persona image "${key}" (${value}) is missing, uploading default avatar`);
-            await uploadUserAvatar(default_user_avatar, key);
+            await copyServerAvatar({ sourceType: 'default', targetBaseName: key });
         }
     }
 
@@ -3097,7 +3100,7 @@ export async function retriggerFirstMessageOnEmptyChat() {
  * @param {boolean} [options.select=false] If true, selects/activates the duplicated persona
  * @returns {Promise<string>} The avatar id of the new persona, or empty string on failure/cancellation
  */
-async function duplicatePersona(avatarId, { silent = false, select = false } = {}) {
+export async function duplicatePersona(avatarId, { silent = false, select = false } = {}) {
     const preferredCharacterAvatar = getCurrentCharacterAvatarForDedicatedPersona();
     const personaName = getPersonaNameByAvatar(avatarId, { preferredCharacterAvatar });
 
@@ -3118,8 +3121,16 @@ async function duplicatePersona(avatarId, { silent = false, select = false } = {
     const newAvatarId = `${Date.now()}-${personaName.replace(/[^a-zA-Z0-9]/g, '')}.png`;
     const descriptor = getPersonaDescriptorByAvatar(avatarId, { preferredCharacterAvatar });
 
-    power_user.personas[newAvatarId] = personaName;
-    power_user.persona_descriptions[newAvatarId] = {
+    const copyResult = await copyServerAvatar({
+        sourceFileName: avatarId,
+        sourceType: 'avatar',
+        targetBaseName: newAvatarId,
+        render: false,
+    });
+    const finalAvatarId = copyResult?.fileName || newAvatarId;
+
+    power_user.personas[finalAvatarId] = personaName;
+    power_user.persona_descriptions[finalAvatarId] = {
         description: descriptor?.description ?? '',
         position: descriptor?.position ?? persona_description_positions.IN_PROMPT,
         depth: descriptor?.depth ?? DEFAULT_DEPTH,
@@ -3128,10 +3139,8 @@ async function duplicatePersona(avatarId, { silent = false, select = false } = {
         title: descriptor?.title ?? '',
     };
 
-    await uploadUserAvatar(getUserAvatar(avatarId), newAvatarId);
-
     const eventData = {
-        avatarId: newAvatarId,
+        avatarId: finalAvatarId,
         name: personaName,
         description: descriptor?.description ?? '',
         title: descriptor?.title ?? '',
@@ -3139,14 +3148,14 @@ async function duplicatePersona(avatarId, { silent = false, select = false } = {
     };
     await eventSource.emit(event_types.PERSONA_CREATED, eventData);
 
-    await getUserAvatars(true, newAvatarId);
+    await getUserAvatars(true, finalAvatarId);
     saveSettingsDebounced();
 
     if (select) {
-        await setUserAvatar(newAvatarId);
+        await setUserAvatar(finalAvatarId);
     }
 
-    return newAvatarId;
+    return finalAvatarId;
 }
 
 /**
@@ -3333,10 +3342,10 @@ async function createPersonaCallback(args) {
         const uploaded = await uploadPersonaAvatar(avatarId, avatarData, { resizePrompt });
         if (!uploaded) {
             // Crop was cancelled or upload failed — use default avatar
-            await uploadUserAvatar(default_user_avatar, avatarId);
+            await copyServerAvatar({ sourceType: 'default', targetBaseName: avatarId, render: false });
         }
     } else {
-        await uploadUserAvatar(default_user_avatar, avatarId);
+        await copyServerAvatar({ sourceType: 'default', targetBaseName: avatarId, render: false });
     }
 
     saveSettingsDebounced();

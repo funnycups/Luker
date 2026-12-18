@@ -9062,5 +9062,7 @@
     "Failed to delete World/Lorebook.": "刪除世界書失敗。",
     "Failed to rename World/Lorebook.": "重新命名世界書失敗。",
     "A World/Lorebook with that name already exists.": "已存在同名世界書。",
-    "A preset with that name already exists.": "已存在同名預設。"
+    "A preset with that name already exists.": "已存在同名預設。",
+    "Failed to copy background": "複製背景失敗",
+    "Failed to delete background": "刪除背景失敗"
 }
