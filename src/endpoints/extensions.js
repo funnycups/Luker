@@ -7,7 +7,7 @@ import sanitize from 'sanitize-filename';
 import { CheckRepoActions, default as simpleGit } from 'simple-git';
 
 import { PUBLIC_DIRECTORIES } from '../constants.js';
-import { color, getConfigValue, isValidUrl } from '../util.js';
+import { color, getConfigValue, hasSymbolicLinks, isValidUrl } from '../util.js';
 import { redactError, redactText } from '../util/redact.js';
 import { buildProxyEnvForUrl } from '../request-proxy.js';
 import {
@@ -16,6 +16,7 @@ import {
     createGitClient,
     createHardenedSimpleGitOptions,
     isGitUnavailableError,
+    noSymlinkFs,
     shouldUseSystemGit,
 } from '../git/client.js';
 import {
@@ -135,7 +136,7 @@ async function getRemoteUrlWithIsomorphic(extensionPath) {
 
 async function cloneWithIsomorphic({ url, extensionPath, branch, singleBranch = true, depth = 1 }) {
     const cloneOptions = {
-        fs,
+        fs: noSymlinkFs,
         http,
         dir: extensionPath,
         url,
@@ -487,7 +488,7 @@ async function updateWithIsomorphic(extensionPath) {
     const pullUrl = status.resolvedRemoteUrl || status.remoteUrl;
     try {
         await isomorphicGit.pull({
-            fs,
+            fs: noSymlinkFs,
             http,
             dir: extensionPath,
             remote: 'origin',
@@ -632,7 +633,7 @@ async function switchBranchWithIsomorphic(extensionPath, branch) {
     if (String(branch).startsWith('origin/')) {
         const localBranch = branch.replace('origin/', '');
         await isomorphicGit.checkout({
-            fs,
+            fs: noSymlinkFs,
             dir: extensionPath,
             ref: localBranch,
             remote: 'origin',
@@ -650,7 +651,7 @@ async function switchBranchWithIsomorphic(extensionPath, branch) {
     }
 
     await isomorphicGit.checkout({
-        fs,
+        fs: noSymlinkFs,
         dir: extensionPath,
         ref: branch,
     });
@@ -662,11 +663,15 @@ async function switchBranchWithIsomorphic(extensionPath, branch) {
  * @returns {Promise<Object>} - Returns the manifest data as an object
  */
 async function getManifest(extensionPath) {
-    const manifestPath = path.join(extensionPath, 'manifest.json');
+    const extensionRoot = fs.realpathSync(extensionPath);
+    const manifestPath = path.join(extensionRoot, 'manifest.json');
+    const stat = fs.lstatSync(manifestPath, { throwIfNoEntry: false });
 
-    // Check if manifest.json exists
-    if (!fs.existsSync(manifestPath)) {
+    if (!stat) {
         throw new Error(`Manifest file not found at ${manifestPath}`);
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw new Error(`Manifest at ${manifestPath} must be a regular file`);
     }
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -842,6 +847,9 @@ router.post('/install', async (request, response) => {
 
         let manifest;
         try {
+            if (hasSymbolicLinks(clonePath)) {
+                throw new Error(`Symbolic links are not permitted in extension at ${extensionPath}`);
+            }
             manifest = await getManifest(clonePath);
             if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
                 throw new Error('Manifest is not a valid JSON object.');
@@ -913,6 +921,9 @@ router.post('/update', async (request, response) => {
         if (!fs.existsSync(extensionPath)) {
             return response.status(404).send(`Directory does not exist at ${extensionPath}`);
         }
+        if (hasSymbolicLinks(extensionPath)) {
+            return response.status(400).send('Cannot update an extension containing symbolic links.');
+        }
 
         if (!hasExtensionGitRepo(extensionPath)) {
             return response.status(422).send('This extension is not a Git repository. Reinstall it from its repository URL to enable updates.');
@@ -935,6 +946,9 @@ router.post('/update', async (request, response) => {
             }, { dirty: false });
         }
         const commit = async () => {
+            if (hasSymbolicLinks(workPath)) {
+                throw new Error(`Symbolic links are not permitted in extension at ${extensionPath}`);
+            }
             if (!synced) return;
             await runGatedWrite(syncOwner, async () => {
                 if (await fingerprintDirectory(extensionPath) !== fingerprint) {
@@ -1134,6 +1148,9 @@ router.post('/switch', async (request, response) => {
         if (!fs.existsSync(extensionPath)) {
             return response.status(404).send(`Directory does not exist at ${extensionPath}`);
         }
+        if (hasSymbolicLinks(extensionPath)) {
+            return response.status(400).send('Cannot switch branches in an extension containing symbolic links.');
+        }
 
         if (!hasExtensionGitRepo(extensionPath)) {
             return response.status(422).send('This extension is not a Git repository. Reinstall it from its repository URL to manage branches.');
@@ -1227,12 +1244,17 @@ router.post('/move', async (request, response) => {
         const sourcePath = path.join(sourceDirectory, extensionNameSanitized);
         const destinationPath = path.join(destinationDirectory, extensionNameSanitized);
 
-        if (!fs.existsSync(sourcePath) || !fs.statSync(sourcePath).isDirectory()) {
+        const sourceStat = fs.lstatSync(sourcePath, { throwIfNoEntry: false });
+        if (!sourceStat) {
             console.error(`Source directory does not exist at ${sourcePath}`);
             return response.status(404).send('Source directory does not exist.');
         }
+        if (sourceStat.isSymbolicLink() || !sourceStat.isDirectory() || hasSymbolicLinks(sourcePath)) {
+            console.error(`Refusing to move extension with symbolic links at ${sourcePath}`);
+            return response.status(400).send('Cannot move an extension containing symbolic links.');
+        }
 
-        if (fs.existsSync(destinationPath)) {
+        if (fs.lstatSync(destinationPath, { throwIfNoEntry: false })) {
             console.error(`Destination directory already exists at ${destinationPath}`);
             return response.status(409).send('Destination directory already exists.');
         }
@@ -1420,8 +1442,23 @@ router.get('/discover', function (request, response) {
      * @param {string} folder Extension folder name
      * @returns {boolean} Whether the folder contains a manifest
      */
+    const isDirectory = (parentDirectory, folder) => {
+        try {
+            return fs.statSync(path.join(parentDirectory, folder)).isDirectory();
+        } catch {
+            return false;
+        }
+    };
+
     const hasManifest = (parentDirectory, folder) => {
-        const manifestExists = fs.existsSync(path.join(parentDirectory, folder, 'manifest.json'));
+        let manifestExists = false;
+        try {
+            const extensionRoot = fs.realpathSync(path.join(parentDirectory, folder));
+            const stat = fs.lstatSync(path.join(extensionRoot, 'manifest.json'), { throwIfNoEntry: false });
+            manifestExists = Boolean(stat && !stat.isSymbolicLink() && stat.isFile());
+        } catch {
+            manifestExists = false;
+        }
         if (!manifestExists) {
             console.warn(color.yellow(`Extension folder "${path.join(parentDirectory, folder)}" has no manifest.json and was skipped. Remove the folder to get rid of this warning.`));
         }
@@ -1431,7 +1468,7 @@ router.get('/discover', function (request, response) {
     // Get all folders in system extensions folder, excluding third-party
     const builtInExtensions = fs
         .readdirSync(PUBLIC_DIRECTORIES.extensions)
-        .filter(f => fs.statSync(path.join(PUBLIC_DIRECTORIES.extensions, f)).isDirectory())
+        .filter(f => isDirectory(PUBLIC_DIRECTORIES.extensions, f))
         .filter(f => f !== 'third-party')
         .filter(f => hasManifest(PUBLIC_DIRECTORIES.extensions, f))
         .map(f => ({ type: 'system', name: f }));
@@ -1440,7 +1477,7 @@ router.get('/discover', function (request, response) {
     const userExtensions = fs
         .readdirSync(path.join(request.user.directories.extensions))
         .filter(f => !isStagingEntryName(f))
-        .filter(f => fs.statSync(path.join(request.user.directories.extensions, f)).isDirectory())
+        .filter(f => isDirectory(request.user.directories.extensions, f))
         .filter(f => hasManifest(request.user.directories.extensions, f))
         .map(f => ({ type: 'local', name: `third-party/${f}` }));
 
@@ -1449,7 +1486,7 @@ router.get('/discover', function (request, response) {
     const globalExtensions = fs
         .readdirSync(PUBLIC_DIRECTORIES.globalExtensions)
         .filter(f => !isStagingEntryName(f))
-        .filter(f => fs.statSync(path.join(PUBLIC_DIRECTORIES.globalExtensions, f)).isDirectory())
+        .filter(f => isDirectory(PUBLIC_DIRECTORIES.globalExtensions, f))
         .filter(f => hasManifest(PUBLIC_DIRECTORIES.globalExtensions, f))
         .map(f => ({ type: 'global', name: `third-party/${f}` }))
         .filter(f => !userExtensions.some(e => e.name === f.name));

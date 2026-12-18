@@ -2823,3 +2823,102 @@ export function invalidateFirefoxCache(file, request, response) {
         response.setHeader('Cache-Control', 'must-understand, no-store');
     }
 }
+
+/**
+ * Checks whether a directory tree contains any symbolic link entries.
+ * Resolves dirPath first so an operator-symlinked root (e.g. a mounted volume) is permitted.
+ * @param {string} dirPath Directory to inspect
+ * @returns {boolean} True if any entry inside dirPath is a symbolic link
+ */
+export function hasSymbolicLinks(dirPath) {
+    const rootPath = fs.realpathSync(dirPath);
+    const stack = [rootPath];
+
+    while (stack.length > 0) {
+        const current = /** @type {string} */ (stack.pop());
+        for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+            if (entry.isSymbolicLink()) {
+                return true;
+            }
+            if (entry.isDirectory()) {
+                stack.push(path.join(current, entry.name));
+            }
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Resolves a static asset path inside a third-party extension folder.
+ * The extensions root and the top-level extension folder may be operator-created symlinks
+ * (such as a mounted volume or a linked development checkout), while symbolic links inside
+ * the extension folder itself are rejected without dereferencing their targets.
+ * @param {string} directory Extensions root directory
+ * @param {string} filePath Request path relative to directory
+ * @returns {{ status: 'ok', path: string } | { status: 'forbidden' } | { status: 'missing' }}
+ */
+export function resolveExtensionFile(directory, filePath) {
+    const segments = String(filePath).split(/[\\/]+/).filter(Boolean);
+    if (segments.length === 0 || segments.some(s => s === '.' || s === '..')) {
+        return { status: 'forbidden' };
+    }
+
+    const lexicalPath = path.join(directory, ...segments);
+    if (!isPathUnderParent(directory, path.resolve(lexicalPath))) {
+        return { status: 'forbidden' };
+    }
+
+    const extDir = path.join(directory, segments[0]);
+    try {
+        fs.lstatSync(extDir);
+    } catch (error) {
+        return error?.code === 'ENOENT' ? { status: 'missing' } : { status: 'forbidden' };
+    }
+
+    if (segments.length < 2) {
+        return { status: 'forbidden' };
+    }
+
+    let extensionRoot;
+    try {
+        extensionRoot = fs.realpathSync(extDir);
+        if (!fs.statSync(extensionRoot).isDirectory()) {
+            return { status: 'forbidden' };
+        }
+    } catch {
+        return { status: 'forbidden' };
+    }
+
+    let current = extensionRoot;
+    for (let i = 1; i < segments.length; i++) {
+        current = path.join(current, segments[i]);
+        let stat;
+        try {
+            stat = fs.lstatSync(current);
+        } catch (error) {
+            return (error?.code === 'ENOENT' || error?.code === 'ENOTDIR')
+                ? { status: 'missing' }
+                : { status: 'forbidden' };
+        }
+
+        if (stat.isSymbolicLink()) {
+            return { status: 'forbidden' };
+        }
+
+        const isLast = i === segments.length - 1;
+        if (isLast ? !stat.isFile() : !stat.isDirectory()) {
+            return { status: 'forbidden' };
+        }
+    }
+
+    try {
+        const realPath = fs.realpathSync(current);
+        if (realPath === extensionRoot || !isPathUnderParent(extensionRoot, realPath)) {
+            return { status: 'forbidden' };
+        }
+        return { status: 'ok', path: realPath };
+    } catch {
+        return { status: 'forbidden' };
+    }
+}

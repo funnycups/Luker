@@ -142,6 +142,7 @@ import {
     setWindowTitle,
     getConfigValue,
     ensureDirectory,
+    resolveExtensionFile,
 } from './util.js';
 import { createSystemUpdateRouter, runStartupUpdateCheck } from './endpoints/system-update.js';
 import { installLogCapture } from './log-capture.js';
@@ -392,7 +393,44 @@ app.get('/login', loginPageMiddleware);
 const webpackMiddleware = getWebpackServeMiddleware();
 app.use(webpackMiddleware);
 app.use(userCssMiddleware);
-app.use(express.static(path.join(serverDirectory, 'public'), {}));
+const publicRoot = path.resolve(serverDirectory, 'public');
+const publicGlobalExtensionsRoot = path.resolve(publicRoot, 'scripts/extensions/third-party');
+const publicGlobalExtensionsPrefix = publicGlobalExtensionsRoot + path.sep;
+app.use((request, response, next) => {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return next();
+    }
+    let decodedPath;
+    try {
+        decodedPath = decodeURIComponent(request.path);
+    } catch {
+        return response.sendStatus(400);
+    }
+    if (decodedPath.includes('\0')) {
+        return response.sendStatus(400);
+    }
+    const candidate = path.resolve(publicRoot, '.' + path.posix.normalize('/' + decodedPath.replace(/\\/g, '/')));
+    const matchesGlobalExtensions = process.platform === 'linux'
+        ? (candidate === publicGlobalExtensionsRoot || candidate.startsWith(publicGlobalExtensionsPrefix))
+        : (candidate.toLowerCase() === publicGlobalExtensionsRoot.toLowerCase()
+            || candidate.toLowerCase().startsWith(publicGlobalExtensionsPrefix.toLowerCase()));
+    if (!matchesGlobalExtensions) {
+        return next();
+    }
+    const subPath = candidate.slice(publicGlobalExtensionsPrefix.length);
+    if (!subPath) {
+        return next();
+    }
+    const result = resolveExtensionFile(publicGlobalExtensionsRoot, subPath);
+    if (result.status === 'ok') {
+        return response.sendFile(result.path);
+    }
+    if (result.status === 'forbidden') {
+        return response.sendStatus(403);
+    }
+    return next();
+});
+app.use(express.static(publicRoot, {}));
 
 // Tokenizer libs and data — let the browser run tokenization directly instead
 // of going through /api/tokenizers/* for every count. Read-only static assets.

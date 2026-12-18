@@ -15,7 +15,7 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import ipMatching from 'ip-matching';
 
 import { USER_DIRECTORY_TEMPLATE, DEFAULT_USER, PUBLIC_DIRECTORIES, SETTINGS_FILE, UPLOADS_DIRECTORY } from './constants.js';
-import { getConfigValue, color, delay, generateTimestamp, invalidateFirefoxCache, Cache, formatBytes, hasGitMetadataSegment, resolvePathWithinParent, isPathUnderParent, setPermissionsSync } from './util.js';
+import { getConfigValue, color, delay, generateTimestamp, invalidateFirefoxCache, Cache, formatBytes, hasGitMetadataSegment, resolveExtensionFile, resolvePathWithinParent, isPathUnderParent, setPermissionsSync } from './util.js';
 import { readSecret, writeSecret, SECRETS_FILE } from './endpoints/secrets.js';
 import { getContentOfType } from './endpoints/content-manager.js';
 import { serverDirectory } from './server-directory.js';
@@ -1137,9 +1137,14 @@ export async function setUserDataMiddleware(request, response, next) {
             request.session = null;
             return response.sendStatus(403);
         }
-    } else {
-        // If there is no version in the session, it means it's an old session. Upgrade it by adding the version.
+    } else if (!user.password) {
         request.session.version = getAccountVersion(user);
+    } else {
+        console.warn('Session version is missing for password-protected user. Invalidating session for user:', handle);
+        request.session.handle = null;
+        request.session.csrfToken = null;
+        request.session = null;
+        return response.sendStatus(403);
     }
 
     const directories = getUserDirectories(handle);
@@ -1289,22 +1294,14 @@ function createExtensionsRouteHandler(directoryFn) {
         try {
             const directory = directoryFn(req);
             const filePath = decodeURIComponent(req.params[0]);
-            const localPath = path.join(directory, filePath);
-            if (!isPathUnderParent(directory, path.resolve(localPath))) {
-                return res.sendStatus(403);
-            }
-            const existsLocal = fs.existsSync(localPath);
-            if (existsLocal) {
-                return res.sendFile(filePath, { root: directory });
-            }
-
-            const globalPath = path.join(PUBLIC_DIRECTORIES.globalExtensions, filePath);
-            if (!isPathUnderParent(PUBLIC_DIRECTORIES.globalExtensions, path.resolve(globalPath))) {
-                return res.sendStatus(403);
-            }
-            const existsGlobal = fs.existsSync(globalPath);
-            if (existsGlobal) {
-                return res.sendFile(filePath, { root: PUBLIC_DIRECTORIES.globalExtensions });
+            for (const root of [directory, PUBLIC_DIRECTORIES.globalExtensions]) {
+                const result = resolveExtensionFile(root, filePath);
+                if (result.status === 'ok') {
+                    return res.sendFile(result.path);
+                }
+                if (result.status === 'forbidden') {
+                    return res.sendStatus(403);
+                }
             }
 
             return res.sendStatus(404);

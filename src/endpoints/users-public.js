@@ -654,6 +654,7 @@ router.get('/oauth/callback/:provider', async (request, response) => {
         }
 
         request.session.handle = user.handle;
+        request.session.version = getAccountVersion(user);
         return response.redirect('/');
     } catch (error) {
         console.error('OAuth callback failed:', error);

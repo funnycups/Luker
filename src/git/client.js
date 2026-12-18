@@ -310,6 +310,8 @@ class SimpleGitClient {
             cloneOptions['--branch'] = branch;
         }
 
+        cloneOptions['--config'] = 'core.symlinks=false';
+
         const proxyEnv = await buildProxyEnvForUrl(url);
         const gitInstance = proxyEnv ? simpleGit(createHardenedSimpleGitOptions()).env(proxyEnv) : this.git;
         await gitInstance.clone(url, localPath, cloneOptions);
@@ -381,6 +383,31 @@ class SimpleGitClient {
 }
 
 /**
+ * FileSystem adapter for isomorphic-git that writes mode 120000 entries as plain files,
+ * matching git's behavior when core.symlinks is false.
+ */
+export const noSymlinkFs = {
+    ...fs,
+    symlink: (target, file, typeOrCb, cb) => {
+        const callback = typeof typeOrCb === 'function' ? typeOrCb : cb;
+        fs.mkdir(path.dirname(file), { recursive: true }, (mkdirErr) => {
+            if (mkdirErr) {
+                callback(mkdirErr);
+                return;
+            }
+            fs.writeFile(file, target, 'utf8', callback);
+        });
+    },
+    promises: {
+        ...fs.promises,
+        symlink: async (target, file) => {
+            await fs.promises.mkdir(path.dirname(file), { recursive: true });
+            await fs.promises.writeFile(file, target, 'utf8');
+        },
+    },
+};
+
+/**
  * @implements {GitClient}
  */
 class IsomorphicGitClient {
@@ -398,7 +425,7 @@ class IsomorphicGitClient {
         const { depth, branch } = normalizeCloneOptions(options);
 
         await git.clone({
-            fs,
+            fs: noSymlinkFs,
             http,
             dir: localPath,
             url,
@@ -488,7 +515,7 @@ class IsomorphicGitClient {
     /** @param {string} dir @param {string} hash */
     async resetHard(dir, hash) {
         const safeHash = assertValidGitCommitHash(hash);
-        await git.checkout({ fs, dir, ref: safeHash, force: true });
+        await git.checkout({ fs: noSymlinkFs, dir, ref: safeHash, force: true });
         await git.writeRef({ fs, dir, ref: 'refs/heads/master', value: safeHash, force: true });
     }
 
