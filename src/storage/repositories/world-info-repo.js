@@ -2,7 +2,7 @@ import _ from 'lodash';
 
 import { assertWritable } from '../read-only-mode.js';
 import { applyJsonPatch } from './json-patch.js';
-import { withWorldDeletion, createWorldIdentityResolver } from '../world-reference-coordination.js';
+import { createWorldIdentityResolver, isCompositeWorldMutationActive, withWorldDeletion } from '../world-reference-coordination.js';
 
 export class WorldInfoRepo {
     constructor({ engine }) { this._engine = engine; }
@@ -32,7 +32,7 @@ export class WorldInfoRepo {
     async delete(handle, name, { expectedVersion, beforeDelete } = {}) {
         assertWritable();
         const remove = resolvedTarget => this._engine.withTransaction(handle, (tx) => tx.deleteResource(this._key(handle, name), { expectedVersion, resolvedTarget }));
-        return expectedVersion !== undefined || beforeDelete
+        return expectedVersion !== undefined || beforeDelete || isCompositeWorldMutationActive(this._engine, handle)
             ? withWorldDeletion(this._engine, handle, name, remove, beforeDelete)
             : remove();
     }

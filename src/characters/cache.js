@@ -3,21 +3,39 @@ import path from 'node:path';
 import { Buffer } from 'node:buffer';
 
 import bytes from 'bytes';
+import sanitize from 'sanitize-filename';
 import storage from 'node-persist';
 
 import { parse } from '../character-card-parser.js';
+import { USER_DIRECTORY_TEMPLATE } from '../constants.js';
 import { createPrivateRepresentation } from '../http-resource-cache.js';
-import { getUserDirectories } from '../users.js';
-import { MemoryLimitedMap, getConfigValue } from '../util.js';
+import { MemoryLimitedMap, getConfigEnvKeys, getConfigFilePath, getConfigValue } from '../util.js';
+import { getStoredCharaCardV2 } from './transforms.js';
+
+function readCacheConfigValue(key, defaultValue, typeConverter = null) {
+    if (getConfigFilePath() !== null) {
+        return getConfigValue(key, defaultValue, typeConverter);
+    }
+    for (const envKey of getConfigEnvKeys(key)) {
+        if (envKey in process.env) {
+            return getConfigValue(key, defaultValue, typeConverter);
+        }
+    }
+    return defaultValue;
+}
 
 // With 100 MB limit it would take roughly 3000 characters to reach this limit
-const memoryCacheCapacity = getConfigValue('performance.memoryCacheCapacity', '100mb');
+const memoryCacheCapacity = readCacheConfigValue('performance.memoryCacheCapacity', '100mb');
 const memoryCache = new MemoryLimitedMap(memoryCacheCapacity);
 // Some Android devices require tighter memory management
 const isAndroid = process.platform === 'android';
 // Use shallow character data for the character list
-const useShallowCharacters = isAndroid || !!getConfigValue('performance.lazyLoadCharacters', true, 'boolean');
-const useDiskCache = !!getConfigValue('performance.useDiskCache', true, 'boolean');
+const useShallowCharacters = isAndroid || !!readCacheConfigValue('performance.lazyLoadCharacters', true, 'boolean');
+const useDiskCache = !!readCacheConfigValue('performance.useDiskCache', true, 'boolean');
+
+function canUseDiskCache() {
+    return useDiskCache && typeof globalThis.DATA_ROOT === 'string' && globalThis.DATA_ROOT.length > 0;
+}
 
 /**
  * Returns whether the process is running on Android.
@@ -94,11 +112,13 @@ class DiskCache {
      */
     async #syncCacheEntries() {
         try {
-            if (!useDiskCache || this.syncQueue.size === 0) {
+            if (!canUseDiskCache() || this.syncQueue.size === 0) {
                 return;
             }
 
-            const directories = [...this.syncQueue].map(entry => getUserDirectories(entry));
+            const directories = [...this.syncQueue].map(entry => ({
+                characters: path.join(globalThis.DATA_ROOT, entry, USER_DIRECTORY_TEMPLATE.characters),
+            }));
             this.syncQueue.clear();
 
             await this.verify(directories);
@@ -149,7 +169,7 @@ class DiskCache {
      */
     async verify(directoriesList) {
         try {
-            if (!useDiskCache) {
+            if (!canUseDiskCache()) {
                 return;
             }
 
@@ -218,7 +238,7 @@ export async function readCharacterData(inputFile, inputFormat = 'png') {
     if (memoryCache.has(cacheKey)) {
         return memoryCache.get(cacheKey);
     }
-    if (useDiskCache) {
+    if (canUseDiskCache()) {
         try {
             const cache = await diskCache.instance();
             const cachedData = await cache.getItem(cacheKey);
@@ -235,7 +255,7 @@ export async function readCharacterData(inputFile, inputFormat = 'png') {
         if (!isAndroid && !memoryCache.has(cacheKey)) {
             memoryCache.set(cacheKey, result);
         }
-        if (useDiskCache) {
+        if (canUseDiskCache()) {
             try {
                 const cache = await diskCache.instance();
                 await cache.setItem(cacheKey, result);
@@ -280,7 +300,7 @@ export function invalidateCharacterCardMemoryCache(filePaths) {
  * @returns {void}
  */
 export function queueDiskCacheSync(handle) {
-    if (useDiskCache && typeof handle === 'string' && handle.length > 0) {
+    if (canUseDiskCache() && typeof handle === 'string' && handle.length > 0) {
         diskCache.syncQueue.add(handle);
     }
 }
@@ -301,13 +321,240 @@ export async function primeCharacterCardCache(outputImagePath, preferredData) {
         if (!isAndroid) {
             memoryCache.set(outputCacheKey, preferredData);
         }
-        if (useDiskCache) {
+        if (canUseDiskCache()) {
             try {
                 const cache = await diskCache.instance();
                 await cache.setItem(outputCacheKey, preferredData);
             } catch (error) {
                 console.warn('Error while writing output character payload to disk cache:', error);
             }
+        }
+    }
+}
+
+// Bounded by file descriptor headroom across platforms to avoid EMFILE during cold scans.
+const METADATA_INDEX_CONCURRENCY = isAndroid ? 4 : 16;
+const characterMetaIndex = new Map();
+const characterMetaGenerations = new Map();
+const characterMetaLoads = new Map();
+const handleMetaDirs = new Map();
+
+function resolveCharactersDirectory(ownerOrDir) {
+    const dir = typeof ownerOrDir === 'string'
+        ? ownerOrDir
+        : ownerOrDir?.directories?.characters;
+    if (typeof dir !== 'string' || dir.length === 0) {
+        throw new TypeError('Expected a characters directory path or an owner with directories.characters.');
+    }
+    return path.resolve(dir);
+}
+
+function registerHandleMetaDir(handle, dirKey) {
+    if (typeof handle !== 'string' || handle.length === 0) {
+        return;
+    }
+    let dirs = handleMetaDirs.get(handle);
+    if (!dirs) {
+        dirs = new Set();
+        handleMetaDirs.set(handle, dirs);
+    }
+    dirs.add(dirKey);
+}
+
+function bumpMetaDirectoryGeneration(dirKey) {
+    characterMetaGenerations.set(dirKey, (characterMetaGenerations.get(dirKey) ?? 0) + 1);
+    characterMetaLoads.delete(dirKey);
+}
+
+function invalidateCharacterMetaIndex(handle, filePaths, avatars) {
+    const touchedDirs = new Set();
+
+    if (filePaths && typeof filePaths !== 'string' && typeof filePaths[Symbol.iterator] === 'function') {
+        for (const filePath of filePaths) {
+            if (typeof filePath !== 'string' || filePath.length === 0) {
+                continue;
+            }
+            const resolved = path.resolve(filePath);
+            const dirKey = path.dirname(resolved);
+            const avatar = path.basename(resolved);
+            characterMetaIndex.get(dirKey)?.delete(avatar);
+            touchedDirs.add(dirKey);
+            if (characterMetaIndex.has(resolved)) {
+                characterMetaIndex.delete(resolved);
+                touchedDirs.add(resolved);
+            }
+        }
+    }
+
+    if (handle && avatars && typeof avatars !== 'string' && typeof avatars[Symbol.iterator] === 'function') {
+        const dirKeys = handleMetaDirs.get(handle);
+        if (dirKeys) {
+            for (const avatar of avatars) {
+                if (typeof avatar !== 'string' || avatar.length === 0) {
+                    continue;
+                }
+                for (const dirKey of dirKeys) {
+                    characterMetaIndex.get(dirKey)?.delete(avatar);
+                    touchedDirs.add(dirKey);
+                }
+            }
+        }
+    }
+
+    for (const dirKey of touchedDirs) {
+        bumpMetaDirectoryGeneration(dirKey);
+    }
+}
+
+async function mapWithConcurrency(items, concurrency, mapper) {
+    if (items.length === 0) {
+        return [];
+    }
+    const limit = Math.max(1, Math.min(concurrency, items.length));
+    const results = new Array(items.length);
+    let nextIndex = 0;
+
+    const worker = async () => {
+        while (true) {
+            const index = nextIndex++;
+            if (index >= items.length) {
+                return;
+            }
+            results[index] = await mapper(items[index], index);
+        }
+    };
+
+    await Promise.all(Array.from({ length: limit }, () => worker()));
+    return results;
+}
+
+async function readCharacterMetadataEntry(filePath, avatar, stat) {
+    try {
+        const raw = await readCharacterData(filePath);
+        if (typeof raw !== 'string' || raw.length === 0) {
+            throw new Error('Empty character card metadata.');
+        }
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Invalid character card JSON.');
+        }
+        const card = getStoredCharaCardV2(parsed, false);
+        const sanitizedName = sanitize(String(card?.data?.name ?? card?.name ?? '').trim());
+        const folderName = (sanitizedName === '.' || sanitizedName === '..') ? '' : sanitizedName;
+        const boundWorld = String(card?.data?.extensions?.world || '').trim();
+        return {
+            avatar,
+            entry: {
+                mtimeMs: stat.mtimeMs,
+                size: stat.size,
+                folderName,
+                boundWorld,
+            },
+            cacheable: true,
+        };
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            return { avatar, missing: true };
+        }
+        return {
+            avatar,
+            entry: {
+                mtimeMs: stat.mtimeMs,
+                size: stat.size,
+                folderName: '',
+                boundWorld: '',
+                error: error instanceof Error ? error : new Error(String(error)),
+            },
+            cacheable: true,
+        };
+    }
+}
+
+async function buildCharacterMetadataIndex(dirKey, startGen) {
+    const dirEntries = await fs.promises.readdir(dirKey, { withFileTypes: true });
+    const pngFiles = dirEntries
+        .filter(entry => entry.isFile() && path.extname(entry.name).toLowerCase() === '.png')
+        .map(entry => entry.name);
+    const existingDirIndex = characterMetaIndex.get(dirKey);
+
+    const results = await mapWithConcurrency(pngFiles, METADATA_INDEX_CONCURRENCY, async (avatar) => {
+        const filePath = path.join(dirKey, avatar);
+        let stat;
+        try {
+            stat = await fs.promises.stat(filePath);
+        } catch (error) {
+            if (error?.code === 'ENOENT') {
+                return { avatar, missing: true };
+            }
+            return {
+                avatar,
+                entry: {
+                    mtimeMs: -1,
+                    size: -1,
+                    folderName: '',
+                    boundWorld: '',
+                    error: error instanceof Error ? error : new Error(String(error)),
+                },
+                cacheable: false,
+            };
+        }
+
+        if ((characterMetaGenerations.get(dirKey) ?? 0) === startGen) {
+            const cached = existingDirIndex?.get(avatar);
+            if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+                return { avatar, entry: cached, cacheable: true };
+            }
+        }
+
+        return await readCharacterMetadataEntry(filePath, avatar, stat);
+    });
+
+    const snapshot = new Map();
+    const nextCache = new Map();
+    for (const item of results) {
+        if (!item || item.missing) {
+            continue;
+        }
+        snapshot.set(item.avatar, item.entry);
+        if (item.cacheable) {
+            nextCache.set(item.avatar, item.entry);
+        }
+    }
+
+    if ((characterMetaGenerations.get(dirKey) ?? 0) === startGen) {
+        characterMetaIndex.set(dirKey, nextCache);
+    }
+
+    return snapshot;
+}
+
+/**
+ * Returns a cached per-directory metadata index of character PNGs, refreshing changed or added files
+ * and evicting removed files based on `(mtimeMs, size)`.
+ * @param {object | string} ownerOrDir Character owner `{ handle?, directories: { characters } }` or characters directory path
+ * @returns {Promise<Map<string, { mtimeMs: number, size: number, folderName: string, boundWorld: string, error?: Error }>>}
+ */
+export async function getCharacterMetadataIndex(ownerOrDir) {
+    const dirKey = resolveCharactersDirectory(ownerOrDir);
+    if (ownerOrDir && typeof ownerOrDir === 'object' && typeof ownerOrDir.handle === 'string' && ownerOrDir.handle) {
+        registerHandleMetaDir(ownerOrDir.handle, dirKey);
+    }
+
+    const startGen = characterMetaGenerations.get(dirKey) ?? 0;
+    const pending = characterMetaLoads.get(dirKey);
+    if (pending && pending.generation === startGen) {
+        return new Map(await pending.promise);
+    }
+
+    const loadPromise = buildCharacterMetadataIndex(dirKey, startGen);
+    const loadRecord = { generation: startGen, promise: loadPromise };
+    characterMetaLoads.set(dirKey, loadRecord);
+    try {
+        const snapshot = await loadPromise;
+        return new Map(snapshot);
+    } finally {
+        if (characterMetaLoads.get(dirKey) === loadRecord) {
+            characterMetaLoads.delete(dirKey);
         }
     }
 }
@@ -513,6 +760,7 @@ export function invalidateCharacterResourceView(handle, avatar) {
 export function invalidateAllCharacterCaches(handle, targets = {}) {
     const { filePaths = [], avatars = [] } = targets || {};
     invalidateCharacterCardMemoryCache(filePaths);
+    invalidateCharacterMetaIndex(handle, filePaths, avatars);
     if (!handle || !avatars || typeof avatars === 'string' || typeof avatars[Symbol.iterator] !== 'function') {
         return;
     }

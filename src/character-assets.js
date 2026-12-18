@@ -1,9 +1,9 @@
 import path from 'node:path';
-import { promises as fsPromises } from 'node:fs';
 
 import sanitize from 'sanitize-filename';
 
 import { parse } from './character-card-parser.js';
+import { getCharacterMetadataIndex } from './characters/cache.js';
 
 /**
  * Resolves the sanitized display name a character files its owned assets
@@ -34,31 +34,39 @@ export async function readCharacterFolderName(characterFilePath) {
  * Whether any remaining card resolves to the same sanitized folder name.
  * @param {string} charactersDir The user's characters directory
  * @param {string} folderName Sanitized folder name to check
- * @param {{ excludeAvatars?: string[] }} [options] Card filenames to ignore
+ * @param {{ excludeAvatars?: string[], owner?: object }} [options] Card filenames to ignore and optional character owner
  * @returns {Promise<boolean>}
  */
-export async function isCharacterFolderNameShared(charactersDir, folderName, { excludeAvatars = [] } = {}) {
+export async function isCharacterFolderNameShared(charactersDir, folderName, { excludeAvatars = [], owner } = {}) {
     if (!folderName) {
         return false;
     }
     const excluded = new Set(excludeAvatars.map(avatar => String(avatar)));
-    let entries;
+    const hasDir = typeof charactersDir === 'string' && charactersDir.length > 0;
+    const ownerDir = owner?.directories?.characters;
+    const target = hasDir
+        ? (typeof ownerDir === 'string' && ownerDir.length > 0 && path.resolve(ownerDir) === path.resolve(charactersDir)
+            ? owner
+            : charactersDir)
+        : owner;
+
+    let index;
     try {
-        entries = await fsPromises.readdir(charactersDir, { withFileTypes: true });
+        index = await getCharacterMetadataIndex(target);
     } catch (error) {
         console.warn('Failed to list character cards while checking folder name sharing:', error);
         return true;
     }
-    for (const entry of entries) {
-        if (!entry.isFile() || path.extname(entry.name).toLowerCase() !== '.png' || excluded.has(entry.name)) {
+
+    for (const [avatar, entry] of index) {
+        if (excluded.has(avatar)) {
             continue;
         }
-        const otherFolder = await readCharacterFolderName(path.join(charactersDir, entry.name));
-        if (otherFolder && otherFolder === folderName) {
+        if (entry.folderName && entry.folderName === folderName) {
             return true;
         }
-        if (!otherFolder) {
-            console.warn(`Skipping asset cascade for "${folderName}": card "${entry.name}" could not be read, so its folder ownership is unknown.`);
+        if (entry.error || !entry.folderName) {
+            console.warn(`Skipping asset cascade for "${folderName}": card "${avatar}" could not be read, so its folder ownership is unknown.`);
             return true;
         }
     }
