@@ -67,6 +67,9 @@ import { ensureFreshInstallPopulate } from './skills/bundled.js';
 import { runGatedWrite } from './sync/in-progress-gate.js';
 import { wsTicketRouter } from './ws-ticket-router.js';
 import { generationControlRouter } from './endpoints/generation-control.js';
+import { invalidateSkillMemoryIndex, setSkillMemoryIndexInvalidator } from './skills/index-invalidation.js';
+
+export { invalidateSkillMemoryIndex };
 
 /**
  * @typedef {object} ServerStartupResult
@@ -86,22 +89,14 @@ import { generationControlRouter } from './endpoints/generation-control.js';
  */
 const skillResourcesByUser = new Map();
 
-/**
- * Invalidates the cached skill memory index for a user handle when present.
- * @param {string} handle User handle
- * @returns {void}
- */
-export function invalidateSkillMemoryIndex(handle) {
-    if (typeof handle !== 'string' || !handle) {
-        return;
-    }
+setSkillMemoryIndexInvalidator((handle) => {
     const pending = skillResourcesByUser.get(handle)?.memoryIndex?.invalidate?.();
     if (pending && typeof pending.catch === 'function') {
         pending.catch((e) => {
             console.warn(`[skills] memoryIndex invalidate failed for ${handle}:`, e?.message ?? e);
         });
     }
-}
+});
 
 /**
  * Setup the routers for the endpoints.
