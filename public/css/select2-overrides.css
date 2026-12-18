@@ -16,8 +16,19 @@
     user-select: none;
 }
 
-.select2-container .select2-selection.select2-selection--single.select2-selection--clearable .select2-selection__clear {
+.select2-container .select2-selection--single {
+    display: flex;
+    align-items: center;
+    min-height: 1.5rem;
+    height: calc(1.15em + 8px);
+}
+
+.select2-container .select2-selection--single .select2-selection__arrow {
     top: 0;
+    height: 100%;
+}
+
+.select2-container .select2-selection.select2-selection--single.select2-selection--clearable .select2-selection__clear {
     right: 25px;
 }
 
@@ -28,6 +39,18 @@
     right: 5px;
     margin-top: 0;  /* compensate for the increased font size */
     margin-right: 0;
+}
+
+.select2-container .select2-selection--single .select2-selection__clear {
+    top: 0;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    padding: 0;
+    font-size: clamp(14px, 1.25em, 20px);
+    line-height: 1;
 }
 
 .select2-container .select2-search--inline textarea.select2-search__field {
@@ -45,8 +68,13 @@
 
 .select2-container .select2-selection--single .select2-selection__rendered {
     color: var(--SmartThemeBodyColor);
-    line-height: unset;
+    line-height: 1.15;
     padding: 3px 5px;
+    padding-inline-end: 24px;
+}
+
+.select2-container .select2-selection--single.select2-selection--clearable .select2-selection__rendered {
+    padding-inline-end: 48px;
 }
 
 .select2-container .select2-results>.select2-results__options {
@@ -73,6 +101,11 @@
     padding: 3px 5px;
     display: unset;  /* override the ST textarea display style */
     border-radius: 0;  /* border radius was interfering with cursor */
+}
+
+.select2-search--dropdown .select2-search__field {
+    min-height: 1.75rem;
+    padding-block: 4px;
 }
 
 /* Customize the selected option */
@@ -249,10 +282,6 @@ span.select2.select2-container .select2-selection__choice__remove:hover {
 }
 
 .select2-container.luker-action-select2 .select2-selection--single {
-    min-height: 38px;
-    height: 38px;
-    display: flex;
-    align-items: center;
     padding: 0 2.35rem 0 0.85rem;
     border-radius: 12px;
     border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 88%, transparent);
@@ -269,6 +298,10 @@ span.select2.select2-container .select2-selection__choice__remove:hover {
         background-color var(--animation-duration-1x);
 }
 
+.select2-container.luker-action-select2 .select2-selection--single.select2-selection--clearable {
+    padding-right: 3.35rem;
+}
+
 .select2-container.luker-action-select2 .select2-selection--single .select2-selection__rendered {
     display: flex;
     align-items: center;
@@ -281,7 +314,6 @@ span.select2.select2-container .select2-selection__choice__remove:hover {
     word-break: normal;
     font-weight: 500;
     letter-spacing: 0.01em;
-    line-height: 1.15;
 }
 
 .select2-container.luker-action-select2 .select2-selection--single .select2-selection__placeholder {
@@ -294,8 +326,6 @@ span.select2.select2-container .select2-selection__choice__remove:hover {
     align-items: center;
     justify-content: center;
     width: 1.9rem;
-    height: 100%;
-    top: 0;
     right: 0.15rem;
 }
 
@@ -366,8 +396,7 @@ span.select2.select2-container .select2-selection__choice__remove:hover {
 }
 
 .luker-action-select2-dropdown .select2-search__field {
-    min-height: 2.35rem;
-    padding: 0.55rem 0.75rem;
+    padding-inline: 0.75rem;
     border-radius: 10px;
     border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 84%, transparent);
     background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 96%, var(--SmartThemeBorderColor));
@@ -393,6 +422,10 @@ span.select2.select2-container .select2-selection__choice__remove:hover {
 }
 
 .luker-action-select2-dropdown .select2-results__option--selectable {
+    display: flex;
+    align-items: center;
+    min-height: 2.1rem;
+    padding-block: 0.125rem;
     padding-left: 0.85rem;
     opacity: 0.82;
     transition:
@@ -417,7 +450,9 @@ span.select2.select2-container .select2-selection__choice__remove:hover {
 .luker-action-select2-option {
     display: flex;
     align-items: center;
+    flex: 1 1 auto;
     gap: 0.75rem;
+    width: 100%;
     min-width: 0;
 }
 
