@@ -4,11 +4,13 @@ import { promises as fsPromises } from 'node:fs';
 import express from 'express';
 import sanitize from 'sanitize-filename';
 
-import { getChatRepo } from '../storage/index.js';
+import { getChatRepo, getWorldInfoRepo } from '../storage/index.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
 import { clientRelativePath, isPathUnderParent } from '../util.js';
 import { extractLocalMediaPaths, resolveUserImagePath } from '../media-references.js';
-import { readCharacterFolderName, isCharacterFolderNameShared } from '../character-assets.js';
+import { isCharacterFolderNameShared } from '../character-assets.js';
+import { getCharacterMetadataIndex, readCharacterData } from '../characters/cache.js';
+import { getStoredCharaCardV2 } from '../characters/transforms.js';
 import { MEDIA_ATTRIBUTION_NAMESPACE } from './media-attribution.js';
 import { assertTransientMediaMutation } from '../transient-sessions.js';
 
@@ -20,17 +22,70 @@ function toRepoOptions(target) {
     return { isGroup: target.isGroup, groupId: target.groupId };
 }
 
+function parseSafeAvatarFilename(rawAvatar, charactersDir) {
+    if (typeof rawAvatar !== 'string') {
+        return null;
+    }
+    const avatar = rawAvatar.trim();
+    if (!avatar || avatar === '.' || avatar === '..' || /[/\\\x00]/.test(avatar)) {
+        return null;
+    }
+    if (typeof charactersDir === 'string' && charactersDir.length > 0) {
+        const resolvedDir = path.resolve(charactersDir);
+        const resolved = path.resolve(resolvedDir, avatar);
+        if (path.dirname(resolved) !== resolvedDir) {
+            return null;
+        }
+    }
+    return avatar;
+}
+
+function createWorldNameResolver(handle) {
+    const worldRepo = getWorldInfoRepo();
+    const cache = new Map();
+    return async (rawName) => {
+        const trimmed = typeof rawName === 'string' ? rawName.trim() : '';
+        if (!trimmed) {
+            return null;
+        }
+        if (!cache.has(trimmed)) {
+            cache.set(trimmed, worldRepo.resolveName(handle, trimmed));
+        }
+        return await cache.get(trimmed);
+    };
+}
+
+function extractChatWorldInfoNames(header) {
+    const raw = header?.chat_metadata?.world_info;
+    const list = Array.isArray(raw) ? raw : [raw];
+    const seen = new Set();
+    const names = [];
+    for (const entry of list) {
+        if (typeof entry !== 'string') {
+            continue;
+        }
+        const trimmed = entry.trim();
+        if (!trimmed || seen.has(trimmed)) {
+            continue;
+        }
+        seen.add(trimmed);
+        names.push(trimmed);
+    }
+    return names;
+}
+
 /**
- * Client-relative paths referenced by one chat: the upload-time sidecar
- * index plus everything the raw text scanner finds (format-agnostic).
- * @returns {Promise<string[]>}
+ * Inspects one chat via ChatRepo: returns unique client-relative media paths
+ * (upload-time attribution sidecar + raw text scan) and raw bound lorebook names
+ * from `chat.header.chat_metadata.world_info`.
+ * @returns {Promise<{clientPaths: string[], rawWorldInfoNames: string[]}>}
  */
-async function collectChatReferencedClientPaths(handle, target) {
+async function inspectChatDeletionData(handle, target) {
     const repo = getChatRepo();
     const options = toRepoOptions(target);
     const chat = await repo.get(handle, target.charDir, target.chatName, options);
     if (!chat) {
-        return [];
+        return { clientPaths: [], rawWorldInfoNames: [] };
     }
     const state = await repo.getState(handle, target.charDir, target.chatName, MEDIA_ATTRIBUTION_NAMESPACE, options);
     const indexed = Array.isArray(state?.entries)
@@ -41,7 +96,43 @@ async function collectChatReferencedClientPaths(handle, target) {
         lines.push(JSON.stringify(message));
     }
     const scanned = extractLocalMediaPaths(lines.join('\n'));
-    return [...new Set([...indexed, ...scanned])];
+    return {
+        clientPaths: [...new Set([...indexed, ...scanned])],
+        rawWorldInfoNames: extractChatWorldInfoNames(chat.header),
+    };
+}
+
+async function hasEmbeddedCharacterBook(cardPath) {
+    try {
+        const raw = await readCharacterData(cardPath);
+        if (typeof raw !== 'string' || raw.length === 0) {
+            return false;
+        }
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return false;
+        }
+        const card = getStoredCharaCardV2(parsed, false);
+        const embeddedBook = card?.data?.character_book;
+        return Boolean(embeddedBook && typeof embeddedBook === 'object' && Array.isArray(embeddedBook.entries));
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            console.warn('Failed to inspect embedded character_book:', cardPath, error);
+        }
+        return false;
+    }
+}
+
+async function readSafeCharacterMetadataIndex(owner) {
+    try {
+        return { index: await getCharacterMetadataIndex(owner), unreadableDirectory: false };
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            return { index: new Map(), unreadableDirectory: false };
+        }
+        console.warn('Failed to read character metadata index:', error);
+        return { index: new Map(), unreadableDirectory: true };
+    }
 }
 
 /**
@@ -80,73 +171,241 @@ async function collectFilesUnder(dirAbs, out) {
 }
 
 /**
- * Candidate files for a character: its name-keyed gallery + sprite folders
- * (skipped when another card shares the sanitized name) plus every file its
- * chats reference.
- * @returns {Promise<{images: Array<{path: string, size: number}>, sprites: Array<{path: string, size: number}>, notes: string[]}>}
+ * Aggregates deduplicated media candidates, per-avatar path lists, and bound
+ * lorebooks across one or more characters being deleted together.
+ *
+ * @param {object} user Authenticated user `{ profile: { handle }, directories }`
+ * @param {string[]} avatars Character avatar PNG filenames
+ * @param {{ includeChats?: boolean }} [options]
+ * @returns {Promise<{
+ *   groups: Array<{ kind: string, items: Array<{ path: string, size: number }> }>,
+ *   notes: string[],
+ *   byAvatar: Record<string, string[]>,
+ *   boundLorebooks: {
+ *     chatBound: Array<{ name: string, chats: string[], avatar: string }>,
+ *     characterImported: Array<{ name: string, avatar: string }>,
+ *   },
+ * }>}
  */
-export async function collectCharacterCandidates(user, avatar) {
+export async function collectCharactersBatchCandidates(user, avatars, { includeChats = true } = {}) {
+    if (!Array.isArray(avatars) || avatars.length === 0) {
+        throw Object.assign(new Error('avatars array is required'), { status: 400 });
+    }
     const handle = user.profile.handle;
     const dirs = user.directories;
     const userRoot = dirs.root;
-    const images = new Map();
-    const sprites = new Map();
-    const notes = [];
+    const owner = { handle, directories: dirs };
 
-    const avatarFile = sanitize(String(avatar || '').trim());
-    const cardPath = path.join(dirs.characters, avatarFile);
-    const folderName = path.extname(avatarFile).toLowerCase() === '.png'
-        ? await readCharacterFolderName(cardPath)
-        : '';
-    const shared = folderName
-        ? await isCharacterFolderNameShared(dirs.characters, folderName, { excludeAvatars: [avatarFile] })
-        : false;
-
-    if (folderName && !shared) {
-        const galleryDir = path.join(dirs.userImages, folderName);
-        for (const filePath of await collectFilesUnder(galleryDir, [])) {
-            images.set(filePath, filePath);
+    const uniqueAvatars = [];
+    const seenAvatars = new Set();
+    for (const rawAvatar of avatars) {
+        const avatarFile = parseSafeAvatarFilename(rawAvatar, dirs.characters);
+        if (!avatarFile) {
+            throw Object.assign(new Error('avatars must contain valid character filenames'), { status: 400 });
         }
-        const spriteDir = path.join(dirs.characters, folderName);
-        for (const filePath of await collectFilesUnder(spriteDir, [])) {
-            sprites.set(filePath, filePath);
+        if (!seenAvatars.has(avatarFile)) {
+            seenAvatars.add(avatarFile);
+            uniqueAvatars.push(avatarFile);
         }
-    } else if (shared) {
-        notes.push(SAME_NAME_NOTE);
     }
 
-    const charDir = avatarFile.replace(/\.png$/i, '');
-    if (charDir) {
-        const repo = getChatRepo();
-        for (const entry of await repo.listForCharacter(handle, charDir)) {
-            const target = { charDir, chatName: entry.key.name, isGroup: false, groupId: undefined };
-            for (const clientPath of await collectChatReferencedClientPaths(handle, target)) {
-                const diskPath = resolveUserImagePath(userRoot, clientPath);
-                if (diskPath) {
-                    images.set(diskPath, diskPath);
+    const { index, unreadableDirectory } = await readSafeCharacterMetadataIndex(owner);
+    const resolveWorldName = createWorldNameResolver(handle);
+    const sharedFolderCache = new Map();
+    const folderFilesCache = new Map();
+    const allImages = new Map();
+    const allSprites = new Map();
+    const notesSet = new Set();
+    const byAvatarDiskPaths = new Map();
+    const chatBoundMap = new Map();
+    const chatBoundWorldNames = new Set();
+    const characterImportedCandidates = [];
+
+    for (const avatarFile of uniqueAvatars) {
+        const avatarDiskPaths = new Set();
+        byAvatarDiskPaths.set(avatarFile, avatarDiskPaths);
+
+        const meta = index.get(avatarFile);
+        const folderName = (!unreadableDirectory && meta && !meta.error && meta.folderName && meta.folderName !== '.' && meta.folderName !== '..')
+            ? meta.folderName
+            : '';
+
+        if (folderName) {
+            if (!sharedFolderCache.has(folderName)) {
+                sharedFolderCache.set(
+                    folderName,
+                    isCharacterFolderNameShared(dirs.characters, folderName, {
+                        excludeAvatars: uniqueAvatars,
+                        owner,
+                    }),
+                );
+            }
+            const shared = await sharedFolderCache.get(folderName);
+            if (shared) {
+                notesSet.add(SAME_NAME_NOTE);
+            } else {
+                if (!folderFilesCache.has(folderName)) {
+                    folderFilesCache.set(folderName, (async () => {
+                        const galleryDir = path.join(dirs.userImages, folderName);
+                        const spriteDir = path.join(dirs.characters, folderName);
+                        const [galleryPaths, spritePaths] = await Promise.all([
+                            collectFilesUnder(galleryDir, []),
+                            collectFilesUnder(spriteDir, []),
+                        ]);
+                        return { galleryPaths, spritePaths };
+                    })());
+                }
+                const { galleryPaths, spritePaths } = await folderFilesCache.get(folderName);
+                for (const filePath of galleryPaths) {
+                    allImages.set(filePath, filePath);
+                    avatarDiskPaths.add(filePath);
+                }
+                for (const filePath of spritePaths) {
+                    allSprites.set(filePath, filePath);
+                    avatarDiskPaths.add(filePath);
+                }
+            }
+        } else if (unreadableDirectory) {
+            notesSet.add(SAME_NAME_NOTE);
+        }
+
+        if (includeChats) {
+            const charDir = avatarFile.replace(/\.png$/i, '');
+            if (charDir) {
+                const chatRepo = getChatRepo();
+                for (const entry of await chatRepo.listForCharacter(handle, charDir)) {
+                    const chatName = entry.key.name;
+                    const target = { charDir, chatName, isGroup: false, groupId: undefined };
+                    const { clientPaths, rawWorldInfoNames } = await inspectChatDeletionData(handle, target);
+                    for (const clientPath of clientPaths) {
+                        const diskPath = resolveUserImagePath(userRoot, clientPath);
+                        if (diskPath) {
+                            allImages.set(diskPath, diskPath);
+                            avatarDiskPaths.add(diskPath);
+                        }
+                    }
+                    for (const rawWorldName of rawWorldInfoNames) {
+                        const canonicalWorld = await resolveWorldName(rawWorldName);
+                        if (!canonicalWorld) {
+                            continue;
+                        }
+                        chatBoundWorldNames.add(canonicalWorld);
+                        const chatBoundKey = `${canonicalWorld}\0${avatarFile}`;
+                        let existing = chatBoundMap.get(chatBoundKey);
+                        if (!existing) {
+                            existing = { name: canonicalWorld, chats: new Set(), avatar: avatarFile };
+                            chatBoundMap.set(chatBoundKey, existing);
+                        }
+                        existing.chats.add(chatName);
+                    }
                 }
             }
         }
+
+        if (!unreadableDirectory && meta && !meta.error && meta.boundWorld) {
+            characterImportedCandidates.push({ avatar: avatarFile, boundWorld: meta.boundWorld });
+        }
     }
+
+    const characterImportedMap = new Map();
+    for (const candidate of characterImportedCandidates) {
+        const canonicalWorld = await resolveWorldName(candidate.boundWorld);
+        if (!canonicalWorld || chatBoundWorldNames.has(canonicalWorld) || characterImportedMap.has(canonicalWorld)) {
+            continue;
+        }
+        const cardPath = path.join(dirs.characters, candidate.avatar);
+        if (await hasEmbeddedCharacterBook(cardPath)) {
+            characterImportedMap.set(canonicalWorld, {
+                name: canonicalWorld,
+                avatar: candidate.avatar,
+            });
+        }
+    }
+
+    const statCache = new Map();
+    const statToItem = async (diskPath) => {
+        if (!statCache.has(diskPath)) {
+            statCache.set(diskPath, (async () => {
+                const stat = await fsPromises.stat(diskPath).catch(() => null);
+                if (!stat?.isFile()) {
+                    return null;
+                }
+                return { path: clientRelativePath(userRoot, diskPath), size: stat.size };
+            })());
+        }
+        return await statCache.get(diskPath);
+    };
 
     const withStats = async (paths) => {
         const items = [];
         for (const diskPath of paths) {
-            const stat = await fsPromises.stat(diskPath).catch(() => null);
-            if (!stat?.isFile()) {
-                continue;
+            const item = await statToItem(diskPath);
+            if (item) {
+                items.push(item);
             }
-            items.push({ path: clientRelativePath(userRoot, diskPath), size: stat.size });
         }
         return items.sort((a, b) => a.path.localeCompare(b.path));
     };
 
     const groups = [];
-    const imageItems = await withStats([...images.values()]);
-    const spriteItems = await withStats([...sprites.values()]);
+    const imageItems = await withStats([...allImages.values()]);
+    const spriteItems = await withStats([...allSprites.values()]);
     if (imageItems.length) groups.push({ kind: 'image', items: imageItems });
     if (spriteItems.length) groups.push({ kind: 'sprite', items: spriteItems });
-    return { groups, notes };
+
+    const byAvatar = {};
+    for (const [avatarFile, diskPaths] of byAvatarDiskPaths) {
+        const resolvedPaths = new Set();
+        for (const diskPath of diskPaths) {
+            const item = await statToItem(diskPath);
+            if (item) {
+                resolvedPaths.add(item.path);
+            }
+        }
+        byAvatar[avatarFile] = [...resolvedPaths].sort((a, b) => a.localeCompare(b));
+    }
+
+    const chatBound = [...chatBoundMap.values()]
+        .map(entry => ({
+            name: entry.name,
+            chats: [...entry.chats].sort((a, b) => a.localeCompare(b)),
+            avatar: entry.avatar,
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name) || a.avatar.localeCompare(b.avatar));
+    const characterImported = [...characterImportedMap.values()]
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+    return {
+        groups,
+        notes: [...notesSet],
+        byAvatar,
+        boundLorebooks: {
+            chatBound,
+            characterImported,
+        },
+    };
+}
+
+/**
+ * Candidate files for a character: its name-keyed gallery + sprite folders
+ * (skipped when another card shares the sanitized name) plus every file its
+ * chats reference, and any bound lorebooks when present.
+ * @returns {Promise<{groups: Array<{kind: string, items: Array<{path: string, size: number}>}>, notes: string[], boundLorebooks?: {chatBound: Array<{name: string, chats: string[], avatar: string}>, characterImported: Array<{name: string, avatar: string}>}}>}
+ */
+export async function collectCharacterCandidates(user, avatar) {
+    const avatarFile = parseSafeAvatarFilename(avatar, user?.directories?.characters);
+    if (!avatarFile) {
+        return { groups: [], notes: [] };
+    }
+    const batch = await collectCharactersBatchCandidates(user, [avatarFile], { includeChats: true });
+    const result = {
+        groups: batch.groups,
+        notes: batch.notes,
+    };
+    if (batch.boundLorebooks.chatBound.length > 0 || batch.boundLorebooks.characterImported.length > 0) {
+        result.boundLorebooks = batch.boundLorebooks;
+    }
+    return result;
 }
 
 router.post('/deletion-candidates', async (request, response) => {
@@ -160,20 +419,65 @@ router.post('/deletion-candidates', async (request, response) => {
                 return response.status(400).send({ error: 'chat_name is required' });
             }
             const chatName = sanitize(stripJsonlExt(rawChatName));
+            if (!chatName) {
+                return response.status(400).send({ error: 'chat_name is required' });
+            }
             const charDir = isGroup ? '' : sanitize(rawCharDir);
             const target = { charDir, chatName, isGroup, groupId: isGroup ? chatName : undefined };
-            const clientPaths = await collectChatReferencedClientPaths(request.user.profile.handle, target);
+            const handle = request.user.profile.handle;
+            const { clientPaths, rawWorldInfoNames } = await inspectChatDeletionData(handle, target);
             const items = await toExistingItems(request.user.directories.root, clientPaths);
-            return response.send({ groups: items.length ? [{ kind: 'image', items }] : [], notes: [] });
+            const resolveWorldName = createWorldNameResolver(handle);
+            const chatBoundNames = new Set();
+            for (const rawWorldName of rawWorldInfoNames) {
+                const canonical = await resolveWorldName(rawWorldName);
+                if (canonical) {
+                    chatBoundNames.add(canonical);
+                }
+            }
+            const payload = {
+                groups: items.length ? [{ kind: 'image', items }] : [],
+                notes: [],
+            };
+            if (chatBoundNames.size > 0) {
+                const avatar = isGroup ? '' : (charDir ? `${charDir}.png` : '');
+                payload.boundLorebooks = {
+                    chatBound: [...chatBoundNames]
+                        .sort((a, b) => a.localeCompare(b))
+                        .map(name => ({ name, chats: [chatName], avatar })),
+                    characterImported: [],
+                };
+            }
+            return response.send(payload);
         }
 
         if (scope === 'character') {
-            const result = await collectCharacterCandidates(request.user, request.body?.avatar);
-            return response.send({ groups: result.groups, notes: result.notes });
+            const avatar = parseSafeAvatarFilename(request.body?.avatar, request.user?.directories?.characters);
+            if (!avatar) {
+                return response.status(400).send({ error: 'valid avatar is required' });
+            }
+            const result = await collectCharacterCandidates(request.user, avatar);
+            return response.send(result);
+        }
+
+        if (scope === 'characters') {
+            const rawIncludeChats = request.body?.includeChats;
+            if (rawIncludeChats !== undefined && typeof rawIncludeChats !== 'boolean') {
+                return response.status(400).send({ error: 'includeChats must be a boolean' });
+            }
+            const result = await collectCharactersBatchCandidates(
+                request.user,
+                request.body?.avatars,
+                { includeChats: rawIncludeChats ?? true },
+            );
+            return response.send(result);
         }
 
         return response.status(400).send({ error: 'unsupported scope' });
     } catch (error) {
+        if (error?.status === 400) {
+            return response.status(400).send({ error: error.message });
+        }
         console.error('Error collecting media deletion candidates:', error);
         return response.status(500).send({ error: true });
     }
