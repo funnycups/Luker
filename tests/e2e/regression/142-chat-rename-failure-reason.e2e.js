@@ -65,11 +65,11 @@ test.describe('#142 — refused chat rename names its reason', () => {
         const dialog = page.locator('dialog.popup[open]').last();
         await dialog.locator('.popup-input').waitFor({ state: 'visible', timeout: 5_000 });
         await dialog.locator('.popup-input').fill(OCCUPIED);
-        const answered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chats/rename');
+        const answered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chats/rename-atomic');
         await dialog.locator('.popup-button-ok').click();
 
         const response = await answered;
-        expect(response.status()).toBe(400);
+        expect(response.status()).toBe(409);
         expect(await response.json()).toMatchObject({ error: 'target_name_exists' });
 
         const failure = page.locator('dialog.popup[open]', { hasText: 'Chat was not renamed' });

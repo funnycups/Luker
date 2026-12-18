@@ -98,7 +98,11 @@ async function flush(page) {
 async function manager(page) {
     await closeAnyOpenTopSettingsDrawer(page); await page.locator('#options_button').click(); await page.locator('#option_select_chat').click(); await expect(page.locator('#shadow_select_chat_popup')).toBeVisible();
 }
-async function closeManager(page) { await page.locator('#select_chat_cross').click(); await expect(page.locator('#shadow_select_chat_popup')).toBeHidden(); }
+async function closeManager(page) {
+    await page.locator('#select_chat_cross').click();
+    await expect(page.locator('#shadow_select_chat_popup')).toBeHidden();
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('#shadow_select_chat_popup')).display === 'none');
+}
 async function selectGroup(page, id) {
     await openCharacterList(page); await page.locator(`#rm_print_characters_block .group_select[data-grid="${id}"]`).click();
     await page.waitForFunction(id => window.Luker.getContext().groupId === id && !!window.Luker.getContext().chatMetadata.integrity, id); await closeAnyOpenTopSettingsDrawer(page);
@@ -120,12 +124,13 @@ async function importChat(scope, page) {
 async function rename(scope, device, from, to, { conflict = false } = {}) {
     const page = device.page; await manager(page); await row(page, from).locator('.renameChatButton').click();
     const dialog = page.locator('dialog.popup[open]').last(); await dialog.locator('.popup-input').fill(to);
-    const response = scope.response(page, '/api/chats/rename'); await dialog.locator('.popup-button-ok').click(); const actual = await observed(response);
+    const response = scope.response(page, '/api/chats/rename-atomic'); await dialog.locator('.popup-button-ok').click(); const actual = await observed(response);
     if (conflict) {
-        expect(actual.status()).toBe(400);
+        expect(actual.status()).toBe(409);
         const error = page.locator('dialog.popup[open]', { hasText: 'Chat was not renamed' }); await expect(error).toBeVisible(); await error.locator('.popup-button-ok').click();
     } else {
         expect(actual.ok()).toBe(true); const acknowledged = await actual.json(); expect(acknowledged.sanitizedFileName).toBe(to.replaceAll('?', ''));
+        await expect(row(page, acknowledged.sanitizedFileName)).toHaveCount(1);
     }
     await expect(page.locator('#shadow_select_chat_popup')).toBeVisible(); await closeManager(page); return actual;
 }
@@ -134,15 +139,24 @@ async function renameWelcome(scope, device, from, to, { conflict = false } = {})
     const page = device.page;
     await welcomeRow(page, from).locator('.renameChat').click();
     const dialog = page.locator('dialog.popup[open]').last(); await dialog.locator('.popup-input').fill(to);
-    const response = scope.response(page, '/api/chats/rename'); await dialog.locator('.popup-button-ok').click();
+    const response = scope.response(page, '/api/chats/rename-atomic'); await dialog.locator('.popup-button-ok').click();
     const actual = await observed(response);
     if (conflict) {
-        expect(actual.status()).toBe(400);
+        expect(actual.status()).toBe(409);
         const error = page.locator('dialog.popup[open]', { hasText: 'Chat was not renamed' });
         await expect(error).toBeVisible(); await error.locator('.popup-button-ok').click();
     } else {
         expect(actual.ok()).toBe(true);
-        expect(await actual.json()).toEqual({ ok: true, sanitizedFileName: 'PinnedFord' });
+        expect(await actual.json()).toEqual({
+            ok: true,
+            sanitizedFileName: 'PinnedFord',
+            oldFileName: from,
+            newFileName: 'PinnedFord',
+            updatedGroup: expect.objectContaining({
+                chats: expect.arrayContaining(['PinnedFord']),
+            }),
+            updatedCharacterChat: null,
+        });
         await expect(welcomeRow(page, 'PinnedFord')).toBeVisible();
     }
 }
@@ -233,7 +247,7 @@ test('welcome pin follows sanitized inactive rename without changing owner curre
 
         await renameWelcome(scope, device, source, 'Pinned?Ford');
         const expectedPins = { ...pinBefore, [newKey]: { group, file_name: 'PinnedFord.jsonl' } }; delete expectedPins[oldKey];
-        const expectedOwner = { ...ownerBefore, chats: [...ownerBefore.chats.filter(id => id !== source), 'PinnedFord'] };
+        const expectedOwner = { ...ownerBefore, chats: ownerBefore.chats.map(id => (id === source ? 'PinnedFord' : id)) };
         await expect.poll(async () => pins(page)).toEqual(expectedPins);
         await expect.poll(() => storedPins(device.server)).toEqual(expectedPins);
         await expect(welcomeRow(page, 'PinnedFord').locator('.pinChat')).toHaveClass(/active/);

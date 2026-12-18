@@ -650,7 +650,7 @@ async function deleteGroup(device, id, scope) {
     await device.page.locator('#rightNavDrawerIcon').click();
     await device.page.locator('#rm_group_delete').click();
     const confirm = device.page.locator('dialog.popup[open]', { hasText: 'Delete the group?' });
-    const removed = scope.response(device.page, '/api/groups/delete');
+    const removed = scope.response(device.page, '/api/groups/delete-atomic');
     await confirm.locator('.popup-button-ok').click();
     expect((await observed(removed)).ok()).toBe(true);
     await expect.poll(() => readUserFile(device.server, `groups/${id}.json`)).toBeNull();

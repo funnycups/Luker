@@ -107,7 +107,7 @@ async function saveDivergedChat(page, body) {
     await row.locator('.renameChatButton').click();
     const popup = page.locator('dialog.popup[open]').last();
     await popup.locator('.popup-input').fill(CHAT_FILE);
-    const renamed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chats/rename' && response.request().method() === 'POST');
+    const renamed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chats/rename-atomic' && response.request().method() === 'POST');
     await popup.locator('.popup-button-ok').click();
     expect((await renamed).ok()).toBe(true);
     await popup.waitFor({ state: 'detached' });
@@ -117,7 +117,7 @@ async function saveDivergedChat(page, body) {
     const seedRow = page.locator('.select_chat_block_wrapper').filter({ has: page.locator('.select_chat_block_filename', { hasText: seedChat }) });
     await seedRow.locator('.PastChat_cross').click();
     const confirm = page.locator('dialog.popup[open]').last();
-    const deleted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chats/delete' && response.request().method() === 'POST');
+    const deleted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chats/delete-atomic' && response.request().method() === 'POST');
     await confirm.locator('.popup-button-ok').click();
     expect((await deleted).ok()).toBe(true);
     await expect(page.locator('#select_chat_popup')).toBeVisible();
