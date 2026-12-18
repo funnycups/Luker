@@ -1535,6 +1535,7 @@ export async function rollbackStagedTrashEntry(owner, staged) {
  * @returns {Promise<void>}
  */
 export async function purgeUserTrash(ownerOrRoot, handle) {
+    assertWritable();
     const safeHandle = assertValidHandle(handle);
     const dataRoot = resolveDataRootFromOwnerOrRoot(ownerOrRoot);
     const trashBase = path.resolve(dataRoot, '_trash');

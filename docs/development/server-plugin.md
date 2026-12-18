@@ -159,7 +159,7 @@ export const info = {
 Required initialization function. Receives:
 
 - `router`: An Express `Router` instance mounted at `/api/plugins/{id}` when at least one route or middleware is registered
-- `context`: Frozen `ServerPluginContext` (`apiVersion: 1`) exposing host metadata, lifecycle hooks, user lookup, domain services, sync-gated storage, secrets, skills, and sync locks
+- `context`: Frozen `ServerPluginContext` (`apiVersion: 1`) exposing host metadata, lifecycle hooks, user lookup, domain services, short-term trash, sync-gated storage, secrets, skills, and sync locks
 
 `context` is an optional second parameter for plugin authors; plugins declaring only `init(router)` are supported without modification.
 
@@ -274,6 +274,7 @@ export async function init(router, context) {
 | `context.users` | Sanitized user lookup (`fromRequest`, `byHandle`, `listHandles`) and `requireAdmin` |
 | `context.chats` | Chat domain service and `errors` with sync gate and backups |
 | `context.characters` | Character card and state domain service and `errors` |
+| `context.trash` | Short-term recoverable trash and undo service (`stageTrashEntry`, `restoreTrashEntry`, `commitTrashEntry`, `purgeUserTrash`, `errors`) |
 | `context.storage` | Lazy, sync-gated repositories (`worldInfo`, `groups`, `presets`, `settings`, `namedDocs`, `pluginState`, `errors`) |
 | `context.secrets` | Async, sync-gated per-user secret management (`SECRET_KEYS` and read/write helpers) |
 | `context.skills` | Per-owner sync-gated skill repository (`forOwner(owner)`) |
@@ -314,8 +315,18 @@ Provides sanitized user owners without exposing `password` or `salt` fields:
 
 Both namespaces expose the decoupled domain services directly, requiring a `PluginUserOwner` (`{ handle, directories? }`) instead of an Express `Request`. Writes default to `syncGate: true`, handle file/world-reference locks, schedule backups, and refresh caches and recent-chat indexes.
 
-- `context.chats`: `resolveChatTarget`, `getChat`, `getChatSummary`, `searchChats`, `getRecentChats`, `exportChat`, `getChatState`, `getChatStateBatch`, `saveChat`, `appendMessages`, `patchMessages`, `updateMetadata`, `patchMetadata`, `mergeChats`, `splitChat`, `renameChat`, `renameCharacterChats`, `deleteChat`, `importCharacterChats`, `importGroupChat`, `patchChatState`, `setChatState`, `deleteChatState`, and `errors` (`ChatIntegrityConflictError`, `ChatPatchValidationError`, `ChatPatchConflictError`, `ChatValidationError`, `classifyChatPatchError`).
-- `context.characters`: `resolveUniqueCharacterName`, `writeCharacterCard`, `getCharactersSnapshot`, `getCharacter`, `getCharacterResourceView`, `getCharacterRuntimeMeta`, `getCharacterSnapshot`, `listCharacterChats`, `getCharacterState`, `getCharacterStateBatch`, `exportCharacter`, `createCharacter`, `renameCharacter`, `patchCharacter`, `editCharacter`, `editCharacterAvatar`, `editCharacterAttribute`, `mergeCharacterAttributes`, `bulkMergeCharacterAttributes`, `deleteCharacter`, `duplicateCharacter`, `importCharacter`, `setCharacterState`, `patchCharacterState`, `deleteCharacterState`, and `errors` (`CharacterDomainError`, `CharacterValidationError`, `CharacterNotFoundError`, `CharacterInvalidResourceError`, `CharacterForbiddenError`).
+- `context.chats`: `resolveChatTarget`, `getChat`, `getChatSummary`, `searchChats`, `getRecentChats`, `exportChat`, `getChatState`, `getChatStateBatch`, `saveChat`, `appendMessages`, `patchMessages`, `updateMetadata`, `patchMetadata`, `mergeChats`, `splitChat`, `renameChat`, `renameChatAtomic`, `renameCharacterChats`, `deleteChat`, `deleteChatAtomic`, `deleteGroupAtomic`, `listGroupChats`, `branchChatAtomic`, `convertSoloChatToGroup`, `importCharacterChats`, `importGroupChat`, `patchChatState`, `setChatState`, `deleteChatState`, and `errors` (`ChatIntegrityConflictError`, `ChatPatchValidationError`, `ChatPatchConflictError`, `ChatValidationError`, `classifyChatPatchError`).
+- `context.characters`: `resolveUniqueCharacterName`, `writeCharacterCard`, `getCharactersSnapshot`, `getCharacter`, `getCharacterResourceView`, `getCharacterRuntimeMeta`, `getCharacterSnapshot`, `listCharacterChats`, `getCharacterState`, `getCharacterStateBatch`, `exportCharacter`, `createCharacter`, `renameCharacter`, `renameCharacterAtomic`, `patchCharacter`, `editCharacter`, `editCharacterAvatar`, `editCharacterAttribute`, `mergeCharacterAttributes`, `bulkMergeCharacterAttributes`, `deleteCharacter`, `deleteCharactersBatch`, `duplicateCharacter`, `batchDuplicateCharacters`, `importCharacter`, `setCharacterState`, `patchCharacterState`, `deleteCharacterState`, and `errors` (`CharacterDomainError`, `CharacterValidationError`, `CharacterNotFoundError`, `CharacterInvalidResourceError`, `CharacterForbiddenError`).
+
+### `context.trash`
+
+Provides short-term recoverable trash staging, restoration, and purge operations. Every method fails closed with `StorageReadOnlyError` when storage is read-only:
+
+- `stageTrashEntry(owner, spec, options?)`: Moves files under the user root into the user trash staging directory and records repository snapshots and settings rollback rules. Defaults to `syncGate: true` and signals the sync dirty listener only when `spec.fsMoves` is non-empty.
+- `restoreTrashEntry(owner, tokenId, options?)`: Checks target collisions before restoring staged files, repository records, chat states, group memberships, and settings in dependency order, then removes the staged entry. Defaults to `syncGate: true`.
+- `commitTrashEntry(owner, tokenId)`: Permanently deletes a staged trash entry directory; idempotent across repeated calls or missing tokens.
+- `purgeUserTrash(ownerOrRoot, handle)`: Purges all staged trash entries belonging to `handle`.
+- `errors`: Exposes `TrashError`, `TrashNotFoundError`, `TrashValidationError`, and `TrashConflictError`.
 
 ### `context.storage`, `context.secrets`, `context.skills`, and `context.sync`
 

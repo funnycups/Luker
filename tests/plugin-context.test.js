@@ -20,6 +20,8 @@ import { getStorageEngine, initStorage, isStorageInitialized, setReadOnly } from
 import { BUCKET_TO_DIR } from '../src/storage/repositories/named-doc-repo.js';
 import { PRESET_FOLDER_BY_API_ID } from '../src/storage/repositories/preset-repo.js';
 import { setDirtyListener } from '../src/sync/in-progress-gate.js';
+import * as trashErrors from '../src/trash/errors.js';
+import * as trashService from '../src/trash/service.js';
 
 const EXPECTED_CHAT_METHODS = [
     'resolveChatTarget',
@@ -98,6 +100,20 @@ const EXPECTED_CHARACTER_ERRORS = [
     'CharacterNotFoundError',
     'CharacterInvalidResourceError',
     'CharacterForbiddenError',
+];
+
+const EXPECTED_TRASH_METHODS = [
+    'stageTrashEntry',
+    'restoreTrashEntry',
+    'commitTrashEntry',
+    'purgeUserTrash',
+];
+
+const EXPECTED_TRASH_ERRORS = [
+    'TrashError',
+    'TrashNotFoundError',
+    'TrashValidationError',
+    'TrashConflictError',
 ];
 
 const EXPECTED_STORAGE_ERRORS = [
@@ -192,6 +208,8 @@ describe('createHostDescriptor & createPluginContext without storage or DATA_ROO
                 context.chats.errors,
                 context.characters,
                 context.characters.errors,
+                context.trash,
+                context.trash.errors,
                 context.storage,
                 context.storage.worldInfo,
                 context.storage.groups,
@@ -557,6 +575,189 @@ describe.each([
 
         await context.chats.deleteChat(owner, target);
         await context.characters.deleteCharacter(owner, { avatarUrl: 'Lyra.png', deleteChats: true });
+    });
+
+    test('trash exposes frozen methods and errors with syncGate, read-only guard, and atomic lifecycle round-trips', async () => {
+        for (const fnName of EXPECTED_TRASH_METHODS) {
+            expect(typeof context.trash[fnName]).toBe('function');
+        }
+        expect(Object.keys(context.trash).filter(k => k !== 'errors').sort()).toEqual([...EXPECTED_TRASH_METHODS].sort());
+        for (const errName of EXPECTED_TRASH_ERRORS) {
+            expect(typeof context.trash.errors[errName]).toBe('function');
+            expect(typeof trashService[errName === 'TrashError' ? 'TRASH_TTL_MS' : 'stageTrashEntry']).not.toBe('undefined');
+        }
+        expect(Object.keys(context.trash.errors).sort()).toEqual(Object.keys(trashErrors).sort());
+        expect(Object.keys(context.trash.errors).sort()).toEqual([...EXPECTED_TRASH_ERRORS].sort());
+
+        const {
+            TrashError,
+            TrashNotFoundError,
+            TrashValidationError,
+            TrashConflictError,
+        } = context.trash.errors;
+        expect(new TrashNotFoundError()).toBeInstanceOf(TrashError);
+        expect(new TrashValidationError()).toBeInstanceOf(TrashError);
+        expect(new TrashConflictError()).toBeInstanceOf(TrashError);
+
+        // stageTrashEntry + restoreTrashEntry + commitTrashEntry + purgeUserTrash
+        const themeFileA = path.join(directories.themes, 'StageA.json');
+        const themeFileB = path.join(directories.themes, 'StageB.json');
+        fs.writeFileSync(themeFileA, JSON.stringify({ name: 'StageA', main_text_color: '#111' }));
+        fs.writeFileSync(themeFileB, JSON.stringify({ name: 'StageB', main_text_color: '#222' }));
+
+        const dirtyBeforeStage = dirtyEvents.length;
+        const stagedA = await context.trash.stageTrashEntry(owner, {
+            kind: 'theme',
+            fsMoves: [{ from: themeFileA, kind: 'theme_file' }],
+        });
+        expect(fs.existsSync(themeFileA)).toBe(false);
+        expect(dirtyEvents.length).toBe(dirtyBeforeStage + 1);
+
+        // syncGate: false skips dirty notification
+        const stagedB = await context.trash.stageTrashEntry(owner, {
+            kind: 'theme',
+            fsMoves: [{ from: themeFileB, kind: 'theme_file' }],
+        }, { syncGate: false });
+        expect(fs.existsSync(themeFileB)).toBe(false);
+        expect(dirtyEvents.length).toBe(dirtyBeforeStage + 1);
+
+        // restoreTrashEntry defaults syncGate: true
+        const restoredA = await context.trash.restoreTrashEntry(owner, stagedA.tokenId);
+        expect(restoredA.ok).toBe(true);
+        expect(fs.existsSync(themeFileA)).toBe(true);
+        expect(dirtyEvents.length).toBe(dirtyBeforeStage + 2);
+
+        const committedB = await context.trash.commitTrashEntry(owner, stagedB.tokenId);
+        expect(committedB).toEqual({ ok: true, alreadyPurged: false });
+        expect(await context.trash.commitTrashEntry(owner, stagedB.tokenId)).toEqual({ ok: true, alreadyPurged: true });
+
+        // purgeUserTrash clears staged entries for target handle
+        const purgeTarget = path.join(directories.themes, 'StagePurge.json');
+        fs.writeFileSync(purgeTarget, JSON.stringify({ name: 'StagePurge' }));
+        const stagedPurge = await context.trash.stageTrashEntry(owner, {
+            kind: 'theme',
+            fsMoves: [{ from: purgeTarget, kind: 'theme_file' }],
+        });
+        const trashRoot = trashService.resolveUserTrashRoot(owner);
+        expect(fs.existsSync(path.join(trashRoot, stagedPurge.tokenId, 'manifest.json'))).toBe(true);
+        await context.trash.purgeUserTrash(owner, handle);
+        expect(fs.existsSync(trashRoot)).toBe(false);
+
+        // Atomic characters & chats round-trips + trash undo
+        const { StorageReadOnlyError } = context.storage.errors;
+        await context.characters.createCharacter(owner, {
+            body: { ch_name: 'Aria', description: 'Archive keeper' },
+        });
+        const spritesOldDir = path.join(directories.characters, 'Aria');
+        fs.mkdirSync(spritesOldDir, { recursive: true });
+        fs.writeFileSync(path.join(spritesOldDir, 'joy.png'), Buffer.from('png'));
+
+        await context.storage.groups.save(owner, 'grp-aria', {
+            id: 'grp-aria',
+            name: 'Aria Circle',
+            members: ['Aria.png'],
+            disabled_members: [],
+            chats: [],
+            chat_id: '',
+        });
+
+        const ariaChatTarget = { charDir: 'Aria', name: 'scene-one' };
+        await context.chats.saveChat(owner, ariaChatTarget, {
+            chatData: [
+                { user_name: 'User', character_name: 'Aria', chat_metadata: {} },
+                { name: 'Aria', is_user: false, is_system: false, send_date: '2026-12-01T00:00:00.000Z', mes: 'First line.' },
+            ],
+        });
+        const branched = await context.chats.branchChatAtomic(owner, {
+            avatarUrl: 'Aria.png',
+            sourceChatFile: 'scene-one',
+            mesId: 0,
+            targetChatFile: 'scene-branch',
+        });
+        expect(branched.ok).toBe(true);
+        expect(branched.newChatFile).toBe('scene-branch');
+        expect(typeof branched.sourceIntegrity).toBe('string');
+        expect(branched.sourceIntegrity.length).toBeGreaterThan(0);
+
+        const renamedChat = await context.chats.renameChatAtomic(owner, {
+            avatarUrl: 'Aria.png',
+            oldFileName: 'scene-branch',
+            newFileName: 'scene-branch-2',
+        });
+        expect(renamedChat.sanitizedFileName).toBe('scene-branch-2');
+
+        const convertedGroup = await context.chats.convertSoloChatToGroup(owner, {
+            avatarUrl: 'Aria.png',
+            chatFile: 'scene-one',
+            groupName: 'SoloConverted',
+        });
+        expect(convertedGroup.ok).toBe(true);
+        const groupSummaries = await context.chats.listGroupChats(owner, { groupId: convertedGroup.group.id });
+        expect(groupSummaries.map(s => s.file_name)).toContain(`${convertedGroup.chatId}.jsonl`);
+
+        const renamedChar = await context.characters.renameCharacterAtomic(owner, {
+            avatarUrl: 'Aria.png',
+            newName: 'Aria Nova',
+            renameSprites: true,
+        });
+        expect(renamedChar.newAvatar).toBe('Aria Nova.png');
+        expect(fs.existsSync(path.join(directories.characters, 'Aria Nova', 'joy.png'))).toBe(true);
+        expect((await context.storage.groups.get(owner, 'grp-aria')).members).toContain('Aria Nova.png');
+
+        const dupResult = await context.characters.batchDuplicateCharacters(owner, {
+            avatars: ['Aria Nova.png', 'Aria Nova.png'],
+        });
+        expect(dupResult.ok).toBe(true);
+        expect(dupResult.created).toHaveLength(1);
+        expect(dupResult.created[0].sourceAvatar).toBe('Aria Nova.png');
+        expect(dupResult.created[0].character.avatar).toBe(dupResult.created[0].avatar);
+        const dupAvatar = dupResult.created[0].avatar;
+
+        const deletedChat = await context.chats.deleteChatAtomic(owner, {
+            avatarUrl: 'Aria Nova.png',
+            chatFile: 'scene-branch-2',
+            undoable: true,
+        });
+        expect(typeof deletedChat.undoToken).toBe('string');
+        expect(await context.chats.getChat(owner, { charDir: 'Aria Nova', name: 'scene-branch-2' })).toBeNull();
+        await context.trash.restoreTrashEntry(owner, deletedChat.undoToken);
+        expect(await context.chats.getChat(owner, { charDir: 'Aria Nova', name: 'scene-branch-2' })).not.toBeNull();
+
+        const deletedGroup = await context.chats.deleteGroupAtomic(owner, {
+            groupId: convertedGroup.group.id,
+            undoable: true,
+        });
+        expect(typeof deletedGroup.undoToken).toBe('string');
+        expect(await context.storage.groups.get(owner, convertedGroup.group.id)).toBeNull();
+        await context.trash.restoreTrashEntry(owner, deletedGroup.undoToken);
+        expect(await context.storage.groups.get(owner, convertedGroup.group.id)).not.toBeNull();
+
+        const deletedBatch = await context.characters.deleteCharactersBatch(owner, {
+            avatars: ['Aria Nova.png', dupAvatar],
+            deleteChats: true,
+            undoable: true,
+        });
+        expect(deletedBatch.deleted).toEqual(expect.arrayContaining(['Aria Nova.png', dupAvatar]));
+        expect(typeof deletedBatch.undoToken).toBe('string');
+        await expect(context.characters.getCharacter(owner, 'Aria Nova.png')).rejects.toThrow();
+
+        await context.trash.restoreTrashEntry(owner, deletedBatch.undoToken);
+        expect((await context.characters.getCharacter(owner, 'Aria Nova.png')).name).toBe('Aria Nova');
+
+        // Read-only guard parity across all trash methods
+        const roTheme = path.join(directories.themes, 'ReadOnlyStage.json');
+        fs.writeFileSync(roTheme, JSON.stringify({ name: 'ReadOnlyStage' }));
+        const roStaged = await context.trash.stageTrashEntry(owner, {
+            kind: 'theme',
+            fsMoves: [{ from: roTheme, kind: 'theme_file' }],
+        });
+        setReadOnly(true);
+        await expect(context.trash.stageTrashEntry(owner, { kind: 'theme', repoRecords: [] })).rejects.toBeInstanceOf(StorageReadOnlyError);
+        await expect(context.trash.restoreTrashEntry(owner, roStaged.tokenId)).rejects.toBeInstanceOf(StorageReadOnlyError);
+        await expect(context.trash.commitTrashEntry(owner, roStaged.tokenId)).rejects.toBeInstanceOf(StorageReadOnlyError);
+        await expect(context.trash.purgeUserTrash(owner, handle)).rejects.toBeInstanceOf(StorageReadOnlyError);
+        setReadOnly(false);
+        await context.trash.commitTrashEntry(owner, roStaged.tokenId);
     });
 
     test('storage exposes all 5 repos + errors, supports owner and handle, gates writes, and blocks read-only writes', async () => {

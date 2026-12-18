@@ -110,6 +110,18 @@ import { BUCKET_TO_DIR } from './storage/repositories/named-doc-repo.js';
 import { PRESET_FOLDER_BY_API_ID } from './storage/repositories/preset-repo.js';
 import { runGatedWrite } from './sync/in-progress-gate.js';
 import {
+    TrashConflictError,
+    TrashError,
+    TrashNotFoundError,
+    TrashValidationError,
+} from './trash/errors.js';
+import {
+    commitTrashEntry,
+    purgeUserTrash,
+    restoreTrashEntry,
+    stageTrashEntry,
+} from './trash/service.js';
+import {
     ENABLE_ACCOUNTS,
     getAllEnabledUsers,
     getUserByHandle,
@@ -215,6 +227,13 @@ const CHARACTER_ERRORS = Object.freeze({
     CharacterForbiddenError,
 });
 
+const TRASH_ERRORS = Object.freeze({
+    TrashError,
+    TrashNotFoundError,
+    TrashValidationError,
+    TrashConflictError,
+});
+
 const CHATS_API = Object.freeze({
     resolveChatTarget,
     getChat,
@@ -278,6 +297,22 @@ const CHARACTERS_API = Object.freeze({
     patchCharacterState,
     deleteCharacterState,
     errors: CHARACTER_ERRORS,
+});
+
+const TRASH_API = Object.freeze({
+    stageTrashEntry(owner, spec, { syncGate = true } = {}) {
+        const userRoot = owner?.directories?.root;
+        if (syncGate !== false && typeof userRoot === 'string' && userRoot.trim().length > 0) {
+            const handle = String(owner?.handle ?? owner?.profile?.handle ?? '').trim() || null;
+            const hasFsMoves = Array.isArray(spec?.fsMoves) && spec.fsMoves.length > 0;
+            return runGatedWrite({ userRoot, handle }, () => stageTrashEntry(owner, spec), { dirty: hasFsMoves });
+        }
+        return stageTrashEntry(owner, spec);
+    },
+    restoreTrashEntry,
+    commitTrashEntry,
+    purgeUserTrash,
+    errors: TRASH_ERRORS,
 });
 
 function sanitizeUserProfile(profile) {
@@ -687,6 +722,7 @@ export function createPluginContext({ host, pluginInfo, pluginDir = null, regist
         users,
         chats: CHATS_API,
         characters: CHARACTERS_API,
+        trash: TRASH_API,
         storage,
         secrets,
         skills,

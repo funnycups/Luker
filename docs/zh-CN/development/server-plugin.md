@@ -159,7 +159,7 @@ export const info = {
 必需的初始化函数，接收以下参数：
 
 - `router`：Express `Router` 实例；当插件注册路由或中间件时，自动挂载到 `/api/plugins/{id}`
-- `context`：冻结的 `ServerPluginContext` 对象，提供 `apiVersion: 1` 的宿主信息、生命周期钩子、用户解析、领域服务、同步写锁存储、密钥与技能仓储
+- `context`：冻结的 `ServerPluginContext` 对象，提供 `apiVersion: 1` 的宿主信息、生命周期钩子、用户解析、领域服务、短期回收站、同步写锁存储、密钥与技能仓储
 
 `context` 为可选参数，仅声明单参数 `init(router)` 的插件可直接运行。
 
@@ -274,6 +274,7 @@ export async function init(router, context) {
 | `context.users` | 脱敏用户查询 `fromRequest`、`byHandle`、`listHandles` 与 `requireAdmin` |
 | `context.chats` | 聊天领域服务与错误类，内置同步写锁、备份调度与最近索引更新 |
 | `context.characters` | 角色卡与状态领域服务及错误类 |
+| `context.trash` | 短期可恢复回收站与撤销服务，包含 `stageTrashEntry`、`restoreTrashEntry`、`commitTrashEntry`、`purgeUserTrash` 与 `errors` |
 | `context.storage` | 延迟解析、带同步写锁的仓储接口，包含 `worldInfo`、`groups`、`presets`、`settings`、`namedDocs`、`pluginState` 与 `errors` |
 | `context.secrets` | 异步且带同步写锁的用户级密钥接口，包含 `SECRET_KEYS` 与读写管理方法 |
 | `context.skills` | 按用户返回的技能仓储工厂 `forOwner(owner)` |
@@ -314,8 +315,18 @@ export async function init(router, context) {
 
 两者均封装了无 Express 依赖的领域服务，首参统一接收 `PluginUserOwner` 对象 `{ handle, directories? }`。写操作默认启用 `syncGate: true`，自动协调文件锁、世界书引用检查、备份调度与缓存更新。
 
-- `context.chats`：包含 `resolveChatTarget`、`getChat`、`getChatSummary`、`searchChats`、`getRecentChats`、`exportChat`、`getChatState`、`getChatStateBatch`、`saveChat`、`appendMessages`、`patchMessages`、`updateMetadata`、`patchMetadata`、`mergeChats`、`splitChat`、`renameChat`、`renameCharacterChats`、`deleteChat`、`importCharacterChats`、`importGroupChat`、`patchChatState`、`setChatState`、`deleteChatState`，以及 `errors` 下的 `ChatIntegrityConflictError`、`ChatPatchValidationError`、`ChatPatchConflictError`、`ChatValidationError`、`classifyChatPatchError`。
-- `context.characters`：包含 `resolveUniqueCharacterName`、`writeCharacterCard`、`getCharactersSnapshot`、`getCharacter`、`getCharacterResourceView`、`getCharacterRuntimeMeta`、`getCharacterSnapshot`、`listCharacterChats`、`getCharacterState`、`getCharacterStateBatch`、`exportCharacter`、`createCharacter`、`renameCharacter`、`patchCharacter`、`editCharacter`、`editCharacterAvatar`、`editCharacterAttribute`、`mergeCharacterAttributes`、`bulkMergeCharacterAttributes`、`deleteCharacter`、`duplicateCharacter`、`importCharacter`、`setCharacterState`、`patchCharacterState`、`deleteCharacterState`，以及 `errors` 下的 `CharacterDomainError`、`CharacterValidationError`、`CharacterNotFoundError`、`CharacterInvalidResourceError`、`CharacterForbiddenError`。
+- `context.chats`：包含 `resolveChatTarget`、`getChat`、`getChatSummary`、`searchChats`、`getRecentChats`、`exportChat`、`getChatState`、`getChatStateBatch`、`saveChat`、`appendMessages`、`patchMessages`、`updateMetadata`、`patchMetadata`、`mergeChats`、`splitChat`、`renameChat`、`renameChatAtomic`、`renameCharacterChats`、`deleteChat`、`deleteChatAtomic`、`deleteGroupAtomic`、`listGroupChats`、`branchChatAtomic`、`convertSoloChatToGroup`、`importCharacterChats`、`importGroupChat`、`patchChatState`、`setChatState`、`deleteChatState`，以及 `errors` 下的 `ChatIntegrityConflictError`、`ChatPatchValidationError`、`ChatPatchConflictError`、`ChatValidationError`、`classifyChatPatchError`。
+- `context.characters`：包含 `resolveUniqueCharacterName`、`writeCharacterCard`、`getCharactersSnapshot`、`getCharacter`、`getCharacterResourceView`、`getCharacterRuntimeMeta`、`getCharacterSnapshot`、`listCharacterChats`、`getCharacterState`、`getCharacterStateBatch`、`exportCharacter`、`createCharacter`、`renameCharacter`、`renameCharacterAtomic`、`patchCharacter`、`editCharacter`、`editCharacterAvatar`、`editCharacterAttribute`、`mergeCharacterAttributes`、`bulkMergeCharacterAttributes`、`deleteCharacter`、`deleteCharactersBatch`、`duplicateCharacter`、`batchDuplicateCharacters`、`importCharacter`、`setCharacterState`、`patchCharacterState`、`deleteCharacterState`，以及 `errors` 下的 `CharacterDomainError`、`CharacterValidationError`、`CharacterNotFoundError`、`CharacterInvalidResourceError`、`CharacterForbiddenError`。
+
+### `context.trash`
+
+提供短期可恢复回收站暂存、恢复与彻底清理能力，所有方法均在存储处于只读锁定时报错 `StorageReadOnlyError`：
+
+- `stageTrashEntry(owner, spec, options?)`：将用户根目录内的文件移入用户回收站暂存目录，并写入包含仓库记录与设置回滚规则的清单；默认启用 `syncGate: true`，仅在 `spec.fsMoves` 非空时向同步写锁发送脏数据通知。
+- `restoreTrashEntry(owner, tokenId, options?)`：在冲突预检通过后按依赖顺序恢复暂存的文件、仓库记录、聊天状态、群组成员与设置项，并清空已恢复的回收站条目；默认启用 `syncGate: true`。
+- `commitTrashEntry(owner, tokenId)`：彻底删除指定的回收站暂存目录，对重复调用或已清理的令牌保持幂等。
+- `purgeUserTrash(ownerOrRoot, handle)`：清理指定用户的所有已暂存回收站条目。
+- `errors`：暴露 `TrashError`、`TrashNotFoundError`、`TrashValidationError` 与 `TrashConflictError`。
 
 ### `context.storage`、`context.secrets`、`context.skills` 与 `context.sync`
 

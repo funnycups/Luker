@@ -77,7 +77,7 @@ export interface PluginUserDirectories {
 }
 
 /**
- * User owner context accepted by `chats`, `characters`, `secrets`, `skills`, and `sync`.
+ * User owner context accepted by `chats`, `characters`, `trash`, `secrets`, `skills`, and `sync`.
  */
 export interface PluginUserOwner {
     handle: string;
@@ -1603,6 +1603,215 @@ export interface ServerPluginSyncApi {
     ): Promise<T>;
 }
 
+export declare class TrashError extends Error {
+    code: string;
+    status: number;
+    details: unknown;
+    constructor(
+        message?: string,
+        options?: { name?: string; code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class TrashValidationError extends TrashError {
+    constructor(message?: string, options?: { code?: string; details?: unknown });
+}
+
+export declare class TrashNotFoundError extends TrashError {
+    constructor(message?: string, options?: { code?: string; details?: unknown });
+}
+
+export declare class TrashConflictError extends TrashError {
+    conflicts: Array<Record<string, unknown>>;
+    constructor(
+        messageOrOptions?: string | { message?: string; conflicts?: Array<Record<string, unknown>>; code?: string; details?: unknown },
+        options?: { conflicts?: Array<Record<string, unknown>>; code?: string; details?: unknown },
+    );
+}
+
+/**
+ * Error constructors exposed at `context.trash.errors`.
+ */
+export interface ServerPluginTrashErrors {
+    readonly TrashError: typeof TrashError;
+    readonly TrashNotFoundError: typeof TrashNotFoundError;
+    readonly TrashValidationError: typeof TrashValidationError;
+    readonly TrashConflictError: typeof TrashConflictError;
+}
+
+export type TrashKind =
+    | 'character'
+    | 'chat'
+    | 'group_chat'
+    | 'group'
+    | 'world_info'
+    | 'preset'
+    | 'theme';
+
+export interface TrashFsMoveSpec {
+    from: string;
+    trashRelPath?: string;
+    kind?: string;
+    conflictCheck?: boolean;
+    skillScope?: boolean;
+}
+
+export type TrashRepoRecordSpec =
+    | {
+        kind: 'chat' | 'group_chat';
+        isGroup?: boolean;
+        charDir?: string;
+        name?: string;
+        groupId?: string;
+        record?: Record<string, unknown>;
+        doc?: Record<string, unknown>;
+        states?: Record<string, Record<string, unknown>>;
+        sidecars?: Record<string, Record<string, unknown>>;
+    }
+    | {
+        kind: 'group';
+        id?: string;
+        doc?: Record<string, unknown>;
+        record?: Record<string, unknown>;
+    }
+    | {
+        kind: 'world_info';
+        name: string;
+        doc?: Record<string, unknown>;
+        record?: Record<string, unknown>;
+    }
+    | {
+        kind: 'preset';
+        apiId: PresetApiId;
+        name: string;
+        doc?: Record<string, unknown>;
+        record?: Record<string, unknown>;
+        states?: Record<string, Record<string, unknown>>;
+        sidecars?: Record<string, Record<string, unknown>>;
+    }
+    | {
+        kind: 'theme' | 'named_doc' | 'named-doc';
+        bucket?: NamedDocBucket;
+        name: string;
+        doc?: Record<string, unknown>;
+        record?: Record<string, unknown>;
+    };
+
+export interface TrashGroupMemberRollbackSpec {
+    groupId?: string;
+    id?: string;
+    members?: string[];
+    disabled_members?: string[];
+    disabledMembers?: string[];
+    chats?: string[];
+    chat_id?: string;
+    chatId?: string;
+    replacedChatId?: string;
+    replaced_chat_id?: string;
+}
+
+export interface TrashCharacterPointerRollbackSpec {
+    avatarUrl?: string;
+    avatar?: string;
+    previousChat: string;
+    replacedChat?: string;
+}
+
+export type TrashSettingsRollbackRuleSpec =
+    | {
+        type: 'map_entry';
+        path: string;
+        key: string;
+        value: unknown;
+        overwrite?: boolean;
+    }
+    | {
+        type: 'array_item';
+        path: string;
+        value: unknown;
+        index?: number;
+        matchBy?: string | string[];
+        mergeArrayField?: string;
+        mergeValue?: unknown[];
+        createIfMissing?: boolean;
+    }
+    | {
+        type: 'conditional_scalar' | 'scalar';
+        path: string;
+        value: unknown;
+        whenAbsentOrEmpty?: boolean;
+        whenEquals?: unknown;
+        onlyIfParentExists?: boolean;
+        condition?: {
+            path: string;
+            whenEquals?: unknown;
+            whenAbsentOrEmpty?: boolean;
+        };
+    }
+    | {
+        type?: 'patch';
+        op: 'add' | 'replace' | 'remove' | 'test';
+        path: string;
+        value?: unknown;
+    };
+
+export interface TrashStageSpec {
+    kind: TrashKind;
+    tokenId?: string;
+    ttlMs?: number;
+    summary?: unknown;
+    fsMoves?: TrashFsMoveSpec[];
+    repoRecords?: TrashRepoRecordSpec[];
+    groupMemberRollback?: TrashGroupMemberRollbackSpec | TrashGroupMemberRollbackSpec[];
+    characterPointerRollback?: TrashCharacterPointerRollbackSpec | TrashCharacterPointerRollbackSpec[];
+    settingsRollback?: TrashSettingsRollbackRuleSpec[] | { rules: TrashSettingsRollbackRuleSpec[] };
+}
+
+export interface TrashStageResult {
+    tokenId: string;
+    expiresAt: number;
+    manifest: Record<string, unknown>;
+}
+
+export interface TrashRestoreResult {
+    ok: true;
+    kind: TrashKind | string;
+    restored: {
+        fsMoves: Array<{ from: string; kind: string }>;
+        repoRecords: Array<Record<string, unknown>>;
+    };
+    updatedGroups: Array<Record<string, unknown>>;
+    updatedCharacters: Array<{ avatar: string; chat: string }>;
+    settingsDelta: { operations: JsonPatchOperation[] };
+}
+
+export interface TrashCommitResult {
+    ok: true;
+    alreadyPurged: boolean;
+}
+
+/**
+ * Short-term recoverable trash and undo service (`context.trash`).
+ */
+export interface ServerPluginTrashApi {
+    stageTrashEntry(
+        owner: PluginUserOwner,
+        spec: TrashStageSpec,
+        options?: { syncGate?: boolean },
+    ): Promise<TrashStageResult>;
+    restoreTrashEntry(
+        owner: PluginUserOwner,
+        tokenId: string,
+        options?: { syncGate?: boolean },
+    ): Promise<TrashRestoreResult>;
+    commitTrashEntry(owner: PluginUserOwner, tokenId: string): Promise<TrashCommitResult>;
+    purgeUserTrash(
+        ownerOrRoot: string | PluginUserOwner | { root?: string; directories?: { root?: string } },
+        handle: string,
+    ): Promise<void>;
+    readonly errors: ServerPluginTrashErrors;
+}
+
 /**
  * Frozen host context passed as the second argument to `init(router, context)`.
  */
@@ -1615,6 +1824,7 @@ export interface ServerPluginContext {
     readonly users: ServerPluginUsersApi;
     readonly chats: ServerPluginChatsApi;
     readonly characters: ServerPluginCharactersApi;
+    readonly trash: ServerPluginTrashApi;
     readonly storage: ServerPluginStorageApi;
     readonly secrets: ServerPluginSecretsApi;
     readonly skills: ServerPluginSkillsApi;
