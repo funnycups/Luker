@@ -98,44 +98,6 @@ export function mergePayloads(payloads) {
 }
 
 /**
- * Cascade-delete all skills in a scope. Used by the character and preset
- * delete hooks. Failures on individual deletions are swallowed (logged)
- * so a single broken skill can't block the rest of the cleanup.
- *
- * @param {object} opts
- * @param {object} opts.context
- * @param {object} opts.scope
- * @returns {Promise<{deleted: number, failed: number}>}
- */
-export async function cascadeDeleteSkillsInScope({ context, scope } = {}) {
-    if (!context || !context.skills) return { deleted: 0, failed: 0 };
-    if (!scope || typeof scope !== 'object') return { deleted: 0, failed: 0 };
-    let list;
-    try {
-        list = await context.skills.list({ scope });
-    } catch (e) {
-        // eslint-disable-next-line no-console
-        console.warn('[skill-embed-lifecycle] cascade-delete list failed:', e?.message || e);
-        return { deleted: 0, failed: 0 };
-    }
-    if (!Array.isArray(list) || list.length === 0) return { deleted: 0, failed: 0 };
-    let deleted = 0;
-    let failed = 0;
-    for (const skill of list) {
-        if (!skill || typeof skill.name !== 'string') continue;
-        try {
-            await context.skills.delete(scope, skill.name);
-            deleted += 1;
-        } catch (e) {
-            // eslint-disable-next-line no-console
-            console.warn(`[skill-embed-lifecycle] cascade-delete failed for ${skill.name}:`, e?.message || e);
-            failed += 1;
-        }
-    }
-    return { deleted, failed };
-}
-
-/**
  * Per-character-import check, mounted on CHAT_CHANGED. Runs the import
  * dialog if the active character has an embedded skills payload and the
  * user hasn't already responded to it for this avatar.
@@ -255,8 +217,9 @@ export async function onCharacterRenamedCascade(oldAvatar, newAvatar, { context 
 }
 
 /**
- * Preset delete handler. Removes preset-scope skills keyed on the deleted
- * preset's `name` + clears the "prompted for this preset" memory.
+ * Preset delete handler. Clears the "prompted for this preset" memory
+ * synchronously without issuing a redundant network skill cascade (the
+ * server atomic preset delete already moves or deletes preset-scope skills).
  *
  * @param {object} event - { name } (other fields like apiId are accepted but ignored)
  * @param {object} opts - { context }
@@ -268,18 +231,12 @@ export async function onPresetDeletedCascade(event, { context } = {}) {
     if (accountStorage && accountStorage.removeItem) {
         accountStorage.removeItem(PRESET_PROMPT_KEY(name));
     }
-    await cascadeDeleteSkillsInScope({
-        context,
-        scope: { kind: 'preset', name },
-    });
 }
 
 /**
  * Cascade-delete orch-preset-scope skills when the corresponding
  * orchestrator preset (mode, name) is removed. Uses the atomic scope-level
- * DELETE endpoint (Task 2's `deleteScope` client method), which is
- * one round-trip vs the per-skill loop `cascadeDeleteSkillsInScope`
- * uses for the older OAI-preset path.
+ * DELETE endpoint (Task 2's `deleteScope` client method).
  *
  * @param {{mode: string, name: string}} event
  * @param {{context: object}} deps

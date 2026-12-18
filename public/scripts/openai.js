@@ -29,6 +29,8 @@ import {
     name1,
     name2,
     resultCheckStatus,
+    reconcileServerSettingsDelta,
+    flushPendingSettingsSave,
     saveSettingsDebounced,
     setOnlineStatus,
     startStatusLoading,
@@ -102,6 +104,9 @@ import {
     isCurrentPresetSentinel,
 } from './lib/builtin-presets.js';
 import { readPresetDocument } from './named-resource-read.js';
+import { invalidateResourceReadsByPrefix } from './resource-read.js';
+import { createIdempotencyHeaders } from './lib/idempotency.js';
+import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import { peekPresetSlot, readPresetDocumentSync, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
 import { hydrateIndexedPresetEntries } from './util/preset-hydration.js';
 import {
@@ -146,7 +151,7 @@ import { accountStorage } from './util/AccountStorage.js';
 import { AbortReason } from './util/AbortReason.js';
 import { resolveChatCompletionRequestProfile } from './extensions/connection-manager/profile-resolver.js';
 import { COMETAPI_IGNORE_PATTERNS, IGNORE_SYMBOL, MEDIA_DISPLAY, MEDIA_TYPE } from './constants.js';
-import { maybeDeleteLinkedLorebookForPresetDeletion } from './world-info.js';
+import { PRESET_LINKED_LOREBOOK_KEY, maybeDeleteLinkedLorebookForPresetDeletion } from './world-info.js';
 import { showUndoToast } from './undo-toast.js';
 import {
     PlainTextFunctionCallStreamDetector,
@@ -7989,6 +7994,10 @@ async function onDeletePresetClick() {
     }
 
     const nameToDelete = oai_settings.preset_settings_openai;
+    if (!nameToDelete) {
+        return;
+    }
+
     let value = openai_setting_names[nameToDelete];
     if (Number.isInteger(value) && !peekPresetSlot(openai_settings, value)) {
         try {
@@ -7998,15 +8007,60 @@ async function onDeletePresetClick() {
         }
         value = openai_setting_names[nameToDelete];
     }
-    const presetBodyToDelete = structuredClone(peekPresetSlot(openai_settings, value) || {});
+
+    const storedSlot = Number.isInteger(value) ? peekPresetSlot(openai_settings, value) : null;
+    const rawLinkedLorebook = storedSlot?.extensions?.[PRESET_LINKED_LOREBOOK_KEY]
+        ?? oai_settings?.extensions?.[PRESET_LINKED_LOREBOOK_KEY]
+        ?? null;
+    const linkedExtensions = rawLinkedLorebook && typeof rawLinkedLorebook === 'object'
+        ? { [PRESET_LINKED_LOREBOOK_KEY]: cloneAsJsonWire(rawLinkedLorebook) }
+        : null;
+
+    const headers = createIdempotencyHeaders(getRequestHeaders());
+    await flushPendingSettingsSave();
+
+    const response = await fetch('/api/presets/delete-batch', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ apiId: 'openai', names: [nameToDelete], undoable: true }),
+    });
+
+    if (!response.ok) {
+        const errPayload = await response.json().catch(() => null);
+        if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+            toastr.error(t`Storage is currently read-only.`);
+        } else {
+            toastr.warning(t`Preset was not deleted from server`);
+        }
+        return;
+    }
+
+    const result = await response.json();
+    const deletedNames = Array.isArray(result.deleted) ? result.deleted : [];
+    if (!deletedNames.length) {
+        toastr.warning(t`Preset was not deleted from server`);
+        return;
+    }
+
+    reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
+    invalidateResourceReadsByPrefix('/api/presets/');
+
     $(`#settings_preset_openai option[value="${value}"]`).remove();
-    delete openai_setting_names[oai_settings.preset_settings_openai];
+    delete openai_setting_names[nameToDelete];
     if (Number.isInteger(value)) {
         setPresetSlotHydrated(openai_settings, value, undefined);
     }
     oai_settings.preset_settings_openai = null;
     oai_settings.global_preset_settings_openai = '';
     oai_settings.character_bound_preset_active = false;
+
+    if (Array.isArray(power_user.preset_groups?.openai)) {
+        for (const group of power_user.preset_groups.openai) {
+            if (Array.isArray(group?.presets)) {
+                group.presets = group.presets.filter((name) => name !== nameToDelete);
+            }
+        }
+    }
 
     if (Object.keys(openai_setting_names).length) {
         oai_settings.preset_settings_openai = Object.keys(openai_setting_names)[0];
@@ -8016,36 +8070,97 @@ async function onDeletePresetClick() {
         $('#settings_preset_openai').trigger('change');
     }
 
-    const response = await fetch('/api/presets/delete', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({ apiId: 'openai', name: nameToDelete }),
-    });
+    try {
+        const { getPresetManager } = await import('./preset-manager.js');
+        const pm = getPresetManager('openai');
+        pm?.rebuildSelectWithGroups?.();
+        pm?.emitPresetGroupsChanged?.();
+    } catch {
+        // Ignore if preset-manager is unavailable in isolated harnesses.
+    }
 
-    if (!response.ok) {
-        toastr.warning(t`Preset was not deleted from server`);
+    const undoToken = typeof result.undoToken === 'string' && result.undoToken ? result.undoToken : null;
+    if (!undoToken) {
+        toastr.success(t`Preset deleted`);
+        await eventSource.emit(event_types.PRESET_DELETED, { apiId: 'openai', name: nameToDelete });
+        await maybeDeleteLinkedLorebookForPresetDeletion({ presetName: nameToDelete, extensions: linkedExtensions });
     } else {
-        if (!presetBodyToDelete || typeof presetBodyToDelete !== 'object' || !Object.keys(presetBodyToDelete).length) {
-            toastr.success(t`Preset deleted`);
-            await eventSource.emit(event_types.PRESET_DELETED, { apiId: 'openai', name: nameToDelete });
-            await maybeDeleteLinkedLorebookForPresetDeletion({ presetName: nameToDelete, extensions: presetBodyToDelete.extensions });
-        } else {
-            showUndoToast({
-                message: t`Preset deleted`,
-                onUndo: async () => {
+        showUndoToast({
+            message: t`Preset deleted`,
+            onUndo: async () => {
+                try {
+                    await flushPendingSettingsSave();
+                    const restoreResult = await restoreTrashToken(undoToken, { getRequestHeaders });
+                    reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
+                    invalidateResourceReadsByPrefix('/api/presets/');
+
+                    const restoredDoc = await readPresetDocument('openai', nameToDelete);
+                    if (restoredDoc) {
+                        const existingName = findCanonicalNameInList(Object.keys(openai_setting_names || {}), nameToDelete);
+                        if (existingName) {
+                            const idx = openai_setting_names[existingName];
+                            openai_settings[idx] = mergeStoredOpenAIPreset(
+                                peekPresetSlot(openai_settings, idx),
+                                structuredClone(restoredDoc),
+                            );
+                            oai_settings.preset_settings_openai = existingName;
+                            oai_settings.global_preset_settings_openai = existingName;
+                            oai_settings.character_bound_preset_active = false;
+                            $(`#settings_preset_openai option[value="${idx}"]`).prop('selected', true);
+                            $('#settings_preset_openai').trigger('change');
+                        } else {
+                            openai_settings.push(structuredClone(restoredDoc));
+                            const newIdx = openai_settings.length - 1;
+                            openai_setting_names[nameToDelete] = newIdx;
+                            const option = document.createElement('option');
+                            option.value = String(newIdx);
+                            option.innerText = nameToDelete;
+                            option.selected = true;
+                            oai_settings.preset_settings_openai = nameToDelete;
+                            oai_settings.global_preset_settings_openai = nameToDelete;
+                            oai_settings.character_bound_preset_active = false;
+                            $('#settings_preset_openai').append(option).trigger('change');
+                        }
+                    }
+
                     try {
-                        await saveOpenAIPreset(nameToDelete, structuredClone(presetBodyToDelete), true);
-                    } catch (error) {
-                        console.error('Failed to restore deleted OpenAI preset', error);
+                        const { getPresetManager } = await import('./preset-manager.js');
+                        const pm = getPresetManager('openai');
+                        pm?.rebuildSelectWithGroups?.();
+                        pm?.emitPresetGroupsChanged?.();
+                    } catch {
+                        // Ignore if preset-manager is unavailable in isolated harnesses.
+                    }
+
+                    saveSettingsDebounced(0, { directSave: true });
+                } catch (error) {
+                    console.error('Failed to restore deleted OpenAI preset', error);
+                    if (error?.status === 409 || error?.code === 'restore_collision') {
+                        const conflictName = String(error?.conflicts?.[0]?.target || error?.conflicts?.[0]?.name || '');
+                        toastr.error(
+                            conflictName
+                                ? t`Cannot undo deletion because ${conflictName} already exists.`
+                                : t`Cannot undo deletion because a target with the same name already exists.`,
+                        );
+                    } else if (error?.status === 404 || error?.code === 'trash_not_found') {
+                        toastr.error(t`Undo window expired or deleted data is no longer available.`);
+                    } else if (error?.status === 503 || error?.code === 'storage_read_only') {
+                        toastr.error(t`Storage is currently read-only.`);
+                    } else {
                         toastr.error(t`Failed to restore preset.`);
                     }
-                },
-                onCommit: async () => {
-                    await eventSource.emit(event_types.PRESET_DELETED, { apiId: 'openai', name: nameToDelete });
-                    await maybeDeleteLinkedLorebookForPresetDeletion({ presetName: nameToDelete, extensions: presetBodyToDelete.extensions });
-                },
-            });
-        }
+                }
+            },
+            onCommit: async () => {
+                try {
+                    await commitTrashToken(undoToken, { getRequestHeaders });
+                } catch (error) {
+                    console.warn('Failed to commit deleted OpenAI preset trash token', error);
+                }
+                await eventSource.emit(event_types.PRESET_DELETED, { apiId: 'openai', name: nameToDelete });
+                await maybeDeleteLinkedLorebookForPresetDeletion({ presetName: nameToDelete, extensions: linkedExtensions });
+            },
+        });
     }
 
     saveSettingsDebounced(0, { directSave: true });

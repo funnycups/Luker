@@ -1,4 +1,6 @@
-import { stripInternalThemeFieldsClient } from './theme-manager.js';
+import { createIdempotencyHeaders } from './lib/idempotency.js';
+import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
+import { invalidateThemeResourceReads } from './named-resource-read.js';
 
 function isPlainObject(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -8,11 +10,14 @@ function cloneJson(value) {
     return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
-function createThemeError(message, { code = 'delete_failed', status = undefined } = {}) {
+function createThemeError(message, { code = 'delete_failed', status = undefined, conflicts = undefined } = {}) {
     const error = new Error(message);
     error.code = code;
     if (status !== undefined) {
         error.status = status;
+    }
+    if (conflicts !== undefined) {
+        error.conflicts = conflicts;
     }
     return error;
 }
@@ -41,30 +46,42 @@ async function parseErrorResponse(response, fallbackMessage) {
     }
 
     const status = Number(response?.status) || 0;
-    const defaultCode = status === 403
-        ? 'builtin_theme_readonly'
-        : status === 404
-            ? 'not_found'
-            : status === 400
-                ? 'invalid_args'
-                : 'delete_failed';
-    const code = typeof payload?.code === 'string' && payload.code ? payload.code : defaultCode;
-    const message = typeof payload?.error === 'string' && payload.error ? payload.error : fallbackMessage;
-    return createThemeError(message, { code, status: status || undefined });
+    const defaultCode = status === 503
+        ? 'storage_read_only'
+        : status === 403
+            ? 'builtin_theme_readonly'
+            : status === 404
+                ? 'not_found'
+                : status === 400
+                    ? 'invalid_args'
+                    : 'delete_failed';
+    const code = typeof payload?.code === 'string' && payload.code
+        ? payload.code
+        : (payload?.error === 'storage_read_only' ? 'storage_read_only' : defaultCode);
+    const message = typeof payload?.message === 'string' && payload.message
+        ? payload.message
+        : (typeof payload?.error === 'string' && payload.error ? payload.error : fallbackMessage);
+    return createThemeError(message, {
+        code,
+        status: status || undefined,
+        conflicts: Array.isArray(payload?.conflicts) ? payload.conflicts : undefined,
+    });
 }
 
 /**
  * Creates the theme lifecycle controller responsible for listing, inspecting,
  * deleting (active or inactive), batch-deleting, and restoring user themes
- * while keeping overrides, CSS drafts, palette preferences, and collision keys
- * consistent.
+ * via `/api/themes/delete-batch` and server trash tokens while keeping
+ * overrides, CSS drafts, palette preferences, and collision keys consistent.
  */
 export function createThemeLifecycle({
     themeManager,
     powerUser,
     fetchFn = (...args) => fetch(...args),
     getRequestHeaders = () => ({ 'Content-Type': 'application/json' }),
-    persistTheme,
+    flushPendingSettingsSave = async () => {},
+    reconcileServerSettingsDelta = () => {},
+    invalidateThemeReads = invalidateThemeResourceReads,
     readCssDraft = () => null,
     writeCssDraft = () => {},
     clearCssDraft = () => {},
@@ -120,38 +137,22 @@ export function createThemeLifecycle({
         };
     }
 
-    async function captureUserThemeSnapshot(name) {
-        let doc = null;
-        try {
-            const loaded = await themeManager.ensureThemeLoaded(name, { source: 'user' });
-            if (isPlainObject(loaded)) {
-                doc = stripInternalThemeFieldsClient(cloneJson(loaded));
-                doc.name = name;
+    function captureLocalThemeExtras(names) {
+        /** @type {Record<string, { cssDraft: Record<string, any> | null, palettePref: string | null }>} */
+        const extras = {};
+        for (const name of names) {
+            const themeKey = themeManager.getThemeKey(name, 'user');
+            const rawDraft = readCssDraft(themeKey);
+            const cssDraft = isPlainObject(rawDraft) ? cloneJson(rawDraft) : null;
+            const palettePref = readPalettePref(themeKey);
+            if (cssDraft || (typeof palettePref === 'string' && palettePref)) {
+                extras[name] = {
+                    cssDraft,
+                    palettePref: typeof palettePref === 'string' && palettePref ? palettePref : null,
+                };
             }
-        } catch (error) {
-            console.warn(`Could not hydrate theme "${name}" before delete`, error);
         }
-
-        const themeKey = themeManager.getThemeKey(name, 'user');
-        const override = isPlainObject(powerUser.theme_overrides?.[themeKey])
-            ? cloneJson(powerUser.theme_overrides[themeKey])
-            : null;
-        const rawDraft = readCssDraft(themeKey);
-        const cssDraft = isPlainObject(rawDraft) ? cloneJson(rawDraft) : null;
-        const palettePref = readPalettePref(themeKey);
-        const activeDoc = themeManager.getActiveTheme();
-        const wasActive = activeDoc
-            ? (activeDoc.source === 'user' && activeDoc.name === name)
-            : (powerUser.theme === name && powerUser.theme_source !== 'builtin');
-
-        return {
-            name,
-            doc,
-            override,
-            cssDraft,
-            palettePref: typeof palettePref === 'string' ? palettePref : null,
-            wasActive,
-        };
+        return extras;
     }
 
     async function applyFallbackThemeAfterDeletion({ deletedName, hadCollision }) {
@@ -186,29 +187,7 @@ export function createThemeLifecycle({
         return { fallbackApplied, fallbackError };
     }
 
-    async function deleteUserThemeInternal(
-        name,
-        {
-            saveSettings: shouldSaveSettings = true,
-            deferActiveFallback = false,
-            render = true,
-        } = {},
-    ) {
-        if (typeof name !== 'string' || !name.trim()) {
-            throw createThemeError('Theme name must be a non-empty string.', { code: 'invalid_args', status: 400 });
-        }
-
-        if (!themeManager.hasUserTheme(name) && themeManager.hasBuiltinTheme(name)) {
-            throw createThemeError(`Built-in theme "${name}" is read-only and cannot be deleted.`, {
-                code: 'builtin_theme_readonly',
-                status: 403,
-            });
-        }
-
-        const activeBefore = themeManager.getActiveTheme();
-        const wasActive = activeBefore
-            ? (activeBefore.source === 'user' && activeBefore.name === name)
-            : (powerUser.theme === name && powerUser.theme_source !== 'builtin');
+    function syncDeletedThemeLocalState(name, activeBefore) {
         const hadCollision = themeManager.hasNameCollision(name);
         const deletedThemeKey = themeManager.getThemeKey(name, 'user');
         const activeIsCollidingBuiltin = Boolean(
@@ -217,16 +196,6 @@ export function createThemeLifecycle({
             && activeBefore.source === 'builtin'
             && activeBefore.name === name,
         );
-
-        const response = await fetchFn('/api/themes/delete', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({ name, source: 'user' }),
-        });
-
-        if (!response.ok) {
-            throw await parseErrorResponse(response, `Failed to delete theme "${name}".`);
-        }
 
         clearCssDraft(deletedThemeKey);
         clearPendingCssDraft(deletedThemeKey);
@@ -253,189 +222,233 @@ export function createThemeLifecycle({
             hadCollision ? { migrateFromKey: `builtin:${name}`, migrateToKey: name } : {},
         );
 
-        let fallbackError = null;
-        if (wasActive) {
-            settingsChanged = true;
-            if (!deferActiveFallback) {
-                const fallbackResult = await applyFallbackThemeAfterDeletion({
-                    deletedName: name,
-                    hadCollision,
-                });
-                fallbackError = fallbackResult.fallbackError;
+        if (activeIsCollidingBuiltin) {
+            if (syncThemeSourceSetting(powerUser.theme, 'builtin')) {
+                settingsChanged = true;
             }
-        } else {
-            if (activeIsCollidingBuiltin) {
-                if (syncThemeSourceSetting(powerUser.theme, 'builtin')) {
-                    settingsChanged = true;
-                }
-                rebindActiveThemeKeys(name);
-            }
-            if (render) {
-                renderSelect(powerUser.theme, activeBefore?.source ?? powerUser.theme_source);
-            }
+            rebindActiveThemeKeys(name);
         }
 
-        if (shouldSaveSettings && settingsChanged) {
-            saveSettings();
-        }
-
-        return {
-            result: {
-                deleted: true,
-                name,
-                wasActive,
-                activeTheme: getActiveTheme(),
-                fallbackError,
-            },
-            hadCollision,
-        };
+        return { hadCollision, settingsChanged };
     }
 
     /**
-     * Deletes a user theme by name and synchronizes all client caches, drafts,
-     * overrides, and UI state. Inactive deletions never switch or reapply the
-     * active theme.
+     * Deletes a single user theme immediately (non-undoable) and synchronizes
+     * all client caches, drafts, overrides, and UI state. Inactive deletions
+     * never switch or reapply the active theme.
      *
      * @param {string} name User theme name to delete.
      */
     async function deleteUserTheme(name) {
-        const { result } = await deleteUserThemeInternal(name);
-        return result;
+        if (typeof name !== 'string' || !name.trim()) {
+            throw createThemeError('Theme name must be a non-empty string.', { code: 'invalid_args', status: 400 });
+        }
+
+        if (!themeManager.hasUserTheme(name) && themeManager.hasBuiltinTheme(name)) {
+            throw createThemeError(`Built-in theme "${name}" is read-only and cannot be deleted.`, {
+                code: 'builtin_theme_readonly',
+                status: 403,
+            });
+        }
+
+        const batch = await deleteUserThemes([name], { undoable: false });
+        if (batch.failed.length > 0 && batch.removed.length === 0) {
+            throw batch.failed[0].error;
+        }
+        return {
+            deleted: true,
+            name,
+            wasActive: batch.wasActiveName === name,
+            activeTheme: batch.activeTheme,
+            fallbackError: batch.fallbackError,
+        };
     }
 
     /**
-     * Deletes multiple user themes sequentially, capturing snapshots for merged
-     * undo, isolating per-item failures, and applying at most one fallback
-     * theme switch after the entire batch completes.
+     * Deletes one or more user themes in a single atomic batch request,
+     * staging a server trash entry when `undoable` is not `false` and applying
+     * at most one fallback theme switch after the batch completes.
      *
      * @param {string[]} names User theme names to delete.
+     * @param {{ undoable?: boolean }} [options]
      */
-    async function deleteUserThemes(names) {
+    async function deleteUserThemes(names, { undoable = true } = {}) {
         const uniqueNames = Array.from(new Set(
             (Array.isArray(names) ? names : [])
                 .filter((item) => typeof item === 'string' && item.trim().length > 0),
         ));
 
-        const removed = [];
-        const failed = [];
-        let deletedActiveInfo = null;
+        if (uniqueNames.length === 0) {
+            return {
+                removed: [],
+                failed: [],
+                undoToken: null,
+                expiresAt: null,
+                wasActiveName: null,
+                fallbackError: null,
+                activeTheme: getActiveTheme(),
+                localExtrasByName: {},
+            };
+        }
 
-        for (const name of uniqueNames) {
-            const snapshot = await captureUserThemeSnapshot(name);
-            try {
-                const { result, hadCollision } = await deleteUserThemeInternal(name, {
-                    saveSettings: false,
-                    deferActiveFallback: true,
-                    render: false,
-                });
-                removed.push(snapshot);
-                if (result.wasActive) {
-                    deletedActiveInfo = {
-                        deletedName: name,
-                        hadCollision,
-                    };
-                }
-            } catch (error) {
-                failed.push({ name, error });
+        const activeBefore = themeManager.getActiveTheme();
+        const activeUserName = activeBefore
+            ? (activeBefore.source === 'user' ? activeBefore.name : null)
+            : (powerUser.theme && powerUser.theme_source !== 'builtin' ? powerUser.theme : null);
+        const localExtrasByName = undoable !== false ? captureLocalThemeExtras(uniqueNames) : {};
+
+        const headers = createIdempotencyHeaders(getRequestHeaders());
+        await flushPendingSettingsSave();
+
+        const response = await fetchFn('/api/themes/delete-batch', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ names: uniqueNames, undoable }),
+        });
+
+        if (!response.ok) {
+            throw await parseErrorResponse(response, 'Failed to delete theme.');
+        }
+
+        const payload = await response.json();
+        reconcileServerSettingsDelta(payload.settingsDelta?.operations || []);
+
+        const removed = Array.isArray(payload.deleted) ? payload.deleted : [];
+        const failed = Array.isArray(payload.failed)
+            ? payload.failed.map((item) => ({
+                name: item.name,
+                error: createThemeError(item.error || `Failed to delete theme "${item.name}".`, {
+                    code: item.code || 'delete_failed',
+                }),
+            }))
+            : [];
+
+        const wasActiveName = activeUserName && removed.includes(activeUserName) ? activeUserName : null;
+        let hadActiveCollision = false;
+        let settingsChanged = false;
+
+        for (const name of removed) {
+            const { hadCollision, settingsChanged: itemChanged } = syncDeletedThemeLocalState(name, activeBefore);
+            if (itemChanged) {
+                settingsChanged = true;
+            }
+            if (name === wasActiveName) {
+                hadActiveCollision = hadCollision;
             }
         }
 
         let fallbackError = null;
-        if (deletedActiveInfo) {
-            const fallbackResult = await applyFallbackThemeAfterDeletion(deletedActiveInfo);
+        if (wasActiveName) {
+            settingsChanged = true;
+            const fallbackResult = await applyFallbackThemeAfterDeletion({
+                deletedName: wasActiveName,
+                hadCollision: hadActiveCollision,
+            });
             fallbackError = fallbackResult.fallbackError;
         } else if (removed.length > 0) {
             const activeAfter = themeManager.getActiveTheme();
             renderSelect(powerUser.theme, activeAfter?.source ?? powerUser.theme_source);
         }
 
-        if (removed.length > 0) {
+        if (removed.length > 0 && settingsChanged) {
             saveSettings();
         }
 
         return {
             removed,
             failed,
+            undoToken: typeof payload.undoToken === 'string' && payload.undoToken ? payload.undoToken : null,
+            expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : null,
+            wasActiveName,
             fallbackError,
             activeTheme: getActiveTheme(),
+            localExtrasByName,
         };
     }
 
     /**
-     * Restores previously deleted theme snapshots (used by Undo).
-     * Preserves the currently active theme unless one of the restored snapshots
-     * was active at the time of deletion.
+     * Restores previously deleted themes from a server trash token, migrating
+     * any colliding built-in override keys beforehand so server rollback restores
+     * user overrides cleanly without overwriting active built-in overrides.
      *
-     * @param {Array<{ name: string, doc: Record<string, any> | null, override: Record<string, any> | null, cssDraft: Record<string, any> | null, palettePref: string | null, wasActive: boolean }>} snapshots
+     * @param {string} tokenId
+     * @param {{ deletedNames?: string[], wasActiveName?: string | null, localExtrasByName?: Record<string, { cssDraft?: object | null, palettePref?: string | null }> }} [context]
      */
-    async function restoreDeletedThemeSnapshots(snapshots) {
-        const list = Array.isArray(snapshots) ? snapshots : [];
-        const restored = [];
-        let activeToReapply = null;
+    async function restoreDeletedThemes(tokenId, { deletedNames = [], wasActiveName = null, localExtrasByName = {} } = {}) {
+        const activeBefore = themeManager.getActiveTheme();
+        let preCollisionSettingsChanged = false;
 
-        for (const snapshot of list) {
-            if (!snapshot || !isPlainObject(snapshot.doc) || typeof snapshot.name !== 'string' || !snapshot.name) {
+        for (const name of deletedNames) {
+            if (typeof name !== 'string' || !name) {
                 continue;
             }
-            const name = snapshot.name;
             const willIntroduceCollision = themeManager.hasBuiltinTheme(name) && !themeManager.hasUserTheme(name);
-            const activeBefore = themeManager.getActiveTheme();
+            if (!willIntroduceCollision) {
+                continue;
+            }
             const activeIsCollidingBuiltin = Boolean(
-                willIntroduceCollision
-                && activeBefore
-                && activeBefore.source === 'builtin'
-                && activeBefore.name === name,
+                activeBefore && activeBefore.source === 'builtin' && activeBefore.name === name,
             );
-
-            await persistTheme(name, cloneJson(snapshot.doc));
-
-            if (willIntroduceCollision) {
-                if (isPlainObject(powerUser.theme_overrides) && isPlainObject(powerUser.theme_overrides[name])) {
-                    powerUser.theme_overrides[`builtin:${name}`] = powerUser.theme_overrides[name];
-                    delete powerUser.theme_overrides[name];
-                }
-                const existingBuiltinPalette = readPalettePref(name);
-                if (existingBuiltinPalette !== null) {
-                    setPalettePref(`builtin:${name}`, existingBuiltinPalette);
-                    setPalettePref(name, null);
-                }
-                if (activeIsCollidingBuiltin) {
-                    syncThemeSourceSetting(name, 'builtin');
-                    rebindActiveThemeKeys(`builtin:${name}`);
-                }
+            if (isPlainObject(powerUser.theme_overrides) && isPlainObject(powerUser.theme_overrides[name])) {
+                powerUser.theme_overrides[`builtin:${name}`] = powerUser.theme_overrides[name];
+                delete powerUser.theme_overrides[name];
+                preCollisionSettingsChanged = true;
             }
-
-            if (isPlainObject(snapshot.override)) {
-                if (!isPlainObject(powerUser.theme_overrides)) {
-                    powerUser.theme_overrides = {};
-                }
-                powerUser.theme_overrides[name] = cloneJson(snapshot.override);
+            const existingBuiltinPalette = readPalettePref(name);
+            if (existingBuiltinPalette !== null) {
+                setPalettePref(`builtin:${name}`, existingBuiltinPalette);
+                setPalettePref(name, null);
             }
-            if (isPlainObject(snapshot.cssDraft)) {
-                writeCssDraft(name, cloneJson(snapshot.cssDraft));
-            }
-            if (typeof snapshot.palettePref === 'string' && snapshot.palettePref) {
-                setPalettePref(name, snapshot.palettePref);
-            }
-
-            restored.push(name);
-            if (snapshot.wasActive) {
-                activeToReapply = name;
+            if (activeIsCollidingBuiltin) {
+                powerUser.theme_source = 'builtin';
+                rebindActiveThemeKeys(`builtin:${name}`);
+                preCollisionSettingsChanged = true;
             }
         }
 
-        if (activeToReapply) {
-            powerUser.theme = activeToReapply;
-            syncThemeSourceSetting(activeToReapply, 'user');
-            renderSelect(activeToReapply, 'user');
-            await applyTheme(activeToReapply, { source: 'user' });
+        if (preCollisionSettingsChanged) {
+            saveSettings();
+        }
+
+        await flushPendingSettingsSave();
+        const restoreResult = await restoreTrashToken(tokenId, {
+            getRequestHeaders,
+            fetchImpl: fetchFn,
+        });
+        reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
+        invalidateThemeReads();
+
+        const restoredRecords = Array.isArray(restoreResult.restored?.repoRecords)
+            ? restoreResult.restored.repoRecords.filter((rec) => (rec?.kind === 'theme' || rec?.bucket === 'themes') && rec?.name)
+            : deletedNames.map((name) => ({ name }));
+
+        const restored = [];
+        for (const rec of restoredRecords) {
+            const name = rec.name;
+            const loaded = await themeManager.ensureThemeLoaded(name, { source: 'user', forceRefresh: true });
+            if (loaded) {
+                restored.push(name);
+            }
+            const extras = localExtrasByName?.[name];
+            if (extras && isPlainObject(extras)) {
+                if (isPlainObject(extras.cssDraft)) {
+                    writeCssDraft(name, cloneJson(extras.cssDraft));
+                }
+                if (typeof extras.palettePref === 'string' && extras.palettePref) {
+                    setPalettePref(name, extras.palettePref);
+                }
+            }
+        }
+
+        if (wasActiveName && restored.includes(wasActiveName)) {
+            powerUser.theme = wasActiveName;
+            syncThemeSourceSetting(wasActiveName, 'user');
+            renderSelect(wasActiveName, 'user');
+            await applyTheme(wasActiveName, { source: 'user' });
+            saveSettings();
         } else if (restored.length > 0) {
             const activeNow = themeManager.getActiveTheme();
             renderSelect(powerUser.theme, activeNow?.source ?? powerUser.theme_source);
-        }
-
-        if (restored.length > 0) {
-            saveSettings();
         }
 
         return {
@@ -444,12 +457,24 @@ export function createThemeLifecycle({
         };
     }
 
+    /**
+     * Permanently commits (purges) a staged theme trash token.
+     *
+     * @param {string} tokenId
+     */
+    async function commitDeletedThemes(tokenId) {
+        return await commitTrashToken(tokenId, {
+            getRequestHeaders,
+            fetchImpl: fetchFn,
+        });
+    }
+
     return {
         listThemes,
         getActiveTheme,
-        captureUserThemeSnapshot,
         deleteUserTheme,
         deleteUserThemes,
-        restoreDeletedThemeSnapshots,
+        restoreDeletedThemes,
+        commitDeletedThemes,
     };
 }

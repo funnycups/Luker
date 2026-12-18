@@ -2,6 +2,8 @@ import { Fuse, Handlebars } from '../lib.js';
 
 import {
     saveSettingsDebounced,
+    flushPendingSettingsSave,
+    reconcileServerSettingsDelta,
     setImmersiveMode,
     scrollChatToBottom,
     characters,
@@ -760,7 +762,8 @@ const themeLifecycle = createThemeLifecycle({
     themeManager,
     powerUser: power_user,
     getRequestHeaders: () => getRequestHeaders(),
-    persistTheme: async (name, doc) => await persistThemeDocToServer(name, doc),
+    flushPendingSettingsSave: () => flushPendingSettingsSave(),
+    reconcileServerSettingsDelta: (operations) => reconcileServerSettingsDelta(operations),
     readCssDraft: (themeKey) => readLocalThemeCssDraft(themeKey),
     writeCssDraft: (themeKey, savedDraft) => restoreLocalThemeCssDraft(themeKey, savedDraft),
     clearCssDraft: (themeKey) => clearLocalThemeCssDraft(themeKey),
@@ -4280,6 +4283,23 @@ async function updateTheme() {
     }
 }
 
+function notifyThemeRestoreError(error) {
+    if (error?.status === 409 || error?.code === 'restore_collision') {
+        const conflictName = String(error?.conflicts?.[0]?.target || error?.conflicts?.[0]?.name || '');
+        toastr.error(
+            conflictName
+                ? t`Cannot undo deletion because ${conflictName} already exists.`
+                : t`Cannot undo deletion because a target with the same name already exists.`,
+        );
+    } else if (error?.status === 404 || error?.code === 'trash_not_found') {
+        toastr.error(t`Undo window expired or deleted data is no longer available.`);
+    } else if (error?.status === 503 || error?.code === 'storage_read_only') {
+        toastr.error(t`Storage is currently read-only.`);
+    } else {
+        toastr.error(t`Failed to restore theme.`);
+    }
+}
+
 async function deleteThemeInteractive(targetName = undefined) {
     let themeName;
     if (typeof targetName === 'string' && targetName) {
@@ -4309,33 +4329,52 @@ async function deleteThemeInteractive(targetName = undefined) {
         return false;
     }
 
-    const snapshot = await themeLifecycle.captureUserThemeSnapshot(themeName);
-    let result;
+    let batch;
     try {
-        result = await themeLifecycle.deleteUserTheme(themeName);
+        batch = await themeLifecycle.deleteUserThemes([themeName], { undoable: true });
     } catch (error) {
         console.error('Failed to delete theme:', error);
+        if (error?.status === 503 || error?.code === 'storage_read_only') {
+            toastr.error(t`Storage is currently read-only.`);
+        } else {
+            toastr.error(t`Failed to delete theme. Check the console for more information.`);
+        }
+        return false;
+    }
+
+    if (batch.fallbackError) {
+        toastr.error(String(batch.fallbackError?.message || batch.fallbackError), t`Failed to apply theme.`);
+    }
+
+    if (!batch.removed.length) {
         toastr.error(t`Failed to delete theme. Check the console for more information.`);
         return false;
     }
 
-    if (result.fallbackError) {
-        toastr.error(String(result.fallbackError?.message || result.fallbackError), t`Failed to apply theme.`);
-    }
-
-    if (snapshot.doc) {
+    if (batch.undoToken) {
         showUndoToast({
             message: t`Theme deleted.`,
             onUndo: async () => {
                 try {
-                    await themeLifecycle.restoreDeletedThemeSnapshots([snapshot]);
+                    await themeLifecycle.restoreDeletedThemes(batch.undoToken, {
+                        deletedNames: batch.removed,
+                        wasActiveName: batch.wasActiveName,
+                        localExtrasByName: batch.localExtrasByName,
+                    });
                 } catch (error) {
                     console.error('Failed to restore deleted theme:', error);
-                    toastr.error(t`Failed to restore theme.`);
+                    notifyThemeRestoreError(error);
+                }
+            },
+            onCommit: async () => {
+                try {
+                    await themeLifecycle.commitDeletedThemes(batch.undoToken);
+                } catch (error) {
+                    console.warn('Failed to commit deleted theme trash token:', error);
                 }
             },
         });
-    } else if (!result.fallbackError) {
+    } else if (!batch.fallbackError) {
         toastr.success(t`Theme deleted.`);
     }
 
@@ -4359,7 +4398,18 @@ async function deleteThemesInteractive(names) {
         return false;
     }
 
-    const batch = await themeLifecycle.deleteUserThemes(resolvedNames);
+    let batch;
+    try {
+        batch = await themeLifecycle.deleteUserThemes(resolvedNames, { undoable: true });
+    } catch (error) {
+        console.error('Failed to delete themes:', error);
+        if (error?.status === 503 || error?.code === 'storage_read_only') {
+            toastr.error(t`Storage is currently read-only.`);
+        } else {
+            toastr.error(t`Failed to delete theme. Check the console for more information.`);
+        }
+        return false;
+    }
 
     if (batch.failed.length) {
         toastr.warning(batch.failed.map((item) => item.name).join(', '), t`Some themes could not be deleted`);
@@ -4376,17 +4426,27 @@ async function deleteThemesInteractive(names) {
         return false;
     }
 
-    const restorable = batch.removed.filter((snapshot) => Boolean(snapshot.doc));
     const successMessage = batch.removed.length === 1 ? t`Theme deleted.` : t`Themes deleted`;
-    if (restorable.length) {
+    if (batch.undoToken) {
         showUndoToast({
             message: successMessage,
             onUndo: async () => {
                 try {
-                    await themeLifecycle.restoreDeletedThemeSnapshots(restorable);
+                    await themeLifecycle.restoreDeletedThemes(batch.undoToken, {
+                        deletedNames: batch.removed,
+                        wasActiveName: batch.wasActiveName,
+                        localExtrasByName: batch.localExtrasByName,
+                    });
                 } catch (error) {
                     console.error('Failed to restore deleted themes:', error);
-                    toastr.error(t`Failed to restore theme.`);
+                    notifyThemeRestoreError(error);
+                }
+            },
+            onCommit: async () => {
+                try {
+                    await themeLifecycle.commitDeletedThemes(batch.undoToken);
+                } catch (error) {
+                    console.warn('Failed to commit deleted themes trash token:', error);
                 }
             },
         });

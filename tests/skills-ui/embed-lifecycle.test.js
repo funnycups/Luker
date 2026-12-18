@@ -248,42 +248,6 @@ describe('embed-lifecycle — pure helpers and real repository cascade', () => {
         const a = makePayload(['x']);
         expect(mod.mergePayloads([a])).toBe(a);
     });
-
-    test('cascadeDeleteSkillsInScope deletes each installed skill from the real repository', async () => {
-        const { repo, api, seed } = await createRealSkillsAdapter();
-        const scope = { kind: 'character', characterFile: 'A.png' };
-        await seed(scope, ['a', 'b', 'c']);
-        const ctx = makeContext({ skills: api });
-        const out = await mod.cascadeDeleteSkillsInScope({ context: ctx, scope });
-        expect(out).toEqual({ deleted: 3, failed: 0 });
-        expect(await repo.list({ scope })).toEqual([]);
-    });
-
-    test('cascadeDeleteSkillsInScope continues deleting sibling skills when one delete fails', async () => {
-        const { repo, api, seed } = await createRealSkillsAdapter({
-            deleteOverride: async (_scope, name, proceed) => {
-                if (name === 'b') throw new Error('nope');
-                return proceed();
-            },
-        });
-        const scope = { kind: 'character', characterFile: 'Partial.png' };
-        await seed(scope, ['a', 'b']);
-        const ctx = makeContext({ skills: api });
-        const out = await mod.cascadeDeleteSkillsInScope({ context: ctx, scope });
-        expect(out).toEqual({ deleted: 1, failed: 1 });
-        expect((await repo.list({ scope })).map(skill => skill.name)).toEqual(['b']);
-    });
-
-    test('cascadeDeleteSkillsInScope handles empty scope without deleting', async () => {
-        const { api } = await createRealSkillsAdapter();
-        const ctx = makeContext({ skills: api });
-        const out = await mod.cascadeDeleteSkillsInScope({
-            context: ctx,
-            scope: { kind: 'character', characterFile: 'Empty.png' },
-        });
-        expect(out).toEqual({ deleted: 0, failed: 0 });
-        expect(api.delete).not.toHaveBeenCalled();
-    });
 });
 
 describe('embed-lifecycle — character handlers', () => {
@@ -451,7 +415,7 @@ describe('embed-lifecycle — preset handlers', () => {
         expect(api.previewExtractEmbed).not.toHaveBeenCalled();
     });
 
-    test('onPresetDeletedCascade: removes preset-scope skills from real repository and clears prompt flag', async () => {
+    test('onPresetDeletedCascade: clears prompt flag synchronously without invoking skills network cascade', async () => {
         const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
         const { repo, api, seed } = await createRealSkillsAdapter();
         const scope = { kind: 'preset', name: 'rp4' };
@@ -462,8 +426,11 @@ describe('embed-lifecycle — preset handlers', () => {
             { name: 'rp4' },
             { context: ctx },
         );
-        expect(await repo.list({ scope })).toEqual([]);
         expect(ctx.accountStorage.getItem('AlertSkills_preset_rp4')).toBeNull();
+        expect(api.list).not.toHaveBeenCalled();
+        expect(api.delete).not.toHaveBeenCalled();
+        expect(api.deleteScope).not.toHaveBeenCalled();
+        expect((await repo.list({ scope })).map(s => s.name)).toEqual(['rp-pal']);
     });
 
     test('onPresetDeletedCascade: missing name → no-op', async () => {
@@ -522,16 +489,20 @@ describe('embed-lifecycle — registerSkillEmbedLifecycle', () => {
         expect(first.eventSource._listeners.get('oai_preset_export_ready')).toHaveLength(1);
     });
 
-    test('PRESET_DELETED event triggers real repository cascade delete', async () => {
+    test('PRESET_DELETED event clears prompt flag without calling skills API', async () => {
         const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
         const { repo, api, seed } = await createRealSkillsAdapter();
         const scope = { kind: 'preset', name: 'rp4' };
         await seed(scope, ['pumpernickel']);
         const ctx = makeContext({ skills: api });
+        ctx.accountStorage.setItem('AlertSkills_preset_rp4', 'true');
         mod.registerSkillEmbedLifecycle({ context: ctx });
         await ctx.eventSource.emit('preset_deleted', { name: 'rp4' });
-        await waitUntil(async () => (await repo.list({ scope })).length === 0);
-        expect(await repo.list({ scope })).toEqual([]);
+        expect(ctx.accountStorage.getItem('AlertSkills_preset_rp4')).toBeNull();
+        expect(api.list).not.toHaveBeenCalled();
+        expect(api.delete).not.toHaveBeenCalled();
+        expect(api.deleteScope).not.toHaveBeenCalled();
+        expect((await repo.list({ scope })).map(s => s.name)).toEqual(['pumpernickel']);
     });
 
     test('CHARACTER_DELETED event clears prompt flag without calling skills API', async () => {

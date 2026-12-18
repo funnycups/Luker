@@ -9056,5 +9056,11 @@
     "Group not found.": "未找到群组。",
     "Failed to delete group.": "删除群组失败。",
     "Group deleted.": "群组已删除。",
-    "Failed to restore group.": "恢复群组失败。"
+    "Failed to restore group.": "恢复群组失败。",
+    "Rename World/Lorebook": "重命名世界书",
+    "Would you like to update primary lorebook links for ${0} character(s) as well?": "是否同时更新 ${0} 个角色的主世界书链接？",
+    "Failed to delete World/Lorebook.": "删除世界书失败。",
+    "Failed to rename World/Lorebook.": "重命名世界书失败。",
+    "A World/Lorebook with that name already exists.": "已存在同名世界书。",
+    "A preset with that name already exists.": "已存在同名预设。"
 }

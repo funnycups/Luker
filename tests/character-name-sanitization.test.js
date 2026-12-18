@@ -77,6 +77,8 @@ jest.unstable_mockModule('../public/script.js', () => ({
     requestAsyncDiffForNextSettingsSave: jest.fn(),
     getOneCharacter: jest.fn(async () => {}),
     select_selected_character: jest.fn(),
+    flushPendingSettingsSave: jest.fn(async () => {}),
+    reconcileServerSettingsDelta: jest.fn(),
 }));
 
 jest.unstable_mockModule('../public/scripts/i18n.js', () => ({

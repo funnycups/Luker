@@ -58,6 +58,10 @@ function mountThemeDom() {
     `;
 }
 
+function encodePointer(segment) {
+    return String(segment).replace(/~/g, '~0').replace(/\//g, '~1');
+}
+
 function createHarness({
     builtinDocs = [],
     userDocs = [],
@@ -70,6 +74,8 @@ function createHarness({
 } = {}) {
     const serverUserStore = new Map(userDocs.map((doc) => [doc.name, JSON.parse(JSON.stringify(doc))]));
     const serverBuiltinStore = new Map(builtinDocs.map((doc) => [doc.name, JSON.parse(JSON.stringify(doc))]));
+    const serverTrashStore = new Map();
+    let trashCounter = 0;
     const cssDrafts = new Map(Object.entries(initialDrafts));
     const powerUser = {
         theme: initialActive?.name || '',
@@ -78,6 +84,9 @@ function createHarness({
     if (initialActive && serverBuiltinStore.has(initialActive.name) && serverUserStore.has(initialActive.name)) {
         powerUser.theme_source = initialActive.source;
     }
+    const serverSettings = {
+        power_user: JSON.parse(JSON.stringify(powerUser)),
+    };
 
     if (Object.keys(initialPalettePrefs).length > 0) {
         localStorage.setItem(THEME_PALETTES_STORAGE_KEY, JSON.stringify(initialPalettePrefs));
@@ -160,7 +169,28 @@ function createHarness({
     });
 
     const renderSelect = jest.fn();
-    const saveSettings = jest.fn();
+    const saveSettings = jest.fn(() => {
+        serverSettings.power_user = JSON.parse(JSON.stringify(powerUser));
+    });
+    const flushPendingSettingsSave = jest.fn(async () => {
+        serverSettings.power_user = JSON.parse(JSON.stringify(powerUser));
+    });
+    const reconcileServerSettingsDelta = jest.fn((operations = []) => {
+        for (const op of operations) {
+            if (!op?.path?.startsWith('/power_user/theme_overrides/')) {
+                continue;
+            }
+            const rawKey = op.path.slice('/power_user/theme_overrides/'.length);
+            const key = rawKey.replace(/~1/g, '/').replace(/~0/g, '~');
+            if (op.op === 'remove') {
+                delete powerUser.theme_overrides?.[key];
+            } else if (op.op === 'add' || op.op === 'replace') {
+                powerUser.theme_overrides = powerUser.theme_overrides || {};
+                powerUser.theme_overrides[key] = JSON.parse(JSON.stringify(op.value));
+            }
+        }
+    });
+
     let pendingDraftKey = null;
     const clearPendingCssDraft = jest.fn((key) => {
         if (pendingDraftKey === key) pendingDraftKey = null;
@@ -168,33 +198,136 @@ function createHarness({
 
     const fetchFn = jest.fn(async (url, init = {}) => {
         const body = init.body ? JSON.parse(init.body) : {};
-        if (url === '/api/themes/delete') {
-            const overrideStatus = deleteStatusByName[body.name];
-            if (overrideStatus) {
-                return {
-                    ok: false,
-                    status: overrideStatus,
-                    json: async () => ({ error: `Forced error ${overrideStatus}`, code: overrideStatus === 404 ? 'not_found' : 'delete_failed' }),
-                };
-            }
-            if (!serverUserStore.has(body.name)) {
-                return {
-                    ok: false,
-                    status: 404,
-                    json: async () => ({ error: 'Not found', code: 'not_found' }),
-                };
-            }
-            serverUserStore.delete(body.name);
-            return { ok: true, status: 200, json: async () => ({}) };
-        }
-        throw new Error(`Unexpected fetch URL: ${url}`);
-    });
+        const okJson = (data, status = 200) => ({
+            ok: true,
+            status,
+            text: async () => JSON.stringify(data),
+            json: async () => data,
+        });
+        const errJson = (data, status) => ({
+            ok: false,
+            status,
+            text: async () => JSON.stringify(data),
+            json: async () => data,
+        });
 
-    const persistTheme = jest.fn(async (name, doc) => {
-        const clean = JSON.parse(JSON.stringify(doc));
-        clean.name = name;
-        serverUserStore.set(name, clean);
-        return themeManager.registerSavedTheme(clean) ?? clean;
+        if (url === '/api/themes/delete-batch') {
+            const names = Array.isArray(body.names) ? body.names : [];
+            const undoable = body.undoable !== false;
+            const deleted = [];
+            const failed = [];
+            const records = [];
+            const overrideRollback = [];
+            const operations = [];
+
+            for (const name of names) {
+                const overrideStatus = deleteStatusByName[name];
+                if (overrideStatus) {
+                    if (names.length === 1) {
+                        return errJson({ error: `Forced error ${overrideStatus}`, code: 'delete_failed' }, overrideStatus);
+                    }
+                    failed.push({ name, code: 'delete_failed', error: `Forced error ${overrideStatus}` });
+                    continue;
+                }
+                if (!serverUserStore.has(name)) {
+                    if (serverBuiltinStore.has(name)) {
+                        return errJson({ error: 'Built-in themes are read-only.', code: 'builtin_theme_readonly' }, 403);
+                    }
+                    if (names.length === 1) {
+                        return errJson({ error: 'Theme not found.', code: 'not_found' }, 404);
+                    }
+                    failed.push({ name, code: 'not_found', error: 'Theme not found.' });
+                    continue;
+                }
+                records.push({ name, doc: serverUserStore.get(name) });
+            }
+
+            if (records.length === 0) {
+                return okJson({
+                    ok: true,
+                    undoToken: null,
+                    expiresAt: null,
+                    deleted: [],
+                    failed,
+                    settingsDelta: { operations: [] },
+                });
+            }
+
+            for (const rec of records) {
+                serverUserStore.delete(rec.name);
+                deleted.push(rec.name);
+                if (Object.prototype.hasOwnProperty.call(serverSettings.power_user.theme_overrides || {}, rec.name)) {
+                    const prevVal = serverSettings.power_user.theme_overrides[rec.name];
+                    delete serverSettings.power_user.theme_overrides[rec.name];
+                    operations.push({
+                        op: 'remove',
+                        path: `/power_user/theme_overrides/${encodePointer(rec.name)}`,
+                    });
+                    overrideRollback.push({ name: rec.name, value: prevVal });
+                }
+            }
+
+            let undoToken = null;
+            if (undoable) {
+                trashCounter += 1;
+                undoToken = `trash-theme-${trashCounter}`;
+                serverTrashStore.set(undoToken, { records, overrideRollback });
+            }
+
+            return okJson({
+                ok: true,
+                undoToken,
+                expiresAt: undoToken ? Date.now() + 600000 : null,
+                deleted,
+                failed,
+                settingsDelta: { operations },
+            });
+        }
+
+        if (url === '/api/trash/restore') {
+            const entry = serverTrashStore.get(body.tokenId);
+            if (!entry) {
+                return errJson({ error: 'Trash entry not found.', code: 'trash_not_found' }, 404);
+            }
+            const conflicts = entry.records
+                .filter((rec) => serverUserStore.has(rec.name))
+                .map((rec) => ({ kind: 'theme', name: rec.name, target: rec.name, reason: 'target_exists' }));
+            if (conflicts.length > 0) {
+                return errJson({ error: 'Restore target already exists.', code: 'restore_collision', conflicts }, 409);
+            }
+
+            const operations = [];
+            for (const rec of entry.records) {
+                serverUserStore.set(rec.name, JSON.parse(JSON.stringify(rec.doc)));
+            }
+            for (const ov of entry.overrideRollback) {
+                serverSettings.power_user.theme_overrides = serverSettings.power_user.theme_overrides || {};
+                if (!Object.prototype.hasOwnProperty.call(serverSettings.power_user.theme_overrides, ov.name)) {
+                    serverSettings.power_user.theme_overrides[ov.name] = JSON.parse(JSON.stringify(ov.value));
+                    operations.push({
+                        op: 'add',
+                        path: `/power_user/theme_overrides/${encodePointer(ov.name)}`,
+                        value: JSON.parse(JSON.stringify(ov.value)),
+                    });
+                }
+            }
+            serverTrashStore.delete(body.tokenId);
+            return okJson({
+                ok: true,
+                kind: 'theme',
+                restored: {
+                    repoRecords: entry.records.map((rec) => ({ kind: 'theme', bucket: 'themes', name: rec.name })),
+                },
+                settingsDelta: { operations },
+            });
+        }
+
+        if (url === '/api/trash/commit') {
+            const existed = serverTrashStore.delete(body.tokenId);
+            return okJson({ ok: true, alreadyPurged: !existed });
+        }
+
+        throw new Error(`Unexpected fetch URL: ${url}`);
     });
 
     if (initialActive) {
@@ -212,7 +345,9 @@ function createHarness({
         powerUser,
         fetchFn,
         getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
-        persistTheme,
+        flushPendingSettingsSave,
+        reconcileServerSettingsDelta,
+        invalidateThemeReads: jest.fn(),
         readCssDraft: (key) => cssDrafts.get(key) ?? null,
         writeCssDraft: (key, draft) => cssDrafts.set(key, draft),
         clearCssDraft: (key) => cssDrafts.delete(key),
@@ -235,9 +370,11 @@ function createHarness({
         themeManager,
         powerUser,
         serverUserStore,
+        serverTrashStore,
         cssDrafts,
         fetchFn,
-        persistTheme,
+        flushPendingSettingsSave,
+        reconcileServerSettingsDelta,
         applyTheme,
         resetToNoTheme,
         renderSelect,
@@ -248,7 +385,7 @@ function createHarness({
     };
 }
 
-describe('Theme lifecycle: list, delete, collision migration, bulk delete, and undo', () => {
+describe('Theme lifecycle: list, atomic delete-batch, collision migration, and trash undo', () => {
     beforeEach(() => {
         __resetThemePalettesForTests();
         __resetThemeAppearanceForTests();
@@ -294,7 +431,7 @@ describe('Theme lifecycle: list, delete, collision migration, bulk delete, and u
         });
     });
 
-    test('deleteUserTheme removes an unused user theme without switching or reapplying the active theme', async () => {
+    test('deleteUserTheme deletes non-undoably via /api/themes/delete-batch with idempotency header and without switching active theme', async () => {
         const h = createHarness({
             builtinDocs: [{ ...LENS_THEME, name: 'Lens' }],
             userDocs: [
@@ -325,6 +462,14 @@ describe('Theme lifecycle: list, delete, collision migration, bulk delete, and u
             activeTheme: { name: 'ActiveUser', source: 'user', builtin: false, key: 'ActiveUser', active: true },
             fallbackError: null,
         });
+        expect(h.flushPendingSettingsSave).toHaveBeenCalled();
+        expect(h.reconcileServerSettingsDelta).toHaveBeenCalled();
+        const [url, init] = h.fetchFn.mock.calls[0];
+        expect(url).toBe('/api/themes/delete-batch');
+        expect(init.headers['X-Idempotency-Key']).toBeTruthy();
+        expect(JSON.parse(init.body)).toEqual({ names: ['UnusedOne'], undoable: false });
+        expect(h.serverTrashStore.size).toBe(0);
+
         expect(h.applyTheme).not.toHaveBeenCalled();
         expect(h.resetToNoTheme).not.toHaveBeenCalled();
         expect(h.powerUser.theme).toBe('ActiveUser');
@@ -339,7 +484,6 @@ describe('Theme lifecycle: list, delete, collision migration, bulk delete, and u
             ActiveUser: 'night',
         });
         expect(h.renderSelect).toHaveBeenCalledWith('ActiveUser', 'user');
-        expect(h.saveSettings).toHaveBeenCalledTimes(1);
     });
 
     test('deleting a user theme that collides with the active built-in theme migrates overrides and rebinds palette & appearance keys without reapplying', async () => {
@@ -380,7 +524,6 @@ describe('Theme lifecycle: list, delete, collision migration, bulk delete, and u
             Lens: 'mist',
         });
 
-        // Subsequent palette clicks and appearance resets must write to the migrated key 'Lens', not stale 'builtin:Lens'.
         const inkBtn = document.querySelector('#theme-palette-strip button[data-mode="ink"]');
         expect(inkBtn).not.toBeNull();
         inkBtn.click();
@@ -439,7 +582,7 @@ describe('Theme lifecycle: list, delete, collision migration, bulk delete, and u
         expect(JSON.parse(localStorage.getItem(THEME_PALETTES_STORAGE_KEY)).Harbor).toBe('dusk');
     });
 
-    test('deleteUserThemes deletes multiple themes with at most one fallback switch and preserves partial failures', async () => {
+    test('deleteUserThemes sends one batch request with at most one fallback switch and preserves partial failures', async () => {
         const h = createHarness({
             builtinDocs: [{ ...LENS_THEME, name: 'Lens' }],
             userDocs: [
@@ -453,9 +596,10 @@ describe('Theme lifecycle: list, delete, collision migration, bulk delete, and u
 
         const batch = await h.lifecycle.deleteUserThemes(['Alpha', 'Beta', 'Gamma']);
 
-        expect(batch.removed.map((item) => item.name)).toEqual(['Alpha', 'Gamma']);
+        expect(batch.removed).toEqual(['Alpha', 'Gamma']);
         expect(batch.failed.map((item) => item.name)).toEqual(['Beta']);
-        // Only one fallback switch after the whole batch, landing on surviving Beta (sorted first before Lens).
+        expect(typeof batch.undoToken).toBe('string');
+        expect(batch.wasActiveName).toBe('Alpha');
         expect(h.applyTheme).toHaveBeenCalledTimes(1);
         expect(h.applyTheme).toHaveBeenCalledWith('Beta', { source: 'user' });
         expect(h.themeManager.hasUserTheme('Alpha')).toBe(false);
@@ -463,7 +607,7 @@ describe('Theme lifecycle: list, delete, collision migration, bulk delete, and u
         expect(h.themeManager.hasUserTheme('Beta')).toBe(true);
     });
 
-    test('restoreDeletedThemeSnapshots restores unused themes without switching active theme and restores active theme when it was deleted', async () => {
+    test('restoreDeletedThemes restores unused themes via /api/trash/restore without switching active theme and re-applies active theme when it was deleted', async () => {
         const h = createHarness({
             builtinDocs: [{ ...LENS_THEME, name: 'Lens' }],
             userDocs: [
@@ -486,7 +630,11 @@ describe('Theme lifecycle: list, delete, collision migration, bulk delete, and u
         const batch = await h.lifecycle.deleteUserThemes(['SpareA', 'SpareB']);
         expect(h.applyTheme).not.toHaveBeenCalled();
 
-        await h.lifecycle.restoreDeletedThemeSnapshots(batch.removed);
+        await h.lifecycle.restoreDeletedThemes(batch.undoToken, {
+            deletedNames: batch.removed,
+            wasActiveName: batch.wasActiveName,
+            localExtrasByName: batch.localExtrasByName,
+        });
 
         expect(h.applyTheme).not.toHaveBeenCalled();
         expect(h.powerUser.theme).toBe('ActiveUser');
@@ -496,18 +644,23 @@ describe('Theme lifecycle: list, delete, collision migration, bulk delete, and u
         expect(h.cssDrafts.get('SpareA')?.draftCss).toBe('/* unsaved a */');
         expect(JSON.parse(localStorage.getItem(THEME_PALETTES_STORAGE_KEY)).SpareA).toBe('mist');
 
-        // Now delete the active user theme and undo: active theme should be re-applied.
+        // Delete active user theme and undo: active theme should be re-applied.
         const activeBatch = await h.lifecycle.deleteUserThemes(['ActiveUser']);
+        expect(activeBatch.wasActiveName).toBe('ActiveUser');
         expect(h.powerUser.theme).not.toBe('ActiveUser');
         h.applyTheme.mockClear();
 
-        await h.lifecycle.restoreDeletedThemeSnapshots(activeBatch.removed);
+        await h.lifecycle.restoreDeletedThemes(activeBatch.undoToken, {
+            deletedNames: activeBatch.removed,
+            wasActiveName: activeBatch.wasActiveName,
+            localExtrasByName: activeBatch.localExtrasByName,
+        });
         expect(h.applyTheme).toHaveBeenCalledTimes(1);
         expect(h.applyTheme).toHaveBeenCalledWith('ActiveUser', { source: 'user' });
         expect(h.powerUser.theme).toBe('ActiveUser');
     });
 
-    test('restoring a colliding user theme migrates active built-in theme overrides and keys back to builtin:<name>', async () => {
+    test('restoring a colliding user theme migrates active built-in theme overrides and keys back to builtin:<name> cleanly', async () => {
         const h = createHarness({
             builtinDocs: [{ ...LENS_THEME, name: 'Lens' }],
             userDocs: [{ name: 'Lens', custom_css: '/* user lens */' }],
@@ -528,7 +681,11 @@ describe('Theme lifecycle: list, delete, collision migration, bulk delete, and u
             Lens: { palette: 'mist', ui_font: { preset: 'sys-serif' } },
         });
 
-        await h.lifecycle.restoreDeletedThemeSnapshots(batch.removed);
+        await h.lifecycle.restoreDeletedThemes(batch.undoToken, {
+            deletedNames: batch.removed,
+            wasActiveName: batch.wasActiveName,
+            localExtrasByName: batch.localExtrasByName,
+        });
 
         expect(h.applyTheme).not.toHaveBeenCalled();
         expect(h.powerUser.theme).toBe('Lens');
@@ -542,11 +699,32 @@ describe('Theme lifecycle: list, delete, collision migration, bulk delete, and u
             'builtin:Lens': 'mist',
         });
 
-        // Clicking a palette button on the still-active built-in Lens now writes back to 'builtin:Lens'.
         const inkBtn = document.querySelector('#theme-palette-strip button[data-mode="ink"]');
         inkBtn.click();
         expect(h.powerUser.theme_overrides['builtin:Lens'].palette).toBe('ink');
         expect(h.powerUser.theme_overrides.Lens).toEqual({ ui_font: { preset: 'sys-mono' } });
+    });
+
+    test('restoreDeletedThemes surfaces 409 restore_collision and 404 expired trash errors, and commitDeletedThemes purges trash token', async () => {
+        const h = createHarness({
+            userDocs: [{ name: 'Harbor', custom_css: '/* h */' }],
+        });
+
+        const batch = await h.lifecycle.deleteUserThemes(['Harbor']);
+        expect(h.serverTrashStore.has(batch.undoToken)).toBe(true);
+
+        // Recreate target before undo -> 409 restore_collision
+        h.serverUserStore.set('Harbor', { name: 'Harbor', custom_css: '/* recreated */' });
+        await expect(h.lifecycle.restoreDeletedThemes(batch.undoToken, {
+            deletedNames: batch.removed,
+        })).rejects.toMatchObject({ status: 409, code: 'restore_collision' });
+
+        // Commit purges token, subsequent restore fails with 404 trash_not_found
+        await h.lifecycle.commitDeletedThemes(batch.undoToken);
+        expect(h.serverTrashStore.has(batch.undoToken)).toBe(false);
+        await expect(h.lifecycle.restoreDeletedThemes(batch.undoToken, {
+            deletedNames: batch.removed,
+        })).rejects.toMatchObject({ status: 404, code: 'trash_not_found' });
     });
 
     test('deleting the only remaining theme resets active state and captures fallback errors without hiding deletion', async () => {

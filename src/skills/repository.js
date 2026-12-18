@@ -1,8 +1,9 @@
 import { promises as fs } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseSkillFrontmatter } from './frontmatter-parser.js';
-import { encodeScopePath, scopeLabel } from './scope.js';
+import { encodeScopePath, isValidScope, scopeLabel } from './scope.js';
+import { isPathUnderParent } from '../util.js';
 
 const SKILL_MD = 'SKILL.md';
 
@@ -765,5 +766,38 @@ export function createSkillRepository(dataRoot) {
         deleteScope,
         renameScope,
         copyScope,
+    };
+}
+
+export function resolveUserSkillScopeDir(userRoot, scope) {
+    if (typeof userRoot !== 'string' || !userRoot.trim() || !isValidScope(scope)) {
+        return null;
+    }
+    const skillsRoot = resolve(userRoot, 'skills');
+    const dir = resolve(skillsRoot, encodeScopePath(scope));
+    if (dir === skillsRoot || !isPathUnderParent(skillsRoot, dir)) {
+        return null;
+    }
+    return dir;
+}
+
+export async function inspectUserSkillScope(userRoot, scope) {
+    const dir = resolveUserSkillScopeDir(userRoot, scope);
+    if (!dir) {
+        return { dir: null, exists: false, skillsRepo: null };
+    }
+    let exists = false;
+    try {
+        await fs.access(dir);
+        exists = true;
+    } catch (e) {
+        if (e.code !== 'ENOENT') {
+            throw e;
+        }
+    }
+    return {
+        dir,
+        exists,
+        skillsRepo: createSkillRepository(userRoot),
     };
 }

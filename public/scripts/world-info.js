@@ -1,7 +1,10 @@
 import { Fuse } from '../lib.js';
 
-import { saveSettingsDebounced as scheduleSettingsSaveDebounced, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, name1, buildObjectPatchOperationsAsync, requestAsyncDiffForNextSettingsSave, getCharacterName, getOneCharacter, select_selected_character } from '../script.js';
+import { saveSettingsDebounced as scheduleSettingsSaveDebounced, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, name1, buildObjectPatchOperationsAsync, requestAsyncDiffForNextSettingsSave, getCharacterName, getOneCharacter, select_selected_character, flushPendingSettingsSave, reconcileServerSettingsDelta } from '../script.js';
 import { readWorldInfoDocument } from './named-resource-read.js';
+import { invalidateResourceReadsByPrefix } from './resource-read.js';
+import { createIdempotencyHeaders } from './lib/idempotency.js';
+import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import { areLookupNamesEqual, download, debounce, findCanonicalIndexInList, findCanonicalNameInList, initScrollHeight, resetScrollHeight, parseJsonFile, extractDataFromPng, getFileBuffer, getCharaFilename, PAGINATION_TEMPLATE, navigation_option, waitUntilCondition, isTrueBoolean, setValueByPath, flashHighlight, select2ModifyOptions, getSelect2OptionId, dynamicSelect2DataViaAjax, highlightRegex, select2ChoiceClickSubscribe, isFalseBoolean, getSanitizedFilename, checkOverwriteExistingData, getStringHash, parseStringArray, cancelDebounce, findChar, onlyUnique, equalsIgnoreCaseAndAccents, uuidv4, normalizeArray, getUniqueName, logSlashCommandWarn, addLongPressEvent, escapeHtml, setInfoBlock, clearInfoBlock } from './utils.js';
 import { extension_settings, getContext, writeExtensionField } from './extensions.js';
 import { NOTE_MODULE_NAME, metadata_keys, shouldWIAddPrompt } from './authors-note.js';
@@ -4969,15 +4972,7 @@ async function deleteWorldInfoSelection(names) {
         return false;
     }
 
-    for (const name of normalizedNames) {
-        selectedWorldInfoManagerNames.delete(name);
-        const deleted = await deleteWorldInfo(name);
-        if (!deleted) {
-            toastr.error(t`Failed to delete '${name}'.`);
-        }
-    }
-
-    return true;
+    return await deleteWorldInfoWithUndo(normalizedNames);
 }
 
 function buildWorldInfoManagerItem(item) {
@@ -5086,8 +5081,7 @@ function buildWorldInfoManagerItem(item) {
             return;
         }
 
-        selectedWorldInfoManagerNames.delete(item.name);
-        await deleteWorldInfo(item.name);
+        await deleteWorldInfoWithUndo(item.name);
         renderWorldInfoManager();
     });
 
@@ -8161,6 +8155,23 @@ export async function saveWorldInfo(name, data, immediately = false, options = {
     return worldInfoPersistence.saveWorldInfo(name, data, immediately, options);
 }
 
+function notifyWorldInfoTrashRestoreError(error) {
+    if (error?.status === 409 || error?.code === 'restore_collision') {
+        const conflictName = String(error?.conflicts?.[0]?.target || error?.conflicts?.[0]?.name || '');
+        toastr.error(
+            conflictName
+                ? t`Cannot undo deletion because ${conflictName} already exists.`
+                : t`Cannot undo deletion because a target with the same name already exists.`,
+        );
+    } else if (error?.status === 404 || error?.code === 'trash_not_found') {
+        toastr.error(t`Undo window expired or deleted data is no longer available.`);
+    } else if (error?.status === 503 || error?.code === 'storage_read_only') {
+        toastr.error(t`Storage is currently read-only.`);
+    } else {
+        toastr.error(t`Failed to restore World/Lorebook.`);
+    }
+}
+
 async function renameWorldInfo(name, data) {
     const oldName = name;
     const newName = await Popup.show.input('Rename World Info', 'Enter a new name:', oldName);
@@ -8174,149 +8185,168 @@ async function renameWorldInfo(name, data) {
         return;
     }
 
-    const entryPreviouslySelected = selected_world_info.findIndex((e) => e === oldName);
-    const retargetPersonaLore = power_user.persona_description_lorebook === oldName;
-
-    await saveWorldInfo(newName, data, true);
-    await deleteWorldInfo(oldName);
-
-    await updateWorldInfoLinks(oldName, newName, { retargetPersonaLore });
-
-    if (Array.isArray(world_info.pinnedWorlds)) {
-        world_info.pinnedWorlds = world_info.pinnedWorlds.map((entry) => areLookupNamesEqual(entry, oldName) ? newName : entry);
-        saveSettingsDebounced();
-    }
-
-    if (entryPreviouslySelected !== -1) {
-        const wiElement = getWIElement(newName);
-        wiElement.prop('selected', true);
-        $('#world_info').trigger('change');
-    }
-
-    const selectedIndex = world_names.indexOf(newName);
-    if (selectedIndex !== -1) {
-        $('#world_editor_select').val(selectedIndex).trigger('change');
-    }
-}
-
-/**
- * Retargets all character lore links from an old world info name to a new one, with an optional confirmation for primary lorebook links
- * @param {string} oldName Previous WI file name
- * @param {string} newName New WI file name
- * @param {{ retargetPersonaLore?: boolean }} [options] Additional relink options
- * @returns {Promise<void>}
- */
-async function updateWorldInfoLinks(oldName, newName, { retargetPersonaLore } = {}) {
-    const existingCharLores = world_info.charLore?.filter((e) => e.extraBooks.includes(oldName));
-    if (existingCharLores && existingCharLores.length > 0) {
-        existingCharLores.forEach((charLore) => {
-            const tempCharLore = charLore.extraBooks.filter((e) => e !== oldName);
-            tempCharLore.push(newName);
-            charLore.extraBooks = tempCharLore;
-        });
-        saveSettingsDebounced();
-    }
-
-    // Update link for active persona
-    if (retargetPersonaLore) {
-        power_user.persona_description_lorebook = newName;
-        const object = getOrCreatePersonaDescriptor();
-        object.lorebook = newName;
-        setPersonaDescription();
-        saveSettingsDebounced();
-    }
-
-    // Update links for other personas
-    Object.keys(power_user.personas).forEach((persona) => {
-        if (user_avatar === persona) {
-            return;
-        }
-        const descriptor = power_user.persona_descriptions[persona];
-        if (!descriptor) {
-            return;
-        }
-        if (descriptor.lorebook === oldName) {
-            descriptor.lorebook = newName;
-            saveSettingsDebounced();
-        }
-    });
-
-    // update the world info key to the new name if it's still set to the old one
-    if (chat_metadata[METADATA_KEY] === oldName) {
-        chat_metadata[METADATA_KEY] = newName;
-        await saveMetadata();
-    }
-
-    // find all characters using the old lorebook name as their primary world
     const linkedChIDs = [];
     characters.forEach((character, chid) => {
-        if (character.data?.extensions?.world === oldName) {
+        if (areLookupNamesEqual(character?.data?.extensions?.world, oldName)) {
             linkedChIDs.push(chid);
         }
     });
 
-    if (!linkedChIDs.length) {
+    let updateBoundCharacters = true;
+    if (linkedChIDs.length > 0) {
+        updateBoundCharacters = await Popup.show.confirm(
+            t`Rename World/Lorebook`,
+            `<p>${t`Would you like to update primary lorebook links for ${linkedChIDs.length} character(s) as well?`}</p>`,
+        ) == POPUP_RESULT.AFFIRMATIVE;
+    }
+
+    const entryPreviouslySelected = selected_world_info.findIndex((e) => areLookupNamesEqual(e, oldName));
+
+    if (data && typeof data === 'object') {
+        await saveWorldInfo(oldName, data, true);
+    }
+
+    const chatFile = getCurrentChatId();
+    const currentGroupId = getContext()?.groupId;
+    let activeChat = null;
+    if (chatFile) {
+        if (currentGroupId) {
+            activeChat = { isGroup: true, groupId: currentGroupId, chatFile };
+        } else if (this_chid !== undefined && characters[this_chid]?.avatar) {
+            activeChat = { isGroup: false, avatarUrl: characters[this_chid].avatar, chatFile };
+        }
+    }
+
+    const headers = createIdempotencyHeaders(getRequestHeaders());
+    await flushPendingSettingsSave();
+
+    const response = await fetch('/api/worldinfo/rename', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+            oldName,
+            newName,
+            updateBoundCharacters,
+            ...(activeChat ? { activeChat } : {}),
+        }),
+        cache: 'no-cache',
+    });
+
+    if (!response.ok) {
+        const errPayload = await response.json().catch(() => null);
+        if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+            toastr.error(t`Storage is currently read-only.`);
+        } else if (response.status === 409 || errPayload?.code === 'rename_target_exists') {
+            toastr.error(t`A World/Lorebook with that name already exists.`);
+        } else {
+            toastr.error(t`Failed to rename World/Lorebook.`);
+        }
         return;
     }
 
-    // Trigger the confirmation popup
-    const updatePastLinksConfirm = await Popup.show.confirm(
-        t`World/Lorebook renamed!`,
-        `<p>${t`Auxiliary Lorebook links have been updated. Would you like to update primary lorebook links for ${linkedChIDs.length} character(s) as well?`}</p>`,
-    ) == POPUP_RESULT.AFFIRMATIVE;
+    const result = await response.json();
+    const canonicalNewName = result.newName || newName;
+    const canonicalOldName = result.oldName || oldName;
 
-    if (updatePastLinksConfirm) {
+    worldInfoPersistence.recordWorldInfoDeleted(canonicalOldName);
+    invalidateResourceReadsByPrefix('/api/worldinfo/');
+    if (data && typeof data === 'object') {
+        worldInfoPersistence.cacheWorldInfoData(canonicalNewName, data, { invalidateSearch: true });
+    }
+    reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
+    await updateWorldInfoList();
+
+    if (Array.isArray(result.updatedAvatars) && result.updatedAvatars.length > 0) {
         let activeCharacterUpdated = false;
-
-        for (const chid of linkedChIDs) {
-            const character = characters[chid];
-
+        for (const avatar of result.updatedAvatars) {
             try {
-                // /merge-attributes API call to update the file on the backend silently
-                const response = await fetch('/api/characters/merge-attributes', {
-                    method: 'POST',
-                    headers: getRequestHeaders(),
-                    body: JSON.stringify({
-                        avatar: character.avatar,
-                        data: {
-                            extensions: {
-                                world: newName,
-                            },
-                        },
-                    }),
-                });
-
-                if (!response.ok) {
-                    throw new Error(`Merge API returned ${response.status}`);
-                }
-
-                // used to update the data in the browser's memory
-                // (lorebook-link update only — keep the live chat pointer:
-                // the merge never touches chat, so restoring the card's
-                // persisted value could clobber an unpersisted one).
-                await getOneCharacter(character.avatar, { preserveChat: true });
-
-                // Flag if the currently open character was affected
-                if (String(chid) === String(this_chid)) {
+                await getOneCharacter(avatar, { preserveChat: true });
+                if (this_chid !== undefined && characters[this_chid]?.avatar === avatar) {
                     activeCharacterUpdated = true;
                 }
-
-                const characterName = getCharacterName(character);
-                toastr.success(`Successfully updated link for ${characterName}.`, '', { escapeHtml: true });
             } catch (e) {
-                const characterName = getCharacterName(character);
-                toastr.error(`Failed to update link for ${characterName}.`, '', { escapeHtml: true });
-                console.error(`Backend update for character ${characterName} failed:`, e);
+                console.error(`Failed to refresh character ${avatar} after world rename:`, e);
             }
         }
-
-        // update the UI fields
-        // only required if the currently selected character was changed
         if (activeCharacterUpdated) {
             select_selected_character(this_chid, { switchMenu: false });
             setWorldInfoButtonClass(this_chid, true);
         }
     }
+
+    // Reconcile unpersisted local-only mutations (e.g. direct RAM updates made before save).
+    let localChatMetadataChanged = false;
+    const currentChatWorld = chat_metadata[METADATA_KEY];
+    if (typeof currentChatWorld === 'string' && areLookupNamesEqual(currentChatWorld, canonicalOldName)) {
+        chat_metadata[METADATA_KEY] = canonicalNewName;
+        localChatMetadataChanged = true;
+    } else if (Array.isArray(currentChatWorld) && currentChatWorld.some((item) => areLookupNamesEqual(item, canonicalOldName))) {
+        chat_metadata[METADATA_KEY] = [...new Set(currentChatWorld.map((item) => (areLookupNamesEqual(item, canonicalOldName) ? canonicalNewName : item)))];
+        localChatMetadataChanged = true;
+    }
+    if (localChatMetadataChanged && !result.updatedActiveChat) {
+        await saveMetadata();
+    }
+
+    let localSettingsMutated = false;
+    if (Array.isArray(world_info.charLore)) {
+        for (const charLore of world_info.charLore) {
+            if (Array.isArray(charLore?.extraBooks) && charLore.extraBooks.some((entry) => areLookupNamesEqual(entry, canonicalOldName))) {
+                charLore.extraBooks = [...new Set(charLore.extraBooks.map((entry) => (areLookupNamesEqual(entry, canonicalOldName) ? canonicalNewName : entry)))];
+                localSettingsMutated = true;
+            }
+        }
+    }
+    if (Array.isArray(world_info.pinnedWorlds) && world_info.pinnedWorlds.some((entry) => areLookupNamesEqual(entry, canonicalOldName))) {
+        world_info.pinnedWorlds = [...new Set(world_info.pinnedWorlds.map((entry) => (areLookupNamesEqual(entry, canonicalOldName) ? canonicalNewName : entry)))];
+        localSettingsMutated = true;
+    }
+    if (selected_world_info.some((entry) => areLookupNamesEqual(entry, canonicalOldName))) {
+        const nextSelected = [...new Set(selected_world_info.map((entry) => (areLookupNamesEqual(entry, canonicalOldName) ? canonicalNewName : entry)))];
+        selected_world_info.splice(0, selected_world_info.length, ...nextSelected);
+        localSettingsMutated = true;
+    }
+    if (areLookupNamesEqual(power_user.persona_description_lorebook, canonicalOldName)) {
+        power_user.persona_description_lorebook = canonicalNewName;
+        if (power_user.personas?.[user_avatar]) {
+            const object = getOrCreatePersonaDescriptor();
+            object.lorebook = canonicalNewName;
+        }
+        setPersonaDescription();
+        localSettingsMutated = true;
+    }
+    if (power_user.persona_descriptions && typeof power_user.persona_descriptions === 'object') {
+        for (const [persona, descriptor] of Object.entries(power_user.persona_descriptions)) {
+            if (descriptor && areLookupNamesEqual(descriptor.lorebook, canonicalOldName)) {
+                descriptor.lorebook = canonicalNewName;
+                if (persona === user_avatar) {
+                    setPersonaDescription();
+                }
+                localSettingsMutated = true;
+            }
+        }
+    }
+    if (localSettingsMutated) {
+        requestAsyncDiffForNextSettingsSave();
+        saveSettingsDebounced();
+    }
+
+    syncGlobalWorldInfoSettingsState();
+    syncGlobalWorldInfoSelectionUi();
+
+    if (entryPreviouslySelected !== -1) {
+        const wiElement = getWIElement(canonicalNewName);
+        wiElement.prop('selected', true);
+        $('#world_info').trigger('change');
+    }
+
+    const selectedIndex = world_names.indexOf(canonicalNewName);
+    if (selectedIndex !== -1) {
+        $('#world_editor_select').val(selectedIndex).trigger('change');
+    }
+
+    await eventSource.emit(event_types.WORLDINFO_SETTINGS_UPDATED);
+    renderWorldInfoManager();
 }
 
 /**
@@ -8385,8 +8415,8 @@ export async function deleteWorldInfo(worldInfoName, { expectedVersion, onlyIfUn
 }
 
 /**
- * Deletes one or more World/Lorebooks and offers a single undo that restores
- * all of them.
+ * Deletes one or more World/Lorebooks atomically via `POST /api/worldinfo/delete-batch`
+ * and offers a server-trash undo toast.
  * @param {string|string[]} worldInfoName One name, or several
  * @returns {Promise<boolean>} Whether anything was deleted
  */
@@ -8397,119 +8427,124 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
         return false;
     }
 
-    /** @type {Map<string, any>} */
-    const worldDataByNames = new Map();
-    /** @type {string[]} */
-    const unreadableNames = [];
-    for (const name of resolvedNames) {
-        const worldData = structuredClone(await loadWorldInfo(name));
-        if (worldData) {
-            worldDataByNames.set(name, worldData);
-        } else {
-            unreadableNames.push(name);
-        }
-    }
+    const prevEditorName = getSelectedWorldEditorName();
+    const prevCharacterWorld = String($('#character_world').val() || '');
 
-    // A book whose contents cannot be read has nothing to restore from, so
-    // deleting it would make the undo a lie. Report it and leave it alone.
-    if (unreadableNames.length) {
-        toastr.warning(unreadableNames.join(', '), t`Some World/Lorebooks could not be read and were not deleted`);
-        resolvedNames.splice(0, resolvedNames.length, ...resolvedNames.filter((name) => worldDataByNames.has(name)));
-    }
-    if (!resolvedNames.length) {
+    worldInfoPersistence.invalidateWorldInfoRequestCache(resolvedNames);
+    const headers = createIdempotencyHeaders(getRequestHeaders());
+    await flushPendingSettingsSave();
+
+    const response = await fetch('/api/worldinfo/delete-batch', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ names: resolvedNames, undoable: true }),
+        cache: 'no-cache',
+    });
+
+    if (!response.ok) {
+        const errPayload = await response.json().catch(() => null);
+        if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+            toastr.error(t`Storage is currently read-only.`);
+        } else {
+            toastr.error(t`Failed to delete World/Lorebook.`);
+        }
         return false;
     }
 
-    const isLookupNameInBatch = (candidate) => resolvedNames.some((name) => areLookupNamesEqual(candidate, name));
-
-    const worldEditorName = getSelectedWorldEditorName();
-    const snapshot = {
-        worldDataByNames,
-        selectedWorldInfo: structuredClone(selected_world_info),
-        charLore: world_info.charLore ? structuredClone(world_info.charLore) : null,
-        characterWorld: String($('#character_world').val() || ''),
-        personaLorebook: String(power_user.persona_description_lorebook || ''),
-        worldEditorName,
-    };
-
-    if (world_info.charLore) {
-        for (let index = world_info.charLore.length - 1; index >= 0; index--) {
-            const charLore = world_info.charLore[index];
-            if (charLore.extraBooks?.some((entry) => isLookupNameInBatch(entry))) {
-                const nextExtraBooks = charLore.extraBooks.filter((entry) => !isLookupNameInBatch(entry));
-                if (nextExtraBooks.length === 0) {
-                    world_info.charLore.splice(index, 1);
-                } else {
-                    charLore.extraBooks = nextExtraBooks;
-                }
-            }
-        }
-
-        saveSettingsDebounced();
+    const result = await response.json();
+    const failedItems = Array.isArray(result.failed) ? result.failed : [];
+    const unreadableNames = failedItems
+        .filter((item) => item?.code === 'invalid_resource')
+        .map((item) => item.name)
+        .filter(Boolean);
+    if (unreadableNames.length) {
+        toastr.warning(unreadableNames.join(', '), t`Some World/Lorebooks could not be read and were not deleted`);
     }
 
-    const deletedNames = [];
-    for (const name of resolvedNames) {
-        const deleted = await deleteWorldInfo(name);
-        if (deleted) {
-            deletedNames.push(name);
-        }
-    }
-
+    const deletedNames = Array.isArray(result.deleted) ? result.deleted : [];
     if (!deletedNames.length) {
         return false;
     }
 
+    for (const deletedName of deletedNames) {
+        worldInfoPersistence.recordWorldInfoDeleted(deletedName);
+        selectedWorldInfoManagerNames.delete(deletedName);
+    }
+    invalidateResourceReadsByPrefix('/api/worldinfo/');
+    reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
+
+    const isLookupNameInBatch = (candidate) => deletedNames.some((name) => areLookupNamesEqual(candidate, name));
+    const editorIndexBefore = getWorldEditorSelectedIndex();
+    const editorNameBefore = editorIndexBefore !== -1 ? world_names[editorIndexBefore] : '';
+    await updateWorldInfoList();
+    const editorIndexAfter = getWorldEditorSelectedIndex();
+    const editorNameAfter = editorIndexAfter !== -1 ? world_names[editorIndexAfter] : '';
+    if (editorNameBefore !== editorNameAfter) {
+        $('#world_editor_select').trigger('change');
+    }
+
+    if (isLookupNameInBatch($('#character_world').val())) {
+        $('#character_world').val('').trigger('change');
+        setWorldInfoButtonClass(undefined, false);
+        if (menu_type != 'create') {
+            saveCharacterDebounced();
+        }
+    }
+
+    $('#persona_lore_button').toggleClass('world_set', Boolean(power_user.persona_description_lorebook));
+    syncGlobalWorldInfoSettingsState();
+    syncGlobalWorldInfoSelectionUi();
+    await eventSource.emit(event_types.WORLDINFO_SETTINGS_UPDATED);
+    renderWorldInfoManager();
+
     const toastMessage = deletedNames.length > 1 ? t`World/Lorebooks deleted.` : t`World/Lorebook deleted.`;
+    const undoToken = typeof result.undoToken === 'string' && result.undoToken ? result.undoToken : null;
+
+    if (!undoToken) {
+        toastr.success(toastMessage);
+        return true;
+    }
 
     showUndoToast({
         message: toastMessage,
         onUndo: async () => {
             try {
-                for (const name of deletedNames) {
-                    await saveWorldInfo(name, structuredClone(snapshot.worldDataByNames.get(name)), true);
-                }
+                await flushPendingSettingsSave();
+                const restoreResult = await restoreTrashToken(undoToken, { getRequestHeaders });
+                reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
+                invalidateResourceReadsByPrefix('/api/worldinfo/');
                 await updateWorldInfoList();
 
-                if (snapshot.charLore) {
-                    world_info.charLore = structuredClone(snapshot.charLore);
-                }
-
-                const restoredSelectedWorlds = snapshot.selectedWorldInfo.filter(name => world_names.includes(name));
-                selected_world_info.splice(0, selected_world_info.length, ...restoredSelectedWorlds);
                 syncGlobalWorldInfoSettingsState();
                 syncGlobalWorldInfoSelectionUi();
+                $('#persona_lore_button').toggleClass('world_set', Boolean(power_user.persona_description_lorebook));
                 await eventSource.emit(event_types.WORLDINFO_SETTINGS_UPDATED);
 
-                if (isLookupNameInBatch(snapshot.characterWorld)) {
-                    $('#character_world').val(snapshot.characterWorld).trigger('change');
+                if (prevCharacterWorld && isLookupNameInBatch(prevCharacterWorld)) {
+                    $('#character_world').val(prevCharacterWorld).trigger('change');
                     setWorldInfoButtonClass(undefined, true);
                     if (menu_type != 'create') {
                         saveCharacterDebounced();
                     }
                 }
 
-                if (isLookupNameInBatch(snapshot.personaLorebook)) {
-                    power_user.persona_description_lorebook = snapshot.personaLorebook;
-                    if (power_user.personas[user_avatar]) {
-                        const object = getOrCreatePersonaDescriptor();
-                        object.lorebook = snapshot.personaLorebook;
-                    }
-                    $('#persona_lore_button').toggleClass('world_set', true);
-                }
-
-                requestAsyncDiffForNextSettingsSave();
-                saveSettingsDebounced();
-
-                if (isLookupNameInBatch(snapshot.worldEditorName)) {
-                    const restoredIndex = resolveWorldInfoIndex(snapshot.worldEditorName);
+                if (prevEditorName && isLookupNameInBatch(prevEditorName)) {
+                    const restoredIndex = resolveWorldInfoIndex(prevEditorName);
                     if (restoredIndex !== -1) {
                         $('#world_editor_select').val(restoredIndex).trigger('change');
                     }
                 }
+                renderWorldInfoManager();
             } catch (error) {
                 console.error('Failed to restore deleted world info', error);
-                toastr.error(t`Failed to restore World/Lorebook.`);
+                notifyWorldInfoTrashRestoreError(error);
+            }
+        },
+        onCommit: async () => {
+            try {
+                await commitTrashToken(undoToken, { getRequestHeaders });
+            } catch (error) {
+                console.warn('Failed to commit world info trash token', error);
             }
         },
     });

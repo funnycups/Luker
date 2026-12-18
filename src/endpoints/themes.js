@@ -1,7 +1,10 @@
 import express from 'express';
 import { ConflictError, InvalidArgumentError, NotFoundError, StorageReadOnlyError } from '../storage/errors.js';
-import { getNamedDocRepo } from '../storage/index.js';
+import { getNamedDocRepo, getSettingsRepo } from '../storage/index.js';
 import { assertSafeRepoName } from '../storage/name-validation.js';
+import { assertWritable } from '../storage/read-only-mode.js';
+import { rollbackStagedTrashEntry, stageTrashEntry } from '../trash/service.js';
+import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
 import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.js';
 import {
     getBuiltinTheme,
@@ -289,6 +292,212 @@ router.post('/delete', async (request, response, next) => {
             return next(err);
         }
         console.error('Error deleting theme:', err);
+        return response.sendStatus(500);
+    }
+});
+
+function isPlainRecord(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function cloneJsonRecord(value) {
+    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function encodeJsonPointerSegment(segment) {
+    return String(segment).replace(/~/g, '~0').replace(/\//g, '~1');
+}
+
+function assertSafeThemeLookupName(raw) {
+    if (typeof raw !== 'string') {
+        throw new InvalidArgumentError('Each theme name must be a non-empty string.');
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === '.' || trimmed === '..' || /[/\\\x00]/.test(trimmed)) {
+        throw new InvalidArgumentError('Invalid theme name.');
+    }
+    return trimmed;
+}
+
+router.post('/delete-batch', async (request, response) => {
+    try {
+        assertWritable();
+        const body = request.body;
+        if (!isPlainRecord(body)) {
+            return response.status(400).send({ error: 'Request body must be a JSON object.' });
+        }
+        if (body.source === 'builtin') {
+            return response.status(403).send({
+                error: 'Built-in themes are read-only and cannot be deleted.',
+                code: 'builtin_theme_readonly',
+            });
+        }
+        if (!Array.isArray(body.names)) {
+            return response.status(400).send({ error: 'names must be an array.' });
+        }
+        const undoable = body.undoable === undefined ? true : body.undoable;
+        if (typeof undoable !== 'boolean') {
+            return response.status(400).send({ error: 'undoable must be a boolean.' });
+        }
+
+        const requestedNames = [];
+        const seen = new Set();
+        for (const raw of body.names) {
+            const safe = assertSafeThemeLookupName(raw);
+            if (!seen.has(safe)) {
+                seen.add(safe);
+                requestedNames.push(safe);
+            }
+        }
+        if (requestedNames.length === 0) {
+            return response.status(400).send({ error: 'names must be a non-empty array.' });
+        }
+
+        const owner = {
+            handle: request.user.profile.handle,
+            directories: request.user.directories,
+        };
+        const handle = owner.handle;
+        await ensureLegacyThemesMigrated(handle);
+
+        const repo = getNamedDocRepo();
+        const settingsRepo = getSettingsRepo();
+
+        const resolvedThemes = [];
+        const failed = [];
+
+        for (const name of requestedNames) {
+            const readResult = await repo.read(handle, 'themes', name);
+            if (!readResult.exists) {
+                if (isBuiltinThemeName(name)) {
+                    return response.status(403).send({
+                        error: 'Built-in themes are read-only and cannot be deleted.',
+                        code: 'builtin_theme_readonly',
+                    });
+                }
+                if (requestedNames.length === 1) {
+                    return response.status(404).send({ error: 'Theme not found.', code: 'not_found' });
+                }
+                failed.push({ name, code: 'not_found', error: 'Theme not found.' });
+                continue;
+            }
+            if (!readResult.valid || !isPlainRecord(readResult.value)) {
+                if (undoable !== false) {
+                    failed.push({
+                        name,
+                        code: 'invalid_resource',
+                        error: readResult.detail || 'Theme document is not valid JSON.',
+                    });
+                    continue;
+                }
+            }
+            const doc = readResult.valid && isPlainRecord(readResult.value)
+                ? stripInternalThemeFields(cloneJsonRecord(readResult.value))
+                : null;
+            if (doc && (typeof doc.name !== 'string' || !doc.name)) {
+                doc.name = name;
+            }
+            resolvedThemes.push({ name, doc });
+        }
+
+        if (resolvedThemes.length === 0) {
+            return response.send({
+                ok: true,
+                undoToken: null,
+                expiresAt: null,
+                deleted: [],
+                failed,
+                settingsDelta: { operations: [] },
+            });
+        }
+
+        const liveSettings = (await settingsRepo.get(handle)) ?? null;
+        const themeOverrides = liveSettings?.power_user?.theme_overrides;
+        const settingsOps = [];
+        const settingsRollback = [];
+        if (isPlainRecord(themeOverrides)) {
+            for (const theme of resolvedThemes) {
+                if (Object.prototype.hasOwnProperty.call(themeOverrides, theme.name)) {
+                    const pointer = `/power_user/theme_overrides/${encodeJsonPointerSegment(theme.name)}`;
+                    settingsOps.push({ op: 'remove', path: pointer });
+                    settingsRollback.push({
+                        type: 'map_entry',
+                        path: '/power_user/theme_overrides',
+                        key: theme.name,
+                        value: cloneJsonRecord(themeOverrides[theme.name]),
+                    });
+                }
+            }
+        }
+
+        let staged = null;
+        if (undoable !== false) {
+            staged = await stageTrashEntry(owner, {
+                kind: 'theme',
+                repoRecords: resolvedThemes.map((t) => ({
+                    kind: 'theme',
+                    bucket: 'themes',
+                    name: t.name,
+                    doc: t.doc,
+                })),
+                settingsRollback,
+                summary: { names: resolvedThemes.map((t) => t.name) },
+            });
+        }
+
+        const repoRollbacks = [];
+        try {
+            for (const theme of resolvedThemes) {
+                await repo.delete(handle, 'themes', theme.name, { strict: true });
+                if (theme.doc) {
+                    repoRollbacks.push(() => repo.save(handle, 'themes', theme.name, theme.doc));
+                }
+            }
+            if (settingsOps.length > 0) {
+                const prevSettingsSnapshot = cloneJsonRecord(liveSettings);
+                await settingsRepo.patch(handle, settingsOps);
+                repoRollbacks.push(() => settingsRepo.save(handle, prevSettingsSnapshot));
+            }
+        } catch (err) {
+            for (let i = repoRollbacks.length - 1; i >= 0; i--) {
+                try {
+                    await repoRollbacks[i]();
+                } catch (rollbackErr) {
+                    console.error('[themes] failed to roll back batch delete step:', rollbackErr);
+                }
+            }
+            if (staged) {
+                await rollbackStagedTrashEntry(owner, staged);
+            }
+            throw err;
+        }
+
+        return response.send({
+            ok: true,
+            undoToken: staged?.tokenId ?? null,
+            expiresAt: staged?.expiresAt ?? null,
+            deleted: resolvedThemes.map((t) => t.name),
+            failed,
+            settingsDelta: { operations: settingsOps },
+        });
+    } catch (err) {
+        if (err instanceof StorageReadOnlyError) {
+            return response.status(503).send({ error: 'storage_read_only', message: err.message });
+        }
+        if (err instanceof TrashConflictError) {
+            return response.status(409).send({
+                code: err.code || 'restore_collision',
+                conflicts: err.details?.conflicts,
+                error: err.message,
+            });
+        }
+        if (err instanceof InvalidArgumentError || err instanceof TrashValidationError) {
+            return response.status(400).send({ code: 'invalid_args', error: err.message });
+        }
+        if (err instanceof ConflictError) {
+            return response.status(409).send({ code: err.code, details: err.details, error: err.message });
+        }
+        console.error('Error batch deleting themes:', err);
         return response.sendStatus(500);
     }
 });

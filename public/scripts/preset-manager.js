@@ -16,10 +16,11 @@ import {
     novelai_setting_names,
     novelai_settings,
     online_status,
-    renamePresetStateTarget,
+    requestAsyncDiffForNextSettingsSave,
+    reconcileServerSettingsDelta,
+    flushPendingSettingsSave,
     saveSettings,
     saveSettingsDebounced,
-    requestAsyncDiffForNextSettingsSave,
     this_chid,
 } from '../script.js';
 import { groups, selected_group } from './group-chats.js';
@@ -40,6 +41,9 @@ import { createPresetLineage } from './character/preset-mutation.js';
 import { getContext } from './st-context.js';
 import { persistPreset } from './preset-persistence.js';
 import { readPresetDocument } from './named-resource-read.js';
+import { invalidateResourceReadsByPrefix } from './resource-read.js';
+import { createIdempotencyHeaders } from './lib/idempotency.js';
+import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from './util/concurrent-map.js';
 import { peekPresetSlot, removeLazyPresetSlot, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
 import { getTrackedPresetApplicationPromise, synthesizeCardBoundPresetList } from './util/preset-hydration.js';
@@ -1003,26 +1007,122 @@ class PresetManager {
     }
 
     /**
-     * Renames the currently selected preset.
+     * Renames the currently selected preset atomically via `/api/presets/rename`.
      * @param {string} newName New name for the preset
      */
     async renamePreset(newName) {
         const oldName = this.getSelectedPresetName();
-        if (equalsIgnoreCaseAndAccents(oldName, newName)) {
+        if (!oldName || !newName || equalsIgnoreCaseAndAccents(oldName, newName)) {
             throw new Error('New name must be different from old name');
         }
+        let errorToasted = false;
         try {
-            await this.savePreset(newName);
-            const renamedState = await renamePresetStateTarget(
-                { apiId: this.apiId, name: oldName },
-                { apiId: this.apiId, name: newName },
-            );
-            if (!renamedState) {
-                throw new Error('Preset state sidecars could not be renamed');
+            const headers = createIdempotencyHeaders(getRequestHeaders());
+            await flushPendingSettingsSave();
+
+            const response = await fetch('/api/presets/rename', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                    apiId: this.apiId,
+                    oldName,
+                    newName,
+                }),
+                cache: 'no-cache',
+            });
+
+            if (!response.ok) {
+                const errPayload = await response.json().catch(() => null);
+                if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+                    toastr.error(t`Storage is currently read-only.`);
+                } else if (
+                    response.status === 409
+                    || errPayload?.code === 'rename_target_exists'
+                    || errPayload?.code === 'preset_state_rename_collision'
+                ) {
+                    toastr.error(t`A preset with that name already exists.`);
+                } else {
+                    toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Preset could not be renamed`);
+                }
+                errorToasted = true;
+                throw new Error(errPayload?.error || `Preset rename failed (${response.status})`);
             }
-            await this.deletePreset(oldName);
+
+            const result = await response.json();
+            const canonicalOldName = result.oldName || oldName;
+            const canonicalNewName = result.newName || newName;
+
+            reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
+            invalidateResourceReadsByPrefix('/api/presets/');
+
+            const { preset_names, presets, settings } = this.getPresetListRaw();
+            const isAdvanced = this.isAdvancedFormatting();
+            const $targetOption = $(this.select).find('option').filter(function () {
+                if (this.dataset?.presetGroupHeader === 'true') {
+                    return false;
+                }
+                return areLookupNamesEqual(String($(this).text() || '').replace(/^[\u00A0]+/, ''), canonicalOldName);
+            }).first();
+
+            if (this.isKeyedApi()) {
+                if (!isAdvanced) {
+                    const nameIdx = preset_names.indexOf(canonicalOldName);
+                    if (nameIdx !== -1) {
+                        preset_names[nameIdx] = canonicalNewName;
+                    }
+                    if (nameIdx !== -1 && presets[nameIdx] && typeof presets[nameIdx] === 'object' && ('name' in presets[nameIdx] || presets[nameIdx]._summary === true)) {
+                        presets[nameIdx].name = canonicalNewName;
+                    }
+                } else {
+                    const presetIdx = presets.findIndex((p) => p && typeof p === 'object' && p.name === canonicalOldName);
+                    if (presetIdx !== -1 && presets[presetIdx]) {
+                        presets[presetIdx].name = canonicalNewName;
+                    }
+                }
+                if ($targetOption.length) {
+                    $targetOption.val(canonicalNewName).text(canonicalNewName);
+                }
+                $(this.select).val(canonicalNewName);
+            } else {
+                const idx = preset_names[canonicalOldName];
+                if (idx !== undefined) {
+                    delete preset_names[canonicalOldName];
+                    preset_names[canonicalNewName] = idx;
+                    if (presets[idx] && typeof presets[idx] === 'object' && ('name' in presets[idx] || presets[idx]._summary === true)) {
+                        presets[idx].name = canonicalNewName;
+                    }
+                }
+                if ($targetOption.length) {
+                    $targetOption.text(canonicalNewName);
+                }
+                if (idx !== undefined) {
+                    $(this.select).val(String(idx));
+                }
+            }
+
+            if (this.apiId === 'openai' && settings) {
+                if (settings.preset_settings_openai === canonicalOldName) {
+                    settings.preset_settings_openai = canonicalNewName;
+                }
+                if (settings.global_preset_settings_openai === canonicalOldName) {
+                    settings.global_preset_settings_openai = canonicalNewName;
+                }
+            } else if (this.apiId === 'novel' && settings?.preset_settings_novel === canonicalOldName) {
+                settings.preset_settings_novel = canonicalNewName;
+            } else if ((this.apiId === 'kobold' || this.apiId === 'koboldhorde') && settings?.preset_settings === canonicalOldName) {
+                settings.preset_settings = canonicalNewName;
+            } else if ((this.apiId === 'textgenerationwebui' || this.apiId === 'context' || this.apiId === 'instruct') && settings?.preset === canonicalOldName) {
+                settings.preset = canonicalNewName;
+            } else if ((this.apiId === 'sysprompt' || this.apiId === 'reasoning') && settings?.name === canonicalOldName) {
+                settings.name = canonicalNewName;
+            }
+
+            this.updatePresetNameInGroups(canonicalOldName, canonicalNewName);
+            this.rebuildSelectWithGroups();
         } catch (error) {
-            toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Preset could not be renamed`);
+            if (!errorToasted) {
+                toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Preset could not be renamed`);
+            }
             console.error('Preset could not be renamed', error);
             throw new Error('Preset could not be renamed');
         }
@@ -1541,14 +1641,113 @@ class PresetManager {
     }
 
     /**
-     * Deletes a preset by name. If not provided, deletes the currently selected preset.
+     * Removes deleted preset entries from client-side caches, groups, and `<select>`,
+     * switching to a fallback preset at most once if the active preset was removed.
+     * @param {string[]} deletedNames
+     * @param {{ switchPresets?: boolean }} [options]
+     */
+    _removeDeletedPresetsFromLocalState(deletedNames, { switchPresets = false } = {}) {
+        const { preset_names, presets } = this.getPresetListRaw();
+        const isAdvanced = this.isAdvancedFormatting();
+
+        for (const nameToDelete of deletedNames) {
+            if (this.isKeyedApi()) {
+                $(this.select).find('option').filter(function () {
+                    if (this.dataset?.presetGroupHeader === 'true') {
+                        return false;
+                    }
+                    return $(this).val() === nameToDelete || $(this).text() === nameToDelete;
+                }).remove();
+
+                if (isAdvanced) {
+                    const idx = presets.findIndex((item) => item && typeof item === 'object' && item.name === nameToDelete);
+                    if (idx !== -1) {
+                        removeLazyPresetSlot(presets, idx);
+                    }
+                } else {
+                    const index = preset_names.indexOf(nameToDelete);
+                    if (index !== -1) {
+                        preset_names.splice(index, 1);
+                        removeLazyPresetSlot(presets, index);
+                    }
+                }
+            } else {
+                const index = preset_names[nameToDelete];
+                if (index !== undefined) {
+                    $(this.select).find(`option[value="${index}"]`).remove();
+                    delete preset_names[nameToDelete];
+                    if (Number.isInteger(index)) {
+                        setPresetSlotHydrated(presets, index, undefined);
+                    }
+                } else {
+                    $(this.select).find('option').filter(function () {
+                        if (this.dataset?.presetGroupHeader === 'true') {
+                            return false;
+                        }
+                        return $(this).text() === nameToDelete;
+                    }).remove();
+                }
+            }
+
+            this.removeDeletedPresetFromGroups(nameToDelete);
+        }
+
+        if (switchPresets) {
+            const { preset_names: remainingMap, presets: remainingPresets } = this.getPresetListRaw();
+            if (this.isKeyedApi()) {
+                const remainingNames = isAdvanced
+                    ? remainingPresets.map((item) => item?.name).filter(Boolean)
+                    : remainingMap.filter(Boolean);
+                if (remainingNames.length) {
+                    $(this.select).val(String(remainingNames[0])).trigger('change');
+                }
+            } else if (Object.keys(remainingMap).length) {
+                const nextPresetName = Object.keys(remainingMap)[0];
+                const newValue = remainingMap[nextPresetName];
+                // `.val()` updates the select's selectedness; setting the
+                // `selected` attribute alone can leave the picker and the applied
+                // runtime settings disagreeing about which preset is active.
+                $(this.select).val(String(newValue)).trigger('change');
+            }
+        }
+
+        this.rebuildSelectWithGroups();
+    }
+
+    /**
+     * Captures only lightweight linked-lorebook metadata (never the full preset body)
+     * before atomic deletion so `maybeDeleteLinkedLorebookForPresetDeletion` can prompt on commit.
+     * @param {string[]} names
+     * @returns {Promise<Map<string, object>>}
+     */
+    async _collectLinkedLorebookExtensions(names) {
+        /** @type {Map<string, object>} */
+        const byName = new Map();
+        if (!shouldShowPresetLinkedLorebookButton(this.apiId)) {
+            return byName;
+        }
+        for (const resolvedName of names) {
+            try {
+                await this.ensurePresetHydrated(resolvedName);
+            } catch (error) {
+                console.warn(`Could not hydrate preset "${resolvedName}" before delete`, error);
+            }
+            const linkedLorebook = this.readPresetExtensionField({ name: resolvedName, path: PRESET_LINKED_LOREBOOK_KEY });
+            if (linkedLorebook && typeof linkedLorebook === 'object') {
+                byName.set(resolvedName, {
+                    [PRESET_LINKED_LOREBOOK_KEY]: cloneAsJsonWire(linkedLorebook),
+                });
+            }
+        }
+        return byName;
+    }
+
+    /**
+     * Deletes a preset by name (non-undoable). If not provided, deletes the currently selected preset.
      * @param {string} [name] Name of the preset to delete.
      * @returns {Promise<boolean|undefined>} Whether the server accepted the delete
      */
     async deletePreset(name) {
-        // Raw underlying arrays — see `updateList` for why writers
-        // cannot go through the synth-augmented `getPresetList()`.
-        const { preset_names, presets } = this.getPresetListRaw();
         const resolvedName = name ? this.resolvePresetName(name) : this.getSelectedPresetName();
         const value = name ? (this.isKeyedApi() ? this.findPreset(resolvedName) : resolvedName) : this.getSelectedPreset();
         const nameToDelete = resolvedName || this.getSelectedPresetName();
@@ -1558,53 +1757,173 @@ class PresetManager {
             return;
         }
 
-        // switch in UI only when deleting currently selected preset
-        const switchPresets = !name || areLookupNamesEqual(this.getSelectedPresetName(), nameToDelete);
+        const isCharBoundSelected = this.apiId === 'openai'
+            && $(this.select).find('option:selected').attr('data-luker-char-bound') === '1';
+        const switchPresets = !isCharBoundSelected && (!name || areLookupNamesEqual(this.getSelectedPresetName(), nameToDelete));
 
-        // Ask the server first. Removing the row optimistically used to leave
-        // the picker disagreeing with the server whenever the request was
-        // rejected: the preset vanished from the list but still existed on
-        // disk, and no undo was offered because the caller saw a failure.
-        const response = await fetch('/api/presets/delete', {
+        const headers = createIdempotencyHeaders(getRequestHeaders());
+        await flushPendingSettingsSave();
+
+        const response = await fetch('/api/presets/delete-batch', {
             method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({ name: nameToDelete, apiId: this.apiId }),
+            headers,
+            body: JSON.stringify({ apiId: this.apiId, names: [nameToDelete], undoable: false }),
         });
 
         if (!response.ok) {
             return false;
         }
 
-        if (this.isKeyedApi()) {
-            $(this.select).find(`option[value="${value}"]`).remove();
-            const index = preset_names.indexOf(nameToDelete);
-            preset_names.splice(index, 1);
-            removeLazyPresetSlot(presets, index);
-        } else {
-            const index = preset_names[nameToDelete];
-            $(this.select).find(`option[value="${index}"]`).remove();
-            delete preset_names[nameToDelete];
-            if (Number.isInteger(index)) {
-                setPresetSlotHydrated(presets, index, undefined);
-            }
+        const result = await response.json();
+        const deletedNames = Array.isArray(result.deleted) ? result.deleted : [];
+        if (!deletedNames.length) {
+            return false;
         }
 
-        this.removeDeletedPresetFromGroups(nameToDelete);
-
-        if (Object.keys(preset_names).length && switchPresets) {
-            const nextPresetName = Object.keys(preset_names)[0];
-            const newValue = preset_names[nextPresetName];
-            // `.val()` updates the select's selectedness; setting the
-            // `selected` attribute alone can leave the picker and the applied
-            // runtime settings disagreeing about which preset is active.
-            $(this.select).val(String(newValue)).trigger('change');
-        }
+        reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
+        invalidateResourceReadsByPrefix('/api/presets/');
+        this._removeDeletedPresetsFromLocalState(deletedNames, { switchPresets });
 
         return true;
     }
 
     /**
-     * Prompts for confirmation, deletes a preset, and wires the existing undo flow.
+     * Shared atomic batch-delete flow for interactive single & bulk preset deletion.
+     * @param {string[]} resolvedNames
+     * @param {{ single: boolean }} options
+     * @returns {Promise<boolean>}
+     */
+    async _deletePresetsBatchInteractive(resolvedNames, { single }) {
+        const linkedExtensionsByName = await this._collectLinkedLorebookExtensions(resolvedNames);
+        const activeBeforeDelete = this.getSelectedPresetName();
+        const isCharBoundSelected = this.apiId === 'openai'
+            && $(this.select).find('option:selected').attr('data-luker-char-bound') === '1';
+
+        const headers = createIdempotencyHeaders(getRequestHeaders());
+        await flushPendingSettingsSave();
+
+        const response = await fetch('/api/presets/delete-batch', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ apiId: this.apiId, names: resolvedNames, undoable: true }),
+        });
+
+        if (!response.ok) {
+            const errPayload = await response.json().catch(() => null);
+            if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+                toastr.error(t`Storage is currently read-only.`);
+            } else {
+                const warningToast = !this.isAdvancedFormatting() ? t`Preset was not deleted from server` : t`Template was not deleted from server`;
+                toastr.warning(warningToast);
+            }
+            return false;
+        }
+
+        const result = await response.json();
+        reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
+        invalidateResourceReadsByPrefix('/api/presets/');
+
+        const failedItems = Array.isArray(result.failed) ? result.failed : [];
+        if (!single && failedItems.length) {
+            const failedToast = !this.isAdvancedFormatting() ? t`Some presets could not be deleted` : t`Some templates could not be deleted`;
+            toastr.warning(failedItems.map((item) => item.name).filter(Boolean).join(', '), failedToast);
+        }
+
+        const deletedNames = Array.isArray(result.deleted) ? result.deleted : [];
+        if (!deletedNames.length) {
+            if (single || !failedItems.length) {
+                const warningToast = !this.isAdvancedFormatting() ? t`Preset was not deleted from server` : t`Template was not deleted from server`;
+                toastr.warning(warningToast);
+            }
+            return false;
+        }
+
+        const activeWasDeleted = !isCharBoundSelected
+            && Boolean(activeBeforeDelete && deletedNames.some((n) => areLookupNamesEqual(n, activeBeforeDelete)));
+        this._removeDeletedPresetsFromLocalState(deletedNames, { switchPresets: activeWasDeleted });
+
+        const successToast = single
+            ? (!this.isAdvancedFormatting() ? t`Preset deleted` : t`Template deleted`)
+            : (!this.isAdvancedFormatting() ? t`Presets deleted` : t`Templates deleted`);
+        const restoreErrorToast = !this.isAdvancedFormatting() ? t`Failed to restore preset.` : t`Failed to restore template.`;
+        const undoToken = typeof result.undoToken === 'string' && result.undoToken ? result.undoToken : null;
+
+        if (!undoToken) {
+            toastr.success(successToast);
+            for (const deletedName of deletedNames) {
+                await eventSource.emit(event_types.PRESET_DELETED, { apiId: this.apiId, name: deletedName });
+                await maybeDeleteLinkedLorebookForPresetDeletion({
+                    presetName: deletedName,
+                    extensions: linkedExtensionsByName.get(deletedName) ?? null,
+                });
+            }
+            return true;
+        }
+
+        showUndoToast({
+            message: successToast,
+            onUndo: async () => {
+                try {
+                    await flushPendingSettingsSave();
+                    const restoreResult = await restoreTrashToken(undoToken, { getRequestHeaders });
+                    reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
+                    invalidateResourceReadsByPrefix('/api/presets/');
+
+                    const restoredRecords = Array.isArray(restoreResult.restored?.repoRecords)
+                        ? restoreResult.restored.repoRecords.filter((rec) => rec?.kind === 'preset' && rec?.name)
+                        : deletedNames.map((name) => ({ name }));
+                    const restoredNames = restoredRecords.map((rec) => rec.name);
+
+                    for (const restoredName of restoredNames) {
+                        const restoredDoc = await readPresetDocument(this.apiId, restoredName);
+                        if (restoredDoc) {
+                            const shouldSelect = activeWasDeleted
+                                ? (restoredNames.length === 1 || areLookupNamesEqual(restoredName, activeBeforeDelete))
+                                : false;
+                            this.updateList(restoredName, restoredDoc, { select: shouldSelect });
+                        }
+                    }
+                    this.rebuildSelectWithGroups();
+                    this.emitPresetGroupsChanged();
+                } catch (error) {
+                    console.error('Failed to restore deleted preset', error);
+                    if (error?.status === 409 || error?.code === 'restore_collision') {
+                        const conflictName = String(error?.conflicts?.[0]?.target || error?.conflicts?.[0]?.name || '');
+                        toastr.error(
+                            conflictName
+                                ? t`Cannot undo deletion because ${conflictName} already exists.`
+                                : t`Cannot undo deletion because a target with the same name already exists.`,
+                        );
+                    } else if (error?.status === 404 || error?.code === 'trash_not_found') {
+                        toastr.error(t`Undo window expired or deleted data is no longer available.`);
+                    } else if (error?.status === 503 || error?.code === 'storage_read_only') {
+                        toastr.error(t`Storage is currently read-only.`);
+                    } else {
+                        toastr.error(restoreErrorToast);
+                    }
+                }
+            },
+            onCommit: async () => {
+                try {
+                    await commitTrashToken(undoToken, { getRequestHeaders });
+                } catch (error) {
+                    console.warn('Failed to commit deleted preset trash token', error);
+                }
+                for (const deletedName of deletedNames) {
+                    await eventSource.emit(event_types.PRESET_DELETED, { apiId: this.apiId, name: deletedName });
+                    await maybeDeleteLinkedLorebookForPresetDeletion({
+                        presetName: deletedName,
+                        extensions: linkedExtensionsByName.get(deletedName) ?? null,
+                    });
+                }
+            },
+        });
+
+        return true;
+    }
+
+    /**
+     * Prompts for confirmation, deletes a preset atomically, and wires server-trash undo.
      * @param {string} [name]
      * @returns {Promise<boolean>}
      */
@@ -1620,53 +1939,12 @@ class PresetManager {
             return false;
         }
 
-        try {
-            await this.ensurePresetHydrated(resolvedName);
-        } catch (error) {
-            console.warn(`Could not hydrate preset "${resolvedName}" before delete`, error);
-        }
-        const presetSnapshot = this.getStoredPreset(resolvedName);
-        const extensions = this.readPresetExtensionField({ name: resolvedName, path: '' });
-        const result = await this.deletePreset(resolvedName);
-
-        if (result) {
-            const successToast = !this.isAdvancedFormatting() ? t`Preset deleted` : t`Template deleted`;
-            const restoreErrorToast = !this.isAdvancedFormatting() ? t`Failed to restore preset.` : t`Failed to restore template.`;
-
-            if (!presetSnapshot) {
-                toastr.success(successToast);
-                await eventSource.emit(event_types.PRESET_DELETED, { apiId: this.apiId, name: resolvedName });
-                await maybeDeleteLinkedLorebookForPresetDeletion({ presetName: resolvedName, extensions });
-            } else {
-                showUndoToast({
-                    message: successToast,
-                    onUndo: async () => {
-                        try {
-                            await this.savePreset(resolvedName, structuredClone(presetSnapshot));
-                        } catch (error) {
-                            console.error('Failed to restore deleted preset', error);
-                            toastr.error(restoreErrorToast);
-                        }
-                    },
-                    onCommit: async () => {
-                        await eventSource.emit(event_types.PRESET_DELETED, { apiId: this.apiId, name: resolvedName });
-                        await maybeDeleteLinkedLorebookForPresetDeletion({ presetName: resolvedName, extensions });
-                    },
-                });
-            }
-        } else {
-            const warningToast = !this.isAdvancedFormatting() ? t`Preset was not deleted from server` : t`Template was not deleted from server`;
-            toastr.warning(warningToast);
-        }
-
-        requestAsyncDiffForNextSettingsSave();
-        saveSettingsDebounced();
-        return result;
+        return await this._deletePresetsBatchInteractive([resolvedName], { single: true });
     }
 
     /**
-     * Prompts for confirmation once, deletes every named preset, and wires one
-     * merged undo for the whole batch.
+     * Prompts for confirmation once, deletes every named preset atomically, and wires one
+     * server-trash undo for the whole batch.
      * @param {string[]} names Preset names
      * @returns {Promise<boolean>} Whether anything was deleted
      */
@@ -1684,81 +1962,7 @@ class PresetManager {
             return false;
         }
 
-        /** @type {Array<{ resolvedName: string, presetSnapshot: any, extensions: any }>} */
-        const removed = [];
-        /** @type {string[]} */
-        const failedNames = [];
-        for (const resolvedName of resolvedNames) {
-            try {
-                await this.ensurePresetHydrated(resolvedName);
-            } catch (error) {
-                console.warn(`Could not hydrate preset "${resolvedName}" before delete`, error);
-            }
-            const presetSnapshot = this.getStoredPreset(resolvedName);
-            const extensions = this.readPresetExtensionField({ name: resolvedName, path: '' });
-            let result = false;
-            try {
-                result = await this.deletePreset(resolvedName);
-            } catch (error) {
-                console.error('Failed to delete preset', resolvedName, error);
-                result = false;
-            }
-            if (result) {
-                removed.push({ resolvedName, presetSnapshot, extensions });
-            } else {
-                failedNames.push(resolvedName);
-            }
-        }
-
-        // One failed request must not hide the fact that the others went
-        // through: report the failures by name, and still offer the merged
-        // undo for everything that was actually deleted.
-        if (failedNames.length) {
-            const failedToast = !this.isAdvancedFormatting() ? t`Some presets could not be deleted` : t`Some templates could not be deleted`;
-            toastr.warning(failedNames.join(', '), failedToast);
-        }
-
-        if (!removed.length) {
-            const warningToast = !this.isAdvancedFormatting() ? t`Preset was not deleted from server` : t`Template was not deleted from server`;
-            toastr.warning(warningToast);
-            requestAsyncDiffForNextSettingsSave();
-            saveSettingsDebounced();
-            return false;
-        }
-
-        const successToast = !this.isAdvancedFormatting() ? t`Presets deleted` : t`Templates deleted`;
-        const restoreErrorToast = !this.isAdvancedFormatting() ? t`Failed to restore preset.` : t`Failed to restore template.`;
-
-        showUndoToast({
-            message: successToast,
-            onUndo: async () => {
-                for (const { resolvedName, presetSnapshot } of removed) {
-                    if (!presetSnapshot) {
-                        continue;
-                    }
-                    try {
-                        // `select: false` keeps the preset that is active now
-                        // active. Letting each restored preset claim the
-                        // selection would leave the last one restored active,
-                        // silently switching the user's settings.
-                        await this.savePreset(resolvedName, structuredClone(presetSnapshot), { select: false });
-                    } catch (error) {
-                        console.error('Failed to restore deleted preset', error);
-                        toastr.error(restoreErrorToast);
-                    }
-                }
-            },
-            onCommit: async () => {
-                for (const { resolvedName, extensions } of removed) {
-                    await eventSource.emit(event_types.PRESET_DELETED, { apiId: this.apiId, name: resolvedName });
-                    await maybeDeleteLinkedLorebookForPresetDeletion({ presetName: resolvedName, extensions });
-                }
-            },
-        });
-
-        requestAsyncDiffForNextSettingsSave();
-        saveSettingsDebounced();
-        return true;
+        return await this._deletePresetsBatchInteractive(resolvedNames, { single: false });
     }
 
     /**
@@ -2597,18 +2801,12 @@ export async function initPresetManager() {
         }
 
         await eventSource.emit(event_types.PRESET_RENAMED_BEFORE, { apiId: apiId, oldName: oldName, newName: newName });
-        const extensions = presetManager.readPresetExtensionField({ name: oldName, path: '' });
-        await presetManager.renamePreset(newName);
-        await presetManager.writePresetExtensionField({ name: newName, path: '', value: extensions });
-        presetManager.updatePresetNameInGroups(oldName, newName);
-        presetManager.rebuildSelectWithGroups();
-        await eventSource.emit(event_types.PRESET_RENAMED, { apiId: apiId, oldName: oldName, newName: newName });
-
-        if (apiId === 'openai') {
-            // This is a horrible mess, but prevents the renamed preset from being corrupted.
-            $('#update_oai_preset').trigger('click');
+        try {
+            await presetManager.renamePreset(newName);
+        } catch {
             return;
         }
+        await eventSource.emit(event_types.PRESET_RENAMED, { apiId: apiId, oldName: oldName, newName: newName });
 
         const successToast = !presetManager.isAdvancedFormatting() ? t`Preset renamed` : t`Template renamed`;
         toastr.success(successToast);

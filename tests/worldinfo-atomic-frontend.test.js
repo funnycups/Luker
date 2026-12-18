@@ -1,0 +1,433 @@
+/**
+ * @jest-environment jsdom
+ */
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function loadRealJQuery() {
+    const jqSource = fs.readFileSync(
+        path.resolve(__dirname, '../public/lib/jquery-3.5.1.min.js'),
+        'utf8',
+    );
+    const factory = new Function('window', 'document', jqSource);
+    factory.call(window, window, document);
+    globalThis.jQuery = window.jQuery;
+    globalThis.$ = window.$;
+    window.jQuery.fn.select2 = function () { return this; };
+}
+
+loadRealJQuery();
+globalThis.structuredClone ??= (v) => JSON.parse(JSON.stringify(v));
+
+const toastrMock = {
+    info: jest.fn(),
+    success: jest.fn(),
+    warning: jest.fn(),
+    error: jest.fn(),
+};
+globalThis.toastr = toastrMock;
+
+const flushPendingSettingsSaveMock = jest.fn(async () => {});
+const showUndoToastMock = jest.fn();
+const mockCharacters = [];
+const mockEventSource = { emit: jest.fn(async () => {}), on: jest.fn(), events: {} };
+
+const mockServerWorlds = new Map();
+const mockWorldInfoSettings = {
+    charLore: [{ name: 'char1.png', extraBooks: ['BookA', 'KeepBook'] }],
+    pinnedWorlds: ['BookA'],
+    globalSelect: ['BookA', 'KeepBook'],
+};
+const mockPowerUser = {
+    world_import_dialog: false,
+    persona_description_lorebook: 'BookA',
+    personas: { 'user.png': 'User' },
+    persona_descriptions: { 'user.png': { lorebook: 'BookA' } },
+};
+
+jest.unstable_mockModule('../public/lib.js', () => ({
+    default: {},
+    lodash: {},
+    Fuse: class {},
+    DOMPurify: { sanitize: (s) => String(s ?? '') },
+    hljs: {},
+    localforage: {},
+    Handlebars: {},
+    css: {},
+    Bowser: { parse: () => ({ browser: {}, os: {}, platform: {} }) },
+    DiffMatchPatch: class {},
+    SVGInject: () => {},
+    showdown: {},
+    moment: () => ({}),
+    seedrandom: () => Math.random,
+    Popper: {},
+    droll: {},
+    morphdom: () => {},
+    slideToggle: () => {},
+    chalk: {},
+    yaml: {},
+    chevrotain: {},
+    gzipSync: () => new Uint8Array(),
+    gzip: () => {},
+    sha256: () => '',
+}));
+
+jest.unstable_mockModule('../public/script.js', () => ({
+    getCharacterName: (char) => String(char?.data?.name ?? char?.name ?? ''),
+    saveSettingsDebounced: jest.fn(),
+    substituteParams: (s) => s,
+    getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+    chat_metadata: {},
+    this_chid: 0,
+    characters: mockCharacters,
+    saveCharacterDebounced: jest.fn(),
+    menu_type: '',
+    eventSource: mockEventSource,
+    event_types: {
+        WORLDINFO_UPDATED: 'worldinfo_updated',
+        WORLDINFO_SETTINGS_UPDATED: 'worldinfo_settings_updated',
+    },
+    getExtensionPromptByName: jest.fn(),
+    saveMetadata: jest.fn(),
+    getCurrentChatId: jest.fn(() => 'chat-1'),
+    extension_prompt_roles: {},
+    create_save: jest.fn(),
+    name1: 'User',
+    buildObjectPatchOperationsAsync: jest.fn(async () => []),
+    requestAsyncDiffForNextSettingsSave: jest.fn(),
+    getOneCharacter: jest.fn(async () => {}),
+    select_selected_character: jest.fn(),
+    flushPendingSettingsSave: flushPendingSettingsSaveMock,
+    reconcileServerSettingsDelta: (operations = []) => {
+        for (const op of operations) {
+            if (op?.path === '/world_info_settings/world_info/charLore' || op?.path === '/world_info/charLore') {
+                mockWorldInfoSettings.charLore = JSON.parse(JSON.stringify(op.value));
+            } else if (op?.path === '/world_info_settings/world_info/pinnedWorlds' || op?.path === '/world_info/pinnedWorlds') {
+                mockWorldInfoSettings.pinnedWorlds = JSON.parse(JSON.stringify(op.value));
+            } else if (op?.path === '/world_info_settings/world_info/globalSelect' || op?.path === '/world_info/globalSelect') {
+                mockWorldInfoSettings.globalSelect = JSON.parse(JSON.stringify(op.value));
+            } else if (op?.path === '/power_user/persona_description_lorebook') {
+                mockPowerUser.persona_description_lorebook = op.value;
+            }
+        }
+    },
+}));
+
+jest.unstable_mockModule('../public/scripts/i18n.js', () => ({
+    t: (strings, ...vals) => Array.isArray(strings) ? strings.reduce((acc, s, i) => acc + s + (vals[i] ?? ''), '') : String(strings),
+    translate: (s) => s,
+}));
+jest.unstable_mockModule('../public/scripts/popup.js', () => ({
+    callGenericPopup: jest.fn(async () => 1),
+    Popup: { show: { confirm: jest.fn(async () => 1), input: jest.fn() } },
+    POPUP_TYPE: { CONFIRM: 2 },
+    POPUP_RESULT: { AFFIRMATIVE: 1, CUSTOM1: 100 },
+}));
+jest.unstable_mockModule('../public/scripts/st-context.js', () => ({
+    getContext: () => ({ characters: mockCharacters, groupId: '' }),
+}));
+jest.unstable_mockModule('../public/scripts/power-user.js', () => ({
+    power_user: mockPowerUser,
+}));
+jest.unstable_mockModule('../public/scripts/utils.js', () => ({
+    areLookupNamesEqual: (a, b) => a === b,
+    download: jest.fn(),
+    debounce: (fn) => Object.assign((...a) => fn(...a), { cancel: () => {} }),
+    findCanonicalIndexInList: (list, name) => list.indexOf(name),
+    findCanonicalNameInList: (list, name) => (list.includes(name) ? name : ''),
+    initScrollHeight: jest.fn(),
+    resetScrollHeight: jest.fn(),
+    parseJsonFile: jest.fn(),
+    extractDataFromPng: jest.fn(),
+    getFileBuffer: jest.fn(),
+    getCharaFilename: jest.fn(),
+    PAGINATION_TEMPLATE: '',
+    navigation_option: {},
+    waitUntilCondition: jest.fn(),
+    isTrueBoolean: (v) => v === true,
+    setValueByPath: jest.fn(),
+    flashHighlight: jest.fn(),
+    select2ModifyOptions: jest.fn(),
+    getSelect2OptionId: jest.fn(),
+    dynamicSelect2DataViaAjax: jest.fn(),
+    highlightRegex: jest.fn(),
+    select2ChoiceClickSubscribe: jest.fn(),
+    isFalseBoolean: () => false,
+    getSanitizedFilename: (s) => s,
+    checkOverwriteExistingData: jest.fn(),
+    getStringHash: () => 0,
+    parseStringArray: () => [],
+    cancelDebounce: jest.fn(),
+    findChar: jest.fn(),
+    onlyUnique: () => true,
+    equalsIgnoreCaseAndAccents: (a, b) => a === b,
+    uuidv4: () => 'uuid',
+    normalizeArray: (x) => x,
+    getUniqueName: (x) => x,
+    logSlashCommandWarn: jest.fn(),
+    addLongPressEvent: jest.fn(),
+    escapeHtml: (s) => String(s ?? ''),
+    setInfoBlock: jest.fn(),
+    clearInfoBlock: jest.fn(),
+}));
+jest.unstable_mockModule('../public/scripts/extensions.js', () => ({
+    extension_settings: {},
+    getContext: () => ({ characters: mockCharacters }),
+    writeExtensionField: jest.fn(async () => {}),
+}));
+jest.unstable_mockModule('../public/scripts/authors-note.js', () => ({
+    NOTE_MODULE_NAME: 'note',
+    metadata_keys: {},
+    shouldWIAddPrompt: () => false,
+}));
+jest.unstable_mockModule('../public/scripts/RossAscends-mods.js', () => ({ isMobile: () => false }));
+jest.unstable_mockModule('../public/scripts/filters.js', () => ({
+    FILTER_TYPES: {},
+    FilterHelper: class {},
+    WORLD_INFO_SEARCH_MODES: {},
+    keywordSearchWorldInfo: jest.fn(),
+}));
+jest.unstable_mockModule('../public/scripts/tokenizers.js', () => ({
+    getTokenCountAsync: jest.fn(async () => 0),
+    getTokenCountFramingOverheadAsync: jest.fn(async () => 0),
+}));
+jest.unstable_mockModule('../public/scripts/tags.js', () => ({ getTagKeyForEntity: jest.fn() }));
+jest.unstable_mockModule('../public/scripts/constants.js', () => ({
+    debounce_timeout: { relaxed: 10 },
+    GENERATION_TYPE_TRIGGERS: {},
+}));
+jest.unstable_mockModule('../public/scripts/extensions/regex/engine.js', () => ({
+    getRegexedString: (s) => s,
+    regex_placement: {},
+}));
+jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandParser.js', () => ({ SlashCommandParser: { addCommandObject: jest.fn() } }));
+jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommand.js', () => ({ SlashCommand: { fromProps: () => ({}) } }));
+jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandArgument.js', () => ({
+    ARGUMENT_TYPE: {},
+    SlashCommandArgument: { fromProps: () => ({}) },
+    SlashCommandNamedArgument: { fromProps: () => ({}) },
+}));
+jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandEnumValue.js', () => ({
+    SlashCommandEnumValue: class {},
+    enumTypes: {},
+}));
+jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandCommonEnumsProvider.js', () => ({
+    commonEnumProviders: {},
+    enumIcons: {},
+}));
+jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandClosure.js', () => ({ SlashCommandClosure: class {} }));
+jest.unstable_mockModule('../public/scripts/templates.js', () => ({ renderTemplateAsync: jest.fn(async () => '') }));
+jest.unstable_mockModule('../public/scripts/personas.js', () => ({
+    getOrCreatePersonaDescriptor: jest.fn(),
+    setPersonaDescription: jest.fn(),
+    user_avatar: 'user.png',
+}));
+jest.unstable_mockModule('../public/scripts/select2-actionable-single.js', () => ({
+    initActionableSingleSelect: jest.fn(),
+    refreshOpenDropdown: jest.fn(),
+}));
+jest.unstable_mockModule('../public/scripts/select2-multiselect.js', () => ({ buildBulkDeleteConfirmBody: jest.fn() }));
+jest.unstable_mockModule('../public/scripts/zip-export.js', () => ({ downloadTextFilesAsZip: jest.fn() }));
+jest.unstable_mockModule('../public/scripts/undo-toast.js', () => ({ showUndoToast: (...args) => showUndoToastMock(...args) }));
+jest.unstable_mockModule('../public/scripts/named-resource-read.js', () => ({
+    readWorldInfoDocument: jest.fn(async (name) => mockServerWorlds.get(name) ?? null),
+}));
+
+let worldInfoMod;
+let deleteWorldInfoWithUndo;
+let updateWorldInfoList;
+const origFetch = globalThis.fetch;
+
+beforeAll(async () => {
+    document.body.innerHTML = `
+        <select id="world_info"></select>
+        <select id="world_editor_select"></select>
+        <input id="character_world" value="" />
+        <button id="persona_lore_button"></button>
+        <div id="world_info_manager_list"></div>
+    `;
+    worldInfoMod = await import('../public/scripts/world-info.js');
+    ({ deleteWorldInfoWithUndo, updateWorldInfoList } = worldInfoMod);
+});
+
+beforeEach(async () => {
+    mockServerWorlds.clear();
+    mockServerWorlds.set('BookA', { entries: { 0: { uid: 0, content: 'A' } } });
+    mockServerWorlds.set('KeepBook', { entries: { 0: { uid: 0, content: 'Keep' } } });
+    mockServerWorlds.set('BadBook', { entries: { 0: { uid: 0, content: 'Bad' } } });
+
+    mockWorldInfoSettings.charLore = [{ name: 'char1.png', extraBooks: ['BookA', 'KeepBook'] }];
+    mockWorldInfoSettings.pinnedWorlds = ['BookA'];
+    mockWorldInfoSettings.globalSelect = ['BookA', 'KeepBook'];
+    mockPowerUser.persona_description_lorebook = 'BookA';
+
+    document.getElementById('character_world').value = 'BookA';
+
+    globalThis.fetch = jest.fn(async (url) => {
+        if (url === '/api/worldinfo/list') {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => [...mockServerWorlds.keys()].map((name) => ({ file_id: name })),
+            };
+        }
+        throw new Error(`Unexpected fetch in setup: ${url}`);
+    });
+    await updateWorldInfoList();
+    jest.clearAllMocks();
+});
+
+afterEach(() => {
+    globalThis.fetch = origFetch;
+});
+
+describe('WorldInfo atomic delete-batch and server trash undo frontend flow', () => {
+    test('deleteWorldInfoWithUndo sends single batch request with idempotency header, warns on invalid_resource, reconciles delta, restores and commits via trash token', async () => {
+        const trashBucket = new Map();
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            if (url === '/api/worldinfo/delete-batch') {
+                expect(init.headers['X-Idempotency-Key']).toBeTruthy();
+                expect(JSON.parse(init.body)).toEqual({ names: ['BookA', 'BadBook'], undoable: true });
+                trashBucket.set('trash-wi-1', { BookA: mockServerWorlds.get('BookA') });
+                mockServerWorlds.delete('BookA');
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        undoToken: 'trash-wi-1',
+                        deleted: ['BookA'],
+                        failed: [{ name: 'BadBook', code: 'invalid_resource', error: 'Invalid JSON' }],
+                        settingsDelta: {
+                            operations: [
+                                { op: 'replace', path: '/world_info_settings/world_info/charLore', value: [{ name: 'char1.png', extraBooks: ['KeepBook'] }] },
+                                { op: 'replace', path: '/world_info_settings/world_info/pinnedWorlds', value: [] },
+                                { op: 'replace', path: '/power_user/persona_description_lorebook', value: '' },
+                            ],
+                        },
+                    }),
+                };
+            }
+            if (url === '/api/worldinfo/list') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => [...mockServerWorlds.keys()].map((name) => ({ file_id: name })),
+                };
+            }
+            if (url === '/api/trash/restore') {
+                const body = JSON.parse(init.body);
+                const saved = trashBucket.get(body.tokenId);
+                if (!saved) {
+                    return {
+                        ok: false,
+                        status: 404,
+                        text: async () => JSON.stringify({ code: 'trash_not_found', error: 'Expired' }),
+                        json: async () => ({ code: 'trash_not_found', error: 'Expired' }),
+                    };
+                }
+                mockServerWorlds.set('BookA', saved.BookA);
+                trashBucket.delete(body.tokenId);
+                return {
+                    ok: true,
+                    status: 200,
+                    text: async () => JSON.stringify({
+                        ok: true,
+                        kind: 'world_info',
+                        restored: { repoRecords: [{ kind: 'world_info', name: 'BookA' }] },
+                        settingsDelta: {
+                            operations: [
+                                { op: 'replace', path: '/world_info_settings/world_info/charLore', value: [{ name: 'char1.png', extraBooks: ['BookA', 'KeepBook'] }] },
+                                { op: 'replace', path: '/power_user/persona_description_lorebook', value: 'BookA' },
+                            ],
+                        },
+                    }),
+                    json: async () => ({ ok: true }),
+                };
+            }
+            if (url === '/api/trash/commit') {
+                trashBucket.delete(JSON.parse(init.body).tokenId);
+                return {
+                    ok: true,
+                    status: 200,
+                    text: async () => JSON.stringify({ ok: true }),
+                    json: async () => ({ ok: true }),
+                };
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        const ok = await deleteWorldInfoWithUndo(['BookA', 'BadBook']);
+        expect(ok).toBe(true);
+        expect(flushPendingSettingsSaveMock).toHaveBeenCalled();
+        expect(toastrMock.warning).toHaveBeenCalledWith('BadBook', 'Some World/Lorebooks could not be read and were not deleted');
+        expect(worldInfoMod.world_names).toEqual(['KeepBook', 'BadBook']);
+        expect(document.getElementById('character_world').value).toBe('');
+        expect(mockPowerUser.persona_description_lorebook).toBe('');
+        expect(mockWorldInfoSettings.pinnedWorlds).toEqual([]);
+        expect(showUndoToastMock).toHaveBeenCalledTimes(1);
+
+        // Trigger Undo
+        const { onUndo, onCommit } = showUndoToastMock.mock.calls[0][0];
+        await onUndo();
+        expect(worldInfoMod.world_names).toContain('BookA');
+        expect(document.getElementById('character_world').value).toBe('BookA');
+        expect(mockPowerUser.persona_description_lorebook).toBe('BookA');
+        expect(mockWorldInfoSettings.charLore[0].extraBooks).toEqual(['BookA', 'KeepBook']);
+
+        // Expired token or commit works cleanly
+        await onCommit();
+        expect(globalThis.fetch).toHaveBeenCalledWith('/api/trash/commit', expect.any(Object));
+    });
+
+    test('deleteWorldInfoWithUndo handles 503 storage_read_only without clearing state, and restore surfaces 409 restore_collision', async () => {
+        globalThis.fetch = jest.fn(async () => ({
+            ok: false,
+            status: 503,
+            json: async () => ({ error: 'storage_read_only' }),
+        }));
+        const roResult = await deleteWorldInfoWithUndo('BookA');
+        expect(roResult).toBe(false);
+        expect(toastrMock.error).toHaveBeenCalledWith('Storage is currently read-only.');
+        expect(worldInfoMod.world_names).toContain('BookA');
+
+        globalThis.fetch = jest.fn(async (url) => {
+            if (url === '/api/worldinfo/delete-batch') {
+                mockServerWorlds.delete('BookA');
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ ok: true, undoToken: 'tok-conflict', deleted: ['BookA'], failed: [], settingsDelta: { operations: [] } }),
+                };
+            }
+            if (url === '/api/worldinfo/list') {
+                return { ok: true, status: 200, json: async () => [...mockServerWorlds.keys()].map((name) => ({ file_id: name })) };
+            }
+            if (url === '/api/trash/restore') {
+                return {
+                    ok: false,
+                    status: 409,
+                    text: async () => JSON.stringify({ code: 'restore_collision', conflicts: [{ target: 'BookA' }] }),
+                    json: async () => ({ code: 'restore_collision', conflicts: [{ target: 'BookA' }] }),
+                };
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        await deleteWorldInfoWithUndo('BookA');
+        const { onUndo } = showUndoToastMock.mock.calls[0][0];
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            await onUndo();
+        } finally {
+            errSpy.mockRestore();
+        }
+        expect(toastrMock.error).toHaveBeenCalledWith('Cannot undo deletion because BookA already exists.');
+    });
+});

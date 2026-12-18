@@ -129,6 +129,8 @@ jest.unstable_mockModule('../../public/script.js', () => ({
     saveChatDebounced: jest.fn(),
     saveSettings: (...args) => mockState.saveSettings(...args),
     saveSettingsDebounced: jest.fn(),
+    flushPendingSettingsSave: jest.fn(async () => {}),
+    reconcileServerSettingsDelta: jest.fn(),
     substituteParams: (s) => s,
     syncMesToSwipe: jest.fn(),
     this_chid: undefined,
