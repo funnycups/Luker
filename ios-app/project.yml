@@ -7,13 +7,13 @@ options:
   createIntermediateGroups: true
   deploymentTarget:
     iOS: "16.2"
+    macOS: "13.0"
 settings:
   base:
     SWIFT_VERSION: "5.9"
     CLANG_CXX_LANGUAGE_STANDARD: gnu++20
     MARKETING_VERSION: "0.0.0"
     CURRENT_PROJECT_VERSION: "1"
-    TARGETED_DEVICE_FAMILY: "1,2"
 
 targetTemplates:
   LukerAppCommon:
@@ -21,6 +21,7 @@ targetTemplates:
     platform: iOS
     settings:
       base:
+        TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: Luker/Luker-Bridging-Header.h
     info:
@@ -133,6 +134,7 @@ targetTemplates:
           - "Info-Lite.plist"
     settings:
       base:
+        TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: true
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
@@ -251,8 +253,8 @@ targets:
 
   LukerTests:
     type: bundle.unit-test
-    platform: iOS
-    deploymentTarget: "16.2"
+    platform: macOS
+    deploymentTarget: "13.0"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.luker.app.tests
@@ -270,13 +272,8 @@ schemes:
       targets:
         Luker: all
         LukerLiveActivityExtension: all
-        LukerTests: [test]
     run:
       config: Debug
-    test:
-      config: Debug
-      targets:
-        - LukerTests
     archive:
       config: Release
 
@@ -285,20 +282,15 @@ schemes:
       targets:
         LukerLite: all
         LukerLiveActivityLiteExtension: all
-        LukerTests: [test]
     run:
       config: Debug
-    test:
-      config: Debug
-      targets:
-        - LukerTests
     archive:
       config: Release
 
   LukerTests:
     build:
       targets:
-        LukerTests: [test, run]
+        LukerTests: [test]
     test:
       config: Debug
       targets:
