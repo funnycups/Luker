@@ -280,12 +280,12 @@ export class RuntimeNotification {
       }
       const mgr = context.resourceManager;
       const isLite: boolean = AppConfig.isLiteBuild();
-      const customBaseUrl: string | null = AppConfig.customBaseUrl();
+      const hasCustomEndpoint: boolean = AppConfig.customBaseUrl() !== null;
       const title: string = mgr.getStringByNameSync(
         isLite ? 'notification_title_lite' : 'notification_title');
       let text: string;
-      if (customBaseUrl !== null) {
-        text = mgr.getStringByNameSync('notification_text_custom', customBaseUrl);
+      if (hasCustomEndpoint) {
+        text = mgr.getStringByNameSync('notification_text_custom');
       } else if (isLite) {
         text = mgr.getStringByNameSync('notification_text_lite_unconfigured');
       } else {

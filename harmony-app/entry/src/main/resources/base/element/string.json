@@ -23,7 +23,7 @@
     { "name": "notification_title", "value": "Luker" },
     { "name": "notification_title_lite", "value": "Luker Lite" },
     { "name": "notification_text_local", "value": "Local service is running" },
-    { "name": "notification_text_custom", "value": "Endpoint: %s" },
+    { "name": "notification_text_custom", "value": "Connected to a remote server" },
     { "name": "notification_text_lite_unconfigured", "value": "No remote endpoint configured" },
     { "name": "notification_action_endpoint", "value": "Endpoint" },
     { "name": "notification_action_reload", "value": "Refresh page" },

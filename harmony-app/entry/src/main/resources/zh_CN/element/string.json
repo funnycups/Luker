@@ -23,7 +23,7 @@
     { "name": "notification_title", "value": "Luker" },
     { "name": "notification_title_lite", "value": "Luker Lite" },
     { "name": "notification_text_local", "value": "本地服务已启动" },
-    { "name": "notification_text_custom", "value": "端点：%s" },
+    { "name": "notification_text_custom", "value": "已连接远程服务器" },
     { "name": "notification_text_lite_unconfigured", "value": "未配置远程端点" },
     { "name": "notification_action_endpoint", "value": "端点" },
     { "name": "notification_action_reload", "value": "刷新页面" },

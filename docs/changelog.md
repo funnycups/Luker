@@ -39,7 +39,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Reduced the bottom safe-area inset in the iOS app on portrait phones to prevent excessive empty space below themed input bars.
 - Fixed Android, iOS, and HarmonyOS system bar colors falling out of sync on custom CSS stylesheet imports, color scheme switches, dynamic styles, and floating input bars.
 - Added independent status bar and bottom area color syncing with stylesheet load tracking in the HarmonyOS app.
-- Fixed Android remote and Lite connections showing duplicate status notifications when background keep-alive is enabled, and removed the server URL from the endpoint status notification.
+- Fixed Android remote and Lite connections showing duplicate status notifications when background keep-alive is enabled, and removed the server URL from Android and HarmonyOS endpoint status notifications.
 
 ## v2.11.0-beta.1 (2026-12-15)
 
