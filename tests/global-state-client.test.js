@@ -115,8 +115,10 @@ jest.unstable_mockModule('../public/script.js', () => ({
     generateQuietPrompt: () => Promise.resolve(''),
     getCharacters: () => Promise.resolve(),
     getCurrentChatId: () => null,
-    getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+    getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'ctx-csrf-token' }),
     getThumbnailUrl: () => '',
+    flushPendingSettingsSave: async () => {},
+    reconcileServerSettingsDelta: () => {},
     main_api: 'openai',
     max_context: 4096,
     menu_type: '',
@@ -523,6 +525,55 @@ describe('global state client helpers', () => {
             expect(ctx[name]).toBe(extensionsMod[name]);
             expect(l2[name]).toBe(extensionsMod[name]);
         }
+    });
+
+    test('st-context and lukerContext expose Spec 3.5.3 settings, idempotency, and trash helpers with CSRF headers wired', async () => {
+        const ctx = globalThis.Luker.getContext();
+        const l2 = globalThis.lukerContext;
+        for (const key of [
+            'flushPendingSettingsSave',
+            'reconcileServerSettingsDelta',
+            'createIdempotencyHeaders',
+            'restoreTrashToken',
+            'commitTrashToken',
+        ]) {
+            expect(typeof ctx[key]).toBe('function');
+            expect(typeof l2[key]).toBe('function');
+        }
+
+        const hdrs = ctx.createIdempotencyHeaders({ 'X-Custom': '1' });
+        expect(hdrs['X-Custom']).toBe('1');
+        expect(typeof hdrs['X-Idempotency-Key']).toBe('string');
+
+        fetchMock = jest.fn(async (_url, _init) => makeJsonResponse({ ok: true }));
+        globalThis.fetch = fetchMock;
+
+        await ctx.restoreTrashToken('tok-ctx-1');
+        expect(fetchMock).toHaveBeenLastCalledWith(
+            '/api/trash/restore',
+            expect.objectContaining({
+                method: 'POST',
+                headers: expect.objectContaining({
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': 'ctx-csrf-token',
+                    'X-Idempotency-Key': expect.any(String),
+                }),
+                body: JSON.stringify({ tokenId: 'tok-ctx-1' }),
+            }),
+        );
+
+        await ctx.commitTrashToken('tok-ctx-1');
+        expect(fetchMock).toHaveBeenLastCalledWith(
+            '/api/trash/commit',
+            expect.objectContaining({
+                method: 'POST',
+                headers: expect.objectContaining({
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': 'ctx-csrf-token',
+                }),
+                body: JSON.stringify({ tokenId: 'tok-ctx-1' }),
+            }),
+        );
     });
 
     test.each([

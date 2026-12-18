@@ -49,6 +49,7 @@ import {
 
 import {
     world_info,
+    selected_world_info,
     getWorldInfoPrompt,
     getWorldInfoSettings,
     setWorldInfoSettings,
@@ -442,7 +443,13 @@ import { canJumpToSwipeForMessage, canOpenSwipePickerForMessage, initSwipePicker
 import { bootSelfProfilerFromStorage } from './scripts/self-profiler.js';
 import { createLukerDelivery, installFetchProxy, installFetchProxyForAllIframes, installLifecycleHooks, onLukerResponseMeta } from './scripts/ws-delivery.js';
 import { createGenerationMetaTracker } from './scripts/lib/response-meta-subscription.js';
-import { createSettingsSaveCoordinator, createSettingsSnapshotStore, persistFirstRunCompletion } from './scripts/lib/settings-save-coordinator.js';
+import {
+    createFlushableDebouncedSave,
+    createLiveSettingsDeltaController,
+    createSettingsSaveCoordinator,
+    createSettingsSnapshotStore,
+    persistFirstRunCompletion,
+} from './scripts/lib/settings-save-coordinator.js';
 import { activePresetApiId, loadSettingsEnvelope } from './scripts/settings-resource-read.js';
 import { PRESET_API_IDS, listPresetDocuments, loadPresetResources, readPresetDocument } from './scripts/named-resource-read.js';
 import { peekPresetSlot } from './scripts/util/lazy-preset-slots.js';
@@ -1587,7 +1594,10 @@ export const DEFAULT_SAVE_EDIT_TIMEOUT = debounce_timeout.relaxed;
 /** @type {debounce_timeout} The debounce timeout used for printing. debounce_timeout.quick: 100 ms */
 export const DEFAULT_PRINT_TIMEOUT = debounce_timeout.quick;
 
-export const saveSettingsDebounced = debounce((loopCounter = 0, options = undefined) => saveSettings(loopCounter, options), DEFAULT_SAVE_EDIT_TIMEOUT);
+export const saveSettingsDebounced = createFlushableDebouncedSave(
+    (loopCounter = 0, options = undefined) => saveSettings(loopCounter, options),
+    DEFAULT_SAVE_EDIT_TIMEOUT,
+);
 export const saveCharacterDebounced = debounce(() => $('#create_button').trigger('click'), DEFAULT_SAVE_EDIT_TIMEOUT);
 
 /**
@@ -16415,7 +16425,7 @@ function bindOnboardingImportActions(template, importState) {
                 // Drain an existing write before extraction starts and prevent
                 // queued or boot-time saves from writing stale browser state.
                 settingsSaveBlockedForImport = true;
-                cancelDebounce(saveSettingsDebounced);
+                saveSettingsDebounced.cancel();
                 await settingsSaveCoordinator.getInFlightPromise();
             }
             const result = await uploadOnboardingImport(endpoint, file, {
@@ -17051,6 +17061,8 @@ const settingsSaveCoordinator = createSettingsSaveCoordinator({
     isBlockedForImport: () => settingsSaveBlockedForImport,
     isSettingsReady: () => settingsReady,
     scheduleDebouncedSave: (loopCounter, options) => saveSettingsDebounced(loopCounter, options),
+    flushDebouncedSave: () => saveSettingsDebounced.flush(),
+    isDebouncedSavePending: () => saveSettingsDebounced.pending(),
     isTempResponseLengthCustomized: () => TempResponseLength.isCustomized(),
     restoreTempResponseLength: () => TempResponseLength.restore(null),
     normalizeOptions: normalizeSettingsSaveOptions,
@@ -17092,6 +17104,78 @@ const settingsSaveCoordinator = createSettingsSaveCoordinator({
  */
 export async function saveSettings(loopCounter = 0, options = null) {
     return settingsSaveCoordinator.saveSettings(loopCounter, options);
+}
+
+/**
+ * Flushes any pending debounced settings save and awaits all in-flight
+ * settings writes before resolving so subsequent atomic server mutations
+ * never race behind stale browser writes.
+ *
+ * @returns {Promise<void>}
+ */
+export async function flushPendingSettingsSave() {
+    return settingsSaveCoordinator.flushPendingSettingsSave();
+}
+
+const liveSettingsDelta = createLiveSettingsDeltaController({
+    coordinator: settingsSaveCoordinator,
+    getMirrors: () => ({
+        tag_map,
+        tags,
+        world_info,
+        extension_settings,
+        power_user,
+        oai_settings,
+        nai_settings,
+        kai_settings,
+        textgenerationwebui_settings: textgen_settings,
+        horde_settings,
+        background: background_settings,
+        proxies,
+        selected_proxy,
+    }),
+    getPrefixMirrors: () => [
+        ['/world_info_settings/world_info', world_info],
+    ],
+    getScalars: () => ({
+        active_character: { set: (value) => { active_character = value; } },
+        active_group: { set: (value) => { active_group = value; } },
+        username: { set: (value) => { name1 = value; } },
+        main_api: { set: (value) => { main_api = value; } },
+        amount_gen: { set: (value) => { amount_gen = value; } },
+        max_context: { set: (value) => { max_context = value; } },
+        swipes: { set: (value) => { swipes = value; } },
+        firstRun: { set: (value) => { firstRun = Boolean(value); } },
+    }),
+    getSelectedWorldInfo: () => selected_world_info,
+    getWorldInfo: () => world_info,
+    getPersistedSettings: () => settings,
+    setPersistedSettings: (nextSettings) => { settings = nextSettings; },
+    isPersistedSettingsSynced: () => persistedSettingsSynced,
+    applyCommittedSnapshotOperations,
+});
+
+/**
+ * Applies server-returned RFC 6902 settings delta operations to live in-memory
+ * settings mirrors in-place without scheduling `saveSettingsDebounced`.
+ *
+ * @param {Array<object> | null | undefined} operations
+ * @returns {boolean}
+ */
+export function applyServerSettingsDeltaToMemory(operations) {
+    return liveSettingsDelta.applyToMemory(operations);
+}
+
+/**
+ * Reconciles server-returned RFC 6902 settings delta operations into the
+ * coordinator snapshot, diff worker snapshot, live in-memory mirrors, and
+ * persisted settings view without calling `saveSettingsDebounced`.
+ *
+ * @param {Array<object> | null | undefined} operations
+ * @returns {void}
+ */
+export function reconcileServerSettingsDelta(operations) {
+    liveSettingsDelta.reconcile(operations);
 }
 
 

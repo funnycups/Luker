@@ -103,6 +103,8 @@ import {
     persistCharacterData,
     persistCharacterDataDebounced,
     saveSettings,
+    flushPendingSettingsSave,
+    reconcileServerSettingsDelta,
     createModelIcon,
     resolveChatStateTarget,
     converter,
@@ -160,6 +162,8 @@ import {
     rebindPreviousPrimaryBook,
 } from './character/post-replace-actions.js';
 import { decodeCardBoundOptionValue } from './lib/preset-ref-codec.js';
+import { createIdempotencyHeaders } from './lib/idempotency.js';
+import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import {
     BUILTIN_PRESET_IDS,
     BUILTIN_PRESET_REFS,
@@ -2596,6 +2600,17 @@ export function getContext() {
         updateCharacterData,
         persistCharacterData,
         persistCharacterDataDebounced,
+        flushPendingSettingsSave,
+        reconcileServerSettingsDelta,
+        createIdempotencyHeaders,
+        restoreTrashToken: (tokenId, options = {}) => restoreTrashToken(tokenId, {
+            getRequestHeaders,
+            ...options,
+        }),
+        commitTrashToken: (tokenId, options = {}) => commitTrashToken(tokenId, {
+            getRequestHeaders,
+            ...options,
+        }),
         symbols: {
             ignore: IGNORE_SYMBOL,
         },
