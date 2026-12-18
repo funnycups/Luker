@@ -9,6 +9,7 @@ import validateAvatarUrlMiddleware from '../middleware/validateFileName.js';
 import { acknowledgeGenerationJobsForPersistTarget, acknowledgeGenerationJobsForRequest } from './backends/luker-generation.js';
 import { isPathUnderParent } from '../util.js';
 import { ConflictError, InvalidArgumentError, NotFoundError, StorageReadOnlyError } from '../storage/errors.js';
+import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
 import { assertSafeRepoName, stripJsonlExt } from '../storage/name-validation.js';
 import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.js';
 import {
@@ -28,6 +29,7 @@ import {
 import {
     appendMessages,
     deleteChat,
+    deleteChatAtomic,
     deleteChatState,
     exportChat,
     getChat,
@@ -37,12 +39,14 @@ import {
     getRecentChats,
     importCharacterChats,
     importGroupChat,
+    listGroupChats,
     mergeChats,
     patchChatState,
     patchMessages,
     patchMetadata,
     renameCharacterChats,
     renameChat,
+    renameChatAtomic,
     saveChat,
     searchChats,
     splitChat,
@@ -344,6 +348,66 @@ function handleStateError(response, error, logLabel, {
     }
     console.error(logLabel, error);
     return response.status(500).send({ error: true });
+}
+
+function handleAtomicLifecycleError(response, error, logLabel) {
+    if (error instanceof StorageReadOnlyError) {
+        return response.status(503).send({ error: 'storage_read_only', message: error.message });
+    }
+    if (error instanceof ConflictError) {
+        return response.status(409).send({
+            code: error.code,
+            details: error.details,
+            error: error.code || error.message,
+        });
+    }
+    if (error instanceof TrashConflictError) {
+        return response.status(409).send({
+            code: error.code || 'restore_collision',
+            conflicts: error.details?.conflicts,
+            error: error.message,
+        });
+    }
+    if (error instanceof ChatValidationError) {
+        return response.status(error.status).send({ code: error.code, error: error.code });
+    }
+    if (error instanceof TrashValidationError || error instanceof InvalidArgumentError) {
+        return response.status(400).send({ error: error.message });
+    }
+    console.error(logLabel, error);
+    return response.status(500).send({ error: String(error?.message || error || 'internal_error') });
+}
+
+function parseDeleteAtomicCommonFields(body) {
+    const mediaPaths = body.mediaPaths ?? body.media_paths ?? [];
+    const deleteLorebook = body.deleteLorebook ?? body.delete_lorebook ?? '';
+    const deleteLorebooks = body.deleteLorebooks ?? body.delete_lorebooks;
+    const selectFallbackChat = body.selectFallbackChat ?? body.select_fallback_chat ?? false;
+    const undoable = body.undoable ?? true;
+
+    if (!Array.isArray(mediaPaths) || mediaPaths.some((p) => typeof p !== 'string')) {
+        return { error: 'mediaPaths must be an array of strings.' };
+    }
+    if (deleteLorebook !== null && deleteLorebook !== undefined && typeof deleteLorebook !== 'string') {
+        return { error: 'deleteLorebook must be a string.' };
+    }
+    if (deleteLorebooks !== null && deleteLorebooks !== undefined
+        && (!Array.isArray(deleteLorebooks) || deleteLorebooks.some((n) => typeof n !== 'string'))) {
+        return { error: 'deleteLorebooks must be an array of strings.' };
+    }
+    if (typeof selectFallbackChat !== 'boolean') {
+        return { error: 'selectFallbackChat must be a boolean.' };
+    }
+    if (typeof undoable !== 'boolean') {
+        return { error: 'undoable must be a boolean.' };
+    }
+    return {
+        mediaPaths,
+        deleteLorebook: deleteLorebook ?? '',
+        deleteLorebooks: deleteLorebooks ?? [],
+        selectFallbackChat,
+        undoable,
+    };
 }
 
 function chatStateTargetFromQuery(query) {
@@ -1187,5 +1251,132 @@ router.post('/recent', async function (request, response) {
     } catch (error) {
         console.error(error);
         return response.sendStatus(500);
+    }
+});
+
+router.post('/delete-atomic', async function (request, response) {
+    const body = request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return response.status(400).send({ error: 'Request body must be a JSON object.' });
+    }
+    const common = parseDeleteAtomicCommonFields(body);
+    if (common.error) {
+        return response.status(400).send({ error: common.error });
+    }
+    const avatarUrl = body.avatarUrl ?? body.avatar_url ?? '';
+    const charDir = body.charDir ?? body.char_dir ?? '';
+    const chatFile = body.chatFile ?? body.chat_file ?? body.fileName ?? body.file_name ?? body.chatfile;
+    if ((!avatarUrl && !charDir) || typeof chatFile !== 'string' || !chatFile.trim()) {
+        return response.status(400).send({ error: 'avatarUrl (or charDir) and chatFile are required.' });
+    }
+
+    try {
+        const result = await deleteChatAtomic(ownerFromRequest(request), {
+            isGroup: false,
+            avatarUrl: typeof avatarUrl === 'string' ? avatarUrl : '',
+            charDir: typeof charDir === 'string' ? charDir : '',
+            chatFile,
+            mediaPaths: common.mediaPaths,
+            deleteLorebook: common.deleteLorebook,
+            deleteLorebooks: common.deleteLorebooks,
+            selectFallbackChat: common.selectFallbackChat,
+            undoable: common.undoable,
+            syncGate: false,
+        });
+        return response.send(result);
+    } catch (error) {
+        return handleAtomicLifecycleError(response, error, 'POST /api/chats/delete-atomic failed:');
+    }
+});
+
+router.post('/group/delete-atomic', async function (request, response) {
+    const body = request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return response.status(400).send({ error: 'Request body must be a JSON object.' });
+    }
+    const common = parseDeleteAtomicCommonFields(body);
+    if (common.error) {
+        return response.status(400).send({ error: common.error });
+    }
+    const groupId = body.groupId ?? body.group_id;
+    const chatFile = body.chatFile ?? body.chat_file ?? body.chatId ?? body.chat_id ?? body.id ?? body.fileName ?? body.file_name;
+    if (typeof groupId !== 'string' || !groupId.trim() || typeof chatFile !== 'string' || !chatFile.trim()) {
+        return response.status(400).send({ error: 'groupId and chatFile are required.' });
+    }
+
+    try {
+        const result = await deleteChatAtomic(ownerFromRequest(request), {
+            isGroup: true,
+            groupId,
+            chatFile,
+            mediaPaths: common.mediaPaths,
+            deleteLorebook: common.deleteLorebook,
+            deleteLorebooks: common.deleteLorebooks,
+            selectFallbackChat: common.selectFallbackChat,
+            undoable: common.undoable,
+            syncGate: false,
+        });
+        return response.send(result);
+    } catch (error) {
+        return handleAtomicLifecycleError(response, error, 'POST /api/chats/group/delete-atomic failed:');
+    }
+});
+
+router.post('/rename-atomic', async function (request, response) {
+    const body = request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return response.status(400).send({ error: 'Request body must be a JSON object.' });
+    }
+    const isGroup = body.isGroup ?? body.is_group ?? false;
+    if (typeof isGroup !== 'boolean') {
+        return response.status(400).send({ error: 'isGroup must be a boolean.' });
+    }
+    const avatarUrl = body.avatarUrl ?? body.avatar_url ?? '';
+    const charDir = body.charDir ?? body.char_dir ?? '';
+    const groupId = body.groupId ?? body.group_id ?? '';
+    const oldFileName = body.oldFileName ?? body.old_file_name ?? body.original_file;
+    const newFileName = body.newFileName ?? body.new_file_name ?? body.renamed_file;
+
+    if (typeof oldFileName !== 'string' || !oldFileName.trim() || typeof newFileName !== 'string' || !newFileName.trim()) {
+        return response.status(400).send({ error: 'oldFileName and newFileName are required.' });
+    }
+    if (isGroup && (typeof groupId !== 'string' || !groupId.trim())) {
+        return response.status(400).send({ error: 'groupId is required for group chat rename.' });
+    }
+    if (!isGroup && !avatarUrl && !charDir) {
+        return response.status(400).send({ error: 'avatarUrl (or charDir) is required for character chat rename.' });
+    }
+
+    try {
+        const result = await renameChatAtomic(ownerFromRequest(request), {
+            isGroup,
+            avatarUrl: typeof avatarUrl === 'string' ? avatarUrl : '',
+            charDir: typeof charDir === 'string' ? charDir : '',
+            groupId: typeof groupId === 'string' ? groupId : '',
+            oldFileName,
+            newFileName,
+            syncGate: false,
+        });
+        return response.send(result);
+    } catch (error) {
+        return handleAtomicLifecycleError(response, error, 'POST /api/chats/rename-atomic failed:');
+    }
+});
+
+router.post('/group/list', async function (request, response) {
+    const body = request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return response.status(400).send({ error: 'Request body must be a JSON object.' });
+    }
+    const groupId = body.groupId ?? body.group_id ?? body.id;
+    if (typeof groupId !== 'string' || !groupId.trim()) {
+        return response.status(400).send({ error: 'groupId is required.' });
+    }
+
+    try {
+        const chats = await listGroupChats(ownerFromRequest(request), { groupId });
+        return response.send(chats);
+    } catch (error) {
+        return handleAtomicLifecycleError(response, error, 'POST /api/chats/group/list failed:');
     }
 });

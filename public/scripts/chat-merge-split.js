@@ -4,6 +4,7 @@ import { t } from './i18n.js';
 import { callGenericPopup, Popup, POPUP_TYPE, POPUP_RESULT } from './popup.js';
 import { getContext } from './st-context.js';
 import { openGroupChat } from './group-chats.js';
+import { fetchGroupChatList } from './chats/lifecycle-flows.js';
 
 async function postJson(url, payload) {
     const res = await fetch(url, {
@@ -104,31 +105,15 @@ function buildMergeDialogMarkup({ defaultName, segments }) {
     `;
 }
 
-async function fetchChatListForContext({ isGroup, avatarUrl, groupId }) {
-    const headers = getRequestHeaders();
+export async function fetchChatListForContext({ isGroup, avatarUrl, groupId }) {
     if (isGroup) {
-        const ctx = getContext();
-        const group = (ctx.groups || []).find(g => String(g.id) === String(groupId));
-        const chatIds = Array.isArray(group?.chats) ? group.chats : [];
-        const results = [];
-        for (const chatId of chatIds) {
-            try {
-                const res = await fetch('/api/chats/group/info', {
-                    method: 'POST',
-                    headers,
-                    body: JSON.stringify({ id: chatId }),
-                });
-                if (!res.ok) continue;
-                const info = await res.json();
-                if (!info || !info.file_name) continue;
-                results.push({
-                    file_name: String(info.file_name).replace(/\.jsonl$/i, ''),
-                    messageCount: Number(info.chat_items ?? 0),
-                });
-            } catch { /* skip unreadable chat */ }
-        }
-        return results;
+        const items = await fetchGroupChatList({ getRequestHeaders }, groupId);
+        return items.map((info) => ({
+            file_name: String(info.file_name).replace(/\.jsonl$/i, ''),
+            messageCount: Number(info.chat_items ?? 0),
+        }));
     }
+    const headers = getRequestHeaders();
     const res = await fetch('/api/characters/chats', {
         method: 'POST',
         headers,

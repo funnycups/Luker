@@ -6,6 +6,7 @@ import _ from 'lodash';
 import writeFileAtomic from 'write-file-atomic';
 
 import { invalidateAllCharacterCaches } from '../characters/cache.js';
+import { readCharacterChatPointer, resolveCharacterCardPath, writeCharacterChatPointer } from '../characters/chat-pointer.js';
 import { withCharacterFileLocks } from '../characters/locks.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
@@ -364,12 +365,37 @@ function normalizeGroupMemberRollback(raw) {
         const chats = normalizeStringList(entry.chats);
         const rawChatId = entry.chat_id ?? entry.chatId;
         const chatId = typeof rawChatId === 'string' && rawChatId.trim() ? rawChatId.trim() : undefined;
+        const rawReplacedChatId = entry.replacedChatId ?? entry.replaced_chat_id;
+        const replacedChatId = typeof rawReplacedChatId === 'string' ? rawReplacedChatId.trim() : undefined;
         return {
             groupId,
             members,
             disabled_members: disabledMembers,
             chats,
             ...(chatId !== undefined ? { chat_id: chatId } : {}),
+            ...(replacedChatId !== undefined ? { replacedChatId } : {}),
+        };
+    });
+}
+
+function normalizeCharacterPointerRollback(raw) {
+    if (raw == null) {
+        return [];
+    }
+    const list = Array.isArray(raw) ? raw : [raw];
+    return list.map((entry, index) => {
+        if (!isPlainObject(entry)) {
+            throw new TrashValidationError(`characterPointerRollback[${index}] must be an object.`);
+        }
+        const avatarUrl = assertSafeRepoSegment(String(entry.avatarUrl ?? entry.avatar ?? ''), 'characterPointerRollback.avatarUrl');
+        if (typeof entry.previousChat !== 'string') {
+            throw new TrashValidationError(`characterPointerRollback[${index}].previousChat must be a string.`);
+        }
+        const replacedChat = entry.replacedChat !== undefined ? String(entry.replacedChat) : undefined;
+        return {
+            avatarUrl,
+            previousChat: entry.previousChat,
+            ...(replacedChat !== undefined ? { replacedChat } : {}),
         };
     });
 }
@@ -928,6 +954,17 @@ function collectCharacterPngPaths(owner, manifest) {
             pngPaths.push(resolved);
         }
     }
+    if (resolvedCharsDir) {
+        for (const entry of manifest.characterPointerRollback || []) {
+            if (typeof entry?.avatarUrl === 'string' && entry.avatarUrl) {
+                try {
+                    pngPaths.push(resolveCharacterCardPath(owner, entry.avatarUrl));
+                } catch {
+                    // Ignore malformed path here; validation catches invalid entries cleanly.
+                }
+            }
+        }
+    }
     return pngPaths;
 }
 
@@ -1034,6 +1071,7 @@ export async function stageTrashEntry(owner, spec) {
     }
     const repoRecords = rawRepoRecords.map((rec, idx) => normalizeRepoRecord(rec, idx));
     const groupMemberRollback = normalizeGroupMemberRollback(spec.groupMemberRollback);
+    const characterPointerRollback = normalizeCharacterPointerRollback(spec.characterPointerRollback);
     const settingsRollback = normalizeSettingsRollback(spec.settingsRollback);
 
     return withTrashTokenLock(handle, tokenId, async () => {
@@ -1070,6 +1108,7 @@ export async function stageTrashEntry(owner, spec) {
                 fsMoves: validatedFsMoves,
                 repoRecords,
                 groupMemberRollback,
+                ...(characterPointerRollback.length > 0 ? { characterPointerRollback } : {}),
                 settingsRollback,
             };
 
@@ -1164,11 +1203,13 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
             const normalizedRepoRecords = (Array.isArray(manifest.repoRecords) ? manifest.repoRecords : [])
                 .map((rec, idx) => normalizeRepoRecord(rec, idx));
             const normalizedGroupRollbacks = normalizeGroupMemberRollback(manifest.groupMemberRollback);
+            const normalizedCharacterPointerRollbacks = normalizeCharacterPointerRollback(manifest.characterPointerRollback);
             const normalizedSettingsRollbacks = normalizeSettingsRollback(manifest.settingsRollback);
             const validatedManifest = {
                 ...manifest,
                 repoRecords: normalizedRepoRecords,
                 groupMemberRollback: normalizedGroupRollbacks,
+                characterPointerRollback: normalizedCharacterPointerRollbacks,
                 settingsRollback: normalizedSettingsRollbacks,
             };
 
@@ -1184,6 +1225,7 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
                     repoRecords: [],
                 };
                 const updatedGroups = [];
+                const updatedCharacters = [];
                 let settingsOperations = [];
 
                 try {
@@ -1304,7 +1346,9 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
                             }
 
                             let chatIdRestored = false;
-                            if (entry.chat_id && (typeof liveGroup.chat_id !== 'string' || !liveGroup.chat_id.trim())) {
+                            const liveChatId = typeof liveGroup.chat_id === 'string' ? liveGroup.chat_id.trim() : '';
+                            const matchesReplaced = entry.replacedChatId !== undefined && liveChatId === entry.replacedChatId;
+                            if (entry.chat_id && (!liveChatId || matchesReplaced)) {
                                 nextGroup.chat_id = entry.chat_id;
                                 chatIdRestored = true;
                                 changed = true;
@@ -1328,7 +1372,24 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
                         }
                     }
 
-                    // 4. Compute & apply minimal RFC 6902 settingsRollback via SettingsRepo.patch
+                    // 4. Restore character PNG chat pointer when it still matches the replacement (or is empty)
+                    for (const ptrRollback of validatedManifest.characterPointerRollback) {
+                        const livePtr = await readCharacterChatPointer(owner, ptrRollback.avatarUrl);
+                        if (!livePtr.exists) {
+                            continue;
+                        }
+                        const liveBase = stripJsonlExt(livePtr.chat);
+                        const replacedBase = ptrRollback.replacedChat !== undefined ? stripJsonlExt(ptrRollback.replacedChat) : undefined;
+                        if (!liveBase || (replacedBase !== undefined && liveBase === replacedBase)) {
+                            const updated = await writeCharacterChatPointer(owner, ptrRollback.avatarUrl, ptrRollback.previousChat);
+                            if (updated) {
+                                rollbackActions.push(() => writeCharacterChatPointer(owner, ptrRollback.avatarUrl, livePtr.chat));
+                                updatedCharacters.push({ avatar: ptrRollback.avatarUrl, chat: ptrRollback.previousChat });
+                            }
+                        }
+                    }
+
+                    // 5. Compute & apply minimal RFC 6902 settingsRollback via SettingsRepo.patch
                     const settingsRules = validatedManifest.settingsRollback;
                     if (settingsRules.length > 0) {
                         const settingsRepo = getSettingsRepo();
@@ -1364,6 +1425,7 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
                     kind: validatedManifest.kind,
                     restored,
                     updatedGroups,
+                    updatedCharacters,
                     settingsDelta: { operations: settingsOperations },
                 };
             };
@@ -1423,6 +1485,45 @@ export async function commitTrashEntry(owner, tokenId) {
 
         await fs.promises.rm(entryDir, { recursive: true, force: true });
         return { ok: true, alreadyPurged };
+    });
+}
+
+/**
+ * Rolls back a freshly staged trash entry when a downstream repository or card mutation
+ * fails before the operation commits, moving staged files back and removing the trash dir.
+ *
+ * @param {object} owner User owner `{ handle | profile.handle, directories }`
+ * @param {{ tokenId?: string, manifest?: object } | null} staged
+ * @returns {Promise<void>}
+ */
+export async function rollbackStagedTrashEntry(owner, staged) {
+    if (!staged?.tokenId || !staged?.manifest) {
+        return;
+    }
+    const { handle, entryDir } = resolveTrashEntryDir(owner, staged.tokenId);
+    const filesDir = path.join(entryDir, FILES_DIRNAME);
+
+    await withTrashTokenLock(handle, staged.tokenId, async () => {
+        const moves = Array.isArray(staged.manifest.fsMoves) ? staged.manifest.fsMoves : [];
+        let allRestored = true;
+        for (let i = moves.length - 1; i >= 0; i--) {
+            const move = moves[i];
+            const stagedPath = resolvePathWithinParent(filesDir, move.trashRelPath);
+            if (!stagedPath) {
+                allRestored = false;
+                continue;
+            }
+            try {
+                await fs.promises.mkdir(path.dirname(move.from), { recursive: true });
+                await fs.promises.rename(stagedPath, move.from);
+            } catch (err) {
+                allRestored = false;
+                console.error('[trash] failed to roll back staged trash move:', move.from, err);
+            }
+        }
+        if (allRestored) {
+            await fs.promises.rm(entryDir, { recursive: true, force: true }).catch(() => {});
+        }
     });
 }
 

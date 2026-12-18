@@ -1,4 +1,4 @@
-import { Fuse } from '../lib.js';
+import { DOMPurify, Fuse } from '../lib.js';
 import { parseServerChatPayload } from './lib/chat-integrity-recovery.js';
 
 import {
@@ -111,19 +111,26 @@ import {
     ensureChatTransition,
     endChatTransition,
     drainPendingReplayPersistedRecovery,
+    flushPendingSettingsSave,
+    printCharacters,
+    reconcileServerSettingsDelta,
+    syncAfterBatchLorebooksMutated,
+    this_chid,
 } from '../script.js';
 import { createGroupGenerationController } from './lib/group-generation-controller.js';
 import { settleChatChanged } from './floor-state.js';
 import { printTagList, createTagMapFromList, applyTagsOnCharacterSelect, tag_map, applyTagsOnGroupSelect, printTagFilters, tag_filter_type } from './tags.js';
 import { FILTER_TYPES, FilterHelper } from './filters.js';
 import { isExternalMediaAllowed } from './chats.js';
-import { POPUP_TYPE, Popup, callGenericPopup } from './popup.js';
+import { POPUP_RESULT, POPUP_TYPE, Popup, callGenericPopup } from './popup.js';
 import { t } from './i18n.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { autoSelectPreset } from './preset-manager.js';
 import { showUndoToast } from './undo-toast.js';
 import { compressRequest } from './request-compression.js';
-import { fetchMediaDeletionCandidates, deleteMediaFiles, promptMediaDeletion, notifyMediaDeleteResult } from './media-deletion-dialog.js';
+import { fetchMediaDeletionCandidates, promptMediaDeletion } from './media-deletion-dialog.js';
+import { buildBoundLorebooksPromptHtml } from './character/delete-character-flow.js';
+import { executeDeleteGroupChatFlow, executeDeleteGroupFlow, fetchGroupChatList } from './chats/lifecycle-flows.js';
 
 export {
     selected_group,
@@ -1623,35 +1630,42 @@ function activateNaturalOrder(members, input, lastMessage, allowSelfResponses, i
  * @returns {Promise<void>} Promise that resolves when the group is deleted
  */
 async function deleteGroup(id) {
-    const group = groups.find((x) => x.id === id);
-
-    const response = await fetch('/api/groups/delete', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({ id: id }),
-    });
-
-    if (group && Array.isArray(group.chats)) {
-        for (const chatId of group.chats) {
-            await eventSource.emit(event_types.GROUP_CHAT_DELETED, chatId);
-        }
-    }
-
-    if (response.ok) {
-        if (selected_group === id) {
-            bumpChatTransitionEpoch();
-        }
-        await clearChat();
-        selected_group = null;
-        delete tag_map[id];
-        resetChatState();
-        await printMessages();
-        await getCharacters();
-
-        select_rm_info('group_delete', id);
-
-        $('#rm_button_selected_ch').children('h2').text('');
-    }
+    await executeDeleteGroupFlow({
+        groups,
+        getSelectedGroup: () => selected_group,
+        getThisChid: () => this_chid,
+        getRequestHeaders,
+        fetch: (...args) => fetch(...args),
+        flushPendingSettingsSave,
+        reconcileServerSettingsDelta,
+        bumpChatTransitionEpoch,
+        teardownDeletedGroupUI: async ({ groupId, wasSelectedGroup }) => {
+            delete tag_map[groupId];
+            if (openGroupId === groupId) {
+                openGroupId = null;
+                $('#rm_button_selected_ch').children('h2').text('');
+            }
+            if (wasSelectedGroup) {
+                await clearChat();
+                selected_group = null;
+                resetChatState();
+                await printMessages();
+                await getCharacters();
+                $('#rm_button_selected_ch').children('h2').text('');
+            } else {
+                await printCharacters(false);
+            }
+            select_rm_info('group_delete', groupId);
+        },
+        getGroups,
+        printCharacters,
+        openGroupById,
+        showUndoToast,
+        emitEvent: (type, payload) => eventSource.emit(type, payload),
+        eventTypes: event_types,
+        toastr,
+        t,
+    }, id);
 }
 
 /**
@@ -2444,24 +2458,10 @@ export async function getGroupPastChats(groupId) {
         return [];
     }
 
-    const chats = [];
-
-    try {
-        for (const chatId of group.chats) {
-            const response = await fetch('/api/chats/group/info', {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({ id: chatId }),
-            });
-            if (response.ok) {
-                const data = await response.json();
-                chats.push(data);
-            }
-        }
-    } catch (err) {
-        console.error(err);
-    }
-    return chats;
+    return await fetchGroupChatList({
+        getRequestHeaders,
+        fetch: (...args) => fetch(...args),
+    }, groupId);
 }
 
 /**
@@ -2479,10 +2479,24 @@ export async function getGroupPastChats(groupId) {
  * @param {string} newChatId New chat ID
  * @returns {Promise<void>} Promise that resolves when the group chat is renamed
  */
-export async function renameGroupChat(groupId, oldChatId, newChatId) {
+export async function renameGroupChat(groupId, oldChatId, newChatId, updatedGroup = null) {
     const group = groups.find(x => x.id === groupId);
 
-    if (!group || !group.chats.includes(oldChatId)) {
+    if (!group) {
+        return;
+    }
+
+    if (updatedGroup && typeof updatedGroup === 'object') {
+        if (Array.isArray(updatedGroup.chats)) {
+            group.chats = [...updatedGroup.chats];
+        }
+        if (updatedGroup.chat_id !== undefined) {
+            group.chat_id = updatedGroup.chat_id;
+        }
+        return;
+    }
+
+    if (!group.chats.includes(oldChatId)) {
         return;
     }
 
@@ -2492,167 +2506,45 @@ export async function renameGroupChat(groupId, oldChatId, newChatId) {
 
     group.chats.splice(group.chats.indexOf(oldChatId), 1);
     group.chats.push(newChatId);
-
-    await editGroup(groupId, true, true);
-}
-
-async function restoreGroupChatSnapshot(chatId, chatFile) {
-    if (!Array.isArray(chatFile)) {
-        return false;
-    }
-
-    const response = await fetch('/api/chats/group/save', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({ id: chatId, chat: structuredClone(chatFile) }),
-    });
-
-    return response.ok;
 }
 
 async function deleteGroupChatInternal(groupId, chatId, { jumpToNewChat = true, mediaPrompt = true, skipSwitchGuard = false } = {}) {
-    const group = groups.find(x => x.id === groupId);
-
-    if (!group || !group.chats.includes(chatId)) {
-        return false;
-    }
-
-    const previousGroupChatId = String(group.chat_id || '');
-    const deletedCurrentChat = previousGroupChatId === chatId;
-    if (deletedCurrentChat && selected_group === groupId && jumpToNewChat) {
-        if (!await confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
-            return false;
-        }
-    }
-
-    let mediaPathsToDelete = null;
-    if (mediaPrompt) {
-        try {
-            const candidates = await fetchMediaDeletionCandidates({
-                scope: 'chat',
-                is_group: true,
-                chat_name: String(chatId),
+    return await executeDeleteGroupChatFlow({
+        groups,
+        getSelectedGroup: () => selected_group,
+        confirmChatSwitchGuard,
+        fetchMediaDeletionCandidates,
+        promptMediaDeletion,
+        promptBoundLorebooksDeletion: async (entries) => {
+            const promptHtml = buildBoundLorebooksPromptHtml(entries, {
+                escapeHtml: (value) => DOMPurify.sanitize(String(value ?? '')),
+                t,
             });
-            const items = (candidates.groups || []).flatMap(groupEntry => groupEntry.items || []);
-            if (items.length > 0) {
-                const decision = await promptMediaDeletion({
-                    groups: [{ kind: 'image', title: t`Images`, items }],
-                    confirmLabel: t`Delete group chat and selected images`,
-                    skipLabel: t`Delete group chat only`,
-                });
-                if (decision.action === 'cancel') {
-                    return false;
-                }
-                if (decision.action === 'delete') {
-                    mediaPathsToDelete = decision.paths;
-                }
-            }
-        } catch (error) {
-            console.warn('Media candidate lookup failed; continuing without the media prompt.', error);
-        }
-    }
-
-    const rawChatSnapshot = structuredClone(await loadGroupChat(chatId));
-    const previousChats = Array.isArray(group.chats) ? [...group.chats] : [];
-
-    const response = await fetch('/api/chats/group/delete', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({ id: chatId }),
-    });
-
-    if (!response.ok) {
-        toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Group chat could not be deleted`);
-        console.error('Group chat could not be deleted');
-        return false;
-    }
-
-    if (mediaPathsToDelete && mediaPathsToDelete.length > 0) {
-        try {
-            notifyMediaDeleteResult(await deleteMediaFiles(mediaPathsToDelete));
-        } catch (error) {
-            console.warn('Failed to delete selected media files.', error);
-            toastr.error(t`Some files could not be deleted.`, t`Media cleanup`);
-        }
-    }
-
-    group.chats = group.chats.filter(name => name !== chatId);
-
-    let groupStatePersisted = false;
-    if (deletedCurrentChat) {
-        const fallbackChatId = group.chats.length ? group.chats[group.chats.length - 1] : humanizedDateTime();
-
-        if (selected_group === groupId && jumpToNewChat) {
-            updateChatMetadata({}, true);
-
-            if (group.chats.length) {
-                await openGroupChat(groupId, fallbackChatId, { skipSwitchGuard: true });
-            } else {
-                await createNewGroupChat(groupId);
-            }
-
-            groupStatePersisted = true;
-        } else {
-            group.chat_id = fallbackChatId;
-        }
-    }
-
-    if (!groupStatePersisted) {
-        await editGroup(groupId, true, true);
-        groupStatePersisted = true;
-    }
-
-    const replacementChatId = String(group.chat_id || '');
-
-    if (!Array.isArray(rawChatSnapshot) || rawChatSnapshot.length === 0) {
-        toastr.success(t`Group chat deleted.`);
-        await eventSource.emit(event_types.GROUP_CHAT_DELETED, chatId);
-        return true;
-    }
-
-    showUndoToast({
-        message: t`Group chat deleted.`,
-        onUndo: async () => {
-            const restored = await restoreGroupChatSnapshot(chatId, rawChatSnapshot);
-            if (!restored) {
-                toastr.error(t`Failed to restore group chat.`);
-                return;
-            }
-
-            const shouldReopenDeletedChat = deletedCurrentChat
-                && selected_group === groupId
-                && String(group.chat_id || '') === replacementChatId;
-
-            group.chats = [...previousChats];
-
-            if (selected_group !== groupId) {
-                group.chat_id = previousGroupChatId;
-                await editGroup(groupId, true, true);
-            } else {
-                if (!group.chats.includes(String(group.chat_id || ''))) {
-                    group.chat_id = previousGroupChatId;
-                }
-
-                await editGroup(groupId, true, true);
-
-                if (shouldReopenDeletedChat) {
-                    await openGroupChat(groupId, chatId, { skipSwitchGuard: true });
-                } else if ($('#select_chat_popup').is(':visible')) {
-                    await displayPastChats([chatId]);
-                }
-            }
-
+            const decision = await callGenericPopup(promptHtml, POPUP_TYPE.CONFIRM);
+            return decision === POPUP_RESULT.AFFIRMATIVE;
+        },
+        flushPendingSettingsSave,
+        getRequestHeaders,
+        fetch: (...args) => fetch(...args),
+        reconcileServerSettingsDelta,
+        syncAfterLorebooksMutated: syncAfterBatchLorebooksMutated,
+        updateChatMetadata,
+        openGroupChat,
+        createNewGroupChat,
+        isPastChatsPopupVisible: () => $('#select_chat_popup').is(':visible'),
+        displayPastChats,
+        refreshWelcomeScreenIfVisible: async () => {
             if (document.querySelector('#chat .welcomePanel')) {
                 const welcomeScreen = await import('./welcome-screen.js');
                 await welcomeScreen.openWelcomeScreen({ force: true });
             }
         },
-        onCommit: async () => {
-            await eventSource.emit(event_types.GROUP_CHAT_DELETED, chatId);
-        },
-    });
-
-    return true;
+        showUndoToast,
+        emitEvent: (type, payload) => eventSource.emit(type, payload),
+        eventTypes: event_types,
+        toastr,
+        t,
+    }, groupId, chatId, { jumpToNewChat, mediaPrompt, skipSwitchGuard });
 }
 
 /**

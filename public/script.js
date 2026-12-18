@@ -62,7 +62,6 @@ import {
     initWorldInfo,
     charUpdatePrimaryWorld,
     charSetAuxWorlds,
-    deleteWorldInfoWithUndo,
     flushPendingWorldEntries,
     updateWorldInfoList,
 } from './scripts/world-info.js';
@@ -166,6 +165,7 @@ import { handlePostReplaceBindings } from './scripts/character/card-binding-pres
 import { handlePostReplaceWorldBook } from './scripts/character/post-replace-actions.js';
 import { invalidateCharacterResource, loadCharacterResource } from './scripts/character/resource-read.js';
 import { buildBoundLorebooksPromptHtml, executeDeleteCharactersFlow } from './scripts/character/delete-character-flow.js';
+import { executeDeleteCharacterChatFlow, executeRenameChatFlow } from './scripts/chats/lifecycle-flows.js';
 import {
     createChatIntegrityStore,
     decideChatConflictRecovery,
@@ -358,7 +358,7 @@ import { evaluateMacros, getLastMessageId, initMacros } from './scripts/macros.j
 import { initVariableOpLog, extractMessageById, pushFloorVarOp } from './scripts/variable-op-log/index.js';
 import { extractFromText as extractSideEffectMacrosFromText } from './scripts/variable-op-log/extractor.js';
 import { initVarOpsPanelHandler } from './scripts/variable-op-log/panel.js';
-import { fetchMediaDeletionCandidates, deleteMediaFiles, promptMediaDeletion, notifyMediaDeleteResult } from './scripts/media-deletion-dialog.js';
+import { fetchMediaDeletionCandidates, promptMediaDeletion } from './scripts/media-deletion-dialog.js';
 import { installFrontendLogCapture, setFrontendConsoleDebugLoggingEnabled } from './scripts/frontend-log-manager.js';
 import { initDebugExportButton } from './scripts/debug-export.js';
 import { initDebugMenuCapture } from './scripts/debug-menu-capture.js';
@@ -2996,70 +2996,6 @@ export async function getCharacters({ selectActiveCharacter = true } = {}) {
     }
 }
 
-async function getReplacementCharacterChatName(character) {
-    const chatsResponse = await fetch('/api/characters/chats', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({ avatar_url: character.avatar }),
-    });
-    const chats = Object.values(await chatsResponse.json());
-    chats.sort((a, b) => sortMoments(timestampToMoment(a.last_mes), timestampToMoment(b.last_mes)));
-    return chats.length && typeof chats[0] === 'object'
-        ? chats[0].file_name.replace(/\.jsonl$/i, '')
-        : `${sanitizeDefaultChatPrefix(getCharacterName(character))} - ${humanizedDateTime()}`;
-}
-
-async function getRawCharacterChatSnapshot(characterId, fileName) {
-    await unshallowCharacter(characterId);
-
-    const character = characters[characterId];
-    if (!character) {
-        return null;
-    }
-
-    const response = await fetch('/api/chats/get', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        cache: 'no-cache',
-        body: JSON.stringify({
-            ch_name: getCharacterName(character),
-            file_name: fileName,
-            avatar_url: character.avatar,
-        }),
-    });
-
-    if (!response.ok) {
-        return null;
-    }
-
-    const data = await response.json();
-    return Array.isArray(data) ? structuredClone(data) : null;
-}
-
-async function restoreCharacterChatSnapshot(characterId, fileName, chatFile) {
-    await unshallowCharacter(characterId);
-
-    const character = characters[characterId];
-    if (!character || !Array.isArray(chatFile)) {
-        return false;
-    }
-
-    const response = await fetch('/api/chats/save', {
-        method: 'POST',
-        cache: 'no-cache',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({
-            ch_name: getCharacterName(character),
-            file_name: fileName,
-            chat: structuredClone(chatFile),
-            avatar_url: character.avatar,
-            force: true,
-        }),
-    });
-
-    return response.ok;
-}
-
 async function refreshVisibleDeletedChatViews(fileName = '') {
     if ($('#select_chat_popup').is(':visible')) {
         await displayPastChats(fileName ? [fileName] : []);
@@ -3071,122 +3007,63 @@ async function refreshVisibleDeletedChatViews(fileName = '') {
 }
 
 async function deleteCharacterChatInternal(characterId, fileName, { mediaPrompt = true, skipSwitchGuard = false } = {}) {
-    await unshallowCharacter(characterId);
-
-    /** @type {Character} */
-    const character = characters[characterId];
-    if (!character) {
-        console.warn(`Character with ID ${characterId} not found.`);
-        return false;
-    }
-
-    const previousSelectedChat = String(character.chat || '');
-    const deletedCurrentChat = previousSelectedChat.replace(/\.jsonl$/i, '') === String(fileName).replace(/\.jsonl$/i, '');
-    if (deletedCurrentChat && !selected_group && Number(characterId) === Number(this_chid)) {
-        if (!await confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
-            return false;
-        }
-    }
-
-    // Offer the associated media preview before the chat goes away; the
-    // chat file itself is still the source of truth for the scan.
-    let mediaPathsToDelete = null;
-    if (mediaPrompt) {
-        try {
-            const candidates = await fetchMediaDeletionCandidates({
-                scope: 'chat',
-                char_dir: String(character.avatar || '').replace(/\.png$/i, ''),
-                chat_name: String(fileName),
+    return await executeDeleteCharacterChatFlow({
+        unshallowCharacter,
+        characters,
+        getSelectedGroup: () => selected_group,
+        getThisChid: () => this_chid,
+        confirmChatSwitchGuard,
+        fetchMediaDeletionCandidates,
+        promptMediaDeletion,
+        promptBoundLorebooksDeletion: async (entries) => {
+            const promptHtml = buildBoundLorebooksPromptHtml(entries, {
+                escapeHtml: (value) => DOMPurify.sanitize(String(value ?? '')),
+                t,
             });
-            const items = (candidates.groups || []).flatMap(group => group.items || []);
-            if (items.length > 0) {
-                const decision = await promptMediaDeletion({
-                    groups: [{ kind: 'image', title: t`Images`, items }],
-                    confirmLabel: t`Delete chat and selected images`,
-                    skipLabel: t`Delete chat only`,
-                });
-                if (decision.action === 'cancel') {
-                    return false;
-                }
-                if (decision.action === 'delete') {
-                    mediaPathsToDelete = decision.paths;
-                }
-            }
-        } catch (error) {
-            console.warn('Media candidate lookup failed; continuing without the media prompt.', error);
-        }
-    }
-
-    const rawChatSnapshot = await getRawCharacterChatSnapshot(characterId, fileName);
-
-    const response = await fetch('/api/chats/delete', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({
-            chatfile: `${String(fileName).replace(/\.jsonl$/i, '')}.jsonl`,
-            avatar_url: character.avatar,
-        }),
-    });
-
-    if (!response.ok) {
-        console.error('Failed to delete chat for character.');
-        return false;
-    }
-
-    if (mediaPathsToDelete && mediaPathsToDelete.length > 0) {
-        try {
-            notifyMediaDeleteResult(await deleteMediaFiles(mediaPathsToDelete));
-        } catch (error) {
-            console.warn('Failed to delete selected media files.', error);
-            toastr.error(t`Some files could not be deleted.`, t`Media cleanup`);
-        }
-    }
-
-    if (deletedCurrentChat) {
-        if (Number(characterId) === Number(this_chid)) {
+            const decision = await callGenericPopup(promptHtml, POPUP_TYPE.CONFIRM);
+            return decision === POPUP_RESULT.AFFIRMATIVE;
+        },
+        flushPendingSettingsSave,
+        getRequestHeaders,
+        fetch: (...args) => fetch(...args),
+        reconcileServerSettingsDelta,
+        syncAfterLorebooksMutated: syncAfterBatchLorebooksMutated,
+        buildDefaultChatName: (charObj) => `${sanitizeDefaultChatPrefix(getCharacterName(charObj))} - ${humanizedDateTime()}`,
+        transitionToReplacementChat: async (_cid, replacementChatName) => {
             beginChatTransition();
             chat_metadata = {};
-            await replaceCurrentChat();
-        } else {
-            const newChatName = await getReplacementCharacterChatName(character);
-            await updateRemoteChatName(characterId, newChatName);
-        }
-    }
-
-    const replacementChatName = String(character.chat || '');
-
-    if (!Array.isArray(rawChatSnapshot)) {
-        toastr.success(t`Chat deleted.`);
-        await eventSource.emit(event_types.CHAT_DELETED, fileName);
-        return true;
-    }
-
-    showUndoToast({
-        message: t`Chat deleted.`,
-        onUndo: async () => {
-            const restored = await restoreCharacterChatSnapshot(characterId, fileName, rawChatSnapshot);
-            if (!restored) {
-                toastr.error(t`Failed to restore chat.`);
-                return;
-            }
-
-            if (deletedCurrentChat) {
-                if (Number(characterId) !== Number(this_chid)) {
-                    await updateRemoteChatName(characterId, fileName);
-                } else if (String(character.chat || '') === replacementChatName) {
-                    await updateRemoteChatName(characterId, fileName);
-                    await openCharacterChat(fileName, { skipSwitchGuard: true });
+            const expectedChid = this_chid;
+            const replaceEpoch = await clearChat({ clearData: true });
+            let enteredGetChat = false;
+            try {
+                if (
+                    replaceEpoch !== null
+                    && getChatTransitionEpoch() === replaceEpoch
+                    && this_chid === expectedChid
+                    && characters[this_chid]
+                ) {
+                    characters[this_chid].chat = replacementChatName;
+                    $('#selected_chat_pole').val(replacementChatName);
+                    enteredGetChat = true;
+                    await getChat();
+                }
+            } finally {
+                if (!enteredGetChat && replaceEpoch !== null) {
+                    endChatTransition(replaceEpoch);
                 }
             }
-
-            await refreshVisibleDeletedChatViews(fileName);
         },
-        onCommit: async () => {
-            await eventSource.emit(event_types.CHAT_DELETED, fileName);
+        reopenRestoredChat: async (_cid, restoredFileBase) => {
+            $('#selected_chat_pole').val(restoredFileBase);
+            await openCharacterChat(restoredFileBase, { skipSwitchGuard: true });
         },
-    });
-
-    return true;
+        refreshVisibleDeletedChatViews,
+        showUndoToast,
+        emitEvent: (type, payload) => eventSource.emit(type, payload),
+        eventTypes: event_types,
+        toastr,
+        t,
+    }, characterId, fileName, { mediaPrompt, skipSwitchGuard });
 }
 
 async function delChat(chatfile, options = {}) {
@@ -3494,57 +3371,6 @@ export async function deleteLastMessage() {
     });
 }
 
-async function getChatBoundLorebookName(chatFile, groupId = null, { avatarUrl = '', characterName = '' } = {}) {
-    const normalizedFileName = String(chatFile || '').trim().replace(/\.jsonl$/i, '');
-    if (!normalizedFileName) {
-        return '';
-    }
-
-    try {
-        if (groupId) {
-            const response = await fetch('/api/chats/group/get', {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({ id: normalizedFileName }),
-            });
-
-            if (!response.ok) {
-                return '';
-            }
-
-            const data = await response.json();
-            const metadata = Array.isArray(data) ? data?.[0]?.chat_metadata : data?.chat_metadata;
-            return typeof metadata?.world_info === 'string' ? metadata.world_info.trim() : '';
-        }
-
-        const resolvedAvatarUrl = String(avatarUrl || characters?.[this_chid]?.avatar || '').trim();
-        if (!resolvedAvatarUrl) {
-            return '';
-        }
-
-        const response = await fetch('/api/chats/get', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({
-                ch_name: String(characterName || getCharacterName(characters?.[this_chid]) || name2 || ''),
-                file_name: normalizedFileName,
-                avatar_url: resolvedAvatarUrl,
-            }),
-        });
-
-        if (!response.ok) {
-            return '';
-        }
-
-        const data = await response.json();
-        const metadata = Array.isArray(data) ? data?.[0]?.chat_metadata : data?.chat_metadata;
-        return typeof metadata?.world_info === 'string' ? metadata.world_info.trim() : '';
-    } catch (error) {
-        console.warn('Failed to inspect chat-bound lorebook before chat deletion', error);
-        return '';
-    }
-}
-
 function hasWorldInfoFile(lorebookName) {
     const safeName = String(lorebookName || '').trim();
     if (!safeName) {
@@ -3557,36 +3383,7 @@ function hasWorldInfoFile(lorebookName) {
     return Boolean(findCanonicalNameInList(Array.isArray(world_names) ? world_names : [], safeName));
 }
 
-async function maybeDeleteChatBoundLorebook(chatFile, groupId = null, { avatarUrl = '', characterName = '' } = {}) {
-    const lorebookName = await getChatBoundLorebookName(chatFile, groupId, { avatarUrl, characterName });
-    if (!lorebookName) {
-        return { lorebookName: '', deleted: false };
-    }
-    if (!await hasWorldInfoFile(lorebookName)) {
-        return { lorebookName: '', deleted: false };
-    }
-
-    const safeLorebookName = DOMPurify.sanitize(lorebookName);
-    const promptHtml = [
-        `<h3>${t`Delete bound lorebook too?`}</h3>`,
-        `<p>${t`This chat is bound to lorebook:`} <code>${safeLorebookName}</code></p>`,
-        `<p>${t`If this lorebook is shared by other chats or characters, they will lose that binding too.`}</p>`,
-    ].join('');
-    const result = await callGenericPopup(promptHtml, POPUP_TYPE.CONFIRM);
-
-    if (result !== POPUP_RESULT.AFFIRMATIVE) {
-        return { lorebookName, deleted: false };
-    }
-
-    const deleted = await deleteWorldInfoWithUndo(lorebookName);
-    if (!deleted) {
-        toastr.warning(t`Lorebook could not be deleted.`, t`Delete Chat`);
-    }
-
-    return { lorebookName, deleted: Boolean(deleted) };
-}
-
-async function syncAfterBatchLorebooksMutated() {
+export async function syncAfterBatchLorebooksMutated() {
     await updateWorldInfoList();
     $('#persona_lore_button').toggleClass('world_set', Boolean(power_user.persona_description_lorebook));
     if (menu_type !== 'create' && this_chid !== undefined && characters[this_chid]) {
@@ -19927,17 +19724,6 @@ export async function doNewChat({ deleteCurrentChat = false, skipSwitchGuard = f
         }
     }
 
-    if (deleteCurrentChat && actionContext.kind === 'group') {
-        await maybeDeleteChatBoundLorebook(actionContext.chatFile, actionContext.groupId);
-    }
-
-    if (deleteCurrentChat && actionContext.kind === 'character') {
-        await maybeDeleteChatBoundLorebook(actionContext.chatFile, null, {
-            avatarUrl: actionContext.avatarUrl,
-            characterName: actionContext.characterName,
-        });
-    }
-
     if (actionContext.kind === 'group') {
         await createNewGroupChatForContext(actionContext);
         if (deleteCurrentChat) {
@@ -19996,90 +19782,33 @@ function describeChatRenameFailure(status, payload) {
  * @returns {Promise<{ok: boolean, error?: string}>} Outcome; `error` carries the server reason code or `unchanged`.
  */
 export async function renameGroupOrCharacterChat({ characterId, groupId, oldFileName, newFileName, loader: showLoader }) {
-    const currentChatId = getCurrentChatId();
-    const body = {
-        is_group: !!groupId,
-        avatar_url: characters[characterId]?.avatar,
-        original_file: `${String(oldFileName).replace(/\.jsonl$/i, '')}.jsonl`,
-        renamed_file: `${String(newFileName).trim().replace(/\.jsonl$/i, '')}.jsonl`,
-    };
-
-    if (body.original_file === body.renamed_file) {
-        console.debug('Chat rename cancelled, old and new names are the same');
-        return { ok: false, error: 'unchanged' };
-    }
-    if (equalsIgnoreCaseAndAccents(body.original_file, body.renamed_file)) {
-        toastr.warning(t`Name not accepted, as it is the same as before (ignoring case and accents).`, t`Rename Chat`);
-        return { ok: false, error: 'unchanged' };
-    }
-
-    const loaderHandle = showLoader ? loader.show({
-        slug: 'chat-rename',
-        title: t`Rename Chat`,
-        message: t`Renaming chat…`,
-        toastMode: loader.ToastMode.STATIC,
-    }) : null;
-
-    try {
-        const response = await fetch('/api/chats/rename', {
-            method: 'POST',
-            body: JSON.stringify(body),
-            headers: getRequestHeaders(),
-        });
-
-        let payload = null;
-        try {
-            payload = await response.json();
-        } catch {
-            payload = null;
-        }
-
-        if (!response.ok || payload?.error) {
-            throw Object.assign(new Error(`Chat rename request failed with HTTP ${response.status}`), {
-                status: response.status,
-                payload,
-            });
-        }
-
-        if (payload?.sanitizedFileName) {
-            newFileName = payload.sanitizedFileName;
-        }
-
-        if (groupId) {
-            await renameGroupChat(groupId, oldFileName, newFileName);
-        } else if (characterId !== undefined && String(characterId) === String(this_chid)
-            && String(characters[characterId]?.chat || '').replace(/\.jsonl$/i, '') === String(oldFileName).replace(/\.jsonl$/i, '')) {
-            characters[characterId].chat = newFileName;
-            $('#selected_chat_pole').val(characters[characterId].chat);
-            await updateRemoteChatName(characterId, newFileName);
-        }
-
-        if (currentChatId) {
-            await reloadCurrentChat();
-        }
-
-        const eventData = { avatarId: body.avatar_url, groupId, oldFileName: body.original_file, newFileName: `${newFileName}.jsonl` };
-        await eventSource.emit(event_types.CHAT_RENAMED, eventData);
-        return { ok: true };
-    } catch (rawError) {
-        // The server knows why it refused; show that reason instead of a
-        // blanket failure sentence the user cannot act on.
-        console.error('Chat rename error:', rawError);
-        const status = Number(rawError?.status) || 0;
-        const payload = rawError?.payload || null;
-        const detail = [payload?.detail ?? payload?.message, status ? `HTTP ${status}` : ''].filter(Boolean).join('\n');
-        await loaderHandle?.hide();
-        await delay(500);
-        await callGenericPopup(
-            `<p>${t`Chat was not renamed.`}</p>`
-            + `<p>${escapeHtml(describeChatRenameFailure(status, payload))}</p>`
-            + (detail ? `<pre style="white-space:pre-wrap;text-align:left;font-size:0.85em;opacity:0.85;max-height:40vh;overflow:auto">${escapeHtml(detail)}</pre>` : ''),
-            POPUP_TYPE.TEXT,
-        );
-        return { ok: false, error: payload && typeof payload.error === 'string' ? payload.error : 'request_failed' };
-    } finally {
-        await loaderHandle?.hide();
-    }
+    return await executeRenameChatFlow({
+        getCurrentChatId,
+        equalsIgnoreCaseAndAccents,
+        loader,
+        characters,
+        getThisChid: () => this_chid,
+        getRequestHeaders,
+        fetch: (...args) => fetch(...args),
+        applyRenamedGroupChat: (gid, oldBase, finalName, updatedGroup) => renameGroupChat(gid, oldBase, finalName, updatedGroup),
+        updateSelectedChatPole: (val) => {
+            $('#selected_chat_pole').val(val);
+        },
+        reloadCurrentChat,
+        emitEvent: (type, payload) => eventSource.emit(type, payload),
+        eventTypes: event_types,
+        delay,
+        showRenameFailurePopup: async (status, payload, detail) => {
+            await callGenericPopup(
+                `<p>${t`Chat was not renamed.`}</p>`
+                + `<p>${escapeHtml(describeChatRenameFailure(status, payload))}</p>`
+                + (detail ? `<pre style="white-space:pre-wrap;text-align:left;font-size:0.85em;opacity:0.85;max-height:40vh;overflow:auto">${escapeHtml(detail)}</pre>` : ''),
+                POPUP_TYPE.TEXT,
+            );
+        },
+        toastr,
+        t,
+    }, { characterId, groupId, oldFileName, newFileName, loader: showLoader });
 }
 
 /**
@@ -20720,8 +20449,6 @@ jQuery(async function () {
         if (isDeletingCurrentChat && !await confirmChatSwitchGuard()) {
             return;
         }
-
-        await maybeDeleteChatBoundLorebook(chatFile, group);
 
         // Close past chat popup.
         $('#select_chat_cross').trigger('click');

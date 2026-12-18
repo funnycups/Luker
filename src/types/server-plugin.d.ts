@@ -508,6 +508,71 @@ export interface ServerPluginChatsApi {
         target: PluginChatTarget,
         options?: { syncGate?: boolean },
     ): Promise<{ ok: true }>;
+    deleteChatAtomic(
+        owner: PluginUserOwner,
+        options: {
+            isGroup?: boolean;
+            avatarUrl?: string;
+            charDir?: string;
+            groupId?: string;
+            chatFile: string;
+            mediaPaths?: string[];
+            deleteLorebook?: string;
+            deleteLorebooks?: string[];
+            selectFallbackChat?: boolean;
+            undoable?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        undoToken: string | null;
+        expiresAt: number | null;
+        deletedChat: string;
+        nextChatFile: string | null;
+        updatedGroup: Record<string, unknown> | null;
+        deletedMediaPaths: string[];
+        deletedLorebook: string | null;
+        deletedLorebooks: string[];
+        settingsDelta: { operations: JsonPatchOperation[] };
+    }>;
+    deleteGroupAtomic(
+        owner: PluginUserOwner,
+        options: {
+            groupId: string;
+            undoable?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        undoToken: string | null;
+        expiresAt: number | null;
+        deletedGroupId: string;
+        deletedChats: string[];
+        settingsDelta: { operations: JsonPatchOperation[] };
+    }>;
+    renameChatAtomic(
+        owner: PluginUserOwner,
+        options: {
+            isGroup?: boolean;
+            avatarUrl?: string;
+            charDir?: string;
+            groupId?: string;
+            oldFileName: string;
+            newFileName: string;
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        sanitizedFileName: string;
+        oldFileName: string;
+        newFileName: string;
+        updatedGroup: Record<string, unknown> | null;
+        updatedCharacterChat: string | null;
+    }>;
+    listGroupChats(
+        owner: PluginUserOwner,
+        options: { groupId: string },
+    ): Promise<ChatSummaryInfo[]>;
     importCharacterChats(
         owner: PluginUserOwner,
         options: {

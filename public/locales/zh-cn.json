@@ -9051,5 +9051,10 @@
     "Storage is currently read-only.": "当前存储处于只读模式。",
     "Failed to update character favorite state.": "更新角色收藏状态失败。",
     "Character ${0} could not be updated.": "角色 ${0} 无法更新。",
-    "Character ${0} could not be duplicated.": "角色 ${0} 无法复制。"
+    "Character ${0} could not be duplicated.": "角色 ${0} 无法复制。",
+    "Failed to delete chat.": "删除聊天失败。",
+    "Group not found.": "未找到群组。",
+    "Failed to delete group.": "删除群组失败。",
+    "Group deleted.": "群组已删除。",
+    "Failed to restore group.": "恢复群组失败。"
 }

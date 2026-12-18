@@ -211,6 +211,10 @@ jest.unstable_mockModule('../public/script.js', () => ({
     ensureChatTransition: jest.fn(),
     endChatTransition: jest.fn(),
     drainPendingReplayPersistedRecovery: jest.fn(),
+    flushPendingSettingsSave: jest.fn(async () => {}),
+    printCharacters: printCharactersMock,
+    reconcileServerSettingsDelta: jest.fn(),
+    syncAfterBatchLorebooksMutated: jest.fn(async () => {}),
     this_chid: 0,
     saveSettingsDebounced: saveSettingsDebouncedMock,
 }));
