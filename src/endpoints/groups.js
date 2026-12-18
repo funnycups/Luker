@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
@@ -147,7 +148,7 @@ router.post('/create', async (request, response, next) => {
     }
 
     warnOnGroupMetadata(request.body);
-    const id = String(Date.now());
+    const id = randomUUID();
     const groupMetadata = {
         id: id,
         name: request.body.name ?? 'New Group',

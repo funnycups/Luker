@@ -48,6 +48,8 @@ import {
 } from './chats/errors.js';
 import {
     appendMessages,
+    branchChatAtomic,
+    convertSoloChatToGroup,
     deleteChat,
     deleteChatAtomic,
     deleteChatState,
@@ -236,6 +238,8 @@ const CHATS_API = Object.freeze({
     deleteChatAtomic,
     deleteGroupAtomic,
     listGroupChats,
+    branchChatAtomic,
+    convertSoloChatToGroup,
     importCharacterChats,
     importGroupChat,
     patchChatState,

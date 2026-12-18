@@ -28,6 +28,8 @@ import {
 } from '../chats/transforms.js';
 import {
     appendMessages,
+    branchChatAtomic,
+    convertSoloChatToGroup,
     deleteChat,
     deleteChatAtomic,
     deleteChatState,
@@ -353,6 +355,9 @@ function handleStateError(response, error, logLabel, {
 function handleAtomicLifecycleError(response, error, logLabel) {
     if (error instanceof StorageReadOnlyError) {
         return response.status(503).send({ error: 'storage_read_only', message: error.message });
+    }
+    if (error instanceof ChatIntegrityConflictError) {
+        return sendIntegrityConflict(response, error);
     }
     if (error instanceof ConflictError) {
         return response.status(409).send({
@@ -1378,5 +1383,87 @@ router.post('/group/list', async function (request, response) {
         return response.send(chats);
     } catch (error) {
         return handleAtomicLifecycleError(response, error, 'POST /api/chats/group/list failed:');
+    }
+});
+
+router.post('/branch', async function (request, response) {
+    const body = request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return response.status(400).send({ error: 'Request body must be a JSON object.' });
+    }
+
+    const isGroup = body.isGroup ?? body.is_group ?? false;
+    if (typeof isGroup !== 'boolean') {
+        return response.status(400).send({ error: 'isGroup must be a boolean.' });
+    }
+
+    const avatarUrl = body.avatarUrl ?? body.avatar_url ?? '';
+    const charDir = body.charDir ?? body.char_dir ?? '';
+    const groupId = body.groupId ?? body.group_id ?? '';
+    const sourceChatFile = body.sourceChatFile ?? body.source_chat_file ?? body.chatFile ?? body.chat_file ?? body.fileName ?? body.file_name;
+    const mesId = body.mesId ?? body.mes_id;
+    const swipeId = body.swipeId ?? body.swipe_id ?? null;
+    const targetChatFile = body.targetChatFile ?? body.target_chat_file ?? body.targetName ?? body.target_name;
+    const mode = body.mode ?? 'branch';
+    const bookmarkName = body.bookmarkName ?? body.bookmark_name ?? '';
+    const copySidecars = body.copySidecars ?? body.copy_sidecars;
+
+    if (typeof sourceChatFile !== 'string' || !sourceChatFile.trim()) {
+        return response.status(400).send({ error: 'sourceChatFile is required.' });
+    }
+    if (isGroup && (typeof groupId !== 'string' || !groupId.trim())) {
+        return response.status(400).send({ error: 'groupId is required for group chat branch.' });
+    }
+    if (!isGroup && !avatarUrl && !charDir) {
+        return response.status(400).send({ error: 'avatarUrl (or charDir) is required for character chat branch.' });
+    }
+
+    try {
+        const result = await branchChatAtomic(ownerFromRequest(request), {
+            isGroup,
+            avatarUrl: typeof avatarUrl === 'string' ? avatarUrl : '',
+            charDir: typeof charDir === 'string' ? charDir : '',
+            groupId: typeof groupId === 'string' ? groupId : '',
+            sourceChatFile,
+            mesId,
+            swipeId,
+            targetChatFile,
+            mode,
+            bookmarkName,
+            copySidecars,
+            syncGate: false,
+        });
+        return response.send(result);
+    } catch (error) {
+        return handleAtomicLifecycleError(response, error, 'POST /api/chats/branch failed:');
+    }
+});
+
+router.post('/convert-to-group', async function (request, response) {
+    const body = request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return response.status(400).send({ error: 'Request body must be a JSON object.' });
+    }
+
+    const avatarUrl = body.avatarUrl ?? body.avatar_url;
+    const chatFile = body.chatFile ?? body.chat_file ?? body.fileName ?? body.file_name;
+    const groupName = body.groupName ?? body.group_name;
+    const members = body.members;
+
+    if (typeof avatarUrl !== 'string' || !avatarUrl.trim() || typeof chatFile !== 'string' || !chatFile.trim()) {
+        return response.status(400).send({ error: 'avatarUrl and chatFile are required.' });
+    }
+
+    try {
+        const result = await convertSoloChatToGroup(ownerFromRequest(request), {
+            avatarUrl,
+            chatFile,
+            groupName,
+            members,
+            syncGate: false,
+        });
+        return response.send(result);
+    } catch (error) {
+        return handleAtomicLifecycleError(response, error, 'POST /api/chats/convert-to-group failed:');
     }
 });

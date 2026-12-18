@@ -714,6 +714,12 @@ export function getTagKeyForEntity(entityOrKey) {
         return x;
     }
 
+    // Uninitialized group tag map
+    if (!character && !(x in tag_map) && groups.some(g => String(g?.id) === String(x))) {
+        tag_map[x] = [];
+        return x;
+    }
+
     // We should hopefully have a key now. Let's check
     if (x in tag_map) {
         return x;
@@ -1686,7 +1692,7 @@ export function applyTagsOnGroupSelect(groupId = null) {
         return;
     }
 
-    groupId = groupId ?? (selected_group ? Number(selected_group) : undefined);
+    groupId = groupId ?? (selected_group || undefined);
     printTagList($('#groupTagList'), { forEntityOrKey: groupId, tagOptions: { removable: true } });
     printTagFilters(tag_filter_type.group_candidates_list);
     printTagFilters(tag_filter_type.group_members_list);

@@ -1,15 +1,10 @@
 import {
     characters,
     confirmChatSwitchGuard,
-    saveChat,
-    system_message_types,
-    syncSwipeToMes,
     this_chid,
     openCharacterChat,
     chat_metadata,
     getRequestHeaders,
-    getThumbnailUrl,
-    getCharacters,
     chat,
     saveChatConditional,
     saveItemizedPrompts,
@@ -17,21 +12,24 @@ import {
     eventSource,
     event_types,
     getCharacterName,
-    isCharacterFavorite,
     getCurrentChatDetails,
+    flushPendingSettingsSave,
+    reconcileServerSettingsDelta,
+    applyIntegrityFromWritePayloadToTarget,
+    resolveChatStateTarget,
+    seedChatMetadataSnapshot,
+    seedChatMessageSnapshot,
+    refreshChatWriteSnapshotsFromServer,
+    printCharacters,
 } from '../script.js';
 import { settleBranchCreated } from './floor-state.js';
-import { humanizedDateTime } from './RossAscends-mods.js';
 import {
-    DEFAULT_AUTO_MODE_DELAY,
-    group_activation_strategy,
-    group_generation_mode,
     groups,
     openGroupById,
     openGroupChat,
-    saveGroupBookmarkChat,
     selected_group,
 } from './group-chats.js';
+import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { loader } from './action-loader.js';
 import { getLastMessageId } from './macros.js';
 import { Popup } from './popup.js';
@@ -39,15 +37,12 @@ import { SlashCommand } from './slash-commands/SlashCommand.js';
 import { ARGUMENT_TYPE, SlashCommandArgument, SlashCommandNamedArgument } from './slash-commands/SlashCommandArgument.js';
 import { commonEnumProviders } from './slash-commands/SlashCommandCommonEnumsProvider.js';
 import { SlashCommandParser } from './slash-commands/SlashCommandParser.js';
-import { createTagMapFromList } from './tags.js';
 import { renderTemplateAsync } from './templates.js';
-import { compressRequest } from './request-compression.js';
 import { t } from './i18n.js';
 
 import {
     getUniqueName,
     isTrueBoolean,
-    uuidv4,
 } from './utils.js';
 
 const bookmarkNameToken = 'Checkpoint #';
@@ -209,24 +204,117 @@ async function saveBookmarkMenu() {
     return await createNewBookmark(chat.length - 1);
 }
 
-/**
- * Builds the branch chat snapshot, optionally selecting a specific swipe for the target message.
- * @param {number} mesId
- * @param {{swipeId?: number|null}} [options={}]
- * @returns {ChatMessage[]|null}
- */
-function getBranchChatSnapshot(mesId, { swipeId = null } = {}) {
-    const snapshot = structuredClone(chat.slice(0, Number(mesId) + 1));
-
-    if (swipeId === null) {
-        return snapshot;
+async function readAtomicErrorPayload(response) {
+    try {
+        return await response.json();
+    } catch {
+        return null;
     }
+}
 
-    if (!syncSwipeToMes(null, swipeId, snapshot[mesId])) {
+function notifyAtomicMutationError(response, errPayload, title, fallbackMessage) {
+    if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+        toastr.error(t`Storage is currently read-only.`, title);
+        return;
+    }
+    toastr.error(errPayload?.error || fallbackMessage, title);
+}
+
+function syncUpdatedGroupChats(updatedGroup) {
+    if (!selected_group || !updatedGroup || !Array.isArray(updatedGroup.chats)) {
+        return;
+    }
+    const group = groups?.find(x => String(x?.id) === String(selected_group));
+    if (group) {
+        group.chats = [...updatedGroup.chats];
+    }
+}
+
+async function executeAtomicChatBranch({
+    mesId,
+    mode,
+    swipeId = null,
+    targetChatFile = undefined,
+    bookmarkName = undefined,
+    title,
+    fallbackErrorMessage,
+}) {
+    const mainChat = selected_group ? groups?.find(x => x.id == selected_group)?.chat_id : characters[this_chid]?.chat;
+    const sourceChatFile = String(mainChat || '').trim();
+    if (!sourceChatFile) {
+        toastr.warning('No active chat file.', title);
         return null;
     }
 
-    return snapshot;
+    await saveChatConditional();
+
+    const requestBody = {
+        isGroup: Boolean(selected_group),
+        ...(selected_group
+            ? { groupId: String(selected_group) }
+            : { avatarUrl: String(characters[this_chid]?.avatar || '').trim() }),
+        sourceChatFile,
+        mesId: Number(mesId),
+        mode,
+        ...(swipeId !== null && swipeId !== undefined ? { swipeId } : {}),
+        ...(targetChatFile !== undefined ? { targetChatFile } : {}),
+        ...(bookmarkName !== undefined ? { bookmarkName } : {}),
+    };
+
+    const response = await fetch('/api/chats/branch', {
+        method: 'POST',
+        headers: createIdempotencyHeaders(getRequestHeaders()),
+        body: JSON.stringify(requestBody),
+        cache: 'no-cache',
+    });
+
+    if (!response.ok) {
+        const errPayload = await readAtomicErrorPayload(response);
+        notifyAtomicMutationError(response, errPayload, title, fallbackErrorMessage);
+        return null;
+    }
+
+    const data = await response.json();
+    const createdName = String(data?.newChatFile || '').trim();
+    if (!createdName) {
+        console.error('Missing branched chat filename in server response.');
+        toastr.error(fallbackErrorMessage, title);
+        return null;
+    }
+
+    syncUpdatedGroupChats(data?.updatedGroup);
+
+    const lastMes = chat[mesId];
+    if (lastMes && data?.sourceMessageExtra && typeof data.sourceMessageExtra === 'object') {
+        lastMes.extra = structuredClone(data.sourceMessageExtra);
+    }
+
+    const sourceIntegrity = typeof data?.sourceIntegrity === 'string' ? data.sourceIntegrity.trim() : '';
+    if (sourceIntegrity) {
+        const activeTarget = resolveChatStateTarget();
+        applyIntegrityFromWritePayloadToTarget({ integrity: sourceIntegrity }, activeTarget, chat_metadata);
+        seedChatMetadataSnapshot(activeTarget, chat_metadata);
+        seedChatMessageSnapshot(activeTarget, chat);
+    } else {
+        await refreshChatWriteSnapshotsFromServer();
+    }
+    return createdName;
+}
+
+async function emitBranchCreatedEvent(mesId, createdName) {
+    const { sourceTarget, targetTarget } = buildBranchChatStateTarget(createdName);
+    const assistantMessageCount = countAssistantMessagesThroughIndex(mesId);
+    if (sourceTarget && targetTarget) {
+        const branchPayload = {
+            mesId,
+            branchName: createdName,
+            assistantMessageCount,
+            sourceTarget,
+            targetTarget,
+        };
+        await settleBranchCreated(branchPayload);
+        await eventSource.emit(event_types.CHAT_BRANCH_CREATED, branchPayload);
+    }
 }
 
 // Export is used by Timelines extension. Do not remove.
@@ -242,10 +330,6 @@ export async function createBranch(mesId, { swipeId = null } = {}) {
     }
 
     const lastMes = chat[mesId];
-    const mainChatName = (getCurrentChatDetails()).sessionName;
-    const mainChat = selected_group ? groups?.find(x => x.id == selected_group)?.chat_id : characters[this_chid].chat;
-    // Mint a fresh integrity slug so the branch is distinguishable from its parent (#5942)
-    const newMetadata = { main_chat: mainChat, integrity: uuidv4() };
     const selectedSwipeId = swipeId === null ? null : Number(swipeId);
 
     if (selectedSwipeId !== null && (!Number.isInteger(selectedSwipeId) || selectedSwipeId < 0 || selectedSwipeId >= (lastMes?.swipes?.length ?? 0))) {
@@ -253,60 +337,18 @@ export async function createBranch(mesId, { swipeId = null } = {}) {
         return;
     }
 
-    function buildBranchName(name, i) {
-        // Strip legacy `.jsonl` first. Historical callers of openCharacterChat
-        // let the raw API `file_name` (which includes the extension) leak into
-        // `characters[].chat`; without this line the ` - Branch #\d+$` regex
-        // below fails to match and every branch cycle re-appends a fresh
-        // ` - Branch #N.jsonl` segment, blowing past the 128-byte repo cap.
-        let cleanName = name.replace(/\.jsonl$/i, '');
-        // Strip off existing suffixes, then build new name
-        cleanName = cleanName.replace(/ - Branch #\d+$/, '');
-        // Strip off legacy old name prefix too
-        cleanName = cleanName.replace(/^Branch #\d+ - /, '');
-        return `${cleanName} - Branch #${i}`;
-    }
-    const existingChats = await getExistingChatNames();
-    const name = getUniqueName(mainChatName, (x) => existingChats.includes(x), { nameBuilder: buildBranchName, startIndex: 1 });
+    const name = await executeAtomicChatBranch({
+        mesId,
+        mode: 'branch',
+        swipeId: selectedSwipeId,
+        title: 'Branch creation failed',
+        fallbackErrorMessage: 'Could not create branch.',
+    });
     if (!name) {
-        console.error('Could not generate a unique branch name.');
-        toastr.error('Could not generate a unique branch name.', 'Branch creation failed');
-        return;
-    }
-    const { sourceTarget, targetTarget } = buildBranchChatStateTarget(name);
-    const assistantMessageCount = countAssistantMessagesThroughIndex(mesId);
-
-    const branchChatSnapshot = getBranchChatSnapshot(mesId, { swipeId: selectedSwipeId });
-    if (!branchChatSnapshot) {
-        toastr.warning('Could not prepare the selected swipe for branching.', 'Branch creation failed');
         return;
     }
 
-    if (selected_group) {
-        await saveGroupBookmarkChat(selected_group, name, newMetadata, mesId, branchChatSnapshot);
-    } else {
-        await saveChat({ chatName: name, withMetadata: newMetadata, mesId, chatData: branchChatSnapshot });
-    }
-    if (sourceTarget && targetTarget) {
-        const branchPayload = {
-            mesId,
-            branchName: name,
-            assistantMessageCount,
-            sourceTarget,
-            targetTarget,
-        };
-        await settleBranchCreated(branchPayload);
-        await eventSource.emit(event_types.CHAT_BRANCH_CREATED, branchPayload);
-    }
-    // append to branches list if it exists
-    // otherwise create it
-    if (typeof lastMes.extra !== 'object') {
-        lastMes.extra = {};
-    }
-    if (typeof lastMes.extra.branches !== 'object') {
-        lastMes.extra.branches = [];
-    }
-    lastMes.extra.branches.push(name);
+    await emitBranchCreatedEvent(mesId, name);
     return name;
 }
 
@@ -334,7 +376,7 @@ export async function createNewBookmark(mesId, { forceName = null } = {}) {
 
     const lastMes = chat[mesId];
 
-    if (typeof lastMes.extra !== 'object') {
+    if (typeof lastMes.extra !== 'object' || lastMes.extra === null) {
         lastMes.extra = {};
     }
 
@@ -345,45 +387,26 @@ export async function createNewBookmark(mesId, { forceName = null } = {}) {
         return null;
     }
 
-    const mainChat = selected_group ? groups?.find(x => x.id == selected_group)?.chat_id : characters[this_chid].chat;
-    // Mint a fresh integrity slug so the checkpoint is distinguishable from its parent (#5942)
-    const newMetadata = { main_chat: mainChat, integrity: uuidv4() };
-    await saveItemizedPrompts(name);
-
-    if (selected_group) {
-        await saveGroupBookmarkChat(selected_group, name, newMetadata, mesId);
-    } else {
-        await saveChat({ chatName: name, withMetadata: newMetadata, mesId });
+    const createdName = await executeAtomicChatBranch({
+        mesId,
+        mode: 'checkpoint',
+        targetChatFile: name,
+        bookmarkName: name,
+        title: 'Create Checkpoint',
+        fallbackErrorMessage: 'Checkpoint could not be created.',
+    });
+    if (!createdName) {
+        return null;
     }
 
-    // A checkpoint chat is the same structural transition as a branch: a new
-    // chat file truncated at mesId, copied from the current chat. Chat-state
-    // sidecars do NOT follow the chat file automatically, so replay the
-    // branch settle/emit pair — without it, plugins with chat-bound state
-    // (memory graph) find an empty sidecar on the checkpoint and restart
-    // extraction from zero.
-    const { sourceTarget, targetTarget } = buildBranchChatStateTarget(name);
-    const assistantMessageCount = countAssistantMessagesThroughIndex(mesId);
-    if (sourceTarget && targetTarget) {
-        const checkpointPayload = {
-            mesId,
-            branchName: name,
-            assistantMessageCount,
-            sourceTarget,
-            targetTarget,
-        };
-        await settleBranchCreated(checkpointPayload);
-        await eventSource.emit(event_types.CHAT_BRANCH_CREATED, checkpointPayload);
-    }
-
-    lastMes.extra.bookmark_link = name;
+    await saveItemizedPrompts(createdName);
+    await emitBranchCreatedEvent(mesId, createdName);
 
     const mes = $(`.mes[mesid="${mesId}"]`);
-    updateBookmarkDisplay(mes, name);
+    updateBookmarkDisplay(mes, createdName);
 
-    await saveChatConditional();
     toastr.success('Click the flag icon next to the message to open the checkpoint chat.', 'Create Checkpoint', { timeOut: 10000 });
-    return name;
+    return createdName;
 }
 
 
@@ -433,96 +456,57 @@ export async function convertSoloToGroupChat() {
     }
 
     const character = characters[this_chid];
-
-    // Populate group required fields
-    const name = getUniqueName(`Group: ${getCharacterName(character)}`, y => groups.findIndex(x => x.name === y) !== -1);
-    const avatar = getThumbnailUrl('avatar', character.avatar);
-    const chatName = humanizedDateTime();
-    const chats = [chatName];
-    const members = [character.avatar];
-    const favChecked = isCharacterFavorite(character);
-    /** @type {ChatMetadata} */
-    const metadata = Object.assign({}, chat_metadata);
-    delete metadata.main_chat;
-    /** @type {ChatHeader} */
-    const chatHeader = {
-        chat_metadata: metadata,
-        user_name: 'unused',
-        character_name: 'unused',
-    };
-    /** @type {Omit<Group, 'id'>} */
-    const groupCreateModel = {
-        name: name,
-        members: members,
-        avatar_url: avatar,
-        allow_self_responses: false,
-        activation_strategy: group_activation_strategy.NATURAL,
-        disabled_members: [],
-        fav: favChecked,
-        chat_id: chatName,
-        chats: chats,
-        hideMutedSprites: false,
-        generation_mode: group_generation_mode.SWAP,
-        auto_mode_delay: DEFAULT_AUTO_MODE_DELAY,
-    };
-
-    const createGroupResponse = await fetch('/api/groups/create', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify(groupCreateModel),
-    });
-
-    if (!createGroupResponse.ok) {
-        console.error('Group creation unsuccessful');
-        return;
-    }
-
-    /** @type {Group} */
-    const group = await createGroupResponse.json();
-
-    // Convert tags list and assign to group
-    createTagMapFromList('#tagList', group.id);
-
-    // Update chars list
-    await getCharacters();
-
-    // Convert chat to group format
-    const groupChat = [...chat].map(m => structuredClone(m));
-    const genIdFirst = Date.now();
-
-    for (let index = 0; index < groupChat.length; index++) {
-        const message = groupChat[index];
-
-        // Skip messages we don't care about
-        if (message.is_user || message.is_system || message.extra?.type === system_message_types.NARRATOR || message.force_avatar !== undefined) {
-            continue;
-        }
-
-        if (!message.extra || typeof message.extra !== 'object') {
-            message.extra = {};
-        }
-
-        // Set force fields for solo character
-        message.name = getCharacterName(character);
-        message.original_avatar = character.avatar;
-        message.force_avatar = getThumbnailUrl('avatar', character.avatar);
-        // Allow regens of a single message in group
-        message.extra.gen_id = genIdFirst + index;
-    }
-
-    // Save group chat
-    const createChatRequest = await compressRequest({
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({ id: chatName, chat: [chatHeader, ...groupChat] }),
-    });
-    const createChatResponse = await fetch('/api/chats/group/save', createChatRequest);
-
-    if (!createChatResponse.ok) {
-        console.error('Group chat creation unsuccessful');
+    const avatarUrl = String(character?.avatar || '').trim();
+    const chatFile = String(character?.chat || '').trim();
+    if (!avatarUrl || !chatFile) {
+        console.error('Missing active character avatar or chat file for group conversion');
         toastr.error('Group chat creation unsuccessful');
         return;
     }
+
+    const name = getUniqueName(`Group: ${getCharacterName(character)}`, y => groups.findIndex(x => x.name === y) !== -1);
+    const members = [avatarUrl];
+
+    await saveChatConditional();
+    await flushPendingSettingsSave();
+
+    const response = await fetch('/api/chats/convert-to-group', {
+        method: 'POST',
+        headers: createIdempotencyHeaders(getRequestHeaders()),
+        body: JSON.stringify({
+            avatarUrl,
+            chatFile,
+            groupName: name,
+            members,
+        }),
+        cache: 'no-cache',
+    });
+
+    if (!response.ok) {
+        const errPayload = await readAtomicErrorPayload(response);
+        console.error('Group conversion unsuccessful', errPayload);
+        notifyAtomicMutationError(response, errPayload, 'Convert to group chat', 'Group chat creation unsuccessful');
+        return;
+    }
+
+    const result = await response.json();
+    const group = result?.group;
+    if (!group || typeof group !== 'object' || !group.id) {
+        console.error('Invalid group conversion response');
+        toastr.error('Group chat creation unsuccessful');
+        return;
+    }
+
+    reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
+
+    const existingIdx = groups.findIndex((x) => String(x?.id) === String(group.id));
+    if (existingIdx >= 0) {
+        groups[existingIdx] = group;
+    } else {
+        groups.push(group);
+    }
+
+    await printCharacters(false);
 
     // Click on the freshly selected group to open it
     setActiveGroup(group.id);

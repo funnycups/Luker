@@ -1,24 +1,12 @@
 /**
- * Shared mock stack for the checkpoint state-event tests
+ * Shared mock stack for the checkpoint and branch/conversion frontend tests
  * (tests/bookmarks/checkpoint-*.test.js).
- *
- * Jest's ESM mock namespace evaluates the factory object's properties ONCE at
- * module instantiation — `import { chat }`-style bindings in bookmarks.js
- * therefore see a snapshot of the values present when bookmarks.js was
- * imported, NOT live getters. Consumers must apply their scenario via
- * loadBookmarks() before the FIRST bookmarks.js import, which means one
- * scenario per test file.
- *
- * NOTE on relative paths: `jest.unstable_mockModule` resolves the specifier
- * relative to the consuming TEST FILE (tests/bookmarks/), not this helper's
- * directory — same convention as tests/memory-graph/_mocks/main-module-stack.js.
  */
 
 import { jest } from '@jest/globals';
 import { SCRIPT_EXPORT_NAMES } from './script-exports.js';
 import { GROUP_CHATS_EXPORT_NAMES } from './group-chats-exports.js';
 
-// Scenario state consumed by the script.js / group-chats.js mock getters.
 export const state = {
     chat: [],
     characters: [],
@@ -34,41 +22,65 @@ const record = (label, impl) => jest.fn(async (...args) => {
     calls.push([label, ...args]);
     return impl ? impl(...args) : undefined;
 });
+const recordSync = (label, impl) => jest.fn((...args) => {
+    calls.push([label, ...args]);
+    return impl ? impl(...args) : undefined;
+});
 
 export const settleSpy = record('settle');
 export const emitSpy = record('emit');
-export const saveChatSpy = record('saveChat');
-export const saveGroupSpy = record('saveGroup');
 export const saveConditionalSpy = record('saveConditional');
+export const flushSettingsSpy = record('flushSettings');
+export const reconcileDeltaSpy = recordSync('reconcileDelta');
+export const refreshSnapshotSpy = record('refreshSnapshot');
+export const applyIntegritySpy = recordSync('applyIntegrity');
+export const seedMetadataSnapshotSpy = recordSync('seedMetadataSnapshot');
+export const seedMessageSnapshotSpy = recordSync('seedMessageSnapshot');
+export const resolveChatStateTargetSpy = jest.fn((target = null) => target || {
+    is_group: Boolean(state.selected_group),
+    id: state.selected_group ? 'grp-main' : 'chat-main',
+});
+export const printCharactersSpy = record('printCharacters');
+export const getCharactersSpy = record('getCharacters');
+export const setActiveGroupSpy = recordSync('setActiveGroup');
+export const openGroupByIdSpy = record('openGroupById');
+export const openGroupChatSpy = record('openGroupChat');
+export const openCharacterChatSpy = record('openCharacterChat');
 
-// Inert stand-in for unused exports required for ESM link-time resolution.
+export const fetchHandler = {
+    impl: null,
+};
+
 function genericStub() {
     return function unusedExportStub() {};
 }
 
-// script.js carries ~300 live exports; transitive importers
-// (slash-commands.js -> variables.js -> slash-commands.js, stats.js, …) link
-// against the full set at module-evaluation time, so the mock must expose
-// every real export name. Values default to inert stubs; the entries after
-// the spread carry the behavior the tests actually assert.
 jest.unstable_mockModule('../../public/script.js', () => ({
     ...Object.fromEntries(SCRIPT_EXPORT_NAMES.map((n) => [n, genericStub()])),
     get chat() { return state.chat; },
     get characters() { return state.characters; },
     get this_chid() { return state.this_chid; },
     get chat_metadata() { return state.chat_metadata; },
-    saveChat: saveChatSpy,
+    confirmChatSwitchGuard: async () => true,
     saveChatConditional: saveConditionalSpy,
+    flushPendingSettingsSave: flushSettingsSpy,
+    reconcileServerSettingsDelta: reconcileDeltaSpy,
+    refreshChatWriteSnapshotsFromServer: refreshSnapshotSpy,
+    applyIntegrityFromWritePayloadToTarget: applyIntegritySpy,
+    seedChatMetadataSnapshot: seedMetadataSnapshotSpy,
+    seedChatMessageSnapshot: seedMessageSnapshotSpy,
+    resolveChatStateTarget: resolveChatStateTargetSpy,
+    printCharacters: printCharactersSpy,
+    getCharacters: getCharactersSpy,
+    setActiveGroup: setActiveGroupSpy,
+    openCharacterChat: openCharacterChatSpy,
     saveItemizedPrompts: async () => {},
-    system_message_types: { SYSTEM: 'system' },
+    system_message_types: { SYSTEM: 'system', NARRATOR: 'narrator' },
     eventSource: { emit: emitSpy, on: () => {} },
     event_types: { CHAT_BRANCH_CREATED: 'chat_branch_created' },
     syncSwipeToMes: () => true,
-    openCharacterChat: async () => {},
-    getRequestHeaders: () => ({}),
+    getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
     getThumbnailUrl: (_type, name) => name,
-    getCharacters: async () => {},
-    setActiveGroup: () => {},
     getCharacterName: (data) => data?.name ?? '',
     isCharacterFavorite: () => false,
     getCurrentChatDetails: () => ({ sessionName: 'Main Chat' }),
@@ -79,7 +91,6 @@ jest.unstable_mockModule('../../public/script.js', () => ({
     neutralCharacterName: 'Neutral',
     user_avatar: 'avatar.png',
     processDroppedFiles: () => {},
-    // Transitive slash-command/macro-engine deps resolve these at link time.
     saveSettingsDebounced: () => {},
     name1: 'You',
     getCharacterCardFieldsLazy: () => ({}),
@@ -103,8 +114,6 @@ jest.unstable_mockModule('../../public/scripts/floor-state.js', () => ({
     createFloorStateWithDeps: () => ({}),
 }));
 
-// Mirror the full export surface of group-chats.js (re-export block +
-// functions + consts) so transitive importers link cleanly.
 jest.unstable_mockModule('../../public/scripts/group-chats.js', () => ({
     ...Object.fromEntries(GROUP_CHATS_EXPORT_NAMES.map((n) => [n, genericStub()])),
     DEFAULT_AUTO_MODE_DELAY: 5,
@@ -112,7 +121,8 @@ jest.unstable_mockModule('../../public/scripts/group-chats.js', () => ({
     group_generation_mode: {},
     get groups() { return state.groups; },
     get selected_group() { return state.selected_group; },
-    saveGroupBookmarkChat: saveGroupSpy,
+    openGroupById: openGroupByIdSpy,
+    openGroupChat: openGroupChatSpy,
     getGroupChat: async () => state.chat,
     saveGroupChat: record('saveGroupChat'),
     regenerateGroup: async () => {},
@@ -124,7 +134,7 @@ jest.unstable_mockModule('../../public/scripts/popup.js', () => {
         constructor() {}
         async show() { return null; }
     }
-    PopupMock.show = { input: jest.fn(async () => null), confirm: async () => null };
+    PopupMock.show = { input: jest.fn(async () => null), confirm: jest.fn(async () => true) };
     return {
         Popup: PopupMock,
         POPUP_TYPE: { DISPLAY: 0, INPUT: 1, CONFIRM: 2 },
@@ -175,7 +185,9 @@ jest.unstable_mockModule('../../public/scripts/tags.js', () => ({
 }));
 
 jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
-    t: (s) => String(s ?? ''),
+    t: (strings, ...vals) => (Array.isArray(strings)
+        ? strings.reduce((acc, s, i) => acc + s + (vals[i] ?? ''), '')
+        : String(strings ?? '')),
     translate: (s) => String(s ?? ''),
     getCurrentLocale: () => 'en',
     addLocaleData: () => {},
@@ -197,8 +209,6 @@ jest.unstable_mockModule('../../public/scripts/world-info.js', () => ({
     importWorldInfo: () => {},
 }));
 
-// The slash-command namespace is only touched when initBookmarks() registers
-// its commands; stub the four classes bookmarks.js links against.
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommand.js', () => ({
     SlashCommand: class { static fromProps(props) { return { ...props }; } },
 }));
@@ -216,8 +226,6 @@ jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandParser
     SlashCommandParser: class { static addCommandObject() {} },
 }));
 
-// Runtime globals reached by createNewBookmark (bookmarks.js does not use $
-// at module load time, so plain assignment is enough).
 function jqStub() {
     const node = {
         attrs: [],
@@ -232,13 +240,37 @@ function jqStub() {
     return node;
 }
 globalThis.$ = () => jqStub();
-globalThis.toastr = { warning: () => {}, info: () => {}, success: () => {}, error: () => {} };
-globalThis.fetch = async () => ({ ok: false, json: async () => ({}) });
+globalThis.toastr = { warning: jest.fn(), info: jest.fn(), success: jest.fn(), error: jest.fn() };
+globalThis.fetch = jest.fn(async (url, init = {}) => {
+    calls.push([`fetch:${url}`, init]);
+    if (typeof fetchHandler.impl === 'function') {
+        return fetchHandler.impl(url, init);
+    }
+    return { ok: false, status: 500, json: async () => ({}) };
+});
 
-/**
- * Applies the scenario state, then imports bookmarks.js for the first time
- * so the snapshot the module captures matches the scenario.
- */
+export function resetCallsAndFetch(handler = null) {
+    calls.length = 0;
+    settleSpy.mockClear();
+    emitSpy.mockClear();
+    saveConditionalSpy.mockClear();
+    flushSettingsSpy.mockClear();
+    reconcileDeltaSpy.mockClear();
+    refreshSnapshotSpy.mockClear();
+    applyIntegritySpy.mockClear();
+    seedMetadataSnapshotSpy.mockClear();
+    seedMessageSnapshotSpy.mockClear();
+    resolveChatStateTargetSpy.mockClear();
+    printCharactersSpy.mockClear();
+    getCharactersSpy.mockClear();
+    setActiveGroupSpy.mockClear();
+    openGroupByIdSpy.mockClear();
+    openGroupChatSpy.mockClear();
+    openCharacterChatSpy.mockClear();
+    globalThis.fetch.mockClear();
+    fetchHandler.impl = handler;
+}
+
 export async function loadBookmarks(overrides) {
     Object.assign(state, overrides);
     return import('../../../public/scripts/bookmarks.js');

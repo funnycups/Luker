@@ -573,6 +573,44 @@ export interface ServerPluginChatsApi {
         owner: PluginUserOwner,
         options: { groupId: string },
     ): Promise<ChatSummaryInfo[]>;
+    branchChatAtomic(
+        owner: PluginUserOwner,
+        options: {
+            isGroup?: boolean;
+            avatarUrl?: string;
+            charDir?: string;
+            groupId?: string;
+            sourceChatFile: string;
+            mesId: number;
+            swipeId?: number | null;
+            targetChatFile?: string;
+            mode?: 'branch' | 'checkpoint';
+            bookmarkName?: string;
+            copySidecars?: false | { mode?: 'exclude_managed' | 'all' | 'none'; excludeSuffixes?: string[] };
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        newChatFile: string;
+        updatedGroup: Record<string, unknown> | null;
+        sourceIntegrity: string;
+        sourceMessageExtra: Record<string, unknown>;
+    }>;
+    convertSoloChatToGroup(
+        owner: PluginUserOwner,
+        options: {
+            avatarUrl: string;
+            chatFile: string;
+            groupName?: string;
+            members?: string[];
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        group: Record<string, unknown>;
+        chatId: string;
+        settingsDelta: { operations: JsonPatchOperation[] };
+    }>;
     importCharacterChats(
         owner: PluginUserOwner,
         options: {

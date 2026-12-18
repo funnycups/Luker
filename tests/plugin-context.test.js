@@ -44,6 +44,8 @@ const EXPECTED_CHAT_METHODS = [
     'deleteChatAtomic',
     'deleteGroupAtomic',
     'listGroupChats',
+    'branchChatAtomic',
+    'convertSoloChatToGroup',
     'importCharacterChats',
     'importGroupChat',
     'patchChatState',

@@ -854,6 +854,60 @@ describe.each(ENDPOINT_HARNESSES)('atomic chat and group lifecycle on $name', ({
         expect(remainingTrash).toEqual([]);
     });
 
+    test('rejects cross-group delete and rename with 404 chat_not_found without mutating target group chat', async () => {
+        const chatRepo = getChatRepo();
+        const groupRepo = getGroupRepo();
+
+        await groupRepo.save(harness.handle, 'group-alpha', {
+            id: 'group-alpha',
+            name: 'Alpha Group',
+            members: ['Alice.png'],
+            chats: ['alpha-chat-1'],
+            chat_id: 'alpha-chat-1',
+        });
+        await groupRepo.save(harness.handle, 'group-beta', {
+            id: 'group-beta',
+            name: 'Beta Group',
+            members: ['Bob.png'],
+            chats: ['beta-secret-chat'],
+            chat_id: 'beta-secret-chat',
+        });
+        await chatRepo.save(
+            harness.handle,
+            '',
+            'beta-secret-chat',
+            makeChatHeader({ characterName: 'unused' }),
+            makeMessages('Bob', ['Beta secret message']),
+            null,
+            { isGroup: true, groupId: 'beta-secret-chat' },
+        );
+
+        const delRes = await request(harness.server)
+            .post('/api/chats/group/delete-atomic')
+            .send({ groupId: 'group-alpha', chatFile: 'beta-secret-chat', undoable: true })
+            .expect(404);
+        expect(delRes.body.error).toBe('chat_not_found');
+
+        const renameRes = await request(harness.server)
+            .post('/api/chats/rename-atomic')
+            .send({
+                isGroup: true,
+                groupId: 'group-alpha',
+                oldFileName: 'beta-secret-chat',
+                newFileName: 'stolen-chat',
+            })
+            .expect(404);
+        expect(renameRes.body.error).toBe('chat_not_found');
+
+        // Beta's chat and Group A/B records remain completely untouched.
+        const betaChat = await chatRepo.get(harness.handle, '', 'beta-secret-chat', { isGroup: true, groupId: 'beta-secret-chat' });
+        expect(betaChat).not.toBeNull();
+        expect(betaChat.body[0].mes).toBe('Beta secret message');
+        expect(await chatRepo.get(harness.handle, '', 'stolen-chat', { isGroup: true, groupId: 'stolen-chat' })).toBeNull();
+        expect((await groupRepo.get(harness.handle, 'group-alpha')).chats).toEqual(['alpha-chat-1']);
+        expect((await groupRepo.get(harness.handle, 'group-beta')).chats).toEqual(['beta-secret-chat']);
+    });
+
     test('POST /api/chats/delete-atomic supports multiple deleteLorebooks without settings index drift and restores all of them', async () => {
         const chatRepo = getChatRepo();
         const worldRepo = getWorldInfoRepo();

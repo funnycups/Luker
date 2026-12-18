@@ -1,34 +1,66 @@
-// Group-chat scenario of checkpoint creation — see checkpoint-solo.test.js
-// for why the branch settle/emit pair must be replayed on checkpoint.
+// Group-chat scenario of atomic checkpoint creation — verifies group target,
+// group.chats sync from server response, and settle/emit order.
 
 import '@jest/globals';
-import { loadBookmarks, calls, settleSpy, emitSpy, saveChatSpy, saveGroupSpy } from './_mocks/checkpoint-module-stack.js';
+import {
+    loadBookmarks,
+    state,
+    calls,
+    settleSpy,
+    emitSpy,
+    saveConditionalSpy,
+    refreshSnapshotSpy,
+    resetCallsAndFetch,
+} from './_mocks/checkpoint-module-stack.js';
 
 let bookmarks;
 beforeAll(async () => {
     bookmarks = await loadBookmarks({
-        selected_group: 7,
-        groups: [{ id: 7, chat_id: 'group-chat', name: 'Party' }],
+        selected_group: '7',
+        groups: [{ id: '7', chat_id: 'group-chat', chats: ['group-chat'], name: 'Party' }],
         chat: [
             { name: 'Ari', is_user: false, is_system: false },
             { name: 'Bo', is_user: false, is_system: false },
         ],
-        // Characters still populated: getExistingChatNames() probes
-        // characters[this_chid].avatar when no character is selected.
         characters: [{ avatar: 'x.png', chat: 'x', name: 'X' }],
         chat_metadata: {},
     });
 });
 
-test('group checkpoint emits with group chat targets', async () => {
+test('group checkpoint calls /api/chats/branch atomically and emits with group chat targets', async () => {
+    resetCallsAndFetch(async (url) => {
+        if (url === '/api/chats/branch') {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    ok: true,
+                    newChatFile: 'Ckpt B',
+                    updatedGroup: { id: '7', chat_id: 'group-chat', chats: ['group-chat', 'Ckpt B'], name: 'Party' },
+                    sourceMessageExtra: { bookmark_link: 'Ckpt B' },
+                }),
+            };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+    });
+
     const name = await bookmarks.createNewBookmark(1, { forceName: 'Ckpt B' });
     expect(name).toBe('Ckpt B');
+    expect(state.groups[0].chats).toEqual(['group-chat', 'Ckpt B']);
+    expect(state.chat[1].extra).toEqual({ bookmark_link: 'Ckpt B' });
 
-    expect(saveGroupSpy).toHaveBeenCalledTimes(1);
-    expect(saveGroupSpy.mock.calls[0][0]).toBe(7);
-    expect(saveGroupSpy.mock.calls[0][2]).toMatchObject({ main_chat: 'group-chat' });
-    expect(saveGroupSpy.mock.calls[0][2].integrity).toEqual(expect.any(String));
-    expect(saveChatSpy).not.toHaveBeenCalled();
+    const branchCall = globalThis.fetch.mock.calls.find(([u]) => u === '/api/chats/branch');
+    expect(branchCall).toBeDefined();
+    expect(branchCall[1].headers['X-Idempotency-Key']).toEqual(expect.any(String));
+    expect(JSON.parse(branchCall[1].body)).toEqual({
+        isGroup: true,
+        groupId: '7',
+        sourceChatFile: 'group-chat',
+        mesId: 1,
+        targetChatFile: 'Ckpt B',
+        bookmarkName: 'Ckpt B',
+        mode: 'checkpoint',
+    });
 
     const expectedPayload = {
         mesId: 1,
@@ -39,7 +71,15 @@ test('group checkpoint emits with group chat targets', async () => {
     };
     expect(settleSpy.mock.calls[0][0]).toEqual(expectedPayload);
     expect(emitSpy.mock.calls[0][1]).toEqual(expectedPayload);
+    expect(refreshSnapshotSpy).toHaveBeenCalledTimes(1);
+    expect(saveConditionalSpy).toHaveBeenCalledTimes(1);
 
     const order = calls.map(([label]) => label);
-    expect(order).toEqual(['saveGroup', 'settle', 'emit', 'saveConditional']);
+    expect(order).toEqual([
+        'saveConditional',
+        'fetch:/api/chats/branch',
+        'refreshSnapshot',
+        'settle',
+        'emit',
+    ]);
 });
