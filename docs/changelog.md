@@ -25,6 +25,9 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Storage & Sync
 
+- Moved deletion and undo for characters, chats, groups, World Info, presets, and themes to server-side atomic operations with short-term trash recovery, extending undo support to group deletion and cleaned-up media files.
+- Consolidated character rename, bulk favorite and duplicate, chat rename, branching and checkpoints, solo-to-group conversion, local avatar and background copy, and bulk attachment deletion into atomic server operations with incremental UI updates.
+- Added request-level idempotency protection and unified read-only storage write rejection, fixing spurious deletion errors caused by mobile browsers automatically retrying requests after returning from the background.
 - Added cancellation support for in-flight LAN pairing requests.
 - Fixed LAN sync pairing and outbound sync failing when VPN or virtual tunnel interfaces override local routing or outrank broadcast LAN interfaces, and prevented scheduled sync runs from marking unaccepted pending pairings as failed.
 - Fixed severe startup stalls and high server memory usage on Android when loading large settings files.
