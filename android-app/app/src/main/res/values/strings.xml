@@ -39,7 +39,7 @@
     <string name="endpoint_status_notification_channel_name">Luker Custom Endpoint</string>
     <string name="endpoint_status_notification_channel_description">Keep endpoint configuration entry available when the local service is not running</string>
     <string name="endpoint_status_notification_title">Luker Custom Endpoint</string>
-    <string name="endpoint_status_notification_text">Currently using custom endpoint: %1$s. Tap to edit or reset the endpoint.</string>
+    <string name="endpoint_status_notification_text">Using a custom endpoint. Tap to edit or reset.</string>
     <string name="endpoint_dialog_title">Configure Service Endpoint</string>
     <string name="endpoint_dialog_current_default">Current: default local endpoint</string>
     <string name="endpoint_dialog_current_custom">Current: %1$s</string>

@@ -15,9 +15,12 @@ object LukerEndpointStatusNotification {
     private const val CHANNEL_ID = "luker_endpoint_status_v1"
     private const val NOTIFICATION_ID = 1003
 
-    fun sync(context: Context, selection: LukerEndpointConfig.Selection = LukerEndpointConfig.load(context)) {
-        val baseUrl = if (selection.hasConfiguredEndpoint) selection.resolveBaseUrlOrNull() else null
-        if (baseUrl.isNullOrBlank() || !notificationsEnabled(context)) {
+    fun sync(
+        context: Context,
+        selection: LukerEndpointConfig.Selection = LukerEndpointConfig.load(context),
+        suppressed: Boolean = false,
+    ) {
+        if (suppressed || !selection.hasConfiguredEndpoint || !notificationsEnabled(context)) {
             clear(context)
             return
         }
@@ -44,10 +47,7 @@ object LukerEndpointStatusNotification {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val endpointText = context.getString(
-            R.string.endpoint_status_notification_text,
-            baseUrl,
-        )
+        val endpointText = context.getString(R.string.endpoint_status_notification_text)
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_runtime)

@@ -263,7 +263,7 @@ class MainActivity : AppCompatActivity() {
             Log.w(tag, "Notification permission denied. Foreground runtime notification may be hidden.")
             LukerEndpointStatusNotification.clear(applicationContext)
         } else {
-            LukerEndpointStatusNotification.sync(applicationContext)
+            syncEndpointStatusNotification()
         }
     }
     private val saveFileLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -1390,15 +1390,37 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun syncRemoteKeepAliveService() {
-        val selection = LukerEndpointConfig.load(applicationContext)
+    private fun isRemoteKeepAliveActive(
+        selection: LukerEndpointConfig.Selection = LukerEndpointConfig.load(applicationContext),
+    ): Boolean {
+        return !selection.usesDefaultLocalRuntime &&
+            selection.hasConfiguredEndpoint &&
+            backgroundKeepAliveEnabled
+    }
+
+    private fun syncEndpointStatusNotification(
+        selection: LukerEndpointConfig.Selection = LukerEndpointConfig.load(applicationContext),
+    ) {
+        LukerEndpointStatusNotification.sync(
+            applicationContext,
+            selection = selection,
+            suppressed = isRemoteKeepAliveActive(selection),
+        )
+    }
+
+    private fun syncRemoteKeepAliveService(
+        selection: LukerEndpointConfig.Selection = LukerEndpointConfig.load(applicationContext),
+    ) {
         if (selection.usesDefaultLocalRuntime) {
+            LukerEndpointStatusNotification.clear(applicationContext)
             return
         }
-        if (selection.hasConfiguredEndpoint && backgroundKeepAliveEnabled) {
+        if (isRemoteKeepAliveActive(selection)) {
+            LukerEndpointStatusNotification.clear(applicationContext)
             LukerRuntimeForegroundService.start(applicationContext, remoteMode = true)
         } else {
             LukerRuntimeForegroundService.stop(applicationContext)
+            LukerEndpointStatusNotification.sync(applicationContext, selection)
         }
     }
 
@@ -2925,7 +2947,6 @@ class MainActivity : AppCompatActivity() {
         val selection = LukerEndpointConfig.load(applicationContext)
         val bootstrapToken = bootstrapSequence.incrementAndGet()
         runtimeFailureDialogShown = false
-        LukerEndpointStatusNotification.sync(applicationContext, selection)
 
         if (selection.needsEndpointSetup) {
             if (this::dataLocationCoordinator.isInitialized) {
@@ -2936,6 +2957,7 @@ class MainActivity : AppCompatActivity() {
             backgroundKeepAliveEnabled = false
             webView.removeCallbacks(forceWebViewVisibleRunnable)
             LukerRuntimeForegroundService.stop(applicationContext)
+            LukerEndpointStatusNotification.clear(applicationContext)
             LukerCdpCollector.updateAllowedOrigin("")
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             webView.stopLoading()
@@ -2961,12 +2983,14 @@ class MainActivity : AppCompatActivity() {
                 dataLocationCoordinator.hideAllOverlays()
             }
             val baseUrl = selection.resolveBaseUrlOrNull() ?: return
-            syncRemoteKeepAliveService()
+            syncRemoteKeepAliveService(selection)
             loadingText.text = getString(R.string.loading_custom_endpoint, baseUrl)
             webView.stopLoading()
             webView.loadUrl(baseUrl)
             return
         }
+
+        LukerEndpointStatusNotification.clear(applicationContext)
 
         if (BuildConfig.IS_LITE) {
             if (this::dataLocationCoordinator.isInitialized) {
@@ -3250,8 +3274,13 @@ class MainActivity : AppCompatActivity() {
                         Toast.LENGTH_SHORT,
                     ).show()
                 } else {
-                    applyBackgroundKeepAlive(false)
                     LukerEndpointConfig.resetToDefault(applicationContext)
+                    backgroundKeepAliveEnabled = false
+                    if (this::webView.isInitialized) {
+                        webView.removeCallbacks(forceWebViewVisibleRunnable)
+                    }
+                    LukerRuntimeForegroundService.stop(applicationContext)
+                    LukerEndpointStatusNotification.clear(applicationContext)
                     Toast.makeText(
                         this,
                         getString(R.string.endpoint_reset_default_done),
@@ -3501,6 +3530,7 @@ class MainActivity : AppCompatActivity() {
         backgroundKeepAliveEnabled = false
         if (isFinishing && !LukerEndpointConfig.load(applicationContext).usesDefaultLocalRuntime) {
             LukerRuntimeForegroundService.stop(applicationContext)
+            LukerEndpointStatusNotification.clear(applicationContext)
         }
         endpointDialog?.dismiss()
         endpointDialog = null

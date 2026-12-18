@@ -7,6 +7,6 @@
     <string name="endpoint_status_notification_channel_name">Luker Lite 伺服器位址</string>
     <string name="endpoint_status_notification_channel_description">在通知列中保留遠端伺服器位址設定入口</string>
     <string name="endpoint_status_notification_title">Luker Lite 伺服器位址</string>
-    <string name="endpoint_status_notification_text">目前伺服器位址：%1$s。點擊即可修改或清除位址。</string>
+    <string name="endpoint_status_notification_text">已連線遠端伺服器。點擊即可修改或清除位址。</string>
     <string name="debug_export_share_subject">Luker Lite 診斷包</string>
 </resources>

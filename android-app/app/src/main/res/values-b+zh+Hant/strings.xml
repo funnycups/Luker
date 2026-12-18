@@ -39,7 +39,7 @@
     <string name="endpoint_status_notification_channel_name">Luker 自訂端點</string>
     <string name="endpoint_status_notification_channel_description">在未啟動本地服務時保留端點設定入口</string>
     <string name="endpoint_status_notification_title">Luker 自訂端點</string>
-    <string name="endpoint_status_notification_text">目前使用自訂端點：%1$s。點擊即可修改或重設端點。</string>
+    <string name="endpoint_status_notification_text">目前使用自訂端點。點擊即可修改或重設。</string>
     <string name="endpoint_dialog_title">設定服務端點</string>
     <string name="endpoint_dialog_current_default">目前：預設本地端點</string>
     <string name="endpoint_dialog_current_custom">目前：%1$s</string>

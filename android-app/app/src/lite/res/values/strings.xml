@@ -8,6 +8,6 @@
     <string name="endpoint_status_notification_channel_name">Luker Lite Server Endpoint</string>
     <string name="endpoint_status_notification_channel_description">Keep remote server endpoint entry available in notifications</string>
     <string name="endpoint_status_notification_title">Luker Lite Server Endpoint</string>
-    <string name="endpoint_status_notification_text">Connected to: %1$s. Tap to edit or clear the endpoint.</string>
+    <string name="endpoint_status_notification_text">Connected to a remote server. Tap to edit or clear the endpoint.</string>
     <string name="debug_export_share_subject">Luker Lite diagnostics bundle</string>
 </resources>

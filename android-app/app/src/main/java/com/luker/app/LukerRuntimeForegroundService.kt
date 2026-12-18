@@ -19,12 +19,14 @@ class LukerRuntimeForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (ACTION_EXIT_APP == action) {
+            LukerEndpointStatusNotification.clear(applicationContext)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             exitProcess(0)
         }
 
         val remoteMode = BuildConfig.IS_LITE || (intent?.getBooleanExtra(EXTRA_REMOTE_MODE, false) == true)
+        LukerEndpointStatusNotification.clear(applicationContext)
         ensureChannel(remoteMode)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
