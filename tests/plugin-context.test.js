@@ -76,6 +76,7 @@ const EXPECTED_CHARACTER_METHODS = [
     'mergeCharacterAttributes',
     'bulkMergeCharacterAttributes',
     'deleteCharacter',
+    'deleteCharactersBatch',
     'duplicateCharacter',
     'importCharacter',
     'setCharacterState',

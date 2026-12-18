@@ -356,7 +356,7 @@ describe('embed-lifecycle — character handlers', () => {
         expect(api.previewExtractEmbed).not.toHaveBeenCalled();
     });
 
-    test('onCharacterDeletedCascade: removes character-scope skills from real repository and clears prompt flag', async () => {
+    test('onCharacterDeletedCascade: clears prompt flag synchronously without invoking skills network cascade', async () => {
         const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
         const { repo, api, seed } = await createRealSkillsAdapter();
         const scope = { kind: 'character', characterFile: 'A.png' };
@@ -367,8 +367,10 @@ describe('embed-lifecycle — character handlers', () => {
             { id: 0, character: { avatar: 'A.png' } },
             { context: ctx },
         );
-        expect(await repo.list({ scope })).toEqual([]);
         expect(ctx.accountStorage.getItem('AlertSkills_A.png')).toBeNull();
+        expect(api.list).not.toHaveBeenCalled();
+        expect(api.deleteScope).not.toHaveBeenCalled();
+        expect((await repo.list({ scope })).map(s => s.name)).toEqual(['s1', 's2']);
     });
 
     test('onCharacterDeletedCascade: missing avatar → no-op', async () => {
@@ -532,16 +534,16 @@ describe('embed-lifecycle — registerSkillEmbedLifecycle', () => {
         expect(await repo.list({ scope })).toEqual([]);
     });
 
-    test('CHARACTER_DELETED event triggers real character-scope cascade delete', async () => {
+    test('CHARACTER_DELETED event clears prompt flag without calling skills API', async () => {
         const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
-        const { repo, api, seed } = await createRealSkillsAdapter();
-        const scope = { kind: 'character', characterFile: 'B.png' };
-        await seed(scope, ['char-rule']);
+        const { api } = await createRealSkillsAdapter();
         const ctx = makeContext({ skills: api });
+        ctx.accountStorage.setItem('AlertSkills_B.png', 'true');
         mod.registerSkillEmbedLifecycle({ context: ctx });
         await ctx.eventSource.emit('characterDeleted', { id: 0, character: { avatar: 'B.png' } });
-        await waitUntil(async () => (await repo.list({ scope })).length === 0);
-        expect(await repo.list({ scope })).toEqual([]);
+        expect(ctx.accountStorage.getItem('AlertSkills_B.png')).toBeNull();
+        expect(api.list).not.toHaveBeenCalled();
+        expect(api.deleteScope).not.toHaveBeenCalled();
     });
 
     test('CHARACTER_RENAMED migrates AlertSkills flag and renames character-scope skills directory', async () => {

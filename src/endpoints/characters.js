@@ -20,6 +20,7 @@ import {
     bulkMergeCharacterAttributes,
     createCharacter,
     deleteCharacter,
+    deleteCharactersBatch,
     deleteCharacterState,
     duplicateCharacter,
     editCharacter,
@@ -49,10 +50,12 @@ import {
     InvalidArgumentError,
     PatchMissingParentError,
     PatchTestFailedError,
+    StorageReadOnlyError,
     UnsupportedPatchOpError,
 } from '../storage/errors.js';
 import { getStorageEngine } from '../storage/index.js';
 import { withWorldReferenceOperation } from '../storage/world-reference-coordination.js';
+import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
 import { tryParse } from '../util.js';
 
 export const router = express.Router();
@@ -402,6 +405,75 @@ router.post('/delete', validateAvatarUrlMiddleware, async function (request, res
         return response.sendStatus(500);
     }
 });
+
+router.post('/delete-batch', characterWrite(async function (request, response, next) {
+    const body = request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return response.status(400).send({ error: 'Request body must be a JSON object.' });
+    }
+
+    const {
+        avatars,
+        deleteChats = false,
+        mediaPaths = [],
+        skipAssetCascade = false,
+        deleteLorebooks = [],
+        onlyIfUnboundLorebooks = true,
+        undoable = true,
+    } = body;
+
+    for (const [flagName, flagVal] of [
+        ['deleteChats', deleteChats],
+        ['skipAssetCascade', skipAssetCascade],
+        ['onlyIfUnboundLorebooks', onlyIfUnboundLorebooks],
+        ['undoable', undoable],
+    ]) {
+        if (typeof flagVal !== 'boolean') {
+            return response.status(400).send({ error: `${flagName} must be a boolean.` });
+        }
+    }
+
+    try {
+        const result = await deleteCharactersBatch(ownerFromRequest(request), {
+            avatars,
+            deleteChats,
+            mediaPaths,
+            skipAssetCascade,
+            deleteLorebooks,
+            onlyIfUnboundLorebooks,
+            undoable,
+            syncGate: false,
+        });
+        return response.send(result);
+    } catch (err) {
+        if (err instanceof StorageReadOnlyError) {
+            return next(err);
+        }
+        if (err instanceof ConflictError) {
+            return response.status(409).send({ code: err.code, details: err.details, error: err.message });
+        }
+        if (err instanceof TrashConflictError) {
+            return response.status(409).send({
+                code: err.code || 'restore_collision',
+                conflicts: err.details?.conflicts,
+                error: err.message,
+            });
+        }
+        if (err instanceof CharacterNotFoundError) {
+            return response.status(404).send({ code: 'not_found', error: err.message });
+        }
+        if (
+            err instanceof CharacterForbiddenError
+            || err instanceof CharacterValidationError
+            || err instanceof TrashValidationError
+            || err instanceof InvalidArgumentError
+        ) {
+            return response.status(400).send({ error: err.message });
+        }
+        console.error(err);
+        return response.sendStatus(500);
+    }
+}));
 
 router.post('/all', async function (request, response) {
     try {

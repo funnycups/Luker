@@ -9040,5 +9040,13 @@
     "STscript documentation": "STscript 文档",
     "Keep literal macro-like strings inside variable values from being auto-evaluated.": "防止变量值中形如宏的字面量字符串被自动求值展开。",
     "No matching settings found": "未找到匹配的设置",
-    "impersonate_connection_profile": "连接配置"
+    "impersonate_connection_profile": "连接配置",
+    "Delete bound lorebooks too?": "同时删除已绑定的世界书？",
+    "The following bound lorebooks were found:": "发现以下已绑定的世界书：",
+    "If these lorebooks are shared by other chats or characters, they will lose those bindings too.": "如果这些世界书还被其他聊天或角色共用，它们也会失去对应绑定。",
+    "Cannot delete lorebook \"${0}\" because another character still uses it.": "无法删除世界书「${0}」，因为仍有其他角色在使用它。",
+    "Cannot undo deletion because ${0} already exists.": "无法撤销删除，因为「${0}」已存在。",
+    "Cannot undo deletion because a target with the same name already exists.": "无法撤销删除，因为同名目标已存在。",
+    "Undo window expired or deleted data is no longer available.": "撤销时限已过或已删除的数据不再可用。",
+    "Storage is currently read-only.": "当前存储处于只读模式。"
 }

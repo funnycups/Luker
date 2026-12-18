@@ -109,10 +109,10 @@ class CharacterContextMenu {
      *
      * @param {string|string[]} characterKey
      * @param {boolean} [deleteChats]
-     * @returns {Promise<void>}
+     * @returns {Promise<boolean>}
      */
     static delete = async (characterKey, deleteChats = false) => {
-        await deleteCharacter(characterKey, { deleteChats: deleteChats });
+        return await deleteCharacter(characterKey, { deleteChats: deleteChats });
     };
 
     static #getCharacter = (characterId) => characters[characterId] ?? null;
@@ -854,7 +854,12 @@ class BulkEditOverlay {
                 });
                 const avatarList = characterIds.map(id => characters[id]?.avatar).filter(a => a);
                 return CharacterContextMenu.delete(avatarList, deleteChats)
-                    .then(() => this.browseState())
+                    .then((deleted) => {
+                        if (deleted !== false) {
+                            this.browseState();
+                        }
+                        return deleted;
+                    })
                     .finally(() => loaderHandle.hide());
             });
 

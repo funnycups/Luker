@@ -64,6 +64,7 @@ import {
     charSetAuxWorlds,
     deleteWorldInfoWithUndo,
     flushPendingWorldEntries,
+    updateWorldInfoList,
 } from './scripts/world-info.js';
 
 import {
@@ -164,6 +165,7 @@ import { openManageBoundPresetsDialog } from './scripts/character/manage-bound-p
 import { handlePostReplaceBindings } from './scripts/character/card-binding-preservation.js';
 import { handlePostReplaceWorldBook } from './scripts/character/post-replace-actions.js';
 import { invalidateCharacterResource, loadCharacterResource } from './scripts/character/resource-read.js';
+import { buildBoundLorebooksPromptHtml, executeDeleteCharactersFlow } from './scripts/character/delete-character-flow.js';
 import {
     createChatIntegrityStore,
     decideChatConflictRecovery,
@@ -3058,237 +3060,6 @@ async function restoreCharacterChatSnapshot(characterId, fileName, chatFile) {
     return response.ok;
 }
 
-function decodeBase64ToBytes(base64) {
-    const binary = atob(String(base64 || ''));
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index++) {
-        bytes[index] = binary.charCodeAt(index);
-    }
-    return bytes;
-}
-
-async function getCharacterDeletionUndoSnapshot(characterId, { includeChats = false, wasCurrentCharacter = false } = {}) {
-    await unshallowCharacter(characterId);
-
-    const character = characters[characterId];
-    if (!character?.avatar) {
-        return null;
-    }
-
-    const snapshotResponse = await fetch('/api/characters/snapshot', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        cache: 'no-cache',
-        body: JSON.stringify({ avatar_url: character.avatar }),
-    });
-
-    if (!snapshotResponse.ok) {
-        return null;
-    }
-
-    const snapshotData = await snapshotResponse.json();
-    if (!snapshotData?.card) {
-        return null;
-    }
-
-    const chats = [];
-    if (includeChats) {
-        const pastChats = await getPastCharacterChats(characterId);
-        for (const chatInfo of pastChats) {
-            const fileName = String(chatInfo?.file_name || '').trim().replace(/\.jsonl$/i, '');
-            if (!fileName) {
-                continue;
-            }
-
-            const chatData = await getRawCharacterChatSnapshot(characterId, fileName);
-            if (Array.isArray(chatData)) {
-                chats.push({ fileName, chat: structuredClone(chatData) });
-            }
-        }
-    }
-
-    return {
-        avatarUrl: character.avatar,
-        characterName: String(getCharacterName(character) || ''),
-        cardBase64: String(snapshotData.card),
-        states: Array.isArray(snapshotData.states) ? structuredClone(snapshotData.states) : [],
-        chats,
-        hadTagMap: Object.hasOwn(tag_map, character.avatar),
-        tagMap: structuredClone(tag_map[character.avatar] || []),
-        accountStorage: {
-            worldInfoAlert: accountStorage.getItem(`AlertWI_${character.avatar}`),
-            regexAlert: accountStorage.getItem(`AlertRegex_${character.avatar}`),
-            mediaWarning: accountStorage.getItem(`mediaWarningShown:${character.avatar}`),
-        },
-        wasCurrentCharacter,
-    };
-}
-
-function restoreDeletedCharacterAccountStorage(snapshot) {
-    const avatarUrl = String(snapshot?.avatarUrl || '').trim();
-    if (!avatarUrl) {
-        return;
-    }
-
-    const storageEntries = [
-        [`AlertWI_${avatarUrl}`, snapshot?.accountStorage?.worldInfoAlert],
-        [`AlertRegex_${avatarUrl}`, snapshot?.accountStorage?.regexAlert],
-        [`mediaWarningShown:${avatarUrl}`, snapshot?.accountStorage?.mediaWarning],
-    ];
-
-    for (const [key, value] of storageEntries) {
-        if (value === null || value === undefined || value === '') {
-            accountStorage.removeItem(key);
-        } else {
-            accountStorage.setItem(key, String(value));
-        }
-    }
-}
-
-async function restoreDeletedCharacterSnapshot(snapshot, { refreshCharacters = true } = {}) {
-    const avatarUrl = String(snapshot?.avatarUrl || '').trim();
-    if (!avatarUrl || !snapshot?.cardBase64) {
-        return false;
-    }
-
-    let importedAvatarUrl = '';
-    try {
-        const cardFile = new File([decodeBase64ToBytes(snapshot.cardBase64)], avatarUrl, { type: 'image/png' });
-        importedAvatarUrl = await importCharacter(cardFile, { preserveFileName: avatarUrl, suppressToast: true });
-        if (!importedAvatarUrl) {
-            return false;
-        }
-
-        for (const state of snapshot.states || []) {
-            const namespace = String(state?.namespace || '').trim();
-            if (!namespace || !state?.data || typeof state.data !== 'object' || Array.isArray(state.data)) {
-                continue;
-            }
-
-            const response = await fetch('/api/characters/state/set', {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                cache: 'no-cache',
-                body: JSON.stringify({
-                    avatar_url: avatarUrl,
-                    namespace,
-                    data: structuredClone(state.data),
-                }),
-            });
-
-            if (!response.ok) {
-                throw new Error(`Failed to restore character state sidecar: ${namespace}`);
-            }
-        }
-
-        for (const chatSnapshot of snapshot.chats || []) {
-            const fileName = String(chatSnapshot?.fileName || '').trim();
-            if (!fileName || !Array.isArray(chatSnapshot?.chat)) {
-                continue;
-            }
-
-            const response = await fetch('/api/chats/save', {
-                method: 'POST',
-                cache: 'no-cache',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({
-                    ch_name: snapshot.characterName,
-                    file_name: fileName,
-                    chat: structuredClone(chatSnapshot.chat),
-                    avatar_url: avatarUrl,
-                    force: true,
-                }),
-            });
-
-            if (!response.ok) {
-                throw new Error(`Failed to restore character chat: ${fileName}`);
-            }
-        }
-
-        if (snapshot.hadTagMap) {
-            tag_map[avatarUrl] = structuredClone(snapshot.tagMap);
-        } else {
-            delete tag_map[avatarUrl];
-        }
-
-        restoreDeletedCharacterAccountStorage(snapshot);
-        requestAsyncDiffForNextSettingsSave();
-        saveSettingsDebounced();
-        if (refreshCharacters) {
-            await getCharacters();
-        }
-        return true;
-    } catch (error) {
-        console.error('Failed to restore deleted character', error);
-        if (importedAvatarUrl) {
-            try {
-                await fetch('/api/characters/delete', {
-                    method: 'POST',
-                    headers: getRequestHeaders(),
-                    cache: 'no-cache',
-                    body: JSON.stringify({
-                        avatar_url: avatarUrl,
-                        delete_chats: Array.isArray(snapshot?.chats) && snapshot.chats.length > 0,
-                    }),
-                });
-            } catch (cleanupError) {
-                console.error('Failed to clean up partially restored character', cleanupError);
-            }
-        }
-        if (refreshCharacters) {
-            await getCharacters().catch(() => undefined);
-        }
-        return false;
-    }
-}
-
-async function commitDeletedCharacterUndoSnapshot(snapshot) {
-    if (!snapshot) {
-        return;
-    }
-
-    for (const chatName of snapshot.deletedChatNames || []) {
-        await eventSource.emit(event_types.CHAT_DELETED, chatName);
-    }
-
-    if (snapshot.deletedEvent) {
-        await eventSource.emit(event_types.CHARACTER_DELETED, snapshot.deletedEvent);
-    }
-}
-
-async function restoreDeletedCharacterUndoSnapshots(snapshots) {
-    const snapshotList = Array.isArray(snapshots) ? snapshots.filter(Boolean) : [];
-    const restoredSnapshots = [];
-    const failedSnapshots = [];
-
-    for (const snapshot of snapshotList) {
-        const restored = await restoreDeletedCharacterSnapshot(snapshot, { refreshCharacters: false });
-        if (restored) {
-            restoredSnapshots.push(snapshot);
-        } else {
-            failedSnapshots.push(snapshot);
-        }
-    }
-
-    if (restoredSnapshots.length > 0) {
-        await getCharacters();
-    }
-
-    for (const snapshot of failedSnapshots) {
-        await commitDeletedCharacterUndoSnapshot(snapshot);
-    }
-
-    const currentCharacterSnapshot = restoredSnapshots.find(snapshot => snapshot.wasCurrentCharacter);
-    if (currentCharacterSnapshot && !selected_group && this_chid === undefined) {
-        const restoredCharacterId = characters.findIndex(entry => entry.avatar === currentCharacterSnapshot.avatarUrl);
-        if (restoredCharacterId >= 0) {
-            await selectCharacterById(restoredCharacterId, { skipSwitchGuard: true });
-        }
-    }
-
-    return { restoredSnapshots, failedSnapshots };
-}
-
 async function refreshVisibleDeletedChatViews(fileName = '') {
     if ($('#select_chat_popup').is(':visible')) {
         await displayPastChats(fileName ? [fileName] : []);
@@ -3815,51 +3586,16 @@ async function maybeDeleteChatBoundLorebook(chatFile, groupId = null, { avatarUr
     return { lorebookName, deleted: Boolean(deleted) };
 }
 
-function getCharacterBoundImportedLorebookName(character) {
-    const boundLorebook = String(character?.data?.extensions?.world || '').trim();
-    const embeddedBook = character?.data?.character_book;
-    if (!boundLorebook || !embeddedBook || !Array.isArray(embeddedBook?.entries)) {
-        return '';
+async function syncAfterBatchLorebooksMutated() {
+    await updateWorldInfoList();
+    $('#persona_lore_button').toggleClass('world_set', Boolean(power_user.persona_description_lorebook));
+    if (menu_type !== 'create' && this_chid !== undefined && characters[this_chid]) {
+        const bound = String(characters[this_chid]?.data?.extensions?.world || '').trim();
+        if (bound) {
+            setWorldInfoButtonClass(this_chid, hasWorldInfoFile(bound));
+        }
     }
-    // The bound name only means the card *points at* a world; the embedded
-    // `character_book` is IO-only and not automatically released into a real
-    // world file on import. Only treat the binding as "an imported lorebook
-    // exists on disk" when the name actually resolves in `world_names`.
-    const canonical = findCanonicalNameInList(Array.isArray(world_names) ? world_names : [], boundLorebook);
-    if (!canonical) {
-        return '';
-    }
-    return canonical;
-}
-
-async function maybeDeleteCharacterBoundImportedLorebook(character, { alreadyPromptedLorebooks = new Set() } = {}) {
-    const lorebookName = getCharacterBoundImportedLorebookName(character);
-    if (!lorebookName || alreadyPromptedLorebooks.has(lorebookName)) {
-        return { lorebookName: '', deleted: false };
-    }
-    if (!await hasWorldInfoFile(lorebookName)) {
-        return { lorebookName: '', deleted: false };
-    }
-
-    const safeLorebookName = DOMPurify.sanitize(lorebookName);
-    const promptHtml = [
-        `<h3>${t`Delete imported lorebook too?`}</h3>`,
-        `<p>${t`This character is bound to lorebook:`} <code>${safeLorebookName}</code></p>`,
-        `<p>${t`The character card includes an embedded lorebook for this binding.`}</p>`,
-        `<p>${t`If this lorebook is shared by other chats or characters, they will lose that binding too.`}</p>`,
-    ].join('');
-    const result = await callGenericPopup(promptHtml, POPUP_TYPE.CONFIRM);
-
-    if (result !== POPUP_RESULT.AFFIRMATIVE) {
-        return { lorebookName, deleted: false };
-    }
-
-    const deleted = await deleteWorldInfoWithUndo(lorebookName);
-    if (!deleted) {
-        toastr.warning(t`Lorebook could not be deleted.`, t`Delete Character`);
-    }
-
-    return { lorebookName, deleted: Boolean(deleted) };
+    await eventSource.emit(event_types.WORLDINFO_SETTINGS_UPDATED);
 }
 
 /**
@@ -20594,274 +20330,76 @@ export async function handleDeleteCharacter(this_chid, delete_chats) {
  * @return {Promise<boolean>} - A promise that resolves when the character is successfully deleted
  */
 export async function deleteCharacter(characterKey, { deleteChats = true, mediaPrompt = true } = {}) {
-    if (!Array.isArray(characterKey)) {
-        characterKey = [characterKey];
-    }
-
-    const normalizedCharacterKeys = characterKey.map(key => String(key));
-    const uniqueCharacterKeys = normalizedCharacterKeys.filter((key, index) => normalizedCharacterKeys.indexOf(key) === index);
-
-    const inTempChat = this_chid === undefined && name2 === neutralCharacterName;
-    if (this_chid !== undefined || selected_group || inTempChat) {
-        if (!await confirmChatSwitchGuard()) {
-            return false;
-        }
-    }
-
-    if (inTempChat) {
-        const confirmClose = await Popup.show.confirm(
+    return await executeDeleteCharactersFlow({
+        characters,
+        groups,
+        getThisChid: () => this_chid,
+        setCharacterId,
+        setCharacterName,
+        setActiveCharacter,
+        resetSelectedGroup,
+        getSelectedGroup: () => selected_group,
+        getName2: () => name2,
+        getNeutralCharacterName: () => neutralCharacterName,
+        confirmChatSwitchGuard,
+        waitForChatSwitchAvailability,
+        confirmTempChatClose: async () => Boolean(await Popup.show.confirm(
             t`You are currently in a temporary chat.`,
             t`Deleting this character will close the chat and you will lose any unsaved messages. Do you want to proceed?`,
-        );
-        if (!confirmClose) {
-            return false;
-        }
-    }
-
-    // Aggregate associated media for every target card and ask once, before
-    // the first card is touched. Cancel aborts the whole deletion.
-    let mediaPathsToDelete = [];
-    const mediaByAvatar = new Map();
-    let mediaResolved = false;
-    if (mediaPrompt) {
-        try {
-            const groups = [];
-            let notes = [];
-            for (const key of uniqueCharacterKeys) {
-                const candidates = await fetchMediaDeletionCandidates({ scope: 'character', avatar: String(key) });
-                mediaResolved = true;
-                const candidatePaths = new Set();
-                for (const group of candidates.groups || []) {
-                    groups.push(group);
-                    for (const item of group.items || []) {
-                        candidatePaths.add(item.path);
-                    }
-                }
-                mediaByAvatar.set(String(key), candidatePaths);
-                notes = [...new Set([...notes, ...(candidates.notes || [])])];
-            }
-            const items = groups.flatMap(group => group.items || []);
-            if (items.length > 0) {
-                const decision = await promptMediaDeletion({
-                    groups: groups.map(group => ({ ...group, title: group.kind === 'sprite' ? t`Sprites` : t`Images` })),
-                    notes: notes
-                        .map(note => note === 'same_name_shared_folder_skipped'
-                            ? t`Another character shares this name — shared folders were skipped.`
-                            : null)
-                        .filter(Boolean),
-                    confirmLabel: t`Delete character and selected images`,
-                    skipLabel: t`Delete character only`,
-                });
-                if (decision.action === 'cancel') {
-                    return false;
-                }
-                if (decision.action === 'delete') {
-                    mediaPathsToDelete = decision.paths;
-                }
-            }
-        } catch (error) {
-            console.warn('Media candidate lookup failed; continuing without the media prompt.', error);
-        }
-    }
-
-    cancelDebounce(saveCharacterDebounced);
-    isCharacterDeletionInProgress = true;
-    try {
-        const canOfferUndo = uniqueCharacterKeys.length > 0;
-        const activeAvatarBeforeDelete = this_chid !== undefined ? String(characters[this_chid]?.avatar || '') : '';
-        const pendingCharacterUndos = [];
-
-        if (canOfferUndo) {
-            let undoReady = true;
-            for (const key of uniqueCharacterKeys) {
-                const targetCharacter = characters.find(character => character?.avatar === key);
-                const targetCharacterId = targetCharacter ? characters.indexOf(targetCharacter) : -1;
-                if (targetCharacterId < 0) {
-                    undoReady = false;
-                    break;
-                }
-
-                const snapshot = await getCharacterDeletionUndoSnapshot(targetCharacterId, {
-                    includeChats: deleteChats,
-                    wasCurrentCharacter: activeAvatarBeforeDelete === targetCharacter.avatar,
-                });
-                if (!snapshot) {
-                    undoReady = false;
-                    break;
-                }
-
-                pendingCharacterUndos.push(snapshot);
-            }
-
-            if (!undoReady) {
-                pendingCharacterUndos.splice(0, pendingCharacterUndos.length);
-            }
-        }
-
-        const closeChatResult = await closeCurrentChat({ skipSwitchGuard: true });
-        if (!closeChatResult) {
-            return false;
-        }
-
-        const pendingCharacterUndoByAvatar = new Map(pendingCharacterUndos.map(snapshot => [snapshot.avatarUrl, snapshot]));
-
-        const deletedAvatars = new Set();
-        for (const key of uniqueCharacterKeys) {
-            const character = characters.find(x => x.avatar == key);
-            if (!character) {
-                toastr.warning(t`Character ${key} not found. Skipping deletion.`);
-                continue;
-            }
-
-            const chid = characters.indexOf(character);
-            const pastChats = await getPastCharacterChats(chid);
-            const promptedLorebooks = new Set();
-
-            if (deleteChats) {
-                for (const chat of pastChats) {
-                    const fileName = String(chat?.file_name || '').trim().replace(/\.jsonl$/i, '');
-                    if (!fileName) {
-                        continue;
-                    }
-                    const result = await maybeDeleteChatBoundLorebook(fileName, null, {
-                        avatarUrl: character.avatar,
-                        characterName: getCharacterName(character),
-                    });
-                    if (result?.lorebookName) {
-                        promptedLorebooks.add(result.lorebookName);
-                    }
-                }
-            }
-
-            const importedLorebookResult = await maybeDeleteCharacterBoundImportedLorebook(character, {
-                alreadyPromptedLorebooks: promptedLorebooks,
+        )),
+        cancelSaveCharacterDebounced: () => cancelDebounce(saveCharacterDebounced),
+        setDeletionInProgress: (flag) => { isCharacterDeletionInProgress = Boolean(flag); },
+        fetchMediaDeletionCandidates,
+        promptMediaDeletion,
+        promptBoundLorebooksDeletion: async (entries) => {
+            const promptHtml = buildBoundLorebooksPromptHtml(entries, {
+                escapeHtml: (value) => DOMPurify.sanitize(String(value ?? '')),
+                t,
             });
-            if (importedLorebookResult?.lorebookName) {
-                promptedLorebooks.add(importedLorebookResult.lorebookName);
-            }
-
-            const msg = { avatar_url: character.avatar, delete_chats: deleteChats, skip_asset_cascade: mediaPrompt && mediaResolved };
-
-            const response = await fetch('/api/characters/delete', {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify(msg),
-                cache: 'no-cache',
-            });
-
-            if (!response.ok) {
-                toastr.error(`${response.status} ${response.statusText}`, t`Failed to delete character`);
-                continue;
-            }
-
-            deletedAvatars.add(String(key));
-            accountStorage.removeItem(`AlertWI_${character.avatar}`);
-            accountStorage.removeItem(`AlertRegex_${character.avatar}`);
-            accountStorage.removeItem(`mediaWarningShown:${character.avatar}`);
-            delete tag_map[character.avatar];
-            select_rm_info('char_delete', getCharacterName(character));
-
-            const pendingCharacterUndo = pendingCharacterUndoByAvatar.get(character.avatar);
-            const shouldDelayDeleteCommit = Boolean(pendingCharacterUndo);
-            if (shouldDelayDeleteCommit) {
-                pendingCharacterUndo.deletedEvent = { id: chid, character };
-                pendingCharacterUndo.deletedChatNames = deleteChats
-                    ? pastChats
-                        .map(chat => String(chat?.file_name || '').trim().replace(/\.jsonl$/i, ''))
-                        .filter(Boolean)
-                    : [];
-            } else {
-                if (deleteChats) {
-                    for (const chat of pastChats) {
-                        const name = chat.file_name.replace(/\.jsonl$/i, '');
-                        await eventSource.emit(event_types.CHAT_DELETED, name);
-                    }
-                }
-
-                await eventSource.emit(event_types.CHARACTER_DELETED, { id: chid, character: character });
-            }
-        }
-
-        const hasIncompleteCharacterUndo = pendingCharacterUndos.some(snapshot => !snapshot.deletedEvent);
-        if (hasIncompleteCharacterUndo) {
-            for (const snapshot of pendingCharacterUndos.filter(snapshot => snapshot.deletedEvent)) {
-                await commitDeletedCharacterUndoSnapshot(snapshot);
-            }
-            pendingCharacterUndos.splice(0, pendingCharacterUndos.length);
-        }
-
-        await removeCharacterFromUI();
-
-        if (mediaPathsToDelete.length > 0) {
-            // Only unlink media that belongs to cards whose deletion actually
-            // succeeded; failed cards keep their files. The Set also dedupes
-            // paths reported by more than one card.
-            const deletableMediaPaths = new Set();
-            for (const avatar of deletedAvatars) {
-                for (const candidatePath of mediaByAvatar.get(avatar) || []) {
-                    deletableMediaPaths.add(candidatePath);
-                }
-            }
-            const pathsToDelete = [...new Set(mediaPathsToDelete.filter(path => deletableMediaPaths.has(path)))];
-            if (pathsToDelete.length > 0) {
-                try {
-                    notifyMediaDeleteResult(await deleteMediaFiles(pathsToDelete));
-                } catch (error) {
-                    console.warn('Failed to delete selected media files.', error);
-                    toastr.error(t`Some files could not be deleted.`, t`Media cleanup`);
-                }
-            }
-        }
-
-        if (pendingCharacterUndos.length > 0) {
-            const deletedCharacterCount = pendingCharacterUndos.length;
-            showUndoToast({
-                message: deletedCharacterCount > 1 ? t`Characters deleted.` : t`Character deleted.`,
-                onUndo: async () => {
-                    const { restoredSnapshots, failedSnapshots } = await restoreDeletedCharacterUndoSnapshots(pendingCharacterUndos);
-                    if (restoredSnapshots.length === 0) {
-                        toastr.error(deletedCharacterCount > 1 ? t`Failed to restore characters.` : t`Failed to restore character.`);
-                        return;
-                    }
-
-                    if (failedSnapshots.length > 0) {
-                        toastr.error(t`Failed to restore some characters.`);
-                    }
-                },
-                onCommit: async () => {
-                    for (const snapshot of pendingCharacterUndos) {
-                        await commitDeletedCharacterUndoSnapshot(snapshot);
-                    }
-                },
-            });
-        }
-    } finally {
-        isCharacterDeletionInProgress = false;
-    }
-}
-
-/**
- * Function to delete a character from UI after character deletion API success.
- * It manages necessary UI changes such as closing advanced editing popup, unsetting
- * character ID, resetting characters array and chat metadata, deselecting character's tab
- * panel, removing character name from navigation tabs, clearing chat, fetching updated list of characters.
- * It also ensures to save the settings after all the operations.
- */
-async function removeCharacterFromUI() {
-    preserveNeutralChat();
-    await clearChat();
-    $('#character_cross').trigger('click');
-    resetChatState();
-    $(document.getElementById('rm_button_selected_ch')).children('h2').text('');
-    restoreNeutralChat();
-    await getCharacters();
-    // Restore the previous preset before the display lane resolves
-    // preset-scoped regex rules.
-    await maybeApplyCharacterBoundPreset();
-    await printMessages();
-    saveSettingsDebounced();
-    await settleChatChanged();
-    await eventSource.emit(event_types.CHAT_CHANGED, getCurrentChatId());
+            const decision = await callGenericPopup(promptHtml, POPUP_TYPE.CONFIRM);
+            return decision === POPUP_RESULT.AFFIRMATIVE;
+        },
+        flushPendingSettingsSave,
+        getRequestHeaders,
+        fetch: (...args) => fetch(...args),
+        reconcileServerSettingsDelta,
+        syncAfterLorebooksMutated: syncAfterBatchLorebooksMutated,
+        invalidateCharacterResource,
+        accountStorage,
+        getCharacterName,
+        sanitizeCharacterName: (rawName) => DOMPurify.sanitize(String(rawName ?? '')),
+        buildDefaultChatName: (charObj) => `${sanitizeDefaultChatPrefix(getCharacterName(charObj))} - ${humanizedDateTime()}`,
+        notifyInfoCharDelete: (name) => select_rm_info('char_delete', name),
+        teardownActiveChatUI: async () => {
+            await clearChat({ clearData: true });
+            $('#character_cross').trigger('click');
+            $('#avatar_url_pole').val('');
+            setCharacterId(undefined);
+            setCharacterName(systemUserName);
+            setActiveCharacter(null);
+            resetSelectedGroup();
+            this_edit_mes_id = undefined;
+            chat.splice(0, chat.length, ...SAFETY_CHAT);
+            beginChatTransition();
+            chat_metadata = {};
+            $(document.getElementById('rm_button_selected_ch')).children('h2').text('');
+            selected_button = 'characters';
+            setMenuType('characters');
+            selectRightMenuWithAnimation('rm_characters_block');
+            await maybeApplyCharacterBoundPreset();
+            await printMessages();
+            await printCharacters(false);
+            await settleChatChanged();
+            await eventSource.emit(event_types.CHAT_CHANGED, getCurrentChatId());
+        },
+        printCharacters,
+        selectCharacterById,
+        showUndoToast,
+        emitEvent: (type, payload) => eventSource.emit(type, payload),
+        eventTypes: event_types,
+        toastr,
+        t,
+    }, characterKey, { deleteChats, mediaPrompt });
 }
 
 /**

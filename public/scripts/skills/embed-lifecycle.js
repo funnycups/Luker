@@ -227,10 +227,6 @@ export async function onCharacterDeletedCascade(event, { context } = {}) {
     if (accountStorage && accountStorage.removeItem) {
         accountStorage.removeItem(CHARACTER_PROMPT_KEY(avatar));
     }
-    await cascadeDeleteSkillsInScope({
-        context,
-        scope: { kind: 'character', characterFile: avatar },
-    });
 }
 
 /**

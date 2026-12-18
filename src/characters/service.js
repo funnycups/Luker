@@ -17,20 +17,29 @@ import { deleteCardAppFiles, extractCardAppFiles, packCardAppFiles } from '../en
 import { invalidateThumbnail } from '../endpoints/thumbnails.js';
 import { forbiddenRegExp } from '../middleware/validateFileName.js';
 import { packEmbedPayload } from '../skills/embed.js';
+import { invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
 import { createSkillRepository } from '../skills/repository.js';
 import { ConflictError } from '../storage/errors.js';
 import { getFileVersion } from '../storage/file-version.js';
 import {
     getChatRepo,
+    getGroupRepo,
     getSettingsRepo,
     getStorageEngine,
     getWorldInfoRepo,
     isStorageInitialized,
 } from '../storage/index.js';
+import { assertWritable } from '../storage/read-only-mode.js';
 import { applyJsonPatch } from '../storage/repositories/json-patch.js';
-import { withWorldReferenceOperation, withWorldReferenceWrite } from '../storage/world-reference-coordination.js';
+import {
+    resolveWorldIdentityKey,
+    withCompositeWorldMutation,
+    withWorldReferenceOperation,
+    withWorldReferenceWrite,
+} from '../storage/world-reference-coordination.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
-import { deepMerge, formatBytes } from '../util.js';
+import { resolveUserTrashRoot, stageTrashEntry } from '../trash/service.js';
+import { clientRelativePath, deepMerge, formatBytes, isPathUnderParent, resolvePathWithinParent } from '../util.js';
 import { TavernCardValidator } from '../validator/TavernCardValidator.js';
 import { loadAvatarImageBuffer } from './avatar.js';
 import {
@@ -58,10 +67,11 @@ import {
     importFromPng,
     importFromYaml,
 } from './importers.js';
-import { resolveCharacterOutputFileName, withCharacterFileLocks } from './locks.js';
+import { normalizeCharacterLockKey, resolveCharacterOutputFileName, withCharacterFileLocks } from './locks.js';
 import {
     deleteAllCharacterStateSidecars,
     deleteCharacterStateSidecar,
+    getAllCharacterStateSidecarPaths,
     normalizeCharacterStateNamespace,
     patchCharacterStateSidecar,
     readAllCharacterStateSidecars,
@@ -1496,7 +1506,866 @@ export async function deleteCharacter(owner, { avatarUrl, deleteChats = false, s
                         deleteCardAppFiles(dirName, owner.directories.cardApps);
                     }
 
+                    if (typeof owner.directories?.root === 'string' && owner.directories.root) {
+                        const skillsCharacterRoot = path.resolve(owner.directories.root, 'skills', 'character');
+                        const skillDir = path.resolve(skillsCharacterRoot, avatarUrl);
+                        if (skillDir !== skillsCharacterRoot && path.dirname(skillDir) === skillsCharacterRoot) {
+                            try {
+                                await fsPromises.rm(skillDir, { recursive: true, force: true });
+                            } catch (error) {
+                                console.warn('Failed to delete character-scoped skills:', skillDir, error);
+                            }
+                        }
+                    }
+                    invalidateSkillMemoryIndex(handle);
+
                     return { ok: true };
+                }),
+            ),
+        ),
+    );
+}
+
+const TRANSIENT_MEDIA_DIRNAME = '_sandbox_tmp';
+
+function isPlainRecord(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function cloneJsonRecord(value) {
+    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function encodeJsonPointerSegment(segment) {
+    return String(segment).replace(/~/g, '~0').replace(/\//g, '~1');
+}
+
+function normalizeValidatedAvatars(owner, avatars) {
+    if (!Array.isArray(avatars) || avatars.length === 0) {
+        throw new CharacterValidationError('avatars must be a non-empty array.');
+    }
+    const resolvedCharsDir = path.resolve(requireCharactersDirectory(owner));
+    const seenKeys = new Set();
+    const targets = [];
+
+    for (const raw of avatars) {
+        if (typeof raw !== 'string' || !raw.trim()) {
+            throw new CharacterValidationError('Each avatar entry must be a non-empty string.');
+        }
+        if (raw !== sanitize(raw) || forbiddenRegExp.test(raw) || raw === '.' || raw === '..') {
+            throw new CharacterForbiddenError('Malicious filename prevented');
+        }
+        const avatarPath = path.resolve(resolvedCharsDir, raw);
+        if (path.dirname(avatarPath) !== resolvedCharsDir) {
+            throw new CharacterForbiddenError('Malicious filename prevented');
+        }
+        const dirName = raw.replace(/\.png$/i, '');
+        if (!dirName.length) {
+            throw new CharacterForbiddenError('Malicious dirname prevented');
+        }
+        const lockKey = normalizeCharacterLockKey(avatarPath);
+        if (seenKeys.has(lockKey)) {
+            continue;
+        }
+        seenKeys.add(lockKey);
+        targets.push({ avatar: raw, avatarPath, dirName, lockKey });
+    }
+
+    return targets;
+}
+
+function normalizeRequestedLorebooks(deleteLorebooks) {
+    if (deleteLorebooks === undefined || deleteLorebooks === null) {
+        return [];
+    }
+    if (!Array.isArray(deleteLorebooks)) {
+        throw new CharacterValidationError('deleteLorebooks must be an array.');
+    }
+    const seen = new Set();
+    const result = [];
+    for (const raw of deleteLorebooks) {
+        if (typeof raw !== 'string') {
+            throw new CharacterValidationError('Each entry in deleteLorebooks must be a string.');
+        }
+        const trimmed = raw.trim();
+        if (!trimmed || seen.has(trimmed)) {
+            continue;
+        }
+        seen.add(trimmed);
+        result.push(trimmed);
+    }
+    return result;
+}
+
+async function normalizeValidatedMediaPaths(owner, mediaPaths) {
+    if (mediaPaths === undefined || mediaPaths === null) {
+        return [];
+    }
+    if (!Array.isArray(mediaPaths)) {
+        throw new CharacterValidationError('mediaPaths must be an array.');
+    }
+    if (mediaPaths.length === 0) {
+        return [];
+    }
+    const userRoot = owner?.directories?.root;
+    if (typeof userRoot !== 'string' || !userRoot.trim()) {
+        throw new CharacterValidationError('Missing user root directory for media deletion.');
+    }
+    const resolvedRoot = path.resolve(userRoot);
+    const resolvedCharsDir = path.resolve(requireCharactersDirectory(owner));
+    const userImagesDir = typeof owner?.directories?.userImages === 'string' && owner.directories.userImages.trim()
+        ? path.resolve(owner.directories.userImages)
+        : null;
+    const transientDir = userImagesDir ? path.join(userImagesDir, TRANSIENT_MEDIA_DIRNAME) : null;
+
+    const seenDisk = new Set();
+    const validated = [];
+
+    for (const rawPath of mediaPaths) {
+        if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0') || !rawPath.startsWith('/')) {
+            throw new CharacterValidationError(`Invalid media path: ${String(rawPath)}`);
+        }
+        const diskPath = path.resolve(resolvedRoot, `.${path.posix.normalize(rawPath)}`);
+        const underUserImages = Boolean(
+            userImagesDir
+            && diskPath !== userImagesDir
+            && isPathUnderParent(userImagesDir, diskPath)
+            && (!transientDir || !isPathUnderParent(transientDir, diskPath)),
+        );
+        const underCharacterSubdir = Boolean(
+            diskPath !== resolvedCharsDir
+            && isPathUnderParent(resolvedCharsDir, diskPath)
+            && path.dirname(diskPath) !== resolvedCharsDir,
+        );
+        if (!underUserImages && !underCharacterSubdir) {
+            throw new CharacterValidationError(`Invalid media path: ${rawPath}`);
+        }
+
+        if (seenDisk.has(diskPath)) {
+            continue;
+        }
+        seenDisk.add(diskPath);
+
+        let stat;
+        try {
+            stat = await fsPromises.lstat(diskPath);
+        } catch (err) {
+            if (err?.code === 'ENOENT') {
+                continue;
+            }
+            throw err;
+        }
+        if (stat.isSymbolicLink() || !stat.isFile()) {
+            throw new CharacterValidationError(`Media path must be a regular file: ${rawPath}`);
+        }
+
+        const realTarget = await fsPromises.realpath(diskPath);
+        const allowedBaseReal = await fsPromises.realpath(underUserImages ? userImagesDir : resolvedCharsDir);
+        if (!isPathUnderParent(allowedBaseReal, realTarget)) {
+            throw new CharacterValidationError(`Media path escapes allowed root: ${rawPath}`);
+        }
+
+        validated.push({
+            clientPath: clientRelativePath(resolvedRoot, diskPath),
+            diskPath,
+        });
+    }
+
+    return validated;
+}
+
+function stripDeletedCharLoreFromSettingsView(settingsDoc, deletedIdentifierSet) {
+    if (!isPlainRecord(settingsDoc) || deletedIdentifierSet.size === 0) {
+        return settingsDoc;
+    }
+    const clone = { ...settingsDoc };
+    if (isPlainRecord(settingsDoc.world_info_settings?.world_info) && Array.isArray(settingsDoc.world_info_settings.world_info.charLore)) {
+        clone.world_info_settings = {
+            ...settingsDoc.world_info_settings,
+            world_info: {
+                ...settingsDoc.world_info_settings.world_info,
+                charLore: settingsDoc.world_info_settings.world_info.charLore.filter(
+                    (entry) => !(isPlainRecord(entry) && deletedIdentifierSet.has(entry.name)),
+                ),
+            },
+        };
+    }
+    if (isPlainRecord(settingsDoc.world_info) && Array.isArray(settingsDoc.world_info.charLore)) {
+        clone.world_info = {
+            ...settingsDoc.world_info,
+            charLore: settingsDoc.world_info.charLore.filter(
+                (entry) => !(isPlainRecord(entry) && deletedIdentifierSet.has(entry.name)),
+            ),
+        };
+    }
+    return clone;
+}
+
+async function collectSettingsCleanupPlan({
+    liveSettings,
+    deletedAvatars,
+    deletedIdentifierSet,
+    deletedAvatarSet,
+    deletedWorldIdentityKeys,
+    resolveName,
+}) {
+    if (!isPlainRecord(liveSettings)) {
+        return { operations: [], rollbackRules: [] };
+    }
+
+    const operations = [];
+    const rollbackRules = [];
+
+    const isDeletedWorldRef = async (candidate) => {
+        if (deletedWorldIdentityKeys.size === 0 || typeof candidate !== 'string' || !candidate.trim()) {
+            return false;
+        }
+        const identity = await resolveWorldIdentityKey(resolveName, candidate);
+        return identity !== null && deletedWorldIdentityKeys.has(identity);
+    };
+
+    // 1. tag_map
+    if (isPlainRecord(liveSettings.tag_map)) {
+        for (const avatar of deletedAvatars) {
+            if (Object.prototype.hasOwnProperty.call(liveSettings.tag_map, avatar)) {
+                operations.push({ op: 'remove', path: `/tag_map/${encodeJsonPointerSegment(avatar)}` });
+                rollbackRules.push({
+                    type: 'map_entry',
+                    path: '/tag_map',
+                    key: avatar,
+                    value: cloneJsonRecord(liveSettings.tag_map[avatar]),
+                });
+            }
+        }
+    }
+
+    // 2. extension_settings.note.chara
+    const charNotes = liveSettings.extension_settings?.note?.chara;
+    if (Array.isArray(charNotes)) {
+        const matchedIndices = [];
+        for (let idx = 0; idx < charNotes.length; idx++) {
+            const entry = charNotes[idx];
+            if (isPlainRecord(entry) && deletedIdentifierSet.has(entry.name)) {
+                matchedIndices.push({ idx, entry });
+            }
+        }
+        for (let i = matchedIndices.length - 1; i >= 0; i--) {
+            operations.push({ op: 'remove', path: `/extension_settings/note/chara/${matchedIndices[i].idx}` });
+        }
+        for (const { idx, entry } of matchedIndices) {
+            rollbackRules.push({
+                type: 'array_item',
+                path: '/extension_settings/note/chara',
+                index: idx,
+                matchBy: 'name',
+                value: cloneJsonRecord(entry),
+            });
+        }
+    }
+
+    // 3. world_info_settings.world_info & legacy top-level world_info
+    const worldContainers = [];
+    if (isPlainRecord(liveSettings.world_info_settings?.world_info)) {
+        worldContainers.push({
+            basePath: '/world_info_settings/world_info',
+            container: liveSettings.world_info_settings.world_info,
+        });
+    }
+    if (isPlainRecord(liveSettings.world_info)) {
+        worldContainers.push({
+            basePath: '/world_info',
+            container: liveSettings.world_info,
+        });
+    }
+
+    for (const { basePath, container } of worldContainers) {
+        if (Array.isArray(container.charLore)) {
+            const charLoreOps = [];
+            const charLoreRollback = [];
+            for (let idx = 0; idx < container.charLore.length; idx++) {
+                const entry = container.charLore[idx];
+                if (isPlainRecord(entry) && deletedIdentifierSet.has(entry.name)) {
+                    charLoreOps.push({ op: 'remove', path: `${basePath}/charLore/${idx}` });
+                    charLoreRollback.push({
+                        type: 'array_item',
+                        path: `${basePath}/charLore`,
+                        index: idx,
+                        matchBy: 'name',
+                        mergeArrayField: 'extraBooks',
+                        value: cloneJsonRecord(entry),
+                    });
+                    continue;
+                }
+                if (deletedWorldIdentityKeys.size > 0 && isPlainRecord(entry) && Array.isArray(entry.extraBooks)) {
+                    const kept = [];
+                    const removed = [];
+                    for (const book of entry.extraBooks) {
+                        if (await isDeletedWorldRef(book)) {
+                            removed.push(book);
+                        } else {
+                            kept.push(book);
+                        }
+                    }
+                    if (removed.length > 0) {
+                        if (kept.length === 0) {
+                            charLoreOps.push({ op: 'remove', path: `${basePath}/charLore/${idx}` });
+                            charLoreRollback.push({
+                                type: 'array_item',
+                                path: `${basePath}/charLore`,
+                                index: idx,
+                                matchBy: 'name',
+                                mergeArrayField: 'extraBooks',
+                                value: cloneJsonRecord(entry),
+                            });
+                        } else {
+                            charLoreOps.push({
+                                op: 'replace',
+                                path: `${basePath}/charLore/${idx}/extraBooks`,
+                                value: cloneJsonRecord(kept),
+                            });
+                            charLoreRollback.push({
+                                type: 'array_item',
+                                path: `${basePath}/charLore`,
+                                index: idx,
+                                matchBy: 'name',
+                                mergeArrayField: 'extraBooks',
+                                mergeValue: cloneJsonRecord(removed),
+                                value: { name: entry.name, extraBooks: cloneJsonRecord(removed) },
+                            });
+                        }
+                    }
+                }
+            }
+            for (let i = charLoreOps.length - 1; i >= 0; i--) {
+                operations.push(charLoreOps[i]);
+            }
+            rollbackRules.push(...charLoreRollback);
+        }
+
+        if (deletedWorldIdentityKeys.size > 0) {
+            for (const arrayField of ['globalSelect', 'pinnedWorlds']) {
+                const list = container[arrayField];
+                if (!Array.isArray(list)) {
+                    continue;
+                }
+                const matches = [];
+                for (let idx = 0; idx < list.length; idx++) {
+                    if (await isDeletedWorldRef(list[idx])) {
+                        matches.push({ idx, value: list[idx] });
+                    }
+                }
+                for (let i = matches.length - 1; i >= 0; i--) {
+                    operations.push({ op: 'remove', path: `${basePath}/${arrayField}/${matches[i].idx}` });
+                }
+                for (const match of matches) {
+                    rollbackRules.push({
+                        type: 'array_item',
+                        path: `${basePath}/${arrayField}`,
+                        index: match.idx,
+                        value: cloneJsonRecord(match.value),
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. active_character
+    if (typeof liveSettings.active_character === 'string' && deletedAvatarSet.has(liveSettings.active_character)) {
+        operations.push({ op: 'remove', path: '/active_character' });
+        rollbackRules.push({
+            type: 'conditional_scalar',
+            path: '/active_character',
+            value: liveSettings.active_character,
+            whenAbsentOrEmpty: true,
+        });
+    }
+
+    // 5. Persona lorebook bindings
+    if (deletedWorldIdentityKeys.size > 0 && isPlainRecord(liveSettings.power_user)) {
+        const globalPersonaLore = liveSettings.power_user.persona_description_lorebook;
+        if (typeof globalPersonaLore === 'string' && await isDeletedWorldRef(globalPersonaLore)) {
+            operations.push({ op: 'replace', path: '/power_user/persona_description_lorebook', value: '' });
+            rollbackRules.push({
+                type: 'conditional_scalar',
+                path: '/power_user/persona_description_lorebook',
+                value: globalPersonaLore,
+                whenAbsentOrEmpty: true,
+            });
+        }
+        const personaDescriptions = liveSettings.power_user.persona_descriptions;
+        if (isPlainRecord(personaDescriptions)) {
+            for (const [personaKey, descriptor] of Object.entries(personaDescriptions)) {
+                if (isPlainRecord(descriptor) && typeof descriptor.lorebook === 'string' && await isDeletedWorldRef(descriptor.lorebook)) {
+                    const pointer = `/power_user/persona_descriptions/${encodeJsonPointerSegment(personaKey)}/lorebook`;
+                    operations.push({ op: 'replace', path: pointer, value: '' });
+                    rollbackRules.push({
+                        type: 'conditional_scalar',
+                        path: pointer,
+                        value: descriptor.lorebook,
+                        whenAbsentOrEmpty: true,
+                        onlyIfParentExists: true,
+                    });
+                }
+            }
+        }
+    }
+
+    return { operations, rollbackRules };
+}
+
+async function rollbackStagedFsMoves(owner, staged) {
+    if (!staged?.tokenId || !staged?.manifest) {
+        return;
+    }
+    const entryDir = path.join(resolveUserTrashRoot(owner), staged.tokenId);
+    const filesDir = path.join(entryDir, 'files');
+    const moves = Array.isArray(staged.manifest.fsMoves) ? staged.manifest.fsMoves : [];
+    let allRestored = true;
+    for (let i = moves.length - 1; i >= 0; i--) {
+        const move = moves[i];
+        const stagedPath = resolvePathWithinParent(filesDir, move.trashRelPath);
+        if (!stagedPath) {
+            allRestored = false;
+            continue;
+        }
+        try {
+            await fsPromises.mkdir(path.dirname(move.from), { recursive: true });
+            await fsPromises.rename(stagedPath, move.from);
+        } catch (err) {
+            allRestored = false;
+            console.error('[characters] failed to roll back staged trash move:', move.from, err);
+        }
+    }
+    if (allRestored) {
+        await fsPromises.rm(entryDir, { recursive: true, force: true }).catch(() => {});
+    }
+}
+
+/**
+ * Atomically deletes one or more characters along with optional chats, media files,
+ * owned asset folders, CardApps, character-scoped skills, bound lorebooks, group
+ * memberships, and settings references, staging a short-term trash entry for undo
+ * when `undoable` is not `false`.
+ *
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {object} options
+ * @param {string[]} options.avatars Character PNG filenames
+ * @param {boolean} [options.deleteChats=false] Also delete character chats and chat state sidecars
+ * @param {string[]} [options.mediaPaths=[]] Client-relative media paths selected for deletion
+ * @param {boolean} [options.skipAssetCascade=false] Skip automatic name-keyed sprite/gallery folder cascade
+ * @param {string[]} [options.deleteLorebooks=[]] World/lorebook names to delete together with the cards
+ * @param {boolean} [options.onlyIfUnboundLorebooks=true] Fail with ConflictError('world_in_use') if a surviving card still binds a target lorebook
+ * @param {boolean} [options.undoable=true] Stage recoverable trash entry instead of hard deletion
+ * @param {boolean} [options.syncGate=true] Whether to wrap with sync write gate
+ * @returns {Promise<{ ok: true, undoToken: string|null, expiresAt: number|null, deleted: string[], deletedChats: Record<string, string[]>, deletedMediaPaths: string[], updatedGroups: Array<object>, failed: Array<{ avatar: string, code: string, error: string }>, settingsDelta: { operations: Array<object> } }>}
+ */
+export async function deleteCharactersBatch(
+    owner,
+    {
+        avatars,
+        deleteChats = false,
+        mediaPaths = [],
+        skipAssetCascade = false,
+        deleteLorebooks = [],
+        onlyIfUnboundLorebooks = true,
+        undoable = true,
+        syncGate = true,
+    } = {},
+) {
+    const handle = resolveHandle(owner);
+    const targets = normalizeValidatedAvatars(owner, avatars);
+    const requestedLorebooks = normalizeRequestedLorebooks(deleteLorebooks);
+    const validatedMedia = await normalizeValidatedMediaPaths(owner, mediaPaths);
+    assertWritable();
+
+    const lockFilePaths = targets.map((t) => t.avatarPath);
+    const engine = getStorageEngine();
+
+    return await withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(engine, handle, () =>
+            withCharacterFileLocks(lockFilePaths, () =>
+                withCompositeWorldMutation(engine, handle, requestedLorebooks, async ({ resolveName }) => {
+                    const existingTargets = [];
+                    const failed = [];
+
+                    for (const target of targets) {
+                        if (!fs.existsSync(target.avatarPath)) {
+                            if (targets.length === 1) {
+                                throw new CharacterNotFoundError('Character not found.');
+                            }
+                            failed.push({
+                                avatar: target.avatar,
+                                code: 'not_found',
+                                error: 'Character not found.',
+                            });
+                            continue;
+                        }
+                        existingTargets.push(target);
+                    }
+
+                    if (existingTargets.length === 0) {
+                        return {
+                            ok: true,
+                            undoToken: null,
+                            expiresAt: null,
+                            deleted: [],
+                            deletedChats: {},
+                            deletedMediaPaths: [],
+                            updatedGroups: [],
+                            failed,
+                            settingsDelta: { operations: [] },
+                        };
+                    }
+
+                    const deletedAvatars = existingTargets.map((t) => t.avatar);
+                    const deletedAvatarSet = new Set(deletedAvatars);
+                    const deletedIdentifierSet = new Set();
+                    for (const target of existingTargets) {
+                        deletedIdentifierSet.add(target.avatar);
+                        deletedIdentifierSet.add(target.dirName);
+                    }
+
+                    const settingsRepo = getSettingsRepo();
+                    const liveSettings = (await settingsRepo.get(handle)) ?? null;
+                    const worldRepo = getWorldInfoRepo();
+
+                    // Resolve requested lorebooks and verify none remain bound by survivors before mutating.
+                    const resolvedLorebooks = [];
+                    const seenCanonicalWorlds = new Set();
+                    const deletedWorldIdentityKeys = new Set();
+                    for (const rawWorld of requestedLorebooks) {
+                        const canonical = await resolveName(rawWorld);
+                        if (!canonical || seenCanonicalWorlds.has(canonical)) {
+                            continue;
+                        }
+                        const doc = await worldRepo.get(handle, canonical);
+                        if (!doc) {
+                            continue;
+                        }
+                        seenCanonicalWorlds.add(canonical);
+                        const identityKey = await resolveWorldIdentityKey(resolveName, canonical);
+                        if (identityKey !== null) {
+                            deletedWorldIdentityKeys.add(identityKey);
+                        }
+                        resolvedLorebooks.push({ canonicalName: canonical, doc });
+                    }
+
+                    if (onlyIfUnboundLorebooks !== false && resolvedLorebooks.length > 0) {
+                        const cleanedSettingsForCheck = stripDeletedCharLoreFromSettingsView(liveSettings, deletedIdentifierSet);
+                        for (const world of resolvedLorebooks) {
+                            await assertWorldNotBound(
+                                owner.directories.characters,
+                                world.canonicalName,
+                                null,
+                                cleanedSettingsForCheck,
+                                resolveName,
+                                { excludeAvatars: deletedAvatars, owner },
+                            );
+                        }
+                    }
+
+                    // Collect filesystem moves without losing partial state if a later check throws.
+                    const fsMoves = [];
+                    const seenFsMovePaths = new Set();
+                    const pushFsMove = (rawFrom, extra = {}) => {
+                        const resolvedFrom = path.resolve(rawFrom);
+                        if (seenFsMovePaths.has(resolvedFrom)) {
+                            return;
+                        }
+                        seenFsMovePaths.add(resolvedFrom);
+                        fsMoves.push({ from: resolvedFrom, ...extra });
+                    };
+
+                    const folderCandidates = new Set();
+                    const resolvedCharsDir = path.resolve(requireCharactersDirectory(owner));
+                    for (const target of existingTargets) {
+                        const folderName = await readCharacterFolderName(target.avatarPath);
+                        if (folderName) {
+                            folderCandidates.add(folderName);
+                        }
+                        pushFsMove(target.avatarPath, { kind: 'character_png' });
+                        for (const sidecarPath of getAllCharacterStateSidecarPaths(target.avatarPath)) {
+                            if (fs.existsSync(sidecarPath)) {
+                                pushFsMove(sidecarPath, { kind: 'character_sidecar' });
+                            }
+                        }
+                        if (typeof owner.directories?.cardApps === 'string' && owner.directories.cardApps) {
+                            const cardAppsRoot = path.resolve(owner.directories.cardApps);
+                            const safeCharId = sanitize(target.dirName);
+                            if (safeCharId) {
+                                const cardAppDir = path.resolve(cardAppsRoot, safeCharId);
+                                if (cardAppDir !== cardAppsRoot && path.dirname(cardAppDir) === cardAppsRoot && fs.existsSync(cardAppDir)) {
+                                    pushFsMove(cardAppDir, { kind: 'card_app_dir' });
+                                }
+                            }
+                        }
+                        if (typeof owner.directories?.root === 'string' && owner.directories.root) {
+                            const skillsCharRoot = path.resolve(owner.directories.root, 'skills', 'character');
+                            const skillDir = path.resolve(skillsCharRoot, target.avatar);
+                            if (skillDir !== skillsCharRoot && path.dirname(skillDir) === skillsCharRoot && fs.existsSync(skillDir)) {
+                                pushFsMove(skillDir, { kind: 'skill_dir', skillScope: true });
+                            }
+                        }
+                    }
+
+                    const movedOwnedDirs = [];
+                    if (!skipAssetCascade && folderCandidates.size > 0) {
+                        for (const folderName of folderCandidates) {
+                            const shared = await isCharacterFolderNameShared(
+                                resolvedCharsDir,
+                                folderName,
+                                { excludeAvatars: deletedAvatars, owner },
+                            );
+                            if (shared) {
+                                console.warn(`Skipping asset cascade for "${folderName}": another card resolves to the same folder name.`);
+                                continue;
+                            }
+                            const spriteDir = path.resolve(resolvedCharsDir, folderName);
+                            if (spriteDir !== resolvedCharsDir && isPathUnderParent(resolvedCharsDir, spriteDir)) {
+                                const stat = await fsPromises.lstat(spriteDir).catch(() => null);
+                                if (stat && !stat.isSymbolicLink() && stat.isDirectory()) {
+                                    pushFsMove(spriteDir, { kind: 'sprite_dir' });
+                                    movedOwnedDirs.push(spriteDir);
+                                }
+                            }
+                            if (typeof owner.directories?.userImages === 'string' && owner.directories.userImages) {
+                                const userImagesRoot = path.resolve(owner.directories.userImages);
+                                const galleryDir = path.resolve(userImagesRoot, folderName);
+                                if (galleryDir !== userImagesRoot && isPathUnderParent(userImagesRoot, galleryDir)) {
+                                    const stat = await fsPromises.lstat(galleryDir).catch(() => null);
+                                    if (stat && !stat.isSymbolicLink() && stat.isDirectory()) {
+                                        pushFsMove(galleryDir, { kind: 'gallery_dir' });
+                                        movedOwnedDirs.push(galleryDir);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    const deletedMediaPaths = [];
+                    for (const item of validatedMedia) {
+                        deletedMediaPaths.push(item.clientPath);
+                        if (!movedOwnedDirs.some((dirPath) => isPathUnderParent(dirPath, item.diskPath))) {
+                            pushFsMove(item.diskPath, { kind: 'media' });
+                        }
+                    }
+
+                    // Collect chat & world records + group/settings mutations before touching anything.
+                    const chatRepo = getChatRepo();
+                    const repoRecords = [];
+                    const deletedChats = {};
+                    const capturedChatDirTargets = [];
+                    if (deleteChats === true) {
+                        for (const target of existingTargets) {
+                            const entries = await chatRepo.listForCharacter(handle, target.dirName);
+                            const chatSnapshots = [];
+                            const chatNames = [];
+                            for (const entry of entries) {
+                                const chatName = entry?.key?.name;
+                                if (!chatName) {
+                                    continue;
+                                }
+                                const record = await chatRepo.get(handle, target.dirName, chatName, { isGroup: false });
+                                if (!record) {
+                                    continue;
+                                }
+                                const namespaces = await chatRepo.listStateNamespaces(handle, target.dirName, chatName, { isGroup: false });
+                                const states = {};
+                                if (namespaces.length > 0) {
+                                    const batch = await chatRepo.getStateBatch(handle, target.dirName, chatName, namespaces, { isGroup: false });
+                                    for (const [ns, doc] of Object.entries(batch || {})) {
+                                        if (doc !== null && doc !== undefined) {
+                                            states[ns] = cloneJsonRecord(doc);
+                                        }
+                                    }
+                                }
+                                chatSnapshots.push({ name: chatName, record: cloneJsonRecord(record), states });
+                                chatNames.push(chatName);
+                                repoRecords.push({
+                                    kind: 'chat',
+                                    charDir: target.dirName,
+                                    name: chatName,
+                                    record: cloneJsonRecord(record),
+                                    states,
+                                });
+                            }
+                            if (chatNames.length > 0) {
+                                deletedChats[target.avatar] = chatNames;
+                            }
+                            capturedChatDirTargets.push({ dirName: target.dirName, chatSnapshots });
+                        }
+                    }
+
+                    for (const world of resolvedLorebooks) {
+                        repoRecords.push({
+                            kind: 'world_info',
+                            name: world.canonicalName,
+                            doc: cloneJsonRecord(world.doc),
+                        });
+                    }
+
+                    const groupRepo = getGroupRepo();
+                    const groupRefs = await groupRepo.list(handle);
+                    const groupUpdates = [];
+                    const groupMemberRollback = [];
+                    const updatedGroups = [];
+                    for (const ref of groupRefs) {
+                        const groupId = ref?.key?.id;
+                        if (!groupId) {
+                            continue;
+                        }
+                        const groupDoc = await groupRepo.get(handle, groupId);
+                        if (!groupDoc) {
+                            continue;
+                        }
+                        const members = Array.isArray(groupDoc.members) ? groupDoc.members : [];
+                        const disabledMembers = Array.isArray(groupDoc.disabled_members) ? groupDoc.disabled_members : [];
+                        const removedMembers = members.filter((m) => deletedAvatarSet.has(m));
+                        const removedDisabled = disabledMembers.filter((m) => deletedAvatarSet.has(m));
+                        if (removedMembers.length === 0 && removedDisabled.length === 0) {
+                            continue;
+                        }
+                        const nextMembers = members.filter((m) => !deletedAvatarSet.has(m));
+                        const nextDisabled = disabledMembers.filter((m) => !deletedAvatarSet.has(m));
+                        const nextGroup = {
+                            ...cloneJsonRecord(groupDoc),
+                            members: nextMembers,
+                            disabled_members: nextDisabled,
+                        };
+                        const resolvedGroupId = String(groupDoc.id ?? groupId);
+                        groupUpdates.push({
+                            groupId: String(groupId),
+                            prevGroup: cloneJsonRecord(groupDoc),
+                            nextGroup,
+                        });
+                        groupMemberRollback.push({
+                            groupId: String(groupId),
+                            members: removedMembers,
+                            disabled_members: removedDisabled,
+                        });
+                        updatedGroups.push({
+                            id: resolvedGroupId,
+                            members: nextMembers,
+                            disabled_members: nextDisabled,
+                            chats: Array.isArray(nextGroup.chats) ? [...nextGroup.chats] : [],
+                            chat_id: nextGroup.chat_id,
+                        });
+                    }
+
+                    const { operations: settingsOps, rollbackRules: settingsRollback } = await collectSettingsCleanupPlan({
+                        liveSettings,
+                        deletedAvatars,
+                        deletedIdentifierSet,
+                        deletedAvatarSet,
+                        deletedWorldIdentityKeys,
+                        resolveName,
+                    });
+
+                    // Stage filesystem moves & manifest first so any fs failure aborts before Repo writes.
+                    let staged = null;
+                    if (undoable !== false) {
+                        staged = await stageTrashEntry(owner, {
+                            kind: 'character',
+                            fsMoves,
+                            repoRecords,
+                            groupMemberRollback,
+                            settingsRollback,
+                            summary: { avatars: deletedAvatars },
+                        });
+                    }
+
+                    const repoRollbacks = [];
+                    try {
+                        if (deleteChats === true) {
+                            for (const { dirName, chatSnapshots } of capturedChatDirTargets) {
+                                if (chatSnapshots.length > 0) {
+                                    await chatRepo.deleteAllForCharacter(handle, dirName);
+                                    repoRollbacks.push(async () => {
+                                        for (const snap of chatSnapshots) {
+                                            await chatRepo.saveRaw(handle, dirName, snap.name, snap.record, { isGroup: false });
+                                            for (const [ns, stateDoc] of Object.entries(snap.states || {})) {
+                                                await chatRepo.setState(handle, dirName, snap.name, ns, stateDoc, { isGroup: false });
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        }
+
+                        for (const { groupId, prevGroup, nextGroup } of groupUpdates) {
+                            await groupRepo.save(handle, groupId, nextGroup);
+                            repoRollbacks.push(() => groupRepo.save(handle, groupId, prevGroup));
+                        }
+
+                        if (settingsOps.length > 0) {
+                            const prevSettingsSnapshot = cloneJsonRecord(liveSettings);
+                            await settingsRepo.patch(handle, settingsOps);
+                            repoRollbacks.push(() => settingsRepo.save(handle, prevSettingsSnapshot));
+                        }
+
+                        for (const world of resolvedLorebooks) {
+                            await worldRepo.delete(handle, world.canonicalName);
+                            repoRollbacks.push(() => worldRepo.save(handle, world.canonicalName, world.doc));
+                        }
+
+                        if (undoable === false) {
+                            for (const move of fsMoves) {
+                                await fsPromises.rm(move.from, { recursive: true, force: true });
+                            }
+                        }
+                    } catch (err) {
+                        for (let i = repoRollbacks.length - 1; i >= 0; i--) {
+                            try {
+                                await repoRollbacks[i]();
+                            } catch (rollbackErr) {
+                                console.error('[characters] failed to roll back batch deletion repo step:', rollbackErr);
+                            }
+                        }
+                        if (staged) {
+                            await rollbackStagedFsMoves(owner, staged);
+                        }
+                        throw err;
+                    }
+
+                    // Clean up empty chat directories, avatar thumbnails, read caches, and skill index.
+                    if (deleteChats === true) {
+                        if (typeof owner.directories?.chats === 'string' && owner.directories.chats) {
+                            for (const target of existingTargets) {
+                                const safeDirName = sanitize(target.dirName);
+                                if (!safeDirName) {
+                                    continue;
+                                }
+                                const removedChatsDir = path.join(owner.directories.chats, safeDirName);
+                                await fsPromises.rm(removedChatsDir, { recursive: true, force: true }).catch(() => {});
+                                await deleteRecentChatIndexEntriesUnderDirectory(owner, removedChatsDir);
+                            }
+                        } else {
+                            await invalidateRecentChatIndex(owner);
+                        }
+                    }
+
+                    if (typeof owner.directories?.thumbnailsAvatar === 'string' && owner.directories.thumbnailsAvatar) {
+                        for (const avatar of deletedAvatars) {
+                            invalidateThumbnail(owner.directories, 'avatar', avatar);
+                        }
+                    }
+                    invalidateAllCharacterCaches(handle, {
+                        filePaths: existingTargets.map((t) => t.avatarPath),
+                        avatars: deletedAvatars,
+                    });
+                    invalidateSkillMemoryIndex(handle);
+
+                    return {
+                        ok: true,
+                        undoToken: staged?.tokenId ?? null,
+                        expiresAt: staged?.expiresAt ?? null,
+                        deleted: deletedAvatars,
+                        deletedChats,
+                        deletedMediaPaths,
+                        updatedGroups,
+                        failed,
+                        settingsDelta: { operations: settingsOps },
+                    };
                 }),
             ),
         ),

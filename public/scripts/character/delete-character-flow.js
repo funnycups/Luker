@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import { createIdempotencyHeaders } from '../lib/idempotency.js';
+import { commitTrashToken, restoreTrashToken } from '../lib/trash-client.js';
+
+/**
+ * Deduplicates `boundLorebooks` (`chatBound` + `characterImported`) by canonical name.
+ * Preserves encounter order and combines source flags so the user is prompted once.
+ *
+ * @param {{ chatBound?: Array<{ name?: string }>, characterImported?: Array<{ name?: string }> } | null | undefined} boundLorebooks
+ * @returns {Array<{ name: string, hasChatBound: boolean, hasCharacterImported: boolean }>}
+ */
+export function deduplicateBoundLorebooks(boundLorebooks) {
+    /** @type {Map<string, { name: string, hasChatBound: boolean, hasCharacterImported: boolean }>} */
+    const byName = new Map();
+
+    const addEntry = (rawName, field) => {
+        const name = typeof rawName === 'string' ? rawName.trim() : '';
+        if (!name) {
+            return;
+        }
+        let record = byName.get(name);
+        if (!record) {
+            record = { name, hasChatBound: false, hasCharacterImported: false };
+            byName.set(name, record);
+        }
+        record[field] = true;
+    };
+
+    for (const item of boundLorebooks?.chatBound || []) {
+        addEntry(item?.name, 'hasChatBound');
+    }
+    for (const item of boundLorebooks?.characterImported || []) {
+        addEntry(item?.name, 'hasCharacterImported');
+    }
+
+    return Array.from(byName.values());
+}
+
+/**
+ * Builds confirmation dialog HTML for one or more bound lorebooks.
+ *
+ * @param {Array<{ name: string, hasChatBound: boolean, hasCharacterImported: boolean }>} entries
+ * @param {{ escapeHtml: (value: string) => string, t: Function }} helpers
+ * @returns {string}
+ */
+export function buildBoundLorebooksPromptHtml(entries, { escapeHtml, t }) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+        return '';
+    }
+    if (entries.length === 1) {
+        const entry = entries[0];
+        const safeName = escapeHtml(entry.name);
+        if (entry.hasChatBound) {
+            return [
+                `<h3>${t`Delete bound lorebook too?`}</h3>`,
+                `<p>${t`This chat is bound to lorebook:`} <code>${safeName}</code></p>`,
+                `<p>${t`If this lorebook is shared by other chats or characters, they will lose that binding too.`}</p>`,
+            ].join('');
+        }
+        return [
+            `<h3>${t`Delete imported lorebook too?`}</h3>`,
+            `<p>${t`This character is bound to lorebook:`} <code>${safeName}</code></p>`,
+            `<p>${t`The character card includes an embedded lorebook for this binding.`}</p>`,
+            `<p>${t`If this lorebook is shared by other chats or characters, they will lose that binding too.`}</p>`,
+        ].join('');
+    }
+
+    const listItems = entries
+        .map((entry) => `<li><code>${escapeHtml(entry.name)}</code></li>`)
+        .join('');
+    return [
+        `<h3>${t`Delete bound lorebooks too?`}</h3>`,
+        `<p>${t`The following bound lorebooks were found:`}</p>`,
+        `<ul>${listItems}</ul>`,
+        `<p>${t`If these lorebooks are shared by other chats or characters, they will lose those bindings too.`}</p>`,
+    ].join('');
+}
+
+function applyUpdatedGroupsInPlace(groups, updatedGroups) {
+    if (!Array.isArray(groups) || !Array.isArray(updatedGroups)) {
+        return;
+    }
+    for (const updated of updatedGroups) {
+        const existing = groups.find((g) => String(g?.id) === String(updated?.id));
+        if (!existing) {
+            continue;
+        }
+        existing.members = Array.isArray(updated.members) ? [...updated.members] : [];
+        existing.disabled_members = Array.isArray(updated.disabled_members) ? [...updated.disabled_members] : [];
+        if (Array.isArray(updated.chats)) {
+            existing.chats = [...updated.chats];
+        }
+        if (updated.chat_id !== undefined) {
+            existing.chat_id = updated.chat_id;
+        }
+    }
+}
+
+function captureAccountFlags(accountStorage, avatar) {
+    if (!accountStorage?.getItem) {
+        return null;
+    }
+    return {
+        alertWI: accountStorage.getItem(`AlertWI_${avatar}`),
+        alertRegex: accountStorage.getItem(`AlertRegex_${avatar}`),
+        mediaWarning: accountStorage.getItem(`mediaWarningShown:${avatar}`),
+        alertSkills: accountStorage.getItem(`AlertSkills_${avatar}`),
+    };
+}
+
+function clearAccountFlagsForDelete(accountStorage, avatar) {
+    if (!accountStorage?.removeItem) {
+        return;
+    }
+    accountStorage.removeItem(`AlertWI_${avatar}`);
+    accountStorage.removeItem(`AlertRegex_${avatar}`);
+    accountStorage.removeItem(`mediaWarningShown:${avatar}`);
+}
+
+function restoreAccountFlags(accountStorage, avatar, flags) {
+    if (!accountStorage || !flags) {
+        return;
+    }
+    const entries = [
+        [`AlertWI_${avatar}`, flags.alertWI],
+        [`AlertRegex_${avatar}`, flags.alertRegex],
+        [`mediaWarningShown:${avatar}`, flags.mediaWarning],
+        [`AlertSkills_${avatar}`, flags.alertSkills],
+    ];
+    for (const [key, value] of entries) {
+        if (value === null || value === undefined || value === '') {
+            accountStorage.removeItem?.(key);
+        } else {
+            accountStorage.setItem?.(key, String(value));
+        }
+    }
+}
+
+async function emitLegacyDeletedEvents(deps, deletedAvatars, deletedChatsByAvatar, capturedMetaByAvatar) {
+    for (const avatar of deletedAvatars) {
+        const chatNames = Array.isArray(deletedChatsByAvatar?.[avatar]) ? deletedChatsByAvatar[avatar] : [];
+        for (const chatName of chatNames) {
+            await deps.emitEvent(deps.eventTypes.CHAT_DELETED, chatName);
+        }
+        const meta = capturedMetaByAvatar.get(avatar);
+        await deps.emitEvent(deps.eventTypes.CHARACTER_DELETED, {
+            id: meta?.id ?? -1,
+            character: meta?.character ?? { avatar },
+        });
+    }
+}
+
+/**
+ * Executes atomic batch character deletion with single pre-check, single settings
+ * flush barrier, idempotent POST /api/characters/delete-batch, incremental local
+ * state updates (no full getCharacters() reload), and server-backed trash undo.
+ *
+ * @param {object} deps Runtime dependencies injected by `public/script.js`
+ * @param {string|string[]} characterKey Target avatar key(s)
+ * @param {{ deleteChats?: boolean, mediaPrompt?: boolean }} [options]
+ * @returns {Promise<boolean>}
+ */
+export async function executeDeleteCharactersFlow(deps, characterKey, { deleteChats = true, mediaPrompt = true } = {}) {
+    const rawKeys = Array.isArray(characterKey) ? characterKey : [characterKey];
+    const normalizedKeys = rawKeys.map((key) => String(key || '').trim()).filter(Boolean);
+    const uniqueCharacterKeys = normalizedKeys.filter((key, index) => normalizedKeys.indexOf(key) === index);
+    if (uniqueCharacterKeys.length === 0) {
+        return false;
+    }
+
+    const thisChid = deps.getThisChid();
+    const activeAvatarBeforeDelete = thisChid !== undefined && deps.characters[thisChid]
+        ? String(deps.characters[thisChid]?.avatar || '')
+        : '';
+    const isDeletingActiveCharacter = Boolean(activeAvatarBeforeDelete && uniqueCharacterKeys.includes(activeAvatarBeforeDelete));
+    const selectedGroupId = deps.getSelectedGroup();
+    const activeGroup = selectedGroupId && Array.isArray(deps.groups)
+        ? deps.groups.find((g) => g?.id === selectedGroupId) || null
+        : null;
+    const isDeletingActiveGroupMember = Boolean(
+        activeGroup
+        && Array.isArray(activeGroup.members)
+        && activeGroup.members.some((member) => uniqueCharacterKeys.includes(String(member || '').trim())),
+    );
+    const inTempChat = !selectedGroupId && thisChid === undefined && deps.getName2() === deps.getNeutralCharacterName();
+
+    if (isDeletingActiveCharacter || isDeletingActiveGroupMember || inTempChat) {
+        if (!(await deps.confirmChatSwitchGuard())) {
+            return false;
+        }
+        if (!(await deps.waitForChatSwitchAvailability())) {
+            return false;
+        }
+    }
+
+    if (inTempChat) {
+        if (!(await deps.confirmTempChatClose())) {
+            return false;
+        }
+    }
+
+    // Single pre-check aggregates media candidates + bound lorebooks across all target avatars.
+    let mediaPathsToDelete = [];
+    let deleteLorebooks = [];
+    let mediaResolved = false;
+    try {
+        const candidates = await deps.fetchMediaDeletionCandidates({
+            scope: 'characters',
+            avatars: uniqueCharacterKeys,
+            includeChats: Boolean(deleteChats),
+        });
+        mediaResolved = true;
+
+        const mediaGroups = Array.isArray(candidates?.groups) ? candidates.groups : [];
+        const mediaItems = mediaGroups.flatMap((group) => group?.items || []);
+        if (mediaPrompt && mediaItems.length > 0) {
+            const notes = Array.isArray(candidates?.notes) ? candidates.notes : [];
+            const decision = await deps.promptMediaDeletion({
+                groups: mediaGroups.map((group) => ({
+                    ...group,
+                    title: group.kind === 'sprite' ? deps.t`Sprites` : deps.t`Images`,
+                })),
+                notes: notes
+                    .map((note) => (note === 'same_name_shared_folder_skipped'
+                        ? deps.t`Another character shares this name — shared folders were skipped.`
+                        : null))
+                    .filter(Boolean),
+                confirmLabel: deps.t`Delete character and selected images`,
+                skipLabel: deps.t`Delete character only`,
+            });
+            if (decision?.action === 'cancel') {
+                return false;
+            }
+            if (decision?.action === 'delete' && Array.isArray(decision.paths)) {
+                mediaPathsToDelete = [...new Set(decision.paths)];
+            }
+        }
+
+        const boundLorebookEntries = deduplicateBoundLorebooks(candidates?.boundLorebooks);
+        if (boundLorebookEntries.length > 0) {
+            const confirmedLorebooks = await deps.promptBoundLorebooksDeletion(boundLorebookEntries);
+            if (confirmedLorebooks) {
+                deleteLorebooks = boundLorebookEntries.map((entry) => entry.name);
+            }
+        }
+    } catch (error) {
+        console.warn('Media candidate lookup failed; continuing without the media prompt.', error);
+    }
+
+    // Capture lightweight UI metadata before splicing `characters`.
+    /** @type {Map<string, { id: number, character: object, accountFlags: object | null }>} */
+    const capturedMetaByAvatar = new Map();
+    for (const key of uniqueCharacterKeys) {
+        const idx = deps.characters.findIndex((entry) => entry?.avatar === key);
+        capturedMetaByAvatar.set(key, {
+            id: idx,
+            character: idx >= 0 ? deps.characters[idx] : { avatar: key },
+            accountFlags: captureAccountFlags(deps.accountStorage, key),
+        });
+    }
+
+    deps.cancelSaveCharacterDebounced();
+    deps.setDeletionInProgress(true);
+    try {
+        const deleteHeaders = createIdempotencyHeaders(deps.getRequestHeaders());
+        await deps.flushPendingSettingsSave();
+
+        const fetchFn = deps.fetch || globalThis.fetch;
+        const response = await fetchFn('/api/characters/delete-batch', {
+            method: 'POST',
+            headers: deleteHeaders,
+            body: JSON.stringify({
+                avatars: uniqueCharacterKeys,
+                deleteChats: Boolean(deleteChats),
+                mediaPaths: mediaPathsToDelete,
+                skipAssetCascade: Boolean(mediaPrompt && mediaResolved),
+                deleteLorebooks,
+                onlyIfUnboundLorebooks: true,
+                undoable: true,
+            }),
+            cache: 'no-cache',
+        });
+
+        if (!response.ok) {
+            const errPayload = await response.json().catch(() => null);
+            if (response.status === 409 && errPayload?.code === 'world_in_use') {
+                const worldName = String(errPayload?.details?.name || '');
+                deps.toastr.error(
+                    worldName
+                        ? deps.t`Cannot delete lorebook "${worldName}" because another character still uses it.`
+                        : deps.t`Lorebook could not be deleted.`,
+                );
+                return false;
+            }
+            if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+                deps.toastr.error(deps.t`Storage is currently read-only.`);
+                return false;
+            }
+            if (response.status === 404 || errPayload?.code === 'not_found') {
+                deps.toastr.error(deps.t`Character not found.`);
+                return false;
+            }
+            deps.toastr.error(`${response.status} ${response.statusText}`, deps.t`Failed to delete character`);
+            return false;
+        }
+
+        const result = await response.json();
+        for (const failedItem of result?.failed || []) {
+            if (failedItem?.avatar) {
+                deps.toastr.warning(deps.t`Character ${failedItem.avatar} not found. Skipping deletion.`);
+            }
+        }
+
+        const deletedList = Array.isArray(result?.deleted) ? result.deleted : [];
+        if (deletedList.length === 0) {
+            return false;
+        }
+
+        const deletedAvatarSet = new Set(deletedList);
+        for (const avatar of deletedList) {
+            clearAccountFlagsForDelete(deps.accountStorage, avatar);
+            const charObj = capturedMetaByAvatar.get(avatar)?.character;
+            deps.notifyInfoCharDelete(deps.getCharacterName(charObj) || avatar);
+        }
+
+        applyUpdatedGroupsInPlace(deps.groups, result.updatedGroups);
+        deps.reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
+        if (deleteLorebooks.length > 0) {
+            await deps.syncAfterLorebooksMutated?.();
+        }
+
+        for (let i = deps.characters.length - 1; i >= 0; i--) {
+            if (deletedAvatarSet.has(deps.characters[i]?.avatar)) {
+                deps.characters.splice(i, 1);
+            }
+        }
+
+        if (isDeletingActiveCharacter || inTempChat) {
+            await deps.teardownActiveChatUI();
+        } else {
+            if (activeAvatarBeforeDelete) {
+                const shiftedIndex = deps.characters.findIndex((entry) => entry?.avatar === activeAvatarBeforeDelete);
+                deps.setCharacterId(shiftedIndex >= 0 ? shiftedIndex : undefined);
+            }
+            await deps.printCharacters(false);
+        }
+
+        const undoToken = typeof result?.undoToken === 'string' && result.undoToken ? result.undoToken : null;
+        const deletedChatsByAvatar = result?.deletedChats || {};
+        if (!undoToken) {
+            await emitLegacyDeletedEvents(deps, deletedList, deletedChatsByAvatar, capturedMetaByAvatar);
+            return true;
+        }
+
+        const deletedCharacterCount = deletedList.length;
+        deps.showUndoToast({
+            message: deletedCharacterCount > 1 ? deps.t`Characters deleted.` : deps.t`Character deleted.`,
+            onUndo: async () => {
+                try {
+                    await deps.flushPendingSettingsSave();
+                    const restoreResult = await restoreTrashToken(undoToken, {
+                        getRequestHeaders: deps.getRequestHeaders,
+                        fetchImpl: fetchFn,
+                    });
+
+                    deps.reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
+                    applyUpdatedGroupsInPlace(deps.groups, restoreResult.updatedGroups);
+
+                    for (const avatar of deletedList) {
+                        restoreAccountFlags(deps.accountStorage, avatar, capturedMetaByAvatar.get(avatar)?.accountFlags);
+                    }
+
+                    const worldInfoRestored = Array.isArray(restoreResult.restored?.repoRecords)
+                        && restoreResult.restored.repoRecords.some((rec) => rec?.kind === 'world_info');
+                    if (worldInfoRestored || deleteLorebooks.length > 0) {
+                        await deps.syncAfterLorebooksMutated?.();
+                    }
+
+                    // Preserve any surviving active character selection across array reinsertion.
+                    const survivingActiveAvatar = deps.getThisChid() !== undefined && deps.characters[deps.getThisChid()]
+                        ? String(deps.characters[deps.getThisChid()].avatar || '')
+                        : '';
+
+                    const orderedTargets = deletedList
+                        .map((avatar) => ({ avatar, meta: capturedMetaByAvatar.get(avatar) }))
+                        .sort((a, b) => (a.meta?.id ?? Number.MAX_SAFE_INTEGER) - (b.meta?.id ?? Number.MAX_SAFE_INTEGER));
+
+                    for (const { avatar, meta } of orderedTargets) {
+                        const getResponse = await fetchFn('/api/characters/get', {
+                            method: 'POST',
+                            headers: deps.getRequestHeaders(),
+                            body: JSON.stringify({ avatar_url: avatar }),
+                            cache: 'no-cache',
+                        });
+                        if (!getResponse.ok) {
+                            throw new Error(`Failed to load restored character ${avatar} (${getResponse.status})`);
+                        }
+                        const charObj = await getResponse.json();
+                        if (charObj && typeof charObj === 'object') {
+                            charObj.name = deps.sanitizeCharacterName(deps.getCharacterName(charObj));
+                            const prevChat = meta?.character?.chat;
+                            charObj.chat = String(charObj.chat || prevChat || deps.buildDefaultChatName(charObj));
+                            const existingIdx = deps.characters.findIndex((c) => c?.avatar === charObj.avatar);
+                            if (existingIdx >= 0) {
+                                deps.characters[existingIdx] = charObj;
+                            } else if (Number.isInteger(meta?.id) && meta.id >= 0 && meta.id <= deps.characters.length) {
+                                deps.characters.splice(meta.id, 0, charObj);
+                            } else {
+                                deps.characters.push(charObj);
+                            }
+                            await deps.invalidateCharacterResource?.(avatar);
+                        }
+                    }
+
+                    if (
+                        isDeletingActiveCharacter
+                        && activeAvatarBeforeDelete
+                        && deps.getThisChid() === undefined
+                        && !deps.getSelectedGroup()
+                    ) {
+                        const restoredIndex = deps.characters.findIndex((entry) => entry?.avatar === activeAvatarBeforeDelete);
+                        if (restoredIndex >= 0) {
+                            await deps.selectCharacterById(restoredIndex, { skipSwitchGuard: true });
+                        }
+                    } else if (survivingActiveAvatar) {
+                        const shiftedIndex = deps.characters.findIndex((entry) => entry?.avatar === survivingActiveAvatar);
+                        if (shiftedIndex >= 0) {
+                            deps.setCharacterId(shiftedIndex);
+                        }
+                    }
+
+                    await deps.printCharacters(false);
+                } catch (error) {
+                    console.error('Failed to restore deleted characters from server trash', error);
+                    if (error?.status === 409 || error?.code === 'restore_collision') {
+                        const conflictName = String(error?.conflicts?.[0]?.target || error?.conflicts?.[0]?.name || '');
+                        deps.toastr.error(
+                            conflictName
+                                ? deps.t`Cannot undo deletion because ${conflictName} already exists.`
+                                : deps.t`Cannot undo deletion because a target with the same name already exists.`,
+                        );
+                    } else if (error?.status === 404 || error?.code === 'trash_not_found') {
+                        deps.toastr.error(deps.t`Undo window expired or deleted data is no longer available.`);
+                    } else if (error?.status === 503 || error?.code === 'storage_read_only') {
+                        deps.toastr.error(deps.t`Storage is currently read-only.`);
+                    } else {
+                        deps.toastr.error(deletedCharacterCount > 1 ? deps.t`Failed to restore characters.` : deps.t`Failed to restore character.`);
+                    }
+                }
+            },
+            onCommit: async () => {
+                try {
+                    await commitTrashToken(undoToken, {
+                        getRequestHeaders: deps.getRequestHeaders,
+                        fetchImpl: fetchFn,
+                    });
+                } catch (error) {
+                    console.warn('Failed to commit character trash token', error);
+                }
+                await emitLegacyDeletedEvents(deps, deletedList, deletedChatsByAvatar, capturedMetaByAvatar);
+            },
+        });
+
+        return true;
+    } finally {
+        deps.setDeletionInProgress(false);
+    }
+}

@@ -804,6 +804,35 @@ export interface ServerPluginCharactersApi {
             syncGate?: boolean;
         },
     ): Promise<{ ok: true }>;
+    deleteCharactersBatch(
+        owner: PluginUserOwner,
+        options: {
+            avatars: string[];
+            deleteChats?: boolean;
+            mediaPaths?: string[];
+            skipAssetCascade?: boolean;
+            deleteLorebooks?: string[];
+            onlyIfUnboundLorebooks?: boolean;
+            undoable?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        undoToken: string | null;
+        expiresAt: number | null;
+        deleted: string[];
+        deletedChats: Record<string, string[]>;
+        deletedMediaPaths: string[];
+        updatedGroups: Array<{
+            id: string;
+            members: string[];
+            disabled_members: string[];
+            chats: string[];
+            chat_id: string;
+        }>;
+        failed: Array<{ avatar: string; code: string; error: string }>;
+        settingsDelta: { operations: Array<Record<string, unknown>> };
+    }>;
     duplicateCharacter(
         owner: PluginUserOwner,
         options: { avatarUrl: string; syncGate?: boolean },
