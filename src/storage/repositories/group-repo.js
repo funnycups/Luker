@@ -32,13 +32,13 @@ export class GroupRepo {
         });
     }
 
-    async delete(handle, id) {
+    async delete(handle, id, { deleteChats = true } = {}) {
         assertWritable();
         return this._engine.withTransaction(handle, async (tx) => {
             const group = await tx.getResource(this._key(handle, id));
             if (group == null) return { deleted: false, chatsDeleted: 0 };
             let chatsDeleted = 0;
-            if (Array.isArray(group.chats)) {
+            if (deleteChats && Array.isArray(group.chats)) {
                 for (const chatId of group.chats) {
                     const removed = await tx.deleteResource({
                         kind: 'chat',

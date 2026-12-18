@@ -106,6 +106,9 @@ import {
     serializeStatus,
 } from '../storage/migration/state.js';
 
+import { clearIdempotencyStoreForHandle } from '../middleware/idempotency.js';
+import { purgeUserTrash } from '../trash/service.js';
+
 export const router = express.Router();
 
 function sanitizeDefaultExtensionFolderName(name) {
@@ -1201,6 +1204,10 @@ router.post('/delete', requireAdminMiddleware, async (request, response) => {
             console.info('Deleting data directories for', request.body.handle);
             await fsPromises.rm(directories.root, { recursive: true, force: true });
         }
+
+        const trashTarget = globalThis.DATA_ROOT || getUserDirectories(request.body.handle);
+        await purgeUserTrash(trashTarget, request.body.handle);
+        clearIdempotencyStoreForHandle(request.body.handle);
 
         await storage.removeItem(userKey);
 

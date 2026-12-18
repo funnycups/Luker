@@ -58,6 +58,8 @@ import {
 } from '../restore-upload-sessions.js';
 import { getAdminSettings } from '../admin-settings.js';
 import { STAGING_PREFIX, isStagingEntryName } from '../sync/staging.js';
+import { clearIdempotencyStoreForHandle } from '../middleware/idempotency.js';
+import { purgeUserTrash } from '../trash/service.js';
 
 // Two sentinel filenames the backup ZIP carries when the storage engine isn't
 // fs (spec §5.1/§5.2). The meta entry is captured during the analyze pass for
@@ -2350,6 +2352,8 @@ router.post('/reset-step2', async (request, response) => {
 
         console.info('Resetting account data:', request.user.profile.handle);
         await fsPromises.rm(request.user.directories.root, { recursive: true, force: true });
+        await purgeUserTrash(request.user, request.user.profile.handle);
+        clearIdempotencyStoreForHandle(request.user.profile.handle);
 
         await ensurePublicDirectoriesExist();
         await checkForNewContent([request.user.directories]);

@@ -67,6 +67,7 @@ import { ensureFreshInstallPopulate } from './skills/bundled.js';
 import { runGatedWrite } from './sync/in-progress-gate.js';
 import { wsTicketRouter } from './ws-ticket-router.js';
 import { generationControlRouter } from './endpoints/generation-control.js';
+import { router as trashRouter } from './endpoints/trash.js';
 import { invalidateSkillMemoryIndex, setSkillMemoryIndexInvalidator } from './skills/index-invalidation.js';
 
 export { invalidateSkillMemoryIndex };
@@ -234,6 +235,7 @@ export function setupPrivateEndpoints(app) {
     }));
     app.use('/api/ws-ticket', wsTicketRouter);
     app.use('/api/generation', generationControlRouter);
+    app.use('/api/trash', trashRouter);
 }
 
 /**

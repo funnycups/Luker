@@ -9,15 +9,10 @@ import { assertSafeRepoName } from '../storage/name-validation.js';
 
 import { getDefaultPresetFile, getDefaultPresets } from './content-manager.js';
 import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.js';
+import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { createImportUrlHandler } from './preset-url-import.js';
 
 export const router = express.Router();
-
-function isForwardedStorageError(error) {
-    return error instanceof StorageReadOnlyError
-        || error instanceof ConflictError
-        || error instanceof NotFoundError;
-}
 
 function isValidApiId(apiId) {
     return Object.prototype.hasOwnProperty.call(PRESET_FOLDER_BY_API_ID, apiId);

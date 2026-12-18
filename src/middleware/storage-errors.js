@@ -24,6 +24,12 @@ import { StorageReadOnlyError, ConflictError, NotFoundError } from '../storage/e
  * @param {import('express').Response} res
  * @param {import('express').NextFunction} next
  */
+export function isForwardedStorageError(error) {
+    return error instanceof StorageReadOnlyError
+        || error instanceof ConflictError
+        || error instanceof NotFoundError;
+}
+
 export function storageErrorHandler(err, _req, res, next) {
     if (res.headersSent) return next(err);
     if (err instanceof StorageReadOnlyError) {

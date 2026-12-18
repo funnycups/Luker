@@ -10,14 +10,9 @@ import {
     stripInternalThemeFields,
 } from '../themes/builtin-themes.js';
 import { ensureLegacyThemesMigrated } from '../themes/theme-migration.js';
+import { isForwardedStorageError } from '../middleware/storage-errors.js';
 
 export const router = express.Router();
-
-function isForwardedStorageError(error) {
-    return error instanceof StorageReadOnlyError
-        || error instanceof ConflictError
-        || error instanceof NotFoundError;
-}
 
 router.get('/list', async (request, response) => {
     try {

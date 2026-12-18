@@ -8,16 +8,10 @@ import writeFileAtomic from 'write-file-atomic';
 
 import { color, tryParse } from '../util.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
+import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { getGroupRepo } from '../storage/index.js';
-import { ConflictError, NotFoundError, StorageReadOnlyError } from '../storage/errors.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
-
-function isForwardedStorageError(error) {
-    return error instanceof StorageReadOnlyError
-        || error instanceof ConflictError
-        || error instanceof NotFoundError;
-}
 
 export const router = express.Router();
 

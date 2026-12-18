@@ -179,6 +179,9 @@ import { migrateGroupChatsMetadataFormat } from './endpoints/groups.js';
 import { migrateLegacyThemesForAllUsers } from './themes/theme-migration.js';
 import { initializeAllUserMetadata } from './endpoints/image-metadata.js';
 import { applyPendingSafeMode } from './safe-mode.js';
+import { startTrashCleanupScheduler, sweepExpiredTrashEntries } from './trash/service.js';
+
+let stopTrashCleanupScheduler = null;
 
 // Unrestrict console logs display limit
 util.inspect.defaultOptions.maxArrayLength = null;
@@ -753,6 +756,10 @@ async function preSetupTasks() {
         } catch (error) {
             console.error('Failed to stop managed LAN protocol listener before shutdown:', error);
         }
+        if (typeof stopTrashCleanupScheduler === 'function') {
+            stopTrashCleanupScheduler();
+            stopTrashCleanupScheduler = null;
+        }
         diskCache.dispose();
         setWindowTitle(consoleTitle);
         process.exit();
@@ -971,6 +978,17 @@ initUserStorage(globalThis.DATA_ROOT)
     // broken storage stack. Default is false (lazy connect).
     .then(() => maybeFailFast(getStorageEngine(), getConfigValue('storage.failFast', false)))
     .then(async () => recoverTransientSessions(await getUserDirectoriesList()))
+    .then(async () => {
+        try {
+            const counts = await sweepExpiredTrashEntries(globalThis.DATA_ROOT);
+            if (counts.removed > 0) {
+                console.info(`[trash] swept ${counts.removed}/${counts.scanned} expired trash entries`);
+            }
+        } catch (err) {
+            console.warn('[trash] startup sweep failed (non-fatal):', err?.message || err);
+        }
+        stopTrashCleanupScheduler = startTrashCleanupScheduler(globalThis.DATA_ROOT);
+    })
     // Cross-mode restore scratch sweep — best-effort, runs in the background
     // so a slow disk doesn't block server start. Removes _xrestore_<id>
     // dirs under <dataRoot>/_storage-migrations/ older than 24h (left over
