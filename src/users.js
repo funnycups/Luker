@@ -37,15 +37,22 @@ const AUTHENTIK_AUTH = getConfigValue('sso.authentikAuth', false, 'boolean');
 const PER_USER_BASIC_AUTH = getConfigValue('perUserBasicAuth', false, 'boolean');
 const ANON_CSRF_SECRET = crypto.randomBytes(64).toString('base64');
 const STORAGE_USAGE_CACHE = new Cache(5000);
-const QUOTA_ENFORCED_PATH_PREFIXES = [
+export const QUOTA_ENFORCED_PATH_PREFIXES = Object.freeze([
     '/api/chats/save',
     '/api/chats/append',
     '/api/chats/patch',
     '/api/chats/import',
+    '/api/chats/merge',
+    '/api/chats/split',
+    '/api/chats/branch',
+    '/api/chats/convert-to-group',
+    '/api/chats/state/patch',
     '/api/chats/group/save',
     '/api/chats/group/append',
     '/api/chats/group/patch',
     '/api/chats/group/import',
+    '/api/chats/group/merge',
+    '/api/chats/group/split',
     '/api/worldinfo/edit',
     '/api/worldinfo/import',
     '/api/worldinfo/patch',
@@ -54,20 +61,58 @@ const QUOTA_ENFORCED_PATH_PREFIXES = [
     '/api/characters/patch',
     '/api/characters/import',
     '/api/characters/duplicate',
+    '/api/characters/batch-duplicate',
     '/api/characters/state/set',
     '/api/characters/state/patch',
+    '/api/presets/save',
+    '/api/presets/patch',
     '/api/presets/state/patch',
+    '/api/sysprompt/save',
+    '/api/instruct/save',
+    '/api/context/save',
+    '/api/reasoning/save',
+    '/api/themes/save',
+    '/api/themes/patch',
+    '/api/quick-replies/save',
+    '/api/moving-ui/save',
     '/api/settings/save',
     '/api/settings/patch',
+    '/api/settings/make-snapshot',
+    '/api/users/me/settings/save',
     '/api/state/set',
     '/api/state/patch',
     '/api/images/upload',
+    '/api/images/copy',
     '/api/files/upload',
     '/api/backgrounds/upload',
+    '/api/backgrounds/copy',
     '/api/avatars/upload',
+    '/api/avatars/copy',
+    '/api/sprites/upload',
+    '/api/sprites/upload-zip',
+    '/api/assets/download',
+    '/api/content/importURL',
+    '/api/content/importUUID',
     '/api/groups/create',
     '/api/groups/edit',
-];
+    '/api/sd/comfy/save-workflow',
+    '/api/sd/character-sources/fetch-image',
+    '/api/sd/character-sources/promote-local-image',
+    '/api/sd/character-sources/promote-staged',
+    '/api/vector/insert',
+    '/api/secrets/write',
+    '/api/image-metadata/folders/create',
+    '/api/image-metadata/folders/set-thumbnails',
+    '/api/image-metadata/folders/update',
+    '/api/skills/extract-embed/execute',
+    '/api/skills/import-bundled',
+    '/api/skills/import-from-url',
+    '/api/skills/copy-scope',
+    '/api/skills/global',
+    '/api/skills/character',
+    '/api/skills/preset',
+    '/api/skills/orch-preset',
+]);
 const TRUSTED_PROXIES = filterValidIpPatterns(getConfigValue('sso.trustedProxies', ['127.0.0.1', '::1']) ?? [], (entry, message) => `${color.red('Warning')}: Ignoring invalid sso.trustedProxies entry ${color.yellow(entry)} - ${message}`);
 
 /**
@@ -1167,7 +1212,7 @@ export async function setUserDataMiddleware(request, response, next) {
  * @param {import('express').Response} response Response object
  * @param {import('express').NextFunction} next Next function
  */
-function isQuotaEnforcedRequest(request) {
+export function isQuotaEnforcedRequest(request) {
     if (!request?.path || request.method !== 'POST') {
         return false;
     }

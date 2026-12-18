@@ -1,5 +1,5 @@
 import express from 'express';
-import { InvalidArgumentError, NotFoundError } from '../storage/errors.js';
+import { ConflictError, InvalidArgumentError, NotFoundError, StorageReadOnlyError } from '../storage/errors.js';
 import { getNamedDocRepo } from '../storage/index.js';
 import { assertSafeRepoName } from '../storage/name-validation.js';
 import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.js';
@@ -12,6 +12,12 @@ import {
 import { ensureLegacyThemesMigrated } from '../themes/theme-migration.js';
 
 export const router = express.Router();
+
+function isForwardedStorageError(error) {
+    return error instanceof StorageReadOnlyError
+        || error instanceof ConflictError
+        || error instanceof NotFoundError;
+}
 
 router.get('/list', async (request, response) => {
     try {
@@ -139,7 +145,7 @@ router.get('/get', async (request, response) => {
     }
 });
 
-router.post('/save', async (request, response) => {
+router.post('/save', async (request, response, next) => {
     if (!request.body || !request.body.name) return response.sendStatus(400);
     let safeName;
     try {
@@ -173,12 +179,15 @@ router.post('/save', async (request, response) => {
         await repo.save(handle, 'themes', safeName, doc);
         return response.sendStatus(200);
     } catch (err) {
+        if (isForwardedStorageError(err)) {
+            return next(err);
+        }
         console.error('Error saving theme:', err);
         return response.sendStatus(500);
     }
 });
 
-router.post('/patch', async (request, response) => {
+router.post('/patch', async (request, response, next) => {
     const rawName = request.body?.name;
     const patch = request.body?.patch;
     if (!rawName || !patch || typeof patch !== 'object' || Array.isArray(patch)) {
@@ -236,12 +245,15 @@ router.post('/patch', async (request, response) => {
         await repo.save(handle, 'themes', safeName, updated);
         return response.status(200).send({ ok: true, theme: updated });
     } catch (err) {
+        if (isForwardedStorageError(err)) {
+            return next(err);
+        }
         console.error('Error patching theme:', err);
         return response.sendStatus(500);
     }
 });
 
-router.post('/delete', async (request, response) => {
+router.post('/delete', async (request, response, next) => {
     if (!request.body || !request.body.name) return response.sendStatus(400);
     let safeName;
     try {
@@ -277,6 +289,9 @@ router.post('/delete', async (request, response) => {
         if (err instanceof NotFoundError) {
             console.error('Theme file not found:', safeName);
             return response.sendStatus(404);
+        }
+        if (isForwardedStorageError(err)) {
+            return next(err);
         }
         console.error('Error deleting theme:', err);
         return response.sendStatus(500);

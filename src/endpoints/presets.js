@@ -1,7 +1,7 @@
 import express from 'express';
 import sanitize from 'sanitize-filename';
 
-import { NotFoundError, ConflictError, PatchTestFailedError, PatchMissingParentError, UnsupportedPatchOpError, InvalidArgumentError } from '../storage/errors.js';
+import { NotFoundError, ConflictError, PatchTestFailedError, PatchMissingParentError, UnsupportedPatchOpError, InvalidArgumentError, StorageReadOnlyError } from '../storage/errors.js';
 import { applyJsonPatch } from '../storage/repositories/json-patch.js';
 import { getPresetRepo } from '../storage/index.js';
 import { PRESET_FOLDER_BY_API_ID } from '../storage/repositories/preset-repo.js';
@@ -12,6 +12,12 @@ import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.
 import { createImportUrlHandler } from './preset-url-import.js';
 
 export const router = express.Router();
+
+function isForwardedStorageError(error) {
+    return error instanceof StorageReadOnlyError
+        || error instanceof ConflictError
+        || error instanceof NotFoundError;
+}
 
 function isValidApiId(apiId) {
     return Object.prototype.hasOwnProperty.call(PRESET_FOLDER_BY_API_ID, apiId);
@@ -147,7 +153,7 @@ router.get('/get', async function (request, response) {
     }
 });
 
-router.post('/save', async function (request, response) {
+router.post('/save', async function (request, response, next) {
     const apiId = request.body?.apiId;
     if (!request.body?.preset) {
         return response.sendStatus(400);
@@ -170,6 +176,9 @@ router.post('/save', async function (request, response) {
         await getPresetRepo().save(handle, apiId, name, request.body.preset);
         return response.send({ name });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Error saving preset:', error);
         return response.sendStatus(500);
     }
@@ -263,7 +272,7 @@ router.post('/state/get-batch', async function (request, response) {
     }
 });
 
-router.post('/state/patch', async function (request, response) {
+router.post('/state/patch', async function (request, response, next) {
     try {
         const apiId = request.body?.apiId;
         const name = sanitizePresetName(request.body?.name);
@@ -287,9 +296,9 @@ router.post('/state/patch', async function (request, response) {
         const existing = await repo.getState(handle, apiId, name, namespace);
         const seed = existing ?? {};
 
-        let next;
+        let patchedState;
         try {
-            next = applyJsonPatch(seed, operations);
+            patchedState = applyJsonPatch(seed, operations);
         } catch (error) {
             const mapped = mapStatePatchError(error, response);
             if (mapped) {
@@ -298,19 +307,22 @@ router.post('/state/patch', async function (request, response) {
             throw error;
         }
 
-        await repo.setState(handle, apiId, name, namespace, next);
+        await repo.setState(handle, apiId, name, namespace, patchedState);
         return response.send({
             ok: true,
             applied: operations.length,
             created: existing == null,
         });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Error patching preset state sidecar:', error);
         return response.status(500).send({ error: true });
     }
 });
 
-router.post('/state/delete', async function (request, response) {
+router.post('/state/delete', async function (request, response, next) {
     try {
         const apiId = request.body?.apiId;
         const name = sanitizePresetName(request.body?.name);
@@ -326,12 +338,15 @@ router.post('/state/delete', async function (request, response) {
         const deleted = await getPresetRepo().deleteState(handle, apiId, name, namespace);
         return response.send({ ok: true, deleted });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Error deleting preset state sidecar:', error);
         return response.status(500).send({ error: true });
     }
 });
 
-router.post('/state/delete-all', async function (request, response) {
+router.post('/state/delete-all', async function (request, response, next) {
     try {
         const apiId = request.body?.apiId;
         const name = sanitizePresetName(request.body?.name);
@@ -343,12 +358,15 @@ router.post('/state/delete-all', async function (request, response) {
         const deleted = await getPresetRepo().deleteAllStates(handle, apiId, name);
         return response.send({ ok: true, deleted });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Error deleting preset state sidecars:', error);
         return response.status(500).send({ error: true });
     }
 });
 
-router.post('/state/rename', async function (request, response) {
+router.post('/state/rename', async function (request, response, next) {
     try {
         const apiId = request.body?.apiId;
         const oldName = sanitizePresetName(request.body?.oldName);
@@ -375,12 +393,15 @@ router.post('/state/rename', async function (request, response) {
         if (error instanceof ConflictError && error.code === 'preset_state_rename_collision') {
             return response.status(409).send({ error: 'Preset state rename collision.' });
         }
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Error renaming preset state sidecars:', error);
         return response.status(500).send({ error: true });
     }
 });
 
-router.post('/patch', async function (request, response) {
+router.post('/patch', async function (request, response, next) {
     try {
         const apiId = request.body?.apiId;
         const name = sanitizePresetName(request.body?.name);
@@ -414,12 +435,15 @@ router.post('/patch', async function (request, response) {
 
         return response.send({ result: 'ok', applied: operations.length, name });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Error patching preset:', error);
         return response.status(500).send({ error: 'Failed to patch preset.' });
     }
 });
 
-router.post('/delete', async function (request, response) {
+router.post('/delete', async function (request, response, next) {
     const apiId = request.body?.apiId;
     const name = sanitizePresetName(request.body?.name);
     if (!name) {
@@ -438,6 +462,9 @@ router.post('/delete', async function (request, response) {
         await repo.delete(handle, apiId, name);
         return response.sendStatus(200);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Error deleting preset:', error);
         return response.sendStatus(500);
     }

@@ -10,7 +10,14 @@ import { color, tryParse } from '../util.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { getGroupRepo } from '../storage/index.js';
+import { ConflictError, NotFoundError, StorageReadOnlyError } from '../storage/errors.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
+
+function isForwardedStorageError(error) {
+    return error instanceof StorageReadOnlyError
+        || error instanceof ConflictError
+        || error instanceof NotFoundError;
+}
 
 export const router = express.Router();
 
@@ -136,7 +143,7 @@ router.post('/all', async (request, response) => {
     }
 });
 
-router.post('/create', async (request, response) => {
+router.post('/create', async (request, response, next) => {
     if (!request.body) {
         return response.sendStatus(400);
     }
@@ -164,12 +171,15 @@ router.post('/create', async (request, response) => {
         await getGroupRepo().save(request.user.profile.handle, id, groupMetadata);
         return response.send(groupMetadata);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Error creating group:', error);
         return response.sendStatus(500);
     }
 });
 
-router.post('/edit', getFileNameValidationFunction('id'), async (request, response) => {
+router.post('/edit', getFileNameValidationFunction('id'), async (request, response, next) => {
     if (!request.body || !request.body.id) {
         return response.sendStatus(400);
     }
@@ -179,12 +189,15 @@ router.post('/edit', getFileNameValidationFunction('id'), async (request, respon
         await getGroupRepo().save(request.user.profile.handle, request.body.id, request.body);
         return response.send({ ok: true });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Error editing group:', error);
         return response.sendStatus(500);
     }
 });
 
-router.post('/delete', getFileNameValidationFunction('id'), async (request, response) => {
+router.post('/delete', getFileNameValidationFunction('id'), async (request, response, next) => {
     if (!request.body || !request.body.id) {
         return response.sendStatus(400);
     }
@@ -200,6 +213,9 @@ router.post('/delete', getFileNameValidationFunction('id'), async (request, resp
         }
         return response.send({ ok: true });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         // Cascade failed -> group file still on disk (atomic). Surface the group id and
         // its referenced chats so an operator can clean up the remnants if needed.
         let chatList = [];

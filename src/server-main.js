@@ -131,6 +131,7 @@ import cacheBuster from './middleware/cacheBuster.js';
 import corsProxyMiddleware from './middleware/corsProxy.js';
 import hostWhitelistMiddleware from './middleware/hostWhitelist.js';
 import userCssMiddleware from './middleware/userCss.js';
+import { createIdempotencyMiddleware } from './middleware/idempotency.js';
 import { storageErrorHandler } from './middleware/storage-errors.js';
 import {
     getVersion,
@@ -540,6 +541,10 @@ app.use('/api/sync/v1', syncRouter);
 
 // Everything below this line requires authentication
 app.use(requireLoginMiddleware);
+// Replay/coalesce idempotent retries right after auth so completed writes still
+// return cached responses even if the user subsequently hits quota limits,
+// without buffering bodies or taking sync write-gate slots / firing dirty hooks.
+app.use(createIdempotencyMiddleware());
 app.use(enforceUserQuotaMiddleware);
 
 // Body parsing runs AFTER every access control above (Basic Auth, IP
